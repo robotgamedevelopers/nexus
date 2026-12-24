@@ -43,7 +43,7 @@ struct World {
     std::uint64_t conn = 1;
     File file;
     sync_ns::CommandCheckpointRange persisted;
-    bool kept = true, broken = false, unheard = false, faulty = false, fired = false;
+    bool kept = true, saved = false, broken = false, unheard = false, faulty = false, fired = false;
     std::map<std::uint64_t, int> lines;               // lineage -> its number, as first seen
     std::map<std::uint64_t, int> pending;             // number -> command, of this window
     std::vector<int> ran = std::vector<int>(kMost, 0);
@@ -94,7 +94,13 @@ bool start(World& w) {
 
 // engine.cpp gate_commands.
 void gate(World& w) {
-    if (!w.kept) return;
+    if (!w.kept) {
+        if (!w.saved) return;
+        w.win->rejoin_checkpoint();
+        w.persisted = {0, w.win->command_checkpoint_range().acked_through};
+        w.kept = true;
+        return;
+    }
     w.win->allow_checkpointed_commands(w.persisted);
     const auto range = w.win->command_checkpoint_range();
     if (!w.broken || range.last_sequence <= w.persisted.last_sequence) return;
@@ -104,6 +110,7 @@ void gate(World& w) {
         return;
     }
     w.kept = !w.win->leave_checkpoint();
+    w.saved = false;
 }
 
 void take_answers(World& w) {
@@ -136,6 +143,7 @@ std::vector<int> waiting(const World& w) {
 
 bool save(World& w) {
     w.file = File{};
+    w.saved = true;
     if (!w.kept) return true;
     if (!w.win->save_handover(w.file.bytes, false).is_ok()) return false;
     w.file.range = w.win->command_checkpoint_range();
@@ -252,6 +260,7 @@ int main(int argc, char** argv) {
             op = "save";
         } else if (roll < 14) {
             w.broken = !w.broken;
+            w.saved = false;
             op = w.broken ? "break" : "mend";
         } else if (roll == 14) {
             new_link(w);
@@ -264,7 +273,10 @@ int main(int argc, char** argv) {
         } else {
             // engine.cpp save_handover: the file written, or left, or no handover.
             if (w.kept && !w.broken && !save(w)) return 1;
-            if (w.kept && w.broken && !w.faulty) w.kept = !w.win->leave_checkpoint();
+            if (w.kept && w.broken && !w.faulty) {
+                w.win->allow_checkpointed_commands(w.persisted);
+                w.kept = !w.win->leave_checkpoint();
+            }
             if (w.kept && w.broken) continue;
             if (!take_over(w)) return 1;
             op = "takeover";

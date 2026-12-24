@@ -99,6 +99,8 @@ public:
 
     // A file that load() refused, under another name of its own beside it: never deleted, and never over an earlier one.
     [[nodiscard]] core::platform::Status set_aside(std::string& now_at) {
+        core::platform::Lock lock;
+        if (auto status = acquire(lock); !status.ok()) return status;
         for (int n = 1; n < 10000; ++n) {
             const std::string name = path_ + ".unread-" + std::to_string(n);
             std::error_code error;
@@ -111,8 +113,11 @@ public:
         return {core::platform::Code::os, 0, "too many files set aside"};
     }
 
-    // Called before starting the writer, from a checkpoint validated by WindowSync.
-    void adopt_persisted_commands(sync::CommandCheckpointRange range) { persisted_commands_ = range; }
+    // From a checkpoint validated by WindowSync, or for a lineage the file has nothing of; while no write is on its way.
+    void adopt_persisted_commands(sync::CommandCheckpointRange range) {
+        std::lock_guard<std::mutex> lock(mu_);
+        persisted_commands_ = range;
+    }
 
     void save(Snapshot snapshot) {
         {
@@ -134,11 +139,12 @@ public:
         return persisted_commands_;
     }
 
-    // The last write failed and none is on its way; `why` in the writer's words. `times`: how many in a row have.
+    // The last write failed and none is on its way; `why` as a code, which unsent_words.star words. `times`: how many in
+    // a row have.
     bool failing(std::string* why = nullptr, int* times = nullptr) {
         std::lock_guard<std::mutex> lock(mu_);
         if (writing_ || pending_ || last_write_.ok()) return false;
-        if (why != nullptr) *why = last_write_.what;
+        if (why != nullptr) *why = last_write_.code == core::platform::Code::too_long ? "too-large" : "not-written";
         if (times != nullptr) *times = failures_;
         return true;
     }
@@ -197,7 +203,28 @@ private:
 
         core::platform::Lock lock;
         if (auto status = core::platform::Lock::try_acquire(path_ + ".lock", lock); !status.ok()) return status;
-        return core::platform::durable_replace(path_, writer.out().data(), writer.out().size());
+        auto status = core::platform::durable_replace(path_, writer.out().data(), writer.out().size());
+        if (status.ok()) return status;
+        // It may have replaced the file and failed only then (its directory could not be synced). A window that starts now
+        // reads what is there, so that is what the file has, whatever the write said.
+        std::string there;
+        if (core::platform::read_file(path_, kMaxBytes, there).ok() && there.size() == writer.out().size() &&
+            std::equal(there.begin(), there.end(), writer.out().begin(),
+                       [](char a, std::uint8_t b) { return static_cast<std::uint8_t>(a) == b; })) {
+            std::fprintf(stderr, "nexus window: composer checkpoint: written, but: %s\n", status.what.c_str());
+            return {};
+        }
+        return status;
+    }
+
+    // Another window's write holds it for a moment.
+    [[nodiscard]] core::platform::Status acquire(core::platform::Lock& lock) const {
+        auto status = core::platform::Lock::try_acquire(path_ + ".lock", lock);
+        for (int retry = 0; status.code == core::platform::Code::busy && retry < 8; ++retry) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            status = core::platform::Lock::try_acquire(path_ + ".lock", lock);
+        }
+        return status;
     }
 
     void write_loop() {

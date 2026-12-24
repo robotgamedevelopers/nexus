@@ -5326,10 +5326,12 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         auto checkpoint = std::make_unique<ComposerCheckpoint>(cfg_.composer_checkpoint_path);
         ComposerCheckpoint::Snapshot saved;
         auto status = checkpoint->load(saved);
+        bool commands_alone = false;   // what could not be read is the commands that had no answer yet
         if (status.ok() && !await_handover && !saved.command_recovery.empty() && pending) {
             store::Reader reader(saved.command_recovery);
             status = restore_command_recovery(*pending, reader);
-            if (!status.ok()) new_sync();   // half restored; the text beside it was read whole, and stays
+            commands_alone = !status.ok();
+            if (commands_alone) new_sync();   // half restored; the text beside it was read whole, and stays
         }
         // The file has commands and there is no server to send them to: it stays as it is.
         bool usable = pending || saved.command_recovery.empty();
@@ -5341,7 +5343,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
             usable = moved.ok();
             if (!usable) std::fprintf(stderr, "nexus window: composer checkpoint: not set aside: %s\n", moved.what.c_str());
             window_notices_.push_back(usable
-                ? std::pair{std::string("unsent_set_aside_text"), "[" + starlark::detail::json_escape(now_at) + "]"}
+                ? std::pair{std::string(commands_alone ? "unsent_commands_text" : "unsent_set_aside_text"), "[" + starlark::detail::json_escape(now_at) + "]"}
                 : std::pair{std::string("unsent_unreadable_text"), "[" + starlark::detail::json_escape(checkpoint->path()) + "]"});
         }
         if (!await_handover) {
@@ -5869,7 +5871,7 @@ void UnifiedWindowEngine::checkpoint_composers() {
         !composer_checkpoint_->retry_due()) return;
 
     ComposerCheckpoint::Snapshot snapshot{kept_drafts(), {}, commands};
-    // Commands that were let go unkept are in no file: one that begins again finds none, and starts a lineage of its own.
+    // Commands that were let go unkept are in no file: a window that starts from it finds none, and takes a lineage of its own.
     if (commands.last_sequence != 0 && !commands_unkept_) {
         if (const auto status = save_command_recovery(*win_sync_, snapshot.command_recovery); !status.ok()) {
             std::fprintf(stderr, "nexus window: composer checkpoint: %s\n", status.what.c_str());
@@ -5889,9 +5891,17 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
 
 // A command goes once the file has it, so that the next window knows its number and whether it was answered. Where the
 // file cannot be written, or there is none, a command does not wait for it (v1.0.80 sends whatever its store says,
-// src/frame_host.cpp:101): from then on this run's commands are in no file, under a lineage of their own.
+// src/frame_host.cpp:101): from then on commands are in no file, under a lineage of their own, until a write succeeds.
 void UnifiedWindowEngine::gate_commands() {
-    if (commands_unkept_ || cfg_.composer_checkpoint_path.empty()) return;
+    if (cfg_.composer_checkpoint_path.empty()) return;
+    if (commands_unkept_) {
+        if (!composer_checkpoint_ || !composer_checkpoint_->saved()) return;
+        win_sync_->rejoin_checkpoint();
+        composer_checkpoint_->adopt_persisted_commands({0, win_sync_->command_checkpoint_range().acked_through});
+        checkpoint_commands_ = {};   // so the next checkpoint has them
+        commands_unkept_ = false;
+        return;
+    }
     if (!composer_checkpoint_) {
         commands_unkept_ = win_sync_->leave_checkpoint();
         return;
@@ -5983,7 +5993,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
     shell_.archive_lit_session(0);
     // The window's own sentence goes at the person's next key in its conversation, a modifier alone being none.
-    if ((input.kind == InputKind::key_down && !key_name(input).empty()) || input.kind == InputKind::paste) {
+    if ((input.kind == InputKind::key_down && !modifier_alone(input)) || input.kind == InputKind::paste) {
         const auto* shown = shell_.tab_strip().active_tab();
         if (shown != nullptr && shown->group == window::TabGroup::Ai) shell_.problem_lines().person_acted(shown->session_id);
     }
@@ -6196,6 +6206,7 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     if (const auto status = flush_composer_checkpoint(); !status.ok() && win_sync_) {
         // The handover has all the file would, but the file does not know what was answered since: the window leaves it
         // first, and is refused only while a command of its lineage is unanswered (AppUnsentFile.tla TakeOver).
+        gate_commands();   // what the last write put in the file
         commands_unkept_ = commands_unkept_ || win_sync_->leave_checkpoint();
         if (!commands_unkept_) return status;
     }
@@ -6243,6 +6254,8 @@ Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& da
             // but wait for the local checkpoint before sending any pending command.
             const auto range = win_sync_->command_checkpoint_range();
             composer_checkpoint_->adopt_persisted_commands({0, range.acked_through});
+        } else if (!composer_checkpoint_) {
+            win_sync_->allow_checkpointed_commands({0, win_sync_->command_checkpoint_range().acked_through});
         }
     } else {
         if (const auto st = window::decode_window_handover(bytes, shell_state); !st.is_ok()) {

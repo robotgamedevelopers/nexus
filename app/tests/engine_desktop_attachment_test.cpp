@@ -192,7 +192,7 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         key(0xFF53);   // an arrow, in bravo's
         desktop.select(alpha_tab);
         require(notice_says(desktop, alpha, "Attachment upload failed"), "it stands through what is no key here");
-        key(0xFF53);
+        key(0xE9);     // any key: a letter with no name of its own
         require(!notice_says(desktop, alpha, "Attachment"), "and goes at the next one");
         require(presses().empty(), "and the AI is no longer shown at work for it");
         const auto& kept = desktop.shell().draft_for_session(alpha);

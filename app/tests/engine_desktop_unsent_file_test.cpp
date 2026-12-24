@@ -9,6 +9,7 @@
 #include "app/sync/session_action.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -191,6 +193,102 @@ void unwritable(const char* repo_root) {
     require(desk.window().flush_composer_checkpoint_for_test().ok() && !says(desk, sid, "is not being saved"), "and is kept again");
 }
 
+// Once the file can be written again it has the commands again: one that had no answer when its window ended is sent by
+// the next.
+void written_again(const char* repo_root) {
+    World w(repo_root);
+    engine::UnifiedServerEngine server(w.config);
+    require(server.open().ok(), "open the server");
+    const fs::path there = w.state.path / "window", away = w.state.path / "window-away";
+    {
+        Desktop desk(server, w.config);
+        const auto sid = show_alpha(desk);
+        fs::rename(there, away);
+        prompt(w, desk, sid, "while it could not");
+        finish(w, desk, server, sid);
+        fs::rename(away, there);
+        // The next write is tried a second after the one that failed: the machine's own time, bounded.
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!fs::exists(w.file()) && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            desk.pump(1);
+        }
+        require(fs::exists(w.file()), "it is written again");
+        desk.pump();
+        desk.link().set_outage(true);
+        require(desk.window().submit_session_prompt(std::to_string(sid), "never answered").is_ok(), "a prompt with no link");
+        for (int i = 0; i < 4; ++i) {
+            require(desk.window().flush_composer_checkpoint_for_test().ok(), "the file has it");
+            (void)desk.window().tick_window_sync();
+        }
+        require(w.times("never answered") == 0, "it has not gone");
+    }
+    Desktop desk(server, w.config);
+    (void)show_alpha(desk);
+    require(desk.pump_until([&] { return w.times("never answered") == 1; }), "the next window sends it");
+    desk.pump();
+    require(w.times("never answered") == 1 && w.times("while it could not") == 1, "each once");
+}
+
+// A command the file has, and no answer yet, when the file can no longer be written and the window is to hand over: it does
+// not hand over under a lineage of its own, which would have the command run by both the next window and one that starts
+// from the file. Once it is answered it does.
+void handed_over_unanswered(const char* repo_root) {
+    World w(repo_root);
+    engine::UnifiedServerEngine server(w.config);
+    require(server.open().ok(), "open the server");
+    const fs::path there = w.state.path / "window", away = w.state.path / "window-away";
+    {
+        Desktop desk(server, w.config);
+        const auto sid = show_alpha(desk);
+        desk.link().set_outage(true);
+        require(desk.window().submit_session_prompt(std::to_string(sid), "only once").is_ok(), "a prompt");
+        require(desk.window().flush_composer_checkpoint_for_test().ok(), "the file has it, and no tick has said so");
+        fs::rename(there, away);
+        desk.shell().draft_for_session(sid).text = "typed since";
+        std::vector<std::uint8_t> handover;
+        require(!desk.window().save_handover(handover).ok(), "it does not hand over yet");
+        desk.link().set_outage(false);
+        require(desk.pump_until([&] { return w.times("only once") == 1 && desk.window_sync()->pending_command_count() == 0; }),
+                "the prompt goes, and is answered");
+        require(desk.window().save_handover(handover).ok(), "then it does");
+        Desktop next(server, w.config, &handover);
+        require(next.shell().draft_for_session(sid).text == "typed since", "with what was typed");
+        finish(w, next, server, sid);
+    }
+    fs::rename(away, there);
+    Desktop desk(server, w.config);
+    const auto sid = show_alpha(desk);
+    prompt(w, desk, sid, "and the next");
+    require(w.times("only once") == 1, "it ran once");
+}
+
+// The next window can neither read the file nor set it aside: what it was handed goes all the same.
+void handed_to_one_without_a_file(const char* repo_root) {
+    World w(repo_root);
+    engine::UnifiedServerEngine server(w.config);
+    require(server.open().ok(), "open the server");
+    const fs::path there = w.state.path / "window";
+    Desktop desk(server, w.config);
+    const auto sid = show_alpha(desk);
+    prompt(w, desk, sid, "answered before");
+    finish(w, desk, server, sid);
+    desk.link().set_outage(true);
+    require(desk.window().submit_session_prompt(std::to_string(sid), "handed on").is_ok(), "a prompt with no link");
+    std::vector<std::uint8_t> handover;
+    require(desk.window().save_handover(handover).ok(), "hand over");
+    write_fixture(w.file(), "damaged since");
+    fs::permissions(there, fs::perms::owner_read | fs::perms::owner_exec);
+    {
+        Desktop next(server, w.config, &handover);
+        const bool sent = next.pump_until([&] { return w.times("handed on") == 1; });
+        fs::permissions(there, fs::perms::owner_all);
+        require(sent, "what was handed on goes");
+        next.pump();
+        require(w.times("handed on") == 1 && w.times("answered before") == 1, "once");
+    }
+}
+
 // Images quoted in several prompts are more than the file holds: a prompt elsewhere goes.
 void over_the_limit(const char* repo_root) {
     World w(repo_root);
@@ -229,6 +327,9 @@ int main(int argc, char** argv) {
         unreadable(argv[1], "a file past 64 MiB", "NCP3", engine::ComposerCheckpoint::kMaxBytes + 1);
         two_bad_files(argv[1]);
         unwritable(argv[1]);
+        written_again(argv[1]);
+        handed_over_unanswered(argv[1]);
+        handed_to_one_without_a_file(argv[1]);
         over_the_limit(argv[1]);
     } catch (const std::exception& e) {
         std::cerr << "app_engine_desktop_unsent_file_test: " << e.what() << "\n";

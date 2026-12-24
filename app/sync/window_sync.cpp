@@ -952,6 +952,13 @@ bool WindowSync::leave_checkpoint() {
     return true;
 }
 
+void WindowSync::rejoin_checkpoint() {
+    std::lock_guard<std::mutex> g(mu_);
+    if (opts_.durable_commands) return;
+    opts_.durable_commands = true;
+    checkpointed_commands_ = {0, acked_cmd_watermark_unlocked()};
+}
+
 Status WindowSync::save_handover(store::Bytes& out, bool include_replica) const {
     std::lock_guard<std::mutex> g(mu_);
     std::vector<SyncCommand> cmds;

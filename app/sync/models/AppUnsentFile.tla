@@ -8,7 +8,8 @@
    and answers one it has had with what it said then. So a window that starts from a file must find in it every number its
    lineage gave out: a command is sent only once the file has it (kept). Where the file cannot be written (broken) that
    would hold every command back for ever. The window then leaves it: once every command that the server may have run, or that the file has, is
-   answered, it takes a lineage that no file has, and what it sends from then on is in none.
+   answered, it takes a lineage that no file has, and what it sends is in none until the file
+   can be written again (Rejoin). A write that says it failed but replaced the file is a write: the writer reads it back.
 
    A window may end at any time (Crash) and the next starts from the file as it is, or hand over to the next (TakeOver);
    answers may be lost with their link (Relink).
@@ -131,6 +132,12 @@ Leave ==
     /\ pend' = [i \in DOMAIN pend |-> [pend[i] EXCEPT !.out = FALSE]]
     /\ UNCHANGED <<last, floor, broken, file, srv, ran, pressed, breaks, crossed>>
 
+(* The file could be written again (without this lineage: Save), and commands wait for it from here on. *)
+Rejoin ==
+    /\ ~kept /\ ~broken /\ file.line # line
+    /\ kept' = TRUE /\ floor' = Acked
+    /\ UNCHANGED <<line, last, pend, broken, file, srv, ran, pressed, lines, breaks, crossed>>
+
 (* The next window, from the file: a lineage of its own where it has none. *)
 Crash ==
     /\ IF file.line = 0
@@ -149,7 +156,7 @@ TakeOver ==
     /\ kept' = TRUE /\ floor' = Acked
     /\ UNCHANGED <<line, last, broken, file, srv, ran, pressed, lines, breaks, crossed>>
 
-Next == Press \/ Send \/ Report \/ Hear \/ Relink \/ Save \/ Break \/ Mend \/ Leave \/ Crash \/ TakeOver
+Next == Press \/ Send \/ Report \/ Hear \/ Relink \/ Save \/ Break \/ Mend \/ Leave \/ Rejoin \/ Crash \/ TakeOver
 
 Spec == Init /\ [][Next]_vars
 

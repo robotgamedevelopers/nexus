@@ -596,6 +596,9 @@ public:
     // server may have run under the present lineage, or that the record has, whose next reader would send it; those go
     // meanwhile. models/AppUnsentFile.tla.
     [[nodiscard]] bool leave_checkpoint();
+    // The record can be written again: from now on a command waits for it as before. It has none of this lineage yet, so
+    // allow_checkpointed_commands follows with the first that is written.
+    void rejoin_checkpoint();
 
     // A shell that already saves rendered state can keep just the command lineage.
     [[nodiscard]] Status save_handover(store::Bytes& out, bool include_replica = true) const;

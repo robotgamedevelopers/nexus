@@ -682,7 +682,7 @@ private:
     sync::CommandCheckpointRange checkpoint_commands_;
     void gate_commands();
     void say_window_notices();
-    bool commands_unkept_ = false;     // this run's commands go without the file (gate_commands)
+    bool commands_unkept_ = false;     // commands go without the file, until it can be written (gate_commands)
     bool said_not_kept_ = false;
     std::vector<std::pair<std::string, std::string>> window_notices_;   // unsent_words.star's function, and its arguments
     bool awaiting_window_handover_ = false;

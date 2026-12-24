@@ -35,7 +35,7 @@ Step(p, r) ==
     CASE r.op = "start" -> r.pressed = 0 /\ r.pend = <<>> /\ r.file.line = 0
       [] r.op = "press" -> /\ r.pressed = p.pressed + 1 /\ r.last = p.last + 1
                            /\ r.file = p.file /\ r.lost = p.lost /\ r.broken = p.broken /\ SameLine(p, r)
-      [] r.op = "save" -> /\ ~p.broken /\ r.line = p.line /\ r.kept = p.kept /\ r.last = p.last /\ r.pressed = p.pressed
+      [] r.op = "save" -> /\ ~p.broken /\ r.line = p.line /\ r.kept /\ r.last = p.last /\ r.pressed = p.pressed
                           /\ r.lost = p.lost
                           /\ r.file = IF p.kept THEN [line |-> p.line, last |-> p.last, pend |-> p.pend]
                                       ELSE [line |-> 0, last |-> 0, pend |-> <<>>]
