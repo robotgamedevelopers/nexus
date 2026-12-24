@@ -90,6 +90,11 @@ if(NEXUS_APP_TESTS OR NEXUS_APP_MODELS)
     add_executable(app_terminal_label_walk tests/terminal_label_walk.cpp)
     target_link_libraries(app_terminal_label_walk PRIVATE nexus_app_terminals)
     target_compile_options(app_terminal_label_walk PRIVATE ${terminals_warnings})
+    foreach(seed 1 2 3)
+        add_test(NAME app_terminal_label_walk_${seed}
+                 COMMAND app_terminal_label_walk ${seed} 1000 ${CMAKE_CURRENT_BINARY_DIR}/label_walk_${seed}.tla)
+        set_tests_properties(app_terminal_label_walk_${seed} PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
     foreach(seed 1 2 3 4)
         add_test(NAME app_terminal_history_walk_${seed}
                  COMMAND app_terminal_history_walk ${seed} 1000 ${CMAKE_CURRENT_BINARY_DIR}/history_walk_${seed}.tla)

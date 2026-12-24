@@ -28,8 +28,14 @@ std::string ssh_host(std::string_view destination);
 
 // The label for an ssh destination: the name of the fleet machine it reaches, or the host as given. A destination
 // reaches a machine when its host, ignoring case and a trailing dot, is the machine's name, `<name>.<tailnet>.ts.net`
-// for any one-label tailnet, or the machine's address. Empty for an empty destination.
+// for any one-label tailnet, or the machine's address. Empty for an empty destination. No control character is in it, and
+// no more than a host's name can have: it is a process's own word, which goes to every window.
 std::string remote_label(std::string_view destination, const std::vector<Machine>& machines);
+
+// Whether the arguments of the foreground group `group` are to be read, the last look having seen `before` and its ssh's
+// label `remote`. A group's are read again at each look until it is the shell itself or ssh: its leader may not have run
+// its program yet, and carries the shell's arguments till then (v1.0.80: src/terminal_watch.h foregroundSettled).
+bool foreground_unsettled(int before, int group, int shell, const std::string& remote);
 
 // How long after an ssh session ends the titles that arrive are still taken as the session's, in seconds. The process
 // is seen gone before the terminal has read the last of its output, which may set a title. A guess, not measured: the

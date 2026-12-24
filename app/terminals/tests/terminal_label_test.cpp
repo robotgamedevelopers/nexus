@@ -208,6 +208,21 @@ void cmdlineGivesTheArguments() {
     CHECK(arguments_of_cmdline("").empty());
 }
 
+// v1.0.80's tests/window/test_terminal_watch.cpp, what is left of it on one thread.
+void argumentsAreReadUntilSettled() {
+    CHECK(foreground_unsettled(10, 11, 10, ""));        // another group
+    CHECK(foreground_unsettled(11, 11, 10, ""));        // the same, whose leader may only now run ssh
+    CHECK(!foreground_unsettled(11, 11, 10, "space"));  // ssh found
+    CHECK(!foreground_unsettled(10, 10, 10, ""));       // the shell at its prompt
+    CHECK(!foreground_unsettled(-1, -1, 10, ""));       // none
+    CHECK(foreground_unsettled(11, 12, 10, "space"));   // one ssh after another
+}
+
+void aHostIsShownPlain() {
+    CHECK(remote_label("nova@a\033]0;b\007\n", {}) == "a]0;b");
+    CHECK(remote_label(std::string(4000, 'x'), {}).size() == 255);
+}
+
 }  // namespace
 
 int main() {
@@ -220,6 +235,8 @@ int main() {
     aTitleSetBeforeTheSessionIsSeenIsNotTheTabs();
     statLineGivesTheTerminalGroup();
     cmdlineGivesTheArguments();
+    argumentsAreReadUntilSettled();
+    aHostIsShownPlain();
     if (failures != 0) return 1;
     std::printf("app_terminal_label_test: ok\n");
     return 0;

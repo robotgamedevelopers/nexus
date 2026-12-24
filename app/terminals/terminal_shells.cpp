@@ -70,6 +70,8 @@ bool gone(platform::Process& p, platform::ExitStatus& status) {
     return !p.poll(ended, status).ok() || ended;
 }
 
+double seconds() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
+
 // A directory a shell can start in.
 bool can_enter(const std::string& path) { return is_directory(path) && ::access(path.c_str(), X_OK) == 0; }
 
@@ -273,18 +275,17 @@ std::string TerminalShells::own_title(const Running& t) const {
     return title.empty() ? launch_.program.substr(launch_.program.rfind('/') + 1) : title;
 }
 
-// Reads what runs in the terminal's foreground, for its title. A group's arguments are read again at each look until it
-// is the shell itself or ssh: its leader may not have run its program yet (v1: src/terminal_watch.h foregroundSettled).
+// Reads what runs in the terminal's foreground, for its title.
 void TerminalShells::watch(Running& t) {
     const int shell = static_cast<int>(t.process->pid());
     const int group = foreground_group(shell);
-    if (!t.looked || group != t.foreground || (group != shell && group >= 0 && t.remote.empty())) {
-        t.remote = remote_label(ssh_destination(process_arguments(group)), launch_.machines);
+    if (!t.looked || foreground_unsettled(t.foreground, group, shell, t.remote)) {
+        t.remote = remote_label(ssh_destination(arguments_of(group, "ssh")), launch_.machines);
     }
     t.looked = true;
     t.foreground = group;
     t.title = own_title(t);
-    t.label.observe(t.remote, t.title, std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
+    t.label.observe(t.remote, t.title, seconds());
     if (t.shown && t.shown->title != t.label.label(t.title)) changed_ = true;
 }
 
@@ -328,9 +329,15 @@ bool TerminalShells::serve() {
                 t.pending.insert(t.pending.end(), answer_.begin(), answer_.end());
             }
             flush(t);
-            if (!exited && own_title(t) != t.title) watch(t);      // whose title it is, told as it comes
+            if (t.process && !exited && own_title(t) != t.title) watch(t);      // whose title it is, told as it comes
         }
         if (exited) {
+            if (t.screen) {
+                // Its foreground went with it: an ssh's name is not left on it (v1: a shell that is gone has no group).
+                t.remote.clear();
+                t.title = own_title(t);
+                t.label.observe({}, t.title, seconds());
+            }
             t.process.reset();
             end(t, ended_code(status.signaled, status.code));
         }
@@ -366,7 +373,8 @@ TerminalRef TerminalShells::view(Running& t) {
     const std::string modes = t.modes.text();
     const std::uint64_t revision = t.screen ? t.screen->revision() : 0;
     const std::string title = t.screen ? t.label.label(own_title(t)) : std::string();
-    if (t.shown && t.shown_revision == revision && t.shown->title == title && t.shown->modes == modes && t.shown->ended == t.ended &&
+    if (t.shown && t.shown_revision == revision && t.shown->title == title &&
+        t.shown->modes == modes && t.shown->ended == t.ended &&
         t.shown->columns == t.columns && t.shown->rows == t.rows) {
         return t.shown;
     }

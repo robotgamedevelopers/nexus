@@ -101,7 +101,16 @@ std::string remote_label(std::string_view destination, const std::vector<Machine
         if (host == name || is_tailnet_name(host, name) || (!m.address.empty() && host == normalized(m.address)))
             return m.name;
     }
-    return given;
+    std::string shown;
+    for (const char c : given) {
+        if (static_cast<unsigned char>(c) >= 0x20 && c != 0x7f && shown.size() < 255)
+            shown += c;
+    }
+    return shown;
+}
+
+bool foreground_unsettled(int before, int group, int shell, const std::string& remote) {
+    return group != before || (group != shell && group >= 0 && remote.empty());
 }
 
 void TabLabel::observe(const std::string& remote, const std::string& title, double time) {
