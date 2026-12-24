@@ -665,15 +665,24 @@ void a_match_in_history_is_waited_for() {
     }
     {
         Rig r;
-        search(r);
+        lines(r.facts, 1, 80);
+        r.tree();
+        r.frame();
         (void)r.input(InputKind::scroll, 200, 150, 900);
-        ++r.focus;
+        r.loading = r.find = true;
+        r.query = "rare";
         r.ask("find_open");
         r.frame();
         const float held = r.top(30);
+        r.said("");
         r.facts.add(1, "a rare word, said now");
         for (int i = 0; i < 5; ++i) r.frame();
+        check(r.said("find_count").find("\"total\":1") != std::string::npos, "what is said now is counted");
         check(std::fabs(r.top(30) - held) < 1.0f, "nor for what is said since the search began");
+        ++r.focus;
+        r.ask("find_open");
+        r.frame();
+        check(r.seen(80), "opened again, the bar goes to it");
     }
 }
 
