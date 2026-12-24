@@ -339,7 +339,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
         if (held && event_error_.empty()) return false;
         if (held) return !rescue_key(c, input);
     }
-    if (!taken && (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {|!taken && !held && (input.kind == InputKind::key_down | input.kind == InputKind::text)) {
+    if (!taken && !held && (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {
         taken = painter_->focused_input(input, c.time_s, events);
     }
     if (!taken) {
