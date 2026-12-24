@@ -788,16 +788,18 @@ int main() {
         }
 
         // A window with no tab: its one line in its own middle, whatever it says.
+        PraxWindow alone(1.0f);
+        check(alone.set_theme(game.must("kit_theme", "[{}]"), error), "its theme: " + error);
         for (const bool ready : {false, true}) {
             const auto made = game.host.call("scripts/views/window_empty.star", "view",
                                              std::string(R"([{"tabs":{"tabs":[]},"link":{"ready":)") + (ready ? "true" : "false") + "}},{}]");
             check(made.ok, "the page of no tab: " + made.error);
             const std::string whole = R"({"kind":"panel","key":"window","width_percent":100,"height_percent":100,"children":)" + made.result_json + "}";
-            if (!window.set_tree(whole, error) || !window.run(20.0, 640.0f, 200.0f, error)) {
+            if (!alone.set_tree(whole, error) || !alone.run(20.0, 640.0f, 200.0f, error)) {
                 check(false, "it is laid out: " + error);
                 return 1;
             }
-            const auto line = window.box("no_tabs_line");
+            const auto line = alone.box("no_tabs_line");
             check(line && std::abs(line->x + line->w / 2.0f - 320.0f) < 1.0f && std::abs(line->y + line->h / 2.0f - 100.0f) < 1.0f &&
                       line->w <= 640.0f, "in the middle: " + (line ? std::to_string(line->x) + ", " + std::to_string(line->y) : "none"));
         }

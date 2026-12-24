@@ -218,7 +218,7 @@ bool present_tick(ci::Session& session, const cp::Handle& connection, cw::Presen
     std::vector<std::uint8_t> expected;
     if (!expect(presenter.readback_presented(actual_width, actual_height, actual).ok(), "read presented pixels") ||
         !expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
-                                              "", sequence, width, height, expected, scale).ok(), "render reference") ||
+                                              "", sequence, width, height, expected, scale, nullptr, true).ok(), "render reference") ||
         !expect(actual_width == width && actual_height == height && actual == expected,
                 "match presented RGBA pixels to rendered frame")) return false;
 
@@ -345,7 +345,7 @@ bool refused_wire(ci::Session& session, const cp::Handle& connection, cw::Presen
     const auto alien = sync::wire::encode_frame(newer, sync::wire::MsgType::DeltaBatch, {});
     std::vector<std::uint8_t> before;
     if (!expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 7, 640, 400,
-                                              before, 1.0f).ok(), "the reference before")) return false;
+                                              before, 1.0f, nullptr, true).ok(), "the reference before")) return false;
     reference_link.inject_server_to_window(sync::kChannelState, nexus::app::store::ByteSpan(alien));
     ci::Message message{};
     message.kind = ci::MessageKind::channel;
@@ -373,7 +373,7 @@ bool refused_wire(ci::Session& session, const cp::Handle& connection, cw::Presen
     std::vector<std::uint8_t> after;
     if (!expect(reference.shell().disconnected_holds(), "its card is up") ||
         !expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 10, 640, 400,
-                                              after, 1.0f).ok() && after != before, "and drawn")) return false;
+                                              after, 1.0f, nullptr, true).ok() && after != before, "and drawn")) return false;
 #endif
     return true;
 }
