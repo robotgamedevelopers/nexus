@@ -293,6 +293,11 @@ Status write_all(const Handle& connection, const void* data, std::size_t size);
 // Refusals: os.
 Status read_some(const Handle& connection, void* data, std::size_t capacity, std::size_t& got);
 Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms);
+// Writes what the connection takes now, and says how much that was; busy when it is nothing. POSIX never waits. Windows
+// writes all of it, waiting up to 5 s: a timed write there does not say how much of it went.
+Status write_some_now(const Handle& connection, const void* data, std::size_t size, std::size_t& wrote);
+// Waits until the connection can be read (or written, where that is asked for), or `timeout_ms` has gone by.
+void wait_ready(const Handle& connection, bool or_written, int timeout_ms);
 Status read_some_timeout(const Handle& connection, void* data, std::size_t capacity, int timeout_ms, std::size_t& got);
 
 // Sends a duplicate of `handle` over the connection: SCM_RIGHTS on POSIX; on Windows the sender stages a private
@@ -301,6 +306,8 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
 // comes, or when the receiver has not taken it 60 s on or the connection closes first. Refusals: invalid (not a valid
 // handle), closed, busy (Windows: the handoff's named objects exist already), os.
 Status send_handle(const Handle& connection, native_handle handle);
+// The same, waiting at most `timeout_ms` for a connection that is full: busy then, and nothing was sent.
+Status send_handle_timeout(const Handle& connection, native_handle handle, int timeout_ms);
 // Receives one handle sent by send_handle; it is the receiver's to close, and never inherited by a child. Refusals:
 // closed (the other end closed first), invalid (the message carried no handle or more than one: every handle it
 // carried is closed), os. Windows: pulls with DuplicateHandle strictly from the peer process's handle table (or the

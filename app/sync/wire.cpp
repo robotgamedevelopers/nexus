@@ -176,51 +176,44 @@ store::Bytes encode_frame(const SyncVersion& ver, MsgType type, store::ByteSpan 
     return out_frame;
 }
 
-Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got) {
+Status pop_frame_at(const std::vector<std::uint8_t>& rx_buf, std::size_t& at, FrameHeader& out_hdr, store::Bytes& out_body,
+                    bool& out_got) {
     out_got = false;
     out_body.clear();
-    if (rx_buf.size() < 8) return Status::ok();
-    std::uint32_t magic = store::get_u32(rx_buf.data());
-    if (magic != kFrameMagic) {
-        rx_buf.clear();
-        return Status::make(Code::Failed, "bad sync frame magic");
-    }
-    std::uint32_t payload_len = store::get_u32(rx_buf.data() + 4);
-    if (payload_len < 19 || payload_len > kMaxFrameBytes) {
-        rx_buf.clear();
-        return Status::make(Code::Failed, "invalid sync frame length");
-    }
-    std::size_t total = 8u + static_cast<std::size_t>(payload_len) + 4u;
-    if (rx_buf.size() < total) return Status::ok();
+    if (at > rx_buf.size() || rx_buf.size() - at < 8) return Status::ok();
+    const std::uint8_t* const begin = rx_buf.data() + at;
+    if (store::get_u32(begin) != kFrameMagic) return Status::make(Code::Failed, "bad sync frame magic");
+    const std::uint32_t payload_len = store::get_u32(begin + 4);
+    if (payload_len < 19 || payload_len > kMaxFrameBytes) return Status::make(Code::Failed, "invalid sync frame length");
+    const std::size_t total = 8u + static_cast<std::size_t>(payload_len) + 4u;
+    if (rx_buf.size() - at < total) return Status::ok();
 
-    store::ByteSpan payload(rx_buf.data() + 8, payload_len);
-    std::uint32_t want_crc = store::get_u32(rx_buf.data() + 8 + payload_len);
-    if (store::crc32c(payload) != want_crc) {
-        rx_buf.clear();
+    store::ByteSpan payload(begin + 8, payload_len);
+    if (store::crc32c(payload) != store::get_u32(begin + 8 + payload_len)) {
         return Status::make(Code::Failed, "sync frame CRC mismatch");
     }
 
     store::Reader r(payload);
-    if (!read_version(r, out_hdr.version)) {
-        rx_buf.clear();
-        return Status::make(Code::Failed, "truncated sync header");
-    }
+    if (!read_version(r, out_hdr.version)) return Status::make(Code::Failed, "truncated sync header");
     const std::uint8_t raw_type = r.u8();
     if (!r.ok() || raw_type < static_cast<std::uint8_t>(MsgType::WindowHello) ||
         raw_type > static_cast<std::uint8_t>(MsgType::HistoryPage)) {
-        rx_buf.clear();
         return Status::make(Code::Failed, "invalid sync message type");
     }
     out_hdr.type = static_cast<MsgType>(raw_type);
-    std::size_t rem = r.remaining();
+    const std::size_t rem = r.remaining();
     out_body.assign(payload.data() + (payload_len - rem), payload.data() + payload_len);
-    if (total == rx_buf.size()) {
-        rx_buf.clear();
-    } else {
-        rx_buf.erase(rx_buf.begin(), rx_buf.begin() + static_cast<std::ptrdiff_t>(total));
-    }
+    at += total;
     out_got = true;
     return Status::ok();
+}
+
+Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got) {
+    std::size_t at = 0;
+    Status s = pop_frame_at(rx_buf, at, out_hdr, out_body, out_got);
+    if (!s.is_ok()) rx_buf.clear();
+    else rx_buf.erase(rx_buf.begin(), rx_buf.begin() + static_cast<std::ptrdiff_t>(at));
+    return s;
 }
 
 store::Bytes encode_window_handover(const SyncVersion& ver, const std::string& client_id, std::uint64_t applied_seq,

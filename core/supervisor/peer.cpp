@@ -11,6 +11,10 @@ namespace {
 constexpr int kStartupHandshakeMs = 5000;
 // How long its hello, or any one message to or from it, may take: a side that does not read holds a send this long.
 constexpr int kMessageTimeoutMs = 2000;
+constexpr std::size_t kMostUnsent = std::size_t(64) << 20;  // twice the largest frame of the sync between the two sides
+// With this much on its way to the server unread, the window is not read: what it sends waits in its own connection, and
+// the server is never ended for it, nor core's heartbeat kept behind it.
+constexpr std::size_t kServerUnread = std::size_t(1) << 20;
 // The longest a drain for a handover is waited on.
 constexpr std::int64_t kHandoverWaitMs = 1000;
 constexpr char kDrainChannel[] = "nexus.runtime.drain";
@@ -178,6 +182,22 @@ void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why, 
     events_.push_back(std::move(ev));
 }
 
+// Core's loop never waits for an application: what a side does not take is kept for it, and one that leaves kMostUnsent
+// unread has stopped reading.
+bool ProcessPeer::post(PairId pair, Side& side, int r, interface::Message m) {
+    if (Status s = side.session->post(side.conn, std::move(m)); s.code == Code::too_long) {
+        return false;   // no frame holds it: nothing was sent, and the side is as it was
+    } else if (!s.ok()) {
+        ended(pair, side, r, s.what);
+        return false;
+    }
+    if (side.session->unsent() > kMostUnsent) {
+        ended(pair, side, r, "it does not read what it is sent");
+        return false;
+    }
+    return true;
+}
+
 void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_drain) {
     for (int r = 0; r < 2; ++r) {
         Side& side = p.sides[r];
@@ -195,11 +215,18 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
             ended(pair, side, r, "", &status);
             continue;
         }
+        if (side.session) {
+            if (Status fs = side.session->flush(side.conn); !fs.ok()) {
+                ended(pair, side, r, fs.what);
+                continue;
+            }
+        }
         Side& sibling = p.sides[1 - r];
         for (int n = 0; n < 32 && side.session; ++n) {
             // A side may send its first channel frame immediately after ready. Leave
             // it in the socket until its sibling can receive it, preserving wire order.
             if (side.ready && !sibling.ready && !sibling.ended) break;
+            if (r == 1 && sibling.session && sibling.session->unsent() > kServerUnread) break;
             interface::Message m{};
             bool got = false;
             const Status ps = side.session->poll_recv(side.conn, m, got);
@@ -263,11 +290,9 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                     side.must_draw = true;  // it takes the frame for shown: the next tick asks for one, not "unchanged"
                 }
             } else if (m.kind == interface::MessageKind::channel &&
-                       m.channel.name.rfind("app.pair.", 0) == 0 && side.ready &&
+                       m.channel.name.rfind("app.pair.sync.", 0) == 0 && side.ready &&
                        sibling.ready && sibling.session && !sibling.handed_over) {
-                if (Status s = sibling.session->send(sibling.conn, m); !s.ok()) {
-                    ended(pair, sibling, 1 - r, s.what);
-                }
+                post(pair, sibling, 1 - r, std::move(m));
             } else if (m.kind == interface::MessageKind::process_request && r == 0 && held_ != nullptr &&
                        !sibling.ended) {
                 handle_process_request(pair, side, m.process_request);
@@ -280,9 +305,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
             interface::Message beat{};
             beat.kind = interface::MessageKind::heartbeat;
             beat.heartbeat = {side_of(r), ++side.round};
-            if (Status s = side.session->send(side.conn, beat); !s.ok()) {
-                ended(pair, side, r, s.what);
-            } else {
+            if (post(pair, side, r, std::move(beat))) {
                 side.last_beat_ms = now;
                 ++side.unanswered;
             }
@@ -341,10 +364,7 @@ Status ProcessPeer::request_pair_handover(PairId pair, std::vector<std::uint8_t>
         interface::Message drain{};
         drain.kind = interface::MessageKind::channel;
         drain.channel = {interface::ChannelOp::data, 1, kDrainChannel, {}, {}};
-        if (Status s = side.session->send(side.conn, drain); !s.ok()) {
-            ended(pair, side, r, s.what);
-            return s;
-        }
+        if (!post(pair, side, r, std::move(drain))) return Status{Code::closed, 0, "handover: the application does not take the request"};
         side.drain_pending = true;
         while (side.drain_pending) {
             pump(pair, p, clock_.now_ms(), true);
@@ -391,11 +411,7 @@ void ProcessPeer::send_frame_tick(PairId pair, std::uint64_t frame_seq) {
                        static_cast<float>(g.height_px) / g.scale, g.scale, 0, g.headroom, g.potential_headroom,
                        g.notch.left, g.notch.top, g.notch.right, g.notch.bottom};
     tick.frame_tick.must_draw = side.must_draw;
-    if (Status s = side.session->send(side.conn, tick); !s.ok()) {
-        ended(pair, side, 1, s.what);
-    } else {
-        ++side.unanswered;
-    }
+    if (post(pair, side, 1, std::move(tick))) ++side.unanswered;
 }
 
 void ProcessPeer::switch_presentation(PairId, std::uint64_t, std::uint64_t) {
@@ -440,9 +456,7 @@ void ProcessPeer::send_input(PairId pair, interface::Message& message) {
     }
     if (!interface::input_for_minor(message, side.session->agreed_minor())) return;
     // An input larger than a frame holds was not sent, and the window goes on without it.
-    if (Status s = side.session->send(side.conn, message); !s.ok() && s.code != Code::too_long) {
-        ended(pair, side, 1, s.what);
-    }
+    (void)post(pair, side, 1, std::move(message));
 }
 
 Status ProcessPeer::send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice,

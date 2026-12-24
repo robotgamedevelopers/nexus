@@ -6,6 +6,7 @@
 //              (zero/oversize/corrupt/truncated), full-duplex threads, handover, channels, processes + lent handles,
 //              frame_tick, surface handle passing, heartbeats, and input events
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
@@ -930,6 +931,102 @@ void func_slice1_aurora_hardening() {
     }
 }
 
+// A peer that reads nothing costs a post no time, whatever has a descriptor with it; all of it comes, in order, once the
+// peer reads. What waits for the connection (send, a descriptor on a full one) waits no longer than it is told.
+void func_post_never_waits() {
+    phase("func_post_never_waits");
+#if !defined(_WIN32)
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point from) { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count(); };
+    platform::Handle a, b;
+    CHECK_OK(platform::local_pair(a, b));
+    Limits limits;
+    limits.io_timeout_ms = 300;
+    Session core(Role::core, limits), app(Role::application, limits);
+    std::thread greet([&] { Hello hello; CHECK_OK(core.accept_hello(a, hello)); });
+    CHECK_OK(app.client_handshake(b, Hello{Side::window, 1, 0, 0, schema_build(), 1, 1}));
+    greet.join();
+    Message ready;
+    ready.kind = MessageKind::ready;
+    ready.ready.side = Side::window;
+    CHECK_OK(app.send(b, ready));
+
+    constexpr int kMessages = 200;
+    auto began = Clock::now();
+    for (int i = 0; i < kMessages; ++i) {
+        Message m;
+        if (i % 3 == 0) {       // a frame, with its surface
+            platform::Handle r, w;
+            CHECK_OK(platform::local_pair(r, w));
+            const std::string mark = "surface " + std::to_string(i);
+            CHECK_OK(platform::write_all(w, mark.data(), mark.size()));
+            m.kind = MessageKind::surface;
+            m.surface.frame_number = static_cast<std::uint64_t>(i);
+            m.surface.width_px = m.surface.height_px = 8;
+            m.surface.stride = 32;
+            m.surface.kind = SurfaceKind::shm;
+            m.handle = std::move(r);
+        } else {
+            m.kind = MessageKind::channel;
+            m.channel = {ChannelOp::data, 9, "echo", {}, std::vector<std::uint8_t>(static_cast<std::size_t>(i) * 331u, static_cast<std::uint8_t>(i))};
+        }
+        CHECK_OK(app.post(b, std::move(m)));
+    }
+    CHECK(ms(began) < 1000);
+    CHECK(app.unsent() > 0);
+    const std::size_t waits = app.unsent();
+    CHECK_OK(app.flush(b));
+    CHECK(app.unsent() == waits);
+
+    // The connection is full: a descriptor waits as long as it is told, and is then not sent.
+    began = Clock::now();
+    CHECK(platform::send_handle_timeout(b, a.get(), 0).code == platform::Code::busy);
+    CHECK(platform::send_handle_timeout(b, a.get(), 100).code == platform::Code::busy);
+    CHECK(ms(began) >= 100 && ms(began) < 1000);
+
+    Message got;
+    bool there = false;
+    CHECK_OK(core.poll_recv(a, got, there));
+    CHECK(there && got.kind == MessageKind::ready);
+    int next = 0;
+    began = Clock::now();
+    while (next < kMessages && ms(began) < 10000) {
+        CHECK_OK(app.flush(b));
+        for (int n = 0; n < 1 + next % 5 && next < kMessages; ++n) {
+            const auto st = core.poll_recv(a, got, there);
+            CHECK_OK(st);
+            if (!st.ok()) return;
+            if (!there) break;
+            if (next % 3 == 0) {
+                const std::string mark = "surface " + std::to_string(next);
+                CHECK(got.kind == MessageKind::surface && got.surface.frame_number == static_cast<std::uint64_t>(next));
+                CHECK(drain(got.handle, mark.size()) == mark);
+            } else {
+                CHECK(got.kind == MessageKind::channel && got.channel.payload.size() == static_cast<std::size_t>(next) * 331u);
+                CHECK(got.channel.payload.empty() || got.channel.payload.back() == static_cast<std::uint8_t>(next));
+            }
+            ++next;
+        }
+    }
+    CHECK(next == kMessages && app.unsent() == 0);
+
+    // send() is the one that waits: what was posted goes before it, and a peer that does not read ends it in time.
+    for (int i = 0; i < 40; ++i) {
+        Message m;
+        m.kind = MessageKind::channel;
+        m.channel = {ChannelOp::data, 9, "echo", {}, std::vector<std::uint8_t>(64u * 1024u, 1)};
+        CHECK_OK(app.post(b, std::move(m)));
+    }
+    Message last;
+    last.kind = MessageKind::channel;
+    last.channel = {ChannelOp::data, 9, "echo", {}, {}};
+    began = Clock::now();
+    CHECK(app.send(b, last).code == platform::Code::busy);
+    CHECK(ms(began) >= 250 && ms(began) < 3000);
+    CHECK(app.phase() == Phase::refused);
+#endif
+}
+
 // The messages whose minor 0 bytes are kept in interface_minor0_bytes.h.
 std::vector<std::pair<const char*, Message>> minor0_messages() {
     std::vector<std::pair<const char*, Message>> all;
@@ -1165,6 +1262,7 @@ int main(int argc, char** argv) {
         func_all_families_and_handles();
         func_handover_keeps_outgoing_session_ready();
         func_slice1_aurora_hardening();
+        func_post_never_waits();
         func_minors_agree();
     }
     return check::finish("interface_test");

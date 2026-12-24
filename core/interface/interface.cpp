@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <limits>
 #include <memory>
 
@@ -471,7 +472,7 @@ Status decode_message(const void* data, std::size_t size, Message& out) {
 
 Session::Session(Role role, Limits limits) : role_(role), limits_(limits) {}
 Session::Session(Session&& o) noexcept
-    : rx_buf_(std::move(o.rx_buf_)), role_(o.role_), limits_(o.limits_), phase_(o.phase_.load()), has_peer_(o.has_peer_.load()),
+    : unsent_(std::move(o.unsent_)), unsent_bytes_(std::exchange(o.unsent_bytes_, 0)), rx_buf_(std::move(o.rx_buf_)), role_(o.role_), limits_(o.limits_), phase_(o.phase_.load()), has_peer_(o.has_peer_.load()),
       hello_sent_(o.hello_sent_.load()), hello_reply_sent_(o.hello_reply_sent_.load()), refusal_sent_(o.refusal_sent_.load()),
       peer_side_(o.peer_side_.load()), peer_hello_(std::move(o.peer_hello_)), hello_count_(o.hello_count_.load()),
       delivered_count_(o.delivered_count_.load()), minor_(o.minor_.load()), send_buf_(std::move(o.send_buf_)), recv_buf_(std::move(o.recv_buf_)), decode_region_(std::move(o.decode_region_)) {
@@ -479,6 +480,7 @@ Session::Session(Session&& o) noexcept
 }
 Session& Session::operator=(Session&& o) noexcept {
     if (this != &o) {
+        unsent_ = std::move(o.unsent_); unsent_bytes_ = std::exchange(o.unsent_bytes_, 0); o.unsent_.clear();
         rx_buf_ = std::move(o.rx_buf_); role_ = o.role_; limits_ = o.limits_;
         phase_.store(o.phase_.load()); has_peer_.store(o.has_peer_.load());
         hello_sent_.store(o.hello_sent_.load()); hello_reply_sent_.store(o.hello_reply_sent_.load()); refusal_sent_.store(o.refusal_sent_.load());
@@ -566,19 +568,22 @@ Status Session::validate_recv(const Message& m) {
     return Status{};
 }
 
-Status Session::send(const Handle& connection, const Message& message) {
-    if (Status s = validate_send(message); !s.ok()) return s;
-    if (Status s = encode_message(message, limits_.max_frame_bytes, send_buf_,
+Status Session::encode_frame(const Message& message, std::vector<std::uint8_t>& out) const {
+    if (Status s = encode_message(message, limits_.max_frame_bytes, out,
                                   message.kind == MessageKind::hello || message.kind == MessageKind::hello_reply ? kInterfaceMinor : agreed_minor()); !s.ok()) return s;
     std::uint8_t header[kHeaderBytes] = {kMagic0, kMagic1, static_cast<std::uint8_t>(message.handle.valid() ? kFlagHandle : 0), 0};
-    write_u32(header + 4, static_cast<std::uint32_t>(send_buf_.size()));
-    auto fail_transport = [&](const Status& s) {
-        phase_.store((s.code == Code::closed) ? Phase::closed : Phase::refused, std::memory_order_release);
-        return s;
-    };
-    if (Status s = write_all_timeout(connection, header, sizeof header, limits_.io_timeout_ms); !s.ok()) return fail_transport(s);
-    if (Status s = write_all_timeout(connection, send_buf_.data(), send_buf_.size(), limits_.io_timeout_ms); !s.ok()) return fail_transport(s);
-    if (message.handle.valid()) { if (Status s = send_handle(connection, message.handle.get()); !s.ok()) return fail_transport(s); }
+    write_u32(header + 4, static_cast<std::uint32_t>(out.size()));
+    out.insert(out.begin(), header, header + kHeaderBytes);
+    return Status{};
+}
+
+Status Session::fail_transport(const Status& s) {
+    phase_.store((s.code == Code::closed) ? Phase::closed : Phase::refused, std::memory_order_release);
+    return s;
+}
+
+// What a message that went (or is on its way, in order) makes of this end.
+void Session::sent(const Message& message) {
     if (role_ == Role::application && message.kind == MessageKind::hello) {
         peer_side_.store(message.hello.side, std::memory_order_release);
         peer_hello_ = message.hello;
@@ -589,6 +594,59 @@ Status Session::send(const Handle& connection, const Message& message) {
     } else if (role_ == Role::core && message.kind == MessageKind::hello_reply) {
         hello_reply_sent_.store(true, std::memory_order_release);
         if (!message.hello_reply.accepted) refusal_sent_.store(true, std::memory_order_release);
+    }
+}
+
+Status Session::send(const Handle& connection, const Message& message) {
+    if (Status s = validate_send(message); !s.ok()) return s;
+    if (Status s = encode_frame(message, send_buf_); !s.ok()) return s;
+    const int wait = limits_.io_timeout_ms;
+    for (; !unsent_.empty(); unsent_.pop_front()) {
+        Unsent& u = unsent_.front();
+        if (Status s = write_all_timeout(connection, u.bytes.data() + u.at, u.bytes.size() - u.at, wait); !s.ok()) return fail_transport(s);
+        unsent_bytes_ -= u.bytes.size() - u.at;
+        u.at = u.bytes.size();
+        if (u.handle.valid()) { if (Status s = platform::send_handle_timeout(connection, u.handle.get(), wait); !s.ok()) return fail_transport(s); }
+    }
+    if (Status s = write_all_timeout(connection, send_buf_.data(), send_buf_.size(), wait); !s.ok()) return fail_transport(s);
+    if (message.handle.valid()) { if (Status s = platform::send_handle_timeout(connection, message.handle.get(), wait); !s.ok()) return fail_transport(s); }
+    sent(message);
+    return Status{};
+}
+
+Status Session::post(const Handle& connection, Message message) {
+    if (Status s = validate_send(message); !s.ok()) return s;
+    Unsent u;
+    if (Status s = encode_frame(message, u.bytes); !s.ok()) return s;
+    u.handle = std::move(message.handle);
+    unsent_bytes_ += u.bytes.size();
+    unsent_.push_back(std::move(u));
+    if (Status s = flush(connection); !s.ok()) return s;
+    sent(message);
+    return Status{};
+}
+
+Status Session::flush(const Handle& connection) {
+    while (!unsent_.empty()) {
+        Unsent& u = unsent_.front();
+        while (u.at < u.bytes.size()) {
+            std::size_t wrote = 0;
+            const Status s = platform::write_some_now(connection, u.bytes.data() + u.at, u.bytes.size() - u.at, wrote);
+            if (s.code == Code::busy) return Status{};
+            if (!s.ok()) return fail_transport(s);
+            u.at += wrote;
+            unsent_bytes_ -= wrote;
+        }
+        if (u.handle.valid()) {
+#if defined(_WIN32)
+            const Status s = platform::send_handle_timeout(connection, u.handle.get(), limits_.io_timeout_ms);
+#else
+            const Status s = platform::send_handle_timeout(connection, u.handle.get(), 0);
+            if (s.code == Code::busy) return Status{};
+#endif
+            if (!s.ok()) return fail_transport(s);
+        }
+        unsent_.pop_front();
     }
     return Status{};
 }

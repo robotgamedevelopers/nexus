@@ -147,13 +147,20 @@ bool check_l6_handover(const fs::path& state) {
     if (!replacement.session.send(replacement.core_end, handover).ok() ||
         !replacement.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
     original.finish();
-    if (original.result != 0) return l6_step_failed(__LINE__);
+    if (original.result != 0) {
+        std::fprintf(stderr, "engine_bridge_test.cpp: the first server ended with %d: %s\n", original.result, original.options.error_buf);
+        return l6_step_failed(__LINE__);
+    }
 
     // A stale frame cannot displace the new writer. A refused candidate
     // must report why the transfer failed and never acknowledge readiness.
     L6Server stale;
     if (!stale.start(cfg, true) || !stale.session.send(stale.core_end, handover).ok() ||
-        stale.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
+        stale.receive(ci::MessageKind::ready, reply)) {
+        std::fprintf(stderr, "engine_bridge_test.cpp: the second server ended with %d: %s; the third: %d %s\n", replacement.result,
+                     replacement.options.error_buf, stale.result, stale.options.error_buf);
+        return l6_step_failed(__LINE__);
+    }
     stale.finish();
     const std::string error = stale.options.error_buf;
     if (stale.result == 0 || error.find("could not adopt writer") == std::string::npos ||

@@ -382,6 +382,8 @@ public:
     void sync_link_ended(sync::ChannelTransport& transport);
     void clear_window_views();
     void pump_sync();
+    // Why the window's sync could not go on at the last pump: its link ends, and this server goes on.
+    std::optional<std::string> take_sync_error() { return std::exchange(sync_error_, std::nullopt); }
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
     // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
@@ -607,6 +609,7 @@ private:
     std::unique_ptr<AiFacts> ai_facts_;
     std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<sync::ServerSync> server_sync_;
+    std::optional<std::string> sync_error_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
 
@@ -747,6 +750,12 @@ public:
 
     sync::Status tick_window_sync();
     void follow_link(double now_sec);   // whether the server is lost, for the window's "Disconnected" card
+    // Whoever runs the link asks after a tick, its own or a frame's, whether the sync could go on with it: why not, once.
+    std::optional<std::string> take_link_error() { return std::exchange(link_error_, std::nullopt); }
+    void link_failed(const std::string& why) { if (!link_error_) link_error_ = why; }
+    // The server's wire and this window's cannot be read by each other: the window says which end to update, and asks no more.
+    bool link_refused() const { return link_status_.code == sync::Code::VersionMismatch; }
+    void link_again();      // there is a new link: the window's sync says hello on it
     void route_input(const core::interface::Input& input);
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
@@ -862,6 +871,9 @@ private:
     std::unique_ptr<sync::WindowSync> win_sync_;
     bool link_heard_ = false;     // this window has had its server's state
     sync::Status link_status_;    // the last tick's
+    std::optional<std::string> link_error_;
+    sync::ChannelTransport* sync_transport_ = nullptr;
+    std::uint64_t sync_link_id_ = 0;    // the connection the window's sync is on
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);

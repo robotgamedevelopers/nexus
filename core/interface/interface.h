@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -231,7 +232,14 @@ public: explicit Session(Role role, Limits limits = Limits{});
     std::uint64_t hello_count() const { return hello_count_.load(std::memory_order_acquire); }
     std::uint64_t delivered_count() const { return delivered_count_.load(std::memory_order_acquire); }
 
+    // Waits for the connection to take it, up to Limits::io_timeout_ms; what post() kept goes first.
     Status send(const platform::Handle& connection, const Message& message);
+    // Never waits (on Windows as write_some_now): what the connection does not take now is kept here, in order, and
+    // flush() sends more of it. A peer that does not read costs the sender no time; how much may wait for it (unsent)
+    // is the sender's to bound.
+    Status post(const platform::Handle& connection, Message message);
+    Status flush(const platform::Handle& connection);
+    std::size_t unsent() const { return unsent_bytes_ + (unsent_.empty() ? 0 : 1); }  // a descriptor alone counts too
     Status recv(const platform::Handle& connection, Message& out);
     Status poll_recv(const platform::Handle& connection, Message& out, bool& ready);
     Status accept_hello(const platform::Handle& connection, Hello& out_hello);
@@ -240,6 +248,16 @@ public: explicit Session(Role role, Limits limits = Limits{});
 private: Status check_limits() const;
     Status validate_send(const Message& message) const;
     Status validate_recv(const Message& message);
+    Status encode_frame(const Message& message, std::vector<std::uint8_t>& out) const;
+    void sent(const Message& message);
+    Status fail_transport(const Status& s);
+    struct Unsent {
+        std::vector<std::uint8_t> bytes;
+        std::size_t at = 0;
+        platform::Handle handle;    // goes after the bytes
+    };
+    std::deque<Unsent> unsent_;
+    std::size_t unsent_bytes_ = 0;
     Status validate_rx_header(std::uint32_t& out_len);
     Status poll_recv_with_timeout(const platform::Handle& connection, Message& out, bool& ready, int handle_timeout_ms);
     std::vector<std::uint8_t> rx_buf_;
