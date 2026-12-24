@@ -154,4 +154,11 @@ Bounded == Frames(s2w) <= Credit
 NeverMute == ~win.mute
 
 Newest == <>[](win.held = ver)
+
+\* The same without fairness, for the larger instance (TLC works out ENABLED of a whole tick for Newest at every state):
+\* where nothing is on the way and neither end has anything to say, no state waits for ever and the newest is held.
+Quiet ==
+    /\ s2w = <<>> /\ w2s = <<>> /\ ~win.due /\ win.ack = 0 /\ srv.heard
+    /\ IF srv.going THEN srv.sent = Min(Size(srv.v), srv.taken + Credit) ELSE srv.shown = ver /\ ~srv.whole
+Settled == Quiet => (~srv.going /\ win.held = ver)
 =============================================================================

@@ -184,8 +184,7 @@ if(NEXUS_APP_MODELS)
 
     # The frames of a state: how far the server goes ahead of what the window has taken, over new links and second hellos.
     app_terminals_tlc(app_terminal_frames_tlc_model AppTerminalFrames AppTerminalFrames.cfg pass)
-    app_terminals_tlc(app_terminal_frames_tlc_model_full AppTerminalFrames AppTerminalFramesFull.cfg pass)
-    set_tests_properties(app_terminal_frames_tlc_model_full PROPERTIES LABELS "model;nightly" TIMEOUT 0)
+    app_terminals_tlc(app_terminal_frames_tlc_more AppTerminalFrames AppTerminalFramesMore.cfg pass)
     set(w witnesses/WAppTerminalFrames)
     app_terminals_tlc(app_terminal_frames_tlc_hello_keeps AppTerminalFrames ${w}HelloKeeps.cfg liveness PROPERTY Newest)
     app_terminals_tlc(app_terminal_frames_tlc_stale_word AppTerminalFrames ${w}StaleWord.cfg invariant PROPERTY Bounded)
