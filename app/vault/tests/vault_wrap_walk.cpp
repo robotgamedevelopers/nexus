@@ -279,9 +279,10 @@ int main(int argc, char** argv) {
         w.record("begin");
         w.context = "wrap";
         w.crashed = false;
-        // Crashes are most telling in the first wrapped open (the migration): two in three there, one in three after.
-        const bool crash = ever_opened ? rnd.below(3) == 0 : rnd.below(3) != 0;
-        w.crash_countdown = crash ? static_cast<int>(1 + rnd.below(14)) : 0;
+        // Crashes are most telling in the first wrapped open (the migration), which a walk has once: nine tries in ten
+        // there, so that it is stopped several times on its way, and one in three after.
+        const bool crash = ever_opened ? rnd.below(3) == 0 : rnd.below(10) != 0;
+        w.crash_countdown = crash ? static_cast<int>(1 + rnd.below(7)) : 0;
         w.fail_after = crash && rnd.below(2) == 0;
         auto v = std::make_unique<VaultStore>(w.root.string(), w.store);
         const Status s = v->load();
