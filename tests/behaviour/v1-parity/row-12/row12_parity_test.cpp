@@ -15,6 +15,7 @@
 #include "json.h"
 #include "memory_loader.h"
 #include "wall_spec.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -30,13 +31,10 @@ using namespace nexus::app::drivers;
 
 namespace {
 
-int g_pass = 0;
-int g_fail = 0;
-
 void report(bool ok, const std::string& part, const std::string& name, const std::string& detail = {}) {
-    (ok ? g_pass : g_fail)++;
-    std::printf("%s  [%s] %s%s%s\n", ok ? "PASS" : "FAIL", part.c_str(), name.c_str(), detail.empty() ? "" : ": ",
-                detail.c_str());
+    v1p::Case c(part);
+    if (CHECK_V1(ok, name + (detail.empty() ? "" : ": ") + detail))
+        std::printf("PASS  [%s] %s%s%s\n", part.c_str(), name.c_str(), detail.empty() ? "" : ": ", detail.c_str());
 }
 
 bool load(const std::string& path, JsonValue& out) {
@@ -62,7 +60,7 @@ std::optional<std::string> env_of(Harness h, const std::string& home, const std:
 
 void grok_mcp_output(const std::string& dir) {
     JsonValue doc;
-    if (!load(dir + "/grok_mcp_output.json", doc)) return report(false, "cap", "fixture grok_mcp_output.json unreadable");
+    SETUP(load(dir + "/grok_mcp_output.json", doc), "fixture grok_mcp_output.json unreadable");
     for (const auto& c : *doc.get("cases")->as_array()) {
         const std::string name = c.get_str("name").value_or("?");
         const std::optional<std::string> answer = c.get_str("NEXUS_TOOL_ANSWER");
@@ -90,7 +88,7 @@ void grok_mcp_output(const std::string& dir) {
 
 void refused_calls(const std::string& dir) {
     JsonValue doc;
-    if (!load(dir + "/refused_calls.json", doc)) return report(false, "refused", "fixture refused_calls.json unreadable");
+    SETUP(load(dir + "/refused_calls.json", doc), "fixture refused_calls.json unreadable");
     for (const auto& c : *doc.get("cases")->as_array()) {
         const std::string name = c.get_str("name").value_or("?");
         const std::optional<std::string> want = c.get_str("log_line");  // null: an allowed call says nothing
@@ -102,7 +100,7 @@ void refused_calls(const std::string& dir) {
 
 void tools_line(const std::string& dir) {
     JsonValue doc;
-    if (!load(dir + "/grok_tools_line.json", doc)) return report(false, "line", "fixture grok_tools_line.json unreadable");
+    SETUP(load(dir + "/grok_tools_line.json", doc), "fixture grok_tools_line.json unreadable");
     const std::string ctx = compose_startup_context(Harness::Grok, "", "", "", true, false);
     for (const auto& m : *doc.get("must_contain")->as_array()) {
         const std::string want = m.as_string() ? *m.as_string() : "";
@@ -112,7 +110,7 @@ void tools_line(const std::string& dir) {
 
 void status_and_landed(const std::string& dir) {
     JsonValue doc;
-    if (!load(dir + "/status_and_landed.json", doc)) return report(false, "status", "fixture status_and_landed.json unreadable");
+    SETUP(load(dir + "/status_and_landed.json", doc), "fixture status_and_landed.json unreadable");
     // No v2 home in app/ for nexus_bus_status status text or friend delivery notes at 2542e007f: every case is owed.
     // When one lands, replace each report below with a call to it.
     const std::string owed = "no v2 home (nexus_bus_status status / friend delivery notes)";
@@ -126,14 +124,12 @@ void status_and_landed(const std::string& dir) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row12");
     const std::string dir = argc > 1 ? argv[1] : ROW12_FIXTURE_DIR;
     grok_mcp_output(dir);
     refused_calls(dir);
     tools_line(dir);
     status_and_landed(dir);
-    std::printf("row 12: %d passed, %d failed\n", g_pass, g_fail);
-    parity_line("v1_parity_row12", g_pass, g_fail);
-    return g_fail == 0 ? 0 : 1;
+    return v1p::finish();
 }
