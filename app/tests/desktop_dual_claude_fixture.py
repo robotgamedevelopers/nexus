@@ -38,7 +38,7 @@ def main():
     if cwd.name != "claude-seat":
         parser.error("fixture must run in the claude-seat project")
 
-    expected_home = cwd.parent.parent / "accounts" / "claude-fixture"
+    expected_home = cwd.parent.parent / "harness" / "claude" / "claude-seat"
     if (Path(os.environ["HOME"]).resolve() != expected_home or
             Path(os.environ["CLAUDE_CONFIG_DIR"]).resolve() != expected_home / ".claude"):
         parser.error("fixture requires the isolated Claude account home")
