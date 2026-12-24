@@ -231,6 +231,10 @@ def header(state, layer = {}):
         "reorderable": reorder == True,
         "height": row_height,
         "grow": True,
+        # An AI's tab has a prompt and a terminal's a shell, which hold the keyboard whatever was clicked: Left and Right
+        # are the caret's there (v1: the prompt takes the focus back every round). Only a dashboard's leaves it to the
+        # strip.
+        "keys": any([tab["id"] == selected and tab.get("kind") == "dashboard" for tab in shown]),
         "tabs": [_tab(tab, i, tab["id"] == selected, tabs, layer) for i, tab in enumerate(shown)],
     }
     return {"kind": "column", "key": "header", "flex": "fixed", "children": [
@@ -285,7 +289,7 @@ def event(state, event, layer = {}):
     if kind == "tab_chosen":
         return [{"do": "select_tab", "id": event["id"]}]
     if kind == "tab_moved":
-        return [{"do": "move_tab", "id": event["id"], "to": event["to"], "strip": event["order"]}]
+        return [{"do": "move_tab", "id": event["id"], "to": event["to"], "strip": event["order"], "select": True}]
     if kind == "strip_end":
         return _strip_end(state.get("tabs", {}), event["key"], layer)
     return []
@@ -323,6 +327,13 @@ def test_tab_view_selects_and_orders():
     if [t["label"]["text"] for t in strip["tabs"]] != ["Ada", "Bo", "Dashboard"]:
         fail("titles are not v1's")
 
+def test_only_a_dashboards_tab_has_the_arrows():
+    tabs = [{"id": "1", "kind": "dashboard", "title": "sprint"}, {"id": "2", "kind": "ai", "ai": "ada"}]
+    for selected, keys in [("1", True), ("2", False), ("", False)]:
+        strip = header({"tabs": tabs, "selected": selected})["children"][0]["children"][0]
+        if strip["keys"] != keys:
+            fail("the arrows are the strip's on a dashboard's tab alone")
+
 def test_palette_overrides_come_last():
     theme = kit_theme({"ui_palette": {"bg1": "#123456"}})
     if theme["palette"]["bg1"] != "#123456":
@@ -333,7 +344,7 @@ def test_strip_events():
     if event(state, {"kind": "tab_chosen", "id": "2"}) != [{"do": "select_tab", "id": "2"}]:
         fail("a tab chosen is selected")
     if event(state, {"kind": "tab_moved", "id": "1", "to": 2, "order": ["1", "2", "3"]}) != [
-        {"do": "move_tab", "id": "1", "to": 2, "strip": ["1", "2", "3"]},
+        {"do": "move_tab", "id": "1", "to": 2, "strip": ["1", "2", "3"], "select": True},
     ]:
         fail("a tab dragged is moved")
     if event(state, {"kind": "strip_end", "key": "left"}) != [{"do": "select_tab", "id": "3"}]:

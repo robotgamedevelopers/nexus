@@ -24,8 +24,8 @@ struct LabelSpec {
     PlaceSpec place;
 
     bool read(Reader& r, const JsonValue& node, const std::string& where);
-    // The label under `parent`; `key` is its key there and the name its box is asked for by, empty for none.
-    PrLayoutNode declare(Frame& f, PrLayoutNode parent, const std::string& key) const;
+    // The label under `parent`; `key` is its key there, 0 for none, and `name` what its box is asked for by.
+    PrLayoutNode declare(Frame& f, PrLayoutNode parent, PrUiKey key, const std::string& name) const;
 };
 
 std::unique_ptr<Element> make_label();

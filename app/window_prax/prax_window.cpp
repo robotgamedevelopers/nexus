@@ -45,6 +45,7 @@ namespace nexus::app::window_prax {
 namespace {
 
 const engine::WindowFacts kNoFacts;
+engine::WindowEdits g_no_edits;   // holds nothing and does nothing
 
 // The kit's palette slots by their names in pr/kit_theme.h.
 PrColor* palette_slot(PrKitPalette& p, std::string_view name) {
@@ -86,6 +87,7 @@ struct PraxWindow::Impl {
     double time_s = 0.0;
     bool themed = false;                                 // a theme has been set: no frame is drawn before one
     bool ran = false;                                    // a tree has been laid out
+    Element* captured = nullptr;                         // the element whose event() took the press being held
     bool stale = false;                                  // the tree in force is newer than the one laid out
     std::string theme_json;                              // the theme in force, as the game wrote it
     std::string ui_family, mono_family, default_family;  // the theme's families name these (PrFontFamily holds a view)
@@ -173,6 +175,7 @@ PraxWindow::PraxWindow(float pixel_ratio) : impl_(std::make_unique<Impl>()) {
     f.images = w.images;
     f.scale = w.ratio;
     f.facts_ = &kNoFacts;
+    f.edits_ = &g_no_edits;
 }
 
 PraxWindow::~PraxWindow() = default;
@@ -293,8 +296,12 @@ bool PraxWindow::read_tree(std::string_view view_json, std::string& error) {
 }
 
 void PraxWindow::commit_tree() {
-    impl_->elements->commit();
-    impl_->stale = true;
+    Impl& w = *impl_;
+    w.elements->commit();
+    w.stale = true;
+    // An element no longer in the tree holds no press.
+    const auto& live = w.elements->elements();
+    if (std::find(live.begin(), live.end(), w.captured) == live.end()) w.captured = nullptr;
 }
 
 void PraxWindow::set_scale(float pixel_ratio) {
@@ -304,6 +311,8 @@ void PraxWindow::set_scale(float pixel_ratio) {
     w.display.pixelRatio = pixel_ratio;
     w.frame->scale = pixel_ratio;
 }
+
+void PraxWindow::set_edits(engine::WindowEdits* edits) { impl_->frame->edits_ = edits != nullptr ? edits : &g_no_edits; }
 
 void PraxWindow::set_facts(const engine::WindowFacts* facts) {
     impl_->frame->facts_ = facts != nullptr ? facts : &kNoFacts;
@@ -386,9 +395,18 @@ bool PraxWindow::offer(const core::interface::Input& input) {
 #else
     w.frame->command_held = (input.modifiers & core::interface::mod::alt) != 0;
 #endif
+    const bool ends = (input.kind == InputKind::pointer_up && input.button == 0) || input.kind == InputKind::pointer_cancel;
+    if (w.captured != nullptr && (ends || input.kind == InputKind::pointer_move)) {
+        Element* const holder = ends ? std::exchange(w.captured, nullptr) : w.captured;
+        (void)holder->event(*w.frame, event);
+        if (w.frame->press_to_kit) w.captured = nullptr;
+        return true;
+    }
     const auto& elements = w.elements->elements();
     for (std::size_t i = elements.size(); i-- > 0;) {
-        if (elements[i]->event(*w.frame, event)) return true;
+        if (!elements[i]->event(*w.frame, event)) continue;
+        if (input.kind == InputKind::pointer_down && input.button == 0) w.captured = elements[i];
+        return true;
     }
     return false;
 }
@@ -411,7 +429,31 @@ bool PraxWindow::take_press_to_kit() { return std::exchange(impl_->frame->press_
 
 std::vector<std::string> PraxWindow::take_events() { return std::exchange(impl_->frame->events_, {}); }
 
-bool PraxWindow::has_keyboard() const { return impl_->ui != nullptr && prUiFocus(impl_->ui) != kPrLayoutNodeNone; }
+bool PraxWindow::keyboard(const core::interface::Input& input) const {
+    const Impl& w = *impl_;
+    PrAppEvent event{};
+    if (!w.ran || prUiFocus(w.ui) == kPrLayoutNodeNone || !prax_event(input, event)) return false;
+    for (const Element* element : w.elements->elements()) {
+        if (element->keyboard(*w.frame, event)) return true;
+    }
+    return false;
+}
+
+engine::WindowOutput PraxWindow::output() const {
+    const Impl& w = *impl_;
+    engine::WindowOutput out;
+    if (!w.ran) return out;
+    const PrAppOutput said = prUiOutput(w.ui);
+    out.cursor = static_cast<std::uint8_t>(said.cursor);
+    out.has_caret = said.hasTextInput;
+    if (out.has_caret) {
+        out.caret_x = said.textInput.left;
+        out.caret_y = said.textInput.top;
+        out.caret_w = said.textInput.right - said.textInput.left;
+        out.caret_h = said.textInput.bottom - said.textInput.top;
+    }
+    return out;
+}
 
 void PraxWindow::blur() {
     if (impl_->ui != nullptr) prUiSetFocus(impl_->ui, kPrLayoutNodeNone);
@@ -428,26 +470,10 @@ bool PraxWindow::wants_frame(double time_s) const {
 
 bool PraxWindow::on_legacy(float x, float y) const {
     const Impl& w = *impl_;
-    if (!w.ran || w.frame->legacy_nodes.empty()) return false;
-    // The topmost node that takes the pointer there, as Prax routes it: one it was told to look through (its own
-    // overlay, which every layer is in, or all that is under such a node) is not it.
-    std::vector<PrLayoutNode> hits(32);
-    const PrLayoutVec at = prLayoutVecFromPx(PrVec2{x, y});
-    const std::uint32_t found = prLayoutTreeHitTest(w.tree, at, hits.data(), static_cast<std::uint32_t>(hits.size()));
-    if (found > hits.size()) {
-        hits.resize(found);
-        (void)prLayoutTreeHitTest(w.tree, at, hits.data(), found);
-    }
-    hits.resize(found);
-    const auto& pages = w.frame->legacy_nodes;
-    for (const PrLayoutNode hit : hits) {
-        if ((prUiFlags(w.ui, hit) & PrUiFlag_Transparent) != 0) continue;
-        bool through = false, page = false;
-        for (PrLayoutNode n = hit; n != kPrLayoutNodeNone; n = prLayoutNodeParent(w.tree, n)) {
-            through = through || (prUiFlags(w.ui, n) & PrUiFlag_SubtreeTransparent) != 0;
-            page = page || std::find(pages.begin(), pages.end(), n) != pages.end();
-        }
-        if (!through) return page;
+    if (!w.ran) return false;
+    const PrLayoutNode top = w.frame->topmost(PrVec2{x, y});
+    for (const PrLayoutNode page : w.frame->legacy_nodes) {
+        if (w.frame->inside(top, page)) return true;
     }
     return false;
 }

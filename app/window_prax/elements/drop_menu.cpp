@@ -170,7 +170,7 @@ public:
             float inset = -1;
             const bool on = !menu_.open() && e.pointer.clicks == 1 &&
                             static_cast<double>(spec_.rows.size()) >= spec_.click_rows && anchor(f, box, inset) &&
-                            box.contains(p.x, p.y);
+                            box.contains(p.x, p.y) && f.over(f.find(spec_.anchor), p);
             return did(f, menu_.press(p.x, p.y, on, layout_), "outside", "click", box, inset);
         }
         case PrAppEventKind_PointerMove: {
@@ -438,7 +438,7 @@ private:
         auto placed = spec_.style;
         if (text_inset_ >= 0) placed.padding_x = text_inset_;
         layout_ = window::layout_drop_menu(anchor_box_, rows_.size(), widest, spec_.em, f.width, placed);
-        const PrLayoutNode layer = element(f, parent, key_of(given_key()));
+        const PrLayoutNode layer = element(f, parent, ui_key());
         place_fixed(f, layer, layout_.menu, spec_.join ? clear() : spec_.fill, spec_.radius);
         f.remember(given_key(), layer);
         if (spec_.join) joined(f, layer);
@@ -453,13 +453,13 @@ private:
             LabelSpec text = spec_.label;
             text.text = window::ellipsize(row.label, layout_.text_max - lights(row) - marks(row),
                                           [&](std::string_view t) { return f.advance(t, role); });
-            const PrLayoutNode words = text.declare(f, node, name + ":label");
+            const PrLayoutNode words = text.declare(f, node, key_of("label"), name + ":label");
             f.restyle_flex(words, [](PrLayoutFlexStyle& flex) { flex.grow = 1; });
             if (!row.shown) continue;
             LabelSpec mark = spec_.label;
             mark.text = spec_.mark;
             if (spec_.mark_ink) mark.ink = spec_.mark_ink;
-            (void)mark.declare(f, node, name + ":mark");
+            (void)mark.declare(f, node, key_of("mark"), name + ":mark");
         }
     }
 

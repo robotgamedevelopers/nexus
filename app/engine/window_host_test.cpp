@@ -49,6 +49,9 @@ public:
     }
     bool paint(const engine::WindowPaint& f, Events& events, std::string&) override {
         ++paints;
+        facts = f.facts;
+        edits = f.edits;
+        if (fails) return false;
         f.rgba->assign(static_cast<std::size_t>(f.width_px) * f.height_px * 4u, 7);
         for (auto& e : says) events.push_back(e);
         says.clear();
@@ -64,20 +67,38 @@ public:
         ++focused;
         return has_keyboard;
     }
-    bool cancel(double, bool) override {
+    bool holds_press() const override { return holds; }
+    void cancel(double, bool) override {
         ++cancels;
-        return false;
+        if (facts != nullptr) seen_in_cancel = facts->version("session_transcript", "10");
+        engine::WindowDraft draft;
+        read_in_cancel = facts != nullptr && facts->draft(10, draft);
+        wrote_in_cancel = edits != nullptr && edits->set_draft(10, draft);
     }
+    void forget() override {
+        ++forgets;
+        shown.clear();
+    }
+    engine::WindowOutput output() const override { return {}; }
     bool wants_frame(double) const override { return false; }
 
     std::string shown;
     Events says;
-    bool takes = false, has_keyboard = false;
+    bool takes = false, has_keyboard = false, holds = false, fails = false;
+    const engine::WindowFacts* facts = nullptr;
+    engine::WindowEdits* edits = nullptr;
+    std::uint64_t seen_in_cancel = 0;
+    bool read_in_cancel = false, wrote_in_cancel = false;
+    int forgets = 0;
     int shows = 0, paints = 0, inputs = 0, focused = 0, cancels = 0;
 };
 
 const char* const kGame = R"STAR(
 def frame(state, layer = {}):
+    if layer.get("unresolved"):
+        fail("the settings layer does not resolve")
+    if layer.get("refused"):
+        return {"theme": {}, "view": {"kind": "refuse"}}
     if state["lock"]["locked"]:
         return {"theme": {}, "view": {"kind": "panel", "key": "locked"}}
     title = state["tabs"]["tabs"][0]["title"]
@@ -93,6 +114,8 @@ def event(state, event, layer = {}):
         return [{"do": "no_such_action"}, {"do": "select_tab", "id": event["id"]}, {"do": "select_tab", "id": "77"}]
     if event["kind"] == "key" and event["chord"] == "Command+T":
         return [{"do": "select_tab", "id": "1"}]
+    if event["kind"] == "where" and state["tabs"]["selected"] == "1":
+        return [{"do": "select_tab", "id": "2"}]
     return []
 
 def with_error(view, error, layer = {}):
@@ -138,8 +161,10 @@ struct Rig {
         t.title = title;
         check(shell.open_tab(t).is_ok(), "a tab opens");
     }
+    std::string layer = "{}";
     WindowHost::Context context() {
         WindowHost::Context c{shell, game};
+        c.layer_json = &layer;
         c.script_error = script_error;
         c.scripts = scripts;
         c.time_s = now;
@@ -256,6 +281,10 @@ void events_and_actions() {
           "the last good window, and why: " + rig.painter->shown);
     rig.painter->says = {R"({"kind":"other"})"};
     check(rig.press() && rig.paint() && !has(rig.painter->shown, " | "), "the line goes with the next event that works");
+    rig.painter->says = {R"({"kind":"broken"})"};
+    check(rig.press() && rig.paint() && has(rig.painter->shown, " | "), "it fails again");
+    rig.compile();
+    check(rig.paint() && !has(rig.painter->shown, " | "), "and the line goes with the script's next edit");
 
     // A key: the elements, then the game's bindings, then the node with the keyboard, then the hand-drawn window.
     rig.painter->takes = false;
@@ -293,11 +322,58 @@ void events_and_actions() {
               rig.shell.tab_strip().active_tab()->session_id == 11,
           "a session of the tab's is shown, and no other");
 
+    // Escape cancels a press the window holds, and no other: a drag of the page's is the page's.
+    rig.painter->takes = false;
+    rig.painter->has_keyboard = false;
+    const int before_escape = rig.painter->cancels;
+    check(!rig.key(27) && rig.painter->cancels == before_escape, "Escape with nothing held goes on, and cancels nothing");
+    rig.painter->holds = true;
+    check(rig.key(27) && rig.painter->cancels == before_escape + 1, "with a press held, it cancels it and goes no further");
+    rig.painter->holds = false;
+
+    // What an element says in the rounds of an input the window does not take still reaches the game.
+    rig.painter->says = {R"({"kind":"pick","id":"2"})"};
+    check(!rig.press() && rig.shell.tab_strip().active_tab_id() == 2, "an event of an input not taken is not lost");
+
+    // Each event of one input meets the state the one before it left.
+    rig.painter->takes = true;
+    rig.painter->says = {R"({"kind":"pick","id":"1"})", R"({"kind":"where"})"};
+    check(rig.press() && rig.shell.tab_strip().active_tab_id() == 2, "the second event saw the first one's tab selected");
+
+    // A frame that failed is the hand-drawn window's, and so is its input.
+    rig.painter->fails = true;
+    check(!rig.paint(), "a frame fails");
+    const int asked_inputs = rig.painter->inputs;
+    check(!rig.press() && rig.painter->inputs == asked_inputs, "and the window takes nothing until it draws again");
+    rig.painter->fails = false;
+    check(rig.paint(), "drawn again");
+
     // A hand-drawn menu has every input.
-    check(rig.shell.open_tab_menu(1, window::TabMenuKind::AccountMenu).is_ok(), "a hand-drawn menu opens");
+    check(rig.shell.open_tab_menu(2, window::TabMenuKind::AccountMenu).is_ok(), "a hand-drawn menu opens");
     const int inputs = rig.painter->inputs;
     check(!rig.press() && !rig.key('q') && rig.painter->inputs == inputs && rig.painter->cancels > 0,
           "with it open, the window takes nothing");
+}
+
+// A setting nothing draws with: refused by the game's Starlark, or by the engine once drawn. The window goes on, with the
+// last layer that drew, and with the state as it is now.
+void bad_settings() {
+    for (const char* bad : {R"({"unresolved":true})", R"({"refused":true})"}) {
+        Rig rig;
+        rig.write(kGame);
+        rig.compile();
+        rig.tab(1, "ada");
+        rig.tab(2, "bo");
+        (void)rig.shell.select_tab(1, 0.0);
+        rig.layer = bad;
+        check(rig.paint() && has(rig.painter->shown, "EDIT ada 1"), std::string("from the start, v1's own settings: ") + bad);
+        rig.layer = "{}";
+        check(rig.paint(), "a good layer");
+        rig.layer = bad;
+        (void)rig.shell.select_tab(2, 0.0);
+        check(rig.paint() && has(rig.painter->shown, "EDIT ada 2"),
+              std::string("the window follows the state all the same: ") + bad + rig.painter->shown);
+    }
 }
 
 void locked() {
@@ -307,7 +383,19 @@ void locked() {
     rig.tab(1, "ada");
     (void)rig.shell.select_tab(1, 0.0);
     check(rig.paint(), "painted unlocked");
+    rig.shell.draft_for_session(10).text = "a secret draft";
+    engine::WindowDraft draft;
+    check(rig.painter->facts->draft(10, draft) && draft.text == "a secret draft", "unlocked, an element reads the draft");
+    draft.text = "typed";
+    draft.caret = 99;
+    check(rig.painter->edits->set_draft(10, draft) && rig.shell.draft_for_session(10).text == "typed" &&
+              rig.shell.draft_for_session(10).caret == 5,
+          "and writes it, its caret held within it");
     rig.shell.client_lock() = window::ClientLock(60.0, true);
+    // The first the painter hears of it is a cancel, on an input: it can read and write nothing any more.
+    check(!rig.press() && rig.painter->cancels > 0 && !rig.painter->read_in_cancel && !rig.painter->wrote_in_cancel &&
+              rig.shell.draft_for_session(10).text == "typed",
+          "a locked window's elements read and write nothing, from the first call on");
     const std::string state = engine::window_state_json(engine::WindowStateInput{rig.shell, nullptr, 10.0f, 10.0f});
     check(has(state, R"("lock":{"locked":true})") && !has(state, "ada") && !has(state, "tabs") && !has(state, "session"),
           "a locked window's state names nothing: " + state);
@@ -322,6 +410,7 @@ void locked() {
     rig.compile();
     std::string why;
     check(!rig.paint(&why) && has(why, "no lock"), "the hand-drawn lock screen is left: " + why);
+    check(rig.painter->forgets == 1 && rig.painter->shown.empty(), "and the painter keeps nothing of the window");
 }
 
 void actions() {
@@ -362,6 +451,7 @@ void actions() {
 int main() {
     still_window();
     failures_keep_the_window();
+    bad_settings();
     events_and_actions();
     locked();
     actions();
