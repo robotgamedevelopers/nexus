@@ -65,7 +65,7 @@ there. Long data (a transcript's text, an image's bytes) is not in it: the eleme
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`, `select`), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `reload_dashboard`, `open_link` (`url`, a web address, in the system's browser), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
+`to`, `strip`, `select`), `arrange_tabs` (`tabs`, every tab as `[id, group]` in order), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `reload_dashboard`, `open_link` (`url`, a web address, in the system's browser), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
 (`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
@@ -127,6 +127,15 @@ still decides the rest. A piece that adds an action to `app/engine/window_action
 there, and its keys follow the rules from then on. `nexus_ui set` takes `tab_navigation` and
 `tab_navigation_wrap`; it still refuses `repeating_keys`, `sounds` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
 
+## Tabs moved between groups
+
+`tab_groups` says which kinds of tab each group holds and, in `accepts_from`, from which other groups it takes one:
+`{"id": "ais", "types": ["ai"], "accepts_from": ["terminals"]}` lets a terminal's tab be dragged, or moved with the
+`tab_reorder` keys, in among the AIs. Shipped, no group takes any. Where the person left the tabs is kept across launches in
+the window's home (`tab-layout.json`), but for a terminal's. Of the tabs only one moved out of its kind's group stays where
+it is when `tab_groups` is edited, and a group that no longer accepts it gives it back.
+`scripts/views/window_layout.star` has the rules.
+
 ## What happens on an edit
 
 The window watches `scripts/`. When a `.star` file changes, the window compiles the whole game again. Pull request
@@ -171,7 +180,8 @@ hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp
 - the clock at the row's end, which gives a wide selected tab its room in a narrow window;
 - no dot for work or unread messages, as v1's strip has none (work shows in the knight rider bar);
 - the session menu, which a click on the selected tab or Command-Up and Down opens, one shape with its tab;
-- a drag stays within its group (dashboards, AIs, terminals): a move out of it is refused, and Escape cancels a drag;
+- a drag stays within its group (shipped: dashboards, AIs, terminals) but for a group that accepts it (below), and Escape
+  cancels a drag;
 - the line under it, across the window (v1's `TabDivider`);
 - its theme: palette and text roles, with letter spacing and the `ui_fonts` families.
 
@@ -184,15 +194,17 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - the overlay's faded `bg0` (`overlay_opacity`);
 - the prompt's selection colour (`textSelection` keeps the palette's);
 - the selected pill's HDR lift (only SDR);
-- the camera housing's place, which the Mac window does not measure yet, and the name of the account for the control
-  under the selected tab (`centered_account_menu` false), which the state does not carry yet: the header draws both;
+- the camera housing's place, which the Mac window does not measure yet: the header draws it;
+- the account under the selected tab (`centered_account_menu` false) is named, but a click on it opens no picker yet (the
+  action `account_picker` is refused, with a line in the log), and an account the session picks by itself is not said to
+  be ("Account · auto (name)"): the state has no such mark;
 - of a dashboard's page: a link opens nothing until the window has an opener for the system's browser; its fields have no
   clipboard (core owns the window); the text zoom; staying as it was drawn while the window says it is disconnected;
   the link's own line under a page that failed; suspending it behind a hidden overlay when
   `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches; and,
   when the dashboard that shows leaves the server's list, going back to the tab selected before it (its neighbour is
   shown);
-- moving a tab into another group (`tab_groups` `accepts_from`), and tabs of a fork's own types (v1's
+- tabs of a fork's own types (v1's
   `src/native_tabs.*`);
 - a closed terminal kept for a while and brought back (v1's `src/terminal_undo.h`), and a terminal's title through an ssh
   session: with the terminals (row 4.19);

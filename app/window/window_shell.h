@@ -233,6 +233,9 @@ public:
     const SessionMenuOverlay& session_menu() const noexcept { return session_menu_overlay_; }
     DashboardPageAsks& dashboard_page() noexcept { return dashboard_page_; }
     const DashboardPageAsks& dashboard_page() const noexcept { return dashboard_page_; }
+    // Every tab's place, once one was moved into another group (app/engine/tab_layout.h); empty until then.
+    std::vector<TabPlace>& tab_places() noexcept { return tab_places_; }
+    const std::vector<TabPlace>& tab_places() const noexcept { return tab_places_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
@@ -382,6 +385,7 @@ private:
     std::uint64_t prompt_drag_session_ = 0;
     std::uint32_t prompt_drag_widget_ = kInvalidNode;
 
+    std::vector<TabPlace> tab_places_;
     std::map<std::uint64_t, KnightRiderBar> cursors_;
     std::map<std::uint64_t, PressedPrompts> pressed_;
     std::map<std::uint64_t, std::uint64_t> nudges_;

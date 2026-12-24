@@ -55,7 +55,9 @@ std::string clock(const WindowStateInput& in);      // {"weekday" (Sunday 0), "d
 std::string lock(const WindowStateInput& in);       // {"locked"}, and while it is {"prompting", "reason", "detail"}
 std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}; a
-                                                    // server's dashboard has its "url" and "profile" too
+                                                    // server's dashboard has its "url" and "profile" too, the selected
+                                                    // AI's "account": {"label", "auto"}; "layout": [[id, group]] once
+                                                    // the person moved a tab into another group
 std::string dashboard(const WindowStateInput& in);  // {"home", "reload"}: how often each was asked (app/window/dashboard_page.h)
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "credits":
                                                     // {"account", "resets"} while it is out of them}, {} for none

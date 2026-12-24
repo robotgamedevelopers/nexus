@@ -320,6 +320,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/broker_walled_run.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
+        engine/tab_layout.h
         engine/tab_order.h
         engine/dashboard_tabs.h
         engine/dashboard_tabs.cpp
@@ -844,6 +845,14 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_window_kept_key_walk engine/window_kept_key_walk.cpp)
         target_include_directories(app_engine_window_kept_key_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_window_kept_key_walk PRIVATE ${app_warnings})
+        add_executable(app_engine_window_layout_parity_test engine/window_layout_parity_test.cpp)
+        target_link_libraries(app_engine_window_layout_parity_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_layout_parity_test PRIVATE ${app_warnings})
+        # Its `close` case needs the strip's history of shown tabs: registered where that is, with the dashboards' pages.
+        add_test(NAME app_engine_window_layout_drop COMMAND app_engine_window_layout_parity_test drop
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")   # the scripts are read there, as they are now
+        set_tests_properties(app_engine_window_layout_drop PROPERTIES LABELS "unit" TIMEOUT 30)
+
         add_executable(app_engine_window_press_walk engine/window_press_walk.cpp)
         target_include_directories(app_engine_window_press_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_window_press_walk PRIVATE ${app_warnings})
@@ -851,6 +860,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_tab_order_walk engine/tab_order_walk.cpp)
         target_link_libraries(app_engine_tab_order_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_tab_order_walk PRIVATE ${app_warnings})
+        # And the places of all of them (app/engine/models/EngineTabLayoutTrace.tla).
+        add_executable(app_engine_tab_layout_walk engine/tab_layout_walk.cpp)
+        target_link_libraries(app_engine_tab_layout_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_tab_layout_walk PRIVATE ${app_warnings})
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
@@ -1639,6 +1652,18 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_window_kept_key_trace_bad EngineWindowKeptKeyTrace EngineWindowKeptKeyTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_window_kept_key_walk DATA EngineWindowKeptKeyTraceData SEED 1 STEPS 20 FAULTY held)
+            engine_tlc(app_engine_tlc_tab_layout EngineTabLayout EngineTabLayout.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_tab_layout_close_forgets EngineTabLayout witnesses/WEngineTabLayoutCloseForgets.cfg
+                       invariant PROPERTY PlacesStand NODEADLOCK)
+            engine_tlc(app_engine_tlc_tab_layout_passing EngineTabLayout witnesses/WEngineTabLayoutPassing.cfg
+                       invariant PROPERTY OfThisLaunch NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_tab_layout_trace_${seed} EngineTabLayoutTrace EngineTabLayoutTrace.cfg pass NODEADLOCK
+                           WALK app_engine_tab_layout_walk DATA EngineTabLayoutTraceData SEED ${seed} STEPS 200)
+            endforeach()
+            engine_tlc(app_engine_tlc_tab_layout_trace_bad EngineTabLayoutTrace EngineTabLayoutTrace.cfg
+                       invariant PROPERTY Matches NODEADLOCK
+                       WALK app_engine_tab_layout_walk DATA EngineTabLayoutTraceData SEED 1 STEPS 60 FAULTY unread)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)

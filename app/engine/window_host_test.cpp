@@ -711,6 +711,26 @@ void actions() {
     check(r.done == 1 && order() == "1342", "a tab moves to the end of its strip: " + order());
     r = engine::run_window_actions(context, R"([{"do":"move_tab","id":"2","to":0,"strip":["1","3","4","2"]}])");
     check(r.done == 0 && r.refused.size() == 1 && order() == "1342", "never out of its group: " + order());
+    // Every tab placed, each in a group: kept as given, and the strip's own order within each kind with it.
+    const auto layout = [&] {
+        std::string out;
+        for (const auto& place : shell.tab_places()) out += place.key + "=" + place.group + " ";
+        return out;
+    };
+    for (const char* bad : {R"([{"do":"arrange_tabs"}])", R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["3","a"]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["4",7]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["9","a"]]}])"}) {
+        r = engine::run_window_actions(context, bad);
+        check(r.refused.size() == 1 && layout().empty() && order() == "1342", std::string("refused: ") + bad);
+    }
+    r = engine::run_window_actions(context, R"([{"do":"arrange_tabs","tabs":[["2","chat"],["1",""],["4",""],["3","ais"]]}])");
+    check(r.done == 1 && layout() == "ai:t2=chat dashboard:t1= ai:t4= ai:t3=ais " && order() == "1243",
+          "arranged: " + layout() + order());
+    const auto state = engine::window_state_json(engine::WindowStateInput{shell});
+    check(has(state, R"("layout":[["2","chat"],["1",""],["4",""],["3","ais"]])"), "and in the state: " + state);
+    shell.tab_places().clear();
+
     for (const char* bad : {R"([{"do":"move_tab","id":"2","to":-1,"strip":["1"]}])", R"([{"do":"move_tab","id":"2"}])",
                             R"([{"do":"move_tab","id":"2","to":9,"strip":["3"]}])", R"([{"do":"select_tab","id":3}])",
                             R"([{"do":"select_tab","id":"3x"}])", R"([{"do":7}])", R"([7])", R"([{}])"}) {
