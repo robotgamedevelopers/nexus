@@ -252,6 +252,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
 McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),
+      house_(config_),
       tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge, config_.timer_port != nullptr,
                                         config_.board_host != nullptr,
                                         config_.peer_bus_host != nullptr || config_.session_tools != nullptr)) {
@@ -262,6 +263,7 @@ McpServer::McpServer(BrokerConfig config)
     if (config_.duty_host != nullptr) {
         tools_.push_back(make_tool("nexus_duty", "Your presence, which only you set (docs/coming-back.md). on: work comes as always. available: messages come and wake you when idle, but never into a turn you are in. off: other AIs' messages wait, held by nexus, and their senders are told; the person's prompts still come. Coming back from off answers with your return summary. With no state, says your presence. until and note are what others see.", R"({"type":"object","properties":{"state":{"type":"string","enum":["on","available","off"]},"until":{"type":"string","pattern":"^(?:\\+[1-9][0-9]{0,5}[mh]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$"},"note":{"type":"string","minLength":1,"maxLength":200}},"additionalProperties":false})"));
     }
+    house_.append(tools_);
     if (config_.scrub_callback) default_redactor_.set_scrubber(config_.scrub_callback);
     if (config_.starlark_hook != nullptr) default_policy_.set_hook(config_.starlark_hook);
     auto reg = [&](const std::string& s) {
@@ -562,6 +564,29 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         };
         if (config_.async_tool_call(caller, tool_name, tool_args, std::move(answer))) return {};
         reply = std::move(*shared_reply);
+    }
+
+    const bool house_tool = tool_name == "nexus_asked" || tool_name == "nexus_rough_edge";
+    if (house_tool || (tool_name == "nexus_source" && !house_.source().dir.empty())) {
+        std::string action;
+        tool_args.get_string("action", action);
+        const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, action, "", false, tool_args});
+        if (!decision.allowed) {
+            return make_tool_response(id, tool_name, BrokerInfraResult{false, true, decision.reason, decision.capability,
+                                                                       "", action, decision.domain, {}}, caller, start_ms);
+        }
+        if (house_tool) return make_tool_response(id, tool_name, house_.call(caller, tool_name, tool_args), caller, start_ms);
+        auto work = [source = house_.source(), args = tool_args](const std::atomic<bool>& stop) {
+            return source_call(source, args, stop);
+        };
+        if (config_.run_off_loop && reply) {
+            auto shared_reply = std::make_shared<Reply>(std::move(reply));
+            auto answer = [this, caller, tool_name, request_id = *id, start_ms, shared_reply](const BrokerInfraResult& done) {
+                (*shared_reply)(make_tool_response(&request_id, tool_name, done, caller, start_ms));
+            };
+            if (config_.run_off_loop(caller, tool_name, work, std::move(answer))) return {};
+        }
+        return make_tool_response(id, tool_name, work(std::atomic<bool>{false}), caller, start_ms);
     }
 
     BrokerInfraResult result;

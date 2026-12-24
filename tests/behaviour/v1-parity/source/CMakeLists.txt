@@ -1,8 +1,6 @@
 # v1 parity, nexus_source: v2's MCP surface answered against v1's behaviour (source_parity_test.cpp).
 # Wired from the top-level CMakeLists.txt's UNIFIED block, after add_subdirectory(app):
 #     add_subdirectory(tests/behaviour/v1-parity/source)
-# Expected to fail on v2 until nexus_source is ported (label v1-parity, so per-commit CI can leave it out with
-# -LE v1-parity until then).
 if(NOT TARGET nexus_app_broker)
     message(FATAL_ERROR "v1-parity source: nexus_app_broker is required")
 endif()

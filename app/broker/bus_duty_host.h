@@ -91,7 +91,7 @@ inline std::string v1_stage_line(const bus::BusState& st, const bus::BusMessage&
     return "UNKNOWN";
 }
 
-// Session "0" is the unbound seat (row 1.3). Any other id must be a live session of this caller.
+// Session "0" came over no session's endpoint. Any other id must be a live session of this caller.
 inline std::optional<DutyAnswer> bus_session_gate(const CallerContext& caller, const bus::BusState& st,
                                                  std::uint64_t session) {
     if (caller.session_id == "0") return DutyAnswer{false, kSeatUnbound};

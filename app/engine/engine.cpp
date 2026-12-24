@@ -2395,14 +2395,12 @@ Status UnifiedServerEngine::open_components(
         return true;
     };
 
-    bcfg.async_tool_call = [this](const broker::CallerContext& caller,
-                                  const std::string& tool_name,
-                                  const broker::JsonValue& args,
+    // One tool call as an async job: `plan` runs off the loop, and `answer` is given its result on it.
+    auto submit_tool_job = [this](const broker::CallerContext& caller, const std::string& tool_name,
+                                  std::optional<AsyncMcpToolPlan> plan,
                                   broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
         const auto jobs = shared_async_jobs();
-        if (!async_mcp_planner_ || !jobs) return false;
-        auto plan = async_mcp_planner_(caller, tool_name, args);
-        if (!plan || !plan->work) return false;
+        if (!jobs || !plan || !plan->work) return false;
         if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
             jobs->on_ai_stopped(caller.ai_name);
         }
@@ -2467,13 +2465,27 @@ Status UnifiedServerEngine::open_components(
         return true;
     };
 
+    bcfg.async_tool_call = [this, submit_tool_job](const broker::CallerContext& caller, const std::string& tool_name,
+                                                   const broker::JsonValue& args,
+                                                   broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        if (!async_mcp_planner_ || !shared_async_jobs()) return false;
+        return submit_tool_job(caller, tool_name, async_mcp_planner_(caller, tool_name, args), std::move(answer));
+    };
+    bcfg.run_off_loop = [submit_tool_job](const broker::CallerContext& caller, const std::string& tool_name,
+                                          broker::BrokerConfig::ToolWork work,
+                                          broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        AsyncMcpToolPlan plan;
+        plan.work = std::move(work);
+        return submit_tool_job(caller, tool_name, std::move(plan), std::move(answer));
+    };
+    configure_house(bcfg);
+
     auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
     bcfg.duty_host = duty.get();
     bcfg.peer_bus_host = duty.get();
     duty_host_ = std::move(duty);
-    // start and restart are not served here. They land with #2144, once a person-stopped AI stays
-    // stopped and any other stop ends. Empty callbacks answer that; this tool does not call admin_start
-    // or restart_driver.
+    // start and restart are not served yet: with no callback the tool says so, and never calls admin_start or
+    // restart_driver, which do not keep the person's stop as v1's adminRestart does.
     session_tools_ = std::make_unique<broker::BusSessionTools>(
         *bus_,
         [this](std::uint64_t id) -> std::optional<std::pair<std::string, std::string>> {
@@ -3381,6 +3393,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     }
     (void)announce_bus_set_aside();
     std::size_t progressed = pump_seat_endpoints();
+    progressed += pass_house(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;
@@ -6300,6 +6313,9 @@ int run_unified_l6_side(
         const char* env_nova = std::getenv("NEXUS_NOVA_BIN_DIR");
         if (env_nova && env_nova[0] != '\0') cfg.nova_bin_dir = env_nova;
     }
+    // The core names the running build's folder and id (core/supervisor/cli_main.cpp run_app_host).
+    if (const char* dir = std::getenv("NEXUS_APP_DIR"); cfg.app_dir.empty() && dir != nullptr) cfg.app_dir = dir;
+    if (const char* id = std::getenv("NEXUS_APP_BUILD_ID"); cfg.build_id.empty() && id != nullptr) cfg.build_id = id;
     if (cfg.login_home.empty()) {
         // Row 1.16: the person's login home, as v1's server took it (its HOME), for each AI's memory and home root.
         const char* env_home = std::getenv("HOME");

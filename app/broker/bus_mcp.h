@@ -14,12 +14,12 @@ namespace nexus::app::broker {
 
 inline constexpr const char* kNativeBusMissing = "The native bus is not connected.";
 inline constexpr const char* kPresenceMissing = "The presence store is not connected.";
-// start and restart are not served on this tool. They land with #2144, once a person-stopped
-// AI stays stopped and any other stop ends. Both actions say so, whether or not a session manager is connected.
+// start and restart: v1's keep the person's stop, end any other and tell the AI (src/server/drivers.cpp adminStart,
+// adminRestart). Until this server has that, both say who can do it.
 inline constexpr const char* kSessionStartMissing =
-    "restart and start are not served yet. They land with #2144, once a person-stopped AI stays stopped and any other stop ends.";
-inline constexpr const char* kSessionRestartMissing =
-    "restart and start are not served yet. They land with #2144, once a person-stopped AI stays stopped and any other stop ends.";
+    "This nexus server does not start or restart an AI's driver for another AI yet: ask the person, whose /restart in "
+    "that AI's tab does it.";
+inline constexpr const char* kSessionRestartMissing = kSessionStartMissing;
 inline constexpr const char* kAllTabsNotServed = "Sending to every tab of an AI is not served yet.";
 inline constexpr const char* kBodyNeedsText = "The message needs nonempty UTF-8 text.";
 inline constexpr const char* kBodyPromptLimit = "The message exceeds this nexus server's prompt limit.";
@@ -33,7 +33,7 @@ inline constexpr const char* kArrayToRefusal =
 inline constexpr const char* kIdentityRefusal =
     "Identity comes from the connection, never from a request field.";
 
-// name and show sessions. start and restart answer that they are not served yet (#2144).
+// name and show sessions. start and restart answer that they are not served yet.
 class SessionToolsHost {
 public:
     virtual ~SessionToolsHost() = default;

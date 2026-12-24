@@ -1661,6 +1661,9 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
                 query.action == "name" || query.action == "show sessions")) {
         dec.capability = "bus.native." + query.action;
         dec.allowed = true;
+    } else if (query.tool == "nexus_asked" || query.tool == "nexus_rough_edge" || query.tool == "nexus_source") {
+        dec.capability = query.tool.substr(6) + (query.action.empty() ? "" : "." + query.action);
+        dec.allowed = true;
     } else if (query.tool == "nexus_tools") {
         // Catalog and manuals from assets compiled into this binary. Not a host-bridge success line.
         // plan, check and probe are refused: this build does not run a program.

@@ -1,0 +1,17 @@
+{
+  "about": "v2 refuses an ai field as caller spoofing before the house unknown-field sentence.",
+  "overrides": [
+    {
+      "case": "refused-before-sent",
+      "reason": "v2 refuses an ai field as caller spoofing before the house unknown-field sentence. Identity stays the connection. account is exempt only on nexus_ask_secret.",
+      "patch": {
+        "v2_steps": {
+          "3": {
+            "isError": true,
+            "text": "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session"
+          }
+        }
+      }
+    }
+  ]
+}

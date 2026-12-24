@@ -73,8 +73,8 @@ inline constexpr const char* kDutyNoteRefusal = "Give the note as one line of at
 // The Claude driver's (drivers/claude/src/bus-sender.ts): v2's MCP server is the layer that refuses it now.
 inline constexpr const char* kDutyNoStateRefusal = "Give until and note with a state.";
 inline constexpr const char* kDutyCallerRefusal = "Ask from a configured nexus AI's conversation.";
-// The engine still pins the tool caller at session 0 (row 1.3 binds a call to its tab).
-inline constexpr const char* kSeatUnbound = "This server does not yet bind a tool call to its tab.";
+// Session 0 is a call that came over no session's endpoint (seat_endpoints.h binds the rest).
+inline constexpr const char* kSeatUnbound = "This call came from no open session, so it has no mail and can send none.";
 inline constexpr const char* kSessionNotCallers = "This session is not this AI's.";
 
 // The checks, in v1's order: the schema's (unknown keys, strings), until or note without a state (the driver's), the

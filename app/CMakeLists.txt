@@ -85,6 +85,13 @@ add_library(nexus_app_broker STATIC
     broker/social_services.cpp
     broker/status_tools.h
     broker/status_tools.cpp
+    broker/house.h
+    broker/house.cpp
+    broker/house_tools.h
+    broker/house_tools.cpp
+    broker/line_regex.h
+    broker/line_regex.cpp
+    broker/source_tool.cpp
     broker/toolkit.h
     broker/toolkit.cpp
     broker/timer_tools.h
@@ -100,7 +107,7 @@ add_library(nexus_app_broker STATIC
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
+target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform nexus_core_crypto)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
 set(nexus_toolkit_assets_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tools/toolkit/assets")
 if(NOT EXISTS "${nexus_toolkit_assets_dir}/ports.json"
@@ -811,7 +818,7 @@ if(NEXUS_UNIFIED_ENGINE)
         # engine_tools: nexus_health, nexus_version, nexus_tools, the bus tools and the house's tools from a caller's own
         # session through the engine. swap_tools: a driver held across a live swap keeps its nexus tools
         # (docs/design/swap-held-driver-tools.md), expected to fail until that fix.
-        foreach(name engine_swap_tools)
+        foreach(name engine_tools engine_swap_tools)
             add_executable(app_${name}_test tests/${name}_test.cpp)
             target_link_libraries(app_${name}_test PRIVATE nexus_app_engine)
             target_include_directories(app_${name}_test PRIVATE

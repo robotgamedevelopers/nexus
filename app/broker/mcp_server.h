@@ -1,6 +1,7 @@
 // nexus application, layer A7: native C++17 MCP JSON-RPC 2.0 server, registry, caller binding, redaction, and audit.
 #pragma once
 
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <map>
@@ -14,6 +15,7 @@
 #include "app/broker/duty_tool.h"
 #include "app/broker/bus_mcp.h"
 #include "app/broker/board_tools.h"
+#include "app/broker/house_tools.h"
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
@@ -69,7 +71,16 @@ struct BrokerConfig {
     // Optional off-loop tool dispatcher. Returns true when accepted for deferred completion on the broker's owner
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
+    // Runs `work` off the owner's loop and answers as async_tool_call does. Unset or false: the call runs at once.
+    using ToolWork = std::function<BrokerInfraResult(const std::atomic<bool>& stop)>;
+    std::function<bool(const CallerContext&, const std::string&, ToolWork, AsyncToolAnswer)> run_off_loop;
     ClockMsFn clock_ms;
+    // nexus_asked and nexus_rough_edge keep their files here (v1's <server dir>/house). Empty: no house, and they say so.
+    std::string house_dir;
+    house::Source house_running;         // what the running build's source says: the edges it fixes, its roadmap rows
+    std::uint64_t asked_every_days = 0;  // days between rounds of the three questions; 0: never (v1's default)
+    // nexus_source reads this folder; empty: the running build holds no source, and the tool is not offered.
+    std::string source_dir, source_build, source_version;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
     std::string presented_auth_token;
@@ -82,6 +93,7 @@ public:
 
     const std::vector<ToolSpec>& tools() const { return tools_; }
     OwnedWorkLedger& ledger() { return ledger_; }
+    HouseTools& house() { return house_; }
     const MemoryAuditSink& default_audit() const { return default_audit_; }
     const SecretRedactor& redactor() const;
     // The directory this server was built with (read-only): what its tools check callers against.
@@ -118,6 +130,7 @@ private:
     DefaultSecretRedactor default_redactor_;
     MemoryAuditSink default_audit_;
     OwnedWorkLedger ledger_;
+    HouseTools house_;
     std::vector<ToolSpec> tools_;
     std::mutex id_mu_;
     std::map<std::string, SessionIdWindow> seen_ids_by_session_;
