@@ -135,8 +135,10 @@ StartOwed(t, starts) ==
     ELSE IF ~t.seen THEN [t EXCEPT !.seen = TRUE]
     ELSE LET due == t.queue # <<>> /\ ~t.held /\ ~t.stopped IN
          IF ~due /\ ~(Fault = "startsstopped" /\ t.queue # <<>> /\ ~t.held) THEN [t EXCEPT !.owed = FALSE]
-         ELSE IF Fault = "neverstarts" THEN [t EXCEPT !.missed = t.missed \/ starts]
-         ELSE Drain([t EXCEPT !.down = FALSE], starts)
+         ELSE IF Fault = "neverstarts" THEN t
+         ELSE LET d == Drain([t EXCEPT !.down = FALSE], starts) IN
+              \* A start that fails leaves the session down, and the last one says so.
+              IF d.alive THEN d ELSE [d EXCEPT !.down = TRUE, !.err = d.err \/ d.held]
 
 \* The driver has gone, and what ran in it.
 Gone(t) == [t EXCEPT !.alive = FALSE, !.ending = FALSE, !.endLeft = 0, !.turn = "none", !.kids = FALSE,
@@ -153,10 +155,14 @@ Polled(t0, starts) ==
     LET t == Forgot(t0) IN
     IF Due(t) THEN LET r == Recover(t) IN IF r.alive THEN Drain(r, starts) ELSE StartOwed(r, starts)
     ELSE IF ~t.alive THEN StartOwed(t, starts)
-    ELSE IF t.ending THEN IF t.endLeft = 0 THEN Drain(Gone(t), starts) ELSE t
+    ELSE IF t.ending THEN IF t.endLeft = 0 THEN StartOwed(Gone(t), starts) ELSE t
     ELSE IF t.turn # "none" /\ t.stopping /\ t.stopLeft = 0 /\ Fault # "hungstop" THEN Gone(t)
     ELSE Drain(t, starts)
-Poll(n, starts) == s' = Polled(Aged(s, n), starts)
+\* missed is judged by what came of the poll, not by what it meant to do.
+Poll(n, starts) ==
+    s' = LET t == Polled(Aged(s, n), starts) IN
+         [t EXCEPT !.missed = s.missed \/ (starts /\ ~s.alive /\ s.seen /\ s.queue # <<>> /\ ~s.stopped /\ ~s.held
+                                          /\ t.turn = "none")]
 
 \* The person's prompt. Behind an open turn, or a driver on its way out, it waits, first if it ends a stop; at rest it
 \* opens a turn, or what waited before it does.
@@ -187,7 +193,7 @@ FailTurn ==
 \* The driver dies. One that had been ended with nothing open goes as it would have.
 Crash ==
     /\ s.alive
-    /\ s' = IF s.ending THEN Drain(Gone(s), TRUE)
+    /\ s' = IF s.ending THEN StartOwed(Gone(s), TRUE)
             ELSE LET cut == s.turn # "none"
                      goes == cut /\ ~s.stopping
                      t == IF s.done THEN Gone(s) ELSE FailedStart(Gone(s))

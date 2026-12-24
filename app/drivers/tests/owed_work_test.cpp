@@ -136,6 +136,46 @@ void a_credits_hold_is_waited_out() {
     CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.count("Credits have reset") == 0);
 }
 
+// The person's queued prompt waits for the reset too (v1's start is held, supervisor.cpp:201-215): it is not spent on an
+// account that is out. Only a prompt they give now is the check.
+void a_credits_hold_keeps_the_persons_queue() {
+    ServerRig r(Harness::Mock);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s", "work", &turn, false, 2000).is_ok());
+    CHECK(r.mgr->submit_prompt("s", "the waiting one", nullptr, false, 2001).is_ok());
+    proto::Error e;
+    e.cause = "limit";
+    e.turn = turn;
+    e.code = proto::ErrorCode::UsageLimit;
+    e.resets_at = 4000;
+    CHECK(r.say(e, 2002));
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+    CHECK(r.start_server(3000));
+    const int tries = r.refusing.tries;
+    for (std::uint64_t t = 3000; t < 3010; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
+    CHECK(r.refusing.tries == tries && r.count("the waiting one") == 0 && r.snap().queue.size() == 1);
+    bool woke = false;
+    CHECK(r.mgr->check_session_credit_reset("s", 4'000'000, woke).is_ok());
+    for (std::uint64_t t = 4'000'000; t < 4'000'005; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
+    if (r.snap().open_turn_is_wake) CHECK(r.say(done(r.snap().open_turn), 4'000'010));
+    CHECK(r.count("the waiting one") == 1 && r.snap().queue.empty());
+}
+
+// The server ended while a /stop was being given to the AI's tabs: this one was not told. The stop is the AI's.
+void a_stop_of_the_whole_ai_holds_every_tab() {
+    ServerRig r(Harness::Mock);
+    CHECK(r.mgr->submit_prompt("s", "work", nullptr, false, 2000).is_ok());
+    CHECK(r.start_server(3000));
+    bool stopped = true;
+    r.mgr->set_ai_stopped([&](const std::string& ai) { return ai == "ada" && stopped; });
+    const int tries = r.refusing.tries;
+    for (std::uint64_t t = 3000; t < 3010; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
+    CHECK(r.refusing.tries == tries && r.count(kGoOn) == 0);
+    stopped = false;  // the person prompted the AI in another tab
+    CHECK(r.mgr->poll_session("s", 0, 3010).is_ok());
+    CHECK(r.count(kGoOn) == 1);
+}
+
 // v1 options_.maxFailedStarts: three tries, then only a prompt tries again; what waited is not lost.
 void failed_starts_stop_at_three() {
     ServerRig r(Harness::Mock);
@@ -145,6 +185,12 @@ void failed_starts_stop_at_three() {
     const int tries = r.refusing.tries;
     for (std::uint64_t t = 3001; t < 3020; ++t) (void)r.mgr->poll_session("s", 0, t);
     CHECK(r.refusing.tries == tries + 3 && r.snap().starts_held && r.snap().queue.size() == 1);
+    // Down, not at work for ever, and the person is told once.
+    CHECK(r.snap().driver_down && r.mgr->session_activity("s", 3020) == SessionActivity::Down);
+    CHECK(r.snap().last_turn_errored && r.snap().last_error_code == "start_failed");
+    std::size_t told = 0;
+    for (const auto& t : r.snap().transcript) told += t.text.find("nexus stopped starting ada's driver") != std::string::npos;
+    CHECK(told == 1);
     r.refusing.refuse = false;
     CHECK(r.mgr->submit_prompt("s", "again", nullptr, false, 3020).is_ok());
     CHECK(r.count(kGoOn) == 1 && r.snap().queue.size() == 1);
@@ -189,6 +235,8 @@ int main() {
     told_once_over_two_restarts();
     a_stopped_ai_stays_stopped();
     a_credits_hold_is_waited_out();
+    a_credits_hold_keeps_the_persons_queue();
+    a_stop_of_the_whole_ai_holds_every_tab();
     failed_starts_stop_at_three();
     a_booting_harness_gets_it_after_its_open();
     std::printf("app_drivers_owed_work: %d checks passed\n", g_checks);

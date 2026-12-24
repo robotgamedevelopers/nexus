@@ -131,26 +131,36 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
     // The first poll only says that the old driver is gone: the bus settles what it had given to it (on_driver_exit)
     // before a fresh one runs in its place.
     if (!std::exchange(rt.polled_since_open, true)) return Status::ok();
+    if (old_driver_ending(session_id)) return Status::ok();  // never two on one conversation; KILLed after its grace
     // A stopped AI stays stopped: the person's prompt goes first there and what is left follows it. After the last failed
     // start the next prompt tries again.
-    if (rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.starts_held || rt.snap.stopped_by_person ||
-        !session_is_live(session_id)) {
+    if (rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.starts_held ||
+        (rt.snap.stopped_by_person && !faults_.owed_starts_stopped) || !session_is_live(session_id)) {
         rt.work_owed = false;
         return Status::ok();
     }
-    // Still owed, and started once this ends: a sign-in, the person's prompt after a /restart, or a credits hold, which
-    // keeps back all but the person's own prompt.
+    // The stop is the AI's (v1 Supervisor::stoppedNow): a server that ended while it was being given to each tab left
+    // one that does not know of it.
+    if (ai_stopped_ && ai_stopped_(rt.snap.config.ai_name)) return Status::ok();
+    // Still owed, and started once this ends: a sign-in, the person's prompt after a /restart, or a credits hold. That
+    // one keeps the person's queued prompts too, as v1's held start does (supervisor.cpp:201-215, 2173): only a prompt
+    // they give now is the check.
     const bool persons = std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(),
                                      [](const SessionSnapshot::QueuedPrompt& q) { return !q.is_peer && !q.is_wake; });
-    if (rt.snap.sign_in_held) return Status::ok();
-    if (!persons && (rt.snap.await_person ||
-                     !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback))) {
+    if (rt.snap.sign_in_held || (!persons && rt.snap.await_person) ||
+        !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();
     }
     // Down because the server went, not because this driver failed: a start that fails is counted, and tried again by the
     // next poll until kMaxFailedStarts.
     rt.snap.driver_down = false;
-    return drain_queue_internal(rt, now_ms);
+    if (faults_.owed_starts_stopped) rt.snap.stopped_by_person = false;
+    const Status ds = drain_queue_internal(rt, now_ms);
+    if (ds.is_ok() || rt.proc || store_.failed()) return ds;
+    // No driver: the session is down, not at work.
+    rt.snap.driver_down = true;
+    if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+    return ds;
 }
 
 bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
@@ -258,7 +268,7 @@ bool DriverSessionManager::observe_pending_restart(Runtime& rt, const std::strin
             park_stopped_driver(other, now_ms);
             reset_dead_driver(other);
             other.snap.driver_down = true;
-            count_failed_start(other);
+            count_failed_start(other, "it said nothing for " + std::to_string(kCodexBootStepTimeoutMs / 1000) + " s");
         }
         fail_pending_restart(ai, "the fresh driver said nothing for " +
                                      std::to_string(kCodexBootStepTimeoutMs / 1000) + " s");

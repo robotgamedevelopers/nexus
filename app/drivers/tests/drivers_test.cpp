@@ -4488,13 +4488,18 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
         CHECK(mgr2->session("s-restart")->driver_down);
 
-        // Person prompt MUST wake the driver, clear driver_down, and open the turn!
-        std::uint64_t turn = 0;
-        CHECK(mgr2->submit_prompt("s-restart", "person-after-restart", &turn, /*is_peer=*/false).is_ok());
-        CHECK(turn > 0);
+        // Person prompt MUST wake the driver and clear driver_down. The turn the restart cut is told to go on first, as
+        // v1's constructor has it (supervisor.cpp:171-192); the person's prompt is the next.
+        CHECK(mgr2->submit_prompt("s-restart", "person-after-restart", nullptr, /*is_peer=*/false).is_ok());
         CHECK(!mgr2->session("s-restart")->driver_down);
         CHECK(mgr2->session("s-restart")->driver_alive);
-        CHECK(mgr2->session("s-restart")->open_turn == turn);
+        CHECK(mgr2->session("s-restart")->open_turn_is_wake && mgr2->session("s-restart")->queue.size() == 1);
+        CHECK(sent.size() == 1 && sent.back().find("Please continue") != std::string::npos);
+        proto::Done done;
+        done.turn = mgr2->session("s-restart")->open_turn;
+        host2.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(mgr2->poll_session("s-restart", 0, 2000).is_ok());
+        CHECK(mgr2->session("s-restart")->open_turn == done.turn + 1 && mgr2->session("s-restart")->queue.empty());
         CHECK(!sent.empty() && sent.back().find("person-after-restart") != std::string::npos);
     }
     // 1b. The same restart, then another AI's message first (row 2.6; v1.0.80 Supervisor::startDriver,
@@ -4530,12 +4535,15 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         std::unique_ptr<DriverSessionManager> mgr2;
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
         CHECK(mgr2->session("s-restart")->driver_down);
-        std::uint64_t turn = 0;
-        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", &turn, /*is_peer=*/true).is_ok());
-        CHECK(turn > 0);
+        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", nullptr, /*is_peer=*/true).is_ok());
         CHECK(!mgr2->session("s-restart")->driver_down);
         CHECK(mgr2->session("s-restart")->driver_alive);
-        CHECK(mgr2->session("s-restart")->open_turn == turn && mgr2->session("s-restart")->open_turn_is_peer);
+        CHECK(mgr2->session("s-restart")->open_turn_is_wake && mgr2->session("s-restart")->queue.size() == 1);
+        proto::Done done;
+        done.turn = mgr2->session("s-restart")->open_turn;
+        host2.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(mgr2->poll_session("s-restart", 0, 2000).is_ok());
+        CHECK(mgr2->session("s-restart")->open_turn == done.turn + 1 && mgr2->session("s-restart")->open_turn_is_peer);
         CHECK(!sent.empty() && sent.back().find("peer-ping") != std::string::npos);
     }
 
