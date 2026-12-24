@@ -248,6 +248,15 @@ bool mac_key_of_code(const std::string& code, std::uint32_t& out) {
         {"F2", kVK_F2}, {"F3", kVK_F3}, {"F4", kVK_F4}, {"F5", kVK_F5}, {"F6", kVK_F6}, {"F7", kVK_F7}, {"F8", kVK_F8},
         {"F9", kVK_F9}, {"F10", kVK_F10}, {"F11", kVK_F11}, {"F12", kVK_F12}, {"F13", kVK_F13}, {"F14", kVK_F14},
         {"F15", kVK_F15}, {"F16", kVK_F16}, {"F17", kVK_F17}, {"F18", kVK_F18}, {"F19", kVK_F19}, {"F20", kVK_F20},
+        {"Numpad0", kVK_ANSI_Keypad0}, {"Numpad1", kVK_ANSI_Keypad1}, {"Numpad2", kVK_ANSI_Keypad2},
+        {"Numpad3", kVK_ANSI_Keypad3}, {"Numpad4", kVK_ANSI_Keypad4}, {"Numpad5", kVK_ANSI_Keypad5},
+        {"Numpad6", kVK_ANSI_Keypad6}, {"Numpad7", kVK_ANSI_Keypad7}, {"Numpad8", kVK_ANSI_Keypad8},
+        {"Numpad9", kVK_ANSI_Keypad9}, {"NumpadAdd", kVK_ANSI_KeypadPlus}, {"NumpadComma", kVK_JIS_KeypadComma},
+        {"NumpadDecimal", kVK_ANSI_KeypadDecimal}, {"NumpadDivide", kVK_ANSI_KeypadDivide},
+        {"NumpadEnter", kVK_ANSI_KeypadEnter}, {"NumpadEqual", kVK_ANSI_KeypadEquals},
+        {"NumpadMultiply", kVK_ANSI_KeypadMultiply}, {"NumpadSubtract", kVK_ANSI_KeypadMinus},
+        {"NumLock", kVK_ANSI_KeypadClear}, {"Help", kVK_Help}, {"Insert", kVK_Help}, {"IntlRo", kVK_JIS_Underscore},
+        {"IntlYen", kVK_JIS_Yen}, {"Lang1", kVK_JIS_Kana}, {"Lang2", kVK_JIS_Eisu},
     };
     for (const auto& each : kKeys) {
         if (code == each.code) { out = each.key; return true; }
@@ -305,35 +314,40 @@ void AppleOverlay::start(bool settings_follow) {
 }
 
 void AppleOverlay::configure(const OverlaySettings& next) {
+    using Took = OverlayHotkeyHolder::Took;
     OverlaySettings settings = next;
-    const std::string code = overlay_.settings().hotkey_code;
-    const std::uint32_t modifiers = overlay_.settings().hotkey_modifiers;
-    const bool first = !std::exchange(launched_, true);
-    OSStatus status = noErr;
-    if (first || settings.hotkey_code != code || settings.hotkey_modifiers != modifiers) {
-        unregister_hotkey();
-        status = register_hotkey(settings.hotkey_code, settings.hotkey_modifiers);
-        if (status != noErr && !first) {
-            std::fprintf(stderr, "nexus: the hotkey (%s) is not to be had (macOS error %d), so the one before stays\n",
-                         settings.hotkey_code.c_str(), static_cast<int>(status));
-            settings.hotkey_code = code;
-            settings.hotkey_modifiers = modifiers;
-            (void)register_hotkey(code, modifiers);
-        }
-        overlay_.set_hotkey(hotkey_ != nullptr);
+    std::uint32_t key = 0;
+    if (!mac_key_of_code(settings.hotkey_code, key)) {
+        std::fprintf(stderr, "nexus: '%s' is no key this Mac has, so the hotkey stays %s\n", settings.hotkey_code.c_str(),
+                     overlay_.settings().hotkey_code.c_str());
+        settings.hotkey_code = overlay_.settings().hotkey_code;
+        settings.hotkey_modifiers = overlay_.settings().hotkey_modifiers;
     }
+    OSStatus refused = noErr;
+    const Took took = holder_.take({settings.hotkey_code, settings.hotkey_modifiers}, [&](const OverlayHotkey& want) {
+        unregister_hotkey();
+        const OSStatus status = register_hotkey(want.code, want.modifiers);
+        if (status != noErr && refused == noErr) refused = status;
+        return status == noErr;
+    });
+    overlay_.set_hotkey(holder_.held());
+    if (took == Took::kept) {
+        std::fprintf(stderr, "nexus: the hotkey (%s) is not to be had (macOS error %d), so the one before stays\n",
+                     settings.hotkey_code.c_str(), static_cast<int>(refused));
+        settings.hotkey_code = holder_.wanted().code;
+        settings.hotkey_modifiers = holder_.wanted().modifiers;
+    }
+    const bool first = took == Took::launched || took == Took::refused_first;
     if (first || settings.accessory != overlay_.settings().accessory)
         [NSApp setActivationPolicy:settings.accessory ? NSApplicationActivationPolicyAccessory
                                                       : NSApplicationActivationPolicyRegular];
     [priority_ setEnabled:settings.foreground_priority];
     overlay_.configure(std::move(settings));
-    if (!first) return;
-    if (status == noErr) {
-        noticed(OverlayNotice::launched);
-        return;
-    }
+    if (took == Took::launched) noticed(OverlayNotice::launched);
+    if (took != Took::refused_first) return;
     std::fprintf(stderr, "nexus: could not register the hotkey (%s, macOS error %d), so the overlay is shown now. Free "
-                         "the shortcut and relaunch nexus to enable it.\n", next.hotkey_code.c_str(), static_cast<int>(status));
+                         "the shortcut and relaunch nexus to enable it.\n", holder_.wanted().code.c_str(),
+                 static_cast<int>(refused));
     present();
 }
 

@@ -25,7 +25,7 @@ bool read_modifiers(const std::string& names, std::uint32_t& out) {
     for (std::size_t at = 0; at <= names.size();) {
         const auto end = std::min(names.find('+', at), names.size());
         const auto name = names.substr(at, end - at);
-        if (name == "Command") out |= mod::super;
+        if (name == "Command" || name == "Super") out |= mod::super;
         else if (name == "Option" || name == "Alt") out |= mod::alt;
         else if (name == "Control") out |= mod::control;
         else if (name == "Shift") out |= mod::shift;
@@ -106,9 +106,12 @@ void WindowOverlay::refresh(const starlark::StarlarkHost& game, const sync::Wind
     if (!answer.ok || !read_settings(answer.result_json, settings, why)) {
         if (why != reported_) std::fprintf(stderr, "nexus window: the overlay keeps its last settings: %s\n", why.c_str());
         reported_ = why;
-        return;
+        // Core waits with the hotkey for the first settings: they are the shipped ones, then.
+        if (!sent_.empty()) return;
+        settings = {};
+    } else {
+        reported_.clear();
     }
-    reported_.clear();
     auto payload = overlay_channel::payload_of(settings);
     if (payload == sent_) return;
     sent_ = payload;

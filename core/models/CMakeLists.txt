@@ -305,6 +305,18 @@ core_tlc(core_tlc_overlay_trace_switchkept CoreOverlayTrace CoreOverlayTrace.cfg
 core_tlc(core_tlc_toggle_motion_trace_linger CoreToggleMotionTrace CoreToggleMotionTrace.cfg invariant PROPERTY Matches
          WALK core_overlay_walk DATA CoreToggleMotionTraceData SEED 1 STEPS 800 FAULTY linger)
 
+# How the overlay comes by its hotkey (CoreOverlayLaunch.tla: window/overlay_launch.h).
+core_tlc(core_tlc_overlay_launch CoreOverlayLaunch CoreOverlayLaunch.cfg pass)
+core_tlc(core_tlc_overlay_launch_early WCoreOverlayLaunchEarly witnesses/WCoreOverlayLaunchEarly.cfg invariant PROPERTY NothingBeforeSettings NODEADLOCK)
+core_tlc(core_tlc_overlay_launch_no_wait WCoreOverlayLaunchNoWait witnesses/WCoreOverlayLaunchNoWait.cfg temporal PROPERTY AlwaysConfigured NODEADLOCK)
+core_tlc(core_tlc_overlay_launch_loses_old WCoreOverlayLaunchLosesOld witnesses/WCoreOverlayLaunchLosesOld.cfg action PROPERTY RefusalKeepsTheOld NODEADLOCK)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_overlay_launch_trace_${seed} CoreOverlayLaunchTrace CoreOverlayLaunchTrace.cfg pass
+             WALK core_overlay_launch_walk DATA CoreOverlayLaunchTraceData SEED ${seed} STEPS 200)
+endforeach()
+core_tlc(core_tlc_overlay_launch_trace_losesold CoreOverlayLaunchTrace CoreOverlayLaunchTrace.cfg invariant PROPERTY Matches
+         WALK core_overlay_launch_walk DATA CoreOverlayLaunchTraceData SEED 1 STEPS 200 FAULTY losesold)
+
 # The window host's one scratch buffer (WindowScratch.tla, layer 8: window/shared_scratch.h, used by linux.cpp).
 core_tlc(core_tlc_window_scratch WindowScratch WindowScratch.cfg pass)
 core_tlc(core_tlc_window_scratch_racy WindowScratch witnesses/WScratchRacy.cfg invariant PROPERTY Exclusive)

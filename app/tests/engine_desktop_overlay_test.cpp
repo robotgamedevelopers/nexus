@@ -195,6 +195,22 @@ void run(const fs::path& repo_root) {
     const auto handed = said(desktop);
     require(handed.size() == 1 && handed[0].what == oc::ToCore::hide_hand_off, "a hand-off is said as one");
 
+    // Hidden, the window draws nothing, and an edited script still counts as new for the next frame that is drawn.
+    const fs::path theme = state.path / "game" / "scripts/views/theme.star";
+    set_layer(server, desktop, R"({"tab_style":{"selected_opacity":0.25}})");
+    settle(desktop);
+    (void)said(desktop);
+    std::ifstream theme_in(theme);
+    std::ostringstream theme_text;
+    theme_text << theme_in.rdbuf();
+    const auto changes = desktop.window().script_changes();
+    write_fixture(theme, theme_text.str() + "\n# edited\n");
+    fs::last_write_time(theme, fs::last_write_time(theme) + std::chrono::seconds(8));
+    (void)desktop.window().reload_starlark_if_changed();  // the look a heartbeat makes
+    require(desktop.window().script_changes() > changes && !desktop.window().scripts_drawn(), "found between frames");
+    desktop.pump();
+    require(desktop.window().scripts_drawn(), "and drawn by the next");
+
     wa::UiAudioSteps voice{desktop.window().sounds().voice()};
     auto tickets = voice.tickets();
     const auto heard = [&](oc::FromCore word, const char* why) {

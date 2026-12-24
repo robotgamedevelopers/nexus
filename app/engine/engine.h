@@ -522,9 +522,12 @@ public:
     WindowOverlay& overlay() noexcept { return overlay_; }
     // Core's word of the overlay: its sound plays. False for a channel that is something else.
     bool overlay_heard(const core::interface::Channel& channel);
-    // The overlay's settings as the layer and the scripts have them now; `reload` looks for edited scripts first, as a
-    // frame does, for a window that draws none.
+    // The overlay's settings as the layer and the scripts have them now, once the window has the server's layer. `reload`
+    // looks for edited scripts first, as a frame does, for a window that draws none: once a second, as v1 did.
     void refresh_overlay(bool reload);
+    // How often the scripts in force changed, and whether the last frame was drawn with them as they are.
+    std::uint64_t script_changes() const noexcept { return script_changes_; }
+    bool scripts_drawn() const noexcept { return drawn_scripts_ == script_changes_; }
     void apply_draft_submission_results();
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
     // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. While
@@ -583,6 +586,8 @@ private:
     WindowKeyRules key_rules_;
     std::unique_ptr<WindowSounds> sounds_;
     WindowOverlay overlay_;
+    AnimationClock::Clock::time_point next_script_look_{};
+    std::uint64_t drawn_scripts_ = 0;     // script_changes_ as of the last frame
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;

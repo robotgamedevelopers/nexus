@@ -12,6 +12,7 @@
 
 #include "window/overlay.h"
 #include "window/overlay_hotkey.h"
+#include "window/overlay_launch.h"
 
 namespace nexus::core::window {
 class AppleOverlay;
@@ -123,7 +124,7 @@ private:
     EventHotKeyRef hotkey_ = nullptr;
     EventHandlerRef hotkey_handler_ = nullptr;
     OverlayHotkeyPress press_;
-    bool launched_ = false;
+    OverlayHotkeyHolder holder_;
     std::deque<OverlayNotice> notices_;
 };
 

@@ -5224,7 +5224,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
             panel_rt_->reserve_steady_state();
         }
 
-        (void)reload_starlark_if_changed(&rules_reloaded);
+        (void)reload_starlark_if_changed();
         const std::string reload_err = starlark_last_error();
         ui_kit::LockedUiPolicy ui_pol{};
         const auto eval_out = panel_rt_->evaluate(*starlark_, ctx_json, ui_pol, height_points);
@@ -5255,6 +5255,8 @@ Status UnifiedWindowEngine::render_surface_rgba(
         panel_rt_.reset();
     }
 
+    // Also what a look between frames found (refresh_overlay): an editor is in front while the overlay is hidden.
+    rules_reloaded = std::exchange(drawn_scripts_, script_changes_) != script_changes_;
     if (rules_reloaded) unnamed_session_.clear();
     if (starlark_ && shell_.active_tab_menu() == window::TabMenuKind::SessionMenu && unnamed_session_.empty()) {
         const auto label = starlark_->call("scripts/views/session_labels.star", "session_unnamed", "[]");
@@ -5411,8 +5413,11 @@ bool UnifiedWindowEngine::overlay_heard(const core::interface::Channel& channel)
 }
 
 void UnifiedWindowEngine::refresh_overlay(bool reload) {
-    if (!overlay_.asked() || !starlark_) return;
-    if (reload) (void)reload_starlark_if_changed();
+    if (!overlay_.asked() || !starlark_ || !win_sync_ || !win_sync_->ready()) return;
+    if (const auto now = AnimationClock::Clock::now(); reload && now >= next_script_look_) {
+        next_script_look_ = now + std::chrono::seconds(1);
+        (void)reload_starlark_if_changed();
+    }
     overlay_.refresh(*starlark_, win_sync_.get());
 }
 

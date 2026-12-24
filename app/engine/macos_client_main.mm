@@ -8,6 +8,7 @@
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
 #include "core/window/internal.h"
+#include "core/window/overlay_launch.h"
 
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
@@ -185,7 +186,8 @@ public:
         }
     }
 
-    bool overlay_configured() const { return overlay_configured_; }
+    // The application is gone: whether the overlay still needs the shipped settings, for the rescue view to show in.
+    bool overlay_falls_back() { return overlay_wait_.fall_back(seconds(), true); }
 
     bool exchanged_sync() const { return forwarded_window_sync_ && forwarded_server_sync_; }
 
@@ -214,9 +216,10 @@ public:
         }
         if (auto st = heartbeat_server(Clock::now()); !st.ok()) return st;
 
-        if (overlay_ && !std::exchange(overlay_asked_, true)) {
+        if (overlay_ && overlay_wait_.ask(seconds())) {
             if (auto st = tell_overlay(oc::encode(oc::FromCore::ask)); !st.ok()) return st;
         }
+        if (overlay_ && overlay_wait_.fall_back(seconds(), false)) presenter.configure_overlay({});
         for (cw::OverlayNotice notice{}; presenter.take_overlay_notice(notice);) {
             if (auto st = tell_overlay(oc::encode(notice)); !st.ok()) return st;
         }
@@ -290,7 +293,7 @@ private:
             if (!oc::decode(message.channel, what, settings))
                 return {cp::Code::invalid, 0, "application window sent an overlay message that cannot be read"};
             switch (what) {
-                case oc::ToCore::settings: presenter.configure_overlay(settings); overlay_configured_ = true; break;
+                case oc::ToCore::settings: presenter.configure_overlay(settings); overlay_wait_.configured(); break;
                 case oc::ToCore::hide: presenter.hide_overlay(false); break;
                 case oc::ToCore::hide_hand_off: presenter.hide_overlay(true); break;
                 case oc::ToCore::show: presenter.show_overlay(); break;
@@ -302,11 +305,7 @@ private:
             if (pending_frame_ != 0) (void)caret::decode(message.channel, window_caret_);
             return {};
         }
-        if (message.kind == ci::MessageKind::heartbeat) {
-            if (message.heartbeat.round == window_beat_) window_beat_ = 0;
-            // It answered a beat and had no settings for the overlay (its scripts fail): the shipped ones.
-            if (overlay_asked_ && !std::exchange(overlay_configured_, true)) presenter.configure_overlay({});
-        }
+        if (message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == window_beat_) window_beat_ = 0;
         if (message.kind != ci::MessageKind::surface) return {};
         const auto& s = message.surface;
         if (pending_frame_ == 0 || s.frame_number != pending_frame_ ||
@@ -374,7 +373,10 @@ private:
         return child_status(ci::Side::window, window_.send(message));
     }
 
-    bool overlay_ = false, overlay_asked_ = false, overlay_configured_ = false;
+    static double seconds() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
+
+    bool overlay_ = false;
+    cw::OverlaySettingsWait overlay_wait_;
     std::uint64_t window_beat_ = 0;  // the heartbeat the window has not answered; 0 for none
     Clock::time_point deadline_{};
 };
@@ -501,7 +503,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
                 (void)failure(status);
                 if (headless) return 1;
                 // The hotkey still has to show the rescue view, though the application never sent its settings.
-                if (!pair->overlay_configured()) presenter.configure_overlay({});
+                if (pair->overlay_falls_back()) presenter.configure_overlay({});
                 pair.reset();
                 if (auto st = show_window_failure(display, status); !st.ok()) return failure(st);
                 status = {};
