@@ -5,6 +5,8 @@
 #include "core/window/clipboard_shortcut.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <thread>
 #include <utility>
 
 namespace nexus::app::engine {
@@ -156,8 +158,22 @@ bool WindowEditsWriter::copy_text(std::string_view text) {
 bool WindowEditsWriter::copy(const WindowClip& clip) {
     if (shell_ == nullptr || !shell_->client_lock().draws_content()) return false;
 #if defined(__APPLE__)
-    return core::window::write_native_clipboard(
+    const long count = core::window::write_native_clipboard(
         core::window::ClipboardContent{clip.text, clip.html, clip.image, clip.image_type});
+    if (count == 0) return false;
+    // The pixels follow off the frame's thread, added to this copy and to no later one (v1: src/clip_write.cpp).
+    if (clip.decode) {
+        std::thread([decode = clip.decode, count] {
+            ClipPixels pixels;
+            if (!decode(pixels)) {
+                std::fprintf(stderr, "nexus: Copy Image: the image did not decode, so it is on the clipboard as its own "
+                                     "bytes, HTML and words only\n");
+                return;
+            }
+            (void)core::window::add_native_clipboard_pixels(count, pixels.rgba.data(), pixels.width, pixels.height);
+        }).detach();
+    }
+    return true;
 #else
     (void)clip;   // as copy_text
     return false;

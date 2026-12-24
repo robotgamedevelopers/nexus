@@ -102,7 +102,11 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         }
         return true;
     case InputKind::focus:
-    case InputKind::resize: return false;
+    case InputKind::resize:
+    // The engine's own handling has these until piece P2 brings them to the elements.
+    case InputKind::paste:
+    case InputKind::drop:
+    case InputKind::pointer_leave: return false;
     }
     return false;
 }
