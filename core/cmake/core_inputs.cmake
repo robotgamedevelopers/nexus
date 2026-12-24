@@ -18,10 +18,12 @@ elseif(ANDROID)
     set(core_allowed_link_libraries)
 elseif(APPLE)
     set(core_platform apple)
-    # System Apple frameworks for window core. Carbon registers the macOS overlay hotkey.
+    # System Apple frameworks for window core. Carbon registers the macOS overlay hotkey and holds
+    # secure keyboard entry; IOKit says whether the Mac runs on its battery (transcript_style.battery_animation_idle_seconds).
     set(core_allowed_link_libraries
         "-framework appkit" "-framework uikit" "-framework quartzcore"
-        "-framework iosurface" "-framework coregraphics" "-framework foundation" "-framework carbon")
+        "-framework iosurface" "-framework coregraphics" "-framework foundation" "-framework carbon"
+        "-framework iokit")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(core_platform linux)
     set(core_allowed_link_libraries)
