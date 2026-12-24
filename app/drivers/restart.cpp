@@ -128,12 +128,16 @@ Status DriverSessionManager::restart_step(Runtime& rt, const std::string& sessio
     std::string why;
     restart_end_and_start(rt, session_id, now_ms, cut, &why);
     if (!why.empty()) {
-        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-            SessionSnapshot::TranscriptItem::Kind::Notice, 0,
-            scrub_text("Restarting " + rt.snap.config.ai_name + "'s driver: the start failed: " + why + ".")});
+        note_restart_failed(rt, scrub_text(why));
         (void)persist_session(rt.snap);
     }
     return Status::ok();
+}
+
+void DriverSessionManager::note_restart_failed(Runtime& rt, const std::string& why) {
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+        SessionSnapshot::TranscriptItem::Kind::Notice, 0,
+        "Restarting " + rt.snap.config.ai_name + "'s driver: the start failed: " + why + "."});
 }
 
 void DriverSessionManager::restart_end_and_start(Runtime& rt, const std::string& session_id, std::uint64_t now_ms,
@@ -194,6 +198,7 @@ void DriverSessionManager::restart_end_and_start(Runtime& rt, const std::string&
         return;
     }
     Status ss = start_driver(session_id);
+    rt.restart_waits = ss.is_ok() && waits_for_definition(rt);
     if (ss.is_ok()) ss = drain_queue_internal(rt, now_ms);
     if (!ss.is_ok() && why_out) *why_out = ss.message();
 }

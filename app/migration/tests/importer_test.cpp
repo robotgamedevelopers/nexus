@@ -285,15 +285,20 @@ void reads_only_what_it_needs() {
     ImportReport rep;
     check(import(v1, to, rep).ok(), "import for the read list succeeds");
     std::vector<std::string> read;
-    for (const auto& r : rep.v1_reads) read.push_back(r.rel_path);
+    for (const auto& r : rep.v1_reads) {
+        if (r.sha256 != kV1Absent) read.push_back(r.rel_path);  // looked for and not there: not read
+    }
     // The build's formats (through `current`); the roster; the house; for the sessions kind (row 5.3) v1's session
     // store, the notes (for the epoch v1's server id is made from) and the roster again; the store and the notes for the
-    // bus messages kind; the notes for the board and timers kinds (this v1's board has no files); and the house file once
-    // more, to carry it. Nothing else of v1: not any other build.
+    // bus messages kind; the notes for the board and timers kinds (this v1's board has no files); the roster for the
+    // identities kind (this v1 has no drivers file); the roster for the secrets kind, and its owners (this v1 has no vault and no sign-in); and the house file once more, to carry it. Nothing else of v1: not any other build.
     check(read == std::vector<std::string>{"builds/" + kBuild + "/formats", "nexus-config/accounts.json",
                                            "nexus-config/ais.json", "house/edges", "store/snapshot", "notes/notes",
                                            "nexus-config/accounts.json", "nexus-config/ais.json", "store/snapshot",
-                                           "notes/notes", "notes/notes", "notes/notes", "house/edges"},
+                                           "notes/notes", "notes/notes", "notes/notes",
+                                           "nexus-config/accounts.json", "nexus-config/ais.json",
+                                           "nexus-config/accounts.json", "nexus-config/ais.json",
+                                           "nexus-config/accounts.json", "nexus-config/ais.json", "house/edges"},
           "the importer read the files its kinds name and nothing else");
 }
 
@@ -801,7 +806,7 @@ void vendor_logins_seeded_per_ai() {
               std::string::npos,
           "import-receipt notes sec-shared seeded to bob with secondary holder alice requiring sign-in");
 
-    // Symlinked vendor login file in v1 is refused by O_NOFOLLOW before writing --to.
+    // A vendor login file in v1 that is a symlink is never followed: that login is not carried, a notice says so.
     const std::string v1_sym = t.path + "/v1-sym", to_sym = t.path + "/v2-sym";
     make_v1(v1_sym, false);
     put(v1_sym + "/nexus-config/accounts.json", acc_json);
@@ -812,10 +817,16 @@ void vendor_logins_seeded_per_ai() {
                        v1_sym + "/harness/codex/codex-main/.codex/auth.json");
     ImportReport sym_rep;
     const Status sym_st = import(v1_sym, to_sym, sym_rep);
-    check(sym_st.code == StatusCode::Refused, "symlinked vendor login file in v1 is refused");
-    check(!fs::exists(to_sym), "refused symlinked login leaves --to absent");
+    const auto left_out = [](const ImportReport& r) {
+        return std::any_of(r.notices.begin(), r.notices.end(), [](const auto& n) {
+            return n.second.rfind("account codex-main: its sign-in is not carried", 0) == 0;
+        });
+    };
+    check(sym_st.ok() && left_out(sym_rep), "a symlinked vendor login file in v1 is a notice: " + sym_st.message);
+    check(!fs::exists(to_sym + "/harness/codex/stella") && !fs::exists(to_sym + "/migration/login-seeded/codex-main"),
+          "and nothing of it is carried");
 
-    // Nit 3: >1 MiB vendor login file in v1 is refused by stat bound before reading into memory!
+    // Nit 3: a vendor login file over 1 MiB is left out by the stat bound, before reading into memory.
     const std::string v1_big = t.path + "/v1-big", to_big = t.path + "/v2-big";
     make_v1(v1_big, false);
     put(v1_big + "/nexus-config/accounts.json", acc_json);
@@ -823,9 +834,8 @@ void vendor_logins_seeded_per_ai() {
     put(v1_big + "/harness/codex/codex-main/.codex/auth.json", std::string(1048577, 'x'));
     ImportReport big_rep;
     const Status big_st = import(v1_big, to_big, big_rep);
-    check(big_st.code == StatusCode::Refused && big_st.message.find("exceeds") != std::string::npos,
-          "Nit 3: >1 MiB vendor login file in v1 is refused before reading");
-    check(!fs::exists(to_big), "refused >1 MiB login leaves --to absent");
+    check(big_st.ok() && left_out(big_rep) && !fs::exists(to_big + "/harness/codex/stella"),
+          "Nit 3: a >1 MiB vendor login file in v1 is a notice: " + big_st.message);
 }
 void no_roster() {
     TempDir t;

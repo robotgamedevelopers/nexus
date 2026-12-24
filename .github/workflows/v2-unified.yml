@@ -342,10 +342,10 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_async_jobs_walk app_walled_runner_walk app_committed_definition_walk
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_async_jobs_walk app_walled_runner_walk app_committed_definition_walk app_start_definition_walk
           n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_(async_|walled_runner|committed_)' | sed -n 's/^Total Tests: //p')
-          if [ -z "$n" ] || [ "$n" -lt 20 ]; then
-            echo "::error::expected >= 20 EngineAsyncJobs + WalledRunner + CommittedLoad TLC checks, ctest lists ${n:-none}"
+          if [ -z "$n" ] || [ "$n" -lt 31 ]; then
+            echo "::error::expected >= 31 EngineAsyncJobs + WalledRunner + CommittedLoad + StartDefinition TLC checks, ctest lists ${n:-none}"
             exit 1
           fi
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -V -R '^(app_engine_tlc_(async_|walled_runner|committed_)|app_engine_no_loop_spawn_or_sleep)' -j 2 --output-on-failure

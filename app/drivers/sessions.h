@@ -324,6 +324,21 @@ public:
     Status apply_committed_instructions(const std::string& session_id, const CommittedInstructionsResult& res);
 
 
+    // Row 1.16: v1 resolves an AI's definition at every driver start and refuses the start when it cannot. With a
+    // requirement set, start_driver for an AI it names only marks the start as wanting its definition and returns ok
+    // with no driver; prompts wait in the session's queue, as for Codex's boot. The engine takes the wanting sessions
+    // on its next pass (take_wanted_definitions: never inside the start, since a /restart stops the AI's jobs after
+    // its start), reads each definition off the loop, and lands it: the driver then starts on it and the queue goes,
+    // or the start is refused with the reason and the queue stays. One landing is good for one start. A person's stop
+    // ends the wait. The state machine is app/engine/models/StartDefinition.tla.
+    using DefinitionRequired = std::function<bool(const std::string& ai_name)>;
+    void set_definition_required(DefinitionRequired fn) { definition_required_ = std::move(fn); }
+    std::vector<std::string> take_wanted_definitions();
+    Status definition_landed(const std::string& session_id, const Status& read, const CommittedInstructionsResult& result,
+                             std::uint64_t now_ms);
+    enum class DefinitionWait : std::uint8_t { None = 0, Wanted = 1, Loading = 2, Fresh = 3 };
+    DefinitionWait definition_wait(const std::string& session_id) const;
+
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
     // dial_fd: the MCP project bridge's descriptor (v1's --dial-fd); kept across the spawn and the wall.
     Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {},
@@ -452,6 +467,9 @@ private:
         std::string committed_prompt;
         // startup_context without the lines on the AI's own tools: what Antigravity's nexus-worker definition carries.
         std::string standing_text;
+        // Where the start's own definition stands (set_definition_required).
+        DefinitionWait definition = DefinitionWait::None;
+        bool restart_waits = false;  // that start is a restart's, which has answered already
         enum class CodexBoot { Ready, Initialize, OpenThread };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
@@ -513,6 +531,15 @@ private:
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false, bool shown = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
+    bool needs_definition(const Runtime& rt) const;
+    // A running driver whose instructions ride its first prompt (Grok, Muse) and are not in this process: it was
+    // handed over between its start and that prompt. Nothing was said to it yet, so it is started again.
+    bool owes_unread_definition(const Runtime& rt) const;
+    static bool waits_for_definition(const Runtime& rt) {
+        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading;
+    }
+    Status refuse_start(Runtime& rt, std::string reason);
+    static void note_restart_failed(Runtime& rt, const std::string& why);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
@@ -588,6 +615,7 @@ private:
     WallEnvWrapper wall_env_wrapper_;
     ClaudeTokenSource claude_token_source_;
     AdminAuthority admin_authority_;
+    DefinitionRequired definition_required_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     TurnRedactorFactory redactor_factory_;

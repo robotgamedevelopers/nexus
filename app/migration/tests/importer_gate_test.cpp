@@ -162,6 +162,10 @@ bool lock_is_free(const std::string& v1) {
 Status import(const std::string& from, const std::string& to) {
     ImportOptions o;
     o.from = from;
+    o.home_dir = from + "-home";
+    fs::create_directories(o.home_dir);
+    o.client_dir = o.home_dir + "-window";
+    fs::create_directories(o.client_dir);
     o.to = to;
     ImportReport rep;
     return run_import(o, rep);
@@ -252,9 +256,9 @@ void gate() {
           "the message of the cut turn and two waiting prompts (" + std::to_string(rep.shown_prompts) + ")");
     check(rep.person_prompts == 2, "alder's and birch's queued prompts (" + std::to_string(rep.person_prompts) + ")");
     check(rep.held_messages == 1, "the held message put into the bus");
-    check(rep.notices.size() == 1 && rep.notices[0].find("goal") != std::string::npos &&
-              rep.notices[0].find(kGoalClearText) != std::string::npos,
-          "the goal clear is dropped with a notice");
+    check(rep.notices.size() == 2 && rep.notices[0].find("NO DEFINITION: alder, birch") == 0 &&
+              rep.notices[1].find("goal") != std::string::npos && rep.notices[1].find(kGoalClearText) != std::string::npos,
+          "that this v1 names no profile is said first; the goal clear is dropped with a notice");
 
     auto os = store::make_os_fs();
     std::unique_ptr<store::Store> st;
@@ -342,8 +346,9 @@ void gate() {
         check(s2.ok(), "a second release is Ok: " + s2.message);
     }
     check(again.wakes == 0 && again.sessions == 0 && again.open_turns == 0 && again.shown_prompts == 0 &&
-              again.person_prompts == 0 && again.held_messages == 0 && again.notices.empty(),
-          "and counts nothing");
+              again.person_prompts == 0 && again.held_messages == 0 && again.notices.size() == 1 &&
+              again.notices[0] == rep.notices[0],
+          "and counts nothing, and says again who has no definition");
     check(records_of(to) == released, "and changes nothing");
 
     check(tree_hash(v1) == v1_before, "v1 is byte for byte as it began");
@@ -365,6 +370,10 @@ void as_v1_starts() {
     make_v1_from(v1, from);
     ImportOptions o;
     o.from = v1;
+    o.home_dir = v1 + "-home";
+    fs::create_directories(o.home_dir);
+    o.client_dir = o.home_dir + "-window";
+    fs::create_directories(o.client_dir);
     o.to = to;
     ImportReport irep;
     check(run_import(o, irep).ok(), "the import succeeds");
@@ -488,6 +497,10 @@ void refused_stale() {
     const auto import = [&](const std::string& to) {
         ImportOptions o;
         o.from = v1;
+        o.home_dir = v1 + "-home";
+        fs::create_directories(o.home_dir);
+        o.client_dir = o.home_dir + "-window";
+        fs::create_directories(o.client_dir);
         o.to = to;
         ImportReport rep;
         const Status st = run_import(o, rep);

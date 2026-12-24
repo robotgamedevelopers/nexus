@@ -42,7 +42,7 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
 | 16. Credential names and friends | `<S>/nexus-config/credentials.json`, `friends.json` | Read by the migration, used by nothing | **Import** |
 | 17. Rough edges and asked rounds | `<S>/house/` | No such tools yet; the importer carries the files into `<V2>/house/` in v1's format | **Import**; read once v2 has the two tools |
 | 18. Filtered bus mail | `<S>/bus-filtered/` | Nothing | **Drop** |
-| 19. Operator-installed files | `<S>/nightly/`, `ssh-identities.json`, `push-guard`, `profile/` | Nothing | **Drop**; the fleet plays install them again for v2 |
+| 19. Operator-installed files | `<S>/nightly/`, `ssh-identities.json`, `push-guard`, `profile/` | Nothing, but for the profile's `identities.json` | **Drop**; the fleet plays install them again for v2. **Import** `identities.json` |
 | 20. Things a server makes again | builds, catalogs, caches, sockets, logs, login items | Its own | **Drop** |
 | 21. What the AIs own outside `<S>` | `~/nexus/<ai>/`, `~/.ssh/nexus-git-mas/<ai>`, the phones' keys | Same places | **Share**: they are not v1's |
 
@@ -68,7 +68,7 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
   `src/server/discord_call.cpp:513-547`).
 - **Who writes it:** the person, with the nova-secrets command. The server only reads it.
 - **v2 today:** none. `nexus_secrets exec` passes only `raw_secrets_for_tests` (`app/broker/ssh_github.cpp:937-944`).
-  v2 has an importer for these files: `import_sops_classic` and `migrate_entries_to_pq_vault`
+  v2 has an importer for these files: `import_sops` and `migrate_entries_to_pq_vault`
   (`app/vault/include/nexus/vault/compat.h`).
 - **Import:** decrypt with `nexus-server.key` and write each name into a v2 seat. Nothing is lost. The values become
   post-quantum encrypted.
@@ -79,6 +79,11 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
   login; the importer brings that store into the admin's seat of the vault, and nexus_secrets exec reads the vault
   only (row 1.7)."
 - **Recommendation: Import**, as proposed. One store, one wall, and a secret no AI can reach in a file.
+- **As carried** (`app/migration/importer_secrets.cpp`): v1 reads two seats of this store, the machine's own (for `exec`) and
+  `nexus-server` (for its own calls). Both go into the admin's seat, and into v2's `server` seat too, which is where v2's
+  server looks for what it uses itself: the fleet registry's password and the GitHub logins' tokens. The secret of an AI's
+  own mailbox, bot or account (`credentials.json`, `ais.<ai>.mail`, `discord`, `bsky`) goes into that AI's seat as well,
+  where v2's mail and Discord calls read it.
 
 ### 2. Each AI's vault
 
@@ -126,6 +131,9 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
 - **Drop:** the person signs in again on every account, for five providers.
 - **Recommendation: Import, at the switch, one account at a time.** Before the switch, an account v2 runs gets its own
   sign-in on v2.
+- **As carried:** only by an import that holds v1's store lock, and only such an import is released. Claude's go into the
+  `server` seat of the vault, never an AI's: `verified-claude.json` for an account with an email, `oauth-token` for one
+  without, as v1 reads them. A verified one with a renewal v1 did not finish is left out, and the receipt says so.
 
 ### 5. Vendor CLI homes (settings and the CLIs' own transcripts)
 
@@ -314,6 +322,10 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
   - `profile/config.json`.
 - **Recommendation: Drop.** The plays that installed them install them again into v2's directory. A token never goes
   through the importer.
+- **But the profile's `identities.json`: Import** (`app/migration/importer_identities.cpp`, 24 December 2026). It names the
+  command that gives each AI's definition, and without it every AI starts on v2 with none. The profile is the directory
+  v1's `drivers` names (`nexus_policy ai-driver <profile>`), wherever it is: that one file of it is read. Its
+  `work-routes.json` is a notice, as v2 has no work routes; its `policy.star` and `config.json` are dropped with kind 9.
 
 ### 20. Things a server makes again
 
