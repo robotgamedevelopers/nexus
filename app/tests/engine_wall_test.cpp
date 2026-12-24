@@ -1360,8 +1360,9 @@ void test_walled_job_and_driver_enforcement() {
                 CHECK(!custom_enf.wrap_driver(sym_mcfg, ada_lopts, sm_argv, sm_fds).is_ok());
                 fs::remove(sym_mem, ec);
 
-                // Nested write roots refused in both directions (memory_dir inside project_dir and vice versa,
-                // plus nested rw_paths in job WallSpec).
+                // A memory directory inside project_dir is written through project_dir's grant, as in v1; a link there is
+                // refused. Nested write roots are refused otherwise: project_dir inside the memory directory, and nested
+                // rw_paths in a job's WallSpec.
                 const fs::path nested_in_proj = ada_work / "nested_mem";
                 fs::create_directories(nested_in_proj, ec);
                 ::chmod(nested_in_proj.c_str(), 0700);
@@ -1370,7 +1371,15 @@ void test_walled_job_and_driver_enforcement() {
                     n1.memory_dir = nested_in_proj.string();
                     std::vector<std::string> a1 = {"/bin/sh"};
                     std::vector<int> f1;
+                    CHECK(custom_enf.wrap_driver(n1, ada_lopts, a1, f1).is_ok());
+                    for (int fd : f1) ::close(fd);
+                    const fs::path link_in_proj = ada_work / "linked_mem";
+                    fs::create_directory_symlink(bob_mem, link_in_proj, ec);
+                    n1.memory_dir = link_in_proj.string();
+                    a1 = {"/bin/sh"};
+                    f1.clear();
                     CHECK(!custom_enf.wrap_driver(n1, ada_lopts, a1, f1).is_ok());
+                    fs::remove(link_in_proj, ec);
 
                     drv::SessionConfig n2 = ada_dcfg;
                     n2.project_dir = nested_in_proj.string();

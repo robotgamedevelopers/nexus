@@ -575,6 +575,28 @@ Status ensure_owned_0700_subdir(const std::string& parent_dir,
 }
 #endif
 
+// Adds an AI's own further write directory (its memory). One inside its home (home/working-memory, where v1's
+// `home make` puts it: v1.0.80 src/server/one_home.cpp:193) is written through the home's grant already, so it is no
+// grant of its own; it is still refused when it is a link or another user's. One that holds the home is refused later,
+// with every other overlap (compute_expected_write_roots).
+Status add_own_write_dir(wall::WallPolicySpec& pspec, const std::string& dir) {
+    if (dir.empty() || dir == pspec.ai_home) return Status{};
+    std::string home;
+    std::string own;
+    if (Status s = expected_non_symlink_dir_path(pspec.ai_home, home); !s.ok()) return s;
+    if (Status s = expected_non_symlink_dir_path(dir, own); !s.ok()) return s;
+    // Without case only where the home's own volume has none: on another, two spellings are two directories.
+    if (is_same_or_under(own, home, detect_path_case_fold(home))) {
+#if !defined(_WIN32)
+        return verify_real_dir_nofol(dir, false);
+#else
+        return Status{};
+#endif
+    }
+    pspec.extra_write_dirs.push_back(dir);
+    return Status{};
+}
+
 void collect_core_homes(const std::string& explicit_core_root,
                         const std::string& real_login_home,
                         const std::string& state_dir,
@@ -2111,9 +2133,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     if (!wopts.write_dirs.empty()) {
         pspec.ai_home = wopts.write_dirs.front();
         for (std::size_t i = 1; i < wopts.write_dirs.size(); ++i) {
-            if (wopts.write_dirs[i] != pspec.ai_home) {
-                pspec.extra_write_dirs.push_back(wopts.write_dirs[i]);
-            }
+            if (Status ws = add_own_write_dir(pspec, wopts.write_dirs[i]); !ws.ok()) return ws;
         }
     } else {
         if (!scfg.project_dir.empty()) {
@@ -2154,9 +2174,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
 #endif
         }
         const std::string& mem = !wopts.memory_dir.empty() ? wopts.memory_dir : scfg.memory_dir;
-        if (!mem.empty() && mem != pspec.ai_home) {
-            pspec.extra_write_dirs.push_back(mem);
-        }
+        if (Status ms = add_own_write_dir(pspec, mem); !ms.ok()) return ms;
     }
 
     if (Status ts = ensure_seat_tmp_dir(pspec.seat_name, pspec.tmp_dir); !ts.ok()) {
@@ -2366,9 +2384,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     pspec.own_harness_home = seat_harness_home(pspec.login_home, scfg.harness, scfg.ai_name);
     populate_sibling_homes(pspec.seat_name, pspec.sibling_homes);
     pspec.extra_read_dirs = scfg.read_dirs;
-    if (!scfg.memory_dir.empty() && scfg.memory_dir != pspec.ai_home) {
-        pspec.extra_write_dirs.push_back(scfg.memory_dir);
-    }
+    if (Status ms = add_own_write_dir(pspec, scfg.memory_dir); !ms.ok()) return drivers::Status::refused(ms.what);
     if (!scfg.account_home.empty()) {
         if (scfg.account_home[0] != '/' || scfg.account_home == "/" ||
             has_sensitive_cred_segment(scfg.account_home)) {

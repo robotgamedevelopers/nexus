@@ -820,7 +820,7 @@ bool same_launch_settings(const drivers::SessionConfig& a, const drivers::Sessio
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
                                  const std::string& state_dir, const std::string& login_home,
                                  const std::string& machine_name, const bus::BusState& bus_state,
-                                 drivers::DriverSessionManager& manager) {
+                                 bool cold_start, drivers::DriverSessionManager& manager) {
     if (binaries.empty() || roster.ais.empty()) return Status{};
     if (bus_state.server_guid.empty()) return Status{Code::os, 0, "driver launch could not read the bus registry"};
 
@@ -832,13 +832,22 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     roster_ctx.login_home = login_home;
     roster_ctx.host_name = local_host_name();
     roster_ctx.machine = server_machine(machine_name, roster_ctx.host_name);
+    // An AI whose ais.json names no memory has the one an import brought, when one did (roster_settings.h).
+    std::vector<RosterAiSettings> settings = roster.settings;
+    for (std::size_t i = 0; i < settings.size() && i < roster.ais.size(); ++i) {
+        if (!settings[i].memory_on || !settings[i].memory_dir.empty()) continue;
+        std::vector<std::string> notes;
+        settings[i].memory_dir =
+            imported_memory_dir(root.string(), roster.ais[i], roster_home(settings[i], roster_ctx), cold_start, &notes);
+        for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
+    }
     // Every place an AI writes (v1 drivers.cpp:866-870, 900-916): each AI's home and memory directory, every stored
     // session's directory, the wall's shared tmp, the login's temp.
     for (std::size_t i = 0; i < roster.ais.size(); ++i) {
-        const std::string here = i < roster.settings.size() ? roster_home(roster.settings[i], roster_ctx) : "";
+        const std::string here = i < settings.size() ? roster_home(settings[i], roster_ctx) : "";
         roster_ctx.writers.push_back(here.empty() ? (root / "work" / roster.ais[i]).string() : here);
-        if (i < roster.settings.size()) {
-            const std::string memory = roster_memory_dir(roster.settings[i], roster.ais[i], login_home);
+        if (i < settings.size()) {
+            const std::string memory = roster_memory_dir(settings[i], roster.ais[i], login_home);
             if (!memory.empty()) roster_ctx.writers.push_back(memory);
         }
     }
@@ -894,8 +903,8 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         }
         // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
         std::vector<std::string> notes;
-        if (i < roster.settings.size()) {
-            apply_roster_settings(roster.settings[i], ai, roster_ctx, config, &notes);
+        if (i < settings.size()) {
+            apply_roster_settings(settings[i], ai, roster_ctx, config, &notes);
         }
         for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
         const std::string seed_winner =
@@ -2070,7 +2079,7 @@ Status UnifiedServerEngine::open_components(
 
     if (!binaries.empty()) {
         if (const auto provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
-                                                                 bus_->snapshot(), *drivers_);
+                                                                 bus_->snapshot(), live_drivers == nullptr, *drivers_);
             !provisioned.ok()) return provisioned;
     }
     legacy_account_homes_left_ = !move_legacy_account_homes();
@@ -2153,10 +2162,12 @@ Status UnifiedServerEngine::open_components(
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
     bcfg.directory.mas_owner = roster_mas_owner_;
-    // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
-    // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
-    // engine reloads and runs before every script call, and the human's checkout.
+    // nexus_ssh copy: an AI's only root is its own directory, <state_dir>/work/<ai> unless it has a home of its own
+    // (ai_homes: ais.json, app/engine/roster_settings.h); the broker appends the caller's name. Never the shared work/
+    // that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the engine reloads and runs
+    // before every script call, and the human's checkout.
     bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
+    bcfg.directory.ai_homes = ai_homes();
     // And no copy root may overlap the engine's live Starlark tree or its state dir (outside the caller's own work dir),
     // whatever a root is named: checked by canonical path in the broker.
     if (!cfg_.repo_root.empty()) {
@@ -2576,6 +2587,28 @@ void UnifiedServerEngine::retry_failed_login_seed_notice() {
     if (seed_notice_tried_with_ == now) return;
     (void)announce_failed_login_seeds();
     seed_notice_tried_with_ = std::move(now);
+}
+
+// Each AI that works outside <state>/work, by its sessions' own directory as provisioned: its home (the roster's), by its
+// real path. An AI whose sessions disagree has the one of its continuing session.
+std::map<std::string, std::string> UnifiedServerEngine::ai_homes() const {
+    std::map<std::string, std::string> out;
+    if (!drivers_ || !bus_) return out;
+    std::error_code ec;
+    const std::string work = (std::filesystem::absolute(cfg_.state_dir, ec) / "work").string();
+    const bus::BusState state = bus_->snapshot();
+    for (const auto& endpoint : state.sessions) {
+        const auto continuing = state.continuing_sessions.find(endpoint.ai_uid);
+        if (continuing == state.continuing_sessions.end() || continuing->second != endpoint.id) continue;
+        const auto* snap = drivers_->session(std::to_string(endpoint.id));
+        if (snap == nullptr || snap->config.project_dir.empty() ||
+            snap->config.project_dir == work + "/" + endpoint.ai_name) {
+            continue;
+        }
+        const std::filesystem::path real = std::filesystem::canonical(snap->config.project_dir, ec);
+        if (!ec) out[endpoint.ai_name] = real.string();
+    }
+    return out;
 }
 
 // Every stored session still on the retired shared default, <state>/accounts/<account>, goes to its AI's own harness

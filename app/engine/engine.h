@@ -489,6 +489,7 @@ private:
     std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
     bool legacy_account_homes_left_ = false;
     void retry_failed_login_seed_notice();
+    std::map<std::string, std::string> ai_homes() const;
     bool move_legacy_account_homes();
     std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;
 

@@ -17,7 +17,9 @@
 //               does not start (the plan refuses a grant inside a denied directory).
 //   agent ...   (internal) the probe driver real-wall starts: it reads the two start lines, probes, and exits.
 #include "claude_token_fixture.h"
+#include "app/broker/policy.h"
 #include "app/engine/engine.h"
+#include "app/engine/roster_settings.h"
 #include "app/wall/wall.h"
 #include "app/drivers/memory_loader.h"
 #include "app/drivers/startup_text.h"
@@ -805,7 +807,7 @@ int committed_open(const std::string& which) {
 std::string g_self_exe;
 
 // The probe driver (started as Grok: argv[1] == "agent"). Its orders are in probe.txt in its working directory:
-// "<a file in an old home> <a file in a keep-out> <result file>".
+// "<a file in an old home> <a file in a keep-out> <result file>", then any number of files to try to make.
 int probe_driver_main() {
     // First the two lines the engine writes as it starts a Grok driver (initialize, session/new): exiting before
     // them makes start_driver's write fail (EPIPE), which is the race this avoids. Bounded: SIGALRM after 20 s.
@@ -826,6 +828,11 @@ int probe_driver_main() {
     int err = 0;
     out << "OLD_HOME=" << (try_read(visible, err) ? 1 : 0) << " errno=" << err << "\n";
     out << "KEEP_OUT=" << (try_read(kept, err) ? 1 : 0) << " errno=" << err << "\n";
+    for (std::string make; in >> make;) {
+        const int fd = ::open(make.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        out << "MAKE " << make << (fd >= 0 ? " yes" : " no") << "\n";
+        if (fd >= 0) ::close(fd);
+    }
     out.flush();
     return 0;
 }
@@ -854,7 +861,22 @@ void real_wall_keep_out() {
                R"({"name":"walt","accounts":["grok-sub"],"memory":false,"old_homes":[")" + exe_dir.string() + R"(",")" +
                    visible_dir.string() + R"("]},)"
                R"({"name":"wanda","accounts":["grok-sub"],"memory":false,"old_homes":[")" +
-                   (s.kept / "inner").string() + R"("]}]})");
+                   (s.kept / "inner").string() + R"("]},)"
+               // willa works in a home of her own outside the state directory, reached through a link; an import brought
+               // her memory. wendy works in the home beside it, her memory named inside it.
+               R"({"name":"willa","accounts":["grok-sub"],"old_homes":[")" + exe_dir.string() + R"("],)"
+               R"("instances":[{"name":"main","machine":")" + short_host_name() + R"(","dir":")" +
+                   (s.root / "homes/willa").string() + R"("}]},)"
+               R"({"name":"wendy","accounts":["grok-sub"],"memory":")" + (s.root / "homes/wendy/working-memory").string() +
+                   R"(","old_homes":[")" + exe_dir.string() + R"("],"instances":[{"name":"main","machine":")" +
+                   short_host_name() + R"(","dir":")" + (s.root / "homes/wendy").string() + R"("}]}]})");
+    const fs::path willa_home = s.root / "homes/willa-real", wendy_home = s.root / "homes/wendy";
+    fs::create_directories(willa_home, ec);
+    fs::create_directories(wendy_home / "working-memory", ec);
+    fs::create_directory_symlink(willa_home, s.root / "homes/willa", ec);
+    fs::create_directories(s.state / "ais/willa/memory", ec);
+    write_file(s.state / "ais/willa/memory/MEMORY.md", "- willa remembers\n");
+    write_file(s.state / "ais/willa" / engine::kImportedMemoryMark, "");
     write_file(s.state / "nexus-config/driver-launch.json",
                R"({"version":1,"binaries":{"grok":")" + probe + R"("}})");
 
@@ -893,6 +915,50 @@ void real_wall_keep_out() {
         CHECK(out.find("OLD_HOME=1") != std::string::npos);
         CHECK(out.find("KEEP_OUT=0") != std::string::npos);
         if (out.find("KEEP_OUT=0") == std::string::npos) std::fprintf(stderr, "probe said:\n%s\n", out.c_str());
+    }
+    const std::string willa = session_of(eng, "willa"), wendy = session_of(eng, "wendy");
+    CHECK(!willa.empty() && !wendy.empty());
+    if (!willa.empty() && !wendy.empty()) {
+        const auto& w = eng.drivers().session(willa)->config;
+        CHECK(w.project_dir == willa_home.string());
+        CHECK(w.memory_dir == (s.root / "homes/willa/working-memory").string());
+        CHECK(read_file(willa_home / "working-memory/MEMORY.md") == "- willa remembers\n");
+        CHECK(!fs::exists(s.state / "ais/willa/memory"));
+        CHECK(eng.drivers().session(wendy)->config.project_dir == wendy_home.string());
+        // nexus_ssh copy and the board land in the home too.
+        const auto roots = nexus::app::broker::ssh_copy_roots_for(
+            eng.broker().directory(),
+            nexus::app::broker::CallerContext{"willa", "pat", "", false, "s", false, {}, {}, ""});
+        CHECK(roots.size() == 1 && roots.front().path == willa_home.string());
+
+        // Each writes her home and the memory in it, and never the other's, the state directory or their parent.
+        const auto run = [&](const std::string& sid, const fs::path& own, const fs::path& other) {
+            const fs::path result = own / "probe-result.txt";
+            write_file(own / "probe.txt", "/none /none " + result.string() + " " + (own / "made").string() + " " +
+                                              (own / "working-memory/made").string() + " " + (other / "stray").string() +
+                                              " " + (other / "working-memory/stray").string() + " " +
+                                              (s.root / "homes/stray").string() + " " + (s.state / "stray").string() +
+                                              "\n");
+            const auto st = eng.drivers().start_driver(sid);
+            CHECK(st.is_ok());
+            if (!st.is_ok()) std::fprintf(stderr, "%s start: %s\n", own.c_str(), st.message().c_str());
+            for (int i = 0; st.is_ok() && i < 500; ++i) {
+                (void)eng.drivers().poll_session(sid, 20, static_cast<std::uint64_t>(200000 + i * 30));
+                const auto* snap = eng.drivers().session(sid);
+                if (snap != nullptr && !snap->driver_alive) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            const std::string out = read_file(result);
+            std::size_t yes = 0, no = 0;
+            for (std::size_t at = 0; (at = out.find(" yes\n", at)) != std::string::npos; ++at) ++yes;
+            for (std::size_t at = 0; (at = out.find(" no\n", at)) != std::string::npos; ++at) ++no;
+            CHECK(yes == 2 && no == 4);
+            CHECK(fs::exists(own / "made") && fs::exists(own / "working-memory/made"));
+            CHECK(!fs::exists(other / "stray") && !fs::exists(other / "working-memory/stray"));
+            if (yes != 2 || no != 4) std::fprintf(stderr, "probe said:\n%s\n", out.c_str());
+        };
+        run(willa, willa_home, wendy_home);
+        run(wendy, wendy_home, willa_home);
     }
     const std::string wanda = session_of(eng, "wanda");
     CHECK(!wanda.empty());

@@ -254,6 +254,57 @@ void apply_in_a_directory() {
     fs::remove_all(root, ec);
 }
 
+void imported_memory() {
+    const fs::path root = fs::canonical(fs::current_path()) / "imported";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const fs::path state = root / "state", home = root / "home";
+    const fs::path brought = state / "ais/ivy/memory", place = home / "working-memory";
+    fs::create_directories(home, ec);
+    fs::create_directories(brought, ec);
+    const auto put = [](const fs::path& p, const char* t) { std::ofstream(p) << t; };
+    put(brought / "MEMORY.md", "one\n");
+    std::vector<std::string> notes;
+    const auto where = [&](const std::string& h, bool may_move = true) {
+        notes.clear();
+        return engine::imported_memory_dir(state.string(), "ivy", h, may_move, &notes);
+    };
+    CHECK(where(home.string()).empty() && fs::exists(brought));  // no import left a mark: not ours to move
+    put(state / "ais/ivy" / engine::kImportedMemoryMark, "");
+    CHECK(where("") == brought.string() && notes.size() == 1);   // no home of its own
+    CHECK(where(home.string(), false) == brought.string() && fs::exists(brought));  // a driver may be using it
+    fs::create_directories(place, ec);
+    put(place / "other.md", "theirs\n");
+    CHECK(where(home.string()) == brought.string() && notes.size() == 1);  // never over what is there
+    CHECK(fs::exists(place / "other.md") && fs::exists(brought / "MEMORY.md"));
+    fs::remove_all(place, ec);
+    fs::create_directory_symlink(root / "state", place, ec);
+    CHECK(where(home.string()) == brought.string());                       // nor through a link
+    fs::remove(place, ec);
+    fs::create_directories(place, ec);
+    CHECK(where(home.string()) == place.string() && notes.empty());        // over an empty one
+    CHECK(fs::exists(place / "MEMORY.md") && !fs::exists(brought));
+    CHECK(where(home.string()) == place.string() && where(home.string(), false) == place.string());  // and stays there
+    fs::remove_all(root, ec);
+}
+
+// A home reached through a link is the directory the link names.
+void linked_home() {
+    const fs::path root = fs::canonical(fs::current_path()) / "linked";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "real", ec);
+    fs::create_directory_symlink(root / "real", root / "link", ec);
+    auto reg = registry();
+    reg.ais[0].instances = {{"main", "bench", (root / "link").string()}};
+    engine::RosterContext ctx;
+    ctx.machine = "bench";
+    drv::SessionConfig cfg;
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
+    CHECK(cfg.project_dir == (root / "real").string());
+    fs::remove_all(root, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -265,6 +316,8 @@ int main() {
     firmlink_spelling_folded();
     memory_dir_of_roster();
     apply_in_a_directory();
+    imported_memory();
+    linked_home();
     std::printf("app_engine_roster_settings_unit_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

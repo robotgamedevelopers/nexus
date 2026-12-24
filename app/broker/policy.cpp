@@ -538,9 +538,16 @@ std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const Ca
     std::vector<SshCopyRoot> roots;
     if (!dir.ai_work_root_base.empty() && valid_ai_token(caller.ai_name) && caller.ai_name != "." &&
         caller.ai_name.find("..") == std::string::npos) {
-        std::string base = dir.ai_work_root_base;
-        while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) base.pop_back();
-        roots.push_back(SshCopyRoot{base + "/" + caller.ai_name, true, true, caller.ai_name});
+        if (const auto home = dir.ai_homes.find(caller.ai_name); home != dir.ai_homes.end()) {
+            // Its own name is the path's last part, so a link put in its place since is refused as for a work directory.
+            const std::string& p = home->second;
+            const std::size_t sep = p.find_last_of('/');
+            roots.push_back(SshCopyRoot{p, true, true, sep == std::string::npos ? p : p.substr(sep + 1)});
+        } else {
+            std::string base = dir.ai_work_root_base;
+            while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) base.pop_back();
+            roots.push_back(SshCopyRoot{base + "/" + caller.ai_name, true, true, caller.ai_name});
+        }
     }
     for (const std::string& r : dir.allowed_workspace_roots) {
         if (!r.empty()) roots.push_back(SshCopyRoot{r, true, false});
@@ -552,7 +559,10 @@ SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext&
     SshCopyFence f;
     f.protected_trees = dir.protected_trees;
     const std::vector<SshCopyRoot> roots = ssh_copy_roots_for(dir, caller);
-    if (!dir.ai_work_root_base.empty() && !roots.empty() && roots.front().write) f.exempt = roots.front().path;
+    if (!dir.ai_work_root_base.empty() && !roots.empty() && roots.front().write &&
+        dir.ai_homes.find(caller.ai_name) == dir.ai_homes.end()) {
+        f.exempt = roots.front().path;
+    }
     return f;
 }
 

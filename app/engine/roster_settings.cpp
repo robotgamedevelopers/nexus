@@ -224,6 +224,35 @@ std::string roster_memory_dir(const RosterAiSettings& s, std::string_view ai_nam
     return s.memory_dir.empty() ? default_memory_dir(login_home, ai_name) : s.memory_dir;
 }
 
+std::string imported_memory_dir(const std::string& state_dir, const std::string& ai_name, const std::string& home,
+                                bool may_move, std::vector<std::string>* notes) {
+    std::error_code ec;
+    const fs::path ours = fs::path(state_dir) / "ais" / ai_name;
+    if (!fs::is_regular_file(fs::symlink_status(ours / std::string(kImportedMemoryMark), ec))) return {};
+    const fs::path brought = ours / "memory";
+    const bool still_here = fs::exists(fs::symlink_status(brought, ec));
+    std::string why;
+    if (home.empty()) {
+        why = "it has no home of its own";
+    } else {
+        const fs::path place = fs::path(trim_slashes(home)) / "working-memory";
+        if (!still_here) return place.string();
+        if (!may_move) return brought.string();
+        const fs::file_status at = fs::symlink_status(place, ec);
+        if (fs::exists(at) && !(fs::is_directory(at) && fs::is_empty(place, ec) && !ec)) {
+            why = place.string() + " is there already";
+        } else {
+            fs::rename(brought, place, ec);  // over an empty directory too, or nothing is changed
+            if (!ec) return place.string();
+            why = "it cannot be moved to " + place.string() + " (" + ec.message() + ")";
+        }
+    }
+    if (notes != nullptr) {
+        notes->push_back("nexus-server: " + ai_name + "'s memory from v1 is used in " + brought.string() + ": " + why);
+    }
+    return brought.string();
+}
+
 std::vector<std::string> login_temp_dirs(const char* tmpdir) {
     std::vector<std::string> out;
     auto add = [&](std::string p) {
@@ -312,6 +341,12 @@ void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, 
                 if (!make_private_dirs(trim_slashes(dir), why)) {
                     note("nexus-server: cannot make " + ai + "'s home " + dir + " (" + why + ")");
                 }
+            }
+            // A home that is a link is the directory it names, as v1's opening says it (docs/one-home.md): the wall
+            // grants real directories only, and a harness files its conversations by the real path.
+            if (fs::is_symlink(fs::symlink_status(trim_slashes(dir), ec))) {
+                const fs::path real = fs::canonical(dir, ec);
+                if (!ec) cfg.project_dir = real.string();
             }
         } else {
             const migration::V1Instance& in = s.instances.front();
