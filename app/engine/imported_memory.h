@@ -23,8 +23,10 @@ enum class ImportedMemoryStop { None, Recorded };
 //     place recorded first, when nothing but an empty directory is there. They stay, and are used where they are, with a
 //     line in `notes`, when they cannot be moved (no home, something there already, another volume), and without one
 //     when `may_move` is false (a driver handed over may be using them).
-//   - Once moved, the memory is the recorded place, whatever home ais.json names later. Gone from there (the AI removed
-//     it), it is made again, empty, as v1 makes its own place.
+//   - Once moved, the memory is the recorded place, whatever home ais.json names later.
+//   - Nothing at the recorded place, and something in <home>/working-memory: the person moved the home, and that is the
+//     memory from then on. Otherwise it is made again, empty, as v1 makes its own place: where it was, or, when the
+//     directory it was in is gone too, where the AI works now. Each with a line in `notes`.
 [[nodiscard]] std::string imported_memory_dir(const std::string& state_dir, const std::string& ai_name,
                                               const std::string& home, bool may_move, std::vector<std::string>* notes,
                                               ImportedMemoryStop stop = ImportedMemoryStop::None);

@@ -42,27 +42,52 @@ void write_file(const fs::path& p, const std::string& data) {
 bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
 
 #if !defined(_WIN32)
-// A memory inside the AI's home is opened from the home down, and never through a link the AI put on the way.
-void home_memory(const fs::path& root) {
+// What an AI can write it can replace with a link: its memory is opened with none followed there, whatever the spelling.
+void own_memory(const fs::path& root) {
     std::error_code ec;
     const fs::path home = root / "own-home", mine = home / "working-memory", theirs = root / "theirs/working-memory";
     fs::create_directories(mine, ec);
     fs::create_directories(theirs, ec);
     write_file(mine / "MEMORY.md", "mine\n");
     write_file(theirs / "MEMORY.md", "SECRET\n");
-    int fd = -1;
-    CHECK(drv::open_home_memory(home.string(), theirs.string(), fd).is_ok() && fd < 0);  // outside: not opened here
-    CHECK(drv::open_home_memory(home.string(), mine.string(), fd).is_ok() && fd >= 0);
+    fs::create_directory_symlink(root, root / "alias", ec);                 // the person's own link, above every home
+    fs::create_directory_symlink("own-home", root / "own-alias", ec);
+    const std::vector<std::string> written = {(root / "gone").string(), home.string()};
+    drv::OwnMemory m;
+    const auto opens = [&](const fs::path& memory, const std::vector<std::string>& dirs) {
+        const bool ok = drv::open_own_memory(dirs, memory.string(), m).is_ok();
+        CHECK(ok == (m.fd >= 0));
+        return ok;
+    };
+    const auto text = [&]() {
+        const std::string t = drv::memory_text(mine.string(), true, drv::kMemoryIndexCap, m.fd);
+        ::close(m.fd);
+        return t;
+    };
+    CHECK(opens(theirs, written) && !m.inside && contains(text(), "SECRET"));   // outside: any place the person names
+    CHECK(opens(root / "alias/theirs/working-memory", written) && !m.inside && contains(text(), "SECRET"));
+    for (const fs::path& spelled : {mine, root / "alias/own-home/working-memory", root / "alias/own-alias/working-memory",
+                                    root / "own-alias/working-memory", root / "theirs/../own-home/./working-memory/"}) {
+        CHECK(opens(spelled, written) && m.inside && contains(text(), "mine"));
+    }
+    CHECK(opens(mine, {(root / "alias/own-home").string()}) && m.inside && contains(text(), "mine"));
+    CHECK(!opens(home / "none", written));
+    CHECK(!opens(mine / "MEMORY.md", written));
+
     // Swapped for a link once it is open: what was opened is what is read.
+    CHECK(opens(mine, written));
     fs::rename(mine, home / "aside", ec);
     fs::create_directory_symlink(theirs, mine, ec);
-    const std::string text = drv::memory_text(mine.string(), true, drv::kMemoryIndexCap, fd);
-    CHECK(contains(text, "mine") && !contains(text, "SECRET"));
-    ::close(fd);
-    CHECK(!drv::open_home_memory(home.string(), mine.string(), fd).is_ok() && fd < 0);
+    const std::string read = text();
+    CHECK(contains(read, "mine") && !contains(read, "SECRET"));
+    CHECK(!opens(mine, written) && !opens(root / "alias/own-home/working-memory", written));
+    CHECK(!opens(mine, {}));                                                // in the last place, in nobody's home too
     fs::remove(mine, ec);
     fs::create_directory_symlink(theirs.parent_path(), home / "notes", ec);
-    CHECK(!drv::open_home_memory(home.string(), (home / "notes/working-memory").string(), fd).is_ok() && fd < 0);
+    CHECK(!opens(home / "notes/working-memory", written));
+    CHECK(!opens(root / "own-alias/notes/working-memory", written));
+    fs::create_directory_symlink("loop", root / "loop", ec);
+    CHECK(!opens(root / "loop/working-memory", written));
 }
 
 // test_ai_dirs.py StartupText, case by case, and the whole text byte for byte where it is fixed.
@@ -304,7 +329,7 @@ int main() {
     fs::remove_all(root, ec);
     fs::create_directories(root);
     memory_text_as_v1(root);
-    home_memory(root);
+    own_memory(root);
     agents_block_as_v1(root);
     fs::remove_all(root, ec);
 #endif

@@ -529,8 +529,31 @@ void one_memory() {
             const auto* tab = eng.drivers().session("77");
             CHECK(tab != nullptr && tab->config.memory_dir == moved);
         }
+        if (open == 2) {
+            // The second tab still writes in the first home. It puts a link to another AI's memory in this one's place:
+            // the server neither reads it nor grants it to the session in the second home.
+            fs::rename(moved, one / "aside", ec);
+            fs::create_directory_symlink(s.state / "ais/jan/memory", moved, ec);
+            const auto linked = eng.drivers().start_driver(ivy);
+            CHECK(!linked.is_ok() && linked.message().find("working-memory is a link") != std::string::npos);
+            CHECK(host.launches.empty());
+            fs::remove(moved, ec);
+            fs::rename(one / "aside", moved, ec);
+        }
         eng.close();
     }
+    // The person moves the first home; ais.json names the new place.
+    const fs::path three = s.root / "homes/three";
+    fs::rename(one, three, ec);
+    files(three);
+    engine::UnifiedServerEngine eng(config);
+    CHECK(eng.open().ok());
+    for (const std::string& id : {ivy, std::string("77")}) {
+        const auto* snap = eng.drivers().session(id);
+        CHECK(snap != nullptr && snap->config.memory_dir == (three / "working-memory").string());
+    }
+    CHECK(read_file(three / "working-memory/MEMORY.md") == "ivy remembers\n");
+    eng.close();
 }
 
 // Grok and Antigravity are never told the session's model; Muse is (on turn/start). Each AI's answer is checked

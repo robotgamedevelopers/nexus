@@ -1196,6 +1196,17 @@ const HarnessAdapter* DriverSessionManager::adapter(const std::string& session_i
     return it == sessions_.end() ? nullptr : it->second.adapter.get();
 }
 
+std::vector<std::string> DriverSessionManager::written_dirs(std::string_view ai_name) const {
+    std::vector<std::string> out;
+    for (const auto& [id, rt] : sessions_) {
+        if (rt.snap.config.ai_name != ai_name) continue;
+        for (const std::string& dir : {rt.snap.config.project_dir, rt.snap.config.account_home}) {
+            if (!dir.empty()) out.push_back(dir);
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> DriverSessionManager::session_ids() const {
     std::vector<std::string> out;
     out.reserve(sessions_.size());
@@ -1354,11 +1365,11 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (!admin && !rt.snap.config.memory_dir.empty() && !rt.snap.config.memory_off) {
         Status mv = open_memory_dir(rt.snap.config.memory_dir, server_home_, rt.snap.config.keep_out);
         if (!mv.is_ok()) return mv;
-        int inside = -1;
-        mv = open_home_memory(rt.snap.config.project_dir, rt.snap.config.memory_dir, inside);
+        OwnMemory own;
+        mv = open_own_memory(written_dirs(rt.snap.config.ai_name), rt.snap.config.memory_dir, own);
         if (!mv.is_ok()) return mv;
 #if !defined(_WIN32)
-        if (inside >= 0) ::close(inside);
+        if (own.fd >= 0) ::close(own.fd);
 #endif
     }
     compose_startup_text(rt, admin);
@@ -3076,16 +3087,15 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     if (!claude && !admin && !c.memory_dir.empty() && !c.memory_off) {
         // The memory by its real path, as v1's driver names it once it has opened it (memory.py open_memory_dir).
         std::string real = c.memory_dir;
-        int inside = -1;
-        // One inside the AI's home is read from the home down, no link followed. The start refused one that cannot be.
-        const Status opened = open_home_memory(c.project_dir, c.memory_dir, inside);
-        if (inside < 0 && opened.is_ok()) (void)posix_realpath(c.memory_dir, real);
-        if (opened.is_ok()) {
+        OwnMemory own;
+        // Read as it was opened, never by its path again. The start refused one that cannot be opened.
+        if (open_own_memory(written_dirs(c.ai_name), c.memory_dir, own).is_ok()) {
+            if (!own.inside) (void)posix_realpath(c.memory_dir, real);
             text += memory_text(real, memory_reachable(c.harness, admin, c.include_project_tools), kMemoryIndexCap,
-                                inside);
+                                own.fd);
         }
 #if !defined(_WIN32)
-        if (inside >= 0) ::close(inside);
+        if (own.fd >= 0) ::close(own.fd);
 #endif
     }
     if (c.harness == Harness::Codex || (uses_project_shell(c.harness) && c.include_project_tools)) {

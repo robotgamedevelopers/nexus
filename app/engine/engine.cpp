@@ -897,6 +897,23 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         settings[i].memory_dir = imported_memory_dir(root.string(), roster.ais[i], home, cold_start, &notes);
         for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
     }
+    // An AI whose home holds another's memory is refused by its wall at every start (that memory is kept out of it), and
+    // the refusal names no remedy. The admin has no wall.
+    for (std::size_t i = 0; i < homes.size(); ++i) {
+        const std::string memory = roster_memory_dir(settings[i], roster.ais[i], login_home);
+        for (std::size_t j = 0; j < homes.size(); ++j) {
+            const bool admin = j < roster.is_admin.size() && roster.is_admin[j];
+            if (j == i || admin || memory.empty() || homes[j].empty() ||
+                !PlatformWallEnforcer::directory_holds(homes[j], memory)) {
+                continue;
+            }
+            std::fprintf(stderr,
+                         "nexus-server: %s cannot start: its home %s holds %s's memory %s. Give %s a \"memory\" outside "
+                         "that home in ais.json, with what is in it now moved there\n",
+                         roster.ais[j].c_str(), homes[j].c_str(), roster.ais[i].c_str(), memory.c_str(),
+                         roster.ais[i].c_str());
+        }
+    }
     // Every place an AI writes (v1 drivers.cpp:866-870, 900-916): each AI's home and memory directory, every stored
     // session's directory, the wall's shared tmp, the login's temp.
     for (std::size_t i = 0; i < roster.ais.size(); ++i) {
@@ -1964,6 +1981,9 @@ Status UnifiedServerEngine::open_components(
         }
         platform_wall_ptr->schedule_tmp_cleanup(live_seats);
     }
+    platform_wall_ptr->set_written_dirs_provider([this](std::string_view seat_name) {
+        return drivers_ ? drivers_->written_dirs(seat_name) : std::vector<std::string>{};
+    });
     platform_wall_ptr->set_sibling_homes_provider(
         [this](std::string_view seat_name) -> std::vector<std::string> {
             std::vector<std::string> out;

@@ -295,6 +295,31 @@ void imported_memory() {
     CHECK(where(other) == place.string() && where("") == place.string());   // another home, or none: the same memory
     fs::remove_all(place, ec);
     CHECK(where(home) == place.string() && fs::is_directory(place) && notes.size() == 1);  // removed: made again
+    CHECK(fs::status(place).permissions() == fs::perms::owner_all);
+    CHECK(where(other) == place.string() && notes.empty());                 // nothing in either: where it was
+
+    // The person moves the home, and ais.json names the new place: before it does, and after.
+    put(place / "MEMORY.md", "two\n");
+    const fs::path moved = root / "moved", moved_to = moved / "working-memory";
+    fs::rename(home, moved, ec);
+    CHECK(where(home) == place.string() && notes.size() == 1 && !fs::exists(home));  // nowhere to make it
+    CHECK(where(moved) == moved_to.string() && notes.size() == 1);
+    CHECK(where(moved) == moved_to.string() && notes.empty());              // recorded
+    // Only what was in it moved, and an empty memory was made again in the old one meanwhile.
+    fs::create_directories(home, ec);
+    fs::rename(moved_to, place, ec);
+    CHECK(where(moved) == moved_to.string() && notes.size() == 1 && fs::is_empty(moved_to));
+    CHECK(where(home) == place.string() && fs::exists(place / "MEMORY.md"));
+    // Gone with its home, and not in the new one: an empty one there, and with no home the state's own.
+    fs::remove_all(home, ec);
+    CHECK(where(other) == (other / "working-memory").string() && notes.size() == 1);
+    CHECK(fs::is_directory(other / "working-memory"));
+    fs::remove_all(other, ec);
+    CHECK(where("") == brought.string() && fs::is_directory(brought) && notes.size() == 1);
+    // A link the AI left in its place is never taken for it.
+    fs::create_directories(other, ec);
+    fs::create_directory_symlink(moved, other / "working-memory", ec);
+    CHECK(where(moved) == (other / "working-memory").string());
     fs::remove_all(root, ec);
 }
 
@@ -319,6 +344,16 @@ void linked_home() {
     reg.ais[0].memory_dir = (root / "linked-notes").string();
     engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
     CHECK(cfg.memory_dir == (root / "linked-notes").string());
+    // Spelled by another way in, the home and the memory in it are the same directories.
+    fs::create_directory_symlink(root, root / "way", ec);
+    reg.ais[0].instances = {{"main", "bench", (root / "way/real").string()}};
+    reg.ais[0].memory_dir = (root / "real/working-memory").string();
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
+    CHECK(cfg.project_dir == (root / "real").string() && cfg.memory_dir == (root / "real/working-memory").string());
+    reg.ais[0].instances = {{"main", "bench", (root / "real").string()}};
+    reg.ais[0].memory_dir = (root / "way/real/working-memory").string();
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
+    CHECK(cfg.memory_dir == (root / "real/working-memory").string());
     fs::remove_all(root, ec);
 }
 
