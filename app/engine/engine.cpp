@@ -4969,6 +4969,15 @@ bool UnifiedWindowEngine::dispatch_view_capability(
     }
     const auto& obj = *parsed.as_object();
 
+    // Locked, a script reads nothing of what the window holds, whatever it asks and wherever it is called from: the
+    // answers are those of a window that holds nothing. The lock's own view needs none of it (window_state.h).
+    if (!shell_.client_lock().draws_content() &&
+        (cap == "sprint_store_get" || cap == "sprint_store_prefix" || cap == "sync_facts" || cap == "host_store_list")) {
+        handled = true;
+        out_json = cap == "sprint_store_get" ? "{\"exists\":false,\"version\":0,\"value\":null}" : "[]";
+        return true;
+    }
+
     if (cap == "sprint_store_get") {
         handled = true;
         const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";

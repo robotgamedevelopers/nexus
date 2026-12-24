@@ -1,7 +1,7 @@
 """The window's cards: a value asked for (a secret, a sign-in's code), a question, and the lock.
 
-Every one is the same card (v1.0.80 src/view.cpp modalCard): centred on the whole window, over the page dimmed from the
-tab strip down, with the breathing outline; one title, the lines and the field its declaration asks for (window_rules.star
+Every one is the same card (v1.0.80 src/view.cpp modalCard): centred on the whole window, over the window dimmed, the tab
+strip too, with the breathing outline; one title, the lines and the field its declaration asks for (window_rules.star
 _modals, the layer's `modals`), and nothing else: no buttons. Return answers it, and Escape or a press outside backs out.
 
 view(state, layer) gives the card that shows, [] for none; lock_view(state, layer) the only thing a locked window shows.
@@ -19,14 +19,14 @@ PULSE = {"scanner_curve": [[0, 0], [0.5, 1], [1, 0]], "scanner_motion": "ease", 
 
 _NAMES = {"archive": "archive_session", "secret": "secret"}
 
-def _outline(config, still = False):
+def _outline(config):
     """The ring of a card that has the person's input: the prompt's caret, breathing slower (src/view.cpp modalOutline)."""
     transcript = dict(PULSE)
     transcript.update(config["transcript_style"])
     return {
         "width": transcript["modal_outline_width"],
         "ink": config["prompt_style"]["caret_ink"],
-        "still": still or not transcript["idle_animations"],
+        "still": not transcript["idle_animations"],
         "curve": transcript["scanner_curve"],
         "motion": transcript["scanner_motion"],
         "seconds": transcript["scanner_seconds"] * max(1, transcript["modal_pulse_slowdown"]),
@@ -39,23 +39,23 @@ def _hex2(value):
     digits = "0123456789abcdef"
     return digits[value // 16] + digits[value % 16]
 
-def _card(config, state, key, children, wide = False, modal = True, still = False):
+def _card(config, key, children, wide = False):
     message = config["message_card"]
     ui = config["ui_style"]
     card = {
         "kind": "card",
         "key": key,
-        "modal": modal,
+        "modal": True,
         "width": (message["ask_width_em"] if wide else message["selector_width_em"]) * ui["body_size"],
         "margin": ui["dialog_margin"],
         "padding_x": ui["bubble_padding_x"],
         "padding_y": ui["bubble_padding_y"],
         "fill": message["fill"],
         "radius": message["radius"],
-        "outline": _outline(config, still),
+        "outline": _outline(config),
         "children": children,
     }
-    card["dim"] = {"color": "#000000" + _hex2(int(message["backdrop_opacity"] * 255 + 0.5)), "top": state["window"].get("header_height", 0)}
+    card["dim"] = {"color": "#000000" + _hex2(int(message["backdrop_opacity"] * 255 + 0.5))}
     return card
 
 def _line(text, role, align = "center"):
@@ -107,7 +107,7 @@ def view(state, layer = {}):
     has_field = bool(declared["fields"])
     if modal["open"] == "secret":
         children.append(_pill(config))
-    return [_card(config, state, modal["open"], children, wide = has_field)]
+    return [_card(config, modal["open"], children, wide = has_field)]
 
 def lock_message(lock, text, platform):
     """What the lock's card says under its title: why it is locked and what to do (src/client_lock.cpp lockMessage)."""
@@ -135,7 +135,7 @@ def lock_view(state, layer = {}):
     config = client_config(layer)
     lock = state["lock"]
     text = config["ui_text"]
-    card = _card(config, state, "lock", [
+    card = _card(config, "lock", [
         _line(text["lock_title_prompting"] if lock.get("prompting") else text["lock_title"], "display"),
         _line(lock_message(lock, text, state["window"].get("platform", "macos")), "body_small"),
     ])
