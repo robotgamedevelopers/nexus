@@ -142,6 +142,9 @@ public:
     // Codex: asks the goal its thread holds. The id carries the goal's revision, so an answer that a later notification
     // has overtaken is known for old.
     std::string encode_goal_query() const;
+    // Codex: "/goal <objective>" or "/goal clear" as its thread's request, whose answer is read as the query's is. Empty
+    // for anything else.
+    std::string encode_goal_command(std::string_view command) const;
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 

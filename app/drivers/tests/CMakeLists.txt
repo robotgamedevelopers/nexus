@@ -16,6 +16,9 @@ target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_take_queue_walk take_queue_walk.cpp)
 target_link_libraries(app_drivers_take_queue_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_take_queue_walk PRIVATE ${app_drivers_test_warnings})
+add_executable(app_drivers_session_account_walk session_account_walk.cpp)
+target_link_libraries(app_drivers_session_account_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_session_account_walk PRIVATE ${app_drivers_test_warnings})
 
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
@@ -28,6 +31,9 @@ target_link_libraries(app_drivers_catalog_ask_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_catalog_ask_walk PRIVATE ${app_drivers_test_warnings})
 
 # The goal a session shows: its trace walk (models/AppSessionGoalTrace.tla).
+add_executable(app_drivers_goal_command_walk goal_command_walk.cpp)
+target_link_libraries(app_drivers_goal_command_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_goal_command_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_session_goal_walk session_goal_walk.cpp)
 target_link_libraries(app_drivers_session_goal_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_session_goal_walk PRIVATE ${app_drivers_test_warnings})
@@ -194,6 +200,12 @@ if(APP_DRIVERS_TESTS)
     set_tests_properties(app_drivers_session_goal PROPERTIES LABELS unit TIMEOUT 60)
 
     # The person's empty Enter with prompts queued, and a model or effort set without a word.
+    # A session put on another account, and one set aside when it is closed or loaded (session_account.cpp).
+    add_executable(app_drivers_session_account_test session_account_test.cpp)
+    target_link_libraries(app_drivers_session_account_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_account_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_session_account COMMAND app_drivers_session_account_test)
+    set_tests_properties(app_drivers_session_account PROPERTIES LABELS unit TIMEOUT 60)
     add_executable(app_drivers_take_queue_test take_queue_test.cpp)
     target_link_libraries(app_drivers_take_queue_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_take_queue_test PRIVATE ${app_drivers_test_warnings})
@@ -211,6 +223,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_model_catalog_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_model_catalog COMMAND app_drivers_model_catalog_test)
     set_tests_properties(app_drivers_model_catalog PROPERTIES LABELS unit TIMEOUT 60)
+
+    # The person's /goal: what each harness is written, and a kept goal sent again (goal_command.cpp).
+    add_executable(app_drivers_goal_command_test goal_command_test.cpp)
+    target_link_libraries(app_drivers_goal_command_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_goal_command_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_goal_command COMMAND app_drivers_goal_command_test)
+    set_tests_properties(app_drivers_goal_command PROPERTIES LABELS unit TIMEOUT 60)
 
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)

@@ -40,7 +40,7 @@ _SLASH_COMMANDS = {
     "/clear": ("clear", 0),
     "/close": ("unavailable", 1),
     "/compact": ("unavailable", 0),
-    "/goal": ("unavailable", -1),
+    "/goal": ("goal", -1),
     "/help": ("unavailable", 0),
     "/load": ("unavailable", 0),
     "/logout": ("unavailable", 0),
@@ -83,6 +83,9 @@ def route_slash_command(text):
         return {"op": "notice", "args": [verb + " is unavailable in this client"]}
     if op == "usage":
         return {"op": "usage", "args": []}
+    if op == "goal":
+        # The goal as it was typed, its lines and spaces kept.
+        return {"op": "goal", "args": [text.strip()[len(verb):].strip()]}
     if op == "name":
         return {"op": "name", "args": []}
     if op == "restart" and args == ["window"]:
@@ -99,6 +102,8 @@ def route_slash_command(text):
 def test_route_slash_command():
     cases = [
         ("  /model\tsonnet high\n", "model", ["sonnet", "high"]),
+        ("/goal win\n  the match ", "goal", ["win\n  the match"]),
+        ("/goal", "goal", [""]),
         ("/model", "model", []),
         ("/effort high", "effort", ["high"]),
         ("/usage", "usage", []),

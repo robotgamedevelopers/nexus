@@ -17,22 +17,24 @@ The engine (app/engine/prompt_keys.cpp) calls two functions here, from its key p
                                    the held text and the draft together pass the limit.
 
 The actions, all in app/engine/window_actions.cpp: sound (cue), nudge, hold, release (interrupt), send_draft (after_files:
-once the files on their way are there), take_queue, clear_prompt, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
+once the files on their way are there), take_queue, clear_prompt, prompt_notice (text), command_ran (remember),
+picker_open (kind), set_account (name). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
 """
 
 load("scripts/views/attachments.star", "attachment_not_loaded_text", "attachment_uploading_text", "paste_too_long_text")
 load("scripts/views/commands.star", "PROMPT_SEND_KEYS", "prompt_key", "slash_command")
+load("scripts/views/window_accounts.star", "open_picker", "shown_as", "usable")
 load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "PROMPT_SELECTION_SHORTCUTS", "client_config", "normal_chord", "prompt_style", "send_chords", "ui_keys")
 load("scripts/views/window_reply.star", "IMAGE_CORNER_SHARE", "PROMPT_PADDING_X", "reply_look")
 load("scripts/views/window_transcript.star", "CARET_HEIGHT", "PROMPT_HEIGHT", "entry_look")
 load("scripts/views/window_sounds.star", "EVENT_CUES", sound_event = "event")
-load("scripts/views/window_words.star", "say")
+load("scripts/views/window_words.star", "ACCOUNTS_KNOWN", "ACCOUNTS_NONE", "ACT_NEEDS_SERVER", "ACT_REFUSED", "NO_SUCH_ACCOUNT", "fill", "say")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
-# What prompt_key may ask for that this window does itself. Its other window commands (/load, /new, ...) go to the
+# What prompt_key may ask for that this window does itself. Its other window commands (/new, ...) go to the
 # server as typed, which says what it can do with each, until the piece that shows them carries them out.
-_CARRIED_OUT = ["hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice"]
+_CARRIED_OUT = ["load", "hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice"]
 
 def prompt_chords(layer = {}, platform = "macos"):
     """Every chord that is the prompt's own, with its name."""
@@ -69,6 +71,12 @@ def refused_text(reason):
     """A message or a command that did not go; its words are the person's again."""
     return "Could not send prompt: " + reason if reason else "The server declined the prompt."
 
+def act_refused_text(command, reason, connected):
+    """A session that was not loaded, or an account not changed: said in the conversation the tab shows."""
+    if not connected:
+        return ACT_NEEDS_SERVER
+    return fill(ACT_REFUSED.get(command, ACT_REFUSED[""]), reason = reason)
+
 def stop_refused_text(reason):
     """A stop that was not done."""
     return "Could not stop: " + reason
@@ -85,6 +93,28 @@ def _is_goal(text):
     words = text.split()
     return len(words) > 1 and words[0] == "/goal" and words[1:] != ["clear"]
 
+def _account_named(accounts, typed):
+    """The one account whose shown name is `typed`, in any case, or whose own name it is; None unless exactly one is
+    (src/account_menu.h accountNamed)."""
+    found = {a["name"]: True for a in accounts if shown_as(a).lower() == typed.lower() or a["name"] == typed}
+    return list(found)[0] if len(found) == 1 else None
+
+def _account_command(words, state, config):
+    """/account alone opens the accounts; with a name after it, the session goes to that account. What it cannot do it says,
+    and the words stay typed (src/view.cpp shortcut, AccountMenu)."""
+    if len(words) > 2:
+        return [_notice(say(config, "select_usage", command = words[0]))]
+    if state.get("accounts") == None:
+        return [_notice(say(config, "account_switch_pending", ai = state.get("ai", "")))]
+    if len(words) == 1:
+        return [{"do": "command_ran", "remember": True}] + open_picker("account")
+    accounts = [a for a in state["accounts"] if usable(a)]
+    name = _account_named(accounts, words[1])
+    if name == None:
+        known = fill(ACCOUNTS_KNOWN, names = ", ".join([shown_as(a) for a in accounts])) if accounts else ACCOUNTS_NONE
+        return [_notice(fill(NO_SUCH_ACCOUNT, name = words[1], known = known))]
+    return [{"do": "command_ran", "remember": True}, {"do": "set_account", "name": name}]
+
 def prompt_actions(state, layer = {}):
     """The actions of one press of a key of prompt_chords."""
     if state["key"] == "clear":
@@ -92,11 +122,19 @@ def prompt_actions(state, layer = {}):
     config = client_config(layer)
     text = state["text"]
     command = slash_command(text, config)
+    words = text.split()
+    # Without the Prax window (a build that has none, or a frame it could not draw) no picker opens: the words go to the
+    # server, which answers /model and /effort in the conversation.
+    pickers = state.get("cards", True)
+    if pickers and words in [["/model"], ["/effort"]]:
+        return [{"do": "command_ran", "remember": False}] + open_picker(words[0][1:])
+    if pickers and words[:1] == ["/account"]:
+        return _account_command(words, state, config)
     ops = prompt_key(state, config)
     names = [op["op"] for op in ops]
     if names == ["help"] and state.get("cards", True):   # a window that draws no card has no sheet to show
         return [{"do": "show_help"}, {"do": "clear_draft"}]     # it ran, so it leaves the draft; what is held stays
-    if [n for n in names if n not in _CARRIED_OUT] or (command and text.split()[0] == "/account"):
+    if [n for n in names if n not in _CARRIED_OUT or (n == "load" and not pickers)] or (command and words[0] == "/account"):
         ops = [{"op": "send" if command else "hold"}]
         names = [ops[0]["op"]]
     out = []
@@ -107,6 +145,8 @@ def prompt_actions(state, layer = {}):
             out += _sound("nudged") + [{"do": "nudge"}]
         elif name == "notice":
             out.append(_notice(op["text"]))
+        elif name == "load":
+            out += [{"do": "command_ran", "remember": True}] + open_picker("load")
         elif name == "take_queue":
             out.append({"do": "take_queue"})
         elif name in ["hold", "release"] and state.get("too_long", False):
@@ -159,7 +199,7 @@ def _shows(state):
 def _covered(state):
     """Whether a menu or a card has the keys: the prompt shows no caret and no selection meanwhile. `link.holds` is the
     card over a window that lost its server."""
-    return (bool(state.get("menu", {}).get("open")) or bool(state.get("modal", {}).get("open")) or
+    return (bool(state.get("menu", {}).get("open")) or bool(state.get("picker", {}).get("kind")) or bool(state.get("modal", {}).get("open")) or
             bool(state.get("link", {}).get("holds")))
 
 def _chords(config, name, platform):
@@ -350,7 +390,9 @@ def test_the_box():
         fail("the prompt of the shown session has the keys")
     if view({"session": {}}) != []:
         fail("a dashboard has no prompt")
-    covered = prompt_node(dict(_STATE, menu = {"open": "session"}))
+    covered = prompt_node(dict(_STATE, picker = {"kind": "model"}))
+    if covered != prompt_node(dict(_STATE, menu = {"open": "session"})):
+        fail("a picker covers it as a menu does")
     if covered["active"] or prompt_node(dict(_STATE, find = {"open": True}))["focus"]:
         fail("a menu takes the caret, and the find bar the keys")
     if prompt_node(dict(_STATE, link = {"ready": True, "holds": True}))["active"]:
@@ -456,14 +498,14 @@ def test_refusals_and_commands():
         ("an image not here yet", _press("Enter", held = True, not_loaded = "a.png"), ["prompt_notice"]),
         ("a hold while files go", _press("Enter", "hi", uploading = True), [HOLD_CUE, "hold"]),
         ("a command", _press("Command+Shift+Enter", "/info", held = True, busy = True), ["send_draft"]),
-        ("a question while files go", _press("Enter", "/model", uploading = True), ["send_draft"]),
+        ("a question while files go", _press("Enter", "/usage", uploading = True), ["send_draft"]),
         ("a setting while files go", _press("Enter", "/model opus", uploading = True), ["send_draft+after"]),
         ("a stop while files go", _press("Enter", "/stop", uploading = True), ["send_draft"]),
         ("a stop the server does not know while files go", _press("Enter", "/stop all", uploading = True), ["send_draft+after"]),
         ("a goal while files go", _press("Enter", "/goal win", uploading = True), [SEND_CUE, "send_draft+after"]),
         ("a goal", _press("Enter", "/goal win"), [SEND_CUE, "send_draft"]),
         ("a goal cleared", _press("Enter", "/goal clear"), ["send_draft"]),
-        ("a window command not carried out here yet", _press("Enter", "/load"), ["send_draft"]),
+        ("a window command not carried out here yet", _press("Enter", "/new"), ["send_draft"]),
         ("a path", _press("Enter", "/usr/local"), [HOLD_CUE, "hold"]),
         ("clear", _press("clear", "hi"), [CLEAR_CUE, "clear_prompt"]),
         ("clear of nothing", _press("clear"), ["clear_prompt"]),
@@ -476,3 +518,28 @@ def test_chords_follow_the_layer():
     chords = prompt_chords(layer)
     if chords.get("Command+J") != "Enter" or chords.get("Command+K") != "clear" or "Enter" in chords:
         fail("the prompt's keys are the layer's: " + str(chords))
+
+def test_the_commands_that_open_a_picker():
+    # Each is the draft and leaves it; /load and /account come back with Up, as in v1.
+    accounts = [{"name": "auto"}, {"name": "a", "label": "Work", "email": ""}, {"name": "b", "label": "", "email": "b@example.com"}, {"name": "c", "label": "work", "email": ""}]
+    def do(key, text, **more):
+        return prompt_actions(dict({"key": key, "text": text, "held": False, "busy": False, "queued": 0, "waits": True, "ai": "ada", "accounts": accounts, "cards": True}, **more), {})
+    for key, text, kind, remember in [
+        ("Enter", "/model", "model", False), ("Command+Enter", " /effort ", "effort", False),
+        ("Enter", "/load", "load", True), ("Enter", "/account", "account", True),
+    ]:
+        if do(key, text) != [{"do": "command_ran", "remember": remember}] + open_picker(kind):
+            fail(text + ": " + str(do(key, text)))
+        if [a["do"] for a in do("Enter", text, cards = False)] != ["send_draft"]:
+            fail("with no picker to open, " + text + " goes to the server")
+    if do("Enter", "/account B@Example.com") != [{"do": "command_ran", "remember": True}, {"do": "set_account", "name": "b"}]:
+        fail("/account takes the email in any case")
+    for text, more, said in [
+        ("/account nobody", {}, "No account nobody here. Accounts: Work, b@example.com, work"),
+        ("/account WORK", {}, "No account WORK here. Accounts: Work, b@example.com, work"),   # two are called that
+        ("/account x", {"accounts": []}, "No account x here. This AI has no accounts."),
+        ("/account a b", {}, "Use /account followed by one account email."),
+        ("/account", {"accounts": None}, "ada has no accounts on this server, or a switch is on its way."),
+    ]:
+        if do("Enter", text, **more) != [{"do": "prompt_notice", "text": said}]:
+            fail(text + ": " + str(do("Enter", text, **more)))

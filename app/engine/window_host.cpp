@@ -41,11 +41,11 @@ constexpr const char* kLastGoodShown = "the last good window is shown";
 
 bool is_escape(const core::interface::Input& input) { return key_name(input) == "Escape"; }
 
-// Whether a card covers the whole window: the lock, the secret dialog, the archive question. The game draws each
-// (scripts/views/window_cards.star); where it cannot, the hand-drawn one shows.
+// Whether a card covers the window: the lock, the secret dialog, the archive question, help, a picker. The game draws each
+// (scripts/views/window_cards.star, window_pickers.star); where it cannot, the hand-drawn one shows, of those that have one.
 bool hand_drawn_covers(const window::WindowShell& shell) {
     return !shell.client_lock().draws_content() || shell.secret_dialog_covers() || shell.archive_question_open() ||
-           shell.help_open();
+           shell.help_open() || shell.picker() != nullptr;
 }
 
 }  // namespace
@@ -81,6 +81,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     edits_.set_target(c.shell);
     edits_.set_terminals(c.terminals);
     facts_.set_terminals(c.terminals);
+    c.shell.settle_picker();
     const auto* front = c.shell.tab_strip().active_tab();
     c.shell.transcript_control().follow(front != nullptr ? front->tab_id : 0,
                                         front != nullptr && front->group == window::TabGroup::Ai ? front->session_id : 0);
@@ -136,8 +137,9 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     // Whose cards the person sees: the hand-drawn window's where the game has none to show, and the game's once it is
     // drawn (paint).
     if (!ok) {
-        // The help sheet has no hand-drawn one to stand in: it closes, or it would come and go with each frame.
+        // The help sheet and a picker have no hand-drawn one to stand in: they close, or would come and go with each frame.
         if (c.shell.help_open()) c.shell.set_help(false);
+        c.shell.close_picker();
         c.shell.set_painter_cards(false);
     }
     if (ok) {
@@ -209,6 +211,7 @@ KeysOpen WindowHost::keys_open(const Context& c) const {
     open.set(KeyHolder::Help, shell.help_open());
     open.set(KeyHolder::Card, shell.archive_question_open());
     open.set(KeyHolder::Lost, shell.disconnected_holds());
+    open.set(KeyHolder::Picker, shell.picker() != nullptr);
     open.set(KeyHolder::HandMenu, shell.hand_menu_open());
     const auto* tab = shell.tab_strip().active_tab();
     open.set(KeyHolder::Terminal, tab != nullptr && tab->group == window::TabGroup::Terminal);
@@ -316,6 +319,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     if (!painted_ || !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painted_ && painter_->draws_menus());
     // A card that was not drawn has no input: the hand-drawn window has its own again, drawn and answered there.
     c.shell.set_painter_cards(painted_);
+    if (!painted_) c.shell.close_picker();   // nor does it come back over what the person went on to do
     dispatch(c, events);
     return painted_;
 }
@@ -389,8 +393,14 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     const bool keyed = input.kind == InputKind::key_down || input.kind == InputKind::key_up ||
                        input.kind == InputKind::text || input.kind == InputKind::paste;
     bool fresh = false;   // the tree is of the state as it is
+    // Whose the session menu is goes by the tree in force, which this input may be the first to meet (a window unlocked,
+    // or a script edited, since the last frame).
+    const auto whose_menu = [&](bool drawn) {
+        if (drawn && !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painter_->draws_menus());
+    };
     if (keyed) {
         fresh = painted_ && c.shell.client_lock().draws_content() && refresh(c, error);
+        whose_menu(fresh);
         order_keys(c);
     }
     const KeyHolder holder = order_.holder();
@@ -403,7 +413,9 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (!c.shell.client_lock().draws_content()) return locked_input(c, input);
     // The Disconnected card stands over the hand-drawn window's menus too.
     const bool lost = c.shell.disconnected_holds() && !hand_drawn_covers(c.shell);
-    if (!painted_ || (!lost && !c.shell.tab_header_input_clear()) || !(fresh || refresh(c, error))) {
+    const bool drawn = painted_ && (fresh || refresh(c, error));
+    if (!keyed) whose_menu(drawn);
+    if (!drawn || (!lost && !c.shell.tab_header_input_clear())) {
         painter_->cancel(c.time_s, true, !painted_ || hand_drawn_covers(c.shell));
         return false;
     }
@@ -424,8 +436,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     const auto act_kind = input.kind == InputKind::pointer_down ? HeaderInput::Press : key ? HeaderInput::Key : HeaderInput::Passing;
     WindowPainter::Events events;
     bool taken = route.deliver && painter_->input(input, c.time_s, events);
-    // A key its menu let by, or one that opened a menu.
-    const bool menu = holder == KeyHolder::SessionMenu || holder == KeyHolder::ImageMenu;
+    // A key its menu or picker let by, or one that opened a menu.
+    const bool menu = holder == KeyHolder::Picker || holder == KeyHolder::SessionMenu || holder == KeyHolder::ImageMenu;
     if (keyed) order_keys(c);
     if (taken && input.kind == InputKind::key_down && order_.holder() == KeyHolder::SessionMenu) order_.adopt(input);
     if (!taken && input.kind == InputKind::key_down && !input.composing) {
@@ -443,10 +455,10 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
             return true;
         }
         if (card && !event_error_.empty()) {
-            // Its script failed: the hand-drawn window has the card, and this key; the help sheet closes and keeps it.
-            const bool help = c.shell.help_open();
+            // Its script failed: the hand-drawn window has the card, and this key; help or a picker closes and keeps it.
+            const bool closes = c.shell.help_open() || c.shell.picker() != nullptr;
             (void)refresh(c, error);
-            return help;
+            return closes;
         }
         // A key it lets by, with no action of its own here yet, is the hand-drawn window's. While the script fails, those
         // that must always go: a stop, wherever it is bound, and Escape. The strip is still clicked.

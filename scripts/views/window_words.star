@@ -100,6 +100,19 @@ LOGOUT_NEEDS_ENTER = "Press Enter to log out of the selected account."
 # The draft that closes the session with a final close; the layer rewords it with close_session.
 CLOSE_CONFIRM = "/close confirm"
 
+# /account with a name that is none of the AI's accounts, and those it has.
+NO_SUCH_ACCOUNT = "No account {name} here. {known}"
+ACCOUNTS_KNOWN = "Accounts: {names}"
+ACCOUNTS_NONE = "This AI has no accounts."
+
+# What the person asked of the server from a picker, or typed, and it was not done.
+ACT_NEEDS_SERVER = "Reconnect to the nexus server first: nothing was changed."
+ACT_REFUSED = {
+    "session.load": "The session was not loaded: {reason}",
+    "session.set_account": "The account was not changed: {reason}",
+    "": "That was not done: {reason}",
+}
+
 # The model and effort pickers.
 PICKER_TITLES = {"model": "Model", "effort": "Effort"}
 PICKER_EMPTY = "No choices reported yet"

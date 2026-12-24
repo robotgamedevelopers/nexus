@@ -13,6 +13,7 @@
 #include "reply.h"
 #include "stamp.h"
 #include "scanner.h"
+#include "selector.h"
 #include "tab_row.h"
 #include "tab_strip.h"
 #include "transcript.h"
@@ -52,6 +53,7 @@ constexpr Kind kKinds[] = {
     {"reply", make_reply},
     {"scanner", make_scanner},
     {"card", make_card},
+    {"selector", make_selector},
     {"secret_field", make_secret_field},
     {"help_sheet", make_help_sheet},
 };

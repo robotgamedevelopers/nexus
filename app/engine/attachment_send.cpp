@@ -197,8 +197,11 @@ void UnifiedWindowEngine::send_after_uploads() {
         if (first->second.empty()) after_uploads_.erase(first);   // none is kept empty
         if (next.upload) {
             (void)start_upload(sid, std::move(*next.upload));
-        } else if (!send_prompt(sid, next.text, next.position)) {
-            window::composer::type_again(shell_.draft_for_session(sid), std::move(next.text));
+        } else {
+            entering_for_him_ = next.entered_for_him;
+            if (!send_prompt(sid, next.text, next.position))
+                window::composer::type_again(shell_.draft_for_session(sid), std::move(next.text));
+            entering_for_him_ = false;
         }
         checkpoint_composers();
     }

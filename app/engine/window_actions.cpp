@@ -3,6 +3,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/window_sounds.h"
 
+#include "app/engine/window_picker_actions.h"
 #include "app/engine/window_transcript_actions.h"
 
 #include "app/engine/tab_layout.h"
@@ -442,6 +443,14 @@ constexpr Action kActions[] = {
     {"arrange_tabs", arrange},
     {"zoom", zoom},
     {"hide_mode", hide_mode},
+    {"picker_open", picker_open},
+    {"picker_point", picker_point},
+    {"picker_close", picker_close},
+    {"enter_command", enter_command},
+    {"command_ran", command_ran},
+    {"load_session", load_session},
+    {"new_session", new_session},
+    {"set_account", set_account},
     {"hide_window", hide_window},
     {"restart_window", restart_window},
     {"quit_window", quit_window},

@@ -67,6 +67,10 @@ struct SessionConfig {
     std::optional<std::vector<std::string>> net_tcp;
 };
 
+// A harness with goals of its own, set and cleared by its own command (docs/goals.md, "Per harness").
+[[nodiscard]] bool harness_holds_goals(Harness h) noexcept;
+inline constexpr std::string_view kGoalClear = "/goal clear";
+
 struct SessionSnapshot {
     std::string global_id; // `<server_guid>.<session_id>`
     SessionConfig config;
@@ -87,6 +91,10 @@ struct SessionSnapshot {
     bool await_person = false;
     bool wake_pending = false;
     std::string goal;               // what the harness says its goal for the session is (session_goal.cpp); empty: none
+    // A goal nexus keeps itself, for a harness with none of its own: when its text goes to the AI again; 0: not one.
+    std::uint64_t goal_next_ms = 0;
+    // The person's stop ended a goal the harness holds: its clear goes before their next prompt.
+    bool goal_clear_owed = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
@@ -101,6 +109,8 @@ struct SessionSnapshot {
         // What the transcript shows of it when its turn opens (submit_prompt's bus_shown). Not given: the prompt
         // itself. Given and empty: nothing, for its entry is there already (a steer given back) or there is none.
         std::optional<std::vector<std::string>> bus_shown{};
+        // The harness's own goal command (goal_command.cpp): sent as it is, alone, with nothing of nexus's before it.
+        bool command = false;
     };
     std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
@@ -176,6 +186,32 @@ struct SessionSnapshot {
     // (engine.cpp projection_stamp). An entry changed in place, its length the same, must move it.
     mutable std::uint64_t revision = 0;
     bool compacting = false;    // the harness compacts the AI's context now; in memory only, as in v1
+    // The account the person chose while a turn or a child agent ran: taken once neither does (session_account.cpp).
+    struct NextAccount {
+        std::string account;
+        Harness harness = Harness::Mock;
+        std::string binary;
+        std::string account_home;
+        std::string model;      // on another harness, chosen since: the session's own are the old one's
+        std::string effort;
+    };
+    std::optional<NextAccount> next_account;
+    std::string account_request;    // the request that last chose an account: one done again changes nothing
+    // Closed by the person (session_account.cpp): nothing starts its driver until it is loaded.
+    bool closed = false;
+    // What the AI is told before its next prompt, shown nowhere, until a turn has carried it; and how much of it the open
+    // turn carries.
+    std::string note_owed;
+    std::uint64_t note_carried = 0;
+    // What a harness that has none of this conversation is told before its first prompt, until a turn has carried it.
+    std::string summary_owed;
+    // The account the person sees: the chosen one, even before it is taken.
+    const std::string& shown_account() const { return next_account ? next_account->account : config.account; }
+    bool harness_changes() const { return next_account && next_account->harness != config.harness; }
+    // The harness, model and effort that go with it.
+    Harness shown_harness() const { return next_account ? next_account->harness : config.harness; }
+    const std::string& shown_model() const { return harness_changes() ? next_account->model : config.model; }
+    const std::string& shown_effort() const { return harness_changes() ? next_account->effort : config.effort; }
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
@@ -444,6 +480,37 @@ public:
     Status set_model_and_effort(const std::string& session_id, std::optional<std::string_view> model,
                                 std::optional<std::string_view> effort);
 
+    // The session's account (session_account.cpp): from its next turn on. `notice` is said now; `go_on` is what an idle
+    // AI is told after the switch, empty for nothing.
+    struct AccountChange {
+        SessionSnapshot::NextAccount next;
+        std::string notice;
+        std::string go_on;
+        std::string request;    // whose choice it is: the same one again changes nothing
+        bool at_open = false;   // the server is opening: nothing is sent yet
+    };
+    Status set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms = 0);
+
+    // The person's goal for the session, or none with an empty text (goal_command.cpp): a command to a harness that holds
+    // goals itself, which then says that it does; for any other, the text goes now and again every `remind_ms`.
+    Status set_goal(const std::string& session_id, std::string text, std::uint64_t remind_ms, std::uint64_t now_ms);
+    // Sends a kept goal's text again when it is due.
+    Status remind_goal(const std::string& session_id, std::uint64_t remind_ms, std::uint64_t now_ms);
+
+    // A new session's first prompt, sent by the window itself: the AI gets it as the person's, and nothing shows it.
+    Status submit_opening(const std::string& session_id, std::string text, std::uint64_t now_ms);
+
+    // The chosen account taken now when nothing runs, and nothing sent.
+    Status take_chosen_account(const std::string& session_id);
+
+    // A session closed: its driver is ended and none starts, no turn, notice or wake is owed, and the person's prompts
+    // that waited are listed under `unsent_heading`, never sent. Other AIs' go to the queue of `carry_to` in the same
+    // write; with none, they are listed too. Done again, it changes nothing.
+    Status set_aside_session(const std::string& session_id, std::string_view unsent_heading,
+                             const std::string& carry_to = {});
+    // It is open again, as it was set aside.
+    Status take_back_session(const std::string& session_id);
+
     // Requests an automated wake (`resetAt` recovery or background subagent wake); blocked while held!
     Status send_automated_wake(const std::string& session_id, std::string prompt, std::uint64_t now_ms,
                                std::uint64_t* turn_out = nullptr);
@@ -592,6 +659,11 @@ private:
             std::string effort;
             std::map<std::string, Asked> asked;
             std::optional<Asked> turn_changed;  // the model the open turn changed to
+            std::uint64_t command_turn = 0;     // the turn a goal command opened: it carried nothing of nexus's
+            std::uint64_t goal_turn = 0;        // the turn whose goal command the harness has not answered
+            std::uint32_t goal_waits = 0;       // how many it has and has not answered
+            bool goal_clears = false;           // a clear is among them
+            bool codex_asked = false;           // Codex was asked to set one and has said nothing of its goal since
             std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
         };
@@ -603,6 +675,13 @@ private:
             JsonValue::Array rows;
         };
         CatalogAsk catalog_ask;
+        // What submit_prompt is giving the queue or the driver is a goal command (goal_command.cpp).
+        struct Sending {
+            bool command = false;
+            bool shown = false;
+        };
+        Sending sending;
+        bool goal_clear_tried = false;      // this driver was given the clear that is owed, for the prompt about to open
         std::uint64_t driver_number = 0;    // counts the drivers started for the session
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
@@ -635,6 +714,7 @@ private:
 
     Status persist_session(const SessionSnapshot& snap);
     Status persist_record(const std::string& session_id, Bytes record);
+    void push_notice(Runtime& rt, std::string_view text);      // said in its place, not stored yet
     // The record, with the bus's evidence in the same transaction while a submit_bus_prompt or steer_bus_turn for this
     // session has not yet stored it (bus_give_); then the evidence is spent.
     Status persist_given(const std::string& session_id, Bytes record, BusGivenAs as);
@@ -663,15 +743,25 @@ private:
     std::string model_given(const Runtime& rt) const;
     // session_goal.cpp: what the harness said of its goal, kept with the session.
     Status goal_reported(Runtime& rt, const proto::Goal& said);
+    // goal_command.cpp
+    void end_goal_on_stop(Runtime& rt) const;
+    void note_goal_command(Runtime& rt, std::uint64_t turn, std::string_view command) const;
+    void settle_goal_turn(Runtime& rt, std::uint64_t turn, bool carried_out, std::size_t given_back) const;
+    void goal_refused(Runtime& rt, const std::string& why) const;
+    // One command into Claude's running turn; `written` says whether it has it.
+    Status goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written);
+    Status write_codex_goal(Runtime& rt, const std::string& command, bool shown);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false,
                               const SessionSnapshot::QueuedPrompt* queued = nullptr);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
     Status apply_settings(Runtime& rt);
+    Status apply_next_account(Runtime& rt, std::uint64_t now_ms);   // session_account.cpp
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
+    void show_in_turn(Runtime& rt, const std::string& text, bool was_peer);     // the person's words, after the reply so far
     bool turn_stopping(const Runtime& rt) const;
     // `entry`: what the transcript has yet to show of them (QueuedPrompt::shown). Null: the joining stops before one that
     // is shown already, which opens a turn of its own.

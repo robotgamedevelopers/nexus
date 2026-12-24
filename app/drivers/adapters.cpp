@@ -2482,6 +2482,8 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
 
 namespace {
 constexpr std::string_view kGoalQueryId = "goal-get-";
+constexpr std::string_view kGoalSetId = "goal-set-";
+constexpr std::string_view kGoalClearId = "goal-clear-";
 }
 
 std::string HarnessAdapter::encode_goal_query() const {
@@ -2495,18 +2497,42 @@ std::string HarnessAdapter::encode_goal_query() const {
     return JsonValue(std::move(root)).dump();
 }
 
+std::string HarnessAdapter::encode_goal_command(std::string_view command) const {
+    auto request = goal_.make_request(command);
+    if (!request || request->first == "thread/goal/get") return {};
+    JsonValue::Object root;
+    root["jsonrpc"] = "2.0";
+    root["id"] = std::string(request->first == "thread/goal/set" ? kGoalSetId : kGoalClearId) + std::to_string(goal_.revision);
+    root["method"] = request->first;
+    root["params"] = std::move(request->second);
+    return JsonValue(std::move(root)).dump();
+}
+
 // True for the answer to encode_goal_query, whatever it says: a Codex with no goals refuses the question, which is no
 // error of the turn that runs.
 bool HarnessAdapter::take_codex_goal_answer(const JsonValue& doc, std::vector<proto::DriverMessage>& events_out) {
     if (harness_ != Harness::Codex || doc.get("method") != nullptr) return false;
     const auto id = doc.get_str("id");
-    if (!id || id->compare(0, kGoalQueryId.size(), kGoalQueryId) != 0) return false;
-    const JsonValue* result = doc.get("result");
-    if (result == nullptr || result->get("goal") == nullptr) return true;
-    bool changed = false;
-    const std::uint64_t asked_at = std::strtoull(id->c_str() + kGoalQueryId.size(), nullptr, 10);
-    if (goal_.on_answer("thread/goal/get", *result, asked_at, &changed).is_ok() && changed) report_codex_goal(events_out);
-    return true;
+    if (!id) return false;
+    static constexpr std::pair<std::string_view, std::string_view> kAsked[] = {
+        {kGoalQueryId, "thread/goal/get"}, {kGoalSetId, "thread/goal/set"}, {kGoalClearId, "thread/goal/clear"}};
+    for (const auto& [head, method] : kAsked) {
+        if (id->compare(0, head.size(), head) != 0) continue;
+        const JsonValue* result = doc.get("result");
+        if (result == nullptr) {
+            // A command refused leaves the goal as it was; why goes to the log (docs/goals.md).
+            const JsonValue* error = doc.get("error");
+            if (method != "thread/goal/get")
+                events_out.push_back(proto::Goal{"refused", error ? error->get_str("message").value_or("") : ""});
+            return true;
+        }
+        if (method == "thread/goal/get" && result->get("goal") == nullptr) return true;
+        bool changed = false;
+        const std::uint64_t asked_at = std::strtoull(id->c_str() + head.size(), nullptr, 10);
+        if (goal_.on_answer(method, *result, asked_at, &changed).is_ok() && changed) report_codex_goal(events_out);
+        return true;
+    }
+    return false;
 }
 
 // Only an active goal is one the AI works at (v1 codex_goal.py: any other status reports "cleared").
@@ -2649,6 +2675,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     events_out.push_back(proto::Goal{"set", content.substr(kSet.size())});
                 } else if (content.compare(0, 12, "Goal cleared") == 0 || content == "No goal set") {
                     events_out.push_back(proto::Goal{"cleared", {}});
+                } else {
+                    // Why it did not take a goal command, when one waits for its answer (session_goal.cpp).
+                    events_out.push_back(proto::Goal{"said", content});
                 }
             }
             note_claude_compaction(doc, subtype, events_out);

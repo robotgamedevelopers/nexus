@@ -93,9 +93,12 @@ struct Rig {
         host.enqueue_stdout_all(line);
         CHECK(mgr->poll_session("1", 0, ++now).is_ok());
     }
+    // The lines that hold the text, but for the one with nexus's own instructions, which may hold any words.
     std::size_t count(std::string_view text) const {
         std::size_t n = 0;
-        for (const auto& l : lines) n += l.find(text) != std::string::npos ? 1 : 0;
+        for (const auto& l : lines) {
+            if (l.find("appendSystemPrompt") == std::string::npos && l.find(text) != std::string::npos) ++n;
+        }
         return n;
     }
     // The conversation, one letter and its text an entry: P the person's, A the AI's, N a notice.
@@ -154,14 +157,14 @@ void test_joined_next_turn() {
     g.send("one");
     for (int i = 0; i < 4 && g.snap().open_turn == 0; ++i) CHECK(g.mgr->poll_session("1", 0, ++g.now).is_ok());
     CHECK(g.snap().open_turn == 1);
-    g.send("two");
+    g.send("prompt-b");
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
     CHECK(g.count("session/cancel") == 1);
     CHECK(g.mgr->joins_next_take("1"));
     g.send("three");
     CHECK(g.snap().queue.size() == 2);
-    CHECK(g.count("\"two\"") == 0);
+    CHECK(g.count("prompt-b") == 0);
     // The person's stop takes it back.
     CHECK(g.mgr->blank_slate("1").is_ok());
     CHECK(!g.mgr->joins_next_take("1"));

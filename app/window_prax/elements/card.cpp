@@ -108,7 +108,8 @@ public:
             !r.length(node, "padding_x", next_.padding_x, where) || !r.length(node, "padding_y", next_.padding_y, where) ||
             !r.length(node, "gap", next_.gap, where) || !r.color(node, "fill", next_.fill, where) ||
             !r.length(node, "radius", next_.radius, where) || !r.number(node, "extend_x", 0, 100, next_.extend_x, where) ||
-            !r.number(node, "extend_y", 0, 100, next_.extend_y, where)) {
+            !r.number(node, "extend_y", 0, 100, next_.extend_y, where) ||
+            !r.length(node, "max_height", next_.max_height, where) || !r.length(node, "clear_top", next_.clear_top, where)) {
             return false;
         }
         next_.modal = modal.value_or(true);
@@ -155,6 +156,7 @@ public:
             box.zIndexed = 1;
             if (spec_.width) box.width = prLayoutLengthPx(std::min(*spec_.width, most));
             box.maxWidth = prLayoutLengthPx(most);
+            if (spec_.max_height) box.maxHeight = prLayoutLengthPx(*spec_.max_height);
             record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &box);
             auto flex = prLayoutFlexStyleRecord(f.tree, record.groups[PrLayoutGroup_Flex]);
             flex.shrink = 0;
@@ -182,6 +184,7 @@ public:
                 const bool on = f.over(card_, e.pointer.position);
                 if (on && !spec_.pressable) return false;   // what it holds takes it
                 if (!on && !spec_.modal) return shaded(e.pointer.position.y);
+                if (!on && e.pointer.position.y < spec_.clear_top.value_or(0.0f)) return false;
                 if (e.pointer.button == 0) {
                     f.emit(std::string("{\"kind\":\"") + (on ? "card_pressed" : "card_outside") + "\",\"card\":" +
                            jl::json_escape(given_key()) + "}");
@@ -203,7 +206,7 @@ public:
 private:
     struct Spec {
         bool modal = true, pressable = false;
-        std::optional<float> width, margin, padding_x, padding_y, gap, radius, extend_x, extend_y;
+        std::optional<float> width, margin, padding_x, padding_y, gap, radius, extend_x, extend_y, max_height, clear_top;
         std::optional<PrColor> fill;
         std::optional<Dim> dim;
         std::optional<Outline> outline;

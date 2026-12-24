@@ -281,7 +281,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
     std::vector<std::string> sids;
     bool alive = false;
     for (const auto& [sid, rt] : sessions_) {
-        if (rt.snap.config.ai_name != name || !session_is_live(sid)) continue;
+        if (rt.snap.config.ai_name != name || rt.snap.closed || !session_is_live(sid)) continue;
         sids.push_back(sid);
         alive = alive || (rt.snap.driver_alive && rt.proc != nullptr);
     }
@@ -320,6 +320,12 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         }
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
             say_failed(sid, ps.message());
+            continue;
+        }
+        // The account chosen while the turn ran is the fresh driver's (session_account.cpp).
+        rt.start_owed = false;
+        if (Status as = apply_next_account(rt, now); !as.is_ok()) {
+            say_failed(sid, as.message());
             continue;
         }
         poll_reaps(now);

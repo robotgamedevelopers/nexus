@@ -4,7 +4,8 @@
 \*
 \* What is open claims the keys, and the first in Order holds them. The lock, help, a secret's card, another card and the
 \* Disconnected card come when they will, over anything. A menu opens only while the tab has the keys, or the session's
-\* by a key of the tab's; a card that opens closes the drawn ones. A press is its holder's: its repeats, its release and its text go
+\* by a key of the tab's; a card that opens closes the drawn ones. A picker (the models, the accounts and the like) is an AI
+\* tab's: it opens and goes as a menu does, but the lock, help and a question stand over it and leave it there after. A press is its holder's: its repeats, its release and its text go
 \* to that holder or to nobody. One key stands for all: each has an owner of its own. (The code keeps whose the next text is
 \* once, for the key pressed last: core sends a press's text before any other key.) Core is asked to give a composition up when
 \* the holder changes (core/interface/interface.h Surface text_epoch); here it goes on, as one that was on its way does.
@@ -12,11 +13,11 @@ EXTENDS Naturals, Sequences
 
 CONSTANT Bug    \* "none", or the fault a witness plants
 
-Order == <<"lock", "help", "secret", "card", "lost", "hand_menu", "session_menu", "image_menu", "page", "find_bar", "terminal",
+Order == <<"lock", "help", "secret", "card", "lost", "picker", "hand_menu", "session_menu", "image_menu", "page", "find_bar", "terminal",
            "prompt", "window">>
 Rank(p) == CHOOSE i \in 1..Len(Order) : Order[i] = p
 Over == {"lock", "help", "secret", "card", "lost"}
-Menus == {"hand_menu", "session_menu", "image_menu"}
+Menus == {"picker", "hand_menu", "session_menu", "image_menu"}
 Tabs == {"page", "terminal", "prompt", "window"}
 Parts == Over \cup Menus \cup Tabs \cup {"find_bar"}
 None == "none"
@@ -58,9 +59,10 @@ Keys == <<press, types, composing, ended>>
 Quiet(name) == op' = name /\ to' = None /\ of' = None /\ bind' = FALSE /\ UNCHANGED Keys
 
 \* ---- What opens and closes ----
-OpenOver(p) == /\ p \notin over /\ over' = over \cup {p} /\ menu' = (IF menu = "hand_menu" THEN menu ELSE None) /\ UNCHANGED <<tab, find>> /\ Quiet("open_" \o p)
+Outlives(m, p) == m = "hand_menu" \/ (m = "picker" /\ p \notin {"secret", "lost"})
+OpenOver(p) == /\ p \notin over /\ over' = over \cup {p} /\ menu' = (IF Outlives(menu, p) THEN menu ELSE None) /\ UNCHANGED <<tab, find>> /\ Quiet("open_" \o p)
 CloseOver(p) == /\ p \in over /\ over' = over \ {p} /\ UNCHANGED <<menu, tab, find>> /\ Quiet("close_" \o p)
-OpenMenu(m) == /\ menu = None /\ TabHas(Holder) /\ menu' = m /\ UNCHANGED <<over, tab, find>> /\ Quiet("open_" \o m)
+OpenMenu(m) == /\ menu = None /\ TabHas(Holder) /\ (m = "picker" => tab = "prompt") /\ menu' = m /\ UNCHANGED <<over, tab, find>> /\ Quiet("open_" \o m)
 CloseMenu == /\ menu # None /\ menu' = None /\ UNCHANGED <<over, tab, find>> /\ Quiet("close_menu")
 SetTab(t) == /\ t # tab /\ tab' = t /\ find' = FALSE /\ menu' = None /\ UNCHANGED over /\ Quiet("tab_" \o t)
 SetFind(f) == /\ f # find /\ (f => tab = "prompt" /\ over = {} /\ menu = None) /\ find' = f /\ UNCHANGED <<over, menu, tab>>

@@ -922,8 +922,26 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.project_dir = (root / "work" / ai).string();
         const auto* existing = manager.session(config.session_id);
         if (existing != nullptr) {
-            if (existing->config.ai_name != ai || existing->config.account != config.account ||
-                existing->config.harness != config.harness) {
+            // The person may have put the session on another of the AI's accounts (session_life.cpp): it stays there.
+            const auto& links = i < roster.account_lists.size() ? roster.account_lists[i] : roster.accounts;
+            const auto chosen = std::find_if(roster.account_records.begin(), roster.account_records.end(),
+                [&](const auto& a) { return a.name == existing->config.account; });
+            if (existing->config.account != config.account && chosen != roster.account_records.end() &&
+                std::find(links.begin(), links.end(), existing->config.account) != links.end()) {
+                const auto its = binaries.find(chosen->provider);
+                const auto its_harness = drivers::parse_harness(chosen->provider);
+                if (its != binaries.end() && its_harness) {
+                    config.account = chosen->name;
+                    config.harness = *its_harness;
+                    config.binary = its->second;
+                    config.account_home =
+                        (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
+                }
+            }
+            // One whose turn goes on over this open takes its chosen account at the turn's end.
+            if (existing->config.ai_name != ai ||
+                (!existing->next_account && (existing->config.account != config.account ||
+                                             existing->config.harness != config.harness))) {
                 return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
             }
             // Keep what the session holds (its model, effort and history); complete the launch settings it lacks
@@ -1108,6 +1126,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
     for (const auto& entry : reg.accounts) out.account_names.push_back(entry.name);
+    out.account_records = reg.accounts;
     if (out.ais.empty()) {
         return Status{Code::invalid, 0, "roster: empty roster"};
     }
@@ -1725,8 +1744,10 @@ Status UnifiedServerEngine::open_components(
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
-    roster_account_lists_ = std::move(loaded.account_lists);
+    roster_account_lists_ = loaded.account_lists;
     roster_account_names_ = std::move(loaded.account_names);
+    roster_account_records_ = loaded.account_records;
+    driver_binaries_ = binaries;
     account_texts_ = std::move(loaded.account_texts);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
@@ -2257,6 +2278,7 @@ Status UnifiedServerEngine::open_components(
     }
 
     if (!binaries.empty()) {
+        settle_accounts();
         if (const auto provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
                                                                  bus_->snapshot(), *drivers_);
             !provisioned.ok()) return provisioned;
@@ -3458,13 +3480,20 @@ struct SessionCreate {
     std::string ai;
     std::uint64_t template_id = 0;
     std::uint64_t allocated_id = 0;
+    std::string name;       // the session's own, from /new <name>
+    std::string opening;    // what the AI is sent first, shown nowhere
 };
 
+// A row with neither is as it always was.
 store::Bytes encode_session_create(const SessionCreate& row) {
     store::Writer writer;
     writer.str(row.ai);
     writer.u64(row.template_id);
     writer.u64(row.allocated_id);
+    if (!row.name.empty() || !row.opening.empty()) {
+        writer.str(row.name);
+        writer.str(row.opening);
+    }
     return writer.take();
 }
 
@@ -3473,6 +3502,10 @@ bool decode_session_create(store::ByteSpan bytes, SessionCreate& row) {
     row.ai = reader.str();
     row.template_id = reader.u64();
     row.allocated_id = reader.u64();
+    if (reader.ok() && !reader.done()) {
+        row.name = reader.str();
+        row.opening = reader.str();
+    }
     return reader.ok() && reader.done() && !row.ai.empty() && row.template_id != 0;
 }
 
@@ -3484,7 +3517,7 @@ const drivers::SessionConfig* UnifiedServerEngine::roster_session_template(
         return nullptr;
     const auto* snap = drivers_->session(sid);
     if (!snap || snap->config.ai_name != ai || snap->config.binary.empty() ||
-        snap->config.account != seat_account(ai)) return nullptr;
+        !account_linked(ai, snap->config.account)) return nullptr;
     return &snap->config;
 }
 
@@ -3496,21 +3529,31 @@ store::Status UnifiedServerEngine::queue_session_create(
         res.payload = str_to_bytes(why);
         return store::Status::ok();
     };
-    if (cmd.name != kCmdSessionCreate) return refuse("unknown sync command: " + cmd.name);
-    if (!cfg_.local_roster_window) return refuse("session.create requires a trusted local window");
-    if (cmd.payload.empty() || cmd.payload.size() > kMaxSessionAiBytes)
-        return refuse("invalid session.create payload");
-    const std::string ai(cmd.payload.begin(), cmd.payload.end());
+    const bool like_another = cmd.name == sync::kCmdSessionNew;
+    if (!like_another && cmd.name != kCmdSessionCreate) return refuse("unknown sync command: " + cmd.name);
+    if (!cfg_.local_roster_window) return refuse(cmd.name + " requires a trusted local window");
+    sync::NewSessionRequest asked;
+    if (like_another) {
+        if (!sync::decode_new_session_payload(cmd.payload, asked)) return refuse("invalid session.new payload");
+    } else {
+        asked.ai.assign(cmd.payload.begin(), cmd.payload.end());
+    }
+    if (asked.ai.empty() || asked.ai.size() > kMaxSessionAiBytes) return refuse("invalid " + cmd.name + " payload");
+    const std::string& ai = asked.ai;
     if (std::find(roster_ais_.begin(), roster_ais_.end(), ai) == roster_ais_.end())
         return refuse("AI is not configured in the server roster");
     const auto primary = tx.get("roster", "primary:" + ai);
-    const std::string sid = primary ? std::string(primary->value.begin(), primary->value.end()) : "";
+    // On the account, model and effort of the session it is asked from (v1 prepareSessionInfo's source), when that is an
+    // open one of this AI's that this window has; else as the AI's primary.
+    const bool from = !asked.like.empty() && window_session_allowed(asked.like, window_prompt_routes(&tx)) &&
+                      roster_session_template(ai, asked.like) != nullptr;
+    const std::string sid = from ? asked.like : primary ? std::string(primary->value.begin(), primary->value.end()) : "";
     if (!roster_session_template(ai, sid))
         return refuse("configure the AI's primary driver before creating another session");
 
     const std::string key = sync::command_request_id(cmd);
     if (key.size() + sizeof("created:") > store::kMaxKeyBytes) return refuse("session request ID is too long");
-    auto status = tx.put(kKindSessionCreate, key, encode_session_create({ai, numeric_session_id(sid), 0}));
+    auto status = tx.put(kKindSessionCreate, key, encode_session_create({ai, numeric_session_id(sid), 0, asked.name, asked.opening}));
     if (status.is_ok()) res.payload = str_to_bytes(key);
     return status;
 }
@@ -3557,6 +3600,18 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             continue;
         }
         drivers::SessionConfig config = *source;
+        if (const auto* like = drivers_->session(std::to_string(row.template_id)); like && like->next_account) {
+            // Its account is chosen and not taken yet: the new session starts on it.
+            const auto& next = *like->next_account;
+            if (config.harness != next.harness) {
+                config.model = next.model;
+                config.effort = next.effort;
+            }
+            config.account = next.account;
+            config.harness = next.harness;
+            config.binary = next.binary;
+            config.account_home = next.account_home;
+        }
         if (!row.allocated_id) {
             std::uint64_t sid = 0;
             bool occupied = false;
@@ -3566,7 +3621,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
                         occupied = tx.get(drivers::DriverSessionManager::kSessionKind, std::to_string(id)).has_value();
                         if (occupied) return store::Status::refused("the allocated ID already has a driver record");
                         return tx.put_if_version(kKindSessionCreate, record.key,
-                                                encode_session_create({row.ai, row.template_id, id}),
+                                                encode_session_create({row.ai, row.template_id, id, row.name, row.opening}),
                                                 record.version);
                     });
                 });
@@ -3589,11 +3644,37 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         const auto registered = cursor_->register_session(row.ai, row.allocated_id, false);
         if (!registered.is_ok()) return store::Status::failed(registered.message);
 
+        if (!row.name.empty()) {
+            const auto named = store_->transact([&](store::Transaction& tx) {
+                return tx.put(sync::kKindSessionName, config.session_id, str_to_bytes(row.name));
+            });
+            if (!named.is_ok()) return named;
+        }
+        // Once, though a crash brings the request here again: a session that was given something is past its opening.
+        const auto* made = drivers_->session(config.session_id);
+        if (!row.opening.empty() && made->next_turn == 1 && made->queue.empty()) {
+            const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+            const auto opened = drivers_->submit_opening(config.session_id, row.opening, now_ms);
+            if (!opened.is_ok() || !person_starts_ai(config.session_id, now_ms)) {
+                std::fprintf(stderr, "nexus engine: session %s was not sent its opening prompt: %s\n",
+                             config.session_id.c_str(), opened.message().c_str());
+            }
+            if (store_->failed()) return store::Status::failed("the store failed");
+        }
+
         const auto finished = finish_session_create(record, row.allocated_id, row.ai, {});
         if (!finished.is_ok()) return finished;
     }
     retry_failed_login_seed_notice();
     return store::Status::ok();
+}
+
+store::Status UnifiedServerEngine::make_session_like(const std::string& ai, const std::string& sid) {
+    // The same durable request a person's new session is: a crash in between makes it at the next start.
+    const auto asked = store_->transact([&](store::Transaction& tx) {
+        return tx.put(kKindSessionCreate, "closed:" + sid, encode_session_create({ai, numeric_session_id(sid), 0, {}, {}}));
+    });
+    return asked.is_ok() ? provision_window_sessions() : asked;
 }
 
 store::Status UnifiedServerEngine::publish_roster_sessions() {
@@ -3717,6 +3798,7 @@ std::string UnifiedServerEngine::session_name_answer(const std::string& sid) con
 
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
     if (recover_prompts_) {
+        if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
             return record_prompt_result(row, nullptr);
         });
@@ -3727,14 +3809,28 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     // reconciled as uncertain before any later command can run.
     auto drained = sync::drain_prompt_outbox(*store_, [this, now_ms](const auto& row) {
         sync::PromptDispatchOutcome result;
-        if (window_session_allowed(row.session_id, window_prompt_routes())) {
+        if (row.action == sync::kCmdSessionLoad) {
+            // Of an archived session, which no window may act on otherwise.
+            const auto loaded = load_session(row.session_id);
+            result.ok = loaded.is_ok();
+            if (!result.ok) {
+                std::fprintf(stderr, "nexus engine: could not load session %s: %s\n", row.session_id.c_str(),
+                             loaded.message().c_str());
+            }
+            return result;
+        }
+        // A close done again finds the session archived already, and finishes.
+        if (row.action == sync::kCmdSessionClose || window_session_allowed(row.session_id, window_prompt_routes())) {
             const bool is_action = !row.action.empty();
             const bool takes_queue = row.action == sync::kCmdSessionTakeQueue;
             const bool is_stop = row.action == sync::kCmdSessionStop;
             const auto route = is_action ? std::make_optional(SlashRoute{is_stop ? "stop" : "action", {}})
                                          : route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
-            if (is_prompt && ai_facts_) {
+            const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
+            bool goal_set = false;
+            const bool sets_goal = is_goal && !route->args[0].empty() && route->args[0] != "clear";
+            if ((is_prompt || sets_goal) && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
             // A typed /effort, or /model with one, is judged as the named command is.
@@ -3760,12 +3856,14 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? carry_out_session_action(row, now_ms)
                 : typed
                 ? *typed
+                : is_goal
+                ? goal_command(row.session_id, route->args[0], now_ms, goal_set)
                 : refusal
                 ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
                 : route && route->op == "name"
                 ? drivers_->append_answer(row.session_id, session_name_answer(row.session_id))
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
-            if (is_prompt && secrets_) secrets_->prompted(row.session_id);
+            if ((is_prompt || goal_set) && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
                     if (const auto* post_sess = drivers_->session(row.session_id)) {
@@ -3787,35 +3885,9 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 submitted.code() == drivers::Status::Code::Uncertain || !cursor_cleared) {
                 result.error_code = "dispatch_uncertain";
             }
-            if ((is_prompt || takes_queue) && submitted.is_ok()) {
-                // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
-                resume_ai_async_jobs(seat_ai);
-                // The person prompted this tab: the stop, or the wait for the person after a /restart, ends in every
-                // tab of the AI. What another tab held and could not be written stays in its queue, tried again at its
-                // next poll; it keeps no hold on the AI.
-                for (const auto& id : drivers_->session_ids()) {
-                    if (id == row.session_id || bus::ascii_lower(drivers_->session(id)->config.ai_name) != seat_ai)
-                        continue;
-                    const auto released = drivers_->end_stop_by_person(id, now_ms);
-                    if (!released.is_ok()) {
-                        std::fprintf(stderr, "nexus engine: could not release stopped session %s: %s\n",
-                                     id.c_str(), released.message().c_str());
-                    }
-                }
-                if (bus_->stopped(seat_ai) || bus_->awaiting_person(seat_ai)) {
-                    const auto released = bus_->prompted_by_person(seat_ai);
-                    if (!released.ok) {
-                        std::fprintf(stderr, "nexus engine: could not release held mail for %s: %s\n",
-                                     seat_ai.c_str(), released.message.c_str());
-                        result.ok = false;
-                        result.error_code = "dispatch_uncertain";
-                    }
-                }
-                if (cursor_ && !cursor_->prompted_by_person(seat_name).is_ok()) {
-                    std::fprintf(stderr, "nexus engine: could not end the cursor stop for %s\n", seat_name.c_str());
-                    result.ok = false;
-                    result.error_code = "dispatch_uncertain";
-                }
+            if ((is_prompt || takes_queue || goal_set) && submitted.is_ok() && !person_starts_ai(row.session_id, now_ms)) {
+                result.ok = false;
+                result.error_code = "dispatch_uncertain";
             }
         }
         return result;
@@ -3824,6 +3896,39 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     });
     if (!drained.is_ok()) recover_prompts_ = true;
     return drained;
+}
+
+// What the person gave a session of the AI ends its stop, and its wait for them after a restart. False when any of it failed
+// for good.
+bool UnifiedServerEngine::person_starts_ai(const std::string& sid, std::uint64_t now_ms) {
+    const std::string name = drivers_->session(sid)->config.ai_name;
+    const auto ai = bus::ascii_lower(name);
+    // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
+    resume_ai_async_jobs(ai);
+    // The person prompted this tab: the stop, or the wait for the person after a /restart, ends in every tab of the AI.
+    // What another tab held and could not be written stays in its queue, tried again at its next poll; it keeps no hold
+    // on the AI.
+    for (const auto& id : drivers_->session_ids()) {
+        if (id == sid || bus::ascii_lower(drivers_->session(id)->config.ai_name) != ai) continue;
+        const auto released = drivers_->end_stop_by_person(id, now_ms);
+        if (!released.is_ok()) {
+            std::fprintf(stderr, "nexus engine: could not release stopped session %s: %s\n", id.c_str(),
+                         released.message().c_str());
+        }
+    }
+    bool ok = true;
+    if (bus_->stopped(ai) || bus_->awaiting_person(ai)) {
+        const auto released = bus_->prompted_by_person(ai);
+        if (!released.ok) {
+            std::fprintf(stderr, "nexus engine: could not release held mail for %s: %s\n", ai.c_str(), released.message.c_str());
+            ok = false;
+        }
+    }
+    if (cursor_ && !cursor_->prompted_by_person(name).is_ok()) {
+        std::fprintf(stderr, "nexus engine: could not end the cursor stop for %s\n", name.c_str());
+        ok = false;
+    }
+    return ok;
 }
 
 static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid,
@@ -3844,7 +3949,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
     input.last_error_code = snap.last_error_code;
     input.last_error_message = snap.last_error_message;
     for (const auto& prompt : snap.queue) {
-        if (!prompt.is_peer && !prompt.is_wake && !prompt.text.empty()) {
+        if (!prompt.is_peer && !prompt.is_wake && !prompt.shown && !prompt.text.empty()) {
             input.queued_person_prompts.push_back(prompt.text);
         }
     }
@@ -3997,7 +4102,8 @@ std::unique_ptr<sync::ServerSync> UnifiedServerEngine::make_window_sync(
     made->set_upload_receiver(
         [this, window](sync::ServerSync::Upload upload) { return receive_window_upload(window, std::move(upload)); });
     const sync::PromptSessionValidator may_act =
-        [this](const sync::SyncCommand&, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
+        [this](const sync::SyncCommand& cmd, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
+            if (cmd.name == sync::kCmdSessionLoad) return may_load_session(req.session_id, tx);
             if (!tx.get(drivers::DriverSessionManager::kSessionKind, req.session_id))
                 return sync::Status::make(sync::Code::NotFound, "unknown session");
             if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
@@ -4127,6 +4233,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             ? now_ms
             : static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::steady_clock::now().time_since_epoch()).count());
+        remind_goals(now_ms);
         driver_polling_.tick(
             [this](const std::string& after) { return drivers_->next_session_id(after); },
             [this, now_ms, steady_ms, &local_routes](const std::string& sid_str) {
@@ -4169,7 +4276,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 }
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
                 // A restart that has become ready: the bus's stop becomes its hold for the person (AppRestart.tla TickHold).
-                if (snap->await_person && !snap->stopped_by_person &&
+                if (snap->await_person && !snap->stopped_by_person && !snap->closed &&
                     bus_->stopped(bus::ascii_lower(snap->config.ai_name))) {
                     const auto held = bus_->hold_for_person(bus::ascii_lower(snap->config.ai_name));
                     if (held.ok && cursor_) (void)cursor_->prompted_by_person(snap->config.ai_name);
@@ -6010,6 +6117,7 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
             [this] { return shell_.client_lock().draws_content(); },
             [this] { return server_identity(); }});
     shell_.sounds().set_sink([this](const char* event) { sounds_->raise(event); });
+    wire_session_archive();
 }
 
 UnifiedWindowEngine::~UnifiedWindowEngine() {
@@ -6485,6 +6593,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
             std::fprintf(stderr, "nexus window: cannot assign tab sessions: %s\n",
                          assigned.message().c_str());
         }
+        show_loaded_session(tab.tab_id);
     }
     shell_.keep_problem_lines();
     if (roster_selection_) {
@@ -6964,7 +7073,8 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
                 break;
             }
         }
-        (void)shell_.key_press(window::window_key_event(input), now_sec);
+        if (shell_.key_press(window::window_key_event(input), now_sec).kind == window::UiActionKind::ShortcutNewSession)
+            (void)new_session();
         break;
     }
     case InputKind::paste:

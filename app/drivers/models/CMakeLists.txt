@@ -151,6 +151,21 @@ app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_agents AppTakeQueue
                 PROPERTY TraceKeepsAgents
                 WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED 1 STEPS 120 FAULTY stop-agents)
 
+# A session put on another account (app/drivers/session_account.cpp).
+app_drivers_tlc(app_drivers_tlc_session_account AppSessionAccount AppSessionAccount.cfg pass)
+app_drivers_tlc(app_drivers_tlc_session_account_cut AppSessionAccount witnesses/WAppSessionAccountCut.cfg invariant PROPERTY NothingCut)
+app_drivers_tlc(app_drivers_tlc_session_account_relabel AppSessionAccount witnesses/WAppSessionAccountRelabel.cfg invariant PROPERTY LimitIsItsAccounts)
+app_drivers_tlc(app_drivers_tlc_session_account_forget AppSessionAccount witnesses/WAppSessionAccountForget.cfg invariant PROPERTY ChoiceKept)
+app_drivers_tlc(app_drivers_tlc_session_account_stuck AppSessionAccount witnesses/WAppSessionAccountStuck.cfg invariant PROPERTY TakenWhenIdle)
+app_drivers_tlc(app_drivers_tlc_session_account_stuck_turn AppSessionAccount witnesses/WAppSessionAccountStuckTurn.cfg invariant PROPERTY NextTurnOnChoice)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_session_account_trace_${seed} AppSessionAccountTrace AppSessionAccountTrace.cfg pass
+                    WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED ${seed} STEPS 120)
+endforeach()
+# A faulty walk: the session's record changes account under its running driver.
+app_drivers_tlc(app_drivers_tlc_session_account_trace_faulty_relabel AppSessionAccountTrace AppSessionAccountTrace.cfg deadlock
+                WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED 1 STEPS 120 FAULTY relabel)
+
 # The models Codex offers, asked for page by page (app/drivers/model_catalog.cpp): one driver's whole list or none.
 app_drivers_tlc(app_drivers_tlc_catalog_ask AppCatalogAsk AppCatalogAsk.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_catalog_ask_any_id AppCatalogAsk witnesses/WAppCatalogAskAnyId.cfg
@@ -167,3 +182,21 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_catalog_ask_trace_faulty_late AppCatalogAskTrace AppCatalogAskTrace.cfg
                 invariant PROPERTY Matches
                 WALK app_drivers_catalog_ask_walk DATA AppCatalogAskTraceData SEED 1 STEPS 400 FAULTY late)
+
+# The person's /goal, and the stop that ends it (app/drivers/goal_command.cpp).
+app_drivers_tlc(app_drivers_tlc_goal_command AppGoalCommand AppGoalCommand.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_forget AppGoalCommand witnesses/WAppGoalCommandForget.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_behind AppGoalCommand witnesses/WAppGoalCommandBehind.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_given AppGoalCommand witnesses/WAppGoalCommandGiven.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_believe AppGoalCommand witnesses/WAppGoalCommandBelieve.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_goal_command_trace_${seed} AppGoalCommandTrace AppGoalCommandTrace.cfg pass
+                    WALK app_drivers_goal_command_walk DATA AppGoalCommandTraceData SEED ${seed} STEPS 150)
+endforeach()
+# A faulty walk: the person's prompt goes in a way that passes over the clear the stop left owed.
+app_drivers_tlc(app_drivers_tlc_goal_command_trace_faulty AppGoalCommandTrace AppGoalCommandTrace.cfg deadlock
+                WALK app_drivers_goal_command_walk DATA AppGoalCommandTraceData SEED 1 STEPS 150 FAULTY pass-over)

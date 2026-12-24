@@ -405,6 +405,13 @@ void events_and_actions() {
     check(rig.paint() && !rig.shell.menus_painted(), "a tree with no menu leaves the hand-drawn one");
     rig.painter->menus = true;
     check(rig.paint() && rig.shell.menus_painted(), "one that has it takes it over");
+    // Whose it is follows the tree in force, which an input may be the first to meet.
+    rig.painter->menus = false;
+    (void)rig.key('q');
+    check(!rig.shell.menus_painted(), "a tree without one leaves it to the hand-drawn window at once, not a frame later");
+    rig.painter->menus = true;
+    (void)rig.key('q');
+    check(rig.shell.menus_painted(), "and one with it has it at once");
 
     // The painted session menu is the window's own: it keeps its input, and the prompt under it is still.
     auto done = engine::run_window_actions({rig.shell, 0.0, nullptr, nullptr}, R"([{"do":"menu_shown"}])");
@@ -678,6 +685,54 @@ void cards() {
     for (int i = 0; i < 3; ++i) check(rig.paint() && !rig.shell.help_open(), "closed, and the window goes on");
 }
 
+// A picker is a card of the game's: its keys go to the game and none past it; it goes with its tab, for a secret, and when
+// its script fails; and none opens where the game draws no cards.
+void pickers() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    rig.tab(2, "bo");
+    (void)rig.shell.select_tab(1, 0.0);
+    const auto run = [&](const char* actions) { return engine::run_window_actions({rig.shell, 0.0, nullptr, nullptr}, actions); };
+    const auto state = [&] { return engine::window_state_json({rig.shell, nullptr, 10, 10}); };
+    constexpr const char* kOpen = R"([{"do":"picker_open","kind":"model"}])";
+    check(run(kOpen).refused.size() == 1 && rig.shell.picker() == nullptr, "before the game has drawn, none opens");
+    check(rig.paint() && has(state(), R"("picker":{})"), "none is open");
+    check(run(kOpen).done == 1 && rig.shell.picker() != nullptr && rig.shell.is_prompt_suppressed(), "one opens, the prompt under it still");
+    check(run(R"([{"do":"picker_point","value":"deep"}])").done == 1 && has(state(), R"("picker":{"kind":"model","value":"deep"})"),
+          "its row is lit: " + state());
+    rig.painter->has_keyboard = false;
+    const auto told = rig.host.event_calls();
+    check(rig.key('q') && rig.host.event_calls() == told + 1 && rig.shell.draft_for_session(10).text.empty(),
+          "a key is told to the game, and goes no further");
+    check(rig.press(), "nor does a press");
+    check(run(R"([{"do":"picker_open","kind":"effort"}])").done == 1 && rig.shell.picker()->value.empty(), "another in its place, its own row lit");
+    check(run(R"([{"do":"picker_close"}])").done == 1 && rig.shell.picker() == nullptr, "closed");
+    check(run(R"([{"do":"picker_point","value":"deep"}])").refused.size() == 1, "with none open no row is lit");
+    check(run(R"([{"do":"picker_open"},{"do":"load_session","id":"7"},{"do":"set_account","name":"a"},{"do":"enter_command","text":"/model x"}])").refused.size() == 4,
+          "an open with no kind, and acts with no window to act on, are refused");
+
+    check(run(kOpen).done == 1 && rig.shell.select_tab(2, 0.0).is_ok() && rig.shell.picker() == nullptr, "it is its tab's");
+    check(rig.paint() && rig.shell.select_tab(1, 0.0).is_ok() && rig.shell.picker() == nullptr, "and does not come back with it");
+    check(run(kOpen).done == 1, "open again");
+    check(rig.shell.open_ai_vault_prompt(0, "ada", "acct-a", "EXAMPLE_KEY", "r1", "ada: to sign in").is_ok() && rig.paint(), "a value is asked for");
+    (void)rig.shell.cancel_secret_dialog(false);
+    check(rig.shell.picker() == nullptr, "the picker went");
+    check(rig.paint() && run(kOpen).done == 1 && rig.paint(), "open again");
+    rig.painter->fails = true;
+    check(!rig.paint() && rig.shell.picker() == nullptr, "a frame that fails closes it");
+    rig.painter->fails = false;
+    check(rig.paint() && rig.shell.picker() == nullptr, "and it does not come back with the next that draws");
+    check(run(kOpen).done == 1 && rig.paint(), "open again");
+    check(rig.key(0xFFC3u) && rig.shell.picker() == nullptr, "a key its script fails on closes it, and goes no further");
+    rig.compile();
+    check(rig.paint() && run(kOpen).done == 1, "mended, open again");
+    rig.shell.client_lock() = window::ClientLock(60.0, true);
+    check(!has(state(), "picker") && rig.shell.picker() == nullptr, "a locked window's state has none");
+    check(run(kOpen).refused.size() == 1, "nor does one open");
+}
+
 // The clock moves by itself: the game is asked once when its second changes, and not between; the date and the camera
 // housing reach it as they are.
 void clock_and_notch() {
@@ -905,6 +960,7 @@ int main() {
     targets();
     clock_and_notch();
     cards();
+    pickers();
     lost();
     actions();
     if (failures != 0) {

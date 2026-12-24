@@ -37,20 +37,24 @@ Status DriverSessionManager::set_model_and_effort(const std::string& session_id,
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     auto& cfg = rt.snap.config;
-    std::string next_model = model ? scrub_text(*model) : cfg.model;
-    std::string next_effort = effort ? scrub_text(*effort) : cfg.effort;
-    if (cfg.model == next_model && cfg.effort == next_effort) return Status::ok();
-    std::swap(cfg.model, next_model);
-    std::swap(cfg.effort, next_effort);
+    // On its way to another harness, a choice is that one's (session_account.cpp).
+    const bool next = rt.snap.harness_changes();
+    std::string& its_model = next ? rt.snap.next_account->model : cfg.model;
+    std::string& its_effort = next ? rt.snap.next_account->effort : cfg.effort;
+    std::string next_model = model ? scrub_text(*model) : its_model;
+    std::string next_effort = effort ? scrub_text(*effort) : its_effort;
+    if (its_model == next_model && its_effort == next_effort) return Status::ok();
+    std::swap(its_model, next_model);
+    std::swap(its_effort, next_effort);
     const Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
-        std::swap(cfg.model, next_model);
-        std::swap(cfg.effort, next_effort);
+        std::swap(its_model, next_model);
+        std::swap(its_effort, next_effort);
         return ps;
     }
-    if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
-    log_line("nexus drivers[" + session_id + "]: model: " + (cfg.model.empty() ? "default" : cfg.model) + ", effort " +
-             (cfg.effort.empty() ? "default" : cfg.effort));
+    if (rt.adapter && !next) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
+    log_line("nexus drivers[" + session_id + "]: model: " + (rt.snap.shown_model().empty() ? "default" : rt.snap.shown_model()) +
+             ", effort " + (rt.snap.shown_effort().empty() ? "default" : rt.snap.shown_effort()));
     return Status::ok();
 }
 
@@ -67,6 +71,7 @@ std::string claude_control(const std::string& id, JsonValue::Object request) {
 } // namespace
 
 Status DriverSessionManager::apply_settings(Runtime& rt) {
+    if (Status as = apply_next_account(rt, last_now_ms_); !as.is_ok()) return as;
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
     const auto& cfg = rt.snap.config;
     auto& used = rt.settings;

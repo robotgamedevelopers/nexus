@@ -25,6 +25,7 @@ enum class KeyHolder : std::uint8_t {
     Secret,        // the field a secret or a sign-in's code is typed into
     Card,          // another card: the archive question
     Lost,          // the Disconnected card
+    Picker,        // the models, the efforts, the archived sessions, the accounts (window_picker.h)
     HandMenu,      // a menu or popup still drawn by hand
     SessionMenu,
     ImageMenu,
@@ -34,10 +35,10 @@ enum class KeyHolder : std::uint8_t {
     Prompt,
     Window         // nothing is typed into: the window's own keys alone
 };
-inline constexpr std::size_t kKeyHolders = 13;
+inline constexpr std::size_t kKeyHolders = 14;
 
 constexpr const char* key_holder_name(KeyHolder h) {
-    constexpr std::array<const char*, kKeyHolders> names{"lock", "help", "secret", "card", "lost", "hand_menu", "session_menu",
+    constexpr std::array<const char*, kKeyHolders> names{"lock", "help", "secret", "card", "lost", "picker", "hand_menu", "session_menu",
                                                          "image_menu", "page", "find_bar", "terminal", "prompt", "window"};
     return names[static_cast<std::size_t>(h)];
 }

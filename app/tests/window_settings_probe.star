@@ -3,6 +3,7 @@ app/window_prax/tests/settings_test.cpp): in the states where the parts of the w
 app/engine: window_host.cpp, window_key_rules.cpp, prompt_keys.cpp, window_sounds.cpp, window_overlay.cpp."""
 
 load("scripts/views/window.star", "event", "frame")
+load("scripts/views/session_labels.star", "opening_prompt")
 load("scripts/views/window_config.star", "WINDOW_KEYS", "client_config")
 load("scripts/views/window_prompt.star", "prompt_actions", "prompt_chords")
 load("scripts/views/window_overlay.star", overlay_settings = "settings")
@@ -40,6 +41,24 @@ def _state(selected = "2", platform = "linux", **over):
         out["session"] = {}
     out.update(over)
     return out
+
+# The pickers (app/engine/window_sections/picker.cpp).
+_CATALOG = {"order": ["fast", "deep"], "models": {"fast": ["low", "high"], "deep": ["low", "medium", "high"]}, "contexts": {},
+            "resolved": {"fast": "fast-4"}, "default_efforts": {"deep": "medium"}}
+_ACCOUNTS = [{"name": "work", "label": "Work", "email": "", "needs_sign_in": False}, {"name": "home", "label": "", "email": "ada@example.com", "needs_sign_in": True}]
+
+def _picker(kind, value = "", **more):
+    return _state(picker = dict({"kind": kind, "value": value}, **more))
+
+_PICKERS = {
+    "the models": _picker("model", model = "fast", effort = "", catalog = _CATALOG),
+    "the efforts": _picker("effort", model = "deep", effort = "", catalog = _CATALOG),
+    "the archived sessions": _picker("load", archived = [{"id": str(n), "label": "session " + str(n)} for n in range(40, 0, -1)], archived_end = True),
+    "no archived session": _picker("load", archived = [], archived_end = True),
+    "the accounts": _picker("account", account = "work", accounts = _ACCOUNTS),
+    "no account": _picker("account", account = "", accounts = []),
+    "accounts not told of": _picker("account", account = "", accounts = None),
+}
 
 def _find(total, **more):
     return dict({"open": True, "query": "a", "focus": 1, "current": 1, "total": total, "capped": False, "loading": False}, **more)
@@ -79,12 +98,13 @@ def _more_frames():
             out["locked, " + platform + ", " + reason] = _locked(platform, reason)
     return out
 
-_ALL_FRAMES = dict(_FRAMES, **_more_frames())
+_ALL_FRAMES = dict(dict(_FRAMES, **_PICKERS), **_more_frames())
 
 _PRESSES = [
     dict({"held": False, "busy": False, "queued": 0, "waits": True}, **p) for p in [
         {"key": "Enter", "text": "/close confirm"}, {"key": "Enter", "text": "/close yes"}, {"key": "Enter", "text": "/account"},
-        {"key": "Enter", "text": "/nothing"}, {"key": "Enter", "text": "/help"}, {"key": "Enter", "text": "hi", "held": True, "too_long": True},
+        {"key": "Enter", "text": "/account", "ai": "ada", "accounts": _ACCOUNTS}, {"key": "Enter", "text": "/account a b", "accounts": _ACCOUNTS},
+        {"key": "Enter", "text": "/model"}, {"key": "Enter", "text": "/nothing"}, {"key": "Enter", "text": "/help"}, {"key": "Enter", "text": "hi", "held": True, "too_long": True},
         {"key": "Enter", "text": "/quit"}, {"key": "Enter", "text": "/secrets a b c"}, {"key": "Enter", "text": "/load"},
         {"key": "Enter", "text": "hi"}, {"key": "clear", "text": "hi"},
     ]
@@ -142,8 +162,9 @@ def ask(name, layer):
             session_key(what, False, False, False, layer, "linux"), session_key(what, False, True, False, layer, "linux"),
             event(_locked("linux", ""), press, layer), event(_state(modal = {"open": "archive", "session": ""}), press, layer),
             event(_state(selected = "4"), press, layer), event(_state(selected = "1"), press, layer),
-        ]
+        ] + [event(_PICKERS[p], press, layer) for p in ["the models", "the archived sessions", "the accounts"]]
     return [
         prompt_chords(layer, "linux"), prompt_chords(layer, "macos"), [prompt_actions(p, layer) for p in _PRESSES],
-        [cue(c, layer) for c in _CUES], overlay_settings(layer),
+        [cue(c, layer) for c in _CUES], overlay_settings(layer), opening_prompt(layer),
+        event(_PICKERS["the models"], {"kind": "key", "chord": "ArrowUp", "repeat": False}, layer),   # up from the first row
     ]

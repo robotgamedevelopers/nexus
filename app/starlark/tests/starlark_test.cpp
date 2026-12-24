@@ -108,6 +108,7 @@ void test_s1_prelude_load_and_self_tests() {
     StarlarkHost host(cap_host);
 
     auto res = host.load_from_directory(NEXUS_S1_PRELUDE_DIR);
+    if (!res.ok) std::fprintf(stderr, "the prelude did not load: %s\n", res.error.c_str());
     CHECK(res.ok);
     CHECK(res.generation == 1);
     CHECK(res.module_count == 6);

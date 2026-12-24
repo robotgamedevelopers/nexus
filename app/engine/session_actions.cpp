@@ -65,6 +65,9 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
         return drivers_->take_queue(sid, *join->second.as_string(), now_ms);
     }
 
+    if (row.action == sync::kCmdSessionClose) return close_session(sid);
+    if (row.action == sync::kCmdSessionSetAccount) return choose_account(sid, row.prompt, row.request_id, now_ms);
+
     const bool model = row.action == sync::kCmdSessionSetModel;
     if (!model && row.action != sync::kCmdSessionSetEffort)
         return drivers::Status::refused("unknown act on a session: " + row.action);
@@ -105,7 +108,7 @@ std::optional<std::string> UnifiedServerEngine::setting_refusal(const std::strin
     const auto* snap = drivers_->session(sid);
     const auto answer = ask_game(starlark_.get(), "scripts/policy/session_settings.star", "setting_refused",
                                  std::string("[\"") + (model ? "model" : "effort") + "\"," + jl::json_escape(text) +
-                                     ",\"" + std::string(snap ? drivers::harness_name(snap->config.harness) : "") + "\"]");
+                                     ",\"" + std::string(snap ? drivers::harness_name(snap->shown_harness()) : "") + "\"]");
     // A script that fails (said in the log) refuses nothing: the harness still judges what it is told.
     if (!answer || !answer->as_string()) return std::nullopt;
     return *answer->as_string();
@@ -135,12 +138,13 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(
         command, sync::encode_session_action_payload({std::to_string(session_id), text}), &seq);
-    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command});
+    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command, std::string_view(command) == sync::kCmdSessionLoad ? shown_session() : session_id});
     return sent;
 }
 
 void UnifiedWindowEngine::apply_session_action_results() {
     if (!win_sync_) return;
+    apply_new_session_results();
     for (auto it = session_action_commands_.begin(); it != session_action_commands_.end();) {
         const auto result = win_sync_->take_command_result(it->first);
         if (!result) {
@@ -154,6 +158,9 @@ void UnifiedWindowEngine::apply_session_action_results() {
             if (it->second.command == sync::kCmdSessionStop)
                 shell_.problem_lines().say(it->second.session_id, view_words("scripts/views/window_prompt.star", "stop_refused_text",
                                                                         "[" + nexus::starlark::detail::json_escape(why) + "]"));
+            else act_refused(it->second.asked_in != 0 ? it->second.asked_in : it->second.session_id, it->second.command, why);
+            if (it->second.command == sync::kCmdSessionLoad && loading_ && loading_->session_id == it->second.session_id)
+                loading_.reset();
         }
         it = session_action_commands_.erase(it);
     }

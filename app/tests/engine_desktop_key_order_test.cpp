@@ -190,6 +190,8 @@ void run(const std::string& repo_root) {
                         require(shell.open_tab_menu(alpha.tab_id, window::TabMenuKind::AccountMenu).is_ok(), "a menu drawn by hand");
                     },
                     [&] { shell.close_tab_menu(); }, {}};
+    const Part picker{"a picker", KeyHolder::Picker, false, [&] { act(R"([{"do":"picker_open","kind":"model"}])"); },
+                      [&] { shell.close_picker(); }, {}};
     const Part question{"the archive question", KeyHolder::Card, false,
                         [&] {
                             window::KeyEvent close{window::KeyCode::CharW};
@@ -337,9 +339,9 @@ void run(const std::string& repo_root) {
     front(alpha);
     for (const Part* a : {&page, &prompt, &find}) {
         for (const std::uint32_t ends : {kEnter, kEscape}) {
-            for (const Part* b : {&menu, &hand, &question, &help, &ask, &lost, &lock}) {
+            for (const Part* b : {&picker, &menu, &hand, &question, &help, &ask, &lost, &lock}) {
                 // The session's own menus and question are of an AI's tab.
-                if (a == &page && (b == &menu || b == &hand || b == &question)) continue;
+                if (a == &page && (b == &picker || b == &menu || b == &hand || b == &question)) continue;
                 over(*a, *b, ends);
             }
             a->close();
@@ -350,7 +352,7 @@ void run(const std::string& repo_root) {
 
     // Two over the prompt: the one before in the order has the keys, whichever came first, and the other has them after.
     front(alpha);
-    const Part* const above[] = {&lock, &help, &ask, &lost, &hand, &menu};
+    const Part* const above[] = {&lock, &help, &ask, &lost, &picker, &hand, &menu};
     for (std::size_t i = 0; i < std::size(above); ++i) {
         for (std::size_t j = i + 1; j < std::size(above); ++j) {
             for (const bool first_first : {true, false}) {
@@ -358,7 +360,8 @@ void run(const std::string& repo_root) {
                 const std::string where = std::string(high.name) + " and " + low.name + (first_first ? "" : ", opened last");
                 const auto fine = [&](bool ok, const std::string& what) { require(ok, (where + ": " + what).c_str()); };
                 // While the first is open nothing opens a menu, and a lost server asks for nothing.
-                const bool low_menu = low.holder == KeyHolder::HandMenu || low.holder == KeyHolder::SessionMenu;
+                // A picker goes for a secret and for a lost server; the lock and help leave it there.
+                const bool low_menu = low.holder == KeyHolder::Picker || low.holder == KeyHolder::HandMenu || low.holder == KeyHolder::SessionMenu;
                 if (first_first && low_menu) continue;
                 if (!first_first && low.holder == KeyHolder::Lost && high.holder == KeyHolder::Secret) continue;
                 if (low.holder == KeyHolder::Help && first_first) continue;   // a locked window takes no action

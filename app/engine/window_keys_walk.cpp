@@ -130,9 +130,11 @@ int main(int argc, char** argv) {
     };
     if (!select("window") || !settle()) return 3;
 
-    bool lock = false, secret = false, help = false, lost = false, held = false, composing = false;
+    bool lock = false, secret = false, help = false, lost = false, held = false, composing = false, picker = false;
     const auto covered = [&] { return lock || secret || help || lost; };
-    const auto menu_open = [&] { return painter->menu != KeyHolder::Window || shell.active_tab_menu() != window::TabMenuKind::None; };
+    const auto menu_open = [&] {
+        return painter->menu != KeyHolder::Window || shell.active_tab_menu() != window::TabMenuKind::None || picker;
+    };
 
     std::ofstream out(argv[3], std::ios::binary | std::ios::trunc);
     out << "---- MODULE EngineWindowKeysTraceData ----\nEXTENDS Integers, Sequences\nTrace == <<\n";
@@ -161,6 +163,7 @@ int main(int argc, char** argv) {
             flag = !flag;
             op = std::string(flag ? "open_" : "close_") + name;
             if (flag) painter->menu = KeyHolder::Window;   // as the menus do under a card (window_menus.star "blocked")
+            if (flag && (std::strcmp(name, "secret") == 0 || std::strcmp(name, "lost") == 0)) picker = false;   // it goes by itself
         };
         bool ok = true;
         switch (rng() % 24u) {
@@ -169,6 +172,7 @@ int main(int argc, char** argv) {
             shell.client_lock() = window::ClientLock(600.0, lock);
             break;
         case 1:
+            if (lock && picker) continue;   // it goes once the window is open again: a step of its own, and not one here
             over(secret, "secret");
             if (secret) ok = shell.open_secret_prompt(shell.tab_strip().active_tab_id(), "ada", "fixture", "key").is_ok();
             else (void)shell.cancel_secret_dialog();
@@ -179,12 +183,20 @@ int main(int argc, char** argv) {
             shell.set_help(help);
             break;
         case 3:
+            if (lock && picker) continue;
             over(lost, "lost");
             shell.set_link_refusal(lost ? "another wire" : "");
             break;
         case 4: {
             if (covered() || menu_open()) continue;
-            const auto which = rng() % 3u;
+            const auto which = rng() % 4u;
+            if (which == 3) {
+                if (tab != "prompt") continue;
+                op = "open_picker";
+                picker = true;
+                ok = shell.open_picker("model").is_ok();
+                break;
+            }
             op = which == 0 ? "open_hand_menu" : which == 1 ? "open_session_menu" : "open_image_menu";
             if (which == 0) ok = shell.open_tab_menu(shell.tab_strip().active_tab_id(), window::TabMenuKind::AccountMenu).is_ok();
             else painter->menu = which == 1 ? KeyHolder::SessionMenu : KeyHolder::ImageMenu;
@@ -195,6 +207,8 @@ int main(int argc, char** argv) {
             op = "close_menu";
             painter->menu = KeyHolder::Window;
             shell.close_tab_menu();
+            shell.close_picker();
+            picker = false;
             break;
         case 6:
         case 7: {
@@ -202,6 +216,7 @@ int main(int argc, char** argv) {
             const std::string next = names[rng() % 4u];
             if (next == tab || covered()) continue;
             op = "tab_" + next;
+            picker = false;     // it is its tab's
             ok = select(next);
             break;
         }
