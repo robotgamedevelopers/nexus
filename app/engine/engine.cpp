@@ -2098,6 +2098,15 @@ Status UnifiedServerEngine::open_components(
         [se = seat_endpoints_.get()](const std::string& sid, bool is_child) {
             se->release(sid, is_child);
         }});
+    // What a harness that asks before a tool call may be allowed: the tools its own endpoint serves, by the same list.
+    drivers_->set_served_tools([this](const drivers::SessionConfig& scfg) -> std::set<std::string> {
+        if (!broker_) return {};
+        broker::CallerContext caller;
+        caller.ai_name = scfg.ai_name;
+        caller.session_id = scfg.session_id;
+        caller.is_admin = seat_is_admin(scfg.ai_name);
+        return broker_->served_names(caller);
+    });
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
             const auto it = env.find(std::string(name));

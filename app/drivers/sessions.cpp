@@ -589,6 +589,7 @@ void DriverSessionManager::shutdown() {
     set_wall_wrapper(nullptr);
     set_claude_token_source(nullptr);
     set_admin_authority(nullptr);
+    set_served_tools(nullptr);
     set_turn_redactor_factory(nullptr);
     live_session_ = nullptr;
     sessions_.clear();
@@ -941,6 +942,11 @@ BusGiven DriverSessionManager::bus_given(std::uint64_t bus_session) const {
 
 void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     if (!rt.adapter) return;
+    rt.adapter->set_served_tools_lookup([this, session_id = rt.snap.config.session_id]() -> std::set<std::string> {
+        const auto it = sessions_.find(session_id);
+        if (!served_tools_ || it == sessions_.end() || !it->second.snap.config.include_project_tools) return {};
+        return served_tools_(it->second.snap.config);
+    });
     if (rt.snap.config.harness == Harness::Codex && !rt.snap.vendor_session_id.empty())
         rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
     if (!rt.snap.vendor_session_id.empty()) rt.adapter->bind_loaded_session(rt.snap.vendor_session_id);
