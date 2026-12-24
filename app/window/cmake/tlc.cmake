@@ -1,7 +1,7 @@
 # Runs one TLC check of a core model and judges its outcome. ctest runs it as `cmake -D... -P tlc.cmake`.
 #
 #   WORK      a directory of its own for this run (emptied first); TLC runs on a copy of the models there
-#   MODELS    core/models (its *.tla and *.cfg, and witnesses/*.cfg, are copied)
+#   MODELS    core/models (its *.tla and *.cfg, and witnesses/*, are copied)
 #   MODULE    the module TLC checks
 #   CFG       the configuration, relative to MODELS
 #   EXPECT    pass | invariant | action | liveness | deadlock: pass needs TLC's "No error has been found"; invariant and
@@ -37,8 +37,7 @@ endif()
 
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
-file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.cfg"
-     "${MODELS}/witnesses/*.tla")
+file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.cfg" "${MODELS}/witnesses/*.tla")
 file(COPY ${specs} DESTINATION "${WORK}")
 get_filename_component(cfg_name "${CFG}" NAME)
 

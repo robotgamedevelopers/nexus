@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 
 namespace nexus::app::window_prax {
 
@@ -178,6 +179,13 @@ void Frame::declare(Element& child, PrLayoutNode parent) { child.declare(*this, 
 
 void Frame::remember(const std::string& key, PrLayoutNode node, std::string shown) {
     if (!key.empty()) keyed_.push_back(Keyed{key, node, std::move(shown)});
+}
+
+PrLayoutNode Frame::find(const std::string& key) const {
+    for (const auto& k : keyed_) {
+        if (k.key == key) return k.node;
+    }
+    return kPrLayoutNodeNone;
 }
 
 void Frame::set_ink(PrLayoutNode node, PrColor ink) {

@@ -167,3 +167,42 @@ foreach(seed 1 2 3)
 endforeach()
 app_window_tlc(app_window_tlc_composer_trace_faulty AppComposerTrace AppComposerTrace.cfg deadlock
                WALK app_window_composer_walk DATA AppComposerTraceData SEED 1 STEPS 300 FAULTY answerends)
+
+# The session menu (session_menu.h, drop_menu.h): the shipped settings, the other ones, its reversed witnesses, each a
+# broken step its property must refuse, and its code's own traces.
+app_window_tlc(app_window_tlc_menu AppSessionMenu AppSessionMenu.cfg pass)
+app_window_tlc(app_window_tlc_menu_stops AppSessionMenu AppSessionMenuWrap.cfg pass)
+foreach(w "click_closes;ClickCloses;AClickLeavesItOpen"
+        "any_tab_opens;AnyTabOpens;OpensOnlyOnTheActiveTab"
+        "sideways_keeps;SidewaysKeeps;SidewaysIsTheTabsMove"
+        "decided_moves;DecidedMoves;DecidedStaysTheMenu"
+        "escape_keeps;EscapeKeeps;EscapeCloses"
+        "arrows_clamp;ArrowsClamp;ArrowsClampUnlessWrap"
+        "arrows_wrap;ArrowsWrap;ArrowsClampUnlessWrap"
+        "outside_keeps;OutsideKeeps;PressOffTheRowsCloses"
+        "command_switches;CommandSwitches;ShownOnlyByPick"
+        "command_opens_top;CommandOpensTop;CommandOpensOnTheShown"
+        "escape_picks;EscapePicks;EscapeRestores"
+        "other_closes;OtherCloses;OpenIsModal"
+        "keyed_loses;KeyedLoses;KeyedAlwaysLit"
+        "follow_stays_on_terminal;FollowStaysOnTerminal;MenuUnderTheSelectedAI"
+        "follow_forgets;FollowForgets;FollowLastsWhileHeld"
+        "follow_switches;FollowSwitches;TabKeyIsStandard"
+        "follow_unasked;FollowUnasked;NoFollowUnasked"
+        "unlisted_passes;UnlistedPasses;OnlyListedLeave"
+        "pass_swallowed;PassSwallowed;PassClosesOnTheAI"
+        "tabs_clamp;TabsClamp;TabKeyIsStandard")
+    list(GET w 0 name)
+    list(GET w 1 module)
+    list(GET w 2 property)
+    app_window_tlc(app_window_tlc_menu_${name} WAppSessionMenu${module} witnesses/WAppSessionMenu${module}.cfg invariant
+                   PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5)
+    app_window_tlc(app_window_tlc_menu_trace_${seed} AppSessionMenuTrace AppSessionMenuTrace.cfg pass
+                   WALK app_window_session_menu_walk DATA AppSessionMenuTraceData SEED ${seed} STEPS 1000)
+endforeach()
+foreach(fault sideways click command follow pass told)
+    app_window_tlc(app_window_tlc_menu_trace_${fault} AppSessionMenuTrace AppSessionMenuTrace.cfg deadlock
+                   WALK app_window_session_menu_walk DATA AppSessionMenuTraceData SEED 1 STEPS 1000 FAULTY ${fault})
+endforeach()

@@ -2,6 +2,7 @@
 #include "box.h"
 #include "bubble.h"
 #include "controls.h"
+#include "drop_menu.h"
 #include "element.h"
 #include "label.h"
 #include "legacy.h"
@@ -36,6 +37,7 @@ constexpr Kind kKinds[] = {
     {"bubble", make_bubble},
     {"transcript", make_transcript},
     {"text_field", make_text_field},
+    {"drop_menu", make_drop_menu},
     {"legacy", make_legacy},
     {"scanner", make_scanner},
     {"reply", make_reply},

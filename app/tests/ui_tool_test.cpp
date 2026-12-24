@@ -8,6 +8,7 @@
 #include "app/broker/ui_tool.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -448,7 +449,6 @@ void test_theme_star_is_the_validator() {
     // Every root the frame does not apply. The sentence names that root, so dropping one from theme.star fails here.
     static const char* const kUnappliedRoots[] = {
         "account_auto_label",
-        "account_menu",
         "account_picker_keys",
         "account_picker_shortcuts",
         "account_shortcuts",
@@ -474,7 +474,6 @@ void test_theme_star_is_the_validator() {
         "quote_style",
         "reload_dashboard_keys",
         "repeating_keys",
-        "session_menu_passes",
         "sign_in_on_select",
         "tab_types",
         "terminal_undo_close_kept",
@@ -484,7 +483,7 @@ void test_theme_star_is_the_validator() {
         "ui_keys",
         "ui_text",
     };
-    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 36);
+    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 34);
     int unapplied_id = 1000;
     for (const char* root : kUnappliedRoots) {
         const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +
@@ -512,6 +511,18 @@ void test_theme_star_is_the_validator() {
     t = text_of(call_tool(srv, emma(), 183,
         R"({"action":"set","key":"transcript_style.scanner_motion","value":"wobbly","who":"Glenn"})"), err);
     CHECK(err && has(t, "transcript_style.scanner_motion must be"));
+    CHECK(mem.saves == 0 && !mem.layer_exists);
+
+    // The session menu's settings apply, each with v1's range; a bad one is refused, so it never costs the window the
+    // rest of the person's layer.
+    int menu_id = 2000;
+    for (const auto& [key, value, why] : {std::array<const char*, 3>{"account_menu.fill", "blue", "account_menu.fill must be a #rrggbb colour"},
+                                          std::array<const char*, 3>{"account_menu.row_height", "12", "account_menu.row_height must be a number from 44 to 128"},
+                                          std::array<const char*, 3>{"session_menu_passes", "5", "session_menu_passes must be a list"}}) {
+        t = text_of(call_tool(srv, emma(), menu_id++, std::string(R"({"action":"set","who":"Glenn","key":")") + key +
+                                                     R"(","value":")" + value + "\"}"), err);
+        CHECK(err && has(t, why));
+    }
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
     // A good change: v1's answer, number printed as 0.8, layer and log kept as v1 kept them.

@@ -691,7 +691,7 @@ UiAction WindowShell::submit_session_archive(std::uint64_t tab_id, std::uint64_t
 
 UiAction WindowShell::request_session_archive(const TabState& tab) {
     if (!archive_target_ || !archive_submit_) return {};
-    const auto target = archive_target_(tab.tab_id, 0);
+    const auto target = archive_target_(tab.tab_id, std::exchange(archive_lit_, 0));
     close_tab_menu(tab.tab_id);
     if (!target || target->session_id == 0) return {};
 
@@ -1202,17 +1202,7 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
         widest = std::max(widest, static_cast<float>(session_label_columns(row.label)) * kSessionLabelCell + kSessionMenuLabelInsets);
         row.selected = row.session_id == tab->session_id;
         row.highlighted = row.session_id == pending;
-        row.cursor = sync::CursorLook::Grey;
-        if (replica) {
-            auto state = sync::replicated_cursor_of(
-                *replica, row.session_id, session_menu_link_phase_, session_menu_heard_ms_ago_);
-            // The shown session's light is the one its cursor shows now, a prompt just pressed with it (v1.0.80
-            // src/frame_host.cpp sessionList).
-            const auto pressed = pressed_.find(row.session_id);
-            if (row.selected && pressed != pressed_.end()) state = pressed->second.shown(state);
-            row.cursor = sync::cursor_look(state);
-            if (row.cursor == sync::CursorLook::None) row.cursor = sync::CursorLook::Grey;
-        }
+        row.cursor = replica ? session_light(*replica, row.session_id) : sync::CursorLook::Grey;
     }
 
     const float width = std::min(available, std::min(widest, std::max(anchor->w, kSessionMenuMaxWidth)));
@@ -1223,6 +1213,17 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
         top += row.rect.h;
     }
     session_menu_overlay_.bounds = {x, y, width, top - y};
+}
+
+sync::CursorLook WindowShell::session_light(const sync::WindowSync& replica, std::uint64_t session_id) const {
+    auto state = sync::replicated_cursor_of(replica, session_id, session_menu_link_phase_, session_menu_heard_ms_ago_);
+    // The shown session's light is the one its cursor shows now, a prompt just pressed with it (v1.0.80
+    // src/frame_host.cpp sessionList). No cursor at rest (out of credits) is the idle light here, never red.
+    const auto* tab = tabs_.active_tab();
+    const auto pressed = pressed_.find(session_id);
+    if (tab != nullptr && tab->session_id == session_id && pressed != pressed_.end()) state = pressed->second.shown(state);
+    const auto look = sync::cursor_look(state);
+    return look != sync::CursorLook::None ? look : sync::CursorLook::Grey;
 }
 
 const SessionMenuRow* WindowShell::session_menu_row_at(float px, float py) const noexcept {
@@ -1251,8 +1252,10 @@ UiAction WindowShell::click_native_tab(float px, float py, double now_sec) {
 bool WindowShell::tab_header_input_clear() const noexcept {
     const bool secret_on_active = secrets_.is_open() &&
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
+    const TabMenuKind menu = active_tab_menu();
     return lock_.draws_content() && !secret_on_active && !archive_question_open() &&
-           active_tab_menu() == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_);
+           ((menus_painted_ && menu == TabMenuKind::SessionMenu) ||
+            (menu == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_)));
 }
 
 bool WindowShell::header_input(double now_sec, HeaderInput what) {
@@ -1339,7 +1342,8 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     }
     renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active);
     rendered_menu_tab_ = 0;
-    const bool show_session_menu = lock_.draws_content() && active_tab_menu() == TabMenuKind::SessionMenu;
+    const bool show_session_menu = lock_.draws_content() && !menus_painted_ &&
+                                   active_tab_menu() == TabMenuKind::SessionMenu;
     native_tab_strip_drawn_ = lock_.draws_content() && show_native_tabs && m.show_tab_strip;
     if (native_tab_strip_drawn_ || show_session_menu) {
         rendered_tab_strip_ = tabs_.compute_layout(chrome_, m.viewport_w, safe_, form_factor_);

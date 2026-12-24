@@ -230,6 +230,16 @@ public:
     // A click on the active tab, as the hand-drawn strip takes one (click_native_tab): on the desktop, an AI tab with
     // two or more sessions opens its session menu (v1.0.80 src/view.cpp routeSessionMenu, anchored on the active tab).
     UiAction click_active_tab(double now_sec);
+    // The window's painter draws the session menu, and has its input (app/window_prax/elements/drop_menu.h): the shell
+    // only knows that one shows, for the prompt under it. False while the painter draws nothing: the hand-drawn menu.
+    void set_menus_painted(bool painted) noexcept { menus_painted_ = painted; }
+    bool menus_painted() const noexcept { return menus_painted_; }
+    // The light of a session's row (v1.0.80 src/frame_host.cpp sessionList): the look its state cursor has, grey for one
+    // that has none, red for one out of credits.
+    sync::CursorLook session_light(const sync::WindowSync& replica, std::uint64_t session_id) const;
+    // An archive asked for by the input being handled is of this session, the one lit in the menu its key closed, and not of
+    // the one the tab shows. The engine clears it with each input (engine.cpp route_input).
+    void archive_lit_session(std::uint64_t session_id) noexcept { archive_lit_ = session_id; }
     const TabStrip& tab_strip() const noexcept { return tabs_; }
     // What the Prax transcript was last asked, and its find bar (transcript_control.h).
     TranscriptControl& transcript_control() noexcept { return transcript_control_; }
@@ -435,6 +445,8 @@ private:
     std::uint64_t session_menu_heard_ms_ago_ = 0;
     SessionMenuOverlay session_menu_overlay_;
     std::uint64_t rendered_menu_tab_ = 0;
+    bool menus_painted_ = false;
+    std::uint64_t archive_lit_ = 0;
     std::uint64_t pressed_menu_session_ = 0;
     std::map<std::uint64_t, TabMenuKind> tab_menus_;
     std::map<std::uint64_t, std::vector<std::uint64_t>> tab_sessions_;

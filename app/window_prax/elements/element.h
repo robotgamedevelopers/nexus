@@ -147,6 +147,9 @@ public:
     std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
     window::ScannerStrips scanner_strips;         // the knight rider bars' time: it goes on while no bar is in the tree
+    std::string chord;                            // the key event's, as the game spells one (app/engine/window_keys.h)
+    bool command_held = false;                    // whether Command is, with a key event
+    bool press_to_kit = false;                    // set by event(): the press this element took is the kit's from here on
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
 
     // The synced data. Never null: a window with none has facts that answer nothing.
@@ -173,6 +176,9 @@ public:
 
     // Names a node the round made, so that its box, and the text it shows, can be asked for by key.
     void remember(const std::string& key, PrLayoutNode node, std::string shown = {});
+
+    // The node named by `key` in this round, or in the last one from event() and laid_out(); none for no such name.
+    PrLayoutNode find(const std::string& key) const;
 
     // After laid_out: runs the rounds once more before the frame is drawn, for what depends on where a node came to be.
     // Once a frame: a layout that never settles is drawn as it is.

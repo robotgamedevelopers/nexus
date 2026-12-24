@@ -411,9 +411,6 @@ def event(state, event, layer = {}):
         return [{"do": "select_tab", "id": event["id"]}]
     if kind == "tab_moved":
         return [{"do": "move_tab", "id": event["id"], "to": event["to"], "strip": event["order"], "select": True}]
-    if kind == "tab_clicked":
-        # A click on the selected tab opens its session menu (v1: src/view.cpp routeSessionMenu).
-        return [{"do": "open_session_menu"}]
     if kind == "tab_caption":
         return [{"do": "account_picker", "what": "open"}]
     if kind == "pressed" and event["key"] == "new_terminal":

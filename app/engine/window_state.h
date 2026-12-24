@@ -57,7 +57,8 @@ std::string session(const WindowStateInput& in);    // the selected tab's sessio
 // "agents", "nudges"}, and "others", every other session of the window's tabs, {"session", "look", "agents"}.
 std::string cursor(const WindowStateInput& in);
 std::string prompt(const WindowStateInput& in);     // {"empty", "held", "focused", "top"}
-std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}
+std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ..., "sessions": [{"id", "name", "look", "shown"}]}: the selected AI tab's live
+                                                    // sessions, newest first; look: "grey" | "pulse" | "red" | "outline"
 std::string modal(const WindowStateInput& in);      // {"open": "" | "secret" | "archive", "covers": it is hand-drawn and covers all}
 std::string find(const WindowStateInput& in);       // {"open"}, and while it is: "query", "focus", "current", "total", "capped", "loading"
 std::string transcript(const WindowStateInput& in); // {"serial", "session", "what", "selected"}: the last thing asked of it

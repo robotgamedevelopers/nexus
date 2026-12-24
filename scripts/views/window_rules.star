@@ -741,7 +741,7 @@ def _rules_state(state):
 
 def event(state, event, layer = {}):
     """The actions of a key press (window.star event), [] for one that is not this module's."""
-    if event["kind"] != "key" or state.get("menu", {}).get("open") or state.get("modal", {}).get("open"):
+    if event["kind"] != "key" or state.get("menu", {}).get("open", "") not in ["", "session"] or state.get("modal", {}).get("open"):
         return []
     rules = _rules_state(state)
     config = client_config(layer)
@@ -774,6 +774,43 @@ def event(state, event, layer = {}):
             return [{"do": "none"}]
         return [{"do": "move_tab", "id": front["id"], "to": to, "strip": group}]
     return actions
+
+# ---- The session menu's keys, as its element takes them -----------------------------------------------------------------
+
+def session_menu_chords(state, config):
+    """The chords of the session menu on the selected tab, by what they do (app/window_prax/elements/drop_menu.h, "keys"):
+    the same rules as _session_menu_key's, given once so that a press needs no call. `state` is the window's."""
+    rules = _rules_state(state)
+    platform = rules["platform"]
+    flags = config.get("ui_flags", {})
+    passes = config.get("session_menu_passes", SESSION_MENU_PASSES)
+    out = {"open_previous": [], "open_next": [], "previous": [], "next": [], "confirm": [], "dismiss": [], "carry": [], "pass": []}
+    for binding in window_answer(rules, config)["shortcuts"]:
+        chord = normal_chord(binding[0], platform)
+        if chord == "":
+            continue
+        if binding[1] == "select_tab" and flags.get("session_menu_follows_tab_step", True):
+            out["carry"].append(chord)
+        elif binding[1] in passes:
+            out["pass"].append(chord)
+        elif binding[1] == "step_session":
+            out["open_previous" if binding[2] < 0 else "open_next"].append(chord)
+    keys = ui_keys(config, platform)
+    for name in ["previous", "next", "confirm", "dismiss"]:
+        own = normal_chord(keys.get(name, ""), platform)
+        if own == "":
+            continue
+        out[name].append(own)
+        if name in ["confirm", "dismiss"]:
+            # Enter and Escape answer the menu with Command still held too, as Command-Up and Down opened it.
+            out[name].append(normal_chord("Command+" + own, platform))
+    return out
+
+def archive_chord(state, chord, config):
+    """Whether `chord` archives a session on the selected tab."""
+    rules = _rules_state(state)
+    binding = _bound(window_answer(rules, config)["shortcuts"], chord, rules["platform"])
+    return binding != None and binding[1] == "archive_session"
 
 # ---- The session menu's keys, for the window that is not drawn by these rules yet -------------------------------------
 
@@ -917,8 +954,30 @@ def test_event():
         fail("a key unbound from hide mode does nothing, the hand-drawn window's own too")
     if event(state, {"kind": "key", "chord": "Control+H", "repeat": False}, dict(layer, window_keys = {"Control+H": "stop"})) != []:
         fail("a stop on one of the hand-drawn keys is the stop")
-    if event(dict(state, menu = {"open": "session"}), {"kind": "key", "chord": "Command+3", "repeat": False}, layer) != []:
+    if event(dict(state, menu = {"open": "account"}), {"kind": "key", "chord": "Command+3", "repeat": False}, layer) != []:
         fail("an open menu's keys are not these")
+    if event(dict(state, menu = {"open": "session"}), {"kind": "key", "chord": "Command+3", "repeat": False}, layer) != [{"do": "select_tab", "id": "9"}]:
+        fail("a tab key the session menu lets by selects its tab")
+
+def test_session_menu_chords():
+    state = {"window": {"platform": "linux"}, "tabs": {"tabs": [{"id": "8", "kind": "ai"}, {"id": "9", "kind": "ai"}, {"id": "10", "kind": "ai"}], "selected": "8"},
+             "session": {"id": "31"}, "prompt": {"empty": False}, "find": {"open": False}}
+    layer = dict(_TEST_LAYER, tab_navigation = {"Command+ArrowLeft": -1}, tab_reorder = {}, hide_mode_keys = [])
+    keys = session_menu_chords(state, client_config(layer))
+    want = {
+        "open_previous": ["Command+ArrowUp"], "open_next": ["Command+ArrowDown"], "previous": ["ArrowUp"], "next": ["ArrowDown"],
+        "confirm": ["Enter", "Command+Enter"], "dismiss": ["Escape", "Command+Escape"],
+        "carry": ["Command+2", "Command+3", "Command+ArrowLeft"], "pass": ["Command+N", "Command+W"],
+    }
+    if {k: sorted(v) for k, v in keys.items()} != {k: sorted(v) for k, v in want.items()}:
+        fail("the session menu's chords: " + str(keys))
+    flags = dict(_TEST_LAYER["ui_flags"], session_menu_follows_tab_step = False)
+    keys = session_menu_chords(state, client_config(dict(layer, ui_flags = flags)))
+    if keys["carry"] or "Command+2" not in keys["pass"]:
+        fail("tab keys that do not carry the menu close it")
+    keys = session_menu_chords(dict(state, session = {"id": "31"}), client_config(dict(layer, window_keys = {"Command+J": "next_session"})))
+    if keys["open_next"] != ["Command+J"] or keys["open_previous"]:
+        fail("a rebound session key opens the menu")
 
 def test_a_card_takes_the_keys():
     config = client_config(_TEST_LAYER)

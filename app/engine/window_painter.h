@@ -81,6 +81,10 @@ public:
     // As of the last frame or input.
     virtual WindowOutput output() const = 0;
 
+    // Whether the tree in force draws the menus that drop from the header, and has their input; otherwise the hand-drawn
+    // window does.
+    virtual bool draws_menus() const { return false; }
+
     // Whether an animation is running, so another frame is wanted though nothing changed.
     virtual bool wants_frame(double time_s) const = 0;
 };

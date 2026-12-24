@@ -189,7 +189,10 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     height_ = static_cast<float>(height_px) / ratio;
     const bool drawable = refresh(c, error);
     if (!drawable || hand_drawn_covers(c.shell)) painter_->cancel(c.time_s, true, true);
-    if (!drawable) return false;
+    if (!drawable) {
+        c.shell.set_menus_painted(false);
+        return false;
+    }
     WindowPaint paint;
     paint.facts = &facts_;
     paint.edits = &edits_;
@@ -202,6 +205,8 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     WindowPainter::Events events;
     painted_ = painter_->paint(paint, events, error);
     if (painted_) rgba.swap(frame_);
+    // Under something hand-drawn that covers it the tree has no menu, and it is the painter's again once that goes.
+    if (!painted_ || !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painted_ && painter_->draws_menus());
     dispatch(c, events);
     return painted_;
 }

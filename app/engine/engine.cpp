@@ -5728,6 +5728,9 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
                                                !menu_open && shell_.is_prompt_suppressed());
     using Do = SessionKeyAction::Do;
     if (action.what == Do::NotTheirs) return false;
+    // The painted window's session menu took its own keys before this (app/window_prax/elements/drop_menu.cpp): one that
+    // came past it, under a card, does nothing.
+    if (shell_.menus_painted() && action.what != Do::Stop) return true;
     if (!shell_.record_user_input(now_sec)) return true;
     if (action.close_menu) shell_.close_tab_menu(tab_id);
     if (action.what == Do::Step) {
@@ -5798,6 +5801,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
+    shell_.archive_lit_session(0);
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_roster_selection();
         return;

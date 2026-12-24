@@ -95,6 +95,9 @@ public:
     // The pointer has left the window, for the next run.
     void leave();
 
+    // Whether the press an element took is the kit's from the last input on (Frame::press_to_kit).
+    bool take_press_to_kit();
+
     // What the elements said (Frame::emit) since the last call.
     std::vector<std::string> take_events();
 

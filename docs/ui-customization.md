@@ -40,6 +40,7 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `reply` | the text of one message: Markdown, code, tables, quotes, links and images | `elements/reply.h`, and its look's in `elements/reply_look.h` |
 | `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |
 | `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
+| `drop_menu` | the menu that drops from the selected tab, one shape with it | `elements/drop_menu.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
@@ -61,7 +62,7 @@ there. Long data (a transcript's text, an image's bytes) is not in it: the eleme
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`, `select`), `open_session_menu`, `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
+`to`, `strip`, `select`), `open_session_menu`, `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
 (`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
@@ -89,6 +90,8 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | The clock: its form, its words, its size and place, or none | the layer's `clock` (`format`, `weekdays`, `months`, `am`, `pm`, `visible`), `ui_style.clock_*`, `ui_colors.clock_ink`; how it is filled in is `clock_text` in `scripts/views/window_rules.star` | the next frame |
 | The order of the groups of tabs (dashboards, AIs, terminals), and which kinds stand together | `_BUILTINS` in `scripts/views/window_rules.star` (`tab_groups` is a locked rule of the layer: only a fork's own settings change it); `in_groups` in `scripts/views/window_tabs.star` | the next frame |
 | The header beside a Mac's camera housing | `_notch_lanes` in `scripts/views/window_tabs.star`; `ui_flags.notch_aware`, `ui_style.notch_margin`, `ui_style.notch_min_lane_width` | the next frame |
+| The session menu: its rows, their words, lights and mark, its look and its sounds | `scripts/views/window_menus.star`, and the layer's `account_menu` | the next time it opens; an open one's look at once |
+| The session menu's keys: which open it, step it, pick, close it, carry it to another tab or go past it | `scripts/views/window_rules.star` (`session_menu_chords`), and the layer's `window_keys`, `session_menu_passes` and `ui_flags` | the next key |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | the next press |
@@ -114,7 +117,7 @@ The rules module answers for every key and every card, and is checked against v1
 window's keys that go through it are the tab keys, hide mode, the session menu's keys and the stop; the hand-drawn window
 still decides the rest. A piece that adds an action to `app/engine/window_actions.cpp` adds its name to `_CARRIED_OUT`
 there, and its keys follow the rules from then on. `nexus_ui set` still refuses `tab_navigation`,
-`tab_navigation_wrap`, `repeating_keys` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+`tab_navigation_wrap`, `repeating_keys`, `sounds` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
 
 ## What happens on an edit
 
@@ -159,7 +162,7 @@ hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp
 - a strip for each group of tabs; more tabs than fit scroll sideways, the selected one kept in sight;
 - the clock at the row's end, which gives a wide selected tab its room in a narrow window;
 - no dot for work or unread messages, as v1's strip has none (work shows in the knight rider bar);
-- a click on the selected tab opens its session menu, as the hand-drawn strip's does;
+- the session menu, which a click on the selected tab or Command-Up and Down opens, one shape with its tab;
 - a drag stays within its group (dashboards, AIs, terminals): a move out of it is refused, and Escape cancels a drag;
 - the line under it, across the window (v1's `TabDivider`);
 - its theme: palette and text roles, with letter spacing and the `ui_fonts` families.

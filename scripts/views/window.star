@@ -20,6 +20,7 @@ view(state, layer), its nodes, and event(state, event, layer), its actions, [] f
 """
 
 load("scripts/views/window_reply.star", "reply_types", reply_event = "event")
+load("scripts/views/window_menus.star", menus_event = "event", menus_view = "view")
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_transcript.star", transcript_event = "event", transcript_shows = "shows", transcript_view = "view")
 load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
@@ -30,7 +31,7 @@ load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel",
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [tabs_event, reply_event, transcript_event, rules_event]
+_EVENTS = [menus_event, tabs_event, reply_event, transcript_event, rules_event]
 
 def _theme(layer):
     theme = kit_theme(layer)
@@ -39,8 +40,9 @@ def _theme(layer):
 
 def _transcript_shows(state):
     """Whether the conversation is drawn here: a tab with one, whose prompt the hand-drawn window has laid out, and no menu
-    of the hand-drawn window's over it."""
-    return transcript_shows(state) and state.get("prompt", {}).get("top") != None and not state.get("menu", {}).get("open")
+    of the hand-drawn window's over it (the session menu is not one: window_menus.star)."""
+    return (transcript_shows(state) and state.get("prompt", {}).get("top") != None and
+            state.get("menu", {}).get("open", "") in ["", "session"])
 
 def _page(state, layer):
     """What is under the header: the conversation, and the prompt, which is drawn by hand still, under it."""
@@ -54,7 +56,7 @@ def frame(state, layer = {}):
     if state["lock"]["locked"] or state["modal"]["covers"]:
         # The lock screen and the dialogs are drawn by hand still, over the whole window.
         return {"theme": _theme(layer), "view": window_panel([HAND_DRAWN])}
-    return {"theme": _theme(layer), "view": window_panel(tabs_view(in_groups(state, layer), layer) + _page(state, layer))}
+    return {"theme": _theme(layer), "view": window_panel(tabs_view(in_groups(state, layer), layer) + _page(state, layer) + menus_view(state, layer))}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""
@@ -81,8 +83,8 @@ _TEST_STATE = {
 
 def test_frame_shows_the_header_and_the_page():
     keys = [n["key"] for n in frame(_TEST_STATE)["view"]["children"]]
-    if keys != ["header", "page"]:
-        fail("the window is its header and its page")
+    if keys != ["header", "page", "session_menu"]:
+        fail("the window is its header, its page and the menu over them: " + str(keys))
 
 def test_a_conversation_stands_over_the_prompt():
     state = dict(_TEST_STATE, session = {"id": "7", "ai": "ada"}, prompt = {"empty": True, "focused": True, "top": 700})
@@ -105,7 +107,9 @@ def test_keys_count_the_tabs_as_they_are_shown():
         fail("the first tab is the first one shown")
 
 def test_events_reach_their_part():
-    if event(_TEST_STATE, {"kind": "tab_clicked", "strip": "ai_tabs", "id": "1"}) != [{"do": "open_session_menu"}]:
-        fail("a click on the selected tab opens its session menu")
+    if event(_TEST_STATE, {"kind": "tab_chosen", "strip": "ai_tabs", "id": "1"}) != [{"do": "select_tab", "id": "1"}]:
+        fail("a tab chosen in the strip is selected")
+    if event(_TEST_STATE, {"kind": "menu_picked", "menu": "session_menu", "row": "7"}) != [{"do": "select_session", "id": "7"}]:
+        fail("a row picked in the menu is shown")
     if event(_TEST_STATE, {"kind": "key", "chord": "A", "repeat": False}) != []:
         fail("a key nothing binds asks for nothing")
