@@ -3,11 +3,12 @@
 #include "../store/store.h"
 #include "adapters.h"
 #include "bus_given.h"
+#include "grok_batch.h"
 #include "credits.h"
 #include "harness_update.h"
 #include "memory_loader.h"
 #include "meter.h"
-#include "process.h"
+#include "child_process.h"
 #include "protocol.h"
 #include "status.h"
 #include "stderr_tail.h"
@@ -76,8 +77,14 @@ struct SessionSnapshot {
     std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
+    // The hold came from a session open refused for want of a login: the person's next prompt tries that open again (v2
+    // has no other word yet that the sign-in was done).
+    bool sign_in_at_open = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
+    // A ready /restart cleared the stop. Mail from other AIs stays held until the person's next prompt.
+    bool await_person = false;
     bool wake_pending = false;
+    std::string goal;               // what the harness says its goal for the session is (session_goal.cpp); empty: none
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
@@ -95,7 +102,7 @@ struct SessionSnapshot {
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
     std::string last_return_notice;
-    // Owes the RETURNED `text`. A notice of ended work ("nexus: notice ended-work-...") no turn has confirmed goes again,
+    // Owes `text`, a RETURNED or a newer notice of ended work. A notice of ended work ("nexus: notice ended-work-...") no turn has confirmed goes again,
     // ahead of it (v1 keeps the two apart; here they share this field).
     void owe_returned(std::string text);
     std::string instructions_commit_sha;
@@ -104,6 +111,18 @@ struct SessionSnapshot {
     // Kept with the vendor's session id: a driver that stops between opening the conversation and its first prompt
     // resumes one that never had them.
     bool instructions_owed = false;
+    // They rode the open turn's prompt. The record is stored before the prompt is written (row 3.8), so a turn cut
+    // before its end, by a server that died in between too, owes them again (owe_cut_instructions): told twice does no
+    // harm, never told does.
+    bool instructions_carried = false;
+    void owe_cut_instructions() {
+        if (instructions_carried) instructions_owed = true;
+        instructions_carried = false;
+    }
+    // A driver nobody saw end, and the turn it had open if any: ended by a restart of the server, and the AI owed the word
+    // of it. recover_from_store does it at a start; the import's gate for a turn v1 had open, so that v2's first start has
+    // nothing of it left to write.
+    void cut_by_restart();
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;
@@ -198,8 +217,29 @@ public:
     static inline constexpr std::uint32_t kEofReapMaxPolls = 1000;
     // How long a handover waits for a driver's stderr redactor to stop holding input (a key block, a certificate-style
     // block that holds all after it) before it stops that driver instead, as a restart stops one: v1's stop time
-    // (src/server/supervisor.h Timing::stop, restart.cpp kRestartStopDeadlineMs). Never handed over mid-block.
+    // (src/server/supervisor.h Timing::stop). Never handed over mid-block.
     static inline constexpr std::uint64_t kStderrHoldHandoverMs = 10'000;
+    // Each step of a harness's boot (initialize, then the session's open) may take as long as v1 let each of its calls
+    // take: 45 s (drivers/rpc/nexus_rpc/driver.py:518, Rpc._call timeout=45). Row 2.3.
+    static inline constexpr std::uint64_t kCodexBootStepTimeoutMs = 45'000;
+    // TERM, then this long (in the caller's now_ms) before KILL. The loop polls; it does not sleep.
+    static inline constexpr std::uint64_t kTermGraceMs = 200;
+
+    struct SeatMcpBinding {
+        std::string credential;
+        grok_batch::McpCommand mcp_command;
+        std::string mcp_socket;
+        std::optional<int> dial_fd;
+        std::optional<int> owned_child_fd; // closed in parent process immediately after spawn
+        std::string mcp_bridge_bin;
+        std::string claude_mcp_config_path;
+        std::string mcp_config_dir;
+    };
+
+    struct SeatMcpProvider {
+        std::function<Status(const SessionConfig& cfg, bool admin, bool is_child, SeatMcpBinding& out)> acquire;
+        std::function<void(const std::string& session_id, bool is_child)> release;
+    };
 
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
@@ -214,6 +254,11 @@ public:
         wall_env_wrapper_ = std::move(fn);
         wall_wrapper_ = nullptr;
     }
+    void set_seat_mcp_provider(SeatMcpProvider provider) { seat_mcp_provider_ = std::move(provider); }
+    const SeatMcpBinding* active_seat_mcp(const std::string& session_id) const;
+    const SeatMcpBinding* active_child_seat_mcp(const std::string& session_id) const;
+    Status acquire_child_seat_mcp(const std::string& session_id, SeatMcpBinding& out);
+    void release_child_seat_mcp(const std::string& session_id);
 
     // Claude's sign-in, as v1.0.80 hands it (drivers/claude/src/wall.ts spawnWithToken, account.ts): the account's
     // token reaches Claude on a descriptor, never in its environment or arguments. Asked at every Claude start, before
@@ -225,6 +270,15 @@ public:
     // manager outside the engine: the drivers' own tests) Claude starts with no descriptor.
     using ClaudeTokenSource = std::function<Status(const SessionConfig&, int& fd_out)>;
     void set_claude_token_source(ClaudeTokenSource fn) { claude_token_source_ = std::move(fn); }
+
+    // The admin AI's shell guards (hook_calls.h). With a judge set, an admin Claude driver registers nexus's
+    // PreToolUse hook at its start and each hook call it asks is handed to the judge, on the loop; the judge answers
+    // later through answer_hook_call, which writes the answer only to the launch that asked, and at most once.
+    void set_guard_judge(GuardJudge judge) { guard_judge_ = std::move(judge); }
+    Status answer_hook_call(const std::string& session_id, std::uint64_t launch, const std::string& request_id,
+                            const std::optional<std::string>& deny_reason);
+    // The calls a session's driver asked and nexus has not answered (tests, the walk).
+    const HookCallLedger* hook_call_ledger(const std::string& session_id) const;
 
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
@@ -253,6 +307,11 @@ public:
     using DriverLog = std::function<void(std::string_view line)>;
     void set_driver_log(DriverLog fn) { driver_log_ = std::move(fn); }
 
+    // Live tabs only (v1 liveSessionsOf). Unset means every session record is live, which driver unit tests use.
+    // The engine answers from the bus: an archived session is a closed tab and /restart skips it.
+    using LiveSession = std::function<bool(const std::string& session_id)>;
+    void set_live_session(LiveSession fn) { live_session_ = std::move(fn); }
+
     ~DriverSessionManager();
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
@@ -269,7 +328,7 @@ public:
                                 const std::map<std::string, HandoverProcessState>& live_handovers,
                                 std::unique_ptr<DriverSessionManager>& out,
                                 DriverFaultToggles faults = {}, std::uint64_t now_ms = 0,
-                                AdminAuthority admin_authority = {});
+                                AdminAuthority admin_authority = {}, GuardJudge guard_judge = {});
     Status detach_session_for_handover(const std::string& session_id, HandoverProcessState& out);
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);
@@ -342,6 +401,10 @@ public:
     Status send_automated_wake(const std::string& session_id, std::string prompt, std::uint64_t now_ms,
                                std::uint64_t* turn_out = nullptr);
 
+    // Whether a prompt given now would only wait in the session's queue for its driver: it is starting, or ending. The
+    // bus keeps another AI's message meanwhile (EngineBusWakeSink), so a stop still finds it there.
+    bool driver_not_ready(const std::string& session_id) const;
+
     // Processes stdout lines and exit status for `session_id` in one non-blocking poll step.
     Status poll_session(const std::string& session_id, int timeout_ms, std::uint64_t now_ms);
 
@@ -353,14 +416,15 @@ public:
 
     Status check_session_credit_reset(const std::string& session_id, std::uint64_t now_ms, bool& woke);
 
-    // /restart of the AI whose session this is (v1 #2018, rowan/restart-on-1903; app/drivers/restart.cpp): every
-    // session of that AI, never another AI's. Each gets the person's stop, the very blank_slate /stop runs, then its
-    // driver ends (at once if no turn is open; else at the stopped turn's end, its driver's exit, or the stop's 10 s
-    // deadline, cut with the restart named) and a fresh one starts on the same vendor session: the context is the one
-    // thing kept. Never refused and never asks: the answer (v1's words) says what it did, a failed start included,
-    // and is the only thing returned besides not_found. The person's own restart lifts a sign-in hold; another's
-    // (person == false, nexus-server restart-ai) keeps it. answer_out gets the one-line answer.
-    Status restart_driver(const std::string& session_id, bool person = true, std::uint64_t now_ms = 0,
+    // /restart of the AI whose session this is (app/drivers/restart.cpp): every live session of that AI, never
+    // another AI's, and never a closed tab. Each gets the person's stop, the very blank_slate /stop runs, then its
+    // driver ends now with its child agents (an open turn is stopped, not waited on) and a fresh one starts on the
+    // same vendor session: the context is the one thing kept. Never refused and never asks. A sign-in hold is lifted.
+    // Mail from other AIs stays held until the person's next prompt; /restart does not give it to the fresh driver.
+    // The stop ends only once every fresh driver has been seen alive, and the session then says it is ready. A start
+    // that fails, or a fresh driver that exits or says nothing first, leaves every session stopped, and the session
+    // names that failure. There is no admin restart verb yet. answer_out gets the one line of the moment.
+    Status restart_driver(const std::string& session_id, std::uint64_t now_ms = 0,
                           std::string* answer_out = nullptr);
 
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
@@ -430,6 +494,20 @@ private:
         std::uint64_t codex_boot_req_id = 0;
         std::optional<std::uint64_t> codex_boot_started_ms;
         bool codex_boot_reaping = false;
+        // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
+        // Not persisted: a server that ends meanwhile keeps the stop.
+        struct PendingRestart {
+            bool seen = false;                      // this session's fresh driver was seen alive
+            std::optional<std::uint64_t> since_ms;  // the first poll of it
+            std::string ready_line;                 // in the session /restart was typed in: what it is told
+            std::string failed_head;
+        };
+        std::optional<PendingRestart> restart;
+        // A /restart ended this session's driver and owes it a fresh one, started by the poll that sees the old one gone;
+        // since when. Apart from the pending restart: the person's prompt in another tab ends that, not what this tab
+        // is owed. A /stop cancels both.
+        bool start_owed = false;
+        std::optional<std::uint64_t> start_owed_since_ms;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
         std::uint64_t discard_steers_for_turn = 0;
@@ -442,11 +520,14 @@ private:
         bool stopped_for_oversized_line = false;
         // The launch decision the running driver was started (or adopted) under; empty with no driver.
         std::string started_key;
-        // The restart's stop is out and the stopped turn has not ended yet (restart.cpp restart_step); since is the
-        // first poll after it, from which the stop's deadline runs.
-        bool restart_pending = false;
-        bool restart_requested_by_person = false;
-        std::optional<std::uint64_t> restart_since_ms;
+        std::optional<SeatMcpBinding> seat_mcp;
+        std::optional<SeatMcpBinding> child_seat_mcp;
+        bool antigravity_mcp_written = false;
+        // The shell guards' hook calls of the running launch (hook_calls.h), numbered by hook_launch_numbers_.
+        HookCallLedger hook_calls;
+        // The running guarded Claude said it is too old to hold the hook closed (claude_holds_guard_hooks): it is
+        // stopped, and every call it asks meanwhile is refused.
+        bool guard_version_refused = false;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
         std::unique_ptr<StderrTail> stderr_tail;
@@ -479,11 +560,15 @@ private:
     // this session afterwards passes false and releases the account once its own commit succeeded (row 3.8, DRV-3).
     // Not ok only when that release met a failed commit (fail-stop).
     Status mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false, bool release_account = true);
+    // session_goal.cpp: what the harness said of its goal, kept with the session.
+    Status goal_reported(Runtime& rt, const proto::Goal& said);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false, bool shown = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
+    // The harness has lost the session it was asked to resume: a new one is opened (v1 backends.py:578-590).
+    Status reopen_lost_session(Runtime& rt, std::uint64_t now_ms);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
@@ -520,25 +605,57 @@ private:
     void flush_turn_redactor(Runtime& rt);
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);
+    void release_runtime_seat_mcp(Runtime& rt);
+    void write_antigravity_seat_mcp_config(Runtime& rt) const;
     void reset_dead_driver(Runtime& rt);
     // Row 1.16: composes standing_text and startup_context in v1's order (app/drivers/startup_text.h), from the AI's
     // committed definition, its project's AGENTS.md, nexus's own words and (Codex, Grok, Antigravity, Muse) its memory
     // and index.
     void compose_startup_text(Runtime& rt, bool admin) const;
+    void begin_hook_launch(Runtime& rt);
+    void dispatch_hook_calls(const std::string& session_id, Runtime& rt);
     // Everything the wall decision for a start depends on, admin from the authority included, as one string.
     std::string launch_key(const SessionConfig& cfg) const;
     // A spawn records the same authority decision it used to build the launch.
     std::string launch_key(const SessionConfig& cfg, bool admin) const;
+    // The shell guards' hook is registered for this launch (hook_calls.h): an admin Claude, or a walled one, with a judge.
+    bool guarded_launch(const SessionConfig& cfg, bool admin) const;
     // A live driver whose launch key no longer matches is stopped (a cut turn owes a RETURNED notice), not marked
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
-    // restart.cpp: one poll of a session whose restart waits for its stopped turn; and the old driver's end and the
-    // fresh one's start (cut_line, when not empty, goes in the transcript first). why_out: a failed start's reason.
-    Status restart_step(Runtime& rt, const std::string& session_id, std::uint64_t now_ms, const ProcessExit& ex,
-                        bool eof);
-    void restart_end_and_start(Runtime& rt, const std::string& session_id, std::uint64_t now_ms,
-                               const std::string& cut_line, std::string* why_out);
+    // Row 2.3: the harnesses whose first prompt waits for the session id their open answers (Runtime::codex_boot is
+    // every such harness's boot; the name is kept while the restart walk binds the same state). Claude opens no session
+    // before its first prompt, as v1's Claude driver does not (drivers/claude/src/main.ts:184-196).
+    static bool boots_before_prompt(Harness h);
+    // restart.cpp. Ends the session's driver at the person's word, with its children: cut_line, when not empty, goes in
+    // the transcript, and the AI is told at its next prompt what of its background work ended.
+    void end_driver_by_person(Runtime& rt, std::uint64_t now_ms, const std::string& cut_line);
+    bool session_is_live(const std::string& session_id) const;
+    void park_stopped_driver(Runtime& rt, std::uint64_t now_ms);
+    void poll_reaps(std::uint64_t now_ms);
+    bool old_driver_ending(const std::string& session_id) const;
+    // A start that cannot wait for the old driver's grace: it is KILLed now, so two never run on one conversation.
+    void kill_old_drivers(const std::string& session_id);
+    Status start_fresh_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
+    // The poll's part of a restart whose old driver was still ending: true when the poll is over.
+    bool start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
+    // Whether a line of a fresh driver shows it up: a line of its protocol, and for Claude no refused initialize.
+    static bool line_says_up(Harness harness, std::string_view line);
+    // A pending restart of the AI: taken back (the person did something else), failed (every session stays stopped),
+    // or looked at in one poll of a session of it. True: the poll is over (it still waits, or it failed).
+    void clear_pending_restart(const std::string& ai_name);
+    void fail_pending_restart(const std::string& ai_name, const std::string& why);
+    bool observe_pending_restart(Runtime& rt, const std::string& session_id, std::uint64_t now_ms, bool saw_output,
+                                 const ProcessExit& ex);
+    Status submit_prompt_internal(const std::string& session_id, std::string prompt, std::uint64_t* turn_out,
+                                  bool is_peer, std::uint64_t now_ms);
+
+    struct ReapingDriver {
+        std::string session_id;
+        std::unique_ptr<ProcessHandle> proc;
+        std::uint64_t term_ms = 0;
+    };
 
     store::Store& store_;
     ProcessHost& host_;
@@ -550,12 +667,20 @@ private:
     std::optional<BusGive> bus_give_;  // set only inside submit_bus_prompt / steer_bus_turn
     std::string bus_give_session_;
     bool closed_ = false;
+    // The engine's wall is set, by either setter (each clears the other's).
+    bool has_wall() const { return static_cast<bool>(wall_wrapper_) || static_cast<bool>(wall_env_wrapper_); }
     WallWrapper wall_wrapper_;
+    SeatMcpProvider seat_mcp_provider_;
     WallEnvWrapper wall_env_wrapper_;
     ClaudeTokenSource claude_token_source_;
+    GuardJudge guard_judge_;
+    // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
+    HookLaunchNumbers hook_launch_numbers_;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
+    LiveSession live_session_;
+    std::vector<ReapingDriver> reaping_;
     TurnRedactorFactory redactor_factory_;
     DriverLog driver_log_;
     HarnessUpdaterEngine updater_;

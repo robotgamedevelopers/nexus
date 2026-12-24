@@ -7,7 +7,7 @@ allVars == <<cursor, vars>>
 Step(e) ==
     CASE e.op = "open_conn"          -> OpenConn(e.conn)
       [] e.op = "close_conn"         -> CloseConn(e.conn)
-      [] e.op = "submit"             -> SubmitRun(e.conn)
+      [] e.op = "submit"             -> SubmitRun(e.conn, e.broker)
       [] e.op = "spawn"              -> SpawnProcess(e.run)
       [] e.op = "register_cancel"    -> RegisterLiveCancel(e.run)
       [] e.op = "cancel_or_timeout"  -> CancelOrTimeout(e.run)
@@ -47,4 +47,7 @@ Matches ==
         /\ streamQueued[r] = e.streamQueued[r]
         /\ retired[r] = e.retired[r]
         /\ repliesDelivered[r] = e.repliesDelivered[r]
+        /\ brokerRun[r] = e.brokerRun[r]
+        /\ scratch[r] = e.scratch[r]
+        /\ seatRootsGranted[r] = e.seatRootsGranted[r]
 =============================================================================

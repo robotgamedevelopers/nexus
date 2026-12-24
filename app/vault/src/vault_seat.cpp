@@ -260,12 +260,17 @@ Status VaultStore::recover_intents() {
             const std::string staged_nv2 = seat_file_path(seat) + ".staged";
             const std::string staged_key = key_file_path(seat) + ".staged";
 
+            // Only a staged file that is not there, or not whole, is rolled back. One that cannot be read now may be the
+            // only copy of the key the seat's file is already sealed to: refuse, and leave it for the next open.
             SecretBytes nv2_bytes, key_bytes;
-            const bool nv2_ok = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok() &&
-                                nv2_bytes.size() >= 40 &&
+            const Status nv2_rs = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false);
+            if (!nv2_rs.ok() && nv2_rs.code != ErrorCode::missing_key) return nv2_rs;
+            Status key_rs = Status::success();
+            if (op == "rekey" && has_key) key_rs = fs::secure_read_file(staged_key, 16384, key_bytes, false);
+            if (!key_rs.ok() && key_rs.code != ErrorCode::missing_key) return key_rs;
+            const bool nv2_ok = nv2_rs.ok() && nv2_bytes.size() >= 40 &&
                                 std::string_view(reinterpret_cast<const char*>(nv2_bytes.data()), 8) == "NXVAULT2";
-            const bool key_ok = !(op == "rekey" && has_key) ||
-                                (fs::secure_read_file(staged_key, 16384, key_bytes, false).ok() && !key_bytes.empty());
+            const bool key_ok = !(op == "rekey" && has_key) || (key_rs.ok() && !key_bytes.empty());
             auto clear_intent_files = [&]() {
                 for (const std::string& path : {staged_nv2, staged_key, ip.string()}) fs_std::remove(path, ec);
             };
@@ -803,6 +808,16 @@ Status VaultStore::list_secret_names(std::string_view caller_ai, std::string_vie
     return Status::success();
 }
 
+// Whether the seat file at `path` still holds exactly `before` (empty: there was none). A file that cannot be read is
+// not known to, so false.
+static bool seat_file_is(const std::string& path, const SecretBytes& before) {
+    SecretBytes now;
+    const Status rs = fs::secure_read_file(path, 16u * 1024u * 1024u, now, true);
+    if (rs.code == ErrorCode::missing_key) return before.empty();
+    return rs.ok() && now.size() == before.size() && !before.empty() &&
+           std::memcmp(now.data(), before.data(), before.size()) == 0;
+}
+
 Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_recovery_identity,
                               std::string_view new_pq_recipient, bool update_local_key,
                               const PqIdentity* new_identity) {
@@ -903,6 +918,12 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
 
     // 3. Apply vault + registry first; replace local .nxkey LAST so old key is never lost before vault+registry match.
     if (Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size()); !sws.ok()) {
+        // The write can fail after the new file took the old one's place (its directory could not be synced). Then the
+        // staged key is the only one that opens it: the intent stays, and the next open finishes the rekey.
+        if (!seat_file_is(seat_file_path(seat), raw_blob)) {
+            if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
+            return sws;
+        }
         return abort_rekey(sws, true);
     }
     auto it = seats_.find(seat);

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Counts what a v1.0.80 server directory holds, for the import's acceptance (roadmap row 5.8).
 
-Usage: python3 -I engine_import_accept.py <v1 server directory> [<v1 window directory>]
+Usage: python3 -I engine_import_accept.py <v1 server directory> [<the home of v1's login> [<v1 window directory>]]
+
+What a directory it is not given would hold is said to be not looked at, never counted as none.
 
 It shares no code with the importer: it reads v1's files with its own reader, written from v1.0.80's
 src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the lines
 `app_engine_import_accept counts <v2 state dir>` prints for the import, so that the two outputs are compared with diff.
-It only reads. It never prints a name, a text or an address: counts and checksums only.
+It only reads. It never prints a name, a text or an address: counts and checksums only. Of the secret stores it reads the
+names, which sops leaves in the clear, and never a value or a key: that each value arrived is the import's own check.
 """
 import hashlib
 import json
@@ -331,6 +334,69 @@ def kept(applied, head, parts):
                 yield ai, own, fields, count
 
 
+def sops_names(path):
+    """The names a nova-secrets file holds: its top-level keys with a value sealed in them (tools/secrets plainTop)."""
+    text = read(path) or b""
+    return set(re.findall(rb"^([A-Za-z_][A-Za-z0-9_]{0,127}): ENC\[", text, re.M))
+
+
+def folded(account, what):
+    return ("ACCT_" + re.sub("[^A-Za-z0-9]", "_", account) + "_" + re.sub("[^A-Za-z0-9]", "_", what)).upper()[:120].encode()
+
+
+def spent(folder):
+    """Whether v1 left a renewal of the account's grant unfinished (nexus-claude-auth): any record but a guard's."""
+    record = read(os.path.join(folder, ".verified-claude-renew", "source.json"))
+    try:
+        return record is not None and json.loads(record).get("phase") != "guard"
+    except (ValueError, AttributeError):
+        return True
+
+
+def secrets(v1, home):
+    """Every (seat, name) the import should hold (docs/design/import-decisions.md kinds 1, 2 and 4)."""
+    config, out = os.path.join(v1, "nexus-config"), set()
+
+    def settings(name):
+        return json.loads(read(os.path.join(config, name)) or b"{}")
+
+    ais, given = settings("ais.json"), settings("credentials.json")
+    ais = ais.get("ais", ais.get("friends", []))  # v1.0.80 reads the older name too
+    store = os.path.join(home or "", ".config", "nova-secrets")
+    admin = next((a["name"] for a in ais if a.get("admin")), None)
+    held, servers = set(), set()
+    has_server_key = os.path.exists(os.path.join(store, "nexus-server.key"))
+    if home and admin and os.path.isdir(store):
+        seats = {f[:-4] for f in os.listdir(store) if f.endswith(".key") and f != "recovery.key"}
+        machines, host = seats - {"nexus-server"}, os.uname().nodename.split(".")[0]
+        for seat in (seats & {"nexus-server"}) | (machines if len(machines) == 1 else machines & {host}):
+            for tail in (".yaml", ".grants.yaml"):
+                names = sops_names(os.path.join(store, "store", seat + tail))
+                held |= names
+                servers |= names if seat == "nexus-server" else set()  # what v1's own Discord, mail and Bluesky calls read
+        out |= {(who, name) for who in (admin.encode(), b"server") for name in held}
+    for a in ais:
+        mine = given.get("ais", {}).get(a["name"], {})
+        for service, kind in (("discord", b"DISCORD_"), ("mail", b"MOX_"), ("bsky", b"BSKY_")):
+            name = given.get(service, {}).get(mine.get(service), {}).get("secret", "").encode()
+            seat = held if service == "discord" and not has_server_key else servers
+            if name in seat and name.startswith(kind):
+                out.add((a["name"].encode(), name))
+        vault = os.path.join(v1, "vault", a["name"])
+        for account in os.listdir(vault) if os.path.isdir(vault) else []:
+            for tail in ("owner.yaml", "owner.grants.yaml"):
+                path = os.path.join(vault, account, ".config", "nova-secrets", "store", tail)
+                out |= {(a["name"].encode(), n) for n in sops_names(path)}
+    for account in settings("accounts.json").get("accounts", []):
+        if account["provider"] != "claude":
+            continue
+        folder = os.path.join(v1, "accounts", account["name"])
+        what = "verified-claude.json" if account.get("email") else "oauth-token"
+        if (read(os.path.join(folder, what)) or b"").strip() and not (account.get("email") and spent(folder)):
+            out.add((b"server", folded(account["name"], what)))
+    return out
+
+
 def read(path):
     try:
         with open(path, "rb") as f:
@@ -402,7 +468,8 @@ def window(client, sessions):
 
 def main():
     if len(sys.argv) not in (2, 3):
-        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory> [<v1 window directory>]")
+    if len(sys.argv) not in (2, 3, 4):
+        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory> [<the home of v1's login> [<v1 window directory>]]")
     v1 = sys.argv[1]
     sessions, following, applied = store(v1)
     letter = {0: b"P", 5: b"B", 1: b"A"}
@@ -541,8 +608,12 @@ def main():
              if key.startswith(b"nexus:notify:") and count % 2]
     print("notes_off ais", len({line.rsplit(b":", 1)[0] for line in lines}), "kinds", len(lines), "sha256",
           sha(b"".join(sorted(lines))))
-    window(sys.argv[2] if len(sys.argv) == 3 else None, sessions)
+    window(sys.argv[3] if len(sys.argv) == 4 else None, sessions, v1, notes_epoch(v1))
     config = os.path.join(v1, "nexus-config")
+    if len(sys.argv) == 2:
+        print("secrets of the login's own store: not looked at (its home was not given)")
+    held = secrets(v1, sys.argv[2] if len(sys.argv) > 2 else None)
+    print("secrets", len(held), "sha256", sha(b"".join(b"%s\n%s\n" % k for k in sorted(held))))
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:
         roster = read(os.path.join(config, "friends.json"))

@@ -4,6 +4,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -16,6 +17,7 @@
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
+#include "app/broker/ssh_fleet.h"
 #include "app/broker/ssh_github.h"
 #include "app/broker/status_tools.h"
 #include "app/broker/timer_tools.h"
@@ -65,6 +67,16 @@ struct BrokerConfig {
     // Optional off-loop tool dispatcher. Returns true when accepted for deferred completion on the broker's owner
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
+    // Runs a planned nexus_ssh or nexus_github call off the loop (the engine's walled runner, row 1.12). True: `done`
+    // is called once, on the broker's owner thread, before the broker is destroyed. False: nothing ran, and `why`
+    // says what refused it. Unset: those tools take the synchronous process_runner path.
+    std::function<bool(const CallerContext&, const BrokerRunPlan&, BrokerRunDone, std::string& why)> broker_run;
+    // Reads nexus_ssh's fleet off the loop before the call plans (row 1.12 part 4; ssh_fleet.h read_fleet_for): the
+    // registry, whether `host` is this machine, the fleet's known_hosts and the host's ssh key types. True: `done` is
+    // called once with the snapshot, on the broker's owner thread, before the broker is destroyed. False: nothing ran,
+    // and `why` says what refused it. Unset: nexus_ssh plans with directory.ssh_hosts as configured.
+    using FleetReadDone = std::function<void(FleetSnapshot)>;
+    std::function<bool(const CallerContext&, const std::string& host, FleetReadDone, std::string& why)> ssh_fleet_read;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
@@ -89,6 +101,9 @@ public:
     using Reply = std::function<void(std::string)>;
     std::string handle_json(const CallerContext& caller, std::string_view json_text, Reply reply = {});
 
+    // The connection (CallerContext::connection) closed: the request ids seen on it are forgotten.
+    void forget_connection(const std::string& connection);
+
     // Serves newline-delimited JSON-RPC frames over a Core Layer 1 local stream handle.
     core::platform::Status serve_stream(const core::platform::Handle& stream, const CallerContext& caller);
 
@@ -101,18 +116,23 @@ private:
         std::set<std::string> seen;
     };
 
-    bool claim_request_id(const std::string& session_id, const std::string& id_key);
+    bool claim_request_id(const CallerContext& caller, const std::string& id_key);
     bool can_use_child_batch(const CallerContext& caller) const;
     std::string make_error_response(const JsonValue* id, int code, const std::string& message) const;
     std::string make_tool_response(const JsonValue* id, const std::string& tool_name, const BrokerInfraResult& res,
                                    const CallerContext& caller, std::uint64_t start_ms);
     void emit_audit(const CallerContext& caller, const std::string& tool, const BrokerInfraResult& res,
                     const std::string& outcome, std::uint64_t duration_ms);
+    // Row 1.12: plans a nexus_ssh or nexus_github call and hands it to broker_run; the reply goes out when it ends.
+    // Empty: deferred. Otherwise the reply now (a refusal).
+    std::string plan_and_run_broker_call(const CallerContext& caller, const std::string& tool_name,
+                                         const JsonValue& tool_args, const JsonValue& request_id, std::uint64_t start_ms,
+                                         std::shared_ptr<Reply> reply);
 
     BrokerConfig config_;
     DefaultPolicyEvaluator default_policy_;
     DefaultSecretRedactor default_redactor_;
-    MemoryAuditSink default_audit_;
+    MemoryAuditSink default_audit_{4096u, 512u};
     OwnedWorkLedger ledger_;
     std::vector<ToolSpec> tools_;
     std::mutex id_mu_;

@@ -470,6 +470,43 @@ void test_antigravity_start_writes_its_room() {
     std::printf("  PASS test_antigravity_start_writes_its_room\n");
 }
 
+// Once Antigravity's session opens, its room gets the seat's MCP configuration (row 1.3), and every other file of the
+// room stays as the start wrote it: the worker keeps the standing instructions without the lines on its parent's own
+// tools. Catches the later write giving the worker its parent's whole startup text.
+void test_antigravity_mcp_write_keeps_the_room() {
+    Dir d("agy-mcp");
+    const fs::path home = d.path / "account";
+    const fs::path project = d.path / "work";
+    fs::create_directories(project);
+    write_text(project / "AGENTS.md", "ROOM-RULE-WORD\n");
+    Rig rig(d.path);
+    rig.mgr->set_seat_mcp_provider(
+        {[](const SessionConfig&, bool, bool is_child, DriverSessionManager::SeatMcpBinding& out) {
+             out.mcp_socket = is_child ? "/tmp/example-child.sock" : "/tmp/example.sock";
+             return Status::ok();
+         },
+         [](const std::string&, bool) {}});
+    rig.host.set_reply_handler([](std::string_view line) -> std::vector<std::string> {
+        JsonValue doc;
+        if (!parse_json(line, doc).is_ok()) return {};
+        if (doc.get_str("method").value_or("") != "session/new") return {};
+        return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(doc.get_u64("id").value_or(0)) +
+                ",\"result\":{\"sessionId\":\"agy-conversation-1\"}}"};
+    });
+    CHECK(rig.start(Harness::Antigravity, home, project, true).is_ok());
+    const fs::path agents = home / "room/.agents/agents";
+    const std::string worker = read_text(agents / "nexus-worker/agent.md");
+    const std::string own = read_text(agents / "nexus-project/agent.md");
+    CHECK(worker.find("ROOM-RULE-WORD") != std::string::npos);
+    CHECK(!fs::exists(home / "room/.agents/mcp_config.json"));
+    std::uint64_t now = 1000;
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(read_text(home / "room/.agents/mcp_config.json").find("/tmp/example-child.sock") != std::string::npos);
+    CHECK(read_text(agents / "nexus-worker/agent.md") == worker);
+    CHECK(read_text(agents / "nexus-project/agent.md") == own);
+    std::printf("  PASS test_antigravity_mcp_write_keeps_the_room\n");
+}
+
 // A link where a file or directory of the room goes, or as the home itself, is refused: the start fails, nothing is
 // spawned, the link stays a link and what it points at is unchanged.
 void test_links_are_refused_not_followed() {
@@ -542,7 +579,8 @@ void test_group_writable_room_directory_is_refused() {
 }
 
 // Grok's standing instructions ride the first prompt of the conversation the driver began, once. A driver that stops
-// after opening the conversation and before any prompt still owes them to it, in the process that resumes it.
+// after opening the conversation and before any prompt still owes them to it, in the process that resumes it. So does a
+// server that died with that prompt's turn open: the prompt may never have been written.
 void test_owed_instructions_outlive_the_driver() {
     Dir d("owed");
     const fs::path home = d.path / "account";
@@ -552,11 +590,18 @@ void test_owed_instructions_outlive_the_driver() {
     Rig rig(d.path);
     std::vector<std::string> prompts;
     std::vector<std::string> opens;
+    bool answers = false;
     rig.host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
         JsonValue doc;
         if (!parse_json(line, doc).is_ok()) return {};
         const std::string method = doc.get_str("method").value_or("");
-        if (method == "session/prompt") prompts.emplace_back(line);
+        if (method == "session/prompt") {
+            prompts.emplace_back(line);
+            if (answers) {
+                return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(doc.get_u64("id").value_or(0)) +
+                        ",\"result\":{\"stopReason\":\"end_turn\"}}"};
+            }
+        }
         if (method == "session/new" || method == "session/load") {
             opens.push_back(method);
             return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(doc.get_u64("id").value_or(0)) +
@@ -575,7 +620,7 @@ void test_owed_instructions_outlive_the_driver() {
     CHECK(DriverSessionManager::open(*rig.store, rig.host, "srv-rooms", d.path.string(), rig.mgr).is_ok());
     rig.mgr->set_wall_wrapper(pass_through_wall);
     rig.mgr->set_admin_authority([](const std::string&) { return false; });
-    CHECK(rig.mgr->restart_driver("s1", true, now += 10).is_ok());
+    CHECK(rig.mgr->restart_driver("s1", now += 10).is_ok());
     for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
     CHECK(opens.size() == 2 && opens.back() == "session/load");
     CHECK(rig.mgr->submit_prompt("s1", "first").is_ok());
@@ -583,11 +628,33 @@ void test_owed_instructions_outlive_the_driver() {
     CHECK(prompts.front().find("nexus://ai/startup") != std::string::npos);
     CHECK(prompts.front().find("OWED-RULE-WORD") != std::string::npos);
 
-    // Once given, never again: not in the process that resumes the conversation after it.
+    const auto server_returns = [&] {
+        rig.mgr.reset();
+        CHECK(DriverSessionManager::open(*rig.store, rig.host, "srv-rooms", d.path.string(), rig.mgr).is_ok());
+        rig.mgr->set_wall_wrapper(pass_through_wall);
+        rig.mgr->set_admin_authority([](const std::string&) { return false; });
+    };
+    // The server dies with that turn open. Its record is stored before its line is written, so nothing says whether the
+    // conversation had them: they go again with the next prompt.
     CHECK(!rig.mgr->session("s1")->instructions_owed);
-    rig.mgr.reset();
-    CHECK(DriverSessionManager::open(*rig.store, rig.host, "srv-rooms", d.path.string(), rig.mgr).is_ok());
+    server_returns();
+    CHECK(rig.mgr->session("s1")->instructions_owed);
+    CHECK(rig.mgr->restart_driver("s1", now += 10).is_ok());
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    answers = true;
+    CHECK(rig.mgr->submit_prompt("s1", "second").is_ok());
+    CHECK(prompts.size() == 2 && prompts.back().find("OWED-RULE-WORD") != std::string::npos);
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(rig.mgr->session("s1")->open_turn == 0);
+
+    // Once the harness ended a turn that carried them, never again: not in the process that resumes the conversation.
     CHECK(!rig.mgr->session("s1")->instructions_owed);
+    server_returns();
+    CHECK(!rig.mgr->session("s1")->instructions_owed);
+    CHECK(rig.mgr->restart_driver("s1", now += 10).is_ok());
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(rig.mgr->submit_prompt("s1", "third").is_ok());
+    CHECK(prompts.size() == 3 && prompts.back().find("OWED-RULE-WORD") == std::string::npos);
     std::printf("  PASS test_owed_instructions_outlive_the_driver\n");
 }
 
@@ -641,6 +708,7 @@ int main() {
     test_grok_typed_workers_written_and_the_gone_removed();
     test_grok_start_writes_its_profiles();
     test_antigravity_start_writes_its_room();
+    test_antigravity_mcp_write_keeps_the_room();
     test_links_are_refused_not_followed();
     test_group_writable_room_directory_is_refused();
     test_owed_instructions_outlive_the_driver();

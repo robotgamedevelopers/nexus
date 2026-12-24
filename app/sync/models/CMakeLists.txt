@@ -34,27 +34,61 @@ function(app_sync_tlc name module cfg expect)
     set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT ${timeout})
 endfunction()
 
-# Per PR, two configurations within the usual limit: AppSync.cfg checks the command half (three
+# No pull-request job runs these (app-sync.yml builds with APP_SYNC_MODELS=OFF); the nightly's v2-models does,
+# uncapped. A run by hand is capped at 120 s each, which two configurations are sized for: AppSync.cfg checks the command half (three
 # seqs, two epochs, a failure, a restart, a take, one held command, the queues toward the window
 # filling once) with no store transactions, and
 # AppSyncStore.cfg the store half at the full store dimensions (two keys, three transactions, a
 # compaction, a swap) with no commands. The two halves share only the wires a reconnect clears.
-# AppSyncFull.cfg, both at once (two keys, three transactions, two seqs), and AppSyncLiveCmdFull.cfg
-# (liveness with three seqs, so a command held and one stalled) run in the nightly,
-# which has no time limit.
+# In the nightly: AppSyncFullStore.cfg, the store half at the old AppSyncFull's store dimensions with
+# the wire-1 window (two keys, three transactions, a compaction, a swap, dedup-only transactions), and
+# AppSyncLiveCmdFull.cfg (liveness with three seqs, so a command held and one stalled). The old
+# AppSyncFull's command half (two seqs, the outbox) is inside AppSync.cfg's (three seqs).
+# Both halves at once at those dimensions is their product (5.6 million store-half states times 118,000
+# command-half ones). It never finished (61 minutes, 13 GB, the queue growing 12 GB an hour,
+# 2026-12-22). Each half checked alone is the same check. The reasons are in AppSync.tla, which composes
+# AppSyncStoreHalf.tla and AppSyncCmdHalf.tla:
+# - Each half's module declares only its own variables, so SANY refuses a guard or an update there that
+#   reaches the other half. AppSyncStoreOnly.cfg (nightly, with the wire-1 window:
+#   AppSyncFullStoreOnly.cfg) and AppSyncCmdOnly.cfg check those two modules on their own,
+#   so a guard written in the composing module cannot hide a step from them.
+# - Separable (every step changes one half, or clears the stream with a command step) is checked by
+#   AppSync.cfg, AppSyncStore.cfg, AppSyncFullStore.cfg and AppSyncFull.cfg. StoreAlone and CmdAlone (each
+#   half moves as it does alone, the composition's new-link steps included) are checked where their half
+#   moves: CmdAlone by AppSync.cfg, StoreAlone by AppSyncFullStore.cfg, both by AppSyncStore.cfg;
+#   and all three by AppSyncBoth.cfg with both halves moving, at the size of their witnesses. Each
+#   costs a check per step (both on AppSyncFull.cfg: 446 s became 1,190 s at 2 workers), so not there.
+# AppSyncFull.cfg checks both halves at once at a size that finishes, with every action on. The reversed
+# witnesses are WAppSyncCoupledHalves.cfg (Separable), WAppSyncStoreNotAlone.cfg (StoreAlone) and
+# WAppSyncCmdNotAlone.cfg (CmdAlone).
 app_sync_tlc(app_sync_tlc_model AppSync AppSync.cfg pass)
 app_sync_tlc(app_sync_tlc_model_store AppSync AppSyncStore.cfg pass)
-# Liveness under fairness (FairSpec), per PR at small dimensions, with the invariants: every
+app_sync_tlc(app_sync_tlc_model_both AppSync AppSyncBoth.cfg pass)
+app_sync_tlc(app_sync_tlc_store_only AppSyncStoreHalf AppSyncStoreOnly.cfg pass)
+app_sync_tlc(app_sync_tlc_cmd_only AppSyncCmdHalf AppSyncCmdOnly.cfg pass)
+# Liveness under fairness (FairSpec) at small dimensions, with the invariants: every
 # command is answered with the queues toward the window filling up (two seqs), and both windows
 # (wire 2, and wire 1 with dedup-only transactions in the store) converge.
 app_sync_tlc(app_sync_tlc_live_cmd AppSync AppSyncLiveCmd.cfg pass)
+# Liveness with three seqs and no queue filling, so a command crosses the ack bound and its resend
+# may overtake the next link's hello: the server's own drops are not assumed finite.
+app_sync_tlc(app_sync_tlc_live_cmd3 AppSync AppSyncLiveCmd3.cfg pass)
+# A window that resends all at once (not ours) cannot push the server past its ack bound, or run one twice.
+app_sync_tlc(app_sync_tlc_resend_all_safe AppSync AppSyncResendAll.cfg pass)
 app_sync_tlc(app_sync_tlc_live_store AppSync AppSyncLiveStore.cfg pass)
 # The outbox cap alone (bug no-state-gate: sync.state read while its frames wait) keeps it bounded.
 app_sync_tlc(app_sync_tlc_cap_only AppSync AppSyncCapOnly.cfg pass)
 app_sync_tlc(app_sync_tlc_model_full AppSync AppSyncFull.cfg pass)
+app_sync_tlc(app_sync_tlc_model_full_store AppSync AppSyncFullStore.cfg pass)
 app_sync_tlc(app_sync_tlc_live_cmd_full AppSync AppSyncLiveCmdFull.cfg pass)
-set_property(TEST app_sync_tlc_model_full app_sync_tlc_live_cmd_full APPEND PROPERTY LABELS nightly)
-set_tests_properties(app_sync_tlc_model_full app_sync_tlc_live_cmd_full PROPERTIES TIMEOUT 0)
+app_sync_tlc(app_sync_tlc_full_store_only AppSyncStoreHalf AppSyncFullStoreOnly.cfg pass)
+set(app_sync_nightly app_sync_tlc_model_full app_sync_tlc_model_full_store app_sync_tlc_live_cmd_full
+    app_sync_tlc_full_store_only)
+set_property(TEST ${app_sync_nightly} APPEND PROPERTY LABELS nightly)
+set_tests_properties(${app_sync_nightly} PROPERTIES TIMEOUT 0)
+app_sync_tlc(app_sync_tlc_coupled_halves AppSync witnesses/WAppSyncCoupledHalves.cfg action PROPERTY Separable)
+app_sync_tlc(app_sync_tlc_store_not_alone AppSync witnesses/WAppSyncStoreNotAlone.cfg action PROPERTY StoreAlone)
+app_sync_tlc(app_sync_tlc_cmd_not_alone AppSync witnesses/WAppSyncCmdNotAlone.cfg action PROPERTY CmdAlone)
 app_sync_tlc(app_sync_tlc_outoforderseq AppSync witnesses/WAppSyncOutOfOrderSeq.cfg invariant PROPERTY OrderedSeq)
 app_sync_tlc(app_sync_tlc_stalecompacted AppSync witnesses/WAppSyncStaleCompacted.cfg invariant PROPERTY NoStaleCompactedResume)
 app_sync_tlc(app_sync_tlc_duplicatecmd AppSync witnesses/WAppSyncDuplicateCmd.cfg invariant PROPERTY CmdAtMostOnce)
@@ -73,6 +107,10 @@ app_sync_tlc(app_sync_tlc_hello_seen_before_reply AppSync witnesses/WAppSyncHell
 app_sync_tlc(app_sync_tlc_tick_skips_read AppSync witnesses/WAppSyncTickSkipsRead.cfg liveness PROPERTY CmdsAnswered)
 app_sync_tlc(app_sync_tlc_gapped_dedup AppSync witnesses/WAppSyncGappedDedup.cfg liveness PROPERTY WindowsConverge)
 app_sync_tlc(app_sync_tlc_unbounded_outbox AppSync witnesses/WAppSyncUnboundedOutbox.cfg invariant PROPERTY OutboxBounded)
+app_sync_tlc(app_sync_tlc_unbounded_acks AppSync witnesses/WAppSyncUnboundedAcks.cfg invariant PROPERTY AcksBounded)
+app_sync_tlc(app_sync_tlc_run_when_over AppSync witnesses/WAppSyncRunWhenOver.cfg invariant PROPERTY AcksBounded)
+app_sync_tlc(app_sync_tlc_drop_before_hello AppSync witnesses/WAppSyncDropBeforeHello.cfg liveness PROPERTY CmdsAnswered)
+app_sync_tlc(app_sync_tlc_resend_all AppSync witnesses/WAppSyncResendAll.cfg liveness PROPERTY CmdsAnswered)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)
@@ -99,6 +137,27 @@ app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invar
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
 app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
+
+# Row 3.7, the transcript's append-only layout and its record-by-record sync (AppTranscript.tla):
+# capacity 3, two transactions, both views; each reversed witness refused by its invariant; the
+# trace walk over the real TranscriptLog, Store, ServerSync and WindowSync at capacity 4. These run
+# wherever APP_SYNC_MODELS is ON (the nightly); app-sync.yml's pull-request legs pass it OFF, so a
+# pull request that changes them names its own run in its body.
+app_sync_tlc(app_transcript_tlc_model AppTranscript AppTranscript.cfg pass)
+app_sync_tlc(app_transcript_tlc_noerase AppTranscript witnesses/WAppTranscriptNoErase.cfg invariant
+             PROPERTY StoreHoldsPublished)
+app_sync_tlc(app_transcript_tlc_skiphidden AppTranscript witnesses/WAppTranscriptSkipHidden.cfg invariant
+             PROPERTY Converged)
+app_sync_tlc(app_transcript_tlc_stalecache AppTranscript witnesses/WAppTranscriptStaleCache.cfg invariant
+             PROPERTY CacheTruth)
+app_sync_tlc(app_transcript_tlc_rewriteall AppTranscript witnesses/WAppTranscriptRewriteAll.cfg invariant
+             PROPERTY MinimalWrites)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_transcript_trace_${seed} AppTranscriptTrace AppTranscriptTrace.cfg pass
+                 WALK app_transcript_walk DATA AppTranscriptTraceData SEED ${seed} STEPS 120)
+endforeach()
+app_sync_tlc(app_transcript_trace_faulty AppTranscriptTrace AppTranscriptTrace.cfg invariant PROPERTY Matches
+             NODEADLOCK WALK app_transcript_walk DATA AppTranscriptTraceData SEED 1 STEPS 1 FAULTY stale)
 
 # A blob the server does not hold, answered by the engine's resolver now or later (reply images): the model at two
 # ids and two asks each, its two reversed witnesses, and the trace walk over the real ServerSync and WindowSync.
@@ -127,3 +186,44 @@ app_sync_tlc(app_sync_upload_trace_faulty AppUploadTrace AppUploadTrace.cfg inva
              WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY twice)
 app_sync_tlc(app_sync_upload_trace_faulty_by_id AppUploadTrace AppUploadTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY byid)
+
+# Whether each AI can run (app/sync/ai_readiness.h), carried from v1.0.80's AIReadiness: the book's rules at one AI with
+# every problem, at two AIs, and at one whose check can reach its provider; its five reversed witnesses; and the trace
+# walk over the real book, with the two broken books TLC must refuse.
+app_sync_tlc(app_sync_ai_readiness_tlc_model MCAppAiReadiness MCAppAiReadiness.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_two MCAppAiReadiness MCAppAiReadinessTwo.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_provider MCAppAiReadiness MCAppAiReadinessProvider.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_broken_default MCAppAiReadiness witnesses/WAppAiReadyBrokenDefault.cfg invariant PROPERTY DefaultsWork NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_silent MCAppAiReadiness witnesses/WAppAiReadySilent.cfg invariant PROPERTY ReadyTruthful NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_stale MCAppAiReadiness witnesses/WAppAiReadyStale.cfg invariant PROPERTY ReadyTruthful NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_timed_session MCAppAiReadiness witnesses/WAppAiReadyTimedSession.cfg invariant PROPERTY ContactsOnEvents NODEADLOCK)
+app_sync_tlc(app_sync_ai_readiness_tlc_no_recheck MCAppAiReadiness witnesses/WAppAiReadyNoRecheck.cfg liveness PROPERTY DriftCaught NODEADLOCK)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_ai_readiness_trace_${seed} AppAiReadinessTrace AppAiReadinessTrace.cfg pass NODEADLOCK
+                 WALK app_sync_ai_readiness_walk DATA AppAiReadinessTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_sync_tlc(app_sync_ai_readiness_trace_stale AppAiReadinessTrace AppAiReadinessTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_ai_readiness_walk DATA AppAiReadinessTraceData SEED 1 STEPS 200 FAULTY stale)
+app_sync_tlc(app_sync_ai_readiness_trace_timed AppAiReadinessTrace AppAiReadinessTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_ai_readiness_walk DATA AppAiReadinessTraceData SEED 1 STEPS 200 FAULTY timed)
+
+# Which sessions want the person (app/sync/attention.h), carried from v1.0.80's Attention: two windows and two
+# sessions with every invariant and ReadClears, the same with the notifiers stepping across a server restart, its four
+# reversed witnesses, and the trace walk over the real desk, reporters and notifiers with its four faults.
+app_sync_tlc(app_sync_attention_tlc_model AppAttention AppAttention.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_attention_tlc_notify AppAttention AppAttentionNotify.cfg pass NODEADLOCK)
+# As in v1, these two are too large for a pull request's leg.
+set_property(TEST app_sync_attention_tlc_model app_sync_attention_tlc_notify APPEND PROPERTY LABELS nightly)
+set_tests_properties(app_sync_attention_tlc_model app_sync_attention_tlc_notify PROPERTIES TIMEOUT 0)
+app_sync_tlc(app_sync_attention_tlc_local AppAttention witnesses/WAppAttentionLocal.cfg liveness PROPERTY ReadClears NODEADLOCK)
+app_sync_tlc(app_sync_attention_tlc_post_viewed AppAttention witnesses/WAppAttentionPostViewed.cfg invariant PROPERTY ViewedNeverMarked NODEADLOCK)
+app_sync_tlc(app_sync_attention_tlc_no_mend AppAttention witnesses/WAppAttentionNoMend.cfg invariant PROPERTY Agreed NODEADLOCK)
+app_sync_tlc(app_sync_attention_tlc_keep_seen AppAttention witnesses/WAppAttentionKeepSeen.cfg invariant PROPERTY OwedIsNew NODEADLOCK)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_attention_trace_${seed} AppAttentionTrace AppAttentionTrace.cfg pass NODEADLOCK
+                 WALK app_sync_attention_walk DATA AppAttentionTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault local nomend postviewed keepseen)
+    app_sync_tlc(app_sync_attention_trace_${fault} AppAttentionTrace AppAttentionTrace.cfg invariant PROPERTY Matches NODEADLOCK
+                 WALK app_sync_attention_walk DATA AppAttentionTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()

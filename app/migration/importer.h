@@ -7,7 +7,8 @@
 //       is O_RDONLY | O_NOFOLLOW, relative to a directory descriptor, never through a symbolic link; a file is
 //       lstat'ed and must be regular before it is opened (no open of a device or a pipe), and its identity (device,
 //       inode) must be the same after.
-//   (b) Nothing outside --to is written. --to must not be v1's directory, inside it, or hold it, compared by
+//   (b) Nothing outside --to is written, but one thing: a run that carries secrets makes the vault's wrapping key in
+//       <to>-vault-wrap, beside --to because it must never be inside (importer_secrets.cpp). --to must not be v1's directory, inside it, or hold it, compared by
 //       (device, inode) up the parent chain, so another spelling of the same directory (a macOS firmlink such as
 //       /System/Volumes/Data/Users, a bind mount, a link) is caught. --to is made and opened O_DIRECTORY | O_NOFOLLOW
 //       once, through the descriptor of its parent, and every write is made relative to that descriptor (PinnedFs):
@@ -41,6 +42,9 @@
 namespace nexus::app::store {
 class AppendFile;
 class Fs;
+}
+namespace nexus::app::vault {
+class SecretBytes;
 }
 
 namespace nexus::app::migration {
@@ -92,11 +96,17 @@ struct V1ReadBounds {
     bool own_only = false;
 };
 
-// One file the importer read from v1, as it was read: the receipt lists these.
+// One file the importer read from v1, as it was read: the receipt lists these. A file that holds a secret (read_secret)
+// has "-" for its SHA-256: nothing of a value, not even its hash, is kept. What says later whether it is still the file
+// that was read is its stamp: inode, modification and change time. One that was looked for and not there has kV1Absent, and
+// one line for a directory of secrets has its path with a "/" at the end, how many entries it had, and a SHA-256 of their
+// names (V1Source::list_secrets_dir): so that a secret made after the import is seen too.
+inline constexpr std::string_view kV1Absent = "absent";
 struct V1ReadRecord {
     std::string rel_path;
     std::uint64_t size = 0;
     std::string sha256;
+    std::string stamp;  // of a secret file only
 };
 
 // One symbolic link the importer followed in v1 (resolve()), as it read it: the receipt lists these.
@@ -159,8 +169,12 @@ public:
     // renew, a grant, a service) carries nothing when it is false, and says so in a notice.
     bool stopped() const noexcept { return stopped_; }
 
+    // The canonical path of the run's --to, which a kind may have to judge in read() (importer_secrets.cpp: where the
+    // vault's wrapping key would go). It may not exist yet. Empty outside a run.
+    const std::string& to() const noexcept { return to_; }
+
     // A run's to call, before any read (importer.cpp run_import).
-    void set_run(std::unique_ptr<V1Source> client, std::unique_ptr<V1Source> home, bool stopped);
+    void set_run(std::unique_ptr<V1Source> client, std::unique_ptr<V1Source> home, bool stopped, std::string to);
     // The v1 directory's descriptor (read only), for comparing it with --to by (device, inode).
     int root_fd() const noexcept { return root_fd_; }
 
@@ -174,6 +188,14 @@ public:
 
     // read_file, refusing a file over `max_bytes` before a byte of it is read (a vendor login, importer_roster.cpp).
     [[nodiscard]] Status read_file_bounded(std::string_view rel, std::size_t max_bytes, std::string& out, bool& exists);
+
+    // Reads a file that holds a secret (a key, a token, a vault's file) whole, into memory that is wiped, never through a
+    // buffer or a string: refused over `max_bytes`, otherwise as read_file. Read once, in read().
+    [[nodiscard]] Status read_secret(std::string_view rel, std::size_t max_bytes, vault::SecretBytes& out, bool& exists);
+
+    // The size and stamp (V1ReadRecord) of a file as it is now, none of it read: for the gate, which compares a secret
+    // file with what the import read. Missing and refused as read_file.
+    [[nodiscard]] Status stamp_file(std::string_view rel, std::uint64_t& size, std::string& stamp, bool& exists) const;
 
     // Reads a regular file as a stream, for files of any size: `piece` is called with each piece in order, each at
     // most kV1StreamPiece bytes, so memory stays bounded; a piece's status other than Ok ends the read with it. The
@@ -199,6 +221,9 @@ public:
 
     // Lists a directory ("" is the v1 directory itself). Missing: exists = false and Ok.
     [[nodiscard]] Status list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
+
+    // list_dir, and a line of the receipt with what was in it (V1ReadRecord), which the gate compares.
+    [[nodiscard]] Status list_secrets_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
 
     // Every file read so far of this directory, in the order read; all_reads() adds the other two directories'.
     const std::vector<V1ReadRecord>& reads() const noexcept { return reads_; }
@@ -272,6 +297,7 @@ private:
     std::vector<DirSeen> dirs_seen_;
     bool sealed_ = false;
     bool stopped_ = false;
+    std::string to_;
     std::unique_ptr<V1Source> client_, home_;
 };
 
@@ -308,10 +334,15 @@ private:
 // The v2 state directory being written. Paths are relative to it.
 class ImportSink {
 public:
-    ImportSink(store::Fs& rooted, std::string root) : fs_(rooted), root_(std::move(root)) {}
+    ImportSink(store::Fs& rooted, std::string root, std::function<Status()> still_pinned = {})
+        : fs_(rooted), root_(std::move(root)), still_pinned_(std::move(still_pinned)) {}
 
     // The canonical absolute path of --to.
     const std::string& root() const noexcept { return root_; }
+
+    // For the one writer that takes a path and not the pinned files (the vault, importer_secrets.cpp): whether the
+    // path root() still names the directory this run opened. Asked before and after; refused when it does not.
+    [[nodiscard]] Status still_pinned() const { return still_pinned_ ? still_pinned_() : Status::Ok(); }
 
     // The guarded, pinned file system, for writers that need it whole (an A2 store under <to>/store, row 5.3). Below
     // --to, make_dir refuses a directory that already exists and write_new refuses a file that already exists.
@@ -333,13 +364,16 @@ private:
 
     store::Fs& fs_;
     std::string root_;
+    std::function<Status()> still_pinned_;
     std::vector<std::string> made_;
 };
 
 // ---- One kind of data ----
 
 // What one kind carried: how many items (the kind says what an item is) and a SHA-256 the kind defines over what it
-// wrote, so two imports of the same v1 data agree and a reader of the receipt can check it.
+// wrote, so two imports of the same v1 data agree and a reader of the receipt can check it. v2's own server id, which each
+// import draws afresh, is not in it: a session's record is summed with the zero id importer_sessions.cpp gives it first
+// (kNoServer), the bus's registry (bus.meta) with none. Import twice to have two servers; two copies of one import are one.
 struct KindTally {
     std::uint64_t count = 0;
     std::string sha256;
@@ -443,6 +477,12 @@ std::unique_ptr<ImportKind> make_window_kind();
 // v1: nothing written, and v2 uses the same default as v1. Count: 1 or 0.
 std::unique_ptr<ImportKind> make_registry_kind();
 
+// Secrets and Claude's sign-ins (docs/design/import-decisions.md kinds 1, 2 and 4), at the switch only: the login's
+// nova-secrets store (--home) into the admin's vault seat and the server's, each AI's vault into its own, each account's
+// Claude login into the server's. importer_secrets.cpp says what maps to what. Count: the values carried;
+// the checksum is over their seats and names alone.
+std::unique_ptr<ImportKind> make_secrets_kind();
+
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
 
@@ -486,6 +526,9 @@ struct ImportReport {
     std::string from;  // canonical
     std::uint64_t from_inode = 0;  // that directory's, by which the gate knows it again
     std::string to;    // canonical
+    bool stopped = false;  // V1Source::stopped: only then is everything carried, and only such an import is released
+    std::string home;      // the home's canonical path, when the run was given one: only then can it be released
+    std::string client;    // the window directory's
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;
     std::vector<V1LinkRecord> v1_links;
