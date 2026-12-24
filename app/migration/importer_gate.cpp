@@ -444,7 +444,7 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     if (const Status s = lock.take(opts.from); !s.ok()) return s;
     if (opts.observer) opts.observer->on_step("locked", nullptr);
 
-    if (const Status s = v1_as_imported(*os, opts, rep.notices); !s.ok()) return s;
+    if (const Status s = v1_as_imported(*os, opts, report.notices); !s.ok()) return s;
 
     // An import that wrote no records (a v1 with neither a session store nor notes) held nothing back.
     struct stat sst {};
