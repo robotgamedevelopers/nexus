@@ -12,6 +12,7 @@
 #include "adapters.h"
 #include "json.h"
 #include "wall_spec.h"
+#include "../common/v1_check.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -28,17 +29,15 @@ namespace d = nexus::app::drivers;
 
 namespace {
 
-int g_pass = 0;
-std::vector<std::string> g_fail;
-
+// Each fixture case is a case of its own (its id, "<group>/<id>"), with one counted check.
 void pass(const std::string& id) {
-    ++g_pass;
-    std::printf("PASS %s\n", id.c_str());
+    v1p::Case c(id);
+    CHECK_V1(true, id);
 }
 
 void fail(const std::string& id, const std::string& why) {
-    g_fail.push_back(id);
-    std::printf("FAIL %s: %s\n", id.c_str(), why.c_str());
+    v1p::Case c(id);
+    CHECK_V1(false, why);
 }
 
 std::string str(const d::JsonValue* v) {
@@ -183,19 +182,16 @@ void missing(const char* group, const d::JsonValue* cases, const char* v1_does) 
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <tests/fixtures/v1-parity/row-16/cases.json>\n", argv[0]);
-        return 2;
-    }
+    v1p::card("v1_parity_row16");
+    SETUP(argc == 2, std::string("usage: ") + argv[0] + " <tests/fixtures/v1-parity/row-16/cases.json>");
     std::ifstream in(argv[1], std::ios::binary);
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     d::JsonValue doc;
-    if (!in || !d::parse_json(text, doc, 1u << 22).is_ok() || !doc.is_object()) {
-        std::fprintf(stderr, "cannot read fixture %s\n", argv[1]);
-        return 2;
-    }
+    SETUP(in && d::parse_json(text, doc, 1u << 22).is_ok() && doc.is_object(),
+          std::string("cannot read fixture ") + argv[1]);
+    SETUP(doc.get("launch") && doc.get("launch")->as_array() && doc.get("mcp") && doc.get("mcp")->as_array(),
+          "fixture has no launch or mcp array");
     const std::string wall_bin = str(doc.get("wall"));
     for (const auto& c : *doc.get("launch")->as_array()) launch_case(c, wall_bin);
     mcp_cases(*doc.get("mcp"));
@@ -209,7 +205,5 @@ int main(int argc, char** argv) {
             "harness_fetch: setup fetches Grok 1.0.88 pinned by SHA-256 and Antigravity by its updater manifest's "
             "SHA-512 into harness-binaries/<harness>-<version>-<os>-<arch>/<program>");
 
-    std::printf("row-16: %d passed, %zu failed\n", g_pass, g_fail.size());
-    parity_line("v1_parity_row16", g_pass, static_cast<long long>(g_fail.size()));
-    return g_fail.empty() ? 0 : 1;
+    return v1p::finish();
 }

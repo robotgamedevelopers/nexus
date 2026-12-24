@@ -38,8 +38,11 @@ struct OutboundTools {
     std::shared_ptr<const outbound::BskyClient> bsky;  // null with backend
 };
 
-// The tools of a server whose state is in `state_dir`, its vault at <state_dir>/vault.
-std::shared_ptr<OutboundTools> make_outbound_tools(const std::string& state_dir, StarlarkCallFn starlark);
+// The tools of a server whose state is in `state_dir`, its vault at <state_dir>/vault, opened with the wrapping-key store
+// and the mas_owner the engine's own store has.
+std::shared_ptr<OutboundTools> make_outbound_tools(const std::string& state_dir,
+                                                   std::shared_ptr<vault::WrapKeyStore> wrap_store,
+                                                   const std::string& mas_owner, StarlarkCallFn starlark);
 
 // The async plan for an outbound tool's call (nexus_mail, nexus_discord, nexus_bsky), or nullopt for any other tool.
 std::optional<AsyncMcpToolPlan> plan_outbound_tool(const std::shared_ptr<OutboundTools>& tools,

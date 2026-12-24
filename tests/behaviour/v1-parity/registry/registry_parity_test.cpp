@@ -20,7 +20,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
 #include "app/broker/ssh_github.h"
-#include "core/tests/check.h"
+#include "tests/behaviour/v1-parity/common/v1_check.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -133,12 +133,16 @@ Reply tool_reply(const std::string& rpc) {
     return r;
 }
 
-int g_failed_cases = 0;
-
-void miss(const std::string& name, const std::string& detail) {
-    ++g_failed_cases;
-    check::report(false, name.c_str(), __FILE__, __LINE__, detail);
+// One counted check in the case named `name` (whitespace written as '-').
+void verdict(const std::string& name, bool ok, const std::string& detail = {}) {
+    std::string id = name;
+    for (char& ch : id)
+        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') ch = '-';
+    v1p::Case kase(id);
+    CHECK_V1(ok, detail);
 }
+
+void miss(const std::string& name, const std::string& detail) { verdict(name, false, detail); }
 
 CallerContext caller_for(const std::string& ai, bool admin) {
     CallerContext c;
@@ -210,15 +214,14 @@ void check_tools_list(const JsonValue& want_tools, const fs::path& fixture) {
         std::string want_desc, got_desc;
         kv.second.get_string("description", want_desc);
         got->get_string("description", got_desc);
-        if (want_desc != got_desc) miss(name + " description", "got:  " + got_desc + "\n    want: " + want_desc);
-        else check::report(true, "", __FILE__, __LINE__);
+        verdict(name + " description", want_desc == got_desc, "got:  " + got_desc + "\n    want: " + want_desc);
         const JsonValue* want_schema = kv.second.find("inputSchema");
         const JsonValue* got_schema = got->find("inputSchema");
         if (want_schema == nullptr || got_schema == nullptr || !json_equal(*want_schema, *got_schema)) {
             miss(name + " inputSchema", "got:  " + (got_schema ? dump_json(*got_schema) : std::string("none")) +
                                             "\n    want: " + (want_schema ? dump_json(*want_schema) : std::string("none")));
         } else {
-            check::report(true, "", __FILE__, __LINE__);
+            verdict(name + " inputSchema", true);
         }
     }
     std::error_code ec;
@@ -227,15 +230,14 @@ void check_tools_list(const JsonValue& want_tools, const fs::path& fixture) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_registry");
+    {
     const fs::path fixture = argc > 1 ? fs::path(argv[1]) : fs::path(NEXUS_V1_PARITY_REGISTRY_DIR);
     JsonValue doc;
     std::string why;
-    if (!parse_json(read_file(fixture / "cases.json"), doc, why)) {
-        std::fprintf(stderr, "cannot read %s/cases.json: %s\n", fixture.c_str(), why.c_str());
-        return 2;
-    }
+    SETUP(parse_json(read_file(fixture / "cases.json"), doc, why),
+          "cannot read " + fixture.string() + "/cases.json: " + why);
     const JsonValue* callers = doc.find("callers");
     JsonValue* cases = doc.mutable_find("cases");
     const JsonValue* password = doc.find("registry_password");
@@ -245,17 +247,13 @@ int main(int argc, char** argv) {
         password->get_string("value", value);
     }
     doc.get_string("server_placeholder", placeholder);
-    if (callers == nullptr || cases == nullptr || !cases->is_array() || secret.empty()) {
-        std::fprintf(stderr, "cases.json is not the fixture this test reads\n");
-        return 2;
-    }
+    SETUP(callers != nullptr && cases != nullptr && cases->is_array() && !secret.empty(),
+          "cases.json is not the fixture this test reads");
     std::string ov_err;
     int differ_n = 0;
     if (!nexus::v1_parity::apply_case_overrides(*cases, fixture / "overrides.json", "v1_parity_registry", ov_err,
-                                                differ_n)) {
-        std::fprintf(stderr, "%s\n", ov_err.c_str());
-        return 2;
-    }
+                                                differ_n))
+        SETUP(false, ov_err);
 
 
     if (const JsonValue* tl = doc.find("tools_list")) check_tools_list(*tl, fixture);
@@ -327,14 +325,12 @@ int main(int argc, char** argv) {
                       "    want: " + (want_calls.empty() ? std::string("(nothing)\n") : want_calls);
         }
         if (!seam && needs_server) detail += "(v2 has no server_dir seam for tool-grants)\n";
-        if (detail.empty()) check::report(true, "", __FILE__, __LINE__);
-        else miss(name, detail);
+        verdict(name, detail.empty(), detail);
 
         std::error_code ec;
         fs::remove_all(w.base, ec);
     }
-    std::printf("v1_parity_registry: %d cases, %d named differences, %d failed\n", n, differ_n, g_failed_cases);
-    const int parity_rc = check::finish("v1_parity_registry_test");
-    parity_line("v1_parity_registry", check::passes(), check::failures());
-    return parity_rc;
+    std::printf("v1_parity_registry: %d cases, %d named differences\n", n, differ_n);
+    }  // every case's server and workspace are gone here, before finish()
+    return v1p::finish();
 }

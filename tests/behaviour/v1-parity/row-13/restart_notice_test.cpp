@@ -12,6 +12,7 @@
 
 #include "sessions.h"
 #include "json.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -20,6 +21,9 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 #ifndef ROW13_FIXTURE
 #define ROW13_FIXTURE "tests/fixtures/v1-parity/row-13/cases.json"
@@ -109,7 +113,15 @@ struct FakeVendor {
             const JsonValue* params = doc.get("params");
             const JsonValue* parts = params ? params->get("prompt") : nullptr;
             const auto* arr = parts ? parts->as_array() : nullptr;
-            prompts.push_back(arr && !arr->empty() ? (*arr)[0].get_str("text").value_or("") : "");
+            // The prompt's text part: Grok's first prompt has the standing instructions before it, as a resource
+            // (row 1.16; v1 backends.py:2678-2689).
+            std::string said;
+            for (std::size_t i = 0; arr && i < arr->size(); ++i) {
+                if ((*arr)[i].get_str("type").value_or("") != "text") continue;
+                said = (*arr)[i].get_str("text").value_or("");
+                break;
+            }
+            prompts.push_back(said);
             if (!hold_turn) result(R"({"stopReason":"end_turn"})");
         } else if (method == "turn/start") {
             const JsonValue* params = doc.get("params");
@@ -283,11 +295,14 @@ Result run_scenario(const JsonValue& sc, const std::string& h, const JsonValue& 
     const auto prompts = strs(sc.get("prompts"));
 
     Rig rig;
-    rig.home = "/srv/row13-" + h;
-    if (!rig.open().is_ok() || !rig.create(harness_of(h)).is_ok()) {
-        r.fail("could not open the manager or create the session");
-        return r;
-    }
+    // A real directory of the test's own (in its working directory): a Grok, Antigravity or Muse start writes its
+    // profiles or room in the account home (row 1.16, app/drivers/rooms.h), and a path that cannot be made fails it.
+    char cwd[4096];
+    SETUP(::getcwd(cwd, sizeof cwd) != nullptr, r.scenario + "[" + h + "]: could not read the working directory");
+    rig.home = std::string(cwd) + "/.row13-home-" + h;
+    (void)::mkdir(rig.home.c_str(), 0700);
+    SETUP(rig.open().is_ok() && rig.create(harness_of(h)).is_ok(),
+          r.scenario + "[" + h + "]: could not open the manager or create the session");
 
     if (kind == "plain") {
         for (const auto& p : prompts) {
@@ -317,10 +332,7 @@ Result run_scenario(const JsonValue& sc, const std::string& h, const JsonValue& 
         rig.mem.clean_reboot();
         rig.vendor = FakeVendor{};
         rig.vendor.harness = harness_of(h);
-        if (!rig.open().is_ok()) {
-            r.fail("could not reopen after the restart");
-            return r;
-        }
+        SETUP(rig.open().is_ok(), r.scenario + "[" + h + "]: could not reopen after the restart");
         if (!rig.turn(prompts.at(1), r) || !rig.turn(prompts.at(2), r)) return r;
         const JsonValue* second = sc.get("expect_second");
         if (second) expect_shape(r, rig.vendor, 0, *second, prompts.at(1));
@@ -365,50 +377,34 @@ Result run_scenario(const JsonValue& sc, const std::string& h, const JsonValue& 
         return r;
     }
 
-    r.fail("unknown scenario kind " + quoted(kind));
+    SETUP(false, r.scenario + ": unknown scenario kind " + quoted(kind));
     return r;
 }
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row13");
     const std::string path = argc > 1 ? argv[1] : ROW13_FIXTURE;
     std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        std::fprintf(stderr, "row-13: cannot read the fixture %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(static_cast<bool>(in), "row-13: cannot read the fixture " + path);
     std::stringstream ss;
     ss << in.rdbuf();
     JsonValue doc;
-    if (!parse_json(ss.str(), doc).is_ok() || !doc.is_object()) {
-        std::fprintf(stderr, "row-13: the fixture %s is not JSON\n", path.c_str());
-        return 2;
-    }
+    SETUP(parse_json(ss.str(), doc).is_ok() && doc.is_object(), "row-13: the fixture " + path + " is not JSON");
     const JsonValue* strings = doc.get("strings");
     const JsonValue* scenarios = doc.get("scenarios");
-    if (!strings || !scenarios || !scenarios->as_array()) {
-        std::fprintf(stderr, "row-13: the fixture has no strings or scenarios\n");
-        return 2;
-    }
-    int failed = 0, passed = 0;
+    SETUP(strings && scenarios && scenarios->as_array(), "row-13: the fixture has no strings or scenarios");
+    // Each scenario on each harness is a case (<scenario>[<harness>]), one check; its Rig ends inside run_scenario.
     for (const auto& sc : *scenarios->as_array()) {
         for (const auto& h : strs(sc.get("harnesses"))) {
             Result r = run_scenario(sc, h, *strings);
             const std::string expected = sc.get_str("v2_today").value_or("");
-            if (r.ok) {
-                ++passed;
-                std::printf("PASS %s [%s]\n", r.scenario.c_str(), r.harness.c_str());
-            } else {
-                ++failed;
-                std::printf("FAIL %s [%s] (expected on v2 today: %s)\n", r.scenario.c_str(), r.harness.c_str(),
-                            expected.c_str());
-                for (const auto& w : r.why) std::printf("    %s\n", w.c_str());
-            }
+            std::string why = "(expected on v2 today: " + expected + ")";
+            for (const auto& w : r.why) why += "\n    " + w;
+            v1p::Case c(r.scenario + "[" + r.harness + "]");
+            CHECK_V1(r.ok, why);
         }
     }
-    std::printf("row-13: %d passed, %d failed\n", passed, failed);
-    parity_line("v1_parity_row13", passed, failed);
-    return failed == 0 ? 0 : 1;
+    return v1p::finish();
 }

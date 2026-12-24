@@ -16,8 +16,12 @@
 //               one of its old homes, and is refused a file in a keep-out; an AI with an old home inside a keep-out
 //               does not start (the plan refuses a grant inside a denied directory).
 //   agent ...   (internal) the probe driver real-wall starts: it reads the two start lines, probes, and exits.
+#include "claude_token_fixture.h"
 #include "app/engine/engine.h"
 #include "app/wall/wall.h"
+#include "app/drivers/memory_loader.h"
+#include "app/drivers/startup_text.h"
+#include "committed_definition_rig.h"
 
 #include <chrono>
 #include <cstdio>
@@ -267,6 +271,7 @@ void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max,
     }
     launch += "}}";
     write_file(s.state / "nexus-config/driver-launch.json", launch);
+    nexus::app::test::store_claude_fixture_tokens(s.state / "nexus-config");
 }
 
 std::string session_of(engine::UnifiedServerEngine& eng, const std::string& ai) {
@@ -507,6 +512,295 @@ void acp_model() {
     eng.close();
 }
 
+// Row 1.16 part 2: the standing instructions and memory index reach each harness as v1 hands them over
+// (app/drivers/startup_text.h): the project's AGENTS.md block for all five; the memory and its MEMORY.md index for
+// Codex, Grok, Antigravity and Muse (Claude reads its own from its auto-memory directory); Claude on initialize's
+// appendSystemPrompt, Codex on thread/start's developerInstructions, Antigravity on session/new's
+// _meta.antigravity.systemPrompt.append, Grok as a nexus://ai/startup resource and Muse as a text part, first in the
+// first prompt only.
+void startup_text_handed_over() {
+    Scratch s;
+    write_roster(s, true_binary(), 7);
+    RecordingHost host;
+    std::vector<std::string> written;
+    host.inner.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        written.emplace_back(line);
+        // Codex answers initialize, so its boot goes on to thread/start.
+        drv::JsonValue doc;
+        if (drv::parse_json(line, doc).is_ok() && doc.get_str("method").value_or("") == "initialize" &&
+            doc.get_u64("id").has_value()) {
+            return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":{}}"};
+        }
+        return {};
+    });
+    bus::ManualClock clock;
+    const auto config = config_for(s, clock, &host, fake_wall_exec(s));
+    engine::UnifiedServerEngine eng(config);
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) return;
+    const std::string rules = "Never say FIXTURE-RULE-WORD.";
+    std::uint64_t now = 1000;
+    for (const char* name : {"cl1", "cx1", "gk1", "ag1", "mu1"}) {
+        const std::string id = session_of(eng, name);
+        CHECK(!id.empty());
+        if (id.empty()) continue;
+        const auto& cfg = eng.drivers().session(id)->config;
+        const std::string harness(drv::harness_name(cfg.harness));
+        write_file(fs::path(cfg.project_dir) / "AGENTS.md", rules + "\n");
+        write_file(fs::path(cfg.memory_dir) / "MEMORY.md", std::string("- [note](note.md) ") + name + " remembers\n");
+        written.clear();
+        const auto started = eng.drivers().start_driver(id);
+        CHECK(started.is_ok());
+        if (!started.is_ok()) {
+            std::fprintf(stderr, "%s start: %s\n", name, started.message().c_str());
+            continue;
+        }
+        for (int i = 0; i < 4; ++i) (void)eng.drivers().poll_session(id, 0, now += 10);
+        CHECK(eng.drivers().submit_prompt(id, "first").is_ok());
+        for (int i = 0; i < 4; ++i) (void)eng.drivers().poll_session(id, 0, now += 10);
+        const std::string agents_block = std::string(drv::kProjectAgentsBegin) + "\nThe project's rules, from " +
+                                         cfg.project_dir + "/AGENTS.md:\n\n" + rules + "\n\n" +
+                                         std::string(drv::kProjectAgentsEnd);
+        std::string memory_real = cfg.memory_dir;
+        (void)drv::posix_realpath(cfg.memory_dir, memory_real);
+        const std::string memory = std::string("Your memory is the directory ") + memory_real + ".";
+        const std::string index = std::string("as it stood when this conversation began:\n\n- [note](note.md) ") +
+                                  name + " remembers";
+        // The one line that carries the instructions, by harness, and that it carries them whole.
+        auto carrier = [&](const char* method) -> std::string {
+            for (const auto& l : written) {
+                if (l.find(method) != std::string::npos) return l;
+            }
+            return {};
+        };
+        drv::JsonValue doc;
+        std::string carried;
+        if (harness == "claude") {
+            const std::string l = carrier("\"initialize\"");
+            if (drv::parse_json(l, doc).is_ok() && doc.get("request") != nullptr)
+                carried = doc.get("request")->get_str("appendSystemPrompt").value_or("");
+        } else if (harness == "codex") {
+            const std::string l = carrier("\"thread/start\"");
+            if (drv::parse_json(l, doc).is_ok() && doc.get("params") != nullptr)
+                carried = doc.get("params")->get_str("developerInstructions").value_or("");
+        } else if (harness == "antigravity") {
+            const std::string l = carrier("\"session/new\"");
+            if (drv::parse_json(l, doc).is_ok() && doc.get("params") != nullptr) {
+                const auto* meta = doc.get("params")->get("_meta");
+                const auto* agy = meta != nullptr ? meta->get("antigravity") : nullptr;
+                const auto* sp = agy != nullptr ? agy->get("systemPrompt") : nullptr;
+                carried = sp != nullptr ? sp->get_str("append").value_or("") : "";
+            }
+        } else {
+            const char* method = harness == "grok" ? "\"session/prompt\"" : "\"turn/start\"";
+            const std::string l = carrier(method);
+            if (drv::parse_json(l, doc).is_ok() && doc.get("params") != nullptr) {
+                const auto* parts = doc.get("params")->get(harness == "grok" ? "prompt" : "input");
+                const auto* arr = parts != nullptr ? parts->as_array() : nullptr;
+                if (arr != nullptr && !arr->empty()) {
+                    const auto& first = arr->front();
+                    if (harness == "grok" && first.get_str("type").value_or("") == "resource" &&
+                        first.get("resource") != nullptr &&
+                        first.get("resource")->get_str("uri").value_or("") == "nexus://ai/startup") {
+                        carried = first.get("resource")->get_str("text").value_or("");
+                    } else if (harness == "muse" && first.get_str("type").value_or("") == "text") {
+                        carried = first.get_str("text").value_or("");
+                        CHECK(carried.size() >= 2 && carried.compare(carried.size() - 2, 2, "\n\n") == 0);
+                    }
+                }
+            }
+        }
+        CHECK(carried.find(agents_block) != std::string::npos);
+        // nexus's own words for every AI, and the project shell named only to the harnesses that work through it.
+        CHECK(carried.find(drv::kAiSetupGuide) != std::string::npos);
+        CHECK(carried.find(drv::kFileAccessRule) != std::string::npos);
+        CHECK((carried.find("nexus_project project_shell tool there") != std::string::npos) ==
+              drv::uses_project_shell(cfg.harness));
+        if (carried.find(agents_block) == std::string::npos) std::fprintf(stderr, "%s carried:\n%s\n", name, carried.c_str());
+        if (harness == "claude") {
+            CHECK(carried.find("Your memory is the directory") == std::string::npos);  // Claude reads its own
+        } else {
+            CHECK(carried.find(memory) != std::string::npos);
+            CHECK(carried.find(index) != std::string::npos);
+        }
+    }
+    eng.close();
+}
+
+// Row 1.16 part 2b: cx1's committed definition (a made-up registry row and home checkout, answered in memory by
+// committed_definition_rig.h), read at open with git through the walled runner as cx1's own seat, and handed to Codex
+// first in its developerInstructions, as v1's launcher puts the resolved text before the project's AGENTS.md block.
+struct CommittedRig {
+    Scratch s;
+    RecordingHost host;
+    std::vector<std::string> written;
+    bus::ManualClock clock;
+    std::shared_ptr<committed_rig::GitBackend> backend = std::make_shared<committed_rig::GitBackend>();
+    committed_rig::StandInWall wall;
+    fs::path home;
+    engine::EngineConfig config;
+
+    CommittedRig() {
+        write_roster(s, true_binary(), 7);
+        // cx1's home: it names no instance, so it works in <state>/work/cx1, the session's project directory.
+        home = s.state / "work" / "cx1";
+        std::error_code ec;
+        fs::create_directories(home, ec);
+        committed_rig::Checkout k;
+        k.top = home.string();
+        k.files["README.md"] = {"100644", "Committed CX1-README-WORD.\n"};
+        backend->checkouts[home.string()] = k;
+        host.inner.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            written.emplace_back(line);
+            drv::JsonValue doc;
+            if (drv::parse_json(line, doc).is_ok() && doc.get_str("method").value_or("") == "initialize" &&
+                doc.get_u64("id").has_value()) {
+                return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":{}}"};
+            }
+            return {};
+        });
+        config = config_for(s, clock, &host, fake_wall_exec(s));
+        config.async_jobs_manual_executor = true;
+        config.walled_process_backend_override = backend;
+        config.seat_wall_builder_override = &wall;
+        config.git_program = "/usr/bin/git";
+        config.committed_definition_source = [this](const std::string& ai)
+            -> std::optional<drv::CommittedInstructionsRequest> {
+            if (ai != "cx1") return std::nullopt;
+            drv::CommittedInstructionsRequest d;
+            d.ai_name = "cx1";
+            d.harness = "codex";
+            d.home_repo_dir = home.string();
+            d.prefix = "You are cx1, a made-up AI.";
+            d.files = {"README.md"};
+            return d;
+        };
+    }
+
+    // cx1's developerInstructions on thread/start, after starting its driver.
+    std::string start_cx1(engine::UnifiedServerEngine& eng) {
+        const std::string id = session_of(eng, "cx1");
+        if (id.empty()) return "<no session>";
+        written.clear();
+        if (!eng.drivers().start_driver(id).is_ok()) return "<no start>";
+        std::uint64_t now = 1000;
+        for (int i = 0; i < 4; ++i) (void)eng.drivers().poll_session(id, 0, now += 10);
+        for (const auto& l : written) {
+            drv::JsonValue doc;
+            if (l.find("\"thread/start\"") != std::string::npos && drv::parse_json(l, doc).is_ok() &&
+                doc.get("params") != nullptr)
+                return doc.get("params")->get_str("developerInstructions").value_or("");
+        }
+        return "<no thread/start>";
+    }
+
+    std::string v1_text() const {
+        return "You are cx1, a made-up AI.\n\nHome checkout: " + home.string() +
+               "\n\nnova-config friend: {\"name\": \"cx1\", \"harness\": \"codex\"}\n\n# README.md\n\nCommitted "
+               "CX1-README-WORD.\n";
+    }
+};
+
+void committed_definition_through_the_wall() {
+    CommittedRig r;
+    engine::UnifiedServerEngine eng(r.config);
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+        return;
+    }
+    // Open returned with the first git run queued, not run: nothing of it waited on the loop.
+    CHECK(r.backend->argvs.empty());
+    int runs = 0;
+    while (runs < 100 && eng.async_jobs().run_next_manual_work()) {
+        (void)eng.drain_async_completions();
+        ++runs;
+    }
+    CHECK(runs == 5);  // rev-parse twice, then ls-tree, cat-file -s and cat-file blob for README.md
+    for (const auto& a : r.backend->argvs) {
+        // Each run is git in cx1's home, behind cx1's own seat wall.
+        CHECK(a.size() > 6 && a[0] == committed_rig::kWallExec && a[2] == "cx1" && a[4] == "/usr/bin/git" &&
+              a[5] == "-C" && a[6] == r.home.string());
+    }
+    const std::string carried = r.start_cx1(eng);
+    CHECK(carried.rfind(r.v1_text(), 0) == 0);
+    if (carried.rfind(r.v1_text(), 0) != 0) std::fprintf(stderr, "carried:\n%s\n", carried.c_str());
+    eng.close();
+}
+
+// The part still open, pinned: v1 resolves the definition before the driver starts, so the first start always has
+// it. v2 reads it off the loop and a start before the last run lands goes without it. When a start waits for its
+// definition (or the loader runs before the first start), this case fails by name and is flipped.
+int committed_first_start() {
+    CommittedRig r;
+    engine::UnifiedServerEngine eng(r.config);
+    if (!eng.open().ok()) {
+        std::fprintf(stderr, "committed-first-start: open failed\n");
+        return 1;
+    }
+    // The injected condition: the load is out, unanswered, when the driver starts.
+    if (eng.async_jobs().running_job_count() == 0 || !r.backend->argvs.empty()) {
+        std::fprintf(stderr, "committed-first-start: no load out and unanswered at the start (a broken rig)\n");
+        return 1;
+    }
+    const std::string carried = r.start_cx1(eng);
+    if (carried.rfind("<no", 0) == 0) {
+        std::fprintf(stderr, "committed-first-start: %s\n", carried.c_str());
+        return 1;
+    }
+    if (carried.rfind(r.v1_text(), 0) != 0) {
+        std::printf("ROSTER committed-first-start V1-NOT-MET\n");
+        eng.close();
+        return 0;
+    }
+    std::printf("ROSTER committed-first-start: the first start has its definition; flip this case\n");
+    eng.close();
+    return 1;
+}
+
+// The other two ways the definition is not yet v1's, pinned the same way. v1 resolves it at every driver start:
+//   committed-restart: a commit made since the server opened is in the next start's text; v2 read it at open only.
+//   committed-refused: a definition that cannot be read refuses the start; v2 says so in the log and starts without it.
+// Both flip when a start waits for its own load.
+int committed_open(const std::string& which) {
+    CommittedRig r;
+    if (which == "refused") r.backend->checkouts.at(r.home.string()).files.clear();
+    engine::UnifiedServerEngine eng(r.config);
+    if (!eng.open().ok()) {
+        std::fprintf(stderr, "committed-%s: open failed\n", which.c_str());
+        return 1;
+    }
+    int runs = 0;
+    while (runs < 100 && eng.async_jobs().run_next_manual_work()) {
+        (void)eng.drain_async_completions();
+        ++runs;
+    }
+    if (which == "restart") {
+        if (r.start_cx1(eng).rfind(r.v1_text(), 0) != 0) {
+            std::fprintf(stderr, "committed-restart: the first start had no definition (a broken rig)\n");
+            return 1;
+        }
+        r.backend->checkouts.at(r.home.string()).files["README.md"].second = "Committed CX1-NEWER-WORD.\n";
+        if (!eng.drivers().handle_driver_crash(session_of(eng, "cx1"), "the rig ends it").is_ok()) {
+            std::fprintf(stderr, "committed-restart: the driver could not be ended\n");
+            return 1;
+        }
+    } else if (runs < 3) {
+        std::fprintf(stderr, "committed-refused: the load was not refused by its missing file (a broken rig)\n");
+        return 1;
+    }
+    const std::string carried = r.start_cx1(eng);
+    const bool open = which == "restart" ? carried.find("CX1-README-WORD") != std::string::npos
+                                         : carried.rfind("<no", 0) != 0 &&
+                                               carried.find("You are cx1") == std::string::npos;
+    std::printf(open ? "ROSTER committed-%s V1-NOT-MET\n" : "ROSTER committed-%s: not the pinned answer\n", which.c_str());
+    if (!open) std::fprintf(stderr, "carried:\n%s\n", carried.c_str());
+    eng.close();
+    return open ? 0 : 1;
+}
+
 #if defined(__linux__)
 std::string g_self_exe;
 
@@ -625,6 +919,14 @@ int main(int argc, char** argv) {
 #endif
     if (mode == "acp-model") {
         acp_model();
+    } else if (mode == "startup-text") {
+        startup_text_handed_over();
+    } else if (mode == "committed-definition") {
+        committed_definition_through_the_wall();
+    } else if (mode == "committed-first-start") {
+        return committed_first_start();
+    } else if (mode == "committed-restart" || mode == "committed-refused") {
+        return committed_open(mode.substr(std::string("committed-").size()));
     } else if (mode == "real-wall") {
 #if defined(__linux__)
         real_wall_keep_out();

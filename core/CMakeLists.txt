@@ -158,7 +158,8 @@ target_include_directories(nexus_core_crypto PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/pqclean/common
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/pqclean/crypto_sign/ml-dsa-65/clean)
 target_compile_options(nexus_core_crypto PRIVATE ${core_warnings})
-target_link_libraries(nexus_core_crypto PRIVATE nexus_core_bearssl nexus_core_monocypher nexus_core_pqclean)
+# pq_sign.h names platform::Status and load_trusted_keys reads through core platform: a public dependency.
+target_link_libraries(nexus_core_crypto PUBLIC nexus_core_platform PRIVATE nexus_core_bearssl nexus_core_monocypher nexus_core_pqclean)
 
 # ---- Layer 4: the connection (post-quantum AES-256-OCB + SSP over UDP + ssh PQ bootstrap) ----
 
@@ -193,12 +194,13 @@ target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 
 # ---- Layer 8: OS window, input, surface presenter & frame-boundary switch ----
 
-set(window_sources window/window.h window/internal.h window/shared_scratch.h window/presenter.cpp window/headless.cpp)
+set(window_sources window/window.h window/internal.h window/shared_scratch.h window/presenter.cpp window/headless.cpp
+    window/overlay.h window/overlay.cpp window/overlay_rules.h window/overlay_rules.cpp window/toggle_motion.h window/toggle_motion.cpp)
 if(APPLE)
-    list(APPEND window_sources window/apple.mm)
+    list(APPEND window_sources window/apple.mm window/apple_clipboard.mm)
     if(NOT IOS)
-        list(APPEND window_sources window/apple_text_input.h window/apple_text_input.mm)
-        set_source_files_properties(window/apple_text_input.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+        list(APPEND window_sources window/apple_text_input.h window/apple_text_input.mm window/apple_overlay.h window/apple_overlay.mm)
+        set_source_files_properties(window/apple_text_input.mm window/apple_overlay.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
     endif()
 elseif(WIN32)
     list(APPEND window_sources window/win32.cpp)
@@ -207,7 +209,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
 endif()
 add_library(nexus_core_window STATIC ${window_sources})
 if(APPLE)
-    set_source_files_properties(window/apple.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+    set_source_files_properties(window/apple.mm window/apple_clipboard.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(nexus_core_window PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
 endif()
 target_link_libraries(nexus_core_window PUBLIC nexus_core_platform nexus_core_interface nexus_core_supervisor)

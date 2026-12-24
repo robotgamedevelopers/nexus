@@ -305,7 +305,10 @@ void run_whole_stack_3tier_e2e(
         eng1, 7,
         "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
         "\"args\":[\"hook\",{\"role\":\"worker\",\"session\":\"live-pat\"}]}");
-    E2E_CHECK(sprint_rpc_ok(s7_hook));
+    // This connection is the owner, who is not an AI of the bus: bus_who calls no such name live (d245773a4), so the
+    // owner takes no worker seat. An AI with an open session hooks in phase 6.
+    E2E_CHECK(!sprint_rpc_ok(s7_hook));
+    E2E_CHECK(s7_hook.find("not_on_bus") != std::string::npos);
     const std::string s7_stream = l6_rpc(
         eng1, 8,
         "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
@@ -623,6 +626,7 @@ void run_whole_stack_3tier_e2e(
         };
 
         write_pat_roster(base_dir + "/bridge-state");
+        seed_engine_grant(base_dir + "/bridge-state", "pat", "sprint.coordinate");
         ae::EngineConfig bridge_cfg;
         bridge_cfg.state_dir = base_dir + "/bridge-state";
         bridge_cfg.repo_root = repo_root;
@@ -642,6 +646,25 @@ void run_whole_stack_3tier_e2e(
         ae::UnifiedServerEngine granted_eng(bridge_cfg);
         E2E_CHECK(granted_eng.open(false).ok());
         const auto bconn2 = granted_eng.open_async_connection(2);
+
+        // S7 hook by an AI of the bus: its own live session is taken, any other is refused.
+        const auto sprint_dispatch = [&](const std::string& caller, const std::string& args) {
+            return granted_eng.handle_rpc(
+                caller,
+                "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\",\"args\":" +
+                    args + "}");
+        };
+        const auto answered_ok = [](const std::string& resp) {
+            return resp.find("\"ok\":true") != std::string::npos && resp.find("\"ok\":false") == std::string::npos;
+        };
+        E2E_CHECK(answered_ok(sprint_dispatch(
+            "pat", R"(["identity",{"name":"Pat Operator","email":"pat@example.com","reason":"cutover"}])")));
+        const std::string forged_hook =
+            sprint_dispatch("pat-ai-1", R"(["hook",{"role":"worker","session":"live-pat-ai-2"}])");
+        E2E_CHECK(!answered_ok(forged_hook));
+        E2E_CHECK(forged_hook.find("bound by the server bus") != std::string::npos);
+        E2E_CHECK(answered_ok(
+            sprint_dispatch("pat-ai-1", R"(["hook",{"role":"worker","session":"live-pat-ai-1"}])")));
 
         const std::string sync_refused = granted_eng.handle_rpc(
             "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
@@ -693,7 +716,6 @@ void run_whole_stack_3tier_e2e(
         mk0700(cli_d);
         mk0700(svc_d);
         wr0600(srv_d + "/nexus-config/accounts.json", R"({"version":3,"accounts":[{"name":"emma-agy","provider":"antigravity","billing":"subscription"}]})");
-        wr0600(srv_d + "/nexus-config/ais.json", R"({"version":2,"ais":[{"name":"emma","limit":true,"accounts":["emma-agy"],"default":"emma-agy"}]})");
         wr0600(srv_d + "/config", "machine studio\n");
         wr0600(srv_d + "/drivers", "driver antigravity /usr/local/bin/nexus-rpc-driver\n");
         mig::V1StoreState vst; vst.next_session = 1;
@@ -723,6 +745,16 @@ void run_whole_stack_3tier_e2e(
         ucfg.handover.v1.v1_server_dir = srv_d;
         ucfg.handover.v1.v1_client_dir = cli_d;
         ucfg.handover.v2_root_dir = cut_dir + "/v2-root";
+
+        // 0. A roster the v2 server would refuse (no AI marked admin) is refused by the dry run, before anything moves:
+        const std::string ais_path = srv_d + "/nexus-config/ais.json";
+        const std::string ais_good = R"({"version":2,"ais":[{"name":"emma","admin":true,"accounts":["emma-agy"],"default":"emma-agy"}]})";
+        wr0600(ais_path, R"({"version":2,"ais":[{"name":"emma","limit":true,"accounts":["emma-agy"],"default":"emma-agy"}]})");
+        ucfg.dry_run = true;
+        mig::HandoverReport no_admin_rep;
+        E2E_CHECK(!ae::run_unified_cutover(ucfg, no_admin_rep).ok());
+        E2E_CHECK(no_admin_rep.status.code == mig::StatusCode::Refused && !fs::exists(ucfg.handover.v2_root_dir));
+        wr0600(ais_path, ais_good);
 
         // 1. Dry-run succeeds with zero on-disk changes:
         ucfg.dry_run = true;

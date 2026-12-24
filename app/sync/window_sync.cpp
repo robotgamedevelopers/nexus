@@ -232,8 +232,114 @@ void WindowSync::on_link_reconnected() {
     needs_hello_ = true;
     resync_due_ = false;  // The new hello already requests catch-up from applied_seq_.
     server_major_ = 0;   // a new link may reach another server build
+    server_minor_ = 0;
     refused_ = false;
     for (auto& cmd : pending_cmds_) cmd.sent = false;
+    // An upload is not resent on a new link: the server forgot it with the old one. It has failed.
+    for (const auto& up : uploads_out_) upload_answers_[up.id] = UploadAnswer{false, "link-lost"};
+    uploads_out_.clear();
+}
+
+Status WindowSync::send_upload(const std::string& session, const std::string& name, store::Bytes bytes,
+                               std::uint64_t* out_upload_id) {
+    if (session.empty() || session.size() > kMaxUploadSessionBytes || name.empty() ||
+        name.size() > kMaxUploadNameBytes) {
+        return Status::make(Code::Refused, "invalid upload session or name");
+    }
+    std::lock_guard<std::mutex> g(mu_);
+    const std::uint64_t id = ++next_upload_id_;
+    if (out_upload_id) *out_upload_id = id;
+    if (bytes.size() > kMaxUploadBytes) {
+        upload_answers_[id] = UploadAnswer{false, "too-large"};
+        return Status::ok();
+    }
+    uploads_out_.push_back(UploadOut{id, session, name, std::move(bytes), 0, false});
+    (void)flush_uploads_unlocked();
+    return Status::ok();
+}
+
+Status WindowSync::flush_uploads_unlocked() {
+    // Only to a server whose frames on this link said its version: before that, uploads wait.
+    if (needs_hello_ || refused_ || server_major_ == 0) return Status::ok();
+    const bool takes_uploads = server_major_ > kWireMajor ||
+                               (server_major_ == kWireMajor && server_minor_ >= kWireMinorUploads);
+    if (!takes_uploads) {
+        for (const auto& up : uploads_out_) upload_answers_[up.id] = UploadAnswer{false, "server-too-old"};
+        uploads_out_.clear();
+        return Status::ok();
+    }
+    for (auto& up : uploads_out_) {
+        if (up.in_flight) continue;
+        const std::size_t len = std::min<std::size_t>(kUploadChunkBytes, up.bytes.size() - up.acked);
+        store::Writer w;
+        w.u64(up.id);
+        w.str(up.session);
+        w.str(up.name);
+        w.u64(up.bytes.size());
+        w.u64(up.acked);
+        w.bytes(store::ByteSpan(up.bytes.data() + up.acked, len));
+        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::UploadChunk, w.out());
+        Status s = transport_.send(kChannelBlob, frame.data(), frame.size());
+        if (!s.is_ok()) return s;  // the link refused it: sent again next tick
+        up.in_flight = true;
+    }
+    return Status::ok();
+}
+
+Status WindowSync::handle_upload_answer(store::ByteSpan body) {
+    store::Reader r(body);
+    const std::uint64_t id = r.u64();
+    const std::uint8_t state = r.u8();
+    const std::uint64_t received = r.u64();
+    std::string text = r.str();
+    if (!r.ok() || !r.done() || id == 0 || state > wire::kUploadRefused ||
+        (state != wire::kUploadMore && text.empty())) {
+        return Status::make(Code::Failed, "malformed UploadAnswer");
+    }
+    auto it = std::find_if(uploads_out_.begin(), uploads_out_.end(), [&](const UploadOut& u) { return u.id == id; });
+    if (it == uploads_out_.end() || !it->in_flight) return Status::ok();  // not ours on this link, or unasked
+    if (state == wire::kUploadMore) {
+        const std::uint64_t sent_end = it->acked + std::min<std::size_t>(kUploadChunkBytes, it->bytes.size() - it->acked);
+        if (received != sent_end || received >= it->bytes.size()) {
+            upload_answers_[id] = UploadAnswer{false, "malformed-upload"};
+            uploads_out_.erase(it);
+            return Status::ok();
+        }
+        it->acked = received;
+        it->in_flight = false;
+        return Status::ok();
+    }
+    upload_answers_[id] = UploadAnswer{state == wire::kUploadPlaced, std::move(text)};
+    uploads_out_.erase(it);
+    return Status::ok();
+}
+
+std::optional<WindowSync::UploadAnswer> WindowSync::upload_answer(std::uint64_t upload_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = upload_answers_.find(upload_id);
+    return it == upload_answers_.end() ? std::nullopt : std::optional<UploadAnswer>(it->second);
+}
+
+std::optional<WindowSync::UploadAnswer> WindowSync::take_upload_answer(std::uint64_t upload_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = upload_answers_.find(upload_id);
+    if (it == upload_answers_.end()) return std::nullopt;
+    UploadAnswer answer = std::move(it->second);
+    upload_answers_.erase(it);
+    return answer;
+}
+
+std::size_t WindowSync::uploads_unanswered() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return uploads_out_.size();
+}
+
+std::uint64_t WindowSync::upload_acked_bytes(std::uint64_t upload_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    for (const auto& up : uploads_out_) {
+        if (up.id == upload_id) return up.acked;
+    }
+    return 0;
 }
 
 Status WindowSync::send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq) {
@@ -272,6 +378,10 @@ Status WindowSync::flush_pending_commands() {
 
 Status WindowSync::request_blob(const std::string& blob_id) {
     if (blob_id.empty()) return Status::make(Code::Refused, "empty blob_id");
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        blob_refusals_.erase(blob_id);  // asked again: the old answer is no longer the answer
+    }
     store::Writer w;
     w.str(blob_id);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::BlobRequest, w.out());
@@ -518,8 +628,21 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
         }
         blobs_[blob_id] = std::move(sb.bytes);
         staging_blobs_.erase(blob_id);
+        blob_refusals_.erase(blob_id);
         observe(SyncStep::SyncBlob, applied_seq_, 0, blobs_[blob_id].size());
     }
+    return Status::ok();
+}
+
+Status WindowSync::handle_blob_refused(store::ByteSpan body) {
+    store::Reader r(body);
+    std::string blob_id = r.str();
+    std::string reason = r.str();
+    if (!r.ok() || !r.done() || blob_id.empty() || reason.empty()) {
+        return Status::make(Code::Failed, "malformed BlobRefused");
+    }
+    staging_blobs_.erase(blob_id);
+    blob_refusals_[blob_id] = std::move(reason);
     return Status::ok();
 }
 
@@ -569,7 +692,12 @@ Status WindowSync::pump_channel(const std::string& ch) {
             last_error_ = Status::make(Code::VersionMismatch, version_refusal(opts_.version, hdr.version, false));
             return last_error_;
         }
-        server_major_ = std::max(server_major_, hdr.version.wire_major);
+        if (hdr.version.wire_major > server_major_) {
+            server_major_ = hdr.version.wire_major;
+            server_minor_ = hdr.version.wire_minor;
+        } else if (hdr.version.wire_major == server_major_) {
+            server_minor_ = std::max(server_minor_, hdr.version.wire_minor);
+        }
         const store::ByteSpan body(rx_body_scratch_);
         Status hs;
         switch (hdr.type) {
@@ -580,12 +708,15 @@ Status WindowSync::pump_channel(const std::string& ch) {
             case wire::MsgType::DeltaBatch: hs = handle_delta_batch(body); break;
             case wire::MsgType::CommandAck: hs = handle_command_ack(body); break;
             case wire::MsgType::BlobChunk: hs = handle_blob_chunk(body); break;
+            case wire::MsgType::BlobRefused: hs = handle_blob_refused(body); break;
+            case wire::MsgType::UploadAnswer: hs = handle_upload_answer(body); break;
             case wire::MsgType::SyncError: hs = handle_sync_error(body); break;
             case wire::MsgType::WindowHello:
             case wire::MsgType::Command:
             case wire::MsgType::ResyncRequest:
             case wire::MsgType::BlobRequest:
             case wire::MsgType::CommandWatermark:
+            case wire::MsgType::UploadChunk:
                 hs = Status::make(Code::Refused, "unexpected server message type");
                 break;
         }
@@ -614,6 +745,7 @@ Status WindowSync::tick() {
         final_status = pump_channel(ch_state_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_cmd_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_blob_str());
+        if (final_status.is_ok()) (void)flush_uploads_unlocked();
         if (final_status.is_ok()) (void)send_watermark_unlocked();
         if (!queued_watches_.empty()) {
             to_dispatch = std::move(queued_watches_);
@@ -756,6 +888,12 @@ std::vector<store::Record> WindowSync::list(const std::string& kind, const std::
 }
 
 std::map<std::string, store::SchemaVersion> WindowSync::kinds() const { std::lock_guard<std::mutex> g(mu_); return kinds_; }
+
+std::optional<std::string> WindowSync::blob_refusal(const std::string& blob_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = blob_refusals_.find(blob_id);
+    return it == blob_refusals_.end() ? std::nullopt : std::optional<std::string>(it->second);
+}
 
 std::optional<store::Bytes> WindowSync::get_blob(const std::string& blob_id) const {
     std::lock_guard<std::mutex> g(mu_);

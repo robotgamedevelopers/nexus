@@ -39,6 +39,7 @@
 
 namespace nexus::app::vault {
 class VaultStore;
+class WrapKeyStore;
 }
 
 namespace nexus::app::outbound {
@@ -148,14 +149,20 @@ public:
 
 // Secrets from the server's vault at `root` (the engine's <state_dir>/vault): each lease opens the vault afresh on its
 // own (VaultStore is not shared between threads; a job's worker never touches the engine's), and the seat's own
-// identity (VaultStore::load_local_identity) unwraps the seat's own secret.
+// identity (VaultStore::load_local_identity) unwraps the seat's own secret. `wrap_store` and `mas_owner` are the ones the
+// engine opens its own store with: without the first a wrapped seat key does not open, without the second a registry
+// with a _MAS key is refused. A lease changes nothing in the vault (VaultStore::load with recover false).
 class VaultSecretSource final : public SecretSource {
 public:
-    explicit VaultSecretSource(std::string root) : root_(std::move(root)) {}
+    explicit VaultSecretSource(std::string root, std::shared_ptr<vault::WrapKeyStore> wrap_store = {},
+                               std::string mas_owner = {})
+        : root_(std::move(root)), wrap_store_(std::move(wrap_store)), mas_owner_(std::move(mas_owner)) {}
     bool lease(std::string_view seat, std::string_view name, vault::SecretBytes& out, std::string& why) override;
 
 private:
     std::string root_;
+    std::shared_ptr<vault::WrapKeyStore> wrap_store_;
+    std::string mas_owner_;
 };
 
 // Where a call's credential goes.

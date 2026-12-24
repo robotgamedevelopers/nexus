@@ -16,6 +16,7 @@
 // listing at the drivers layer, `nexus-server restart-ai`); they are listed, never counted as passed.
 
 #include "../window_prompt.h"
+#include "../common/v1_check.h"
 #include "app/drivers/json.h"
 #include "app/drivers/process.h"
 #include "app/drivers/protocol.h"
@@ -98,15 +99,18 @@ public:
 
     // An AI (invented: wren, ivy) whose Mock driver the shipped drivers library may start: an admin seat, as
     // app/tests/engine_bus_delivery_test.cpp registers one. Admin plays no part in the person's /restart.
+    // The rig: a refusal here is SETUP (exit 2), never a counted v1 check.
     bool add_ai(const std::string& name) {
         vault::PqIdentity id;
-        if (!eng_->vault().create_seat_identity(name, name, vault::Owner::glenn, id, true, false).ok()) return false;
-        return eng_->bus().add_ai(name).ok;
+        SETUP(eng_->vault().create_seat_identity(name, name, vault::Owner{"made-up-owner"}, id, true, false).ok(),
+              "create seat identity " + name);
+        SETUP(eng_->bus().add_ai(name).ok, "add_ai " + name);
+        return true;
     }
     // A session of `ai`, its bus and driver session one id (the engine's mapping).
     std::string open(const std::string& ai, bool start, const std::string& slug = "main") {
         std::uint64_t sid = 0;
-        if (!eng_->bus().open_session(ai, sid, slug, "local", true).ok) return {};
+        SETUP(eng_->bus().open_session(ai, sid, slug, "local", true).ok, "open_session " + ai);
         dr::SessionConfig c;
         c.session_id = std::to_string(sid);
         c.ai_name = ai;
@@ -115,8 +119,8 @@ public:
         c.project_dir = (dir_ / ai).string();
         std::error_code ec;
         std::filesystem::create_directories(c.project_dir, ec);
-        if (!eng_->drivers().create_or_update_session(c).is_ok()) return {};
-        if (start && !eng_->drivers().start_driver(c.session_id).is_ok()) return {};
+        SETUP(eng_->drivers().create_or_update_session(c).is_ok(), "create session " + ai);
+        SETUP(!start || eng_->drivers().start_driver(c.session_id).is_ok(), "start driver " + ai);
         sessions_.push_back(c.session_id);
         return c.session_id;
     }
@@ -422,10 +426,7 @@ int compare(const std::string& id, const dr::JsonValue& expect, const Actual& a)
         std::fprintf(stderr, "  %s: %s\n    want: %s\n    got:  %s\n", id.c_str(), what.c_str(), want.c_str(), got.c_str());
     };
     const auto* obj = expect.as_object();
-    if (!obj) {
-        fail("fixture", "an expect object", "none");
-        return bad;
-    }
+    SETUP(obj != nullptr, id + ": the fixture's expect is not an object");
     for (const auto& [key, v] : *obj) {
         const std::string* str = v.as_string();
         const std::string want = str ? subst(*str, a) : v.dump();
@@ -471,7 +472,7 @@ int compare(const std::string& id, const dr::JsonValue& expect, const Actual& a)
         } else if (key == "friend_note_contains") {
             if (!any_contains(a.friend_notes, want)) fail(key, want, a.friend_notes.empty() ? "(no notes)" : a.friend_notes[0]);
         } else {
-            fail("fixture key unknown to this test", key, "(add it here)");
+            SETUP(false, id + ": fixture key " + key + " unknown to this test (add it here)");
         }
     }
     return bad;
@@ -479,24 +480,18 @@ int compare(const std::string& id, const dr::JsonValue& expect, const Actual& a)
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_restart");
     const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_RESTART_FIXTURE;
     std::ifstream in(path);
-    if (!in) {
-        std::fprintf(stderr, "v1_parity_restart: cannot read the fixture %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(static_cast<bool>(in), "v1_parity_restart: cannot read the fixture " + path);
     const auto table = scenarios();
-    int passed = 0, failed = 0, listed = 0, lineno = 0;
+    int listed = 0, lineno = 0;
     for (std::string line; std::getline(in, line);) {
         ++lineno;
         if (line.empty()) continue;
         dr::JsonValue c;
-        if (!dr::parse_json(line, c).is_ok()) {
-            std::fprintf(stderr, "v1_parity_restart: %s:%d is not JSON\n", path.c_str(), lineno);
-            return 2;
-        }
+        SETUP(dr::parse_json(line, c).is_ok(), "v1_parity_restart: " + path + ":" + std::to_string(lineno) + " is not JSON");
         const std::string id = c.get_str("id").value_or("?");
         const std::string setup = c.get_str("setup").value_or("");
         if (!c.get_bool("driven").value_or(false)) {
@@ -505,29 +500,23 @@ int main(int argc, char** argv) {
             continue;
         }
         const auto it = table.find(setup);
-        if (it == table.end()) {
-            ++failed;
-            std::printf("FAIL   %s (no scenario %s in this test)\n", id.c_str(), setup.c_str());
-            continue;
-        }
-        World w(id);
-        Actual a;
-        if (!w.ok() || !it->second(w, c.get_str("input").value_or("/restart"), a)) {
-            ++failed;
-            std::printf("FAIL   %s (its setup %s could not be built on v2)\n", id.c_str(), setup.c_str());
-            continue;
-        }
+        SETUP(it != table.end(), id + ": no scenario " + setup + " in this test");
         const dr::JsonValue* expect = c.get("expect");
-        const int bad = expect ? compare(id, *expect, a) : 1;
-        if (bad == 0) {
-            ++passed;
-            std::printf("PASS   %s\n", id.c_str());
-        } else {
-            ++failed;
-            std::printf("FAIL   %s (%d mismatch%s)\n", id.c_str(), bad, bad == 1 ? "" : "es");
+        SETUP(expect != nullptr, id + ": the fixture has no expect");
+        v1p::Case cc(id);
+        World w(id);
+        SETUP(w.ok(), id + ": engine opens");
+        Actual a;
+        // The scenario's own steps past the rig (a prompt accepted, a turn open) are v1 behaviour: one counted check
+        // per case, as before.
+        if (!it->second(w, c.get_str("input").value_or("/restart"), a)) {
+            CHECK_V1(false, "its setup " + setup + " could not be built on v2");
+            continue;
         }
+        const int bad = compare(id, *expect, a);
+        if (CHECK_V1(bad == 0, std::to_string(bad) + (bad == 1 ? " mismatch" : " mismatches")))
+            std::printf("PASS   %s\n", id.c_str());
     }
-    std::printf("v1_parity_restart: %d passed, %d failed, %d listed (fixture only)\n", passed, failed, listed);
-    parity_line("v1_parity_restart", passed, failed);
-    return failed == 0 && passed > 0 ? 0 : 1;
+    std::printf("v1_parity_restart: %d listed (fixture only)\n", listed);
+    return v1p::finish();
 }

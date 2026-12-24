@@ -12,6 +12,7 @@
 // Usage: row14_test [path/to/cases.txt]   (default: ROW14_FIXTURE, set by the CMakeLists beside this file)
 
 #include "sessions.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -127,6 +128,7 @@ private:
     int saved_ = -1;
 };
 
+// Each driven case is one counted check (CHECK_V1 in main); fail() notes why it differs from v1.
 int g_failed = 0;
 
 void fail(const Case& c, const std::string& what) {
@@ -152,11 +154,11 @@ void run(const Case& c) {
     const std::string id = "1";
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
-    if (!st::Store::open(mem, "row14", st::OpenOptions{}, store).is_ok()) return fail(c, "store did not open");
+    SETUP(st::Store::open(mem, "row14", st::OpenOptions{}, store).is_ok(), c.get("case") + ": store did not open");
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
-    if (!DriverSessionManager::open(*store, host, "row14", "/srv", mgr).is_ok() || !mgr)
-        return fail(c, "manager did not open");
+    SETUP(DriverSessionManager::open(*store, host, "row14", "/srv", mgr).is_ok() && mgr,
+          c.get("case") + ": manager did not open");
     mgr->set_wall_wrapper(pass_through_wall);
 
     SessionConfig cfg;
@@ -167,7 +169,7 @@ void run(const Case& c) {
     cfg.project_dir = c.get("from_dir");
     cfg.account = c.get("from_account");
     cfg.account_home = home_of(cfg.account);
-    if (!mgr->create_or_update_session(cfg).is_ok()) return fail(c, "session not created");
+    SETUP(mgr->create_or_update_session(cfg).is_ok(), c.get("case") + ": session not created");
 
     std::uint64_t now = 1000;
     const int turns = std::atoi(c.get("turns_before", "0").c_str());
@@ -198,7 +200,7 @@ void run(const Case& c) {
     Status step = Status::ok();
     {
         StderrCapture cap;
-        if (!cap.ok()) return fail(c, "stderr could not be captured");
+        SETUP(cap.ok(), c.get("case") + ": stderr could not be captured");
         if (kind == "move" || kind == "account") {
             SessionConfig next = cfg;
             next.project_dir = c.get("to_dir", cfg.project_dir);
@@ -273,17 +275,13 @@ void run(const Case& c) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row14");
     const std::string path = argc > 1 ? argv[1] : ROW14_FIXTURE;
     bool ok = false;
     const std::vector<Case> cases = load(path, ok);
-    if (!ok || cases.empty()) {
-        std::fprintf(stderr, "row14_test: no fixture at %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(ok && !cases.empty(), "row14_test: no fixture at " + path);
     int driven = 0;
-    int case_pass = 0;
     for (const auto& c : cases) {
         if (c.get("driven") != "yes") {
             std::printf("SKIP %s (recorded, not driven: v2 home is not the drivers layer)\n", c.get("case").c_str());
@@ -291,12 +289,11 @@ int main(int argc, char** argv) {
         }
         ++driven;
         const int before = g_failed;
-        std::printf("CASE %s\n", c.get("case").c_str());
+        v1p::Case one(c.get("case"));
+        std::printf("RUN %s\n", c.get("case").c_str());
         run(c);
-        if (g_failed == before) ++case_pass;
-        std::printf("%s %s\n", g_failed == before ? "PASS" : "FAIL", c.get("case").c_str());
+        CHECK_V1(g_failed == before, c.get("case") + " differs from v1");
     }
     std::printf("row-14: %d driven cases, %d failed checks\n", driven, g_failed);
-    parity_line("v1_parity_row14", case_pass, driven - case_pass);
-    return g_failed == 0 ? 0 : 1;
+    return v1p::finish();
 }

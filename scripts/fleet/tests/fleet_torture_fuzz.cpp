@@ -100,8 +100,8 @@ uint64_t run_fleet_dst_and_fuzz(FleetHostBridge& bridge) {
                     CHECK(bridge.call_into(
                         "guards.star",
                         "judge_commit",
-                        "[{\"people\":{\"glenn@mas-bandwidth.com\":true},\"markers\":[\"co-authored-by:\",\"generated with\"]},"
-                        "{\"author_mail\":\" <Glenn@MAS-Bandwidth.com> \",\"committer_mail\":\"x@y.com\",\"body\":\"fix\\r\\nCo-Authored-By:\\tClaude\"}]",
+                        "[{\"people\":{\"person@example.com\":true},\"markers\":[\"co-authored-by:\",\"generated with\"]},"
+                        "{\"author_mail\":\" <Person@Example.com> \",\"committer_mail\":\"x@y.com\",\"body\":\"fix\\r\\nCo-Authored-By:\\tClaude\"}]",
                         res,
                         err));
                     CHECK(res != "\"\"");

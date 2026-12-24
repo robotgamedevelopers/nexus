@@ -62,6 +62,15 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Row 1.16 part 2: the standing instructions and memory index as v1 composes and hands them over.
+    add_executable(app_drivers_startup_text_test startup_text_test.cpp)
+    target_link_libraries(app_drivers_startup_text_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_startup_text_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_startup_text)
+    add_test(NAME app_drivers_startup_text COMMAND app_drivers_startup_text_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_startup_text)
+    set_tests_properties(app_drivers_startup_text PROPERTIES LABELS unit TIMEOUT 60)
+
     # v1's shared driver cases (tests/driver/*_cases.json), ported from drivers/rpc/test_{health,subagent_limit}_cases.py:
     # the same corpora, answered by the C++ drivers for every harness (card c-drivers-py).
     add_executable(app_drivers_cases_test driver_cases_test.cpp)
@@ -73,6 +82,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Both halves of a POSIX spawn's process-group handshake (process_group.h), with stand-ins for setpgid.
+    add_executable(app_drivers_process_group_test process_group_test.cpp)
+    target_link_libraries(app_drivers_process_group_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_process_group_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_process_group COMMAND app_drivers_process_group_test)
+    set_tests_properties(app_drivers_process_group PROPERTIES LABELS unit TIMEOUT 60)
+
     # Requests from the agent are answered (swap row 2.4): permission and approval by v1.0.80's policy, anything else
     # refused at once, for each of the five harnesses, through the adapter and through the session manager.
     add_executable(app_drivers_agent_requests_test agent_requests_test.cpp)
@@ -80,6 +96,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_agent_requests_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_agent_requests COMMAND app_drivers_agent_requests_test)
     set_tests_properties(app_drivers_agent_requests PROPERTIES LABELS unit TIMEOUT 60)
+
+    # The drivers' signing calls: published vectors, ML-DSA-65 answers pinned from before they called core/crypto.
+    add_executable(app_drivers_pq_sign_test pq_sign_test.cpp)
+    target_link_libraries(app_drivers_pq_sign_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_pq_sign_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_pq_sign COMMAND app_drivers_pq_sign_test)
+    set_tests_properties(app_drivers_pq_sign PROPERTIES LABELS unit TIMEOUT 60)
 
     # Renewing a Claude sign-in, part one (claude_renewal.cpp): the CLI's OAuth settings read as v1 #2140 reads them
     # (Claude Code 2.1.353), when a renewal is due, the endpoint's answer classified, and the harness update's check.
@@ -90,7 +113,33 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_claude_renewal COMMAND app_drivers_claude_renewal_test)
     set_tests_properties(app_drivers_claude_renewal PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Swap row 1.16 part 3 (rooms.cpp): the Grok profiles and the Antigravity room, each file v1.0.80's byte for byte,
+    # written by start_driver inside the account home only, links refused. Files only in a directory of its own in the
+    # working directory; no network, no real time, no process. POSIX file modes and links: not on Windows.
+    if(NOT WIN32)
+        add_executable(app_drivers_rooms_test rooms_test.cpp)
+        target_link_libraries(app_drivers_rooms_test PRIVATE nexus_app_drivers)
+        target_compile_options(app_drivers_rooms_test PRIVATE ${app_drivers_test_warnings})
+        add_test(NAME app_drivers_rooms COMMAND app_drivers_rooms_test)
+        set_tests_properties(app_drivers_rooms PROPERTIES LABELS unit TIMEOUT 60)
+    endif()
+
+    # Row 3.8 (after-commit): a failed preempt yield, a refused account release, and the exactness of a failed turn's
+    # undo. MemFs and scripted hosts only.
+    add_executable(app_drivers_after_commit_test after_commit_test.cpp)
+    target_link_libraries(app_drivers_after_commit_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_after_commit_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_after_commit COMMAND app_drivers_after_commit_test)
+    set_tests_properties(app_drivers_after_commit PROPERTIES LABELS unit TIMEOUT 60)
+
     # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
+    # Row 5.3: a queued prompt whose transcript entry is written already opens its turn with no second entry.
+    add_executable(app_drivers_queued_shown_test queued_shown_test.cpp)
+    target_link_libraries(app_drivers_queued_shown_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_queued_shown_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_queued_shown COMMAND app_drivers_queued_shown_test)
+    set_tests_properties(app_drivers_queued_shown PROPERTIES LABELS unit TIMEOUT 60)
+
     add_executable(app_drivers_restart_test restart_test.cpp)
     target_link_libraries(app_drivers_restart_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_restart_test PRIVATE ${app_drivers_test_warnings})

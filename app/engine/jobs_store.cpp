@@ -173,6 +173,7 @@ Status A2EndedWorkStore::load_all(std::vector<jobs::EndedSessionState>& out) {
         st.arrived = get_bool(o, "arrived");
         st.repeated = get_bool(o, "repeated");
         st.pending_lines = decode_ended_lines(o, "pending_lines");
+        st.job_receipts = decode_str_vec(o, "job_receipts");
         st.updates = decode_ended_lines(o, "updates");
         st.later_updates = decode_ended_lines(o, "later_updates");
         st.overflow_count = static_cast<std::size_t>(get_u64(o, "overflow_count", 0));
@@ -191,6 +192,7 @@ Status A2EndedWorkStore::upsert(const jobs::EndedSessionState& st) {
     o["arrived"] = jl::JsonValue(st.arrived);
     o["repeated"] = jl::JsonValue(st.repeated);
     o["pending_lines"] = jl::JsonValue(encode_ended_lines(st.pending_lines));
+    o["job_receipts"] = jl::JsonValue(encode_str_vec(st.job_receipts));
     o["updates"] = jl::JsonValue(encode_ended_lines(st.updates));
     o["later_updates"] = jl::JsonValue(encode_ended_lines(st.later_updates));
     o["overflow_count"] = jl::JsonValue(static_cast<std::int64_t>(st.overflow_count));
@@ -224,6 +226,7 @@ Status A2JobStore::load(std::uint64_t& next_id, std::vector<jobs::JobRecord>& re
         jr.wall.allow_network = get_bool(o, "wall_allow_network");
         const std::int64_t js = get_i64(o, "state", static_cast<std::int64_t>(jobs::JobState::running));
         if (js >= 1 && js <= 5) jr.state = static_cast<jobs::JobState>(js);
+        jr.report_pending = get_bool(o, "report_pending");
         jr.has_exit_status = get_bool(o, "has_exit_status");
         jr.exit_status.signaled = get_bool(o, "exit_signaled");
         jr.exit_status.code = static_cast<int>(get_i64(o, "exit_code", 0));
@@ -257,6 +260,7 @@ Status A2JobStore::upsert(const jobs::JobRecord& jr) {
     o["wall_ro_paths"] = jl::JsonValue(encode_str_vec(jr.wall.ro_paths));
     o["wall_allow_network"] = jl::JsonValue(jr.wall.allow_network);
     o["state"] = jl::JsonValue(static_cast<std::int64_t>(jr.state));
+    o["report_pending"] = jl::JsonValue(jr.report_pending);
     o["has_exit_status"] = jl::JsonValue(jr.has_exit_status);
     o["exit_signaled"] = jl::JsonValue(jr.exit_status.signaled);
     o["exit_code"] = jl::JsonValue(static_cast<std::int64_t>(jr.exit_status.code));

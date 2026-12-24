@@ -52,6 +52,7 @@ else()
     set(NEXUS_OUTBOUND_HAS_OPENSSL OFF)
     message(STATUS "outbound: no OpenSSL 3.5 or later; outbound calls fail by name (no_tls_backend.cpp)")
 endif()
+set(NEXUS_OUTBOUND_HAS_OPENSSL ${NEXUS_OUTBOUND_HAS_OPENSSL} PARENT_SCOPE)  # what the application module loads
 
 if(NEXUS_APP_TESTS OR NEXUS_OUTBOUND_MODELS)
     enable_testing()

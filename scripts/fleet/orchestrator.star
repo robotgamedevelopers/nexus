@@ -5,7 +5,7 @@ __exports__ = ("api_read_verb", "api_apply", "api_status", "api_cancel", "api_te
 load("records.star", "api_list", "api_show", "api_write", "err", "ok_res")
 load("inventory.star", "query_inventory", "targets")
 load("rented.star", "report_rented")
-load("guards.star", "DEFAULT_RULES", "check_commits", "verify_approved_targets")
+load("guards.star", "check_commits", "verify_approved_targets", "walk_seed_guard_people")
 
 READ_VERBS = ["plays", "show", "check", "plan", "rented", "targets", "help"]
 WRITE_VERBS = ["apply", "up", "cancel", "teardown", "commit-guard"]
@@ -45,7 +45,7 @@ def api_read_verb(verb, args = None):
             return inv_res
         guard_res = {"ok": True, "passed": True, "checked": 0, "refused": []}
         if args.get("project", ""):
-            guard_res = check_commits(args["project"], args.get("rev", "HEAD"), args.get("rules", DEFAULT_RULES))
+            guard_res = check_commits(args["project"], args.get("rev", "HEAD"))
         return ok_res({"plan": True, "targets": inv_res["targets"], "commit_guard": guard_res})
     if verb == "rented":
         return report_rented(rented, host_clock_now(), args.get("volumes", []))
@@ -82,7 +82,6 @@ def api_apply(req):
     approved = req.get("approved_targets", None)
     project = req.get("project", "")
     rev = req.get("rev", "HEAD")
-    rules = req.get("rules", DEFAULT_RULES)
 
     if not _is_job_id(actor) or not _is_job_id(run_id) or profile not in PLAYBOOK_PROFILES:
         return err("bad_apply", "supply valid actor, run_id, and play profile", "choose play from " + ",".join(PLAYBOOK_PROFILES))
@@ -93,7 +92,7 @@ def api_apply(req):
 
     fault = host_fault_mode()
     if project and fault != "unapprovedapply":
-        chk = check_commits(project, rev, rules)
+        chk = check_commits(project, rev)
         if not chk["ok"]:
             return chk
         if not chk["passed"]:
@@ -220,10 +219,18 @@ def test_orchestrator():
     stale = api_apply({"actor": "admin", "profile": "up", "run_id": "run-stale", "approved_targets": {"b1": "0" * 64}})
     _assert(not stale["ok"] and stale["code"] == "inventory_changed", "stale target digest refused")
 
-    # Commit-guard refusal before apply
-    host_edges_seed_commits("nexus", [{"sha": "dead123", "author_mail": "glenn@mas-bandwidth.com", "committer_mail": "glenn@mas-bandwidth.com", "body": "Co-Authored-By: AI"}])
+    # Commit-guard refusal before apply. With no owner configured the guard refuses by name, even with no commits.
+    host_edges_seed_commits("nexus", [])
+    unconfigured = api_apply({"actor": "admin", "profile": "up", "run_id": "run-u", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
+    _assert(not unconfigured["ok"] and unconfigured["code"] == "no_guarded_person" and not api_status("run-u")["ok"], "no configured owner: apply refused, no run")
+    walk_seed_guard_people(["person@example.com"])
+    host_edges_seed_commits("nexus", [{"sha": "dead123", "author_mail": "person@example.com", "committer_mail": "person@example.com", "body": "Co-Authored-By: AI"}])
     guarded = api_apply({"actor": "admin", "profile": "up", "run_id": "run-g", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
     _assert(not guarded["ok"] and guarded["code"] == "commit_guard_failed", "commit-guard blocks fleet apply")
+    # Rules in the request are not read: a caller cannot name a guarded person of its own to slip past the guard.
+    spoof_rules = api_apply({"actor": "admin", "profile": "up", "run_id": "run-r", "approved_targets": tgt, "project": "nexus", "rev": "HEAD",
+                             "rules": "person nobody@example.com\nmarker co-authored-by:\n"})
+    _assert(not spoof_rules["ok"] and spoof_rules["code"] == "commit_guard_failed", "request rules ignored")
 
     # Clean apply + idempotent retry with same runId
     host_edges_seed_commits("nexus", [])

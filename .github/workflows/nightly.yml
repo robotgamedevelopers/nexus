@@ -231,6 +231,13 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: v2-models
+      - name: A cut check is ended and its states removed, as planted
+        shell: bash
+        run: bash .github/tlc-states-selftest.sh
+      # The build directory outlives the run. A run ended with its machine, or killed outright, left its states there.
+      - name: Remove the TLC states an earlier run left
+        shell: bash
+        run: bash .github/tlc-states.sh clean "$NEXUS_BUILD"
       - name: Configure and build v2 with every model, witness and trace check
         shell: bash
         run: |
@@ -240,7 +247,7 @@ jobs:
           models=(NEXUS_CORE_MODELS NEXUS_APP_MODELS NEXUS_ENGINE_MODELS NEXUS_WALL_MODELS APP_DRIVERS_MODELS APP_UI_KIT_MODELS
                   NEXUS_APP_BUS_MODELS APP_WINDOW_MODELS NEXUS_USERS_MODELS APP_SYNC_MODELS NEXUS_APP_JOBS_MODELS
                   NEXUS_STARLARK_MODELS NEXUS_APP_EDGES_MODELS APP_MIGRATION_MODELS NEXUS_VAULT_MODELS APP_STORE_MODELS
-                  NEXUS_GAME_MODELS NEXUS_SPRINT_MODELS NEXUS_GAME_FLEET_MODELS NEXUS_VIEWS_MODELS)
+                  NEXUS_OUTBOUND_MODELS NEXUS_GAME_MODELS NEXUS_SPRINT_MODELS NEXUS_GAME_FLEET_MODELS NEXUS_VIEWS_MODELS)
           # Every *_MODELS option in the tree is in the list above: one added without it fails here, by name.
           for option in $(grep -rhoE 'option\([A-Z_]+_MODELS' --include=CMakeLists.txt core app scripts | sed 's/option(//' | sort -u); do
             case " ${models[*]} " in *" $option "*) ;; *) echo "::error::$option is not turned on by v2-models"; exit 1 ;; esac
@@ -253,13 +260,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          NEXUS_TLC_CORES=2 bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^model$' \
+          NEXUS_TLC_CORES=2 bash .github/tlc-states.sh run "$RUNNER_TEMP/v2-models.group" \
+            bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^model$' \
             -j "$(( JOBS > 2 ? JOBS / 2 : 1 ))" --output-on-failure
+      # Each check removes its own states when TLC ends (its tlc.cmake). One cut by a cancel or a time limit cannot, and
+      # one model's states have filled a runner's disk (57 GB, 2026-12-24): the checks are ended first, then removed.
+      - name: Remove the TLC states of a check that was cut
+        if: always() && env.NEXUS_BUILD != ''
+        shell: bash
+        run: bash .github/tlc-states.sh clean "$NEXUS_BUILD" "$RUNNER_TEMP/v2-models.group"
 
   # v2's nightly tier (label nightly; per-commit CI runs -LE '^nightly$'): core's torture, chaos and load runs, the
   # packaging cutover, the full-stack end to end and the wall-clock benches (ui_kit's, the window's frame time, the A13,
-  # scripts and fleet Starlark reloads', and app/cutover's T1 live-edit round trip), with no time limit, on Linux and
-  # macOS.
+  # scripts, fleet, views and sprint Starlark reloads', and app/cutover's T1 live-edit round trip), with no time limit,
+  # on Linux and macOS.
   v2-nightly-tier:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-nightly-tier '))
     strategy:

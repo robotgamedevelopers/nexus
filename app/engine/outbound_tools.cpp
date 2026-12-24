@@ -449,12 +449,15 @@ bool resolve_mail_account(const OutboundTools& tools, const std::string& ai, con
     return true;
 }
 
-std::shared_ptr<OutboundTools> make_outbound_tools(const std::string& state_dir, StarlarkCallFn starlark) {
+std::shared_ptr<OutboundTools> make_outbound_tools(const std::string& state_dir,
+                                                   std::shared_ptr<vault::WrapKeyStore> wrap_store,
+                                                   const std::string& mas_owner, StarlarkCallFn starlark) {
     auto tools = std::make_shared<OutboundTools>();
     tools->credentials_path = state_dir + "/nexus-config/credentials.json";
     tools->starlark = std::move(starlark);
     tools->backend = outbound::make_system_tls_backend(tools->no_backend_why);
-    tools->secrets = std::make_unique<outbound::VaultSecretSource>(state_dir + "/vault");
+    tools->secrets = std::make_unique<outbound::VaultSecretSource>(state_dir + "/vault", std::move(wrap_store),
+                                                                   mas_owner);
     if (tools->backend) {
         outbound::MailEnv env;
         env.unix_seconds = [] {
@@ -574,6 +577,7 @@ std::optional<AsyncMcpToolPlan> plan_outbound_tool(const std::shared_ptr<Outboun
     }
     AsyncMcpToolPlan plan;
     plan.timeout_ms = tools->mail->timeout_ms() + kDeadlineSlackMs;
+    plan.holds_descriptor = true;
     plan.work = [tools, ai = caller.ai_name, account, req, caller](const std::atomic<bool>& cancel) {
         const outbound::MailAnswer a = tools->mail->run(ai, account, req, cancel);
         const bool ok = a.outcome == outbound::Outcome::ok;
