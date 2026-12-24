@@ -1,5 +1,5 @@
 // The commands nexus answers itself, typed in the prompt of the real window: /info, /agents, /compact and /update
-// (app/engine/server_commands.cpp, scripts/policy/command_answers.star). v1.0.80 tests/sync/sync_test.cpp
+// (app/engine/server_commands.cpp, scripts/views/command_answers.star). v1.0.80 tests/sync/sync_test.cpp
 // conversation_commands and every_command_answered_out_of_credits_and_signed_out.
 #include "desktop_test_harness.h"
 
@@ -150,7 +150,7 @@ void session_info(const char* root) {
     (void)r.answers("/effort high");
     expect(r.answer("/info"), info("` haiku ` \u2192 ` claude-haiku-4-5 `", "high", dir), "/info has what was chosen");
     // The words are the game's, changed while nexus runs.
-    edit(r.game / "scripts/policy/command_answers.star", "DIRECTORIES_TITLE = \"Working directories\"", "DIRECTORIES_TITLE = \"Places\"");
+    edit(r.game / "scripts/views/command_answers.star", "DIRECTORIES_TITLE = \"Working directories\"", "DIRECTORIES_TITLE = \"Places\"");
     bool changed = false;
     require(r.server->reload_starlark_if_changed(&changed).ok && changed, "the edited script is taken");
     require(r.answer("/info").find("**Places**") != std::string::npos, "said in the edited words");

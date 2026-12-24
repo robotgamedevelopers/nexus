@@ -1,6 +1,6 @@
 // The person's commands that nexus answers itself, never the AI: /info, /agents, /compact and /update (v1.0.80
 // src/sync/hub.cpp Hub::applyMessage). Which text is one is scripts/views/workspace.star's; what each says is
-// scripts/policy/command_answers.star's, from the facts gathered here. Each is answered in every state of the session:
+// scripts/views/command_answers.star's, from the facts gathered here. Each is answered in every state of the session:
 // out of credits, signed out and in the middle of a turn.
 #include "app/engine/engine.h"
 #include "app/starlark/json_lite.h"
@@ -16,7 +16,7 @@ namespace {
 
 namespace jl = nexus::starlark::detail;
 
-constexpr char kAnswers[] = "scripts/policy/command_answers.star";
+constexpr char kAnswers[] = "scripts/views/command_answers.star";
 
 // nullopt when the script failed, said in the log: the caller then answers nothing.
 std::optional<jl::JsonValue> ask(starlark::StarlarkHost* host, const char* fn, const std::string& args) {

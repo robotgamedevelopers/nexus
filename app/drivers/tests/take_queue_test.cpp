@@ -298,7 +298,6 @@ void test_one_shown_already_is_not_shown_again() {
             CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
             CHECK(r.snap().open_turn == 1 && r.snap().open_turn_is_peer);
             CHECK(r.mgr->take_queue("1", "+", ++r.now).is_ok());
-            if (r.shown() != "P:peer|P:new+last|") std::fprintf(stderr, "%s\n", r.shown().c_str());
             CHECK(r.shown() == "P:peer|P:new+last|");
             CHECK(r.count("old+new+last") == 1);
         }
