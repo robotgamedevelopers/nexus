@@ -7,6 +7,7 @@
 //  5. Inherited fds > 2 closed before execve in nexus-wall-exec
 //  6. Jobs allow_network=true gated on explicit jobs.network capability
 //  7. Production UnifiedServerEngine defaults to real make_os_process_host() (MockProcessHost opt-in)
+#include "claude_token_fixture.h"
 #include "app/engine/engine.h"
 #include "app/migration/v1_json.h"
 #include "app/engine/wall_enforcer.h"
@@ -2053,6 +2054,7 @@ void test_walled_job_and_driver_enforcement() {
                                    R"({"version":2,"ais":[{"name":"adminai","admin":true,"accounts":["shared-claude"]},{"name":"ada","accounts":["shared-claude"]},{"name":"stella","accounts":["shared-claude"]}]})");
                         write_file(desk_state / "nexus-config/driver-launch.json",
                                    R"({"version":1,"binaries":{"claude":"/bin/sh"}})");
+                        nexus::app::test::store_claude_fixture_tokens(desk_state / "nexus-config");
 
                         drv::MockProcessHost srv_mock;
                         engine::EngineConfig scfg_eng;
