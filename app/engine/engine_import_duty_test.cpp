@@ -99,6 +99,7 @@ done
         check(p.duty == bus::Duty::Off && p.note == mig::testing::kFixtureDutyNote &&
                   p.until_ms == mig::testing::kT0 + 5 * mig::testing::kHourMs,
               "alder is off duty, until when and with the note it gave v1");
+        check(eng.broker().directory().server_dir == to, "the grants are this directory's own, v1 being stopped");
         check(eng.owned_ledger().list("alder").size() == 2 && eng.owned_ledger().list("birch").size() == 1,
               "the ledger lists what each declared");
 

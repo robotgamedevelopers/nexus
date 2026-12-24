@@ -325,6 +325,31 @@ inline void make_v1_whole(const std::string& v1) {
     fixture_put(v1 + "/credits", "acct-north\t" + std::to_string(kFixtureCreditsBackS) + "\nnot a line\n");
 }
 
+// What v1's server was given (importer_server_files.cpp, _tool_grants, _reserve): a session's cairn and one write of it cut
+// short, the credentials' names, eight build slots and a lease of one, two grants, a fleet profile with a finished run, the
+// registry's place, a service.
+inline void make_v1_given(const std::string& v1) {
+    fixture_put(v1 + "/cairn/1/sessions/nexus-1.md", "# nexus-1\n");
+    fixture_put(v1 + "/cairn/1/entries/nexus-1/beans.json", "{\"id\":\"beans\",\"text\":\"by the wall\"}\n");
+    fixture_put(v1 + "/cairn/1/entries/nexus-1/beans.json.0a1b.tmp", "{\"id\":");
+    fixture_put(v1 + "/cairn/1/log.jsonl", "{\"event\":\"open\"}\n{\"event\":\"append\"}\n");
+    fixture_put(v1 + "/nexus-config/credentials.json", "{\"version\":1,\"mail\":{\"birch\":\"BIRCH_MAIL\"}}\n");
+    fixture_put(v1 + "/reserve/capacity", "8\n");
+    fixture_put(v1 + "/reserve/leases.json", "{}\n");
+    fixture_put(v1 + "/tool-grants", "# extra powers\nbirch registry.machine.set\nbirch reserve.set\n");
+    fixture_put(v1 + "/fleet-config/state.json", "{\"Rows\":{\"machine\":{}},\"Journal\":3,\"NextID\":2}\n");
+    fixture_put(v1 + "/fleet-config/history.jsonl", "{}\n");
+    fixture_put(v1 + "/fleet-config/profiles/shed/profile.json", "{\"Play\":\"health\",\"Minutes\":5}\n");
+    fixture_put(v1 + "/fleet-config/profiles/shed/inventory.yml", "all: {}\n");
+    fixture_put(v1 + "/fleet-config/runs/alder/1.a/shed/r1/status", "{\"state\":\"done\"}\n");
+    fixture_put(v1 + "/nova-registry.json", "{\"dsn\":\"postgres://made@up/one\",\"passwordSecret\":\"MADE_UP\"}\n");
+    fixture_put(v1 + "/services.json", "{\"version\":1,\"services\":[]}\n");
+    using std::filesystem::perms;
+    for (const auto& f : std::filesystem::recursive_directory_iterator(v1)) {
+        if (!f.is_symlink()) std::filesystem::permissions(f.path(), f.is_directory() ? perms::owner_all : perms::owner_read | perms::owner_write);
+    }
+}
+
 // v1's window directory (~/.nexus/client): a layer of two settings with its log of two changes; birch's tab before alder's
 // and selected, beside a terminal's; the text two steps up; for alder a held message, a draft and a kept draft, for birch a
 // draft, for one more AI, which has no conversation, a draft, and one typed in a window linked to another server.

@@ -2169,6 +2169,9 @@ Status UnifiedServerEngine::open_components(
     }
     bcfg.directory.protected_trees.push_back(cfg_.state_dir);
     if (!cfg_.state_dir.empty()) {
+        // Once v1 is stopped and imported, the grants and the fleet's configuration are this directory's own; until then
+        // v1's are read where they are (broker::default_tool_grants_path).
+        if (migration::state_dir_owns_grants(cfg_.state_dir)) bcfg.directory.server_dir = cfg_.state_dir;
         const std::string broker_dir = cfg_.state_dir + "/broker";
         const std::string gh_empty = broker_dir + "/gh-empty";
         std::error_code ec;

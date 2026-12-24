@@ -20,6 +20,12 @@ std::vector<std::unique_ptr<ImportKind>> default_import_kinds() {
     kinds.push_back(make_session_facts_kind());
     kinds.push_back(make_ui_layer_kind());
     kinds.push_back(make_window_kind());
+    kinds.push_back(make_cairns_kind());
+    kinds.push_back(make_credential_names_kind());
+    kinds.push_back(make_reserve_kind());
+    kinds.push_back(make_tool_grants_kind());
+    kinds.push_back(make_fleet_config_kind());
+    kinds.push_back(make_services_kind());
     return kinds;
 }
 

@@ -430,6 +430,23 @@ std::unique_ptr<ImportKind> make_ui_layer_kind();
 // and one for each of the other files.
 std::unique_ptr<ImportKind> make_window_kind();
 
+// Files of v1's server directory carried as they are, to the same place (importer_server_files.cpp says which and why).
+// Count: the files. fleet_config and services at the switch only (V1Source::stopped()).
+std::unique_ptr<ImportKind> make_cairns_kind();
+std::unique_ptr<ImportKind> make_credential_names_kind();
+std::unique_ptr<ImportKind> make_fleet_config_kind();
+std::unique_ptr<ImportKind> make_services_kind();
+
+// v1's tool-grants, at the switch only; written, empty if need be, whenever v1 is stopped, and from then on the one file v2
+// reads. Count: the grants.
+std::unique_ptr<ImportKind> make_tool_grants_kind();
+// Whether v2 reads the grants (and the fleet's configuration beside them) of its own state directory and not v1's: a
+// tool-grants is there, or an import made with v1 stopped was.
+bool state_dir_owns_grants(const std::string& state_dir);
+
+// The host's build slots (reserve/capacity). Count: 1 when v1 has set it.
+std::unique_ptr<ImportKind> make_reserve_kind();
+
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
 

@@ -523,6 +523,18 @@ def main():
     print("notes_off ais", len({line.rsplit(b":", 1)[0] for line in lines}), "kinds", len(lines), "sha256",
           sha(b"".join(sorted(lines))))
     window(sys.argv[2] if len(sys.argv) == 3 else None, sessions)
+    print("reserve capacity", int(read(os.path.join(v1, "reserve", "capacity")) or b"1"), "leases 0")
+    for kind in ("cairn", "fleet-config", "nexus-config/credentials.json", "nova-registry.json", "services.json",
+                 "tool-grants"):
+        found, top = {}, os.path.join(v1, kind)
+        for path in [top] if os.path.isfile(top) else [os.path.join(at, f) for at, _dirs, fs in os.walk(top) for f in fs]:
+            rel = os.path.relpath(path, v1)
+            if not rel.startswith("fleet-config/runs/") and not rel.endswith((".tmp", "/lock")):
+                found[rel] = read(path)
+        if kind == "tool-grants":
+            found.setdefault(kind, b"")  # once v1 is stopped, v2 has a file of its own, whatever v1 had
+        lines = sorted(b"%s %s\n" % (os.fsencode(rel), of(data)) for rel, data in found.items())
+        print("files", kind, len(lines), "sha256", sha(b"".join(lines)))
     config = os.path.join(v1, "nexus-config")
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:

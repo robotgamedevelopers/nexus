@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -243,6 +244,23 @@ int counts(const std::string& dir) {
                 mig::sha256_hex_str(slurp(dir + "/tab-order.txt")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/l6-roster-selection.bin")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/text-scale.txt")).c_str(), lines.size(), sorted_sha(lines).c_str());
+    int capacity = 1;
+    std::vector<nexus::app::jobs::ReserveLease> leases;
+    if (!nexus::app::engine::A2ReserveStore(*st).load(capacity, leases).ok()) return fail("the pool does not load");
+    std::printf("reserve capacity %d leases %zu\n", capacity, leases.size());
+    for (const std::string kind : {"cairn", "fleet-config", "nexus-config/credentials.json", "nova-registry.json",
+                                   "services.json", "tool-grants"}) {
+        lines.clear();
+        std::vector<std::filesystem::path> all{dir + "/" + kind};
+        if (std::filesystem::is_directory(all[0])) {
+            all.assign(std::filesystem::recursive_directory_iterator(all[0]), {});
+        }
+        for (const auto& p : all) {
+            if (!std::filesystem::is_regular_file(p)) continue;
+            lines.push_back(p.string().substr(dir.size() + 1) + " " + mig::sha256_hex_str(slurp(p.string())) + "\n");
+        }
+        std::printf("files %s %zu sha256 %s\n", kind.c_str(), lines.size(), sorted_sha(lines).c_str());
+    }
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;
@@ -343,6 +361,7 @@ int main(int argc, char** argv) {
     if (mode == "resolve") return resolve(argv[2]);
     if (mode == "fixture") {
         mig::testing::make_v1_whole(argv[2]);
+        mig::testing::make_v1_given(argv[2]);
         mig::testing::make_v1_window(std::string(argv[2]) + "-client");
         return 0;
     }
