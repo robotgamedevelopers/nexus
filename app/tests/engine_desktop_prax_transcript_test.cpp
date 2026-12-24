@@ -143,6 +143,8 @@ void test_conversation(const char* repo_root) {
     edited.replace(at, from.size(), "    message = {\n        \"raised\": True,\n        \"fill\": \"#aa2200\",\n");
     save(edited);
     require(desktop.window().starlark_last_error().empty(), desktop.window().starlark_last_error().c_str());
+    std::fprintf(stderr, "W3 %zu %zu\n", near(0xaa, 0x22, 0x00), near(0x25, 0x25, 0x25));
+    { std::ofstream o("/srv/v2p/w/w3.ppm", std::ios::binary); o << "P6\n" << kW << " " << kH << "\n255\n"; for (std::size_t i = 0; i < rgba.size(); i += 4) o.write(reinterpret_cast<const char*>(&rgba[i]), 3); }
     require(near(0xaa, 0x22, 0x00) > 8000, "a colour edited in Starlark is drawn on the next frame");
     save(edited + "\ndef broken(:\n");
     require(!desktop.window().starlark_last_error().empty() && near(0xaa, 0x22, 0x00) > 8000,
