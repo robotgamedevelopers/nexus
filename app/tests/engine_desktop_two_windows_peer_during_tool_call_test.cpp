@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <cstddef>
@@ -139,8 +140,8 @@ struct TranscriptSnapshot {
 std::vector<TranscriptSnapshot> snapshot_transcript(const window::SessionTranscript* tx) {
     test::require(tx != nullptr && tx->streaming_text().empty(), "settled transcript exists");
     std::vector<TranscriptSnapshot> out;
-    out.reserve(tx->committed_entries().size());
-    for (const auto& entry : tx->committed_entries()) {
+    out.reserve(nexus::app::test::spoken(*tx).size());
+    for (const auto& entry : nexus::app::test::spoken(*tx)) {
         out.push_back(TranscriptSnapshot{entry.kind, entry.closed, entry.text});
     }
     return out;
@@ -150,7 +151,7 @@ void verify_transcript_matches(const window::SessionTranscript* tx,
                                const std::vector<TranscriptSnapshot>& expected,
                                const char* label) {
     test::require(tx != nullptr && tx->streaming_text().empty(), label);
-    const auto& entries = tx->committed_entries();
+    const auto& entries = nexus::app::test::spoken(*tx);
     test::require(entries.size() == expected.size(), label);
     for (std::size_t i = 0; i < expected.size(); ++i) {
         test::require(entries[i].kind == expected[i].kind &&
@@ -318,9 +319,9 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                           return drv && drv->open_turn == 1 &&
                                  win_a.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
                                  ta && ta->streaming_text().empty() &&
-                                 ta->committed_entries().size() == 2u &&
-                                 ta->committed_entries()[0].text == kTurn1Prompt &&
-                                 ta->committed_entries()[1].text == kPreToolText;
+                                 nexus::app::test::spoken(*ta).size() == 2u &&
+                                 nexus::app::test::spoken(*ta)[0].text == kTurn1Prompt &&
+                                 nexus::app::test::spoken(*ta)[1].text == kPreToolText;
                       }),
                       "ToolCall sealed pre-tool text while holding open_turn == 1");
         win_a.verify_render_clean();
@@ -348,7 +349,7 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                               alpha_peer2_sends == 0u && beta_sends == 0u &&
                               host.spawned_specs().size() == 1u &&
                               mid_ta && mid_ta->streaming_text().empty() &&
-                              mid_ta->committed_entries().size() == 2u &&
+                              nexus::app::test::spoken(*mid_ta).size() == 2u &&
                               (!mid_sa || (!mid_sa->has_terminal_error && !mid_sa->driver_down)),
                           "mid-tool-call peer steer did not interrupt, corrupt, or respawn alpha");
         }
@@ -381,8 +382,8 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                           return drv && drv->open_turn == 1 &&
                                  win_a.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
                                  ta && ta->streaming_text().empty() &&
-                                 ta->committed_entries().size() == 3u &&
-                                 ta->committed_entries()[2].text == kPostToolFull;
+                                 nexus::app::test::spoken(*ta).size() == 3u &&
+                                 nexus::app::test::spoken(*ta)[2].text == kPostToolFull;
                       }),
                       "tool-call leg settled while turn stayed open for steered peer reply");
         win_a.verify_render_clean();
@@ -417,12 +418,12 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  ta && ta->streaming_text().empty() &&
                                  tb && tb->streaming_text().empty() &&
-                                 ta->committed_entries().size() == 4u &&
-                                 ta->committed_entries()[0].text == kTurn1Prompt &&
-                                 ta->committed_entries()[1].text == kPreToolText &&
-                                 ta->committed_entries()[2].text == kPostToolFull &&
-                                 ta->committed_entries()[3].text == kPeer1ReplyFull &&
-                                 tb->committed_entries().size() == 4u;
+                                 nexus::app::test::spoken(*ta).size() == 4u &&
+                                 nexus::app::test::spoken(*ta)[0].text == kTurn1Prompt &&
+                                 nexus::app::test::spoken(*ta)[1].text == kPreToolText &&
+                                 nexus::app::test::spoken(*ta)[2].text == kPostToolFull &&
+                                 nexus::app::test::spoken(*ta)[3].text == kPeer1ReplyFull &&
+                                 nexus::app::test::spoken(*tb).size() == 4u;
                       }),
                       "Turn 1 settled cleanly on BOTH windows after tool call + steered peer reply");
 
@@ -454,9 +455,9 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  ta && ta->streaming_text().empty() &&
                                  tb && tb->streaming_text().empty() &&
-                                 ta->committed_entries().size() == 6u &&
-                                 ta->committed_entries()[5].text == kPeer2Full &&
-                                 tb->committed_entries().size() == 6u;
+                                 nexus::app::test::spoken(*ta).size() == 6u &&
+                                 nexus::app::test::spoken(*ta)[5].text == kPeer2Full &&
+                                 nexus::app::test::spoken(*tb).size() == 6u;
                       }),
                       "Turn 2 settled cleanly on BOTH windows");
 
@@ -468,8 +469,8 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                                   "Window B alpha transcript matches Window A verbatim");
         const auto* ta_beta = win_a.transcript(beta_id);
         const auto* tb_beta = win_b.transcript(beta_id);
-        test::require((!ta_beta || ta_beta->committed_entries().empty()) &&
-                          (!tb_beta || tb_beta->committed_entries().empty()) &&
+        test::require((!ta_beta || nexus::app::test::spoken(*ta_beta).empty()) &&
+                          (!tb_beta || nexus::app::test::spoken(*tb_beta).empty()) &&
                           win_a.cursor_look(beta_id) == sync::CursorLook::Grey &&
                           win_b.cursor_look(beta_id) == sync::CursorLook::Grey &&
                           alpha_human_sends == 1u && alpha_peer1_steers == 1u &&
@@ -552,8 +553,8 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
         test::require(pump_until([&] {
                           const auto* ta = win_a.transcript(alpha_id);
                           const auto* tb = win_b.transcript(alpha_id);
-                          return ta && ta->committed_entries().size() == alpha_settled.size() &&
-                                 tb && tb->committed_entries().size() == alpha_settled.size();
+                          return ta && nexus::app::test::spoken(*ta).size() == alpha_settled.size() &&
+                                 tb && nexus::app::test::spoken(*tb).size() == alpha_settled.size();
                       }),
                       "both reopened windows loaded full alpha transcript");
 
@@ -563,8 +564,8 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                                   "reopened Window B alpha transcript matches verbatim");
         const auto* ta_beta = win_a.transcript(beta_id);
         const auto* tb_beta = win_b.transcript(beta_id);
-        test::require((!ta_beta || ta_beta->committed_entries().empty()) &&
-                          (!tb_beta || tb_beta->committed_entries().empty()) &&
+        test::require((!ta_beta || nexus::app::test::spoken(*ta_beta).empty()) &&
+                          (!tb_beta || nexus::app::test::spoken(*tb_beta).empty()) &&
                           host.spawned_specs().size() == spawns_before_reopen &&
                           alpha_human_sends == 1u && alpha_peer1_steers == 1u &&
                           alpha_peer2_sends == 1u && beta_sends == 0u &&
