@@ -88,6 +88,8 @@ std::string slurp(const std::string& path) {
 Status import(const std::string& from, const std::string& to, ImportReport& rep) {
     ImportOptions o;
     o.from = from;
+    o.home_dir = from + "-home";
+    fs::create_directories(o.home_dir);
     o.to = to;
     return run_import(o, rep);
 }

@@ -68,6 +68,8 @@ int main() {
     {
         mig::ImportOptions o;
         o.from = v1;
+        o.home_dir = v1 + "-home";
+        std::filesystem::create_directories(o.home_dir);
         o.to = to;
         mig::ImportReport rep;
         const auto imported = mig::run_import(o, rep);
