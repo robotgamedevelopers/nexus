@@ -7,6 +7,7 @@
 #include "legacy.h"
 #include "tab_strip.h"
 #include "transcript.h"
+#include "text_field.h"
 
 namespace nexus::app::window_prax {
 
@@ -30,6 +31,7 @@ constexpr Kind kKinds[] = {
     {"tab_strip", make_tab_strip},
     {"bubble", make_bubble},
     {"transcript", make_transcript},
+    {"text_field", make_text_field},
     {"legacy", make_legacy},
 };
 

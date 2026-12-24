@@ -21,6 +21,7 @@ constexpr Section kSections[] = {
     {"menu", window_sections::menu, false},
     {"modal", window_sections::modal, false},
     {"find", window_sections::find, false},
+    {"transcript", window_sections::transcript, false},
     {"terminal", window_sections::terminal, false},
 };
 

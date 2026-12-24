@@ -8,6 +8,7 @@
 #include "codec.h"
 #include "secret_dialog.h"
 #include "terminal_audio.h"
+#include "transcript_control.h"
 #include "transcript.h"
 #include "widget_renderer.h"
 
@@ -222,6 +223,9 @@ public:
     // two or more sessions opens its session menu (v1.0.80 src/view.cpp routeSessionMenu, anchored on the active tab).
     UiAction click_active_tab(double now_sec);
     const TabStrip& tab_strip() const noexcept { return tabs_; }
+    // What the Prax transcript was last asked, and its find bar (transcript_control.h).
+    TranscriptControl& transcript_control() noexcept { return transcript_control_; }
+    const TranscriptControl& transcript_control() const noexcept { return transcript_control_; }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }
     ReplyImageCache& image_cache() noexcept { return images_; }
@@ -316,6 +320,7 @@ private:
     std::optional<TranscriptDrag> transcript_drag_;
     SessionTranscript* active_viewport_transcript() noexcept;
     std::optional<TranscriptFindBar> transcript_find_;
+    TranscriptControl transcript_control_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;

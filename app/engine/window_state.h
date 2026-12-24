@@ -33,7 +33,8 @@ std::string session(const WindowStateInput& in);    // the selected tab's sessio
 std::string prompt(const WindowStateInput& in);     // {"empty", "focused"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}
 std::string modal(const WindowStateInput& in);      // {"open": "" | "secret" | "archive", "covers": it is hand-drawn and covers all}
-std::string find(const WindowStateInput& in);       // {"open"}
+std::string find(const WindowStateInput& in);       // {"open"}, and while it is: "query", "focus", "current", "total", "capped"
+std::string transcript(const WindowStateInput& in); // {"serial", "session", "what", "selected"}: the last thing asked of it
 std::string terminal(const WindowStateInput& in);   // {}
 }  // namespace window_sections
 

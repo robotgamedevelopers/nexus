@@ -8,8 +8,13 @@ namespace nexus::app::engine {
 
 void WindowFactsReader::set_source(const sync::WindowSync* sync, bool locked) {
     const auto* next = locked ? nullptr : sync;
-    if (next != sync_) transcripts_.clear();
+    if (next != sync_) {
+        transcripts_.clear();
+        clips_.clear();
+    }
     sync_ = next;
+    locked_ = locked;
+    if (locked) clips_.clear();
 }
 
 namespace {
@@ -98,6 +103,15 @@ bool WindowFactsReader::blob(std::string_view blob_id, const BytesFn& read) cons
 std::string WindowFactsReader::blob_refusal(std::string_view blob_id) const {
     if (sync_ == nullptr) return {};
     return sync_->blob_refusal(std::string(blob_id)).value_or(std::string());
+}
+
+void WindowFactsReader::hand_over(const std::string& id, WindowClip clip) const {
+    if (!locked_) clips_.insert_or_assign(id, std::move(clip));
+}
+
+const WindowClip* WindowFactsReader::clip(const std::string& id) const {
+    const auto found = clips_.find(id);
+    return found == clips_.end() ? nullptr : &found->second;
 }
 
 }  // namespace nexus::app::engine

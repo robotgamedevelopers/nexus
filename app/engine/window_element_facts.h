@@ -9,6 +9,8 @@
 // To carry a new long datum: a virtual here with an empty default, and its answer in window_facts_reader.cpp.
 #pragma once
 
+#include "app/engine/window_clip.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -64,6 +66,9 @@ public:
     virtual bool blob(std::string_view blob_id, const BytesFn& read) const { (void)blob_id; (void)read; return false; }
     // Why the server refused a blob (a code, which the game words); empty for no refusal.
     virtual std::string blob_refusal(std::string_view blob_id) const { (void)blob_id; return {}; }
+    // The one thing that goes the other way: text or an image for the clipboard or the draft (window_clip.h), under the
+    // id the element's event names it by. Kept until that event's actions are done.
+    virtual void hand_over(const std::string& id, WindowClip clip) const { (void)id; (void)clip; }
     // The image a reply of `session_id` names by `path`. Asking is what has the server asked: call it for each image
     // drawn, in every frame that draws it, and one no frame has drawn for a while may be let go.
     virtual ReplyImageFacts reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const {

@@ -59,3 +59,53 @@ app_window_tlc(app_window_tlc_lock_trace_faulty AppClientLockTrace AppClientLock
                WALK app_window_walk DATA AppClientLockTraceData SEED 1 STEPS 1 FAULTY contentleak MODE --lock)
 app_window_tlc(app_window_tlc_ho_trace_faulty AppWindowHandoverTrace AppWindowHandoverTrace.cfg invariant PROPERTY Matches NODEADLOCK
                WALK app_window_walk DATA AppWindowHandoverTraceData SEED 1 STEPS 1 FAULTY dropdraft MODE --handover)
+
+# The page's scroller (scroll_glide.h; v1.0.80 models/Glide.tla): the spec on its small instance, its reversed witnesses,
+# the code's traces, and two faulty scrollers whose traces no step of the spec reaches.
+app_window_tlc(app_window_tlc_glide MCGlide MCGlide.cfg pass)
+set_tests_properties(app_window_tlc_glide PROPERTIES LABELS "model;nightly" TIMEOUT 0)
+app_window_tlc(app_window_tlc_glide_jump_back WGlideJumpBack witnesses/WGlideJumpBack.cfg action PROPERTY NeverBack)
+app_window_tlc(app_window_tlc_glide_clamp_top WGlideClampTop witnesses/WGlideClampTop.cfg invariant PROPERTY InRange)
+app_window_tlc(app_window_tlc_glide_pad_keeps WGlidePadKeeps witnesses/WGlidePadKeeps.cfg action PROPERTY PadStops)
+app_window_tlc(app_window_tlc_glide_lost_key_up WGlideLostKeyUp witnesses/WGlideLostKeyUp.cfg liveness)
+app_window_tlc(app_window_tlc_glide_spring_inside WGlideSpringInside witnesses/WGlideSpringInside.cfg invariant
+               PROPERTY SpringAtEnd)
+app_window_tlc(app_window_tlc_glide_spring_forever WGlideSpringForever witnesses/WGlideSpringForever.cfg liveness)
+app_window_tlc(app_window_tlc_glide_no_spring WGlideNoSpring witnesses/WGlideNoSpring.cfg action PROPERTY LetGoSprings)
+app_window_tlc(app_window_tlc_glide_stray_band WGlideStrayBand witnesses/WGlideStrayBand.cfg invariant
+               PROPERTY NoStrayBand)
+foreach(seed 1 2 3 4 5)
+    app_window_tlc(app_window_tlc_glide_trace_${seed} GlideTrace GlideTrace.cfg pass
+                   WALK app_window_glide_walk DATA GlideTraceData SEED ${seed} STEPS 1000)
+endforeach()
+app_window_tlc(app_window_tlc_glide_trace_faulty_keyup GlideTrace GlideTrace.cfg deadlock
+               WALK app_window_glide_walk DATA GlideTraceData SEED 1 STEPS 1000 FAULTY keyup)
+app_window_tlc(app_window_tlc_glide_trace_faulty_pan_end GlideTrace GlideTrace.cfg deadlock
+               WALK app_window_glide_walk DATA GlideTraceData SEED 1 STEPS 1000 FAULTY pan-end)
+
+# Find's cursor over a growing transcript (transcript_find.h; v1.0.80 models/FindCursor.tla).
+app_window_tlc(app_window_tlc_find_cursor FindCursor FindCursor.cfg pass)
+app_window_tlc(app_window_tlc_find_cursor_ordinal FindCursor witnesses/WFindOrdinal.cfg action PROPERTY Stable)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_find_cursor_trace_${seed} FindCursorTrace FindCursorTrace.cfg pass
+                   WALK app_window_find_walk DATA FindCursorTraceData SEED ${seed} STEPS 400)
+endforeach()
+app_window_tlc(app_window_tlc_find_cursor_trace_faulty FindCursorTrace FindCursorTrace.cfg invariant
+               PROPERTY TraceMatches WALK app_window_find_walk DATA FindCursorTraceData SEED 1 STEPS 400 FAULTY ordinal)
+
+# The image menu's gesture (image_menu.h; v1.0.80 models/ImageMenu.tla); image_menu_copies shows a copy is reachable.
+app_window_tlc(app_window_tlc_image_menu ImageMenu ImageMenu.cfg pass)
+app_window_tlc(app_window_tlc_image_menu_copies ImageMenu witnesses/WImageMenuCopies.cfg invariant PROPERTY NoCopy)
+app_window_tlc(app_window_tlc_image_menu_open_copies ImageMenu witnesses/WImageMenuOpenCopies.cfg invariant
+               PROPERTY OpenCopiesNothing)
+app_window_tlc(app_window_tlc_image_menu_off_press ImageMenu witnesses/WImageMenuOffPressPasses.cfg invariant
+               PROPERTY PressWhileShownIsTaken)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_image_menu_trace_${seed} ImageMenuTrace ImageMenuTrace.cfg pass
+                   WALK app_window_image_menu_walk DATA ImageMenuTraceData SEED ${seed} STEPS 1000)
+endforeach()
+foreach(fault open-copies off-press-passes)
+    app_window_tlc(app_window_tlc_image_menu_trace_faulty_${fault} ImageMenuTrace ImageMenuTrace.cfg invariant
+                   PROPERTY Matches WALK app_window_image_menu_walk DATA ImageMenuTraceData SEED 1 STEPS 400
+                   FAULTY ${fault})
+endforeach()
