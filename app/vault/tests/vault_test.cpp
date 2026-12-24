@@ -849,6 +849,13 @@ void test_stream_redactor_never_cuts_a_whole_secret() {
         {"a key begins as an AWS key ends", {"E\n" + held}, "id AKIAIOSFODNN7EXAMPLE\nnext\n"},
         {"a key begins as a Google key ends", {"6\n" + held}, "id AIza" + std::string(34, 'b') + "6\nnext\n"},
         {"a key begins between Bearer and its token", {" q" + held}, "Authorization: Bearer qwertyuiop\nnext\n"},
+        {"a private key in JSON", {"unused-secret"},
+         "{\"k\":\"-----BEGIN PRIVATE KEY-----\\nMIIEabcd\\nQUJD\\n-----END PRIVATE KEY-----\\n\",\"x\":1}\n"},
+        {"the same with carriage returns", {"unused-secret"},
+         "{\"k\":\"-----BEGIN PRIVATE KEY-----\\r\\nMIIEabcd\\r\\n-----END PRIVATE KEY-----\\r\\n\"}\n"},
+        {"a private key in lines", {"unused-secret"},
+         "k:\n-----BEGIN PRIVATE KEY-----\nMIIEabcd\nQUJD\n-----END PRIVATE KEY-----\nnext\n"},
+        {"several spaces after Bearer", {"unused-secret"}, "Authorization: Bearer   qwertyuiop\nnext\n"},
         {"a key begins inside a URL's host", {"h\n" + held}, "get https://user:hunter22@h\nnext\n"},
     };
     for (const Case& c : cases) {
@@ -858,24 +865,86 @@ void test_stream_redactor_never_cuts_a_whole_secret() {
         CHECK(want != c.text);
         std::size_t differ = 0;
         std::string first;
-        auto check = [&](const std::string& got) {
-            if (got != want && ++differ == 1) first = got;
+        auto check = [&](std::size_t cut, const std::string& got) {
+            if (got != want && ++differ == 1) first = "cut at " + std::to_string(cut) + ": " + got;
         };
         for (std::size_t cut = 0; cut <= c.text.size(); ++cut) {
             StreamRedactor sr(red);
             std::string out = sr.feed(std::string_view(c.text).substr(0, cut));
             out += sr.feed(std::string_view(c.text).substr(cut));
             out += sr.finish();
-            check(out);
+            check(cut, out);
         }
         StreamRedactor sr(red);
         std::string out;
         for (const char& ch : c.text) out += sr.feed(std::string_view(&ch, 1));
         out += sr.finish();
-        check(out);
+        check(c.text.size() + 1, out);
         if (differ != 0) std::fprintf(stderr, "%s: %zu streams differ; the first gave: %s\n", c.name, differ, first.c_str());
         CHECK(differ == 0);
     }
+
+    // Nor does it keep back more than it must: a word that has ended is shown at once, though a key begins as the piece
+    // ends. Text that streams to a person must not come one piece late.
+    for (const std::string end : {" ", "\n", "!"}) {
+        Redactor red;
+        red.add_secret_view("HELD", end + held);
+        StreamRedactor sr(red);
+        CHECK(sr.feed("hello alpha" + end) == "hello alpha");
+        CHECK(sr.feed("beta ") == end + "beta" + (end == " " ? "" : " "));
+        CHECK(sr.finish() == (end == " " ? " " : ""));
+    }
+
+    // Around the longest token held (16384), where a full buffer is let go: never with the beginning of a secret in it.
+    const std::string secret = "p@ss!word-one";
+    for (std::size_t fill = 16384 - 24; fill <= 16384 + 8; ++fill) {
+        Redactor red;
+        red.add_secret_view("S", secret);
+        {
+            StreamRedactor sr(red);
+            std::string out = sr.feed(std::string(fill, 'A') + "-----BEGIN ");
+            out += sr.feed("RSA PRIVATE KEY-----\nMIIEkeybody\n-----END RSA PRIVATE KEY-----\n");
+            out += sr.finish();
+            CHECK(!contains(out, "MIIEkeybody"));
+        }
+        for (std::size_t cut = 2; cut < secret.size(); ++cut) {  // 1: a 'p' that cannot be told from the token before it
+            StreamRedactor sr(red);
+            std::string out = sr.feed(std::string(fill, 'x') + secret.substr(0, cut));
+            out += sr.feed(secret.substr(cut) + " after");
+            out += sr.finish();
+            CHECK(!contains(out, "ss!word") && contains(out, " after"));
+        }
+        StreamRedactor sr(red);
+        std::string out = sr.feed(secret + std::string(fill, 'Q') + "/sk-ant-ab");
+        out += sr.feed("cdefghijkl after");
+        out += sr.finish();
+        CHECK(!contains(out, "p@ss") && !contains(out, "cdefgh") && contains(out, " after"));
+    }
+
+    // A secret that repeats over itself, longer than anything held.
+    Redactor red;
+    red.add_secret_view("S", "!!!!!!");
+    StreamRedactor sr(red);
+    std::string out;
+    for (int i = 0; i < 40; ++i) out += sr.feed(std::string(1000, '!'));
+    CHECK(out.size() > 1000);  // it comes as it is fed, never all at the end
+    out += sr.finish() + "|";
+    CHECK(!contains(out, "!!!!!!") && contains(out, "<S>"));
+
+    // A private key that never ends, in pieces that each end inside a line: its body is dropped as it comes, not kept.
+    StreamRedactor endless(red);
+    out = endless.feed("-----BEGIN PRIVATE KEY-----\n");
+    std::string piece;
+    while (piece.size() < 4096) piece += "MIIEabcdMIIEabcd\n";
+    piece += "MIIE";
+    for (int i = 0; i < 64; ++i) out += endless.feed(piece);
+    CHECK(out == "[REDACTED:PRIVATE_KEY]");
+    out += endless.feed("\nplain words, all good\n");
+    out += endless.finish();
+    CHECK(!contains(out, "MIIE") && contains(out, "plain words, all good"));
+
+    // A line that begins as the END marker does and cannot become one is text.
+    CHECK(contains(red.scrub("-----BEGIN PRIVATE KEY-----\nMIIEabcd\n-----END of report"), "-----END of report"));
 }
 
 void test_stream_redactor_long_tokens_h14() {

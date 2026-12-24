@@ -65,11 +65,13 @@ std::size_t structural_holdback(std::string_view tail) {
     // Hold back trailing active structural token characters so split tokens/JWTs/Discord/Bearer aren't sliced
     std::size_t tok_tail = tail.size();
     while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
-    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space
-    if (tok_tail > 0 && tail[tok_tail - 1] == ' ') {
+    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space, or one of several
+    std::size_t scheme_end = tok_tail;
+    while (scheme_end > 0 && tail[scheme_end - 1] == ' ') --scheme_end;
+    if (scheme_end < tok_tail) {
         for (std::string_view scheme : {"bearer", "basic"}) {
-            if (tok_tail >= scheme.size() + 1 && ci_match(tail, tok_tail - 1 - scheme.size(), scheme)) {
-                tok_tail -= (scheme.size() + 1);
+            if (scheme_end >= scheme.size() && ci_match(tail, scheme_end - scheme.size(), scheme)) {
+                tok_tail = scheme_end - scheme.size();
                 break;
             }
         }
@@ -230,20 +232,36 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
 }
 
 // Moves `cut`, the point up to which `text` is let go, back until it falls inside no registered secret that is there
-// whole and inside no token, authorization header or URL: what is held back for one secret must not split another.
+// whole and inside no token, authorization header, URL or private key: what is held back for one secret must not split another.
 std::size_t Redactor::whole_cut_with(const NeedleTable& tbl, std::string_view text, std::size_t cut) const {
-    for (std::size_t before = text.size() + 1; cut > 0 && cut < text.size() && cut != before;) {
+    // Each step back can put the cut inside another one, so again until it stands still. A chain this long is one secret
+    // repeated over itself; the cut then stands where one begins, as when the whole text is scrubbed from there.
+    constexpr int kMaxSteps = 16;
+    std::size_t before = text.size();
+    for (int step = 0; step < kMaxSteps && cut > 0 && cut < text.size() && cut != before; ++step) {
         before = cut;
+        if (cfg_.scrub_structural_keys) {
+            // Asked with the first held character, which says whether the word before it goes on: a word that has ended
+            // is let go at once. A token too long to hold is feed()'s: it drops the rest of one.
+            const std::size_t end = cut + 1;
+            const std::size_t from = end - std::min(end, kMaxTokenHold);
+            const std::size_t back = structural_holdback(text.substr(from, end - from));
+            if (back > 1 && text.size() - end + back <= kMaxTokenHold) cut = end - back;
+            // A private key is kept whole too, but one with no end yet only while it is short: feed() drops a long one's
+            // body as it comes.
+            const std::size_t begin = text.substr(0, cut).rfind("-----BEGIN ");
+            bool closed = false;
+            if (begin != std::string_view::npos && begin + pem_scan::scan_pem_span(text, begin, closed) > cut &&
+                (closed || text.size() - begin <= kMaxTokenHold)) {
+                cut = begin;
+            }
+        }
         for (const auto& rule : tbl.rules) {
             const std::size_t reach = rule.needle.size() - 1;
             const std::size_t from = cut - std::min(cut, reach);
             const std::size_t at = text.substr(from, cut - from + reach).find(rule.needle);
             if (at != std::string_view::npos) cut = from + at;
         }
-        if (!cfg_.scrub_structural_keys) continue;
-        // A token too long to hold is feed()'s: it drops the rest of one.
-        const std::size_t back = structural_holdback(text.substr(cut - std::min(cut, kMaxTokenHold), std::min(cut, kMaxTokenHold)));
-        if (text.size() - cut + back <= kMaxTokenHold) cut -= back;
     }
     return cut;
 }
@@ -274,7 +292,6 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), window);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
     std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view);
-    emit_len = redactor_.whole_cut_with(*tbl, buffer_, emit_len);
     bool forced = false;
     if (emit_len == 0) {
         if (buffer_.size() < window) return {};
@@ -284,6 +301,10 @@ std::string StreamRedactor::feed(std::string_view chunk) {
                is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
         emit_len = buffer_.size();
         forced = true;
+    } else {
+        // Never forced: what is held here may be the beginning of a secret, and must not go with the rest.
+        emit_len = redactor_.whole_cut_with(*tbl, buffer_, emit_len);
+        if (emit_len == 0) return {};
     }
     const std::string_view slice(buffer_.data(), emit_len);
     const std::size_t pb = slice.rfind("-----BEGIN ");
@@ -303,6 +324,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         std::size_t ts = slice.size();
         while (ts > 0 && is_token_char(static_cast<unsigned char>(slice[ts - 1]))) --ts;
         if (slice.size() - ts >= 16384) {
+            ts = redactor_.whole_cut_with(*tbl, slice, ts);
             mapped = cuts_.prefix(ts);
             redactor_.scrub_into_with(*tbl, slice.substr(0, ts), scratch, out, mapped.empty() ? nullptr : &mapped);
             out.append("[REDACTED:TOKEN]");

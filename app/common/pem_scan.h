@@ -95,6 +95,25 @@ inline bool is_base64_line(std::string_view line) noexcept {
     return true;
 }
 
+// Whether the last line of a text, with no line break yet, may still be a line of a key: what is there of it is base64 or
+// the beginning of the END marker, with at most a part of a JSON-escaped line break after it.
+inline bool unfinished_key_line(std::string_view line) noexcept {
+    for (std::string_view part : {"\\r\\", "\\r", "\\"}) {
+        if (line.size() >= part.size() && line.substr(line.size() - part.size()) == part) {
+            line.remove_suffix(part.size());
+            break;
+        }
+    }
+    constexpr std::string_view end = "-----END ";
+    if (line.empty() || is_base64_line(line)) return true;
+    if (line.substr(0, end.size()) != end.substr(0, line.size())) return false;
+    for (std::size_t i = end.size(); i < line.size(); ++i) {  // "RSA PRIVATE KEY-----": no other text
+        const char c = line[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-')) return false;
+    }
+    return true;
+}
+
 // Scans a PEM/PGP private key span starting at `pos` in `s`. Sets `closed_out = true` iff an END marker closed it.
 inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& closed_out) noexcept {
     closed_out = false;
@@ -121,6 +140,8 @@ inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& clos
             used_blank = true;
         } else if (is_base64_line(line)) {
             saw_armor = false;
+        } else if (brk == std::string_view::npos && unfinished_key_line(line)) {
+            break;
         } else {
             return p - pos;
         }
@@ -207,7 +228,7 @@ struct PemStreamState {
             drop_bytes = eend;
             return false;
         }
-        if (was_oversized || is_armor_header(buf) || is_base64_line(buf)) {
+        if (was_oversized || is_armor_header(buf) || unfinished_key_line(buf)) {
             drop_bytes = buf.size();
             return true;
         }
