@@ -212,6 +212,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/line_buffer.h
         engine/composer_checkpoint.h
         engine/roster_selection.h
+        engine/tab_layout.h
         engine/tab_order.h
         engine/roster_settings.h
         engine/roster_settings.cpp
@@ -628,6 +629,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_tab_order_walk engine/tab_order_walk.cpp)
         target_link_libraries(app_engine_tab_order_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_tab_order_walk PRIVATE ${app_warnings})
+        # And the places of all of them (app/engine/models/EngineTabLayoutTrace.tla).
+        add_executable(app_engine_tab_layout_walk engine/tab_layout_walk.cpp)
+        target_link_libraries(app_engine_tab_layout_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_tab_layout_walk PRIVATE ${app_warnings})
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
@@ -1102,6 +1107,18 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_tab_order_trace_bad EngineTabOrderTrace EngineTabOrderTrace.cfg
                        invariant PROPERTY Matches NODEADLOCK
                        WALK app_engine_tab_order_walk DATA EngineTabOrderTraceData SEED 1 STEPS 20 FAULTY unread)
+            engine_tlc(app_engine_tlc_tab_layout EngineTabLayout EngineTabLayout.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_tab_layout_close_forgets EngineTabLayout witnesses/WEngineTabLayoutCloseForgets.cfg
+                       invariant PROPERTY PlacesStand NODEADLOCK)
+            engine_tlc(app_engine_tlc_tab_layout_passing EngineTabLayout witnesses/WEngineTabLayoutPassing.cfg
+                       invariant PROPERTY OfThisLaunch NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_tab_layout_trace_${seed} EngineTabLayoutTrace EngineTabLayoutTrace.cfg pass NODEADLOCK
+                           WALK app_engine_tab_layout_walk DATA EngineTabLayoutTraceData SEED ${seed} STEPS 200)
+            endforeach()
+            engine_tlc(app_engine_tlc_tab_layout_trace_bad EngineTabLayoutTrace EngineTabLayoutTrace.cfg
+                       invariant PROPERTY Matches NODEADLOCK
+                       WALK app_engine_tab_layout_walk DATA EngineTabLayoutTraceData SEED 1 STEPS 60 FAULTY unread)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)

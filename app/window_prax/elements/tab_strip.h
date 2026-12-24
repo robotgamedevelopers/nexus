@@ -10,6 +10,9 @@
 //                                                     tab_chosen follows
 //   {"kind": "strip_end", "strip", "key"}             Left ("left") on the first tab or Right ("right") on the last
 //
+//
+// With "exchange": true a tab of another strip of the row that has it too may be dropped on this one: tab_row.h says so.
+//
 // A click gives a tab the keyboard, and Left and Right then step between tabs, on the press only (v1: "one press per
 // change"). Any other key goes on to the window, and the strip keeps the keyboard; a press elsewhere takes it. With
 // "keys": false the strip never has it: a prompt or a shell holds it.
@@ -41,6 +44,9 @@ public:
     virtual const std::string& chosen_id() const = 0;         // the tab last chosen in the strip itself
     // Whether no press is held on it and it said nothing this frame: only then may the keyboard be passed on from it.
     virtual bool settled(const Frame& f) const = 0;
+    // The tab of another strip dropped on this one this round, and the place it was dropped at; false for none.
+    virtual bool received(std::uint64_t& kit_id, std::size_t& to) const = 0;
+    virtual const std::string* id_of(std::uint64_t kit_id) const = 0;   // of its own tabs; null for another's
     virtual void set_quiet(bool quiet) = 0;                   // tabs that are not selected show no hover
 };
 

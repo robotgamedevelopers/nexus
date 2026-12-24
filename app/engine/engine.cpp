@@ -6,6 +6,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/tab_layout.h"
 #include "app/engine/tab_order.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
@@ -5294,6 +5295,10 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         if (const auto status = tab_order_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: the order of the tabs: %s\n", status.what.c_str());
         }
+        tab_layout_ = std::make_unique<TabLayoutFile>((home / "tab-layout.json").string());
+        if (const auto status = tab_layout_->load(shell_.tab_places()); !status.ok()) {
+            std::fprintf(stderr, "nexus window: the groups of the tabs: %s\n", status.what.c_str());
+        }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: roster selection: %s\n", status.what.c_str());
@@ -5538,6 +5543,9 @@ void UnifiedWindowEngine::checkpoint_roster_selection() {
         std::fprintf(stderr, "nexus window: could not save the order of the tabs: %s\n", ordered.what.c_str());
     }
     reported_tab_order_write_error_ = !ordered.ok();
+    if (const auto placed = tab_layout_->save(shell_.tab_places()); !placed.ok()) {
+        std::fprintf(stderr, "nexus window: could not save the groups of the tabs: %s\n", placed.what.c_str());
+    }
 }
 
 Status UnifiedWindowEngine::render_surface_rgba(

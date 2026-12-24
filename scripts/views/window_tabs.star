@@ -13,6 +13,7 @@ restart (docs/ui-customization.md).
 
 load("scripts/views/theme.star", "resolve_theme")
 load("scripts/views/window_config.star", "TAB_NAVIGATION", "client_config")
+load("scripts/views/window_layout.star", "accepts", "move", "placed")
 load("scripts/views/window_rules.star", "clock_text", "tab_groups")
 load("scripts/views/window_words.star", "ACCOUNT_AUTO", "ACCOUNT_AUTO_NAMED", "ACCOUNT_NAMED", "ACCOUNT_NONE", "NEW_TERMINAL_BUTTON", "fill")
 
@@ -186,14 +187,11 @@ def tab_title(tab, layer = {}):
 def in_groups(state, layer = {}):
     """`state` with its tabs in the order the window shows them, each with its "group": the groups in the layer's
     tab_groups order, then those of the kinds none of them takes (v1: src/model.cpp set_tab_groups). The window's own
-    order holds within a group."""
+    order holds within a group, until the person moves a tab into another (window_layout.star)."""
     if not state.get("tabs", {}).get("tabs"):
         return state
-    groups = tab_groups(client_config(layer), [])
-    shown = []
-    for group in groups:
-        shown.extend([dict(t, group = group["id"]) for t in state["tabs"]["tabs"] if t.get("kind", "ai") in group["types"]])
-    return dict(state, tabs = dict(state["tabs"], tabs = shown))
+    tabs = state["tabs"]
+    return dict(state, tabs = dict(tabs, tabs = placed(tabs["tabs"], tabs.get("layout", []), tab_groups(client_config(layer), []))))
 
 def account_caption(account, auto):
     """What the control under a tab's title says: `account` is {"label", "auto": the session picks it by itself},
@@ -265,8 +263,10 @@ def _tab(tab, index, selected, tabs, layer):
     return result
 
 def _strips(shown, selected, theme, layer, last_grows):
-    """One strip for each group of tabs, side by side: a tab is dragged within its own (v1: src/view.cpp strips)."""
+    """One strip for each group of tabs, side by side: a tab is dragged within its own, or into another where a group
+    accepts it (v1: src/view.cpp strips)."""
     tabs = theme["tab_style"]
+    exchange = any([g["accepts_from"] for g in tab_groups(client_config(layer), [])])
     reorder = layer.get("reorder_tabs", V1_REORDER_TABS) if type(layer) == "dict" else V1_REORDER_TABS
     strips = []
     for i, tab in enumerate(shown):
@@ -279,6 +279,7 @@ def _strips(shown, selected, theme, layer, last_grows):
                 "direction": "row",
                 "flex": "fixed",
                 "reorderable": reorder == True,
+                "exchange": exchange,
                 # An AI's tab has a prompt and a terminal's a shell, which hold the keyboard whatever was clicked: Left and
                 # Right are the caret's there (v1: the prompt takes the focus back every round). Only a dashboard's leaves
                 # it to the strip.
@@ -404,13 +405,24 @@ def _strip_end(tabs, key, layer):
     to = (at + step) % len(ids) if config.get("tab_navigation_wrap", True) else max(0, min(at + step, len(ids) - 1))
     return [{"do": "select_tab", "id": ids[to]}] if to != at else []
 
+def _moved(state, event, layer, select):
+    shown = in_groups(state, layer)["tabs"]["tabs"]
+    group = event["strip"][len("tabs:"):]
+    source = [t["group"] for t in shown if t["id"] == event["id"]]
+    if not source or not accepts(tab_groups(client_config(layer), []), source[0], group):
+        return []
+    return move(shown, state["tabs"].get("layout", []), event["id"], group, event["to"], select)
+
 def event(state, event, layer = {}):
     """What the strip's events do (app/window_prax/elements/tab_strip.h); [] for another's event."""
     kind = event["kind"]
     if kind == "tab_chosen":
         return [{"do": "select_tab", "id": event["id"]}]
     if kind == "tab_moved":
-        return [{"do": "move_tab", "id": event["id"], "to": event["to"], "strip": event["order"], "select": True}]
+        return _moved(state, event, layer, True)
+    if kind == "tab_received":
+        # Dropped on another group's strip. What shows stays, as in v1.
+        return _moved(state, event, layer, False)
     if kind == "tab_clicked":
         # A click on the selected tab opens its session menu (v1: src/view.cpp routeSessionMenu).
         return [{"do": "open_session_menu"}]
@@ -531,10 +543,20 @@ def test_strip_events():
     state = {"tabs": {"tabs": [{"id": "1"}, {"id": "2"}, {"id": "3"}], "selected": "1"}}
     if event(state, {"kind": "tab_chosen", "id": "2"}) != [{"do": "select_tab", "id": "2"}]:
         fail("a tab chosen is selected")
-    if event(state, {"kind": "tab_moved", "id": "1", "to": 2, "order": ["1", "2", "3"]}) != [
+    if event(state, {"kind": "tab_moved", "strip": "tabs:ais", "id": "1", "to": 2, "order": ["1", "2", "3"]}, _TEST_LAYER) != [
         {"do": "move_tab", "id": "1", "to": 2, "strip": ["1", "2", "3"], "select": True},
     ]:
         fail("a tab dragged is moved")
+    mixed = {"tabs": {"tabs": [{"id": "1"}, {"id": "4", "kind": "dashboard"}], "selected": "1"}}
+    dropped = {"kind": "tab_received", "strip": "tabs:boards", "id": "1", "to": 0}
+    if event(mixed, dropped, _TEST_LAYER) != []:
+        fail("a group that accepts none takes none")
+    open_layer = dict(_TEST_LAYER, tab_groups = [{"id": "boards", "types": ["dashboard"], "accepts_from": ["ais"]}, {"id": "ais", "types": ["ai"]}])
+    if event(mixed, dropped, open_layer) != [{"do": "arrange_tabs", "tabs": [["1", "boards"], ["4", "boards"]]}]:
+        fail("one that accepts it has it where it was dropped")
+    for change, want in [(_TEST_LAYER, False), (open_layer, True)]:
+        if [s["exchange"] for s in header(mixed, change)["children"][0]["children"]] != [want, want]:
+            fail("strips exchange tabs only where a group accepts some")
     if event(state, {"kind": "strip_end", "key": "left"}, _TEST_LAYER) != [{"do": "select_tab", "id": "3"}]:
         fail("Left on the first tab steps round to the last")
     if event(state, {"kind": "strip_end", "key": "right"}, _TEST_LAYER) != [{"do": "select_tab", "id": "2"}]:

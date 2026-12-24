@@ -44,6 +44,7 @@ load(
     "ui_keys",
 )
 load("scripts/views/window_help.star", "chord_label", "help_config", "help_sheet")
+load("scripts/views/window_layout.star", "accepts", "move", "placed")
 load(
     "scripts/views/window_words.star",
     "ARCHIVE_SESSION",
@@ -765,13 +766,19 @@ def event(state, event, layer = {}):
             return [{"do": "none"}]
         return [{"do": "select_tab", "id": tabs[action["index"]]["id"]}]
     if action["do"] == "move_tab":
-        # One place along its group; at the group's end it stays.
-        front = tabs[rules["active_tab"]] if tabs else None
-        group = [t["id"] for t in tabs if t.get("group", t["kind"]) == front.get("group", front["kind"])] if front != None else []
-        to = group.index(front["id"]) + action["by"] if group else -1
-        if to < 0 or to >= len(group):
+        # One place along; at its group's end it stays, unless the next group accepts it (v1.0.80: src/model.cpp move_tab).
+        groups = tab_groups(config, [])
+        layout = state["tabs"].get("layout", [])
+        shown = placed(tabs, layout, groups)
+        ids = [t["id"] for t in shown]
+        at = ids.index(state["tabs"]["selected"]) if state["tabs"].get("selected") in ids else -1
+        to = at + action["by"]
+        if at < 0 or to < 0 or to >= len(ids) or not accepts(groups, shown[at]["group"], shown[to]["group"]):
             return [{"do": "none"}]
-        return [{"do": "move_tab", "id": front["id"], "to": to, "strip": group}]
+        group = shown[to]["group"]
+        rest = [t["id"] for t in shown if t["group"] == group and t["id"] != ids[at]]
+        place = rest.index(ids[to]) + (1 if action["by"] > 0 else 0)
+        return move(shown, layout, ids[at], group, place)
     return actions
 
 # ---- The session menu's keys, for the window that is not drawn by these rules yet -------------------------------------

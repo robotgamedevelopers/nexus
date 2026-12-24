@@ -50,7 +50,9 @@ std::string clock(const WindowStateInput& in);      // {"weekday" (Sunday 0), "d
                                                     // "minute", "second"}, {} for none
 std::string lock(const WindowStateInput& in);       // {"locked"}
 std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
-std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}
+std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}; the
+                                                    // selected AI's has "account": {"label", "auto"}; "layout": [[id, group]]
+                                                    // once the person moved a tab into another group
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai"}, {} for none
 std::string prompt(const WindowStateInput& in);     // {"empty", "focused"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}

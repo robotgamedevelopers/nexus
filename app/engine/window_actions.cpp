@@ -1,5 +1,6 @@
 #include "app/engine/window_actions.h"
 
+#include "app/engine/tab_layout.h"
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -31,13 +32,16 @@ std::optional<std::int64_t> number_field(const jl::JsonValue& action, const char
 }
 
 // A tab's or a session's id, as the state writes it: a decimal number in a string. 0 for anything else.
+std::uint64_t id_of(const std::string& text) {
+    std::uint64_t value = 0;
+    const auto* end = text.data() + text.size();
+    const auto read = std::from_chars(text.data(), end, value);
+    return read.ec == std::errc{} && read.ptr == end ? value : 0;
+}
+
 std::uint64_t id_field(const jl::JsonValue& action, const char* name) {
     const auto* text = text_field(action, name);
-    if (text == nullptr) return 0;
-    std::uint64_t value = 0;
-    const auto* end = text->data() + text->size();
-    const auto read = std::from_chars(text->data(), end, value);
-    return read.ec == std::errc{} && read.ptr == end ? value : 0;
+    return text != nullptr ? id_of(*text) : 0;
 }
 
 // {"do": "select_tab", "id"}
@@ -107,6 +111,26 @@ bool move_tab(const WindowActionContext& c, const jl::JsonValue& action, std::st
     return true;
 }
 
+// {"do": "arrange_tabs", "tabs": [[id, group], ...]}: every tab, in the person's order, each in its group of tab_groups.
+// Which group takes a tab is the game's to say (scripts/views/window_layout.star).
+bool arrange(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto& object = *action.as_object();
+    const auto list = object.find("tabs");
+    const auto* tabs = list != object.end() ? list->second.as_array() : nullptr;
+    std::vector<std::pair<std::uint64_t, std::string>> rows;
+    for (std::size_t i = 0; tabs != nullptr && i < tabs->size(); ++i) {
+        const auto* row = (*tabs)[i].as_array();
+        const auto* id = row != nullptr && row->size() == 2 ? (*row)[0].as_string() : nullptr;
+        const auto* group = id != nullptr ? (*row)[1].as_string() : nullptr;
+        rows.emplace_back(id != nullptr ? id_of(*id) : 0, group != nullptr ? *group : std::string());
+    }
+    if (!arrange_tabs(c.shell.tab_strip(), c.shell.tab_places(), rows)) {
+        why = "it needs every tab once, each with a group";
+        return false;
+    }
+    return true;
+}
+
 // {"do": "open_session_menu"}: the active tab's, where it has two sessions or more; nothing otherwise.
 bool open_session_menu(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
     (void)c.shell.click_active_tab(c.now_s);
@@ -132,6 +156,7 @@ struct Action {
 constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
+    {"arrange_tabs", arrange},
     {"open_session_menu", open_session_menu},
     {"hide_mode", hide_mode},
     {"none", none},
