@@ -21,7 +21,7 @@ constexpr std::uint32_t kMagic = 0x4D54584Eu;   // "NXTM"
 constexpr std::uint16_t kVersion = 1;
 
 // Frame types.
-constexpr std::uint8_t kGreeting = 1;   // server: epoch. A server's link begins: the window says hello.
+constexpr std::uint8_t kGreeting = 1;   // server: epoch. To a window that speaks before a hello on this link: say it.
 constexpr std::uint8_t kHello = 2;      // window: token, epoch it knows (0: none), acked
 constexpr std::uint8_t kWelcome = 3;    // server: token, epoch, applied, served
 constexpr std::uint8_t kAction = 4;     // window: epoch, number, acked, the action
@@ -185,12 +185,6 @@ Writer TerminalServerLink::for_window() const {
 }
 
 void TerminalServerLink::tick(std::size_t max_frames) {
-    if (!greeted_) {
-        Writer w;
-        w.u32(centre_.epoch());
-        queue(kGreeting, w.out());
-        greeted_ = true;
-    }
     receive_all(transport_, rx_);
     std::size_t at = 0;
     for (std::size_t n = 0; n < max_frames; ++n) {
@@ -203,13 +197,18 @@ void TerminalServerLink::tick(std::size_t max_frames) {
             // What the window meant is lost: it must say hello again, which a greeting asks for.
             at = rx_.size();
             token_.clear();
-            greeted_ = false;
             break;
         }
         take(type, body);
         at += size;
     }
     if (at != 0) erase_front(rx_, at);
+    if (at != 0 && token_.empty()) {
+        // A window that speaks without a hello was linked to a server before this one, or said what could not be read.
+        Writer w;
+        w.u32(centre_.epoch());
+        queue(kGreeting, w.out());
+    }
 
     centre_.pull();
     flush();
@@ -415,6 +414,10 @@ void TerminalWindowLink::say_hello() {
 
 void TerminalWindowLink::tick() {
     receive_all(transport_, rx_);
+    if (mute_) {
+        rx_.clear();
+        return;
+    }
     std::size_t at = 0;
     for (;;) {
         std::uint8_t type = 0;
@@ -422,16 +425,6 @@ void TerminalWindowLink::tick() {
         std::size_t size = 0;
         const Popped got = next_frame(rx_, at, type, body, size);
         if (got == Popped::None) break;
-        if (mute_) {
-            // Nothing more of this server's is read, until a server's link begins anew.
-            if (got == Popped::Bad) {
-                rx_.clear();
-                return;
-            }
-            at += size;
-            if (type == kGreeting) broken_ = mute_ = false;
-            continue;
-        }
         if (got == Popped::Bad || !take(type, body)) {
             const bool again = broken_;
             link_up();
@@ -484,6 +477,7 @@ void TerminalWindowLink::tick() {
 }
 
 void TerminalWindowLink::add(TerminalAction action) {
+    if (mute_) link_up();       // the person asks again: so does the window
     Out o;
     o.number = next_++;
     o.action = std::move(action);
@@ -576,7 +570,7 @@ bool TerminalWindowLink::take(std::uint8_t type, ByteSpan body) {
     }
     switch (type) {
         case kGreeting:
-            // A server's link begins here, whatever this window thought it was linked to.
+            // The server's link is a new one, whatever this window thought it was linked to.
             linked_ = false;
             hello_due_ = true;
             return true;
