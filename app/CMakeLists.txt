@@ -172,6 +172,24 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(sync)
     add_subdirectory(window)
     add_subdirectory(starlark)
+    # The Prax window (row 4.3): v1's window carried into v2, over Prax at v1's pin (app/window_prax/CMakeLists.txt).
+    # Prax builds with Clang only (its headers use Clang's builtins, such as __is_trivially_destructible, which GCC 15
+    # does not have), as v1's window always did. On by default with Clang and AppleClang, off by default with GCC; asked
+    # for with GCC, the configure stops. CI says which on every leg (-DNEXUS_PRAX_WINDOW=ON or OFF, v2-unified.yml).
+    set(prax_window_default OFF)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(prax_window_default ON)
+    endif()
+    option(NEXUS_PRAX_WINDOW "Build the Prax window layer (app/window_prax), which fetches Prax" ${prax_window_default})
+    if(NEXUS_PRAX_WINDOW AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "NEXUS_PRAX_WINDOW is ON with ${CMAKE_CXX_COMPILER_ID}: Prax builds with Clang only "
+            "(configure with -DNEXUS_PRAX_WINDOW=OFF, or with clang)")
+    endif()
+    if(NEXUS_PRAX_WINDOW)
+        add_subdirectory(window_prax)
+    else()
+        message(STATUS "nexus: the Prax window layer (app/window_prax) is off (NEXUS_PRAX_WINDOW=OFF)")
+    endif()
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
     add_subdirectory(application)
@@ -198,6 +216,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/roster_settings.cpp
         engine/session_facts.h
         engine/session_facts.cpp
+        engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/window_facts.h
         engine/window_record_kinds.h
@@ -206,7 +225,14 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/jobs_store.h
         engine/jobs_store.cpp
         engine/bus_set_aside_notice.h
-        engine/bus_set_aside_notice.cpp)
+        engine/bus_set_aside_notice.cpp
+        engine/reply_image.h
+        engine/reply_image.cpp
+        engine/reply_image_engine.cpp
+        engine/attachment_receive.h
+        engine/attachment_receive.cpp
+        engine/attachment_engine.cpp
+        engine/attachment_send.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -436,6 +462,25 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_surface_test COMMAND app_engine_surface_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(app_engine_surface_test PROPERTIES LABELS "functional" TIMEOUT 30)
 
+        if(UNIX)
+            # Reply images read on real files, symlinks, a FIFO and a device, in the test's own directory.
+            add_executable(app_engine_reply_image_test tests/engine_reply_image_test.cpp)
+            target_link_libraries(app_engine_reply_image_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_reply_image_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_reply_image_test)
+            add_test(NAME app_engine_reply_image_test COMMAND app_engine_reply_image_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_reply_image_test)
+            set_tests_properties(app_engine_reply_image_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+            # Attachments placed in a working directory of the test's own: names, sizes, symlinks on the way,
+            # what is synced, and what is cleaned up after a failure.
+            add_executable(app_engine_attachment_test tests/engine_attachment_test.cpp)
+            target_link_libraries(app_engine_attachment_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_attachment_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_attachment_test)
+            add_test(NAME app_engine_attachment_test COMMAND app_engine_attachment_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_attachment_test)
+            set_tests_properties(app_engine_attachment_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        endif()
         add_executable(app_engine_bridge_test engine/engine_bridge_test.cpp)
         target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
@@ -487,8 +532,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts
-                session_name
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts dashboards
+                session_name reply_image attachment
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
