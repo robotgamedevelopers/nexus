@@ -118,6 +118,7 @@ struct Server {
     bool make_sprint() {
         return eng->grant_capability("rowan", "sprint.coordinate").ok() &&
                verb(*eng, "rowan", R"(["hook",{"role":"coordinator"}])") &&
+               verb(*eng, "rowan", R"(["identity",{"name":"Rowan","email":"rowan@example.org"}])") &&
                verb(*eng, "emma", R"(["hook",{"role":"worker"}])") &&
                verb(*eng, "rowan", R"(["stream add",{"stream":"s1","repo":"example-org/thing","base_sha":")" + kSha + "\"}]") &&
                verb(*eng, "rowan", R"(["stream add",{"stream":"s2","repo":"example-org/thing","base_sha":")" + kSha + "\"}]") &&
