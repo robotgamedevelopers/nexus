@@ -32,6 +32,7 @@ endif()
 
 add_library(nexus_app_sync STATIC
     sync.h
+    reply_image_id.h
     prompt_outbox.h
     prompt_outbox.cpp
     session_cursor.h
@@ -40,6 +41,8 @@ add_library(nexus_app_sync STATIC
     sync_facts.cpp
     session_info.h
     session_info.cpp
+    dashboards.h
+    dashboards.cpp
     wire.h
     wire.cpp
     server_sync.cpp

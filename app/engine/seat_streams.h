@@ -21,8 +21,12 @@ struct SeatStreamLimits {
     std::size_t line_limit = 0;    // a longer request line is passed over and refused
     std::size_t head_bytes = 0;    // kept of a line passed over, to find its id
     std::size_t stop_read_tx = 0;  // a connection with this much unsent is not read until it drains
-    std::size_t conn_tx_cap = 0;   // an answer past this much unsent on its connection is replaced by its error
-    std::size_t budget = 0;        // held bytes of the whole endpoint (unread requests, unsent answers, kept heads)
+    // With this much queued behind the answer now being sent, a further answer is replaced by its error. An answer is
+    // never replaced for its own size, nor for that of the one before it: v1 delivers any, however slowly it is read.
+    std::size_t conn_tx_cap = 0;
+    // Held bytes of the whole endpoint (unread requests, unsent answers, kept heads). At it nothing new is read, and
+    // with this much unsent no request is run: what would add to it waits, and no answer is dropped for it.
+    std::size_t budget = 0;
     std::size_t read_chunk = 0;    // bytes asked of one recv
     std::size_t compact_at = 0;    // consumed bytes at the front of a buffer before it is compacted
     std::uint64_t stall_ms = 0;    // loop time with answers waiting and none taken before the peer is closed
@@ -35,8 +39,8 @@ struct SeatStreamLimits {
     // While the endpoint is at its budget, a connection with more than this unsent runs no more of its requests until
     // it reads (small answers and error lines pass the bounds; this is what bounds them).
     std::size_t at_budget_dispatch_stop = 0;
-    // Loop time a connection whose stream ended waits for its open calls before it is closed and they are cancelled
-    // (a call with no deadline must not hold a gone peer's connection forever).
+    // Loop time a connection whose peer has gone altogether waits for its open calls before it is closed and they are
+    // cancelled. A peer that only ended its own stream is still there to read, and is waited for as v1 does, without end.
     std::uint64_t eof_wait_ms = 0;
 };
 
@@ -67,6 +71,8 @@ public:
     virtual long recv(const SeatStream& s, char* buf, std::size_t cap) = 0;
     // Whether the peer's stream has ended with nothing left to read (a peek: a request waiting is left unread).
     virtual bool at_end(const SeatStream& s) = 0;
+    // Whether the peer has closed the connection altogether: nothing can be sent to it any more.
+    virtual bool gone(const SeatStream& s) = 0;
     // >=0 bytes the peer's side took (0: none now), or kError.
     virtual long send(const SeatStream& s, const char* buf, std::size_t len) = 0;
     // Runs one request line; returns its answer now, or "" with answer_later set when its answer will come through
@@ -95,9 +101,10 @@ struct SeatStream {
     std::string skip_head;         // that request's first head_bytes
     std::string tx;                // answers not yet taken by the peer, from tx_off
     std::size_t tx_off = 0;
+    std::size_t tx_first_end = 0;  // where the answer now being sent ends in tx (tx_off < it while any is unsent)
     std::uint64_t stall_ms = 0;    // loop time with answers waiting and none taken
     std::size_t taken = 0;         // bytes the peer took since the last tick
-    std::uint64_t eof_wait_ms = 0;  // loop time since the stream ended with calls open
+    std::uint64_t eof_wait_ms = 0;  // loop time since the peer had gone with calls open
     std::size_t open_calls = 0;     // requests whose answers come later
     std::size_t reserve_each = 0;   // held for each open call: its answer, if small, always goes through
     bool eof = false;              // the peer's stream ended
@@ -105,6 +112,8 @@ struct SeatStream {
 
     [[nodiscard]] std::size_t pending_rx() const noexcept { return rx.size() - rx_off; }
     [[nodiscard]] std::size_t pending_tx() const noexcept { return tx.size() - tx_off; }
+    // Unsent bytes behind the answer now being sent.
+    [[nodiscard]] std::size_t backlog() const noexcept { return pending_tx() == 0u ? 0u : tx.size() - tx_first_end; }
     [[nodiscard]] std::size_t held() const noexcept {
         return pending_rx() + pending_tx() + skip_head.size() + open_calls * reserve_each;
     }
@@ -124,6 +133,7 @@ public:
     [[nodiscard]] const SeatStreamLimits& limits() const noexcept { return limits_; }
     void set_budget(std::size_t bytes) noexcept { limits_.budget = bytes; }
     [[nodiscard]] std::size_t held() const noexcept { return held_; }
+    [[nodiscard]] std::size_t unsent() const noexcept { return unsent_; }
     [[nodiscard]] std::size_t size() const noexcept { return streams_.size(); }
     [[nodiscard]] bool empty() const noexcept { return streams_.empty(); }
     [[nodiscard]] SeatStream& at(std::size_t i) { return streams_[i]; }
@@ -137,7 +147,7 @@ public:
     std::size_t flush(SeatStreamHost& host, std::size_t i);
     Read read_once(SeatStreamHost& host, std::size_t i);
     Line dispatch_one(SeatStreamHost& host, std::size_t i);
-    void tick(std::size_t i, std::uint64_t gap_ms);
+    void tick(SeatStreamHost& host, std::size_t i, std::uint64_t gap_ms);
     [[nodiscard]] bool closable(std::size_t i) const;
     // A later answer for connection `id` (dropped when it has closed).
     // closes_call: this ends one of its open calls (an answer, or "" when the call was dropped unanswered).
@@ -155,17 +165,27 @@ public:
 
 private:
     void queue_owed(SeatStream& s, const std::string& line);
-    void queue_answer(SeatStreamHost& host, SeatStream& s, std::size_t held_now, std::string_view payload);
+    void queue_answer(SeatStreamHost& host, SeatStream& s, std::string_view payload);
+    static void appended(SeatStream& s, std::size_t pending_before) noexcept;
     void begin_skip(SeatStream& s, bool over_budget);
     void finish_skip(SeatStreamHost& host, SeatStream& s);
     void ingest(SeatStreamHost& host, SeatStream& s, const char* p, std::size_t n);
     void compact_rx(SeatStream& s) const;
     void compact_tx(SeatStream& s) const;
-    void recount(std::size_t before, const SeatStream& s) noexcept { held_ = held_ - before + s.held(); }
+    struct Counted {
+        std::size_t held;
+        std::size_t unsent;
+    };
+    static Counted counted(const SeatStream& s) noexcept { return {s.held(), s.pending_tx()}; }
+    void recount(const Counted& before, const SeatStream& s) noexcept {
+        held_ = held_ - before.held + s.held();
+        unsent_ = unsent_ - before.unsent + s.pending_tx();
+    }
 
     SeatStreamLimits limits_;
     std::vector<SeatStream> streams_;
     std::size_t held_ = 0;
+    std::size_t unsent_ = 0;  // the part of it that is answers not yet taken
     std::size_t run_from_ = 0;  // the connection whose requests run first in the next pass
     std::vector<char> chunk_;
 };

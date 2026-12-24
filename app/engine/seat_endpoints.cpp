@@ -565,13 +565,12 @@ std::string empty_line_reply(std::size_t char_at) {
 }
 
 // The error that stands in for an answer nexus cannot hold for its connection.
-std::string answer_too_large_line(std::string_view answer, std::size_t conn_limit, std::size_t budget) {
+std::string answer_too_large_line(std::string_view answer, std::size_t conn_limit) {
     return rpc_error_line(request_id_json(answer.substr(0, 256u)), -32603,
                           "The answer is " + std::to_string(answer.size()) +
-                              " bytes, more than nexus can hold for this connection now (at most " +
-                              std::to_string(conn_limit) + " bytes of answers not yet read, and " +
-                              std::to_string(budget) +
-                              " for all of this session's connections), so it was not sent; ask for less at a time "
+                              " bytes, and nexus already holds " + std::to_string(conn_limit) +
+                              " bytes or more of earlier answers this connection has not read, so it was not sent; read "
+                              "those, then ask again, or ask for less at a time "
                               "(read a large result in parts, or have it written to a file in your work directory).");
 }
 
@@ -989,6 +988,13 @@ public:
 #endif
     }
 
+    // A send of nothing fails once the peer has closed the connection, and only then: one that has only shut its
+    // writing side can still be sent to.
+    bool gone(const SeatStream& s) override { return send(s, "", 0) == kError; }
+
+    // In small pieces: Linux gives back a Unix socket's room only when a whole send has been read, so with large ones
+    // a peer that reads slowly would look like one that has stopped.
+    static constexpr std::size_t kSendPiece = 4096u;
     long send(const SeatStream& s, const char* buf, std::size_t len) override {
 #if !defined(_WIN32)
         const int flags = MSG_DONTWAIT
@@ -997,7 +1003,7 @@ public:
 #endif
             ;
         for (;;) {
-            const ssize_t n = ::send(s.fd, buf, len, flags);
+            const ssize_t n = ::send(s.fd, buf, std::min(len, kSendPiece), flags);
             if (n >= 0) return static_cast<long>(n);
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
@@ -1053,7 +1059,7 @@ public:
     }
 
     std::string too_large_line(std::string_view answer) override {
-        return answer_too_large_line(answer, kMaxClientTxBufBytes, ep_.streams.limits().budget);
+        return answer_too_large_line(answer, kMaxClientTxBufBytes);
     }
 
 private:

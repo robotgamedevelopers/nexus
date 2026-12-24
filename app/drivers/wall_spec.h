@@ -4,6 +4,7 @@
 #include "status.h"
 
 #include <array>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <optional>
@@ -27,6 +28,8 @@ struct WallOptions {
     bool admin = false;    // --no-sandbox for admin seat (main session)
     bool limited = true;   // --limit cwd for non-admin sessions
     std::string cwd;
+    std::string tmp_dir;
+    std::string own_harness_home;
     std::string memory_dir;
     std::vector<std::string> read_dirs;
     std::vector<std::string> write_dirs;
@@ -57,7 +60,7 @@ struct EagerToolDef {
 };
 
 struct AntigravityRoomConfig {
-    std::string home_dir;       // isolated account home (~/.nexus/server/harness/antigravity/<acct>)
+    std::string home_dir;       // isolated driver home (currently account_home; per-seat migration tracked in L3b)
     std::string project_dir;    // assigned project directory (passed into instructions, NOT chat room)
     std::string instructions;   // committed standing instructions (HEAD^{commit} + MEMORY.md)
     std::string mcp_socket;        // optional MCP socket
@@ -141,7 +144,8 @@ inline constexpr std::uint64_t kGrokMcpOutputBytes = 2u * 64u * 1024u;
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin = false,
-                                                     std::optional<int> claude_token_fd = std::nullopt);
+                                                     std::optional<int> claude_token_fd = std::nullopt,
+                                                     std::string_view wall_tmp_dir = {});
 
 // Validates AI memory dir (matches memory.py / memory.ts): rejects /, home/ancestors, ~/.ssh,
 // ~/.nexus/* except ~/.nexus/server/ais/<AI>/memory, and overlaps with keep_out.
@@ -220,9 +224,15 @@ bool antigravity_use_g1_credits_enabled(std::string_view account_home);
 std::vector<std::string> muse_excluded_tools();
 std::string muse_subagent_instructions();
 Status write_muse_room(std::string_view account_home, bool include_project_tools);
+Status write_grok_room(std::string_view account_home, bool include_project_tools);
 // v1.0.43 (re-f1cfac82): Acquires .session.lock (LOCK_EX | LOCK_NB) and appends + fsyncs
 // subagent.control.status_updated ("closed") for unfinished children before Muse session/resume.
-std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id);
+// The tree and the log are in the AI's own home, so their size is the AI's to choose: `give_up` is asked between
+// steps, and once it answers true nothing is written and none are closed (Muse then resumes with them as it left
+// them). start_driver gives it kMuseSettleBudget; v1 needed none, as it settled in the AI's own driver process.
+std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id,
+                                                       const std::function<bool()>& give_up = {});
+inline constexpr std::chrono::milliseconds kMuseSettleBudget{500};
 
 // Wraps vendor CLI argv with platform process wall (`nexus-sandbox` with `--read-dir`/`--write`/`--deny-write`/
 // `--keep-out`/`--dial-fd` on Linux, `/usr/bin/sandbox-exec` on macOS).
