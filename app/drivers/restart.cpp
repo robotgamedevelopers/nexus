@@ -23,7 +23,6 @@
 
 #include <algorithm>
 #include <ctime>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -128,18 +127,27 @@ Status DriverSessionManager::start_fresh_driver(Runtime& rt, const std::string& 
 }
 
 bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
-    if (!rt.restart || !rt.restart->old_ending || rt.proc) return false;
-    if (!rt.restart->since_ms) rt.restart->since_ms = now_ms;
+    if (rt.start_owed && (rt.proc || !session_is_live(session_id))) rt.start_owed = false;  // started, or closed
+    if (!rt.start_owed) return false;
+    if (!rt.start_owed_since_ms) rt.start_owed_since_ms = now_ms;
+    std::string why;
     if (old_driver_ending(session_id)) {
-        // KILLed at the end of its grace; one the kernel will not let go fails the restart, never a second one beside it.
-        if (now_ms >= *rt.restart->since_ms + kCodexBootStepTimeoutMs)
-            fail_pending_restart(rt.snap.config.ai_name, "the old driver did not end");
-        return true;
+        // KILLed at the end of its grace; one the kernel will not let go fails the start, never a second one beside it.
+        if (now_ms < *rt.start_owed_since_ms + kCodexBootStepTimeoutMs) return true;
+        why = "the old driver did not end";
+    } else if (Status ss = start_fresh_driver(rt, session_id, now_ms); !ss.is_ok()) {
+        why = ss.message();
     }
-    rt.restart->old_ending = false;
-    rt.restart->since_ms.reset();
-    if (Status ss = start_fresh_driver(rt, session_id, now_ms); !ss.is_ok() && rt.restart)
-        fail_pending_restart(rt.snap.config.ai_name, ss.message());
+    rt.start_owed = false;
+    if (why.empty()) return true;
+    if (rt.restart) {
+        fail_pending_restart(rt.snap.config.ai_name, why);
+    } else {
+        rt.snap.last_turn_errored = true;
+        rt.snap.last_error_code = "start_failed";
+        rt.snap.last_error_message = scrub_text(why);
+        (void)persist_session(rt.snap);
+    }
     return true;
 }
 
@@ -281,7 +289,6 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
 
     bool saw_open_turn = false;
     std::vector<std::string> failed;
-    std::set<std::string> ending;
     const auto say_failed = [&](const std::string& sid, const std::string& why) {
         failed.push_back((sids.size() > 1 ? "in session " + sid + ", " : std::string()) + why);
     };
@@ -301,6 +308,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         rt.snap.stopped_by_person = true;
         rt.snap.await_person = false;
         rt.snap.sign_in_held = false;
+        rt.snap.sign_in_at_open = false;
         rt.snap.driver_down = false;
         rt.snap.failed_starts = 0;
         rt.snap.starts_held = false;
@@ -314,7 +322,8 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         }
         poll_reaps(now);
         if (old_driver_ending(sid)) {
-            ending.insert(sid);  // started by the poll that sees it gone (start_after_old_driver)
+            rt.start_owed = true;  // started by the poll that sees it gone (start_after_old_driver)
+            rt.start_owed_since_ms.reset();
         } else if (Status ss = start_fresh_driver(rt, sid, now); !ss.is_ok()) {
             say_failed(sid, ss.message());
         }
@@ -341,7 +350,6 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         for (const std::string& sid : sids) {
             Runtime& rt = sessions_.find(sid)->second;
             rt.restart = Runtime::PendingRestart{};
-            rt.restart->old_ending = ending.count(sid) != 0;
             if (sid != session_id) continue;
             rt.restart->ready_line = ready;
             rt.restart->failed_head = failed_head;

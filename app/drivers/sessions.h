@@ -83,6 +83,9 @@ struct SessionSnapshot {
     std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
+    // The hold came from a session open refused for want of a login: the person's next prompt tries that open again (v2
+    // has no other word yet that the sign-in was done).
+    bool sign_in_at_open = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     // A ready /restart cleared the stop. Mail from other AIs stays held until the person's next prompt.
     bool await_person = false;
@@ -446,12 +449,16 @@ private:
         // Not persisted: a server that ends meanwhile keeps the stop.
         struct PendingRestart {
             bool seen = false;                      // this session's fresh driver was seen alive
-            bool old_ending = false;                // it is started once the old driver has gone
             std::optional<std::uint64_t> since_ms;  // the first poll of it
             std::string ready_line;                 // in the session /restart was typed in: what it is told
             std::string failed_head;
         };
         std::optional<PendingRestart> restart;
+        // A /restart ended this session's driver and owes it a fresh one, started by the poll that sees the old one gone;
+        // since when. Apart from the pending restart: the person's prompt in another tab ends that, not what this tab
+        // is owed. A /stop cancels both.
+        bool start_owed = false;
+        std::optional<std::uint64_t> start_owed_since_ms;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
         std::uint64_t discard_steers_for_turn = 0;

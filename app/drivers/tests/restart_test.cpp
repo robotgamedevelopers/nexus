@@ -666,6 +666,30 @@ void test_the_fresh_driver_waits_for_the_old_one_to_go() {
     CHECK(r.host.spawned_specs().size() == 3);
     CHECK(r.ends.beside == 0);
     CHECK(r.mgr->session("ada")->open_turn != 0);
+
+    // Two tabs: a prompt in one while both old drivers still end ends the restart, not the start the other is owed.
+    Rig two;
+    two.add("a1", "wren");
+    two.add("a2", "wren");
+    CHECK(two.mgr->start_driver("a1").is_ok());
+    CHECK(two.mgr->start_driver("a2").is_ok());
+    two.ends.ignore_term = true;
+    CHECK(two.mgr->restart_driver("a1", 1000).is_ok());
+    CHECK(two.mgr->submit_prompt("a1", "at once", nullptr, false, 1001).is_ok());
+    CHECK(two.host.spawned_specs().size() == 3);
+    CHECK(!two.mgr->session("a2")->driver_alive);
+    CHECK(two.mgr->end_stop_by_person("a2", 1001).is_ok());
+    CHECK(two.mgr->poll_session("a2", 0, 1200).is_ok());
+    CHECK(two.host.spawned_specs().size() == 4);
+    CHECK(two.mgr->session("a2")->driver_alive && !two.mgr->session("a2")->stopped_by_person);
+    // A /stop takes the owed start back.
+    CHECK(two.mgr->restart_driver("a1", 2000).is_ok());
+    CHECK(two.mgr->blank_slate("a1").is_ok());
+    CHECK(two.mgr->blank_slate("a2").is_ok());
+    CHECK(two.mgr->poll_session("a1", 0, 2500).is_ok());
+    CHECK(two.mgr->poll_session("a2", 0, 2500).is_ok());
+    CHECK(two.host.spawned_specs().size() == 4);
+    CHECK(two.mgr->session("a1")->stopped_by_person && two.mgr->session("a2")->stopped_by_person);
     std::printf("  PASS test_the_fresh_driver_waits_for_the_old_one_to_go\n");
 }
 
@@ -718,6 +742,9 @@ void test_restart_of_the_harnesses_that_open_a_session() {
         CHECK(r.mgr->session("ai")->sign_in_held);
         CHECK(r.last_notice("ai").find("the start failed: The harness refused ") != std::string::npos);
         CHECK(r.mgr->session("ai")->stopped_by_person);
+        // The person signed in and prompts: the open is tried again.
+        CHECK(r.mgr->submit_prompt("ai", "signed in now", nullptr, false, 2002).is_ok());
+        CHECK(!r.mgr->session("ai")->sign_in_held && r.mgr->session("ai")->driver_alive);
     }
     std::printf("  PASS test_restart_of_the_harnesses_that_open_a_session\n");
 }
