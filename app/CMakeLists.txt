@@ -448,6 +448,18 @@ if(NEXUS_UNIFIED_ENGINE)
                          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/nexus_engine_import_cli"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/engine_import_cli_test.cmake")
         set_tests_properties(nexus_engine_import_cli PROPERTIES LABELS "functional" TIMEOUT 60)
+        # Row 5.8: the acceptance run's own tools, on the made-up v1: the import holds what a reader of v1's files that
+        # shares no code with the importer counts, a wrong import does not, and a reply and the timers resolve.
+        add_executable(app_engine_import_accept engine/engine_import_accept.cpp)
+        target_link_libraries(app_engine_import_accept PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_accept PRIVATE ${app_warnings})
+        add_test(NAME app_engine_import_accept_test
+                 COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"
+                         "-DACCEPT=$<TARGET_FILE:app_engine_import_accept>"
+                         "-DCOUNT=${CMAKE_CURRENT_SOURCE_DIR}/engine/engine_import_accept.py"
+                         "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_accept_test"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/engine_import_accept_test.cmake")
+        set_tests_properties(app_engine_import_accept_test PROPERTIES LABELS "functional" TIMEOUT 60)
         add_executable(app_engine_surface_test engine/engine_surface_test.cpp)
         target_link_libraries(app_engine_surface_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_surface_test PRIVATE ${app_warnings})

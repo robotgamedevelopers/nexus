@@ -1,0 +1,54 @@
+# Row 5.8: the acceptance run on the made-up v1 (app/migration/tests/importer_v1_fixture.h make_v1_for_gate), as it is
+# run on a copy of a real one.
+#   - the counts and checksums of the import are those of engine_import_accept.py, which reads v1's files itself
+#   - they are not once a note of v1 has changed: the comparison can fail
+#   - released, a reply to an imported message reaches its sender and every wake is sent at its time
+# Run as `cmake -DENGINE=<nexus-engine> -DACCEPT=<app_engine_import_accept> -DCOUNT=<the .py> -DWORK=<a directory>
+#         -P engine_import_accept_test.cmake`.
+cmake_minimum_required(VERSION 3.20)
+find_program(PYTHON3 python3 REQUIRED)
+set(v1 "${WORK}/v1")
+set(to "${WORK}/v2")
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}")
+
+function(run what out)
+    execute_process(COMMAND ${ARGN} RESULT_VARIABLE rc OUTPUT_VARIABLE o ERROR_VARIABLE e)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "engine_import_accept_test: ${what} exited ${rc}: ${o}${e}")
+    endif()
+    set(${out} "${o}" PARENT_SCOPE)
+endfunction()
+
+run("the fixture" ignored "${ACCEPT}" fixture "${v1}")
+run("the import" ignored "${ENGINE}" import --from "${v1}" --to "${to}")
+run("v1's counts" v1_counts "${PYTHON3}" -I "${COUNT}" "${v1}")
+run("the import's counts" v2_counts "${ACCEPT}" counts "${to}")
+if(NOT v1_counts STREQUAL v2_counts)
+    message(FATAL_ERROR "engine_import_accept_test: the counts differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
+endif()
+# The two agree on something: every kind the made-up v1 holds.
+foreach(line "sessions 3 next 4" "entries person 3 bus 2 ai 4 other 2" "messages 2 delivered 1 returned 0 held 1 "
+             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 1 waiting 3 queued 2")
+    string(FIND "${v1_counts}" "${line}" at)
+    if(at EQUAL -1)
+        message(FATAL_ERROR "engine_import_accept_test: no line \"${line}\" in:\n${v1_counts}")
+    endif()
+endforeach()
+
+run("the release" ignored "${ENGINE}" import --release-v1 --from "${v1}" --to "${to}")
+run("the replies and the timers" resolved "${ACCEPT}" resolve "${to}")
+if(NOT resolved MATCHES "replies 1 reached 1\n" OR NOT resolved MATCHES "wakes 2 sent 2 to_no_ai 0\n")
+    message(FATAL_ERROR "engine_import_accept_test: not resolved: ${resolved}")
+endif()
+
+# A v1 with one note's text changed is not what was imported.
+file(READ "${v1}/notes/notes" notes)
+string(REPLACE "Take the ladder back." "Take the ladder down." notes "${notes}")
+file(WRITE "${v1}/notes/notes" "${notes}")
+run("v1's counts again" changed "${PYTHON3}" -I "${COUNT}" "${v1}")
+if(changed STREQUAL v2_counts)
+    message(FATAL_ERROR "engine_import_accept_test: a changed note is not seen")
+endif()
+file(REMOVE_RECURSE "${WORK}")
+message("engine_import_accept_test: the counts agree, a change shows, the reply and the wakes resolve")
