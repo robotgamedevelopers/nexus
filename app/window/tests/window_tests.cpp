@@ -3611,8 +3611,9 @@ void test_command_w_archives_sessions_without_closing_the_ai_tab() {
     CHECK(press(close).action_id == "ask_archive_session");
     CHECK(shell.select_tab(42, 1.0).is_ok());
     CHECK(!shell.archive_question_open());
-    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab);
-    CHECK(shell.tab_strip().find_tab(42) == nullptr);
+    // A terminal closes by the window's own rules (scripts/views/window_rules.star), never by the hand-drawn key.
+    CHECK(press(close).kind == UiActionKind::None);
+    CHECK(shell.tab_strip().find_tab(42) != nullptr);
 
     WindowShell lockable({}, PlatformAuthKind::AppleLocalAuthentication, 10.0, true);
     CHECK(lockable.open_tab(tab).is_ok());
