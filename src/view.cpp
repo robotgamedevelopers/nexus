@@ -7385,7 +7385,13 @@ struct Builder {
                     const auto size = uint32_t(prLayoutNodeText(tree, leaf).size);
                     starts.push_back(offset);
                     walked.push_back(leaf);
-                    if (prLayoutTreeFrameOrder(tree, box) == kPrLayoutFrameNotCreated) { offset += size; return; }
+                    // An edit this round can leave the text shorter than the last layout's leaves: one that starts past
+                    // its end is going away, and has no style to take.
+                    if (prLayoutTreeFrameOrder(tree, box) == kPrLayoutFrameNotCreated ||
+                            offset > prTextEditBufferSize(view.promptBuffer.get())) {
+                        offset += size;
+                        return;
+                    }
                     auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, box));
                     auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
                     font.whiteSpaceCollapse = outer.whiteSpaceCollapse;
