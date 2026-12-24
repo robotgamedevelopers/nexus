@@ -590,6 +590,11 @@ public:
     std::size_t pending_command_count() const;
     CommandCheckpointRange command_checkpoint_range() const;
     void allow_checkpointed_commands(CommandCheckpointRange range);
+    // The record of the window's commands cannot be written (WindowOptions::durable_commands): they go without it, under
+    // a lineage (client_epoch) that no record has, so that a later start from an old one neither takes a command's
+    // number a second time nor runs one twice. False, and to be asked again, while a command the server may have run
+    // under the present lineage is unanswered; it is sent again meanwhile. models/AppUnsentFile.tla.
+    [[nodiscard]] bool leave_checkpoint();
 
     // A shell that already saves rendered state can keep just the command lineage.
     [[nodiscard]] Status save_handover(store::Bytes& out, bool include_replica = true) const;
@@ -605,6 +610,7 @@ private:
         std::string name;
         store::Bytes payload;
         bool sent = false;
+        bool ever_sent = false;   // on this link or one before it, or by the window this one goes on from
     };
 
     struct Watcher {
@@ -677,6 +683,7 @@ private:
     std::uint64_t next_cmd_seq_ = 0;
     std::uint64_t reported_watermark_ = 0;
     CommandCheckpointRange checkpointed_commands_;
+    bool leaving_checkpoint_ = false;   // leave_checkpoint waits for the answers of what was sent
     std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
     std::uint16_t server_minor_ = 0;  // its wire minor, with that major
     bool refused_ = false;            // the server is incompatible: nothing is sent until a new link

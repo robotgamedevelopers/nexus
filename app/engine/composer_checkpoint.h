@@ -10,9 +10,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <system_error>
 #include <thread>
 
 namespace nexus::app::engine {
@@ -92,6 +95,22 @@ public:
         return {};
     }
 
+    const std::string& path() const noexcept { return path_; }
+
+    // A file that load() refused, under another name of its own beside it: never deleted, and never over an earlier one.
+    [[nodiscard]] core::platform::Status set_aside(std::string& now_at) {
+        for (int n = 1; n < 10000; ++n) {
+            const std::string name = path_ + ".unread-" + std::to_string(n);
+            std::error_code error;
+            if (std::filesystem::exists(std::filesystem::symlink_status(name, error))) continue;
+            std::filesystem::rename(path_, name, error);
+            if (error) return {core::platform::Code::os, error.value(), error.message()};
+            now_at = name;
+            return {};
+        }
+        return {core::platform::Code::os, 0, "too many files set aside"};
+    }
+
     // Called before starting the writer, from a checkpoint validated by WindowSync.
     void adopt_persisted_commands(sync::CommandCheckpointRange range) { persisted_commands_ = range; }
 
@@ -113,6 +132,20 @@ public:
     sync::CommandCheckpointRange persisted_commands() {
         std::lock_guard<std::mutex> lock(mu_);
         return persisted_commands_;
+    }
+
+    // The last write failed and none is on its way; `why` in the writer's words. `times`: how many in a row have.
+    bool failing(std::string* why = nullptr, int* times = nullptr) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (writing_ || pending_ || last_write_.ok()) return false;
+        if (why != nullptr) *why = last_write_.what;
+        if (times != nullptr) *times = failures_;
+        return true;
+    }
+
+    bool saved() {
+        std::lock_guard<std::mutex> lock(mu_);
+        return !writing_ && !pending_ && last_write_.ok();
     }
 
     bool retry_due() {
@@ -190,6 +223,7 @@ private:
                 std::lock_guard<std::mutex> lock(mu_);
                 if (status.ok()) persisted_commands_ = snapshot.commands;
                 else retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                failures_ = status.ok() ? 0 : failures_ + 1;
                 last_write_ = std::move(status);
                 writing_ = false;
             }
@@ -204,6 +238,7 @@ private:
     sync::CommandCheckpointRange persisted_commands_;
     core::platform::Status last_write_;
     std::chrono::steady_clock::time_point retry_at_;
+    int failures_ = 0;
     bool writing_ = false;
     bool stopping_ = false;
     std::thread writer_;

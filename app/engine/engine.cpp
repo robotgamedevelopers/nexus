@@ -3111,9 +3111,6 @@ sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, 
     if (!open_ || !win_sync_ || awaiting_window_handover_) {
         return sync::Status::make(sync::Code::Closed, "window disconnected");
     }
-    if (checkpoint_blocked_) {
-        return sync::Status::make(sync::Code::Refused, "composer checkpoint could not be read");
-    }
     if (sid.empty() || sid.size() > sync::kMaxPromptSessionIdBytes ||
         prompt.empty() || prompt.size() > sync::kMaxPromptBytes) {
         return sync::Status::make(sync::Code::Refused, "invalid session or prompt length");
@@ -3129,9 +3126,6 @@ static constexpr std::size_t kMaxSessionAiBytes = 255;
 sync::Status UnifiedWindowEngine::create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq) {
     if (!open_ || !win_sync_ || awaiting_window_handover_) {
         return sync::Status::make(sync::Code::Closed, "window disconnected");
-    }
-    if (checkpoint_blocked_) {
-        return sync::Status::make(sync::Code::Refused, "composer checkpoint could not be read");
     }
     if (ai.empty() || ai.size() > kMaxSessionAiBytes)
         return sync::Status::make(sync::Code::Refused, "invalid AI name length");
@@ -5294,14 +5288,15 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     if (open_) return Status{};
     std::unique_ptr<sync::WindowSync> pending;
     awaiting_window_handover_ = await_handover;
-    if (sync_transport != nullptr) {
+    const auto new_sync = [&] {
         sync::WindowOptions wopts;
         wopts.client_id = cfg_.sync_client_id;
         wopts.view = transcript_view(shell_);
         wopts.history_on_request = true;
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
-    }
+    };
+    if (sync_transport != nullptr) new_sync();
 
     // The client's home, where the window keeps what is this installation's alone: beside its other files.
     const std::string& kept_beside =
@@ -5314,29 +5309,37 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         auto checkpoint = std::make_unique<ComposerCheckpoint>(cfg_.composer_checkpoint_path);
         ComposerCheckpoint::Snapshot saved;
         auto status = checkpoint->load(saved);
-        if (status.ok() && !await_handover && !saved.command_recovery.empty()) {
-            if (pending) {
-                store::Reader reader(saved.command_recovery);
-                status = restore_command_recovery(*pending, reader);
-            } else {
-                status = {Code::invalid, 0, "composer checkpoint requires a sync transport"};
+        if (status.ok() && !await_handover && !saved.command_recovery.empty() && pending) {
+            store::Reader reader(saved.command_recovery);
+            status = restore_command_recovery(*pending, reader);
+            if (!status.ok()) new_sync();   // half restored; the text beside it was read whole, and stays
+        }
+        // The file has commands and there is no server to send them to: it stays as it is.
+        bool usable = pending || saved.command_recovery.empty();
+        if (!status.ok()) {
+            // What cannot be read is set aside and the window goes on: v1.0.80 warns and goes on too (src/client_home_keep.cpp:147).
+            std::fprintf(stderr, "nexus window: composer checkpoint: %s: %s\n", checkpoint->path().c_str(), status.what.c_str());
+            std::string now_at;
+            const auto moved = checkpoint->set_aside(now_at);
+            usable = moved.ok();
+            if (!usable) std::fprintf(stderr, "nexus window: composer checkpoint: not set aside: %s\n", moved.what.c_str());
+            window_notices_.push_back(usable
+                ? std::pair{std::string("unsent_set_aside_text"), "[" + jl::json_escape(now_at) + "]"}
+                : std::pair{std::string("unsent_unreadable_text"), "[" + jl::json_escape(checkpoint->path()) + "]"});
+        }
+        if (!await_handover) {
+            shell_.restore_composer_drafts(std::move(saved.drafts));
+            // What could be read of a file set aside is written again, under its own name, by the first save.
+            if (status.ok()) checkpoint_revision_ = shell_.composer_revision();
+            if (pending && usable) {
+                if (status.ok()) checkpoint_commands_ = pending->command_checkpoint_range();
+                checkpoint->adopt_persisted_commands(checkpoint_commands_);
+                pending->allow_checkpointed_commands(checkpoint_commands_);
             }
         }
-        if (status.ok()) {
-            if (!await_handover) {
-                shell_.restore_composer_drafts(std::move(saved.drafts));
-                checkpoint_revision_ = shell_.composer_revision();
-                if (pending) {
-                    checkpoint_commands_ = pending->command_checkpoint_range();
-                    checkpoint->adopt_persisted_commands(checkpoint_commands_);
-                    pending->allow_checkpointed_commands(checkpoint_commands_);
-                }
-            }
-            composer_checkpoint_ = std::move(checkpoint);
-        } else {
-            checkpoint_blocked_ = true;
-            std::fprintf(stderr, "nexus window: composer checkpoint: %s\n", status.what.c_str());
-        }
+        if (usable) composer_checkpoint_ = std::move(checkpoint);
+        // Without a file nothing is gated by one. (A window that goes on from another asks once it has its commands.)
+        else if (pending && !await_handover) (void)pending->leave_checkpoint();
     }
 
     // Cold launch and live replacement must advertise the restored lineage first.
@@ -5849,7 +5852,8 @@ void UnifiedWindowEngine::checkpoint_composers() {
         !composer_checkpoint_->retry_due()) return;
 
     ComposerCheckpoint::Snapshot snapshot{kept_drafts(), {}, commands};
-    if (commands.last_sequence != 0) {
+    // Commands that were let go unkept are in no file: one that begins again finds none, and starts a lineage of its own.
+    if (commands.last_sequence != 0 && !commands_unkept_) {
         if (const auto status = save_command_recovery(*win_sync_, snapshot.command_recovery); !status.ok()) {
             std::fprintf(stderr, "nexus window: composer checkpoint: %s\n", status.what.c_str());
             return;
@@ -5866,11 +5870,46 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
     return {};
 }
 
+// A command goes once the file has it, so that the next window knows its number and whether it was answered. Where the
+// file cannot be written, or there is none, a command does not wait for it (v1.0.80 sends whatever its store says,
+// src/frame_host.cpp:101): from then on this run's commands are in no file, under a lineage of their own.
+void UnifiedWindowEngine::gate_commands() {
+    if (commands_unkept_ || cfg_.composer_checkpoint_path.empty()) return;
+    if (!composer_checkpoint_) {
+        commands_unkept_ = win_sync_->leave_checkpoint();
+        return;
+    }
+    const auto kept = composer_checkpoint_->persisted_commands();
+    win_sync_->allow_checkpointed_commands(kept);
+    if (composer_checkpoint_->failing() && win_sync_->command_checkpoint_range().last_sequence > kept.last_sequence) {
+        commands_unkept_ = win_sync_->leave_checkpoint();
+    }
+}
+
+// What the window has to say of itself, in the conversation shown, once there is one.
+void UnifiedWindowEngine::say_window_notices() {
+    std::string why;
+    int times = 0;
+    const bool failing = composer_checkpoint_ && composer_checkpoint_->failing(&why, &times);
+    // Said once for as long as it lasts: when it holds a command up, or did not pass by itself.
+    if (failing && !said_not_kept_ && (commands_unkept_ || times > 1)) {
+        said_not_kept_ = true;
+        window_notices_.emplace_back("unsent_not_kept_text", "[" + jl::json_escape(composer_checkpoint_->path()) + "," +
+                                                                 jl::json_escape(why) + "]");
+    } else if (composer_checkpoint_ && composer_checkpoint_->saved()) {
+        said_not_kept_ = false;
+    }
+    const auto sid = window_notices_.empty() ? 0 : shown_session();
+    if (sid == 0) return;
+    for (const auto& [fn, args] : std::exchange(window_notices_, {})) {
+        shell_.append_session_command_notice(sid, view_words("scripts/views/unsent_words.star", fn.c_str(), args));
+    }
+}
+
 sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (!win_sync_ || awaiting_window_handover_) return sync::Status::ok();
-    if (composer_checkpoint_) {
-        win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
-    }
+    gate_commands();
+    say_window_notices();
     win_sync_->set_transcript_view(transcript_view(shell_));
     // Every session a tab shows is held whole, its newest entries first (v1 src/frame_host.cpp:898).
     for (const auto& tab : shell_.tab_strip().tabs()) {
@@ -6132,7 +6171,13 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
 Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     checkpoint_roster_selection();
     apply_draft_submission_results();
-    if (const auto status = flush_composer_checkpoint(); !status.ok()) return status;
+    if (const auto status = flush_composer_checkpoint(); !status.ok() && win_sync_) {
+        // The handover has all the file would. Only a command that waits for the file, behind one the server may have
+        // run, cannot be handed on: the next window could not tell the two apart.
+        gate_commands();
+        if (!commands_unkept_ && win_sync_->command_checkpoint_range().last_sequence >
+                                     composer_checkpoint_->persisted_commands().last_sequence) return status;
+    }
     sounds_->settle();      // the next window reads what /quiet was last told
 
     // A message whose files are still going is not sent, nor what waits for it: the next window has them in its prompt.

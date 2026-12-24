@@ -679,7 +679,11 @@ private:
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
     sync::CommandCheckpointRange checkpoint_commands_;
-    bool checkpoint_blocked_ = false;
+    void gate_commands();
+    void say_window_notices();
+    bool commands_unkept_ = false;     // this run's commands go without the file (gate_commands)
+    bool said_not_kept_ = false;
+    std::vector<std::pair<std::string, std::string>> window_notices_;   // unsent_words.star's function, and its arguments
     bool awaiting_window_handover_ = false;
     window::SentPrompts sent_prompts_;
     // prompt_keys.cpp
