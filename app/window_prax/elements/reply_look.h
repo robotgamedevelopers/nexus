@@ -70,7 +70,8 @@ struct ReplyLook {
         PrColor selected{}, flash{};       // over it while a selection holds it, and as it is copied
         // The words of its place while there is no picture: {alt}, {path}, {image}, {count}, {reason}, {status}.
         std::string named, more, no_session, waiting, not_shown, undecodable;
-        // Why the server refused one, by its code (scripts/views/reply_images.star): {path}, {detail}. A code that is
+        // Why the server refused one, by its code (scripts/views/reply_images.star): {path}, {detail}, and
+        // {width} and {height} of a detail that is an extent. A code that is
         // not here is worded as "".
         std::map<std::string, std::string> refusals;
     } image;

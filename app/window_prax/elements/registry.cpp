@@ -5,6 +5,7 @@
 #include "element.h"
 #include "label.h"
 #include "legacy.h"
+#include "reply.h"
 #include "tab_strip.h"
 #include "transcript.h"
 #include "text_field.h"
@@ -33,6 +34,7 @@ constexpr Kind kKinds[] = {
     {"transcript", make_transcript},
     {"text_field", make_text_field},
     {"legacy", make_legacy},
+    {"reply", make_reply},
 };
 
 }  // namespace

@@ -3,7 +3,7 @@
 // not trusted: the session must be one this window may show, and the file is read only from that
 // session's project directory, without the home's login folders, the session's keep-out directories, its
 // account's home, the server's state, or another AI's directory inside it (app/engine/reply_image.h).
-// The read runs as an async job, off the engine's loop; it ends in put_blob or refuse_blob.
+// The read runs as an async job, off the engine's loop; it ends in answer_blob or refuse_blob.
 #include "app/engine/engine.h"
 #include "app/engine/reply_image.h"
 #include "reply_image_id.h"
@@ -94,7 +94,7 @@ sync::ServerSync::BlobResolution UnifiedServerEngine::resolve_window_blob(const 
     spec.on_reply = [this, blob_id, read](std::string outcome) {
         if (!server_sync_) return;
         if (outcome == "ok" && read->ok) {
-            (void)server_sync_->put_blob(blob_id, store::ByteSpan(read->bytes));
+            (void)server_sync_->answer_blob(blob_id, store::ByteSpan(read->bytes));
             return;
         }
         // The reason on the wire: the code, then a space and its detail when it has one (a size, an extent,

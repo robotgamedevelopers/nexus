@@ -61,7 +61,7 @@ bool WindowHost::call(const Context& c, const char* fn, const std::string& args,
 
 bool WindowHost::refresh(const Context& c, std::string& error) {
     const bool locked = !c.shell.client_lock().draws_content();
-    facts_.set_source(c.sync, locked);
+    facts_.set_source(c.sync, locked, &c.shell);
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
     const auto* front = c.shell.tab_strip().active_tab();

@@ -8,6 +8,7 @@
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
 #include "app/sync/transcript_log.h"
+#include "app/window/window_shell.h"
 
 #include <cstdint>
 #include <map>
@@ -20,8 +21,9 @@ namespace nexus::app::engine {
 
 class WindowFactsReader final : public WindowFacts {
 public:
-    // The replica to read (null: none yet) and whether the window is locked, set before each frame and each input.
-    void set_source(const sync::WindowSync* sync, bool locked);
+    // The replica to read (null: none yet), whether the window is locked, and the shell whose image cache asks the
+    // server for what a reply names; set before each frame and each input.
+    void set_source(const sync::WindowSync* sync, bool locked, window::WindowShell* shell = nullptr);
 
     std::uint64_t version(std::string_view kind, std::string_view key) const override;
     bool record(std::string_view kind, std::string_view key, const BytesFn& read) const override;
@@ -33,6 +35,7 @@ public:
     // What an element handed over under `id`, or null; and letting all of it go.
     const WindowClip* clip(const std::string& id) const;
     void forget_clips() const { clips_.clear(); }
+    ReplyImageFacts reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
 
 private:
     struct Decoded {
@@ -46,6 +49,7 @@ private:
     const sync::WindowSync* sync_ = nullptr;
     bool locked_ = false;
     mutable std::map<std::string, WindowClip> clips_;
+    window::WindowShell* shell_ = nullptr;   // null: locked, or none
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
 };
 

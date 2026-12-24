@@ -1,18 +1,20 @@
 #include "app/engine/window_facts_reader.h"
 
 #include "app/sync/prompt_outbox.h"
+#include "app/sync/reply_image_id.h"
 
 #include <utility>
 
 namespace nexus::app::engine {
 
-void WindowFactsReader::set_source(const sync::WindowSync* sync, bool locked) {
+void WindowFactsReader::set_source(const sync::WindowSync* sync, bool locked, window::WindowShell* shell) {
     const auto* next = locked ? nullptr : sync;
     if (next != sync_) {
         transcripts_.clear();
         clips_.clear();
     }
     sync_ = next;
+    shell_ = locked ? nullptr : shell;
     locked_ = locked;
     if (locked) clips_.clear();
 }
@@ -112,6 +114,26 @@ void WindowFactsReader::hand_over(const std::string& id, WindowClip clip) const 
 const WindowClip* WindowFactsReader::clip(const std::string& id) const {
     const auto found = clips_.find(id);
     return found == clips_.end() ? nullptr : &found->second;
+}
+
+ReplyImageFacts WindowFactsReader::reply_image(std::uint64_t session_id, std::string_view path,
+                                               std::string_view alt) const {
+    ReplyImageFacts out;
+    if (shell_ == nullptr || sync_ == nullptr || session_id == 0) return out;
+    const std::string blob_id = sync::reply_image_blob_id(session_id, path);
+    const auto& slot = shell_->want_reply_image(blob_id, std::string(path), std::string(alt));
+    if (slot.state == window::ReplyImageState::Refused) {
+        out.state = ReplyImageFacts::State::Refused;
+        out.refusal = slot.refusal_reason;
+    } else if (slot.state == window::ReplyImageState::Shown) {
+        out.state = ReplyImageFacts::State::Shown;
+        out.data = slot.original_bytes.data();
+        out.size = slot.original_bytes.size();
+        out.version = slot.version;
+        out.width_px = slot.header.width_px;
+        out.height_px = slot.header.height_px;
+    }
+    return out;
 }
 
 }  // namespace nexus::app::engine

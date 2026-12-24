@@ -230,6 +230,10 @@ public:
     const ClientLock& client_lock() const noexcept { return lock_; }
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
+    // The slot of an image a reply names, as a frame that draws it asks for it: a new one is fetched on the next sync.
+    const ReplyImageSlot& want_reply_image(const std::string& blob_id, std::string path, std::string alt) {
+        return images_.want(blob_id, std::move(path), blob_id, std::move(alt), frame_counter_);
+    }
     UiAudioEngine& audio() noexcept { return audio_; }
     const UiAudioEngine& audio() const noexcept { return audio_; }
     WidgetRenderer& renderer() noexcept { return renderer_; }
