@@ -54,6 +54,8 @@ if [ -f "$build/.nexus-ci-runner" ] && [ "$(cat "$build/.nexus-ci-runner")" != "
   echo "::error::$build belongs to runner $(cat "$build/.nexus-ci-runner"), not $RUNNER_NAME" >&2
   exit 1
 fi
+foreign=0
+if [ "$build/.nexus-ci-runner" -nt "$build/.nexus-ci-times" ]; then foreign=1; fi
 echo "$RUNNER_NAME" > "$build/.nexus-ci-runner"
 # One build directory per job name, kept: the other names' directories unused for NEXUS_BUILD_KEEP_DAYS (2) go.
 bash "$here/build-prune.sh" "$RUNNER_WORKSPACE/v2-build" "$name"
@@ -83,7 +85,14 @@ if [ "$(uname -s)" = Darwin ]; then
     esac
   done
 fi
-# Before any build in this directory; stdout is eval'd, so what it says goes to the step's log.
+# Before any build in this directory; stdout is eval'd, so what it says goes to the step's log. A branch whose copy of
+# this script is from before 2026-12-24 builds here too and writes no record: its objects can be newer than the times
+# the record would give back. It does write .nexus-ci-runner, as every job does before its record; so when that file, as
+# this job found it, is newer than the record, the record is dropped and every source is new.
+if [ "$foreign" = 1 ]; then
+  echo "v2-build-env.sh: a job that keeps no source times built in $build last; its record is dropped" >&2
+  rm -f "$build/.nexus-ci-times"
+fi
 bash "$here/source-times.sh" own "$build/.nexus-ci-times" >&2
 vars=(
   "V2_BUILD=$build"

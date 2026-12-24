@@ -6,7 +6,7 @@
 # had seen them with, older than app-edges' objects; app-edges next built v2, found a changed header older than those
 # objects, and kept them. Here A is app-edges' directory (made by v2-build-env.sh) and B the fleet-build job's.
 #
-# No real time decides a case: `date` is a stand-in that gives the planted time, and the build is a stand-in that copies
+# No real time decides what is built: `date` is a stand-in that gives the planted time, and the build is a stand-in that copies
 # header.h to out when header.h is newer, as ninja decides, stamping out with the time it is given.
 set -uo pipefail
 github=$(cd "$(dirname "$0")/../../.github" && pwd)
@@ -70,6 +70,21 @@ job_a 202601010800.00 "$github"
 if [ "$(wc -l < "$work/case/builds")" = "$before" ]; then echo "nothing changed: no rebuild, as planted"
 else fail "nothing changed, and A built again"; fi
 
+# A branch whose script keeps no source times builds in the same directory between two jobs of this one: its object is
+# newer than the time the record holds for v2's header, so the record must not be trusted.
+incident "$github"
+checkout branch 202601010700.00
+sed -e '/source-times\.sh" own/d' -e 's/\$foreign" = 1/$foreign" = never/' "$github/v2-build-env.sh" > "$work/older.sh"
+mkdir -p "$work/older" && cp -R "$github/." "$work/older" && cp "$work/older.sh" "$work/older/v2-build-env.sh"
+sleep 1                                 # the marker files' own times are real; one file system second apart
+job_a 202601010800.00 "$work/older"
+if [ "$holds" != branch ]; then fail "the older script's job did not build the branch: A holds '$holds'"; fi
+checkout v2 202601010900.00
+own_b 202601011000.00
+job_a 202601011100.00 "$github"
+if [ "$holds" = v2 ]; then echo "after a job that keeps no source times: rebuilt, as planted"
+else fail "after a job that keeps no source times, A holds '$holds': its object was kept"; fi
+
 # Reversed witness: the script without its source times leaves the stale object, as on the runner.
 cp -R "$github" "$work/without"
 sed '/source-times\.sh" own/d' "$github/v2-build-env.sh" > "$work/without/v2-build-env.sh"
@@ -79,6 +94,9 @@ if [ "$holds" = branch ]; then echo "without source-times.sh own: the stale obje
 else fail "the witness: A holds '$holds'; the case no longer reproduces the stale build"; fi
 
 # The Windows side cannot run here; it must make the same call.
-grep -q 'source-times\.sh own' <(grep '^& \$bash' "$github/v2-build-dir.ps1") || fail "v2-build-dir.ps1 does not call source-times.sh own"
+grep -q '^& \$bash .github/source-times\.sh own' "$github/windows-source-times.ps1" || fail "windows-source-times.ps1 does not call source-times.sh own"
+for f in v2-build-dir.ps1 workflows/game-views.yml; do
+  grep -Eq '^ *& .*windows-source-times\.ps1"? -Dir' "$github/$f" || fail "$f does not call windows-source-times.ps1"
+done
 
 exit "$bad"
