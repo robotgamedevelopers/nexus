@@ -1075,6 +1075,7 @@ engine::AsyncJobSpec make_mail_job(std::shared_ptr<const MailClient> client, std
         job->answer = client->run(job->ai, job->account, job->req, cancel);
         return std::string("ok");
     };
+    spec.holds_descriptor = true;  // its socket, for as long as it runs
     spec.on_reply = [job, answer](std::string kind) {
         if (kind == "ok") {
             (*answer)(std::move(job->answer));
