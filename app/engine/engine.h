@@ -16,6 +16,7 @@
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -52,6 +53,9 @@ namespace nexus::core::window { struct TextCaret; }
 namespace nexus::app::store { class Reader; }
 
 namespace nexus::app::engine {
+
+class SecretService;
+class WindowSecrets;
 
 // The server GUID every install shipped with before per-install server ids existed (row 3.2).
 // EngineConfig keeps it as its default value for source compatibility, but the engine treats it
@@ -130,7 +134,16 @@ struct EngineConfig {
     std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
+    // A Claude driver is started with the login the vault holds for its account. False until that is built (roadmap
+    // t-sp-sign-in): app/engine/secret_service.h.
+    bool login_reaches_drivers = false;
     std::string roster_selection_path;
+    // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
+    // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
+    std::shared_ptr<WindowPainter> window_painter;
+    // Opens an address in the system's browser, for a sign-in's page (app/engine/window_secrets.h); false when it could
+    // not. Unset: no page is opened, and the person is told.
+    std::function<bool(const std::string& url)> open_url;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -349,7 +362,11 @@ public:
     [[nodiscard]] core::platform::Status drain_for_upgrade(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
+    // Secrets and sign-ins (app/engine/secret_service.h); null before open and after close.
+    SecretService* secrets() noexcept { return secrets_.get(); }
+
 private:
+    std::unique_ptr<SecretService> secrets_;
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
@@ -518,6 +535,8 @@ public:
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // Secrets and sign-ins (app/engine/window_secrets.h); null with no sync transport.
+    WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
@@ -583,6 +602,7 @@ private:
         std::optional<TakenDraft> took_draft;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    std::string window_paint_error_;   // the window painter's last failure, said on stderr when it changes
     struct DraftUploadFile {
         std::string marker;
         std::string name;
@@ -603,6 +623,11 @@ private:
     void send_composed_draft(std::uint64_t session_id, TakenDraft taken, const std::string& text);
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    std::unique_ptr<WindowSecrets> secrets_;
+    // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
+    void open_window_secrets(sync::ChannelTransport& transport);
+    void show_secret_ask();
+    std::uint64_t shown_secret_ = 0;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
@@ -617,6 +642,7 @@ private:
     std::string unnamed_session_;
     std::optional<std::uint64_t> ui_layer_version_;
     std::uint32_t canvas_rgba_ = 0x13161bffu;
+    std::uint64_t input_frame_seq_ = 0;   // the last frame's sequence: input is stamped with its injected time
 };
 
 // Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.

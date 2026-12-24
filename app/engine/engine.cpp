@@ -7,9 +7,12 @@
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/muse_stuck_line.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/secret_service.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_band.h"
+#include "app/engine/window_secrets.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -2191,6 +2194,21 @@ Status UnifiedServerEngine::open_components(
     (void)announce_failed_login_seeds();
 
     (void)announce_bus_set_aside();
+    secrets_ = std::make_unique<SecretService>(
+        SecretService::Env{store_.get(), vault_.get(), drivers_.get(),
+                           [this](const std::string& fn, const std::string& args) -> std::optional<std::string> {
+                               const auto said = starlark_->call("scripts/views/secret_words.star", fn, args);
+                               starlark::detail::JsonValue value;
+                               std::string why;
+                               if (!said.ok || !starlark::detail::parse_json(said.result_json, value, why) ||
+                                   value.as_string() == nullptr) {
+                                   return std::nullopt;
+                               }
+                               return *value.as_string();
+                           },
+                           [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; },
+                           {}, {}, cfg_.login_reaches_drivers},
+        cfg_.state_dir);
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
@@ -2862,6 +2880,7 @@ void UnifiedServerEngine::close() {
         async_conn_sessions_.clear();
     }
     stop_sync_channel();
+    secrets_.reset();
     broker_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
@@ -3392,6 +3411,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+            if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
                     if (const auto* post_sess = drivers_->session(row.session_id)) {
@@ -3561,6 +3581,8 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
         return !expose || expose(kind);
     };
     active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
+    // A listener for one conversation's text alone (text_session) is given no secret's card and no sign-in.
+    const bool whole_window = options.text_session.empty();
     server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
     server_sync_->set_active_connection(active_sync_conn_id_);
     server_sync_->set_blob_resolver([this](const std::string& blob_id) { return resolve_window_blob(blob_id); });
@@ -3581,10 +3603,12 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
         stop_sync_channel();
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
+    if (secrets_ && whole_window) secrets_->attach(transport);
     return Status{};
 }
 
 void UnifiedServerEngine::stop_sync_channel() {
+    if (secrets_) secrets_->detach();
     if (server_sync_) {
         if (active_sync_conn_id_ != 0) {
             server_sync_->unbind_connection(active_sync_conn_id_);
@@ -3596,6 +3620,7 @@ void UnifiedServerEngine::stop_sync_channel() {
 }
 
 std::size_t UnifiedServerEngine::tick_bus() {
+    if (secrets_) secrets_->tick();
     if (!bus_) return 0;
     if (drivers_) {
         if (const auto provisioned = provision_window_sessions(); !provisioned.is_ok()) {
@@ -5211,6 +5236,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
     }
     win_sync_ = std::move(pending);
+    if (sync_transport != nullptr) open_window_secrets(*sync_transport);
     open_ = true;
     return Status{};
 }
@@ -5434,6 +5460,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
         width_points,
         height_points);
 
+    input_frame_seq_ = frame_seq;
     const auto animation = cfg_.frame_time_override
         ? animation_clock_.sample(cfg_.frame_time_override(frame_seq))
         : animation_clock_.sample();
@@ -5558,6 +5585,25 @@ Status UnifiedWindowEngine::render_surface_rgba(
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
+    if (cfg_.window_painter && starlark_) {
+        // The Prax window draws the header over the hand-drawn one (row 4.3, part 2; app/engine/window_band.h).
+        // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
+        const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+        const double paint_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+        std::string paint_error;
+        const bool drew = paint_window_band(*cfg_.window_painter, shell_, *starlark_, win_sync_.get(),
+                                            starlark_last_error(), paint_s, width_px, height_px, scale, out_rgba,
+                                            paint_error);
+        if (paint_error != window_paint_error_) {   // said once, not on every frame it lasts
+            if (!paint_error.empty()) {
+                std::fprintf(stderr, "nexus window: %s: %s\n",
+                             drew ? "the header's script failed, the last good header is shown"
+                                  : "the Prax window drew nothing",
+                             paint_error.c_str());
+            }
+            window_paint_error_ = paint_error;
+        }
+    }
     return Status{};
 }
 
@@ -5666,6 +5712,10 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
     const auto status = win_sync_->tick();
+    if (secrets_) {
+        secrets_->tick();
+        show_secret_ask();
+    }
     advance_draft_uploads();
     apply_draft_submission_results();
     checkpoint_composers();
@@ -5674,8 +5724,16 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
-    const double now_sec =
-        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
+    // (frame_time_override), so a desktop test holds one time for paint and input alike.
+    const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
+                                                   : AnimationClock::Clock::now();
+    const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
+    if (cfg_.window_painter && (route_window_band_pointer(*cfg_.window_painter, shell_, input, now_sec) ||
+                                route_window_band_key(*cfg_.window_painter, shell_, input, now_sec))) {
+        checkpoint_roster_selection();
+        return;
+    }
     switch (input.kind) {
     case InputKind::pointer_down:
         if (input.button == 0) {
@@ -5893,7 +5951,7 @@ public:
 
     static bool handles(const core::interface::Channel& ch) {
         return ch.name == wire_name(sync::kChannelState) || ch.name == wire_name(sync::kChannelCmd) ||
-               ch.name == wire_name(sync::kChannelBlob);
+               ch.name == wire_name(sync::kChannelBlob) || ch.name == wire_name(signin::kPrivateChannel);
     }
 
     Status accept(const core::interface::Channel& ch) {
@@ -5969,6 +6027,7 @@ private:
         if (name == "app.pair.sync.state") return 256;
         if (name == "app.pair.sync.cmd") return 257;
         if (name == "app.pair.sync.blob") return 258;
+        if (name == "app.pair.sync.private") return 259;
         return 0;
     }
 

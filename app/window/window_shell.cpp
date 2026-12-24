@@ -591,15 +591,17 @@ Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
                                          std::string ai_name,
                                          std::string account,
                                          std::string key_name,
-                                         std::string request_id) {
+                                         std::string request_id,
+                                         std::string line) {
     const TabState* tab = tabs_.find_tab(tab_id);
-    if (tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
-    if (tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
+    if (tab_id != 0 && tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
+    if (tab_id != 0 && tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
     if (!secrets_.is_open()) {
         pre_secret_focus_id_ = renderer_.focused_widget_id();
     }
     Status s = secrets_.open_ai_vault_prompt(
-        tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id));
+        tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id),
+        std::move(line));
     if (!s.is_ok()) return s;
     refresh_secret_overlay();
     return Status::ok();
@@ -720,7 +722,7 @@ bool WindowShell::is_prompt_suppressed() const noexcept {
     if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
         return true;
     }
-    const WidgetTree& active_tree = (secrets_.is_open() && secrets_.card().tab_id == tabs_.active_tab_id())
+    const WidgetTree& active_tree = (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id()))
                                         ? overlay_tree_
                                         : live_tree_;
     return renderer_.has_open_menu_or_popup(active_tree);
@@ -1198,6 +1200,32 @@ UiAction WindowShell::click_native_tab(float px, float py, double now_sec) {
         if (!select_tab(tab->tab_id, now_sec).is_ok()) return {};
         return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "tab.select", 0};
     }
+    return click_active_tab(now_sec);
+}
+
+bool WindowShell::tab_header_input_clear() const noexcept {
+    const bool secret_on_active = secrets_.is_open() &&
+                                  (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
+    return lock_.draws_content() && !secret_on_active && !archive_question_open() &&
+           active_tab_menu() == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_);
+}
+
+bool WindowShell::header_input(double now_sec, HeaderInput what) {
+    if (what == HeaderInput::Passing) {
+        lock_.tick(now_sec);
+        return lock_.draws_content();
+    }
+    if (lock_.draws_content() && lock_.input(now_sec)) return true;
+    if (what == HeaderInput::Press) {
+        pending_archive_.reset();
+        (void)request_unlock(now_sec);
+    }
+    return false;
+}
+
+UiAction WindowShell::click_active_tab(double now_sec) {
+    (void)now_sec;
+    const auto active = tabs_.active_tab_id();
     const auto* ids = tab_sessions(active);
     if (form_factor_ == FormFactor::Desktop && ids && ids->size() >= 2 &&
         open_tab_menu(active, TabMenuKind::SessionMenu).is_ok()) {
@@ -1282,6 +1310,11 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     painted_transcript_session_ = !secret_on_active && !frame.content_blanked && transcript != nullptr
                                       ? tab->session_id
                                       : 0;
+    // The header is shown and nothing covers it: no lock screen, no blanked content, no secret dialog, no question
+    // scrim. Whether the hand-drawn strip would show (show_tab_strip) is not asked: the game says what the header is.
+    // A menu or popup keeps it shown; input is gated live (tab_header_input_clear).
+    tab_header_shown_ = show_native_tabs && lock_.draws_content() && !frame.locked && !frame.content_blanked &&
+                        !secret_on_active && !question;
     return frame;
 }
 
@@ -1474,6 +1507,12 @@ std::uint64_t WindowShell::focused_composer_session() const noexcept {
 bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
     clear_composing_text();
     if (text.empty() || !lock_.input(now_sec)) return false;
+    if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
+        // Typed or pasted, it is the dialog's alone, and goes nowhere else whatever of it the dialog refuses.
+        (void)secrets_.insert_text(text);
+        refresh_secret_overlay();
+        return true;
+    }
     if (insert_transcript_find_text(text)) return true;
     const auto sid = focused_composer_session();
     if (sid == 0) return false;
