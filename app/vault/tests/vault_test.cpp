@@ -872,7 +872,6 @@ void test_stream_redactor_random_against_the_whole_text() {
     };
     const std::vector<std::string> values = {"p@ss!word-one", "correct horse battery", "battery staple", "7Q7x7Q7",
                                              "\n\x01line-key", "e\n\x02key", " q\x03key", "one\ntwo\nthree", "word-one more"};
-    // "Bearer" with no space after it: "Bearer /Bearer <token>" has "/Bearer" for its token, whole or cut.
     const std::vector<std::string> lures = {"-----BEGIN ", "-----", "--", "Bearer", "basic", "https://", "://", "eyJ", "sk-ant-",
                                             "p@ss!", "correct horse", "7Q7x", "\\", "\\r", "\r", "one\ntwo\n", "AKIA", "M", "-----END "};
     const std::vector<std::string> seps = {" ", "\n", "\"", "\\n", ", ", "=", "/", "(", "\r\n"};
@@ -913,7 +912,8 @@ void test_stream_redactor_random_against_the_whole_text() {
             } else if (kind <= 10) {
                 static const std::vector<std::string> begins = {"sk-ant-", "xoxb-1234567890", "github_pat_", "AGE-SECRET-KEY-1", "glpat-"};
                 const std::size_t shape = next(4);
-                text += sep;
+                // "=" and "/" are token characters: "Bearer x/Bearer <token>" has "x/Bearer" for its token, whole or cut.
+                text += shape == 0 && (sep == "=" || sep == "/") ? " " : sep;
                 if (shape == 0) text += "Bearer" + std::string(1 + next(3), ' ') + core;
                 else if (shape == 1) text += "https://user:" + core + "@host";
                 else if (shape == 2) text += "eyJabcdefgh.eyJabcdefghi." + core;
