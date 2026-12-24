@@ -2059,7 +2059,10 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         if (waits_for_login(rt, !front.is_peer && !front.is_wake)) {
             // The queue goes on, in its order, with the login's answer. Only the person's prompt may be free to go before
             // it: theirs then goes ahead of what waits.
-            if (waits_for_login(rt, true) || !person_first_while_signed_out(rt)) return Status::ok();
+            // With none of theirs queued nothing more is asked: for a driver yet to start the question reads the vault.
+            const bool theirs = std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(),
+                                            [](const auto& p) { return !p.is_peer && !p.is_wake; });
+            if (!theirs || waits_for_login(rt, true) || !person_first_while_signed_out(rt)) return Status::ok();
         }
         if (rt.snap.config.harness == Harness::Codex) {
             end_refused_driver(rt);
