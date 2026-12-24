@@ -176,6 +176,7 @@ void test_protected_paths() {
     CHECK(of_none.restore_changed() == ".git" && !fs::exists(none / ".git"));
     fs::create_directories(none / ".git" / "objects");
     CHECK(of_none.restore_changed().empty() && fs::exists(none / ".git" / "objects"));
+#if defined(__linux__)  // macOS takes no such reading, and makes no such names
     // Many entries cost no more than files of that size: what does not fit is told by its folder, and stays.
     const fs::path wide = base / "wide";
     const std::string name(200, 'n');
@@ -188,6 +189,7 @@ void test_protected_paths() {
     put(wide / ".claude" / "settings.json", "{\"x\":1}");
     CHECK(of_wide.restore_changed() == ".claude" && fs::file_size(wide / ".claude" / "settings.json") == 2u);
     CHECK(fs::exists(wide / ".claude" / "3" / (name + "39999")));
+#endif
     // One told to stop, stops, and the next goes on.
     const auto held = std::make_shared<engine::ProtectedProject>(none.string());
     std::atomic<bool> cancel{true};
@@ -198,6 +200,7 @@ void test_protected_paths() {
     put(none / ".git" / "config", "the person's");
     CHECK(engine::ProtectedProject::hold(held, cancel)->leave(&cancel).empty());
     CHECK(fs::file_size(none / ".git" / "config") == 12u);
+#if defined(__linux__)  // macOS takes no such reading, and makes no such names
     // Stopped commands together take one short putting back, whatever goes on filling the folder.
     {
         const fs::path busy = project("busy");
@@ -279,6 +282,7 @@ void test_protected_paths() {
     fs::remove(tree / ".git");
     fs::create_symlink(outside, tree / ".git");
     CHECK(engine::protected_path_that_is_a_link(tree.string()) == ".git");
+#endif
 }
 
 bool gone(pid_t pid) { return ::kill(pid, 0) != 0 && errno == ESRCH; }
