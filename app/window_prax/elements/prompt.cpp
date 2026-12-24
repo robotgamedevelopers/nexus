@@ -1,11 +1,13 @@
 #include "prompt.h"
 
 #include "bubble.h"
+#include "app/engine/window_clip.h"
 #include "kit_names.h"
 #include "reply_look.h"
 #include "reply_markdown.h"
 
 #include "prompt_quotes.h"
+#include "quote_text.h"
 #include "scanner_glow.h"
 
 #include "pr/color.h"
@@ -150,6 +152,10 @@ struct Spec {
     CaretLook caret;
     SelectionLook selection;
     std::vector<std::string> copy, cut;
+    // A paste of this many bytes or more is a file that goes with the message, 0 for none; a shorter one is a quote; and a
+    // link alone is that link, without the space around it.
+    std::size_t paste_file_bytes = 0;
+    bool paste_quote = false, paste_link = false;
 };
 
 // The kit's styles of the area's text, by PrTextEditStyle: its own, a quote's lines, and the faces of the person's
@@ -172,6 +178,7 @@ public:
     }
     void declare(Frame& f, PrLayoutNode parent) override;
     bool event(Frame& f, const PrAppEvent& e) override;
+    bool paste(Frame& f, const PrAppEvent& e);
     // Text, and the keys that edit it: the keys that move, delete and break a line, with whatever is held; the letters of
     // the edits with Command or Control; a character with nothing but Shift. Every other key is the window's.
     bool keyboard(const Frame& f, const PrAppEvent& e) const override {
@@ -261,6 +268,7 @@ private:
     std::vector<ChatInlineSpan> spans_;
     std::size_t styled_to_ = 0;
 
+    std::uint64_t pastes_ = 0;
     bool dragging_ = false;
     std::uint32_t drag_anchor_ = 0;
     std::vector<Face> faces_;
@@ -333,6 +341,18 @@ bool Prompt::read(Reader& r, const JsonValue& node, const std::string& where) {
     }
     if (!limit) return r.fail(where + ".limit is missing");
     s.limit = static_cast<std::size_t>(*limit);
+    if (const auto* paste = Reader::field(node, "paste")) {
+        const std::string p = where + ".paste";
+        std::optional<double> file;
+        std::optional<bool> quote, link;
+        if (!r.number(*paste, "file_bytes", 0, 1024.0 * 1024.0 * 1024.0, file, p) || !r.flag(*paste, "quote", quote, p) ||
+            !r.flag(*paste, "link", link, p)) {
+            return false;
+        }
+        s.paste_file_bytes = static_cast<std::size_t>(file.value_or(0.0));
+        s.paste_quote = quote.value_or(false);
+        s.paste_link = link.value_or(false);
+    }
     s.spans = spans ? static_cast<std::size_t>(*spans) : 0;
     const auto* text = Reader::field(node, "text");
     const auto* caret = Reader::field(node, "caret");
@@ -1120,6 +1140,58 @@ std::string letter_chord(const PrAppEvent& e) {
     return out + static_cast<char>(e.keyboard.key);
 }
 
+// The link `text` is, with the space around it; empty when it is anything else (v1: src/view.cpp plainPastedLink).
+std::string_view lone_link(std::string_view text) {
+    constexpr std::string_view kSpace = " \t\r\n";
+    const auto first = text.find_first_not_of(kSpace);
+    if (first == text.npos) return {};
+    const auto link = text.substr(first, text.find_last_not_of(kSpace) - first + 1);
+    if (link.find_first_of("\r\n") != link.npos) return {};
+    const auto links = chat_links(link, false);
+    return links.size() == 1 && links.front().start == 0 && links.front().end == link.size() ? link : std::string_view();
+}
+
+// What a paste is, before the text's own rules (v1: src/frame_host.cpp, the prompt's paste). False: text at the caret.
+bool Prompt::paste(Frame& f, const PrAppEvent& e) {
+    const std::string_view text(e.input.text.data, e.input.text.size);
+    if (spec_.paste_file_bytes != 0 && text.size() >= spec_.paste_file_bytes) {
+        const std::string id = "paste-" + std::to_string(++pastes_);
+        engine::WindowClip clip;
+        clip.text.assign(text);
+        if (f.edits().hand_over(id, std::move(clip))) {
+            f.emit("{\"kind\":\"prompt_pasted\",\"clip\":\"" + id + "\",\"bytes\":" + std::to_string(text.size()) + "}");
+        }
+        return true;
+    }
+    const auto link = spec_.paste_link ? lone_link(text) : std::string_view();
+    const auto words = text.find_first_not_of("\r\n");
+    if (spec_.paste_quote && link.empty() && words != text.npos && text[words] != '>') {
+        // Where an edit of ours not yet laid out leaves the caret, else where it is.
+        const auto caret_at = caret_next_ ? *caret_next_ : prUiTextEditSelection(f.ui, edit_).caret;
+        const std::size_t at = std::min(shown_.toDraft(caret_at), draft_.size());
+        const std::string quote = window::quoteForPrompt(text, std::string_view(draft_).substr(0, at));
+        if (quote.empty()) return false;
+        const std::size_t kept = cut_to(quote, draft_.size() < spec_.limit ? spec_.limit - draft_.size() : 0);
+        std::string draft = draft_;
+        draft.insert(at, quote, 0, kept);
+        set_draft(std::move(draft));
+        const auto caret = static_cast<std::uint32_t>(shown_.toShown(at + kept));
+        caret_next_ = caret;
+        settled_.reset();
+        give_draft(f, caret, caret);
+        if (kept != quote.size()) {
+            f.emit("{\"kind\":\"prompt_cut\",\"given\":" + std::to_string(quote.size()) + ",\"kept\":" + std::to_string(kept) + "}");
+        }
+        prUiRequestFrame(f.ui);
+        return true;
+    }
+    if (link.empty() || link.size() == text.size()) return false;
+    PrAppEvent plain = e;       // the space around it goes, and it comes again as itself
+    plain.input.text = PrStringView{link.data(), link.size()};
+    prUiPushEvent(f.ui, kPrUiViewportMain, &plain);
+    return true;
+}
+
 bool Prompt::event(Frame& f, const PrAppEvent& e) {
     if (!spec_.active || !node_known(f, edit_) || !node_known(f, box_)) return false;
     if (e.kind == PrAppEventKind_KeyDown && f.has_keyboard(edit_) && !prUiTextEditIsComposing(f.ui, edit_)) {
@@ -1143,6 +1215,7 @@ bool Prompt::event(Frame& f, const PrAppEvent& e) {
         }
         return true;
     }
+    if (e.kind == PrAppEventKind_Paste && f.has_keyboard(edit_) && !prUiTextEditIsComposing(f.ui, edit_) && paste(f, e)) return true;
     // Text past the room left, the selection it replaces counted, is cut to fit before the area has it: what the person
     // had stays.
     if ((e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste) && f.has_keyboard(edit_)) {

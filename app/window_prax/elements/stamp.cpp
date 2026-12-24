@@ -61,8 +61,9 @@ public:
         box.place.flex = PrKitFlex_Fixed;
         const PrLayoutNode node = prKitBox(f.kit, parent, PrKitBox{.key = ui_key(), .disabled = false}, box);
         const bool drawn = picture_ && picture_->done && picture_->source != nullptr;
-        const bool failed = !have || (picture_ && picture_->done && !drawn);
-        f.remember(given_key(), node, drawn ? "image" : failed ? "failed" : "loading");
+        // A file that is no image has a page's glyph (v1: src/view.cpp attachmentStrip).
+        const bool file = have && picture_ && picture_->done && !drawn;
+        f.remember(given_key(), node, drawn ? "image" : !have ? "failed" : file ? "file" : "loading");
         f.restyle_decoration(node, [&](PrLayoutDecorationStyle& d) {
             for (auto& corner : d.radii) corner = prLayoutLengthPx(spec_.radius);
             if (drawn) return;
@@ -83,8 +84,10 @@ public:
         }
         PrKitIconStyle icon{};
         icon.size = spec_.size / 2;
-        icon.tone = failed ? PrKitTone_Danger : PrKitTone_Faint;
-        (void)prKitIcon(f.kit, node, PrKitIcon{.key = 0, .icon = PrStudioIconKind(failed ? PrStudioIconKind_Alert : PrStudioIconKind_More)}, icon);
+        icon.tone = !have ? PrKitTone_Danger : file ? PrKitTone_Secondary : PrKitTone_Faint;
+        (void)prKitIcon(f.kit, node, PrKitIcon{.key = 0, .icon = PrStudioIconKind(!have  ? PrStudioIconKind_Alert
+                                                                                  : file ? PrStudioIconKind_Script
+                                                                                         : PrStudioIconKind_More)}, icon);
     }
 
     bool wants_frame(double) const override { return loads_.loading(); }

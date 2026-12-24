@@ -27,6 +27,9 @@ inline constexpr std::string_view kHeldJoin = "\n\n";
 // The most a message holds, the held text and the draft together (v1 src/view.h kPromptBytes).
 inline constexpr std::size_t kPromptBytes = 32u * 1024u;
 
+// The file a long paste goes as (v1 src/frame_host.cpp).
+inline constexpr std::string_view kPastedName = "pasted.txt";
+
 namespace composer {
 
 inline bool blank(std::string_view text) noexcept { return text.find_first_not_of(" \t\n\r\f\v") == text.npos; }

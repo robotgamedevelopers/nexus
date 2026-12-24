@@ -8,6 +8,7 @@
 //
 // Unit test: no clock, no socket, no network, no files but the game's scripts, read.
 #include "json_lite.h"
+#include "app/engine/window_clip.h"
 #include "prax_window.h"
 #include "prompt_quotes.h"
 #include "quote_text.h"
@@ -44,7 +45,11 @@ void check(bool passed, const std::string& what) {
 // The window's drafts, as WindowShell keeps them.
 struct Drafts final : engine::WindowFacts, engine::WindowEdits {
     std::map<std::uint64_t, engine::WindowDraft> held;
-    std::string copied;
+    std::string copied, handed;
+    bool hand_over(const std::string&, engine::WindowClip clip) override {
+        handed = std::move(clip.text);
+        return true;
+    }
     bool draft(std::uint64_t id, engine::WindowDraft& out) const override {
         const auto found = held.find(id);
         if (found == held.end()) return false;
@@ -249,17 +254,89 @@ void a_paste_is_cut_and_not_the_draft() {
     r.key(kHome);
     ci::Input paste;
     paste.kind = InputKind::paste;
-    paste.text = std::string(40000, 'x');
+    r.type(std::string(30000, 'y'));
+    paste.text = ">" + std::string(4000, 'x');
     r.push(paste);
     r.frames(2);
     const std::string& text = r.draft().text;
-    check(text.size() == 32768 && text.substr(32763) == "hello", "the paste gives way to what was typed: " + std::to_string(text.size()));
+    check(text.size() == 32768 && text.substr(32763) == "hello" && text[32762] == 'x', "the paste gives way to what was typed: " + std::to_string(text.size()));
     // A selection makes room for what replaces it.
     r.key('a', ci::mod::super);     // the host has turned a PC's Alt into it (window_edit_keys.h)
-    paste.text = "short";
+    paste.text = "> short";
     r.push(paste);
     r.frames(2);
-    check(r.draft().text == "short", "a paste over a selection");
+    check(r.draft().text == "> short", "a paste over a selection");
+}
+
+// v1.0.80 src/frame_host.cpp :3272 and src/view.cpp pasteAsQuote: what a paste is, by its length and its words.
+void a_paste_is_a_file_a_quote_or_a_link() {
+    Rig r;
+    const auto paste = [&](const std::string& text) {
+        ci::Input input;
+        input.kind = InputKind::paste;
+        input.text = text;
+        r.push(input);
+        r.frames(3);
+        return r.draft().text;
+    };
+    const auto clear = [&] {
+        r.key('a', ci::mod::super);
+        r.key(kBackspace);
+        check(r.draft().text.empty(), "cleared");
+    };
+    check(paste("Blue moon\n") == "> Blue moon\n\n" && r.draft().caret == 13, "words are a quote, the caret under it");
+    r.type("yes");
+    check(r.draft().text == "> Blue moon\n\nyes", "and typing goes on there: " + r.draft().text);
+    clear();
+    r.type("ab");
+    r.key(kLeft);
+    check(paste("moon") == "a\n\n> moon\n\nb", "at the caret, a blank line over it: " + r.draft().text);
+    clear();
+    check(paste("> already") == "> already", "what is a quote stays as it is");
+    clear();
+    check(paste("  https://example.com/a\n") == "https://example.com/a", "a link alone, without the space around it: " + r.draft().text);
+    clear();
+    check(paste("see https://example.com/a") == "> see https://example.com/a\n\n", "a link among words is words");
+    clear();
+    const std::string below = ">" + std::string(4094, 'a');
+    check(paste(below) == below && r.drafts.handed.empty(), "4,095 bytes are text");
+    clear();
+    r.window.take_events();
+    r.type("look: ");
+    check(paste(std::string(4096, 'a')) == "look: " && r.drafts.handed.size() == 4096, "4,096 are a file, and the draft stays");
+    bool said = false;
+    for (const auto& event : r.window.take_events()) said = said || event.find("\"prompt_pasted\"") != event.npos;
+    check(said, "which the game hears of");
+    clear();
+    r.layer = R"({"ui_flags":{"paste_as_quote":false,"paste_link_plain":false}})";
+    r.look();
+    check(paste("Blue moon") == "Blue moon", "the settings turn it off, live: " + r.draft().text);
+    clear();
+    check(paste(" https://example.com/a ") == " https://example.com/a ", "the link's too");
+    // One too long for what is left is cut, as any text.
+    r.layer = "{}";
+    r.look();
+    clear();
+    r.type(std::string(32 * 1024 - 10, 'y'));
+    r.window.take_events();
+    (void)paste("Blue moon over there");
+    check(r.draft().text.size() == 32 * 1024, "a quote is cut to the room left");
+}
+
+// v1.0.80: Up and Down move in a draft of several lines (Stella's rows, in the prompt that is drawn).
+void up_and_down_move_in_the_draft() {
+    Rig r;
+    r.type("abc");
+    r.key(kEnter, ci::mod::shift);
+    r.type("def");
+    check(r.draft().text == "abc\ndef", "two lines: " + r.draft().text);
+    r.key(kUp);
+    r.type("X");
+    check(r.draft().text == "abcX\ndef", "up: " + r.draft().text);
+    r.key(kHome);
+    r.key(kDown);
+    r.type("Y");
+    check(r.draft().text == "abcX\nYdef", "down: " + r.draft().text);
 }
 
 void the_selection_and_the_caret() {
@@ -549,6 +626,8 @@ int main(int argc, char** argv) {
         an_input_method_composes();
         a_long_paste_is_cut();
         a_paste_is_cut_and_not_the_draft();
+        a_paste_is_a_file_a_quote_or_a_link();
+        up_and_down_move_in_the_draft();
         the_selection_and_the_caret();
         there_is_no_undo();
         the_windows_keys_pass();

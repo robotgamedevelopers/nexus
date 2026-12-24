@@ -21,6 +21,8 @@ bool copy_message(const WindowActionContext& c, const starlark::detail::JsonValu
 bool transcript_selected(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 // {"do": "quote", "clip"}: at the end of the shown session's draft, as a quote, the caret on the line under it; an
 // image's clip is attached to the draft instead, as the file it is. Nothing is sent.
+// {"do": "attach_text", "clip"}: a long paste goes with the next message as a file of its own, pasted.txt.
+bool attach_text(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 bool quote_clip(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 // {"do": "image_not_copied", "image": its path}: the conversation says so under its entries.
 bool image_not_copied(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);

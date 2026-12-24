@@ -20,7 +20,7 @@ The actions, all in app/engine/window_actions.cpp: sound (cue), nudge, hold, rel
 once the files on their way are there), take_queue, clear_prompt, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
 """
 
-load("scripts/views/attachments.star", "attachment_not_loaded_text", "attachment_uploading_text")
+load("scripts/views/attachments.star", "attachment_not_loaded_text", "attachment_uploading_text", "paste_too_long_text")
 load("scripts/views/commands.star", "PROMPT_SEND_KEYS", "prompt_key", "slash_command")
 load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "client_config", "normal_chord", "prompt_style", "send_chords", "ui_keys")
 load("scripts/views/window_reply.star", "IMAGE_CORNER_SHARE", "PROMPT_PADDING_X", "reply_look")
@@ -137,6 +137,8 @@ def prompt_actions(state, layer = {}):
 # of a setting of the same name.
 MAX_LINES = 8                        # prompt_style.max_lines: it grows this far, then scrolls
 TEXT_LIMIT = 32 * 1024               # bytes of a draft, the server's own limit
+PASTE_FILE_BYTES = 4096              # a paste this long goes with the message as pasted.txt
+PASTE_FILE_MOST = 32 * 1024 * 1024   # and no longer than this, the server's limit on a file
 STYLED_SPANS = 64                    # the Markdown spans that take their faces
 BOLD_WEIGHT = 700                    # ui_style.bold_weight
 PENDING_DASH_SECONDS = 2             # transcript_style.pending_dash_seconds: the held bubble's dashes, a step
@@ -175,6 +177,11 @@ def prompt_node(state, layer = {}, scale = 1):
         "focus": not state.get("find", {}).get("open", False) and not state.get("transcript", {}).get("selected", False),
         "animate": style["idle_animations"] == True,
         "limit": TEXT_LIMIT,
+        "paste": {
+            "file_bytes": PASTE_FILE_BYTES,
+            "quote": config["ui_flags"]["paste_as_quote"],
+            "link": config["ui_flags"]["paste_link_plain"],
+        },
         "spans": STYLED_SPANS,
         "width_percent": prompt["width"],
         "height": prompt.get("height", PROMPT_HEIGHT) * scale,
@@ -304,6 +311,10 @@ def event(state, event, layer = {}):
     kind = event["kind"]
     if kind == "prompt_cut":
         return [{"do": "prompt_cut", "given": event["given"], "kept": event["kept"]}]
+    if kind == "prompt_pasted":
+        if event["bytes"] > PASTE_FILE_MOST:
+            return [_notice(paste_too_long_text())]
+        return [{"do": "attach_text", "clip": event["clip"]}]
     if kind == "prompt_copied":
         return _sound("copied")
     if kind != "key" or state.get("find", {}).get("open", False):
@@ -379,6 +390,16 @@ def _press(key, text = "", held = False, busy = False, queued = 0, **more):
         name = action["do"]
         out.append(action["cue"] if name == "sound" else name + ("+interrupt" if action.get("interrupt") else "") + ("+after" if action.get("after_files") else ""))
     return out
+
+def test_a_long_paste_is_a_file():
+    pasted = {"kind": "prompt_pasted", "clip": "paste-1", "bytes": PASTE_FILE_BYTES}
+    if event(_STATE, pasted) != [{"do": "attach_text", "clip": "paste-1"}]:
+        fail("a long paste goes with the message")
+    if event(_STATE, dict(pasted, bytes = PASTE_FILE_MOST + 1))[0]["do"] != "prompt_notice":
+        fail("one past the server's limit is said")
+    flags = prompt_node(_STATE, {"ui_flags": {"paste_as_quote": False}})["paste"]
+    if flags["quote"] or not flags["link"]:
+        fail("each setting is the prompt's: " + str(flags))
 
 def test_help_opens_its_sheet():
     if _press("Enter", "/help") != ["show_help", "clear_draft"]:
