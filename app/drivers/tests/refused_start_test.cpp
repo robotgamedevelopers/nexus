@@ -180,27 +180,27 @@ void an_ais_prompt_stays_its_senders() {
     CHECK(r.s().queue.empty() && !r.said("Not sent yet"));
 }
 
-// A driver that is down and held needs no try to be refused: the prompt is kept the same way, in order, and goes when
-// the hold ends.
-void kept_while_held() {
+// A hold for a sign-in does not refuse the person's prompt: it lifts the hold and tries it again (sign_in.cpp, v1
+// supervisor.cpp:927-932). Refused once more, the next is again the try, and nothing said meanwhile is lost.
+void a_sign_in_hold_is_tried_again() {
     Rig r;
     r.admin = true;  // the Mock driver speaks the drivers' protocol; only an admin seat may start one
     r.add(Harness::Mock);
+    const auto refused = [&](std::uint64_t turn) {
+        proto::Error gone;
+        gone.turn = turn;
+        gone.cause = "signed out";
+        gone.code = proto::ErrorCode::NoCredential;
+        r.host.inner.enqueue_stdout_all(proto::encode_driver_message(gone));
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(r.s().sign_in_held && r.s().open_turn == 0);
+    };
     CHECK(r.say("first words").is_ok() && r.s().open_turn == 1);
-    proto::Error gone;
-    gone.turn = 1;
-    gone.cause = "signed out";
-    gone.code = proto::ErrorCode::NoCredential;
-    r.host.inner.enqueue_stdout_all(proto::encode_driver_message(gone));
-    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
-    CHECK(r.s().sign_in_held);
-    const std::string code = r.s().last_error_code;
-    CHECK(r.say("second words").is_ok() && r.turn == 0);
-    CHECK(r.say("third words").is_ok());
-    CHECK(r.s().queue.size() == 2 && r.s().queue[0].text == "second words" && r.s().queue[1].text == "third words");
-    CHECK(r.said("sign-in") && r.s().last_error_code == code && r.sent() == "first");
-    CHECK(r.mgr->resume_after_sign_in("1", ++r.now).is_ok());
-    CHECK(r.sent() == "first,secon" && r.s().queue.size() == 1);
+    refused(1);
+    CHECK(r.say("second words").is_ok() && r.s().open_turn == 2 && !r.s().sign_in_held);
+    CHECK(r.say("third words").is_ok() && r.s().queue.size() == 1);
+    refused(2);
+    CHECK(r.s().queue.size() == 1 && r.s().queue[0].text == "third words");
 }
 
 // A start stores the session before the driver runs: what it stores still has the kept prompt, so a server that dies
@@ -289,7 +289,7 @@ int main() {
     kept_whatever_refuses();
     a_stop_keeps_its_rules();
     an_ais_prompt_stays_its_senders();
-    kept_while_held();
+    a_sign_in_hold_is_tried_again();
     stored_through_the_start();
     the_end_of_a_stop_is_no_failure();
     a_program_that_ends_at_once();

@@ -724,52 +724,6 @@ void test_a_handover_before_the_first_prompt_keeps_the_definition() {
     std::printf("  PASS test_a_handover_before_the_first_prompt_keeps_the_definition\n");
 }
 
-// Two prompts held for a sign-in go in their order when it is given, also when the driver must first be started and
-// waits for its definition.
-void test_a_sign_in_resumes_the_queue_in_order() {
-    Dir d("sign-in");
-    fs::create_directories(d.path / "work");
-    Rig rig(d.path);
-    SessionConfig cfg;
-    cfg.session_id = "s1";
-    cfg.ai_name = "example-ai";
-    cfg.harness = Harness::Claude;
-    cfg.binary = "/bin/example-harness";
-    cfg.account_home = (d.path / "account").string();
-    cfg.project_dir = (d.path / "work").string();
-    CHECK(rig.mgr->create_or_update_session(cfg).is_ok());
-    const auto needed = [](const std::string&) { return true; };
-    rig.mgr->set_definition_required(needed);
-    CHECK(rig.mgr->submit_prompt("s1", "one").is_ok());
-    CHECK(rig.mgr->submit_prompt("s1", "two").is_ok());
-    // The hold as it is stored: no vendor harness of this tree reports a missing sign-in yet.
-    const std::string kind(DriverSessionManager::kSessionKind);
-    const auto stored = rig.store->get(kind, "s1");
-    std::string text(stored->value.begin(), stored->value.end());
-    const std::string off = "\"sign_in_held\":false";
-    CHECK(text.find(off) != std::string::npos);
-    text.replace(text.find(off), off.size(), "\"sign_in_held\":true");
-    rig.mgr.reset();
-    CHECK(rig.store->transact([&](st::Transaction& tx) {
-        return tx.put(kind, "s1", st::Bytes(text.begin(), text.end()), st::SchemaVersion{1, 1, 1});
-    }).is_ok());
-    CHECK(DriverSessionManager::open(*rig.store, rig.host, "srv-rooms", d.path.string(), rig.mgr).is_ok());
-    rig.mgr->set_wall_wrapper(pass_through_wall);
-    rig.mgr->set_admin_authority([](const std::string&) { return false; });
-    rig.mgr->set_definition_required(needed);
-    CHECK(rig.mgr->session("s1")->sign_in_held && rig.mgr->session("s1")->queue.size() == 2);
-    CHECK(rig.mgr->poll_session("s1", 0, 1000).is_ok());
-    CHECK(rig.mgr->take_wanted_definitions().empty());  // held: nothing starts by itself
-
-    CHECK(rig.mgr->resume_after_sign_in("s1", 2000).is_ok());
-    const auto& queue = rig.mgr->session("s1")->queue;
-    CHECK(queue.size() == 2 && queue[0].text == "one" && queue[1].text == "two");
-    land_definition(*rig.mgr, "A made-up AI.", 3000);
-    CHECK(rig.mgr->session("s1")->open_turn == 1);
-    CHECK(rig.mgr->session("s1")->queue.size() == 1 && rig.mgr->session("s1")->queue[0].text == "two");
-    std::printf("  PASS test_a_sign_in_resumes_the_queue_in_order\n");
-}
-
 // v1 memory.py open_memory_dir: a memory directory ais.json names that is not there refuses the start.
 void test_a_missing_memory_directory_refuses_the_start() {
     Dir d("no-memory");
@@ -825,7 +779,6 @@ int main() {
     test_group_writable_room_directory_is_refused();
     test_owed_instructions_outlive_the_driver();
     test_a_handover_before_the_first_prompt_keeps_the_definition();
-    test_a_sign_in_resumes_the_queue_in_order();
     test_a_missing_memory_directory_refuses_the_start();
     std::printf("app_drivers_rooms: %d checks passed\n", g_checks);
     return 0;

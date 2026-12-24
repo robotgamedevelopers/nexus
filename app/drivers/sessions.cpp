@@ -2542,7 +2542,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         rt.snap.driver_down = false;
         cleared_down = true;
     }
-    if (!rt.snap.queue.empty() && (!person_first || boots_before_prompt(rt.snap.config.harness) || !rt.proc)) {
+    if (!rt.snap.queue.empty() && (!person_first || starts_before_prompt(session_id))) {
         // A Codex bootstrap may need to queue this prompt until the thread is ready. Put the
         // person who resumed a stopped session ahead of held work even across that wait.
         std::string scrubbed = scrub_text(prompt);
