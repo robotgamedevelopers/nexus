@@ -15,8 +15,8 @@
 // the message's entry (kind 5, its prompt with v1's header line), nexus:mail:<session>:<id> (hub.cpp mailKey) and the
 // driver's turn mail (tag 0xAA). The harness is a mock process that ends each turn; no real time, no network.
 #include "claude_token_fixture.h"
+#include "app/drivers/child_process.h"
 #include "app/drivers/json.h"
-#include "app/drivers/process.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
