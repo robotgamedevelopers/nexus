@@ -25,6 +25,8 @@ constexpr char kPeer1ReplyFull[] = "Acknowledged mid-tool peer ping: received.";
 
 constexpr char kPeer2Subject[] = "post-tool-followup";
 constexpr char kPeer2Body[] = "peer-bus-followup-after-turn-one";
+const std::string kPeer1Shown = std::string("nexus/beta\n") + kPeer1Subject + "\n\n" + kPeer1Body;
+const std::string kPeer2Shown = std::string("nexus/beta\n") + kPeer2Subject + "\n\n" + kPeer2Body;
 constexpr char kPeer2Partial[] = "Alpha answered follow-up peer mail: ";
 constexpr char kPeer2Suffix[] = "done.";
 constexpr char kPeer2Full[] = "Alpha answered follow-up peer mail: done.";
@@ -259,13 +261,13 @@ void test_peer_during_tool_call(const char* repo_root) {
                     return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty() &&
-                           nexus::app::test::spoken(*view).size() == 6 &&
+                           nexus::app::test::spoken(*view).size() == 5 &&
                            nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
                            nexus::app::test::spoken(*view)[1].text == kPreToolText &&
                            nexus::app::test::spoken(*view)[2].text == kPostToolFull &&
                            nexus::app::test::spoken(*view)[3].text == kPeer1ReplyFull &&
-                           nexus::app::test::spoken(*view)[4].text.find(kPeer2Body) != std::string::npos &&
-                           nexus::app::test::spoken(*view)[5].text == kPeer2Full;
+                           nexus::app::test::shows_message(*view, kPeer1Shown) && nexus::app::test::shows_message(*view, kPeer2Shown) &&
+                           nexus::app::test::spoken(*view)[4].text == kPeer2Full;
                 }, 64),
                 "peer Turn 2 settled cleanly in exact order after Turn 1");
         const auto* beta_view = desktop.transcript(beta_id);
@@ -297,13 +299,13 @@ void test_peer_during_tool_call(const char* repo_root) {
         const auto* view = desktop.transcript(alpha_id);
         const auto* status = desktop.shell().session_status_for(alpha_id);
         require(view && view->streaming_text().empty() &&
-                    nexus::app::test::spoken(*view).size() == 6 &&
+                    nexus::app::test::spoken(*view).size() == 5 &&
                     nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
                     nexus::app::test::spoken(*view)[1].text == kPreToolText &&
                     nexus::app::test::spoken(*view)[2].text == kPostToolFull &&
                     nexus::app::test::spoken(*view)[3].text == kPeer1ReplyFull &&
-                    nexus::app::test::spoken(*view)[4].text.find(kPeer2Body) != std::string::npos &&
-                    nexus::app::test::spoken(*view)[5].text == kPeer2Full &&
+                    nexus::app::test::shows_message(*view, kPeer1Shown) && nexus::app::test::shows_message(*view, kPeer2Shown) &&
+                    nexus::app::test::spoken(*view)[4].text == kPeer2Full &&
                     desktop.shell().cursor_for_session(alpha_id).state().look != sync::CursorLook::Pulse &&
                     (!status || !status->has_terminal_error),
                 "reopen preserved Turn 1 and peer Turn 2 verbatim");
