@@ -7,6 +7,7 @@
 #include "app/signin/signin_gate.h"
 #include "app/starlark/json_lite.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -64,6 +65,11 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         const auto home_of = [&](const std::string& ai) { return (root / account.provider / ai).string(); };
         const drivers::SessionConfig* found = nullptr;
         bool held = false;
+        const auto* pressed = drivers_->session(std::to_string(secrets_->hub().pressed_in(account.name)));
+        if (pressed != nullptr && pressed->config.account == account.name && pressed->config.harness == *harness) {
+            found = &pressed->config;
+            held = true;    // the person's own choice: no other is looked for
+        }
         for (const std::string& sid : drivers_->session_ids()) {
             const auto* s = drivers_->session(sid);
             if (s == nullptr || s->config.account != account.name || s->config.harness != *harness) continue;
@@ -73,14 +79,24 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         }
         SignInRunner::Target out;
         if (found != nullptr) {
-            out.seat = found->ai_name;
             out.home = found->account_home.empty() ? home_of(found->ai_name) : found->account_home;
             out.binary = found->binary;
         } else {
-            const std::vector<std::string> ais = secrets_->given_to(account.name);
-            if (ais.empty()) return std::nullopt;
-            out.seat = ais.front();
-            out.home = home_of(ais.front());
+            // No session is on it: the first AI it is given to whose home serves no other account.
+            for (const std::string& ai : secrets_->given_to(account.name)) {
+                const std::string home = home_of(ai);
+                bool taken = false;
+                for (const std::string& sid : drivers_->session_ids()) {
+                    const auto* s = drivers_->session(sid);
+                    taken = taken || (s != nullptr && s->config.ai_name == ai && s->config.account != account.name &&
+                                      (s->config.harness == *harness || s->config.account_home == home));
+                }
+                if (!taken) {
+                    out.home = home;
+                    break;
+                }
+            }
+            if (out.home.empty()) return std::nullopt;
         }
         if (out.binary.empty() && known != binaries.end()) out.binary = known->second;
         return out;
@@ -103,14 +119,19 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
     secrets_->set_runner(sign_ins_->hooks(), signin::localHostName());
 }
 
-// Another of the session's AI's accounts, as its person chose or its sign-in turned out. An AI's primary chat stays on
-// the account ais.json gives it: a start reads that file again, and refuses a primary that is on another.
+// Another of the session's AI's accounts, as its person chose or its sign-in turned out: a Claude one for a Claude one,
+// as the login comes from the vault by the account's name, and the driver starts again with it. Any other provider's
+// login is a file in the AI's one home for it, which holds one account's. An AI's primary chat stays on the account
+// ais.json gives it: a start reads that file again, and refuses a primary that is on another.
 bool UnifiedServerEngine::switch_session_account(const std::string& session_id, const std::string& account) {
     const auto* s = drivers_ ? drivers_->session(session_id) : nullptr;
     if (s == nullptr || !bus_) return false;
     for (const auto& [ai, primary] : bus_->snapshot().continuing_sessions) {
         if (std::to_string(primary) == session_id) return false;
     }
+    const std::vector<signin::HubAccount> known = secrets_ ? secrets_->accounts() : std::vector<signin::HubAccount>{};
+    const auto to = std::find_if(known.begin(), known.end(), [&](const auto& a) { return a.name == account; });
+    if (to == known.end() || to->provider != "claude" || s->config.harness != drivers::Harness::Claude) return false;
     drivers::SessionConfig config = s->config;
     config.account = account;
     const auto moved = drivers_->create_or_update_session(config);

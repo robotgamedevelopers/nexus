@@ -9,10 +9,11 @@
 // into the account's home (Codex, Grok, Antigravity, Muse), or handed back for the vault (Claude).
 //
 // Success is what the account's own check says of the login that is there, never what the program printed or that it
-// exited 0. The program and everything it started are ended before the login is looked at; the program's terminal is
-// the server's, so that a server that dies takes it along. A login, a code and an address are in SecretValues and
-// wiped buffers alone: none is in an argument, an environment, a log line or a file but the vendor's own, which goes
-// with the stage. POSIX.
+// exited 0. The program and its process group are ended before the login is looked at (one that left the group stays in
+// the login's wall); the program's terminal is the server's, so that a server that dies takes it along. A login and a
+// code are in SecretValues and wiped buffers alone: neither is in an argument, an environment, a log line or a file but
+// the vendor's own, which goes with the stage. Nor is an address, but where Claude itself hands its own to the browser it
+// would open, as an argument. POSIX.
 #pragma once
 
 #include "login_page.h"
@@ -93,7 +94,7 @@ struct LoginJob {
     enum class Step : std::uint8_t { SignIn, Confirm };
     std::string provider;
     bool device = false;        // the vendor's device flow (always for Grok and Muse; Codex's --device-auth)
-    std::string home;           // the account's home; for Claude, a directory no AI reads
+    std::string home;           // the account's home; the run's own directory lies beside it (LoginHome::beside)
     PageWords words;
     std::uint64_t deadline_ms = kSignInDeadlineMs + kSignInExchangeGraceMs;    // the desk ends a flow before this does
     std::uint64_t kill_grace_ms = 2000;
@@ -106,7 +107,10 @@ struct LoginJob {
 };
 
 LoginEnd run_login(const LoginJob& job);
-// Removes every stage a killed run left in the homes `homes` (a server's start, for Claude's, which hold no record).
+// The directory a sign-in into `home` is made in, beside it.
+std::string login_directory(const std::string& home);
+// Settles what killed runs left beside the homes `homes` (a server's start): a login that had only to be moved is moved,
+// and nothing else of them stays.
 void sweep_logins(const std::vector<std::string>& homes, const std::string& provider);
 
 }  // namespace nexus::app::signin

@@ -202,7 +202,7 @@ struct Rig {
     void nothing_left(const fs::path& but) {
         for (const auto& f : fs::recursive_directory_iterator(state)) {
             const std::string name = f.path().filename().string();
-            require(name.rfind(".signin-", 0) != 0 || f.path().parent_path() == state / "harness/claude", "no stage is left");
+            require(name.rfind("stage-", 0) != 0 && name != "record", "no stage is left");
             if (!f.is_regular_file() || f.path() == but) continue;
             const std::string bytes = read(f.path());
             for (const std::string& v : {kSecret, kPasted, kToken}) {
@@ -298,6 +298,22 @@ void typed(const std::string& root) {
     r.nothing_left(file);
 }
 
+// An AI's home for a provider holds one account's login: a sign-in to its second account never takes the first one's place.
+void second_account(const std::string& root) {
+    Rig r("engine-sign-in-second", "codex", "printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root);
+    drivers::SessionConfig on_one = r.session("alpha").config;
+    on_one.harness = drivers::Harness::Codex;
+    on_one.binary = "/bin/true";
+    on_one.session_id = "900";
+    require(r.server->drivers().create_or_update_session(on_one).is_ok(), "a tab on the first account");
+    auto& hub = r.server->secrets()->hub();
+    hub.report_signed_in("acct-two", false);
+    require(!hub.sign_ins().live("acct-two") && hub.request_sign_in("acct-two") == signin::refusal::kNoSignIn, "no sign-in there");
+    hub.report_signed_in("acct-one", false);
+    require(hub.sign_ins().live("acct-one"), "the first account's own is offered as ever");
+    require(!fs::exists(r.state / "harness/codex/alpha/.codex/auth.json"), "and nothing ran");
+}
+
 void muse(const std::string& root) {
     const std::string login = R"({"providers":{"meta":{"mechanism":"oauth","access_token":")" + kSecret + "\"}}}";
     Rig r("engine-sign-in-muse", "muse",
@@ -336,6 +352,13 @@ void claude_verified(const std::string& root, const std::string& who) {
               "' || no opener\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"" + kSecret +
               "\",\"refreshToken\":\"r\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\"]}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"",
           root, "pat@example.com");
+    // A second tab of alpha's on the same account, which may move where its primary chat may not.
+    drivers::SessionConfig second = r.session("alpha").config;
+    second.session_id = "900";
+    second.harness = drivers::Harness::Claude;
+    second.binary = "/bin/true";
+    second.project_dir.clear();
+    require(r.server->drivers().create_or_update_session(second).is_ok(), "a second tab");
     r.refuse();
     r.queue_one();
     r.press();
@@ -348,6 +371,7 @@ void claude_verified(const std::string& root, const std::string& who) {
         r.until([&] { return record("acct-two") != "(none)"; }, "the login of the account it belongs to");
         for (int i = 0; i < 20; ++i) r.desktop->pump(1);
         require(record("acct-one") == "(none)", "never under the other");
+        require(r.server->drivers().session("900")->config.account == "acct-two", "the tab that may move goes to it");
         require(r.session("alpha").config.account == "acct-one" && r.session("alpha").sign_in_held, "the primary chat stays, held");
         const auto flow = r.server->secrets()->hub().sign_ins().flowOf("acct-one");
         require(flow && flow->second == signin::SignInState::Needed, "its sign-in is over, and a new one is offered");
@@ -368,10 +392,10 @@ void restart(const std::string& root) {
     r.press();
     r.until([&] { return r.pages.size() == 1; }, "the page");
     (void)fetch(r.pages[0]);
-    const fs::path home = r.state / "harness/codex/alpha";
+    const fs::path home = r.state / "harness/codex/.signin-alpha";
     const auto stage = [&]() -> fs::path {
         for (const auto& e : fs::directory_iterator(home)) {
-            if (e.path().filename().string().rfind(".signin-", 0) == 0) return e.path();
+            if (e.path().filename().string().rfind("stage-", 0) == 0) return e.path();
         }
         return {};
     };
@@ -402,6 +426,7 @@ int main(int argc, char** argv) {
     run("codex", [&] { codex(root); });
     run("grok", [&] { grok(root); });
     run("antigravity", [&] { antigravity(root); });
+    run("a second account", [&] { second_account(root); });
     run("typed", [&] { typed(root); });
     run("muse", [&] { muse(root); });
     run("claude token", [&] { claude_token(root); });

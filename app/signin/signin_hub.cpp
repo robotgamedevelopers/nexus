@@ -140,6 +140,7 @@ std::string SignInHub::act_claim(const std::string& window, const PrivateAction&
             return act_refusal::kOfferChanged;
         }
         id = flow->first;
+        pressed_[action.account] = action.session;
     }
     // A flow that ends in a pasted code goes only to a window that takes one.
     for (const SignInOffer& o : signIns_.offers()) {
@@ -277,7 +278,7 @@ void SignInHub::set_runner(Runner runner, std::string host) {
 bool SignInHub::signs_in(const std::string& name) const {
     const std::optional<HubAccount> a = account(name);
     return runner_.has_value() && keeper_ != nullptr && a && hasSignIn(a->provider) &&
-           (!runner_->signs_in || runner_->signs_in(a->provider));
+           (!runner_->signs_in || runner_->signs_in(*a));
 }
 
 bool SignInHub::paste_instead() const {
@@ -411,6 +412,11 @@ void SignInHub::sign_in_enrolled_as(const std::string& asked, const std::string&
     do_sign_ins(effects);
     report_signed_in(actual, true);
     if (env_.signed_in) env_.signed_in(actual);
+}
+
+SessionId SignInHub::pressed_in(const std::string& name) const {
+    const auto it = pressed_.find(name);
+    return it == pressed_.end() ? 0 : it->second;
 }
 
 void SignInHub::sign_in_late(const std::string& name) {

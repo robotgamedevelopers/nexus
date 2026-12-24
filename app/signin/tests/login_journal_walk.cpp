@@ -47,6 +47,7 @@ constexpr int kMaxGrant = 160;
 
 struct Walk {
     fs::path home;
+    fs::path work;      // beside it: the record and the stages
     bool confirms = false;
     std::unique_ptr<LoginHome> run;
     std::map<std::string, int> grants;      // a login's bytes to its number
@@ -87,23 +88,23 @@ struct Walk {
     void record(const std::string& op, const std::string& more = {}) {
         ++count[op];
         std::string rec = "[prior |-> 0, stamp |-> 0, stage |-> 0, conf |-> FALSE]";
-        if (const std::string raw = text(home / ".nexus-sign-in"); !raw.empty()) {
+        if (const std::string raw = text(work / "record"); !raw.empty()) {
             std::vector<std::string> lines;
             for (std::size_t from = 0, nl; (nl = raw.find('\n', from)) != std::string::npos; from = nl + 1) lines.push_back(raw.substr(from, nl - from));
             if (lines.size() != 7) fail("a record of another shape");
             rec = "[prior |-> " + std::to_string(of_stamp(lines[2])) + ", stamp |-> " + std::to_string(of_stamp(lines[3])) +
                   ", stage |-> " + std::to_string(stages.at(lines[4])) + ", conf |-> " + (lines[6] == "confirming" ? "TRUE" : "FALSE") + "]";
         }
-        for (const auto& e : fs::directory_iterator(home)) {
+        for (const auto& e : fs::directory_iterator(work)) {
             const std::string name = e.path().filename().string();
-            if (name.rfind(".signin-", 0) == 0 && stages.count(name) == 0) stages[name] = static_cast<int>(stages.size()) + 1;
+            if (name.rfind("stage-", 0) == 0 && stages.count(name) == 0) stages[name] = static_cast<int>(stages.size()) + 1;
         }
         std::string lying = "<<";
         std::map<int, std::string> by;
         for (const auto& [name, n] : stages) by[n] = name;
         for (int s = 1; s <= kMaxStage; ++s) {
-            const bool there = by.count(s) != 0 && fs::exists(home / by[s]);
-            lying += (s > 1 ? ", " : "") + std::to_string(there ? login_in(home / by[s]) : -1);
+            const bool there = by.count(s) != 0 && fs::exists(work / by[s]);
+            lying += (s > 1 ? ", " : "") + std::to_string(there ? login_in(work / by[s]) : -1);
         }
         records.push_back("[op |-> \"" + op + "\", home |-> " + std::to_string(login_in(home)) + ", rec |-> " + rec +
                           ", stage |-> " + lying + ">>" + more + "]");
@@ -126,6 +127,11 @@ struct Walk {
         if (confirms) {
             env.confirm = [this](const std::string& stage) {
                 flush();
+                if (pick(5) == 0 && login_in(home) != 0 && static_cast<int>(grants.size()) + 4 < kMaxGrant) {
+                    write_login(home);      // a chat renews the old one while the vendor is asked
+                    record("renew");
+                    ++count["renewed-meanwhile"];
+                }
                 switch (pick(6)) {
                     case 0: ++count["said-no"]; return LoginHome::Confirmed::No;
                     case 1: ++count["out-of-reach"]; return LoginHome::Confirmed::Unreachable;
@@ -200,7 +206,9 @@ int main(int argc, char** argv) {
     rng = std::strtoull(args[0].c_str(), nullptr, 10) * 0x9E3779B97F4A7C15ULL + 1;
     const std::size_t steps = std::strtoull(args[1].c_str(), nullptr, 10);
     w.home = fs::current_path() / "home";
+    w.work = LoginHome::beside(w.home.string());
     fs::remove_all(w.home);
+    fs::remove_all(w.work);
     fs::create_directories(w.home);
     fs::permissions(w.home, fs::perms::owner_all);
     for (int runs = 0; w.records.size() < steps && w.stages.size() + 1 < kMaxStage && w.grants.size() + 4 < kMaxGrant; ++runs) {
@@ -222,7 +230,7 @@ int main(int argc, char** argv) {
     std::printf("login_journal_walk: records %zu; taken:%s\n", w.records.size(), said.c_str());
     // A walk that never met one of these says nothing about it.
     std::vector<std::string> must{"begin", "stage", "granted", "publish", "promote", "forget", "rmstage", "renew", "crash", "end"};
-    if (w.confirms) must.insert(must.end(), {"unsure", "said-no", "asked"});
+    if (w.confirms) must.insert(must.end(), {"unsure", "said-no", "asked", "renewed-meanwhile"});
     for (const std::string& m : must) {
         if (!silent && w.count[m] == 0) fail("the walk never took: " + m);
     }

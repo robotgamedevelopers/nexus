@@ -584,7 +584,7 @@ void finished_late() {
 void no_program() {
     Server s;
     SignInHub::Runner r;
-    r.signs_in = [](const std::string& provider) { return provider == "codex"; };
+    r.signs_in = [](const HubAccount& a) { return a.provider == "codex"; };
     s.hub->set_runner(std::move(r), "studio");
     s.hub->report_signed_in("a1", false);
     CHECK(!s.hub->sign_ins().live("a1") && s.hub->state_for(kOne).requests.size() == 1);

@@ -35,6 +35,7 @@ namespace {
 
 // Made up. Each lies in this program's own constants and in files, never in a string of the test's own while it watches.
 constexpr char kSecret[] = "fakeRt8vQmTrXw4kGdHbN2pL7cJ9";
+constexpr char kAddress[] = "fakeStPw3kGdHbX5rT8yU2iO4mN7";      // in an address
 constexpr char kPasted[] = "fakePqZ8wX3cV6bN9mA2sD5fG7hJ";
 constexpr char kToken[] = "sk-ant-oat01-fakeTkZq8wX3cV6bN9mA2sD5fG7hJ1kL4pO0iUqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAA";
 
@@ -45,7 +46,7 @@ std::size_t left_behind = 0;
 READS_FREED_BLOCKS bool holds_value(const unsigned char* p, std::size_t n) {
     constexpr std::size_t kRun = 12;
     for (std::size_t i = 0; i + kRun <= n; ++i) {
-        for (const char* v : {kSecret, kPasted, kToken + 13}) {
+        for (const char* v : {kSecret, kPasted, kAddress, kToken + 13}) {
             for (std::size_t at = 0; at + kRun < sizeof kSecret; at += 4) {
                 std::size_t k = 0;
                 while (k < kRun && p[i + k] == static_cast<unsigned char>(v[at + k])) ++k;
@@ -144,12 +145,12 @@ int main() {
     for (const char* d : {"codex", "agy", "token", "verified"}) fs::remove_all(fs::current_path() / d);
     program("codex", "sign-in", "printf '%s' '{\"auth_mode\":\"chatgpt\",\"tokens\":{\"id_token\":\"a." + secret +
                                     ".c\",\"access_token\":\"x\",\"refresh_token\":\"" + secret + "\"}}' > \"$HOME/.codex/auth.json\"");
-    program("agy", "sign-in", "echo 'https://accounts.google.com/o?x=1 '; printf 'Paste the code: '; read -r code; echo \"got $code\"\n"
+    program("agy", "sign-in", "echo 'https://accounts.google.com/o?state=" + std::string(kAddress) + " '; printf 'Paste the code: '; read -r code; echo \"got $code\"\n"
                               "mkdir \"$HOME/.gemini/antigravity-cli\"; printf '%s' '{\"access_token\":\"" + secret +
                                   "\"}' > \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"");
     program("token", "sign-in", "printf '%s\\r\\n' '" + token + "'");
-    program("verified", "sign-in", "open 'https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A5%2Fc&state=s'\n"
-                                   "echo 'visit: https://claude.com/cai/oauth/authorize?code=true&state=s '; read -r code\n"
+    program("verified", "sign-in", "open 'https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A5%2Fc&state=" + std::string(kAddress) + "'\n"
+                                   "echo 'visit: https://claude.com/cai/oauth/authorize?code=true&state=" + std::string(kAddress) + " '; read -r code\n"
                                    "printf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"" + secret +
                                        "\",\"refreshToken\":\"r\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\"]}}' > \"$HOME/.claude/.credentials.json\"");
     program("verified", "confirm", "echo '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"email\":\"p@example.com\"}'");

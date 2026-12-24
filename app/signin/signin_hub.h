@@ -115,9 +115,9 @@ public:
         std::function<void(std::uint64_t id, const std::string& account, const SecretValue& code)> code;
         // Whether a linked window signs in in the browser. Unset: yes.
         std::function<bool()> takers;
-        // Whether this server has a program to sign `provider` in with. Unset: yes. One that has none is asked for by a
-        // paste, where its provider has one, as without a runner.
-        std::function<bool(const std::string& provider)> signs_in;
+        // Whether this server can sign the account in with its provider's program. Unset: yes. One it cannot is asked for by
+        // a paste, where its provider has one, as without a runner.
+        std::function<bool(const HubAccount& account)> signs_in;
     };
 
     // `keeper` may be null: then this server takes no secrets. Both outlive the hub.
@@ -161,6 +161,8 @@ public:
     // A login was finished after its flow had ended (its deadline, a cancel that crossed it): it is there, and the
     // account is signed in all the same (models/SignIn.tla Print, EveryPrintTaken).
     void sign_in_late(const std::string& account);
+    // The session whose tab the account's sign-in was last started from; 0 for none.
+    SessionId pressed_in(const std::string& account) const;
     void sign_in_exited(const std::string& account, std::uint64_t id, const std::string& why);
     // An account now signs in in the browser alone (it was given an email): its open paste ends, said.
     void retire_paste(const std::string& account);
@@ -220,6 +222,7 @@ private:
     std::map<std::string, std::set<SessionId>> switchOnSignIn_;     // sessions that move once the account signs in
     std::map<SessionId, std::deque<std::uint64_t>> askTimes_;
     std::deque<std::pair<std::string, std::string>> reask_;
+    std::map<std::string, SessionId> pressed_;      // by account: the tab its sign-in was claimed from
     bool selectFault_ = false;
 };
 

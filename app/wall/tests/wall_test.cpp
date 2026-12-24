@@ -778,7 +778,15 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         // The terminal it runs under, macOS alone, and nothing but a terminal.
         s = spec();
         s.terminal = "/dev/ttys012";
-        CHECK(build_plan(s, mac).darwin.profile_text.find("(literal \"/dev/ttys012\")") != std::string::npos);
+        {
+            // Closed to every seat, and the program's own given back after: Seatbelt takes the last rule that matches.
+            const std::string text = build_plan(s, mac).darwin.profile_text;
+            const std::size_t closed = text.find("(deny file-read-data (regex #\"^/dev/(ttys|pty)[0-9a-z]+$\"))");
+            const std::size_t own = text.find("(literal \"/dev/ttys012\")");
+            CHECK(closed != std::string::npos && own != std::string::npos && own > closed);
+            CHECK(closed > text.find("(subpath \"/dev\")"));
+            CHECK(build_plan(spec(), mac).darwin.profile_text.find("(deny file-read-data (regex") != std::string::npos);
+        }
         s.terminal = "/dev/disk0";
         CHECK(contains_code(build_plan(s, mac).refusals, "bad_terminal"));
     }

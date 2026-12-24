@@ -105,6 +105,12 @@ pid_t start(const LoginCommand& command, const std::string& cwd, int in, int out
     ::_exit(127);
 }
 
+// Overwrites a buffer a value passed through; the compiler may not leave it out.
+void wipe(char* p, std::size_t n) {
+    volatile char* v = p;
+    while (n-- > 0) *v++ = 0;
+}
+
 int above_two(int fd) {
     if (fd < 0 || fd > 2) return fd;
     const int up = ::fcntl(fd, F_DUPFD_CLOEXEC, 3);
@@ -121,6 +127,7 @@ bool has_ended(pid_t pid) {
 // Ends the program and all it started, and collects it: its exit status, or -1 when a signal ended it.
 int collect(pid_t pid) {
     (void)::kill(-pid, SIGKILL);
+    (void)::kill(pid, SIGKILL);     // one that leads no group yet
     int st = 0;
     while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {
     }
@@ -202,7 +209,7 @@ private:
             const ssize_t n = ::read(out_, buf, sizeof buf);
             if (n > 0) {
                 heard_.append(buf, static_cast<std::size_t>(n));
-                std::memset(buf, 0, sizeof buf);
+                wipe(buf, sizeof buf);
                 return true;
             }
             if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
@@ -275,8 +282,9 @@ public:
     ~Run() {
         if (pid_ > 0) (void)collect(pid_);
         for (int* fd : {&master_, &slave_, &opened_, &listener_}) close_fd(*fd);
-        for (Connection& c : connections_) close_fd(c.fd);
+        for (Connection& c : connections_) drop(c);
         wipeBytes(out_);
+        wipeBytes(address_);
     }
 
     LoginEnd go() {
@@ -317,6 +325,7 @@ private:
         int fd = -1;
         std::string in;
         std::string out;
+        std::size_t sent = 0;
         std::uint64_t until = 0;
     };
 
@@ -332,7 +341,8 @@ private:
     int with_retries(const std::function<int()>& once) {
         for (const std::uint64_t wait : kRetryMs) {
             const int out = once();
-            if (out != LoginHome::kAgain) return out;
+            if (out != LoginHome::kAgain || job_.inbox->stopped()) return out;
+            (void)job_.inbox->take();       // no program is left to give anything to
             for (const std::uint64_t until = now_ms() + wait; now_ms() < until;) serve(until - now_ms());
         }
         return once();
@@ -355,6 +365,7 @@ private:
             if (::mkfifo(pipe.c_str(), 0600) != 0) return false;
             opened_ = above_two(::open(pipe.c_str(), O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
             if (opened_ < 0) return false;
+            wipe_address();
             // As if it were an empty Keychain, so that Claude keeps its login in its own directory (nexus-claude-auth).
             if (!write_script(stage_ + "/bin/security", "#!/bin/sh\ncase \"$1\" in\n"
                                                         "  find-generic-password|delete-generic-password) exit 44 ;;\n"
@@ -364,8 +375,8 @@ private:
         }
         for (const char* name : {"open", "xdg-open", "sensible-browser", "wslview", "www-browser", "x-www-browser"}) {
             const std::string path = stage_ + "/bin/" + name;
-            const bool made = claude ? write_script(path, "#!/bin/sh\nfor a; do case \"$a\" in https://*) printf '%s\\n' \"$a\" > '" +
-                                                              pipe + "'; exit 0 ;; esac; done\nexit 1\n")
+            const bool made = claude ? write_script(path, "#!/bin/sh\nfor a; do case \"$a\" in https://*) printf '%s\\n' \"$a\" "
+                                                              "> \"${0%/*}/address\"; exit 0 ;; esac; done\nexit 1\n")
                                      : ::symlink("/usr/bin/false", path.c_str()) == 0;
             if (!made) return false;
         }
@@ -378,10 +389,20 @@ private:
             return false;
         };
         started_ = true;
-        master_ = above_two(::posix_openpt(O_RDWR | O_NOCTTY));
-        const char* name = nullptr;
-        if (master_ >= 0 && ::grantpt(master_) == 0 && ::unlockpt(master_) == 0) name = ::ptsname(master_);
-        const std::string terminal = name == nullptr ? std::string() : std::string(name);
+        // Kept from every program started meanwhile, from its first moment where the system can: what is printed here can
+        // be a login. Its name is asked for in a buffer of this run's own: another may be opening one now.
+#if defined(__linux__)
+        master_ = above_two(::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC));
+#else
+        master_ = ::posix_openpt(O_RDWR | O_NOCTTY);
+        if (master_ >= 0) (void)::fcntl(master_, F_SETFD, FD_CLOEXEC);
+        master_ = above_two(master_);
+#endif
+        char name[128] = {};
+        std::string terminal;
+        if (master_ >= 0 && ::grantpt(master_) == 0 && ::unlockpt(master_) == 0 && ::ptsname_r(master_, name, sizeof name) == 0) {
+            terminal = name;
+        }
         if (!terminal.empty()) slave_ = above_two(::open(terminal.c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC));
         if (slave_ < 0 || !private_fd(master_, true)) return refuse("no terminal");
         termios t{};
@@ -423,16 +444,20 @@ private:
         read_terminal();
         exit_ = collect(pid_);
         pid_ = -1;
-        read_terminal();
+        read_terminal(kLastReads);
         read_opened();
         close_fd(master_);
         release();
         gone_ = true;
     }
 
-    void read_terminal() {
+    // What it printed since the last look, and no more than so much: one that prints without end is still looked at for its
+    // end, the deadline and the person's cancel. `most` reads; what was printed before a program ended is read whole.
+    static constexpr int kReads = 16;
+    static constexpr int kLastReads = 256;
+    void read_terminal(int most = kReads) {
         char buf[8192];
-        while (master_ >= 0) {
+        while (master_ >= 0 && most-- > 0) {
             const ssize_t n = ::read(master_, buf, sizeof buf);
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && errno == EAGAIN) break;
@@ -453,7 +478,7 @@ private:
                     if (!paste_.found() && paste_.feed(bytes)) paste_page_ = paste_.take();
                     break;
             }
-            std::memset(buf, 0, sizeof buf);
+            wipe(buf, sizeof buf);
         }
         if (job_.how != LoginJob::How::Vendor) return;
         const SecretValue& link = terminal_.link();
@@ -476,24 +501,35 @@ private:
         }
     }
 
-    // The address Claude's program gave its browser's stand-in, one line.
+    // The address Claude's program gave its browser's stand-in: the first whole line that is one. Always read, so that a
+    // second does not lie there and wake the run for ever.
     void read_opened() {
-        if (opened_ < 0 || url_said_) return;
-        char buf[kSignInUrlBytes + 2];
-        const ssize_t n = ::read(opened_, buf, sizeof buf);
-        if (n <= 0) return;
-        std::string_view line(buf, static_cast<std::size_t>(n));
-        line = line.substr(0, line.find('\n'));
+        if (opened_ < 0) return;
+        char buf[1024];
+        for (int reads = 0; reads < kReads; ++reads) {
+            const ssize_t n = ::read(opened_, buf, sizeof buf);
+            if (n <= 0) break;
+            if (address_.size() + static_cast<std::size_t>(n) > kAddressBytes) wipe_address();     // no address is so long
+            address_.append(buf, static_cast<std::size_t>(n));
+            wipe(buf, sizeof buf);
+        }
+        const std::size_t end = address_.rfind('\n');
+        if (end == std::string::npos) return;
+        const std::string_view line = std::string_view(address_).substr(0, address_.find('\n'));
         SignInTarget target;
-        if (parseSignInUrl("claude", line, &target)) {
+        if (!url_said_ && held_.empty() && parseSignInUrl("claude", line, &target)) {
             if (job_.how == LoginJob::How::ClaudeToken) {
                 say_url(SecretValue(line));
-            } else if (held_.empty()) {
+            } else {
                 held_ = SecretValue(line);
                 held_until_ = now_ms() + kPastePageHoldMs;
             }
         }
-        std::memset(buf, 0, sizeof buf);
+        wipe_address();
+    }
+    void wipe_address() {
+        wipeBytes(address_);
+        address_.reserve(kAddressBytes);
     }
 
     // Claude's address goes out with the page for a browser elsewhere, or alone when that is not printed soon: a window
@@ -661,11 +697,18 @@ private:
             int on = 1;
             (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
-            connections_.push_back(Connection{fd, {}, {}, now_ms() + kConnectionMs});
+            connections_.push_back(Connection{fd, {}, {}, 0, now_ms() + kConnectionMs});
         }
         for (Connection& c : connections_) answer(c);
         connections_.erase(std::remove_if(connections_.begin(), connections_.end(), [](const Connection& c) { return c.fd < 0; }),
                            connections_.end());
+    }
+
+    // The end of a connection: what it carried, the address and the code among it, goes with it.
+    static void drop(Connection& c) {
+        close_fd(c.fd);
+        wipeBytes(c.in);
+        wipeBytes(c.out);
     }
 
     void answer(Connection& c) {
@@ -673,31 +716,31 @@ private:
         while (c.out.empty()) {
             const ssize_t n = ::read(c.fd, buf, sizeof buf);
             if (n < 0 && errno == EINTR) continue;
-            if (n == 0 || (n < 0 && errno != EAGAIN)) return close_fd(c.fd);
+            if (n == 0 || (n < 0 && errno != EAGAIN)) return drop(c);
             if (n < 0) break;
             c.in.append(buf, static_cast<std::size_t>(n));
             LoginPage::Answer a = page_->answer(c.in, LoginPage::Now{phase_, &terminal_.link(), &terminal_.code()});
             if (!a.whole) continue;
             visited_ = visited_ || a.visited;
             told_ = told_ || a.told_the_end;
-            c.out = std::move(a.bytes);
+            c.out.swap(a.bytes);
         }
         while (!c.out.empty()) {
 #if defined(MSG_NOSIGNAL)
-            const ssize_t n = ::send(c.fd, c.out.data(), c.out.size(), MSG_NOSIGNAL);
+            const ssize_t n = ::send(c.fd, c.out.data() + c.sent, c.out.size() - c.sent, MSG_NOSIGNAL);
 #else
-            const ssize_t n = ::send(c.fd, c.out.data(), c.out.size(), 0);
+            const ssize_t n = ::send(c.fd, c.out.data() + c.sent, c.out.size() - c.sent, 0);
 #endif
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && errno == EAGAIN) break;
-            if (n <= 0) return close_fd(c.fd);
-            c.out.erase(0, static_cast<std::size_t>(n));
-            if (c.out.empty()) {
+            if (n <= 0) return drop(c);
+            c.sent += static_cast<std::size_t>(n);
+            if (c.sent == c.out.size()) {
                 (void)::shutdown(c.fd, SHUT_WR);
-                return close_fd(c.fd);
+                return drop(c);
             }
         }
-        if (now_ms() >= c.until) close_fd(c.fd);
+        if (now_ms() >= c.until) drop(c);
     }
 
     LoginEnd finish_page(LoginEnd end) {
@@ -777,6 +820,8 @@ private:
     UrlScanner paste_{"claude", claudePastePage};
     SecretValue paste_page_;
     SecretValue held_;
+    static constexpr std::size_t kAddressBytes = 2 * kSignInUrlBytes;
+    std::string address_;
     std::uint64_t held_until_ = 0;
     int master_ = -1;
     int slave_ = -1;
@@ -870,10 +915,14 @@ LoginEnd run_login(const LoginJob& job) {
     return run.go();
 }
 
+std::string login_directory(const std::string& home) { return LoginHome::beside(home); }
+
 void sweep_logins(const std::vector<std::string>& homes, const std::string& provider) {
     for (const std::string& home : homes) {
         std::string why;
-        if (const auto held = LoginHome::open(home, provider, {}, &why)) (void)held->settle();
+        LoginHome::Env env;
+        env.now_ms = day_ms;
+        if (const auto held = LoginHome::open(home, provider, std::move(env), &why)) (void)held->settle();
     }
 }
 

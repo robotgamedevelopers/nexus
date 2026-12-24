@@ -2723,6 +2723,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 sb << "(allow file-read* process-exec* (subpath \"" << sr << "\"))\n";
             }
         }
+        // /dev is among the roots, and a terminal there is somebody's: the person's own windows, or one a sign-in's code is
+        // typed into, which whoever reads it first would get. A program's own is given back below (WallPolicySpec::terminal).
+        sb << "(deny file-read-data (regex #\"^/dev/(ttys|pty)[0-9a-z]+$\"))\n";
         sb << "(allow file-read-metadata (literal \"/System\") (literal \"/System/Volumes\") "
               "(literal \"/System/Volumes/Preboot\") (literal \"/Library\") (literal \"/opt\") "
               "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\"))\n";

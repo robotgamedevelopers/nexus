@@ -124,8 +124,9 @@ struct Rig {
             for (const auto& scan : scans) CHECK(!scan.in(s.line));
         }
         for (const auto& scan : scans) CHECK(!scan.in(end.why));
-        for (const auto& e : fs::directory_iterator(home)) CHECK(e.path().filename().string().rfind(".signin-", 0) != 0);
-        CHECK(!fs::exists(home / ".nexus-sign-in"));
+        // Beside the home: its lock, and nothing else. In it: nothing of the sign-in's at all.
+        for (const auto& e : fs::directory_iterator(base / ".signin-home")) CHECK(e.path().filename() == "lock");
+        for (const auto& e : fs::directory_iterator(home)) CHECK(e.path().filename().string().rfind("stage-", 0) != 0);
         return end;
     }
 };
@@ -233,6 +234,48 @@ void codex_refusals() {
     }
 }
 
+// The home is an AI's: whatever it left where the login goes is moved out of the way, and never followed.
+void obstructed() {
+    const std::string saves = "mkdir \"$HOME/.gemini/antigravity-cli\"; printf '%s' '" + kGoogle +
+                              "' > \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\n";
+    const auto placed = [](const Rig& r) { return read(r.home / ".gemini/antigravity-cli/antigravity-oauth-token") == kGoogle; };
+    {
+        Rig r("way-link", "antigravity", saves);
+        fs::create_directories(r.home / ".gemini");
+        fs::create_directories(r.base / "elsewhere");
+        fs::create_directory_symlink(r.base / "elsewhere", r.home / ".gemini/antigravity-cli");
+        CHECK(r.finish().kind == Kind::SignedIn && placed(r) && fs::is_empty(r.base / "elsewhere"));
+    }
+    {
+        Rig r("way-file", "antigravity", saves);
+        fs::create_directories(r.home / ".gemini");
+        std::ofstream(r.home / ".gemini/antigravity-cli") << "x";
+        CHECK(r.finish().kind == Kind::SignedIn && placed(r));
+    }
+    {
+        Rig r("way-directory", "antigravity", saves);
+        fs::create_directories(r.home / ".gemini/antigravity-cli/antigravity-oauth-token/deep");
+        fs::permissions(r.home / ".gemini", fs::perms::all);
+        fs::permissions(r.home / ".gemini/antigravity-cli", fs::perms::none);
+        CHECK(r.finish().kind == Kind::SignedIn && placed(r));
+    }
+    {   // Its own login renewed while the person signs in: the person's is the newer word.
+        Rig r("way-renewed", "codex", "printf '%s' '" + kCodex + "' > \"$HOME/../../home/.codex/auth.json\"; chmod 600 \"$HOME/../../home/.codex/auth.json\"\n"
+                                      "sed 's/a.b.c/d.e.f/' \"$HOME/../../home/.codex/auth.json\" > \"$HOME/.codex/auth.json\"");
+        r.job.device = true;
+        fs::create_directories(r.home / ".codex");
+        fs::permissions(r.home / ".codex", fs::perms::owner_all);
+        std::ofstream(r.home / ".codex/auth.json") << "old";
+        CHECK(r.finish().kind == Kind::SignedIn && read(r.home / ".codex/auth.json").find("d.e.f") != std::string::npos);
+    }
+    {   // The home's own lock is no lock of ours: an AI that holds one there keeps nobody out.
+        Rig r("way-lock", "codex", "printf '%s' '" + kCodex + "' > \"$HOME/.codex/auth.json\"");
+        r.job.device = true;
+        for (const char* name : {"lock", ".nexus-sign-in.lock"}) std::ofstream(r.home / name) << "x";
+        CHECK(r.finish().kind == Kind::SignedIn);
+    }
+}
+
 void antigravity() {
     const std::string asks = "echo 'Go to https://accounts.google.com/o/oauth2/auth?x=1'\nprintf 'Paste the code: '\nread -r code\n";
     const std::string saves = "mkdir \"$HOME/.gemini/antigravity-cli\"; printf '%s' '" + kGoogle +
@@ -288,7 +331,7 @@ void muse() {
         Rig r("muse-later", "muse", signs, "exit 1");
         r.thread = std::thread([&] { r.end = run_login(r.job); });
         r.thread.join();
-        CHECK(r.end.kind == Kind::Ended && r.end.why == "it exited 25" && fs::exists(r.home / ".nexus-sign-in"));
+        CHECK(r.end.kind == Kind::Ended && r.end.why == "it exited 25" && fs::exists(r.base / ".signin-home/record"));
         r.script("confirm", server(in, "\"result\":{\"subscriptionActive\":true}"));
         r.script("sign-in", "exit 1");
         CHECK(r.finish().kind == Kind::SignedIn && read(r.home / ".config/muse/auth.json") == kMuse);
@@ -353,11 +396,11 @@ void claude() {
 
 void endings() {
     {   // Cancelled: the program and what it started go, one that will not hear it too, and the old login stays.
-        Rig r("stop", "grok", "trap '' TERM HUP\n" + kGrokSays + "sh -c 'trap \"\" TERM HUP; echo $$ > \"$HOME/../child\"; sleep 60' &\nsleep 60");
+        Rig r("stop", "grok", "trap '' TERM HUP\n" + kGrokSays + "sh -c 'trap \"\" TERM HUP; echo $$ > \"$HOME/../../child\"; sleep 60' &\nsleep 60");
         r.go();
         CHECK(!r.heard(LoginSaid::Kind::Page).empty());
-        for (int i = 0; i < 400 && read(r.home / "child").empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        const pid_t child = static_cast<pid_t>(std::stol(read(r.home / "child")));
+        for (int i = 0; i < 400 && read(r.base / "child").empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const pid_t child = static_cast<pid_t>(std::stol(read(r.base / "child")));
         r.job.inbox->stop();
         CHECK(r.finish().kind == Kind::Ended && r.end.why == "it was ended");
         bool gone = false;
@@ -368,6 +411,16 @@ void endings() {
         Rig r("deadline", "grok", kGrokSays + "sleep 60");
         r.job.deadline_ms = 300;
         CHECK(r.finish().why == "it was ended");
+    }
+    for (const bool cancels : {true, false}) {  // One that prints without end hears a cancel, and the deadline, all the same.
+        Rig r("flood", "grok", "trap '' TERM\nwhile :; do echo 'https://accounts.x.ai/device FXTR-0001 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; done");
+        if (!cancels) r.job.deadline_ms = 500;
+        const auto from = std::chrono::steady_clock::now();
+        r.go();
+        CHECK(!r.heard(LoginSaid::Kind::Page).empty());
+        if (cancels) r.job.inbox->stop();
+        CHECK(r.finish().why == "it was ended");
+        CHECK(std::chrono::steady_clock::now() - from < std::chrono::seconds(20));
     }
     {   // Two sign-ins into one home: the second is told, and touches nothing.
         Rig r("two", "grok", kGrokSays + "sleep 60");
@@ -383,10 +436,11 @@ void endings() {
     {   // What a killed server left is swept by the next, whatever it holds.
         Rig r("swept", "claude", "exit 1");
         r.job.how = LoginJob::How::ClaudeToken;
-        fs::create_directories(r.home / ".signin-0123456789abcdef/.claude");
-        std::ofstream(r.home / ".signin-0123456789abcdef/.claude/.credentials.json") << kSecret;
+        fs::create_directories(r.base / ".signin-home/stage-0123456789abcdef/.claude");
+        fs::permissions(r.base / ".signin-home", fs::perms::owner_all);
+        std::ofstream(r.base / ".signin-home/stage-0123456789abcdef/.claude/.credentials.json") << kSecret;
         sweep_logins({r.home.string()}, "claude");
-        CHECK(!fs::exists(r.home / ".signin-0123456789abcdef"));
+        CHECK(!fs::exists(r.base / ".signin-home/stage-0123456789abcdef"));
         CHECK(r.finish().why == "it exited 1");
     }
     {
@@ -405,6 +459,7 @@ int main() {
     codex_device();
     codex_browser();
     codex_refusals();
+    obstructed();
     antigravity();
     muse();
     claude();

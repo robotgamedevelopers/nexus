@@ -31,6 +31,7 @@ LoginCommand::~LoginCommand() = default;
 LoginEnd run_login(const LoginJob&) {
     return LoginEnd{LoginEnd::Kind::Ended, {}, {}, "no provider's sign-in runs on this system"};
 }
+std::string login_directory(const std::string& home) { return home; }
 void sweep_logins(const std::vector<std::string>&, const std::string&) {}
 
 }  // namespace nexus::app::signin

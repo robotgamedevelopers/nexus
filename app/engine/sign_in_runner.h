@@ -10,10 +10,11 @@
 // by app/tests/sign_in_run_walk.cpp. A run belongs to no AI: an AI that is stopped does not stop its person's sign-in, and no tool of an AI's reaches
 // one (v1: the sign-in card's claim alone starts one).
 //
-// Whose home: a login is a file in the home of one AI's driver (harness/<provider>/<AI>). Where several sessions are on
-// the account, it goes to one that is held for its sign-in, the one whose driver was refused; else to the first; else
-// to the first AI the account is given to. A Claude login goes to no home: it is made in harness/claude/.signin-<account>,
-// which no AI reads, and handed to the vault.
+// Whose home: a login is a file in the home of one AI's driver (harness/<provider>/<AI>). It goes to the AI whose tab the
+// person pressed Sign in in, when that is on the account; else to one that is held for its sign-in, the one whose driver
+// was refused; else to the first on the account, or the first AI it is given to. It is made beside that home, in
+// harness/<provider>/.signin-<AI>, which no AI reads. A Claude login goes to no home: it is made in
+// harness/claude/.signin-<account>, and handed to the vault.
 #pragma once
 
 #include "app/drivers/protocol.h"
@@ -50,7 +51,6 @@ std::optional<VendorLogin> vendor_login(drivers::Harness harness, signin::LoginJ
 class SignInRunner {
 public:
     struct Target {
-        std::string seat;           // the AI whose home it is
         std::string home;           // harness/<provider>/<seat>
         std::string binary;         // the provider's program
     };
@@ -63,6 +63,8 @@ public:
         std::set<std::string> providers;            // those whose program is on this machine
         std::set<std::string> personal_codex;       // the Codex accounts listed as paid personal ones (v1 profile config)
         std::function<std::vector<signin::HubAccount>()> accounts;
+        // Nothing when no home can take the account's login: one that serves another account is never given it, as the two
+        // would be one file (v2 has one home for an AI's provider, where v1 had one for each account).
         std::function<std::optional<Target>(const signin::HubAccount& account)> target;
         std::function<std::string(const std::string& part, const std::string& provider, const std::string& account)> words;
         // Puts a verified Claude login (v1's verified-claude.json) in the vault. False, with why, when it could not.
@@ -109,7 +111,7 @@ private:
     void ended(const std::string& account, const Run& run, signin::LoginEnd end);
     void signed_in(const std::string& asked, const std::string& actual, const Run& run);
     std::optional<signin::HubAccount> account(const std::string& name) const;
-    void sweep_claude();
+    void sweep();
 
     Env env_;
     signin::SignInHub& hub_;

@@ -278,7 +278,9 @@ std::string vendor_device_page(std::string_view link, std::string_view code) {
     if (link.empty() || code.empty()) return {};
     link = link.substr(0, link.find('#'));
     const std::size_t q = link.find('?');
-    std::string out(link.substr(0, q));
+    std::string out;
+    out.reserve(link.size() + code.size() * 3 + 16);     // never grown: no copy of the address is left behind
+    out += link.substr(0, q);
     out += '?';
     std::string_view query = q == std::string_view::npos ? std::string_view() : link.substr(q + 1);
     while (!query.empty()) {
@@ -291,7 +293,9 @@ std::string vendor_device_page(std::string_view link, std::string_view code) {
         }
         query.remove_prefix(std::min(end + 1, query.size()));
     }
-    return out + "user_code=" + percent_encoded(code);
+    out += "user_code=";
+    out += percent_encoded(code);
+    return out;
 }
 
 VendorTerminal::VendorTerminal(std::string provider, bool device) : provider_(std::move(provider)), device_(device) {

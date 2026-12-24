@@ -7,8 +7,16 @@
 // it, so that a run that was killed at any point is finished or given up by the next one, never left half way. A
 // sign-in that ends without a login leaves the old one as it was.
 //
-// One run at a time per home: open() takes a lock, held until the object goes. The home itself is not the AI's to write
-// (app/wall: a driver writes its vendor's directory in it alone), so neither the record nor the stage's name is.
+// All of that lies in a directory of its own beside the home, `.signin-<its name>`, on the same disk: never in it. The
+// home is an AI's, whose driver reads all of it and writes its vendor's directory there: in reach of it, a login that is
+// refused in the end could be copied out of its stage, and the lock held for ever. What the AI does own is the place the
+// login goes to: whatever it put in the way there is moved aside, by a rename in directories that are never followed
+// through a link.
+//
+// Within its own run the person's new login takes the place of whatever is there by then: they signed in just now. One
+// that a killed run left takes it only while the login it was made over is still there.
+//
+// One run at a time per home: open() takes a lock, held until the object goes.
 //
 // models/LoginJournal.tla is the model, bound to this code by tests/login_journal_walk.cpp. POSIX.
 #pragma once
@@ -29,7 +37,8 @@ public:
     enum class Confirmed : std::uint8_t { Yes, No, Unreachable };
     struct Env {
         std::function<std::uint64_t()> now_ms;      // the time of day, for a login that says when it ends
-        // Asks the vendor whether the login in this stage is good (Muse: its subscription). Unset: none is asked.
+        // Asks the vendor whether the login in this stage is good (Muse: its subscription). Unset: a new login needs no
+        // asking, and one that a killed run had still to ask about counts as out of reach.
         std::function<Confirmed(const std::string& stage)> confirm;
         // Whether this login is the one wanted here: login_status::kOk or why not. Unset: any whole login is.
         std::function<int(std::string_view raw)> accept;
@@ -37,8 +46,11 @@ public:
         std::function<void(const char* change)> step;
     };
 
-    // The home of an account, made private when it is not there. Null, with why, when it is not a directory of this
-    // user's alone, or another run holds it.
+    // Where a home's sign-ins are made.
+    static std::string beside(const std::string& home);
+    // The home of an account, and the directory beside it, each made private when it is not there. Null, with why, when
+    // either is not a directory of this user's alone, or another run holds it. A provider whose login is no file in a home
+    // (Claude) has the directory alone.
     static std::unique_ptr<LoginHome> open(const std::string& home, const std::string& provider, Env env, std::string* why);
     ~LoginHome();
     LoginHome(const LoginHome&) = delete;
@@ -77,23 +89,25 @@ private:
         bool confirming = false;
         std::string text(const std::string& provider) const;
     };
-    LoginHome(int fd, int lock, std::string path, std::string provider, Env env);
+    LoginHome(int fd, int home, int lock, std::string path, std::string provider, Env env);
     void step(const char* change) const { if (env_.step) env_.step(change); }
     int fail(const char* what, int err);
     // The stamp of the whole private login under `home_fd`, or empty. False: the disk could not be read now (errno).
     bool stamp_under(int home_fd, std::string& out, int* accepted = nullptr);
     bool stage_stamp(const std::string& name, std::string& out, int* accepted = nullptr);
-    std::optional<Record> read_record(std::string* bytes) const;
+    // The record, when there is a whole one. `unread`: the disk could not say just now whether there is.
+    std::optional<Record> read_record(bool* unread = nullptr) const;
     bool publish(const Record& record);
     bool forget();
     bool staged(const Record& record) const;
-    int recover();
+    int recover(bool own_run);
     int give_up(const Record& record, int status);
     bool promote(const Record& record);
     void remove_stage(const std::string& name);
     bool sweep();
 
-    int fd_ = -1;
+    int fd_ = -1;       // the directory beside the home
+    int home_ = -1;     // the home; -1 for a provider with no login file
     int lock_ = -1;
     std::string path_;
     std::string provider_;
@@ -103,6 +117,7 @@ private:
     std::string stage_path_;
     std::string prior_;
     std::string published_;     // the stamp this run published
+    bool confirmed_ = false;    // the vendor said yes in this run: never asked twice, as asking may make it a new key
     std::string trouble_;
 };
 

@@ -25,10 +25,11 @@ std::string html_text(std::string_view s) {
     return out;
 }
 
-// A JSON string that may also stand inside a <script>: '<' never appears as itself.
-std::string script_text(std::string_view s) {
+// A JSON string that may also stand inside a <script>: '<' never appears as itself. Added to `out`, so that one with
+// room for it leaves no copy of a value behind.
+void add_script_text(std::string_view s, std::string& out) {
     static constexpr char kHex[] = "0123456789abcdef";
-    std::string out = "\"";
+    out += '"';
     for (const char c : s) {
         const auto u = static_cast<unsigned char>(c);
         if (u < 0x20 || c == '"' || c == '\\' || c == '<' || c == '&' || u == 0x7f) {
@@ -39,7 +40,13 @@ std::string script_text(std::string_view s) {
             out += c;
         }
     }
-    return out + "\"";
+    out += '"';
+}
+
+std::string script_text(std::string_view s) {
+    std::string out;
+    add_script_text(s, out);
+    return out;
 }
 
 bool same_name(std::string_view a, std::string_view lower) {
@@ -78,7 +85,9 @@ LoginPage::LoginPage(std::uint16_t port, std::string path_random, std::string co
       cookie_(std::move(cookie_random)), nonce_(std::move(nonce)), words_(std::move(words)), follows_(follows) {}
 
 std::string LoginPage::reply(int status, std::string_view type, std::string_view body, bool cookie) const {
-    std::string out = "HTTP/1.1 " + std::to_string(status) + (status == 200 ? " OK" : " No") + "\r\nContent-Type: " +
+    std::string out;
+    out.reserve(body.size() + 1024);
+    out += "HTTP/1.1 " + std::to_string(status) + (status == 200 ? " OK" : " No") + "\r\nContent-Type: " +
                       std::string(type) + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n";
     if (cookie) out += "Set-Cookie: nexus_signin=" + cookie_ + "; Path=" + path_ + "; HttpOnly; SameSite=Strict\r\n";
     out += "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n"
@@ -147,8 +156,16 @@ std::string LoginPage::status_json(const Now& now) const {
         case Phase::Failed: said = "failed"; break;
         case Phase::Refused: said = "refused"; break;
     }
-    return std::string("{\"says\":\"") + said + "\",\"url\":" + script_text(link ? now.link->bytes() : std::string_view()) +
-           ",\"code\":" + script_text(code ? now.code->bytes() : std::string_view()) + "}";
+    std::string out;
+    out.reserve(6 * ((link ? now.link->size() : 0) + (code ? now.code->size() : 0)) + 128);
+    out += "{\"says\":\"";
+    out += said;
+    out += "\",\"url\":";
+    add_script_text(link ? std::string_view(now.link->bytes()) : std::string_view(), out);
+    out += ",\"code\":";
+    add_script_text(code ? std::string_view(now.code->bytes()) : std::string_view(), out);
+    out += '}';
+    return out;
 }
 
 LoginPage::Answer LoginPage::answer(std::string_view request, const Now& now) {
@@ -202,7 +219,9 @@ LoginPage::Answer LoginPage::answer(std::string_view request, const Now& now) {
         return out;
     }
     out.told_the_end = now.phase != Phase::Pending && now.phase != Phase::Saving;
-    out.bytes = reply(200, "application/json", status_json(now), false);
+    std::string body = status_json(now);
+    out.bytes = reply(200, "application/json", body, false);
+    wipeBytes(body);
     return out;
 }
 

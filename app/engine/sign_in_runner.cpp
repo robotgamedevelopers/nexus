@@ -104,7 +104,7 @@ std::optional<VendorLogin> vendor_login(drivers::Harness harness, LoginJob::How 
 
 SignInRunner::SignInRunner(Env env, signin::SignInHub& hub) : env_(std::move(env)), hub_(hub) {
     if (!env_.run) env_.run = signin::run_login;
-    sweep_claude();
+    sweep();
 }
 
 SignInRunner::~SignInRunner() {
@@ -120,13 +120,18 @@ std::optional<HubAccount> SignInRunner::account(const std::string& name) const {
     return std::nullopt;
 }
 
-// What a server that was killed left of its Claude sign-ins: their directories, off the loop.
-void SignInRunner::sweep_claude() {
-    std::vector<std::string> homes;
-    std::error_code ec;
-    if (!env_.harness_root.empty()) {
-        for (const auto& e : std::filesystem::directory_iterator(env_.harness_root + "/claude", ec)) {
-            if (e.path().filename().string().rfind(".signin-", 0) == 0) homes.push_back(e.path().string());
+// What a server that was killed left of its sign-ins: settled at the next one's start, off the loop, so that no login
+// lies in a stage until somebody signs in there again.
+void SignInRunner::sweep() {
+    std::vector<std::pair<std::string, std::string>> homes;     // a provider, and the home the work was beside
+    for (const char* provider : {"claude", "codex", "antigravity", "grok", "muse"}) {
+        std::error_code ec;
+        if (env_.harness_root.empty()) break;
+        const std::filesystem::path dir = std::filesystem::path(env_.harness_root) / provider;
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+            constexpr std::string_view kBeside = ".signin-";
+            const std::string name = e.path().filename().string();
+            if (name.rfind(kBeside, 0) == 0) homes.emplace_back(provider, (dir / name.substr(kBeside.size())).string());
         }
     }
     if (homes.empty() || !env_.jobs) return;
@@ -135,7 +140,7 @@ void SignInRunner::sweep_claude() {
     spec.conn = env_.conn;
     spec.tool_name = "sign-in cleanup";
     spec.work = [homes](const std::atomic<bool>&) {
-        signin::sweep_logins(homes, "claude");
+        for (const auto& [provider, home] : homes) signin::sweep_logins({home}, provider);
         return std::string();
     };
     spec.on_reply = [](std::string) {};
@@ -145,7 +150,9 @@ void SignInRunner::sweep_claude() {
 signin::SignInHub::Runner SignInRunner::hooks() {
     signin::SignInHub::Runner r;
     r.start = [this](std::uint64_t id, const std::string& name, bool device) { start(id, name, device); };
-    r.signs_in = [this](const std::string& provider) { return env_.providers.count(provider) != 0; };
+    r.signs_in = [this](const HubAccount& a) {
+        return env_.providers.count(a.provider) != 0 && (a.provider == "claude" || (env_.target && env_.target(a)));
+    };
     r.stop = [this](const std::string& name) {
         if (const auto w = waiting_.find(name); w != waiting_.end()) {
             never_started_.emplace_back(name, w->second.id);
@@ -197,8 +204,10 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     job.provider = a->provider;
     job.device = device;
     job.how = !claude ? LoginJob::How::Vendor : a->email.empty() ? LoginJob::How::ClaudeToken : LoginJob::How::ClaudeVerified;
-    const std::string seat = claude ? ".signin-" + a->name : target->seat;
-    job.home = claude ? env_.harness_root + "/claude/" + seat : target->home;
+    job.home = claude ? env_.harness_root + "/claude/" + a->name : target->home;
+    // The wall of a seat of its own, which no AI is: its directory is the one beside the home.
+    const std::string work = signin::login_directory(job.home);
+    const std::string seat = std::filesystem::path(work).filename().string();
     job.inbox = run.inbox;
     if (signin::usesLocalSignInPage(a->provider) && env_.words) {
         for (const char* part : {"title", "heading", "account", "code", "link", "waiting", "open", "saving", "done", "failed",
@@ -218,7 +227,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     wall.seat_name = seat;
     wall.harness = *harness;
     wall.account = a->name;
-    wall.account_home = job.home;
+    wall.account_home = work;
     wall.sibling_homes = env_.wall->sibling_homes(seat);
     job.command = [wall, enforcer = env_.wall, harness = *harness, how = job.how, device, binary = target->binary,
                    email = a->email, user = env_.user](LoginJob::Step step, const std::string& stage, const std::string& terminal,
@@ -252,7 +261,12 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
         (void)::mkdir(root.c_str(), 0700);
         (void)::mkdir((root + "/" + job.provider).c_str(), 0700);
 #endif
-        LoginEnd end = go(job);
+        LoginEnd end;
+        try {
+            end = go(job);
+        } catch (...) {     // out of memory, most likely: an end all the same, or the account would wait for it for ever
+            end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, "it could not be run"};
+        }
         const std::lock_guard<std::mutex> lock(heard->mu);
         heard->end = std::move(end);
         return std::string();
@@ -327,7 +341,7 @@ void SignInRunner::ended(const std::string& name, const Run& run, LoginEnd end) 
         }
     }
     if (actual.empty()) {
-        log(log_name(run.id, name) + "the browser signed in as " + end.email + ", which is no account here: not kept");
+        log(log_name(run.id, name) + "the browser signed in as an identity no account here has: not kept");
         hub_.sign_in_exited(name, run.id, "it exited " + std::to_string(signin::login_status::kOtherEmail));
         return;
     }

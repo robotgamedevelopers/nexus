@@ -10,8 +10,10 @@
 (* its own, the stage. Once a login is there it writes the record: the     *)
 (* login before, the new one and the stage (publish); asks the vendor, for *)
 (* a vendor that can say (confirming, then approved); moves the new login  *)
-(* over the old one (promote), only while the old one is still the one the *)
-(* record names; drops the record (forget) and removes the stage. A run    *)
+(* over the old one (promote): in its own run over whatever is there, as   *)
+(* the person signed in just now; by a later run only while the old one is *)
+(* still the one the record names. Then it drops the record (forget) and   *)
+(* removes the stage. A run                                                *)
 (* that ends without a login removes its stage. A run that is killed does  *)
 (* nothing more: what it left is the next one's to settle. The vendor's    *)
 (* program in a chat may renew the account's own login at any time (Renew).*)
@@ -52,9 +54,11 @@ Init ==
     /\ cur = 0 /\ prior = 0 /\ rm = 0 /\ done = FALSE /\ next = 1 /\ made = 0 /\ op = "init"
 
 Staged == rec.stage # 0 /\ stage[rec.stage] # Absent
-\* the record cannot be finished: its stage is gone, or either login is not the one it names
-Lost == IF rec.conf THEN ~Staged \/ home # rec.prior \/ stage[rec.stage] = 0
-        ELSE home # rec.stamp /\ (~Staged \/ home # rec.prior \/ stage[rec.stage] # rec.stamp)
+\* what a killed run left gives way to a login that is newer; in its own run, the person signed in just now
+Newer == at = "start" /\ home # rec.prior
+\* the record cannot be finished: its stage is gone, or a login is not the one it names
+Lost == IF rec.conf THEN ~Staged \/ Newer \/ stage[rec.stage] = 0
+        ELSE home # rec.stamp /\ (~Staged \/ Newer \/ stage[rec.stage] # rec.stamp)
 Stale(s) == stage[s] # Absent /\ (rec = NoRec \/ s # rec.stage)
 \* where a settled record leads: a start that finished one is over, any other goes on to sweep and sign in; a commit is over
 After(d) == IF at = "commit" THEN "unstage" ELSE IF d THEN "over" ELSE "sweep"
@@ -77,7 +81,7 @@ Approve ==
 
 Promote ==
     /\ pc = "settle" /\ rec # NoRec /\ (~rec.conf \/ Fault = "unconfirmed") /\ home # rec.stamp /\ Staged
-    /\ (home = rec.prior \/ Fault = "unchecked") /\ stage[rec.stage] = rec.stamp
+    /\ (~Newer \/ Fault = "unchecked") /\ stage[rec.stage] = rec.stamp
     /\ home' = rec.stamp /\ stage' = [stage EXCEPT ![rec.stage] = 0] /\ rec' = [rec EXCEPT !.conf = FALSE] /\ op' = "promote"
     /\ UNCHANGED <<pc, at, cur, prior, rm, done, next, made>>
 
@@ -112,7 +116,7 @@ Granted ==
 
 Publish ==
     /\ pc = "vendor" /\ rec = NoRec /\ stage[cur] > 0
-    /\ rec' = [prior |-> prior, stamp |-> stage[cur], stage |-> cur, conf |-> Confirms]
+    /\ rec' = [prior |-> home, stamp |-> stage[cur], stage |-> cur, conf |-> Confirms]
     /\ pc' = "settle" /\ at' = "commit" /\ op' = "publish"
     /\ UNCHANGED <<home, stage, cur, prior, rm, done, next, made>>
 
@@ -157,8 +161,9 @@ NoStageLeft == pc = "vendor" => \A s \in Stages : stage[s] # Absent => s = cur
 NoRecordLeft == pc = "vendor" => rec = NoRec
 \* An account said to be signed in has a login.
 DoneIsThere == done => home # 0
-\* A login takes another's place only while that one is still the one the record was made over, and only approved.
-NeverOverNewer == [][op' = "promote" => home = rec.prior]_vars
+\* A login that a killed run left takes another's place only while that one is still the one its record was made over;
+\* and none does before it is approved.
+NeverOverNewer == [][op' = "promote" /\ at = "start" => home = rec.prior]_vars
 NeverUnapproved == [][op' = "promote" => ~rec.conf]_vars
 \* Nothing but the move, and the vendor's own renewal, ever changes the login that is there.
 OldLoginKept == [][home' # home => op' \in {"promote", "renew"}]_vars
