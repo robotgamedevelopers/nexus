@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include "policy/timers.h"
 #include "server/supervisor.h"
 #include "sync/sessions.h"
 
@@ -39,10 +40,10 @@ namespace nexus::server {
 // How often an AI not ready is checked again, for what the server cannot see change: a privacy grant given in System
 // Settings, a volume mounted, a binary installed. A judgement, not measured: a person who has just given the grant
 // looks back within half a minute, and a check costs one short process.
-constexpr Millis kNotReadyRecheckMs = 30 * 1000;
+constexpr Millis kNotReadyRecheckMs = policy::kDefaultTimers.notReadyRecheckMs;
 // How often a ready AI is checked again, for a grant taken back or a binary removed. A judgement: a driver start that
 // fails says so in its session as well, so this only spares a person the failed first prompt.
-constexpr Millis kReadyRecheckMs = 15 * 60 * 1000;
+constexpr Millis kReadyRecheckMs = policy::kDefaultTimers.readyRecheckMs;
 
 // The check step a driver names when the provider refused what the check asked of it there (Muse: session/start).
 inline constexpr char kProviderCheck[] = "session";

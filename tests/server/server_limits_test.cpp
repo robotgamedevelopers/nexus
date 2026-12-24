@@ -54,6 +54,33 @@ int main() {
     CHECK(shipped.signInDeadlineMs == nexus::sync::kSignInDeadlineMs);
     CHECK(shipped.maxRecoveries == 3 && shipped.recoveryWindowMs == 10 * 60'000 && shipped.probeMs == 20'000);
 
+    // Pin the pre-policy intervals independently of the fallback table and stock config.
+    CHECK(shipped.newLimitMs == 30000 && shipped.loginCheckMs == 3600000);
+    CHECK(shipped.probesAtOnce == 3 && shipped.notReadyRecheckMs == 30000 && shipped.readyRecheckMs == 900000);
+    CHECK(shipped.signInDeadlineMs == 600000 && shipped.signInKillGraceMs == 2000);
+    CHECK(shipped.signInHelperMs == 2000 && shipped.signInReplayMs == 5000);
+    CHECK(shipped.busDeliveryTimeoutMs == 8000 && shipped.busReleaseWaitMs == 5000);
+    CHECK(shipped.busRetryMs == 2000 && shipped.busRefusedRetryCapMs == 30000);
+    CHECK(nexus::policy::timerText(shipped.probeMs) == "20 s");
+    CHECK(nexus::policy::timerText(1501) == "1501 ms");
+
+    // Different values expose swapped keys even where the defaults coincide (helper, grace, retry).
+    ServerLimits distinct;
+    CHECK(parseServerLimits(R"({
+        "new_limit_ms": 1100, "probe_ms": 1200, "probes_at_once": 4,
+        "not_ready_recheck_ms": 1300, "ready_recheck_ms": 1400, "login_check_ms": 61000,
+        "signin_deadline_ms": 11000, "signin_kill_grace_ms": 1500,
+        "signin_helper_ms": 1600, "signin_replay_ms": 1700,
+        "bus_delivery_timeout_ms": 1800, "bus_retry_ms": 1900,
+        "bus_refused_retry_cap_ms": 2100, "bus_release_wait_ms": 4100
+    })", distinct, why));
+    CHECK(distinct.newLimitMs == 1100 && distinct.probeMs == 1200 && distinct.probesAtOnce == 4);
+    CHECK(distinct.notReadyRecheckMs == 1300 && distinct.readyRecheckMs == 1400 && distinct.loginCheckMs == 61000);
+    CHECK(distinct.signInDeadlineMs == 11000 && distinct.signInKillGraceMs == 1500);
+    CHECK(distinct.signInHelperMs == 1600 && distinct.signInReplayMs == 1700);
+    CHECK(distinct.busDeliveryTimeoutMs == 1800 && distinct.busRetryMs == 1900);
+    CHECK(distinct.busRefusedRetryCapMs == 2100 && distinct.busReleaseWaitMs == 4100);
+
     // Refusals, each naming its key; nothing clamped.
     CHECK(refused("{\"probe_ms\": 999}", "probe_ms"));
     CHECK(refused("{\"probe_ms\": 600001}", "refused, not clamped"));
