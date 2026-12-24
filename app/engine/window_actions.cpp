@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -148,6 +149,21 @@ bool archive_lit(const WindowActionContext& c, const jl::JsonValue& action, std:
 // {"do": "hide_mode"}: hide mode on or off, on every tab.
 bool hide_mode(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
     c.shell.toggle_hide_mode();
+    return true;
+}
+
+// {"do": "zoom", "steps", "scale"}: the text scale, `steps` from 1 as the game counts them, and what it multiplies by.
+bool zoom(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* steps = action.find("steps");
+    const auto* scale = action.find("scale");
+    if (steps == nullptr || !steps->is_number() || scale == nullptr || !scale->is_number() || std::abs(steps->as_double()) > 1000) {
+        why = "zoom needs steps and scale";
+        return false;
+    }
+    if (c.engine != nullptr && !c.engine->set_text_zoom(static_cast<int>(steps->as_double()), scale->as_double())) {
+        why = "zoom.scale is not one a window is drawn at";
+        return false;
+    }
     return true;
 }
 
@@ -338,6 +354,7 @@ constexpr Action kActions[] = {
     {"reload_dashboard", reload_dashboard},
     {"open_link", open_link},
     {"hide_mode", hide_mode},
+    {"zoom", zoom},
     {"hide_window", hide_window},
     {"none", none, true},
     {"show_help", show_help},
