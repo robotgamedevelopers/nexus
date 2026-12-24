@@ -183,6 +183,9 @@ struct EngineConfig {
     // Opens a web address in the system's browser, off this thread: a page's link and a sign-in's page
     // (app/engine/window_secrets.h); false when it could not. Empty: none is opened, and the log or the card says so.
     OpenUrl open_url;
+    // True once after an address open_url took could not be opened after all (no browser): the overlay, which hid to give
+    // the browser the screen, shows again.
+    std::function<bool()> url_not_opened;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
@@ -800,6 +803,8 @@ public:
     WindowSounds& sounds() noexcept { return *sounds_; }
     // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
     WindowOverlay& overlay() noexcept { return overlay_; }
+    // What opens a web address for this window; the overlay gives the browser the screen.
+    const OpenUrl& open_url() const noexcept { return cfg_.open_url; }
     // Core's word of the overlay: its sound plays. False for a channel that is something else.
     bool overlay_heard(const core::interface::Channel& channel);
     // The overlay's settings as the layer and the scripts have them now, once the window has the server's layer. `reload`
@@ -876,6 +881,8 @@ public:
     // only once its checkpoint holds it (tick_window_sync, allow_checkpointed_commands), so a test that submits
     // and then pumps a fixed number of rounds waits on this instead of on how fast those rounds run.
     [[nodiscard]] core::platform::Status flush_composer_checkpoint_for_test() { return flush_composer_checkpoint(); }
+    // Test hook: what the window has said of its own file, a line each, whatever has taken a line's place since.
+    [[nodiscard]] const std::string& notices_said_for_test() const noexcept { return notices_said_; }
 
 private:
     void checkpoint_roster_selection();
@@ -946,6 +953,7 @@ private:
     void say_window_notices();
     bool commands_unkept_ = false;     // commands go without the file, until it can be written (gate_commands)
     bool said_not_kept_ = false;
+    std::string notices_said_;
     std::vector<std::pair<std::string, std::string>> window_notices_;   // unsent_words.star's function, and its arguments
     bool awaiting_window_handover_ = false;
     window::SentPrompts sent_prompts_;
