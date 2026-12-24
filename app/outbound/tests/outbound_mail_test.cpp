@@ -157,7 +157,12 @@ void test_mime_bodies() {
     CHECK(cp1252.text == "It\xE2\x80\x99s \xE2\x82\xAC" "50");
     const mime::Body koi8 = mime::extract_body(
         mime::parse("Content-Type: text/plain; charset=koi8-r\r\n\r\nabc \xF0"));
-    CHECK(has(koi8.text, "abc \xEF\xBF\xBD\n[nexus: this text is in the charset koi8-r, which nexus cannot decode"));
+    CHECK(koi8.text.rfind("[nexus: this text is in the charset koi8-r, which nexus cannot decode", 0) == 0 &&
+          has(koi8.text, "]\nabc \xEF\xBF\xBD"));
+    const std::string empty_plain =
+        "Content-Type: multipart/alternative; boundary=X\r\n\r\n--X\r\nContent-Type: text/plain; charset=gb2312\r\n\r\n"
+        "\r\n--X\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Your code is 4417</p>\r\n--X--\r\n";
+    CHECK(mime::extract_body(mime::parse(empty_plain)).text == "Your code is 4417");
     CHECK(mime::decode_words("=?koi8-r?q?=F0?=") == "=?koi8-r?q?=F0?=");
 
     // A message cut short keeps its last part; a multipart with no part at all is shown as text; a message inside this
@@ -186,6 +191,17 @@ void test_mime_bodies() {
 void test_mime_writing() {
     const auto addrs = mime::addresses("\"Ann, B\" <ann@x.org>, bob@y.org (Bob), not an address");
     CHECK(addrs.size() == 2 && addrs[0] == "ann@x.org" && addrs[1] == "bob@y.org");
+    // What a comment or a quoted name holds is never an address; two < > in one item is none.
+    auto one = [](std::string_view header) {
+        const auto a = mime::addresses(header);
+        return a.size() == 1 ? a[0] : std::to_string(a.size()) + " addresses";
+    };
+    CHECK(one("forms@svc.com (Eve <eve@x.com>)") == "forms@svc.com");
+    CHECK(one("\"Eve\" <forms@svc.com> (via <eve@x.com>)") == "forms@svc.com");
+    CHECK(one("\"Eve <eve@x.com>, \\\" b\" <forms@svc.com>") == "forms@svc.com");
+    CHECK(one("(a \" quote) <forms@svc.com>") == "forms@svc.com");
+    CHECK(one("(a \\) <eve@x.com>) forms@svc.com") == "forms@svc.com");
+    CHECK(one("Eve <eve@x.com> <forms@svc.com>") == "0 addresses");
     CHECK(mime::rfc5322_date(1797955501) == "Tue, 22 Dec 2026 16:05:01 -0000");
     CHECK(mime::rfc5322_date(951782400) == "Tue, 29 Feb 2000 00:00:00 -0000");
     CHECK(mime::rfc5322_date(0) == "Thu, 01 Jan 1970 00:00:00 -0000");

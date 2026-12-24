@@ -232,9 +232,10 @@ std::string part_text(const Message& part) {
     const std::string decoded = decode_transfer(part.body, get(part, "Content-Transfer-Encoding"));
     const std::string charset = param(get(part, "Content-Type"), "charset");
     std::string text = to_utf8(decoded, charset);
-    if (!knows_charset(charset)) {
-        text += "\n[nexus: this text is in the charset " + clean_header_value(charset).substr(0, 40) +
-                ", which nexus cannot decode; characters it could not read are shown as U+FFFD or left out]";
+    // Said before the text, which may be cut; and not of a part with no text, which would hide the HTML beside it.
+    if (!knows_charset(charset) && !trim(text).empty()) {
+        text = "[nexus: this text is in the charset " + clean_header_value(charset).substr(0, 40) +
+               ", which nexus cannot decode; characters it could not read are shown as U+FFFD or left out]\n" + text;
     }
     return text;
 }
@@ -543,45 +544,49 @@ Body extract_body(const Message& m, const std::atomic<bool>* cancel) {
 
 std::vector<std::string> addresses(std::string_view value) {
     std::vector<std::string> out;
-    std::string item;
-    int angle = 0, paren = 0;
-    bool quoted = false;
+    std::string bare, route;  // an item outside its comments, and what stands in its < >
+    bool quoted = false, angle = false, routed = false, twice = false;
+    int comment = 0;
     auto flush = [&]() {
-        std::string_view s = trim(item);
-        std::string addr;
-        const std::size_t lt = s.rfind('<');
-        const std::size_t gt = lt == std::string_view::npos ? lt : s.find('>', lt);
-        if (lt != std::string_view::npos && gt != std::string_view::npos) {
-            addr = std::string(trim(s.substr(lt + 1, gt - lt - 1)));
-        } else {
-            std::string bare;
-            int depth = 0;
-            for (const char c : s) {
-                if (c == '(') ++depth;
-                else if (c == ')' && depth > 0) --depth;
-                else if (depth == 0) bare.push_back(c);
-            }
-            addr = std::string(trim(bare));
-        }
-        if (addr.find('@') != std::string::npos && !has_header_break(addr) && addr.find(' ') == std::string::npos) {
+        const std::string addr(trim(routed ? std::string_view(route) : std::string_view(bare)));
+        // One address per item: with two < > (or one left open) which is meant is not known, and none is taken.
+        if (!twice && !angle && addr.find('@') != std::string::npos && !has_header_break(addr) &&
+            addr.find(' ') == std::string::npos) {
             out.push_back(addr);
         }
-        item.clear();
+        bare.clear();
+        route.clear();
+        angle = routed = twice = false;
     };
+    // What a comment or a quoted string holds is text: no <, comma or address in it counts.
     for (std::size_t i = 0; i < value.size(); ++i) {
         const char c = value[i];
-        if (c == '"' && (i == 0 || value[i - 1] != '\\')) quoted = !quoted;
-        else if (!quoted && c == '<') ++angle;
-        else if (!quoted && c == '>' && angle > 0) --angle;
-        else if (!quoted && c == '(') ++paren;
-        else if (!quoted && c == ')' && paren > 0) --paren;
-        if (c == ',' && !quoted && angle == 0 && paren == 0) {
+        std::string& into = angle ? route : bare;
+        if ((quoted || comment > 0) && c == '\\' && i + 1 < value.size()) {
+            if (comment == 0) into.append(value.data() + i, 2);
+            ++i;
+        } else if (comment > 0) {
+            if (c == '(') ++comment;
+            else if (c == ')') --comment;
+        } else if (quoted) {
+            into.push_back(c);
+            quoted = c != '"';
+        } else if (c == '(') {
+            comment = 1;
+        } else if (c == '<') {
+            twice = twice || routed || angle;
+            angle = true;
+        } else if (c == '>' && angle) {
+            angle = false;
+            routed = true;
+        } else if (c == ',' && !angle) {
             flush();
-            continue;
+        } else {
+            into.push_back(c);
+            quoted = c == '"';
         }
-        item.push_back(c);
     }
-    flush();
+    if (!quoted && comment == 0) flush();
     return out;
 }
 
