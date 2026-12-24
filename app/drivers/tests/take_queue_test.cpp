@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -56,7 +57,11 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = harness;
         cfg.binary = "/bin/driver";
-        cfg.account_home = "/srv/homes/ada";
+        // Grok's room is written there at each start (rooms.h), inside the test's own directory.
+        const auto home = std::filesystem::current_path() / "take-queue-homes" / "ada";
+        std::filesystem::create_directories(home);
+        std::filesystem::permissions(home, std::filesystem::perms::owner_all);
+        cfg.account_home = home.string();
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
     void reopen() {
