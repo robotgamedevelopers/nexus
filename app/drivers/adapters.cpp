@@ -2342,6 +2342,7 @@ void HarnessAdapter::emit_codex_image(const JsonValue& item, std::uint64_t activ
 }
 
 bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t now_ms) {
+    if (served_tools_lookup_) served_tools_ = served_tools_lookup_();
     agent_requests::Context ctx;
     ctx.harness = harness_;
     ctx.session = vendor_sid_;
