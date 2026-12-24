@@ -123,6 +123,13 @@ def with_error(view, error, layer = {}):
     return {"kind": "panel", "key": view["key"] + " | " + error}
 )STAR";
 
+// The key left of the space bar (app/engine/window_keys.h).
+#if defined(__APPLE__)
+constexpr std::uint32_t kCommand = ci::mod::super;
+#else
+constexpr std::uint32_t kCommand = ci::mod::alt;
+#endif
+
 struct Rig {
     fs::path root = fs::current_path() / "game";
     starlark::CapabilityHost capabilities;
@@ -283,7 +290,7 @@ void events_and_actions() {
     // A key: the elements, then the game's bindings, then the node with the keyboard, then the hand-drawn window.
     rig.painter->takes = false;
     const auto asked = rig.host.event_calls();
-    check(rig.key('t', ci::mod::super) && rig.shell.tab_strip().active_tab_id() == 1, "a chord the game binds");
+    check(rig.key('t', kCommand) && rig.shell.tab_strip().active_tab_id() == 1, "a chord the game binds");
     check(rig.painter->focused == 0, "never reaches the text field");
     check(!rig.key('q'), "a key nothing takes is the hand-drawn window's");
     check(rig.painter->focused == 1 && rig.host.event_calls() == asked + 2, "after the game and the keyboard's node");
@@ -291,7 +298,7 @@ void events_and_actions() {
     check(rig.key('q'), "the node with the keyboard takes it");
     rig.painter->takes = true;
     const auto before = rig.host.event_calls();
-    check(rig.key('t', ci::mod::super) && rig.host.event_calls() == before, "a key an element takes is not the game's");
+    check(rig.key('t', kCommand) && rig.host.event_calls() == before, "a key an element takes is not the game's");
 
     // Escape cancels a press the window holds, and no other: a drag of the page's is the page's.
     rig.painter->takes = false;
@@ -401,6 +408,44 @@ void locked() {
     check(rig.painter->forgets == 1 && rig.painter->shown.empty(), "and the painter keeps nothing of the window");
 }
 
+// The clock moves by itself: the game is asked once when its second changes, and not between; the date and the camera
+// housing reach it as they are.
+void clock_and_notch() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    (void)rig.shell.select_tab(1, 0.0);
+    engine::WindowCalendar at{4, 24, 12, 2026, 22, 45, 7};
+    const auto paint = [&] {
+        auto c = rig.context();
+        c.calendar = at;
+        std::string error;
+        rig.rgba.assign(16 * 8 * 4, 0);
+        return rig.host.paint(c, 16, 8, 1.0f, rig.rgba, error);
+    };
+    check(paint(), "painted");
+    const auto frames = rig.host.frame_calls();
+    for (int tick = 0; tick < 60; ++tick) check(paint(), "a tick in the same second");
+    check(rig.host.frame_calls() == frames, "a second is one call");
+    at.second = 8;
+    check(paint() && paint() && rig.host.frame_calls() == frames + 1, "and the next second is one more");
+
+    engine::WindowStateInput in{rig.shell, nullptr, 10.0f, 10.0f};
+    std::string state = engine::window_state_json(in);
+    check(has(state, R"("clock":{})") && !has(state, "notch"), "with no date and no housing it says neither: " + state);
+    in.calendar = at;
+    in.notch = engine::WindowNotch{400.0f, 0.0f, 600.0f, 32.5f};
+    state = engine::window_state_json(in);
+    check(has(state, R"("clock":{"weekday":4,"day":24,"month":12,"year":2026,"hour":22,"minute":45,"second":8})") &&
+              has(state, R"("notch":{"left":400.000,"top":0.000,"right":600.000,"bottom":32.500})"),
+          "the date and the housing: " + state);
+    rig.shell.client_lock() = window::ClientLock(60.0, true);
+    check(!has(engine::window_state_json(in), "clock"), "a locked window has no header, and no clock to draw");
+    const auto now = engine::local_calendar(1766620000);
+    check(now && now->year == 2025 && now->month == 12 && now->minute < 60, "a time is a date in the person's zone");
+}
+
 void actions() {
     window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
     for (std::uint64_t id = 1; id <= 4; ++id) {
@@ -421,6 +466,26 @@ void actions() {
     check(r.done == 1 && order() == "1342", "a tab moves to the end of its strip: " + order());
     r = engine::run_window_actions(context, R"([{"do":"move_tab","id":"2","to":0,"strip":["1","3","4","2"]}])");
     check(r.done == 0 && r.refused.size() == 1 && order() == "1342", "never out of its group: " + order());
+    // Every tab placed, each in a group: kept as given, and the strip's own order within each kind with it.
+    const auto layout = [&] {
+        std::string out;
+        for (const auto& place : shell.tab_places()) out += place.key + "=" + place.group + " ";
+        return out;
+    };
+    for (const char* bad : {R"([{"do":"arrange_tabs"}])", R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["3","a"]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["4",7]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["9","a"]]}])"}) {
+        r = engine::run_window_actions(context, bad);
+        check(r.refused.size() == 1 && layout().empty() && order() == "1342", std::string("refused: ") + bad);
+    }
+    r = engine::run_window_actions(context, R"([{"do":"arrange_tabs","tabs":[["2","chat"],["1",""],["4",""],["3","ais"]]}])");
+    check(r.done == 1 && layout() == "ai:t2=chat dashboard:t1= ai:t4= ai:t3=ais " && order() == "1243",
+          "arranged: " + layout() + order());
+    const auto state = engine::window_state_json(engine::WindowStateInput{shell});
+    check(has(state, R"("layout":[["2","chat"],["1",""],["4",""],["3","ais"]])"), "and in the state: " + state);
+    shell.tab_places().clear();
+
     for (const char* bad : {R"([{"do":"move_tab","id":"2","to":-1,"strip":["1"]}])", R"([{"do":"move_tab","id":"2"}])",
                             R"([{"do":"move_tab","id":"2","to":9,"strip":["3"]}])", R"([{"do":"select_tab","id":3}])",
                             R"([{"do":"select_tab","id":"3x"}])", R"([{"do":7}])", R"([7])", R"([{}])"}) {
@@ -442,6 +507,7 @@ int main() {
     bad_settings();
     events_and_actions();
     locked();
+    clock_and_notch();
     actions();
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

@@ -1,5 +1,7 @@
 #include "app/engine/roster_selection.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/tab_layout.h"
+#include "app/engine/tab_order.h"
 #include "tests/check.h"
 
 #include <cstdio>
@@ -126,6 +128,98 @@ void recover_missing_selection() {
     CHECK(shell.tab_strip().active_tab_id() == 1);
 }
 
+// The order a person leaves the AI tabs in, across a restart: kept in the form of v1.0.80's file, applied to the roster in
+// whatever order the server lists it, and not lost by an AI that is away for a while.
+void keep_order() {
+    constexpr char order[] = "tab-order-test.txt";
+    (void)std::remove(order);
+    const auto names = [](const aw::TabStrip& strip) {
+        std::string out;
+        for (const auto& t : strip.tabs()) out += t.title + " ";
+        return out;
+    };
+    std::vector<aw::TabState> roster{tab(12, 11, "ada"), tab(22, 21, "bo"), tab(32, 31, "cy")};
+    {
+        aw::TabStrip strip;
+        ae::TabOrder kept(order);
+        CHECK(kept.load().ok());
+        kept.arrange(roster);
+        CHECK(strip.add_tab(tab(1, 0, "Dashboard")).is_ok());
+        CHECK(strip.reconcile_roster_tabs(roster).is_ok());
+        kept.seen(strip);
+        CHECK(kept.save(strip).ok());
+        std::string text;
+        CHECK(cp::read_file(order, 4096, text).code == cp::Code::not_found);   // nothing moved, nothing to keep
+        CHECK(strip.move_tab(32, 1).is_ok());
+        CHECK(kept.save(strip).ok());
+        CHECK(cp::read_file(order, 4096, text).ok());
+        CHECK(text == "nexus tab order 1\ncy\nada\nbo\n");
+    }
+    aw::TabStrip strip;
+    ae::TabOrder kept(order);
+    CHECK(kept.load().ok());
+    std::vector<aw::TabState> without{tab(52, 51, "dee"), tab(22, 21, "bo"), tab(12, 11, "ada")};
+    kept.arrange(without);
+    CHECK(strip.reconcile_roster_tabs(without).is_ok());
+    kept.seen(strip);
+    CHECK(names(strip) == "ada bo dee ");
+    CHECK(kept.save(strip).ok());
+    ae::TabOrder again(order);   // cy is away: its place is still kept
+    CHECK(again.load().ok());
+    std::vector<aw::TabState> back{tab(12, 11, "ada"), tab(32, 31, "cy")};
+    again.arrange(back);
+    CHECK(back.front().title == "cy");
+    for (const char* bad : {"nexus tab order 2\nada\n", "nexus tab order 12\nada\n", "ada\n", ""}) {
+        CHECK(cp::durable_replace(order, bad, std::string_view(bad).size()).ok());
+        ae::TabOrder damaged(order);
+        CHECK(!damaged.load().ok());
+        std::vector<aw::TabState> as_listed = roster;
+        damaged.arrange(as_listed);
+        CHECK(as_listed.front().title == "ada");
+    }
+    // As v1 reads it: a blank line is none, and the last line needs no end.
+    CHECK(cp::durable_replace(order, "nexus tab order 1\n\ncy\nbo", 24).ok());
+    ae::TabOrder loose(order);
+    CHECK(loose.load().ok());
+    std::vector<aw::TabState> listed = roster;
+    loose.arrange(listed);
+    CHECK(listed[0].title == "cy" && listed[1].title == "bo" && listed[2].title == "ada");
+    CHECK(std::remove(order) == 0);
+}
+
+// The groups the person put tabs in, across a restart: a terminal's is of this launch alone, and a file that is not one is
+// said and not used.
+void keep_layout() {
+    constexpr char layout[] = "tab-layout-test.json";
+    (void)std::remove(layout);
+    std::vector<aw::TabPlace> places;
+    ae::TabLayoutFile kept(layout);
+    CHECK(kept.load(places).ok() && places.empty());
+    CHECK(kept.save(places).ok());
+    std::string text;
+    CHECK(cp::read_file(layout, 4096, text).code == cp::Code::not_found);   // nothing placed, nothing to keep
+    places = {{"ai:cy", "boards"}, {"tab:7", "boards"}, {"dashboard:A \"b\"", ""}};
+    CHECK(kept.save(places).ok());
+    CHECK(cp::read_file(layout, 4096, text).ok());
+    CHECK(text == "{\"version\":1,\"selected\":\"\",\"tabs\":[[\"ai:cy\",\"boards\",\"\"],[\"dashboard:A \\\"b\\\"\",\"\",\"\"]]}\n");
+    ae::TabLayoutFile again(layout);
+    std::vector<aw::TabPlace> read;
+    CHECK(again.load(read).ok());
+    places.erase(places.begin() + 1);
+    CHECK(read == places);
+    // v1.0.80's own file: its AIs stand where they stood, and what v2 has no such tab for is passed over.
+    const std::string v1 = R"({"version":1,"selected":"ai:bo","tabs":[["ai:bo","ais",""],["sprint","ais",""],["terminal:1","ais","/tmp"]]})";
+    CHECK(cp::durable_replace(layout, v1.data(), v1.size()).ok());
+    CHECK(ae::TabLayoutFile(layout).load(read).ok() && read.size() == 1 && read[0].key == "ai:bo" && read[0].group == "ais");
+    for (const char* bad : {"", "{}", "[]", R"({"version":2,"tabs":[]})", R"({"version":1,"tabs":[["ai:a","g"]]})",
+                            R"({"version":1,"tabs":[["ai:a","g",""],["ai:a","h",""]]})", R"({"version":1,"tabs":[["ai:a",7,""]]})"}) {
+        CHECK(cp::durable_replace(layout, bad, std::string_view(bad).size()).ok());
+        std::vector<aw::TabPlace> none;
+        CHECK(!ae::TabLayoutFile(layout).load(none).ok() && none.empty());
+    }
+    CHECK(std::remove(layout) == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -138,6 +232,8 @@ int main() {
     restore_selection();
     restore_selection_with_pending_prompt();
     recover_missing_selection();
+    keep_order();
+    keep_layout();
 
     CHECK(cp::durable_replace(path, "truncated", 9).ok());
     ae::RosterSelection damaged(path);

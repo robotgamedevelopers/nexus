@@ -1,18 +1,41 @@
-// A key press as the game reads it (piece G of the window port, land/window/PORT.md): the platform's codes made v1's
-// chord names. Which chord does what is the game's (scripts/views/window.star event).
+// The one place a key press becomes a chord: a key as core sends it (core/interface/interface.h Input: macOS characters,
+// X11 keysyms, Windows virtual keys) to the chord the game's rules bind ("Command+Shift+C", "ArrowUp"), in the one
+// spelling of scripts/views/window_config.star normal_chord. Which chord does what is the game's (window_rules.star).
+//
+// The names and the key each one is are v1.0.80's: the toolkit's key names (prAppKeyName) and src/window_app.cpp chord,
+// with Command and Option by key position (src/style.h kCommand, kOption: the key left of the space bar is Command, Alt
+// on a PC keyboard, and the one left of that Option, the Windows key on a PC).
 #pragma once
 
 #include "core/interface/interface.h"
 
+#include <cstdint>
 #include <string>
 
 namespace nexus::app::engine {
 
-// The chord a key press is, as v1 names it: its modifiers in the order Control, Alt, Shift, Command, then the key
-// ("Shift+Command+ArrowLeft"). Empty for a key that has no name here.
-std::string window_key_chord(const core::interface::Input& input);
+enum class KeyPlatform : std::uint8_t { Mac, Linux, Windows };
 
-// {"kind": "key", "chord", "repeat"}: a held key's repeats are marked, for the game to leave alone.
+#if defined(__APPLE__)
+inline constexpr KeyPlatform kHostKeyPlatform = KeyPlatform::Mac;
+#elif defined(_WIN32)
+inline constexpr KeyPlatform kHostKeyPlatform = KeyPlatform::Windows;
+#else
+inline constexpr KeyPlatform kHostKeyPlatform = KeyPlatform::Linux;
+#endif
+
+// The platform as the rules name it: "macos", "linux" or "windows".
+const char* key_platform_name(KeyPlatform platform) noexcept;
+
+// The key's name: "ArrowUp", "Enter", "F5", or its character, a letter in capitals. Empty for a modifier alone and a
+// key with no name.
+std::string key_name(const core::interface::Input& input, KeyPlatform platform = kHostKeyPlatform);
+
+// The key with its modifiers, Command, Option, Control, Shift in that order; caps lock is none. Empty as key_name's.
+std::string key_chord(const core::interface::Input& input, KeyPlatform platform = kHostKeyPlatform);
+
+// The key press as the game's event takes it (scripts/views/window.star): {"kind": "key", "chord", "repeat"}, a held
+// key's repeats marked, for the rules to leave alone.
 std::string window_key_event_json(const core::interface::Input& input);
 
 }  // namespace nexus::app::engine

@@ -10,8 +10,10 @@
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
+#include "app/engine/ai_facts.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/attention_facts.h"
 #include "app/engine/committed_definition.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/engine/walled_runner.h"
@@ -19,6 +21,7 @@
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
+#include "app/engine/window_key_rules.h"
 #include "app/engine/window_terminals.h"
 #include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
@@ -112,6 +115,9 @@ struct EngineConfig {
     // fault (a failing directory sync). Not owned; it must outlive the engine. nullptr (every non-test caller)
     // uses store::make_os_fs().
     store::Fs* store_fs_override = nullptr;
+    // What the AI health check sees of the files (app/engine/ai_checks.h). Unset: the real files, or, with a process
+    // host override (whose programs are not on the disk), one where everything is there.
+    std::shared_ptr<AiFileLook> ai_file_look_override;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
     // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
     const std::map<std::string, std::string>* driver_env_override = nullptr;
@@ -126,6 +132,8 @@ struct EngineConfig {
     bus::Clock* clock_override = nullptr;
     // Deterministic frame time for pixel comparisons across independent renderers.
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
+    // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
+    std::time_t (*window_date_override)() = nullptr;
     // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
     // Empty: no grants. Nothing is implied for any seat name.
     std::vector<std::pair<std::string, std::string>> initial_grants;
@@ -207,6 +215,8 @@ struct ConfiguredRoster {
     // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
     std::vector<std::vector<std::string>> account_lists;
     std::vector<std::string> account_names;
+    // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
+    migration::V1Registry registry;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -300,6 +310,10 @@ public:
     bus::BusEngine& bus() noexcept { return *bus_; }
     bus::Clock& bus_clock() noexcept { return *bus_clock_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
+    // Which sessions want the person, and what each window views (app/engine/attention_facts.h).
+    AttentionFacts& attention() noexcept { return *attention_; }
+    // What is known of each AI and its accounts (app/engine/ai_facts.h).
+    AiFacts& ai_facts() noexcept { return *ai_facts_; }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
@@ -541,6 +555,8 @@ private:
     std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
+    std::unique_ptr<AiFacts> ai_facts_;
+    std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     void open_terminals(sync::ChannelTransport& transport);
     std::unique_ptr<terminals::TerminalCentre> terminals_;
@@ -604,6 +620,8 @@ private:
 
 class ComposerCheckpoint;
 class RosterSelection;
+class TabOrder;
+class TabLayoutFile;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -638,6 +656,9 @@ public:
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
     // This window's end of the server's terminals; null without a server.
     terminals::TerminalWindowLink* window_terminals() noexcept { return terminal_link_.get(); }
+    // Where the screen's camera housing lies over the window, logical px from its top left, y down; all 0 for none. For
+    // each frame tick, before its frame is drawn (core's FrameTick, once it carries it).
+    void set_window_notch(float left, float top, float right, float bottom);
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
 
@@ -671,8 +692,10 @@ private:
     core::platform::Status flush_composer_checkpoint();
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
+    // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
     void sync_roster_tabs();
+    std::optional<WindowNotch> window_notch_;
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,
@@ -682,6 +705,7 @@ private:
     EngineConfig cfg_;
     bool open_ = false;
     window::WindowShell shell_;
+    WindowKeyRules key_rules_;
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
@@ -730,6 +754,9 @@ private:
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
+    std::unique_ptr<TabLayoutFile> tab_layout_;            // beside the selection
+    std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
+    bool reported_tab_order_write_error_ = false;
     bool restore_roster_selection_ = true;
     bool roster_selection_ready_ = false;
     bool reported_roster_selection_write_error_ = false;

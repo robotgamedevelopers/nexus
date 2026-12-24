@@ -9,11 +9,14 @@
 #include "app/engine/bus_wake_sink.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/tab_layout.h"
+#include "app/engine/tab_order.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/store_health.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
+#include "app/engine/window_keys.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -48,6 +51,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <random>
 #include <thread>
 #include <tuple>
 
@@ -1069,8 +1073,19 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     if (!any_admin || out.admin_name.empty()) {
         return Status{Code::invalid, 0, "roster: no seat is marked admin"};
     }
+    out.registry = std::move(reg);
     return Status{};
 }
+
+// Every program and directory there: what a test's mock process host stands for.
+class EverythingThere final : public AiFileLook {
+public:
+    int listable(const std::string&) override { return 0; }
+    int executable(const std::string&) override { return 0; }
+    AiPlace place(const std::string&) override { return AiPlace::Ordinary; }
+    AiGrant privacy(const std::string&, AiPlace) override { return AiGrant::Granted; }
+    bool mac() const override { return false; }
+};
 
 }  // namespace
 
@@ -2109,6 +2124,43 @@ Status UnifiedServerEngine::open_components(
             return Status{Code::os, 0, "could not publish roster sessions: " + published.message()};
         }
     }
+    {
+        AiFactsConfig facts;
+        facts.registry = std::move(loaded.registry);
+        facts.binaries = binaries;
+        facts.state_dir = cfg_.state_dir;
+        facts.roster.login_home = cfg_.login_home;
+        facts.roster.host_name = local_host_name();
+        facts.roster.machine = server_machine(cfg_.machine_name, facts.roster.host_name);
+        facts.look = cfg_.ai_file_look_override;
+        if (!facts.look && cfg_.driver_process_host_override != nullptr) facts.look = std::make_shared<EverythingThere>();
+        ai_facts_ = std::make_unique<AiFacts>(*store_, std::move(facts), [this](AsyncJobSpec spec) {
+            const auto jobs = shared_async_jobs();
+            spec.conn = default_async_conn_;
+            spec.started_at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+            spec.deadline_ms = spec.started_at_ms + kAiCheckMs;
+            return jobs && jobs->submit(std::move(spec)).ok();
+        });
+        if (const auto published = ai_facts_->open(); !published.is_ok()) {
+            return Status{Code::os, 0, "could not publish the AIs' facts: " + published.message()};
+        }
+    }
+    attention_ = std::make_unique<AttentionFacts>(*store_, [this]() -> std::uint64_t {
+        if (!starlark_) return 0;
+        const auto said = starlark_->call("scripts/policy/attention.star", "long_turn_seconds", "[]");
+        std::uint64_t seconds = 0;
+        const char* const end = said.result_json.data() + said.result_json.size();
+        if (!said.ok || std::from_chars(said.result_json.data(), end, seconds).ptr != end) return 0;
+        return seconds * 1000;
+    }, [this](std::uint64_t sid) { return drivers_ && drivers_->session(std::to_string(sid)) != nullptr; });
+    {
+        // This run's number: 48 random bits, so that a script holds it exactly, and never 0 (no run).
+        std::random_device rd;
+        const std::uint64_t run = ((static_cast<std::uint64_t>(rd()) << 16) ^ rd()) & 0xFFFFFFFFFFFFULL;
+        if (const auto cleared = attention_->open(run == 0 ? 1 : run); !cleared.is_ok()) {
+            return Status{Code::os, 0, "could not clear the attention marks: " + cleared.message()};
+        }
+    }
 
     // A13 + Game S1-S9: Starlark Host bound to A2 Store, A9 Bus, A6 Jobs
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
@@ -2860,6 +2912,8 @@ void UnifiedServerEngine::close() {
     board_host_.reset();
     starlark_.reset();
     starlark_caps_.reset();
+    ai_facts_.reset();
+    attention_.reset();
     cursor_.reset();
     bus_.reset();
     bus_wake_sink_.reset();
@@ -3386,6 +3440,9 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         if (window_session_allowed(row.session_id, window_prompt_routes())) {
             const auto route = route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
+            if (is_prompt && ai_facts_) {
+                if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
+            }
             const auto* pre_sess = drivers_->session(row.session_id);
             const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
             const auto submitted = is_prompt
@@ -3539,6 +3596,11 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     activity.queued_wakeable_bus = ready && snap.wake_pending;
     activity.held = snap.sign_in_held;
     activity.crashed = snap.driver_down || (!snap.driver_alive && snap.last_exit_status.value_or(0) != 0);
+    // An idle session of an AI the health check found cannot run shows down, not grey (v1 Hub::refresh).
+    if (!activity.open_turn && !activity.queued_prompts && !activity.queued_wakeable_bus && activity.child_agents == 0 &&
+        ai_facts_ && ai_facts_->not_ready(snap.config.ai_name)) {
+        activity.crashed = true;
+    }
     activity.turn_errored = input.last_turn_errored;
     activity.credits_out = input.credits_out;
     activity.account = snap.config.account;
@@ -3596,6 +3658,12 @@ void UnifiedServerEngine::stop_sync_channel() {
         }
         server_sync_->stop();
         server_sync_.reset();  // The caller may now destroy the borrowed transport.
+        if (attention_) {
+            attention_->link_ended();
+            if (const auto gone = attention_->flush(); !gone.is_ok()) {
+                std::fprintf(stderr, "nexus engine: a window's view was not cleared: %s\n", gone.message().c_str());
+            }
+        }
     }
 }
 
@@ -3611,9 +3679,15 @@ std::size_t UnifiedServerEngine::tick_bus() {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
         const auto local_routes = window_prompt_routes();
+        // How long a turn ran and when an AI is checked again are told by a clock that is never set back (v1
+        // server.cpp:124); a test's clock is both.
+        const std::uint64_t steady_ms = cfg_.clock_override != nullptr
+            ? now_ms
+            : static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now().time_since_epoch()).count());
         driver_polling_.tick(
             [this](const std::string& after) { return drivers_->next_session_id(after); },
-            [this, now_ms, &local_routes](const std::string& sid_str) {
+            [this, now_ms, steady_ms, &local_routes](const std::string& sid_str) {
                 // Drain replies before publishing turn state. This tick also runs while
                 // the window is disconnected. Never wait on one driver for another.
                 const auto* before = drivers_->session(sid_str);
@@ -3635,7 +3709,12 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (snap == nullptr) return;
                 const auto bus_sid = numeric_session_id(sid_str);
                 if (bus_sid == 0) return;
-                if (window_session_allowed(sid_str, local_routes) && !project_driver(*snap, bus_sid).is_ok()) {
+                const bool shown = window_session_allowed(sid_str, local_routes);
+                if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
+                if (shown && attention_) {
+                    attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid_str, now_ms), steady_ms);
+                }
+                if (shown && !project_driver(*snap, bus_sid).is_ok()) {
                     std::fprintf(stderr, "nexus engine: session projection failed\n");
                 }
                 bus::DriverSessionState dstate;
@@ -3652,6 +3731,16 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 }
             },
             [] { return std::chrono::steady_clock::now(); });
+        if (ai_facts_) {
+            if (const auto facts = ai_facts_->tick(steady_ms); !facts.is_ok()) {
+                std::fprintf(stderr, "nexus engine: the AIs' facts were not written: %s\n", facts.message().c_str());
+            }
+        }
+        if (attention_) {
+            if (const auto marks = attention_->flush(); !marks.is_ok()) {
+                std::fprintf(stderr, "nexus engine: the attention marks were not written: %s\n", marks.message().c_str());
+            }
+        }
     }
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
@@ -5461,6 +5550,12 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     context.script_error = starlark_last_error();
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+    context.notch = window_notch_;
+    if (cfg_.window_date_override) {
+        context.calendar = local_calendar(cfg_.window_date_override());
+    } else if (!cfg_.frame_time_override) {
+        context.calendar = local_calendar(std::time(nullptr));
+    }
     return context;
 }
 
@@ -5524,6 +5619,15 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     { auto _s = shell_.select_tab(1, 0.0); (void)_s; }
 
     if (!cfg_.roster_selection_path.empty()) {
+        const auto home = std::filesystem::path(cfg_.roster_selection_path).parent_path();
+        tab_order_ = std::make_unique<TabOrder>((home / "tab-order.txt").string());
+        if (const auto status = tab_order_->load(); !status.ok()) {
+            std::fprintf(stderr, "nexus window: the order of the tabs: %s\n", status.what.c_str());
+        }
+        tab_layout_ = std::make_unique<TabLayoutFile>((home / "tab-layout.json").string());
+        if (const auto status = tab_layout_->load(shell_.tab_places()); !status.ok()) {
+            std::fprintf(stderr, "nexus window: the groups of the tabs: %s\n", status.what.c_str());
+        }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: roster selection: %s\n", status.what.c_str());
@@ -5670,6 +5774,12 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
     return rep;
 }
 
+void UnifiedWindowEngine::set_window_notch(float left, float top, float right, float bottom) {
+    const bool there = std::isfinite(left) && std::isfinite(top) && std::isfinite(right) && std::isfinite(bottom) &&
+                       right > left && bottom > top;
+    window_notch_ = there ? std::optional<WindowNotch>(WindowNotch{left, top, right, bottom}) : std::nullopt;
+}
+
 void UnifiedWindowEngine::sync_roster_tabs() {
     if (!win_sync_->ready()) return;
     const auto revision = std::make_pair(win_sync_->snapshots_applied(), win_sync_->applied_seq());
@@ -5723,11 +5833,13 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         tab.group = window::TabGroup::Ai;
         tabs.push_back(std::move(tab));
     }
+    if (tab_order_) tab_order_->arrange(tabs);
     const auto status = shell_.tab_strip().reconcile_roster_tabs(tabs);
     if (!status.is_ok()) {
         std::fprintf(stderr, "nexus window: cannot reconcile roster tabs: %s\n", status.message().c_str());
         return;
     }
+    if (tab_order_) tab_order_->seen(shell_.tab_strip());
     roster_visible_tab_count_ = shell_.tab_strip().tabs().size();
     for (const auto& tab : tabs) {
         if (shell_.tab_strip().find_tab(tab.tab_id) == nullptr) continue;
@@ -5755,6 +5867,14 @@ void UnifiedWindowEngine::checkpoint_roster_selection() {
         std::fprintf(stderr, "nexus window: could not save roster selection: %s\n", status.what.c_str());
     }
     reported_roster_selection_write_error_ = !status.ok();
+    const auto ordered = tab_order_->save(shell_.tab_strip());
+    if (!ordered.ok() && !reported_tab_order_write_error_) {
+        std::fprintf(stderr, "nexus window: could not save the order of the tabs: %s\n", ordered.what.c_str());
+    }
+    reported_tab_order_write_error_ = !ordered.ok();
+    if (const auto placed = tab_layout_->save(shell_.tab_places()); !placed.ok()) {
+        std::fprintf(stderr, "nexus window: could not save the groups of the tabs: %s\n", placed.what.c_str());
+    }
 }
 
 Status UnifiedWindowEngine::render_surface_rgba(
@@ -5914,34 +6034,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     return Status{};
 }
 
-namespace {
-
-// Linux sends X11 keysyms, and macOS sends AppKit function-key symbols.
-const char* session_switch_key(std::uint32_t sym, bool menu_open) noexcept {
-    switch (sym) {
-#if defined(_WIN32)
-    case 0x26u:
-#endif
-    case 0xFF52u:
-    case 0xF700u: return "ArrowUp";
-#if defined(_WIN32)
-    case 0x28u:
-#endif
-    case 0xFF54u:
-    case 0xF701u: return "ArrowDown";
-    case '\n':
-    case '\r':
-    case 0xFF0Du: return menu_open ? "Enter" : nullptr;
-    case 27u:
-    case 0xFF1Bu: return "Escape";
-    default: return nullptr;
-    }
-}
-
-}  // namespace
-
 bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input& input, double now_sec) {
-    namespace mod = core::interface::mod;
     const auto tab_id = shell_.tab_strip().active_tab_id();
     const auto* tab = shell_.tab_strip().find_tab(tab_id);
     if (starlark_ == nullptr || cfg_.game_root().empty() || !shell_.client_lock().draws_content() ||
@@ -5949,35 +6042,19 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         return false;
     }
     const bool menu_open = shell_.active_tab_menu() == window::TabMenuKind::SessionMenu;
-    const char* key = session_switch_key(input.key_sym, menu_open);
-    const auto mods = input.modifiers & (mod::shift | mod::control | mod::alt | mod::super);
-#if defined(__APPLE__)
-    constexpr auto command = mod::super;
-#else
-    constexpr auto command = mod::alt;
-#endif
-    if (key == nullptr || (mods != command && (mods != 0u || !menu_open))) return false;
-
-    const bool other_overlay_open = !menu_open && shell_.is_prompt_suppressed();
-    std::string args = "[\"";
-    if (mods == command) args += "Command+";
-    args += key;
-    args += input.repeated ? "\",true," : "\",false,";
-    args += menu_open ? "true," : "false,";
-    args += other_overlay_open ? "true]" : "false]";
-    const auto routed = starlark_->call(
-        "scripts/views/workspace.star", "bridge_session_switch_intent", args);
-    if (!routed.ok || routed.result_json == "null") return false;
+    const auto action = key_rules_.session_key(*starlark_, win_sync_.get(), key_chord(input), input.repeated, menu_open,
+                                               !menu_open && shell_.is_prompt_suppressed());
+    using Do = SessionKeyAction::Do;
+    if (action.what == Do::NotTheirs) return false;
     if (!shell_.record_user_input(now_sec)) return true;
-    if (routed.result_json == "\"next_session\"") {
-        (void)shell_.step_session(tab_id, 1, now_sec);
-    } else if (routed.result_json == "\"previous_session\"") {
-        (void)shell_.step_session(tab_id, -1, now_sec);
-    } else if (routed.result_json == "\"confirm_session\"") {
+    if (action.close_menu) shell_.close_tab_menu(tab_id);
+    if (action.what == Do::Step) {
+        (void)shell_.step_session(tab_id, action.by, now_sec, action.wrap);
+    } else if (action.what == Do::Pick) {
         (void)shell_.commit_session_selection(tab_id, now_sec);
-    } else if (routed.result_json == "\"dismiss_session_menu\"") {
+    } else if (action.what == Do::Close) {
         shell_.close_tab_menu(tab_id);
-    } else if (routed.result_json == "\"stop\"" && tab->session_id != 0) {
+    } else if (action.what == Do::Stop && tab->session_id != 0) {
         const auto status = submit_session_prompt(std::to_string(tab->session_id), "/stop");
         if (!status.is_ok()) {
             shell_.append_session_command_notice(tab->session_id, "Could not stop: " + status.message);
