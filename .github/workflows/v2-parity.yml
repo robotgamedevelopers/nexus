@@ -75,7 +75,7 @@ jobs:
       - name: v1-parity gate
         shell: bash
         run: |
-          set -uo pipefail
+          set -euo pipefail
           # One -LE. A second -LE is ignored, so both marks are one alternation.
           # An exit code alone lets a gate card that returns 0 before it ran a check pass, so the run keeps every
           # test's output (-T Test and JUnit, as the inverse job) and inverse_step.py --gate then requires each gate
@@ -87,11 +87,14 @@ jobs:
           junit="$NEXUS_BUILD/parity-gate-junit.xml"
           gate_names="$NEXUS_BUILD/parity-gate-names.txt"
           rm -f "$junit"
+          # Actions starts this shell with -e: off, so a red test does not end the step before the gate step names its cause.
+          set +e
           bash .github/ctest.sh -T Test --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
             -LE '^(v1-parity-expected-fail|v1-parity-not-run)$' \
             --output-junit "$junit" --test-output-size-passed 1048576 --test-output-size-failed 1048576 \
             -j "$TEST_JOBS" --output-on-failure
           ctest_rc=$?
+          set -e
           ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
             -LE '^(v1-parity-expected-fail|v1-parity-not-run)$' -N \
             | sed -n 's/^ *Test *#[0-9]*: //p' > "$gate_names"
@@ -101,8 +104,7 @@ jobs:
             --junit "$junit" \
             --build "$NEXUS_BUILD" \
             --parity-dir "$parity_dir"
-          gate_rc=$?
-          [ "$ctest_rc" -eq 0 ] && [ "$gate_rc" -eq 0 ]
+          [ "$ctest_rc" -eq 0 ]
       - name: Job summary
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash

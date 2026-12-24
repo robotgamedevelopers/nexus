@@ -3,11 +3,10 @@
 What v1 (release v1.0.80, `6f6b54693`) answers for these `nexus_bus_status` actions, byte for byte, for v2 to match. Every
 expected answer in `expected/` was written by v1's own code, not typed by hand: `gen_v1_who_fixture.cpp`
 runs `sync::Hub::busStatus` (src/sync/hub.cpp) and the notes functions `sync::scheduledText` and
-`sync::cancelWake` (src/sync/notes.cpp) on invented data with a fixed clock. It was built from
-e7a726da4, whose v1 tree is main 01058c7a. It has not been built again at v1.0.80 (that needs a v1 build,
-`-DNEXUS_V1_LEGACY=ON`, which the v2 benches do not configure). Read against v1.0.80 on 2026-12-22, every call it
-makes gives the same answer there: no case is stalled and no message is held in a running turn, the two states v1.0.80
-added to these actions (below).
+`sync::cancelWake` (src/sync/notes.cpp) on invented data with a fixed clock. It was first built from
+e7a726da4, whose v1 tree is main 01058c7a, and built again on 2026-12-24 on captain-ci from the v1 tree on v2, whose
+`src/sync`, `src/store` and `src/server` are v1.0.80's: two runs, both byte for byte the files in `expected/`. No case is
+stalled and no message is held in a running turn, the two states v1.0.80 added to these actions (below).
 
 All data is synthetic. Nexus AIs: ada, bo, cy, dee, eli (roster), fay, gus (credits). Outside nexus:
 ember, bo-code. Accounts: acct-*. Session ids are small integers. The clock starts at
@@ -108,8 +107,8 @@ Online AIs come first, then offline AIs. The order is stable: ais.json order wit
 ## Regenerate
 
 This must not run on the Studio. Use a fleet bench with a v1 build: configure with
-`-DNEXUS_V1_LEGACY=ON` and with cargo on PATH. On the bench only, add this to
-tests/store/CMakeLists.txt:
+`-DNEXUS_V1_LEGACY=ON -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF`, clang (Prax does not build with gcc) and cargo on PATH. On
+the bench only, add this to tests/store/CMakeLists.txt:
 
     add_executable(gen_v1_who_fixture ${CMAKE_SOURCE_DIR}/tests/fixtures/v1-parity/who/gen_v1_who_fixture.cpp)
     target_link_libraries(gen_v1_who_fixture PRIVATE nexus_durable)
