@@ -144,6 +144,15 @@ void run(const fs::path& repo_root) {
     const auto alpha = desktop.tab("alpha");
     desktop.select(alpha);
 
+    {
+        // Asked before the server's first word: its layer may name other settings, so nothing is said yet.
+        sync::MemoryChannelPair link;
+        engine::UnifiedWindowEngine early(config);
+        require(early.open(&link.window_side()).ok(), "open a window with no server yet");
+        require(early.overlay_heard(oc::encode(oc::FromCore::ask)), "core asks it");
+        early.refresh_overlay(true);
+        require(!early.window_sync()->ready() && early.overlay().take().empty(), "it waits for the server's layer");
+    }
     settle(desktop);
     require(escape(desktop).empty(), "a window core never asked says nothing");
     const auto hear = [&](oc::FromCore word) { require(desktop.window().overlay_heard(oc::encode(word)), "core's word"); };
