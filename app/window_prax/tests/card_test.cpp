@@ -129,11 +129,12 @@ void places() {
     std::string bare = state(R"({"open":"archive","session":"tidy up"})", "null");
     const std::string one = R"([{"id":"1","kind":"ai","ai":"ada","title":"ada"}],"selected":"1")";
     bare.replace(bare.find(one), one.size(), R"([],"selected":"")");
+    Rig still;
     for (int i = 0; i < 3; ++i) {   // Prax settles what the change itself moved
-        rig.now += 1.0;
-        check(rig.show(bare, R"({"transcript_style":{"idle_animations":false}})"), "held lit");
+        still.now += 1.0;
+        check(still.show(bare, R"({"transcript_style":{"idle_animations":false}})"), "held lit");
     }
-    check(!rig.window.wants_frame(rig.now), "a still outline asks for no frame");
+    check(!still.window.wants_frame(still.now), "a still outline asks for no frame");
 }
 
 void help() {
