@@ -195,6 +195,7 @@ if(APP_DRIVERS_TESTS)
         signin_command_does_not_lift_the_hold
         sign_in_opens_its_turn_on_a_fresh_driver
         a_fresh_drivers_answered_turn_signs_the_account_in
+        any_driver_started_after_the_refusal_proves_the_login
         unreachable_is_not_a_hold
         claude_authentication_failed
         claude_account_refusals
@@ -219,6 +220,9 @@ if(APP_DRIVERS_TESTS)
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
         # running); ended now, other AIs' mail would be refused for good after the sign-in.
         held_driver_is_ended
+        # v1's hub refuses the person's prompt on the primary chat of a signed-out account, whose sign-in card is the way
+        # out. v2 runs no sign-in yet (row 2.5 part 4), so the prompt tries the login again (sign_in.cpp).
+        person_prompt_on_the_held_primary_is_refused
         # Codex and Muse never send account/read (nor Muse usage/refresh), and Grok never _x.ai/billing: the
         # account checks v1 makes before a turn (backends.py:1736-1745, muse_account.py:444-457, backends.py:2250).
         codex_account_read_signed_out

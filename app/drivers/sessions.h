@@ -214,20 +214,6 @@ public:
     using DriverLog = std::function<void(std::string_view line)>;
     void set_driver_log(DriverLog fn) { driver_log_ = std::move(fn); }
 
-    // Which of v1's two branches the person's prompt takes on a session held for its login (sign_in.cpp). Refused,
-    // v1's hub (hub.cpp:2770-2776, needsVerifiedLogin 3830-3835): a Claude account with an email, or the AI's primary
-    // chat on an account that signs in through nexus; nothing is written, no driver starts, the hold stands, and the
-    // answer is kSignedOutPersonRefused, which the engine words. StartsAgain, v1's supervisor (supervisor.cpp:927-932):
-    // the prompt lifts the session's own hold and a driver starts again for it (the refused one, if still running,
-    // ended first); the account stays signed out for other AIs' mail and wakes until its login lands. The engine
-    // answers from the account and the AI's primary chat (sign_in_route.cpp). With none set, a session its own driver
-    // refused refuses, and one held only by its account being signed out takes the prompt.
-    enum class HeldPromptBranch : std::uint8_t { Refused, StartsAgain };
-    using HeldPromptBranchFn = std::function<HeldPromptBranch(const SessionConfig& cfg)>;
-    void set_held_prompt_branch(HeldPromptBranchFn fn) { held_prompt_branch_ = std::move(fn); }
-    static constexpr std::string_view kSignedOutPersonRefused =
-        "signed out: the person's prompt is refused until the account signs in";
-
     ~DriverSessionManager();
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
@@ -339,8 +325,7 @@ public:
     std::vector<std::string> clear_account_sign_in_hold(std::string_view account, std::uint64_t now_ms = 0);
     // Whether a driver refused this account's login in this run (v1 Hub::refused_, hub.h:1415): kept in memory only,
     // so a server restart forgets it. While it is, no session on the account takes another AI's prompt or a wake (its
-    // sender keeps it), and no other AI's prompt queued before the refusal opens a turn; the person's prompts do,
-    // except on the session whose driver refused, which is held until the login lands.
+    // sender keeps it), and no other AI's prompt queued before the refusal opens a turn; the person's prompts do.
     bool account_signed_out(std::string_view account) const;
 
     // Formats 4-line nexus_health readout for a session.
@@ -418,10 +403,9 @@ private:
         bool go_on_owed = false;
         std::uint64_t go_on_due_ms = 0;
         // sign_in.cpp. The driver running now refused its login, so it holds the old one: the next turn ends it and
-        // starts a fresh one. And: the person's prompt started a fresh driver while the account is out, so a turn it
-        // answers signs the account in.
+        // starts a fresh one. started_seq orders its start against the refusals (signed_out_).
         bool refused_login = false;
-        bool login_on_trial = false;
+        std::uint64_t started_seq = 0;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
         std::unique_ptr<StderrTail> stderr_tail;
@@ -446,7 +430,8 @@ private:
     void hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool held_for_sign_in(const Runtime& rt) const;
     bool person_first_while_signed_out(Runtime& rt);
-    Status person_prompt_while_signed_out(Runtime& rt);
+    void lift_hold_for_person(Runtime& rt);
+    bool login_proved_by(const Runtime& rt) const;
     void end_refused_driver(Runtime& rt);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
@@ -525,11 +510,13 @@ private:
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
-    std::set<std::string> signed_out_;  // account_signed_out: never stored
+    // account_signed_out: each account refused, with when (login_seq_); never stored. A driver started after its account's
+    // last refusal that answers a turn signs it in (sign_in.cpp login_proved_by).
+    std::map<std::string, std::uint64_t> signed_out_;
+    std::uint64_t login_seq_ = 0;
     bool closed_ = false;
     WallWrapper wall_wrapper_;
     AdminAuthority admin_authority_;
-    HeldPromptBranchFn held_prompt_branch_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     TurnRedactorFactory redactor_factory_;

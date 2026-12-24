@@ -6,14 +6,15 @@
      held[s]   SessionSnapshot::sign_in_held          out        DriverSessionManager::signed_out_ (in memory)
      open[s]   open_turn != 0, by what opened it      queue[s]   SessionSnapshot::queue (person "p", mail "m")
      goOn[s]   Runtime::go_on_owed                    due[s]     Runtime::go_on_due_ms, in ticks
-     trial[s]  Runtime::login_on_trial
+     drv[s]    its driver: "none" running, "refused" (Runtime::refused_login: the next turn replaces it), else "fresh"
+               when it started after its account's last refusal (Runtime::started_seq > signed_out_), or "stale"
 
    A driver's NoCredential holds its session and signs its account out. While the account is out no session on it
    takes another AI's message or a wake (Mail, Wake: the sender keeps it, as v1 keeps it on the bus), none queued
-   before opens a turn, and the person's queued prompts go first (Pick). A held session outside Again takes no prompt
-   (v1's hub refuses the person's on the primary chat); on one in Again (v1's supervisor) the person's prompt lifts
-   the session's own hold and starts a fresh driver, on trial (PersonAgain). Output never signs the account in: only
-   the login landing does (SignIn), or a whole turn answered by a driver on trial (DoneProves), and then every session on the account opens at most one turn: its oldest waiting prompt, else the
+   before opens a turn, and the person's queued prompts go first (Pick). The person's prompt lifts the session's own
+   hold and starts a fresh driver (PersonAgain), and so does their /restart (Restart, of an idle session here). Output
+   never signs the account in: only the login landing does (SignIn), or a whole turn answered by a fresh driver
+   (DoneProves), and then every session on the account opens at most one turn: its oldest waiting prompt, else the
    one "go on" a turn the refusal cut is owed, due Backoff ticks after the refusal (v1's first recovery backoff,
    5 s) and sent by the timed check (GoOn) once nothing waits. Any turn that opens settles the go-on.
 
@@ -24,7 +25,6 @@ CONSTANTS
     Sessions,     \* session identifiers
     Accounts,     \* account names
     AccountOf,    \* [Sessions -> Accounts]: SessionConfig::account
-    Again,        \* the sessions whose held prompt starts a driver again (HeldPromptBranch::StartsAgain)
     MaxQueue,     \* the longest queue a step may make (the model's bound, not the code's)
     MaxTime,      \* clock horizon, in ticks
     Backoff,      \* the go-on's backoff, in ticks
@@ -32,19 +32,18 @@ CONSTANTS
 
 ASSUME Fault \in {"none", "mailwhileout", "personpasthold", "goonwithwaiting", "goonearly", "outputlifts",
                   "signindrops", "twoatsignin", "proofleavesheld"}
-ASSUME Again \subseteq Sessions
 
 Kinds == {"none", "p", "m", "w", "g"}   \* what opened the turn: person, mail, wake, go-on
 
-VARIABLES clock, held, trial, out, open, queue, goOn, due, queued, taken, autoWhileOut, goOnWithQueue, goOnEarly
+VARIABLES clock, held, drv, out, open, queue, goOn, due, queued, taken, autoWhileOut, goOnWithQueue, goOnEarly
 
-vars == <<clock, held, trial, out, open, queue, goOn, due, queued, taken, autoWhileOut, goOnWithQueue, goOnEarly>>
+vars == <<clock, held, drv, out, open, queue, goOn, due, queued, taken, autoWhileOut, goOnWithQueue, goOnEarly>>
 hist == <<autoWhileOut, goOnWithQueue, goOnEarly>>
 
 TypeOK ==
     /\ clock \in 0..MaxTime
     /\ held \in [Sessions -> BOOLEAN]
-    /\ trial \in [Sessions -> BOOLEAN]
+    /\ drv \in [Sessions -> {"none", "fresh", "stale", "refused"}]
     /\ out \subseteq Accounts
     /\ open \in [Sessions -> Kinds]
     /\ queue \in [Sessions -> Seq({"p", "m"})]
@@ -60,7 +59,7 @@ FalseMap == [s \in Sessions |-> FALSE]
 Init ==
     /\ clock = 0
     /\ held = FalseMap
-    /\ trial = FalseMap
+    /\ drv = [s \in Sessions |-> "none"]
     /\ out = {}
     /\ open = [s \in Sessions |-> "none"]
     /\ queue = [s \in Sessions |-> <<>>]
@@ -86,8 +85,10 @@ Pick(s, q) ==
 Without(q, i) == SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q))
 
 \* Opening a turn of kind k on s: the go-on is settled, and the history says whether it opened while out.
+Runs(d) == IF d \in {"none", "refused"} THEN "fresh" ELSE d   \* a turn opening: a driver starts, or runs on
 Opened(s, k) ==
     /\ open' = [open EXCEPT ![s] = k]
+    /\ drv' = [drv EXCEPT ![s] = Runs(@)]
     /\ goOn' = [goOn EXCEPT ![s] = FALSE]
     /\ autoWhileOut' = [autoWhileOut EXCEPT ![s] = @ \/ (k \in {"m", "w", "g"} /\ AccountOf[s] \in out)]
 
@@ -98,7 +99,7 @@ IdleWithQueue(s, k) ==
     IN /\ queued' = [queued EXCEPT ![s] = @ + 1]
        /\ IF i = 0
           THEN /\ queue' = [queue EXCEPT ![s] = q]
-               /\ UNCHANGED <<open, goOn, autoWhileOut, taken>>
+               /\ UNCHANGED <<open, goOn, autoWhileOut, taken, drv>>
           ELSE /\ queue' = [queue EXCEPT ![s] = Without(q, i)]
                /\ taken' = [taken EXCEPT ![s] = @ + 1]
                /\ Opened(s, q[i])
@@ -110,13 +111,13 @@ Take(s, k) ==
     /\ IF open[s] # "none"
        THEN /\ queue' = [queue EXCEPT ![s] = Append(@, k)]
             /\ queued' = [queued EXCEPT ![s] = @ + 1]
-            /\ UNCHANGED <<open, goOn, autoWhileOut, taken>>
+            /\ UNCHANGED <<open, goOn, autoWhileOut, taken, drv>>
        ELSE IF queue[s] # <<>>
        THEN IdleWithQueue(s, k)
        ELSE /\ Opened(s, k)
             /\ UNCHANGED <<queue, queued, taken>>
     /\ UNCHANGED <<clock, out, due, goOnWithQueue, goOnEarly>>
-Give(s, k) == Take(s, k) /\ UNCHANGED <<held, trial>>
+Give(s, k) == Take(s, k) /\ UNCHANGED held
 
 Mail(s) ==
     /\ ~HeldFor(s) \/ Fault = "mailwhileout"
@@ -126,29 +127,41 @@ Person(s) ==
     /\ ~held[s] \/ Fault = "personpasthold"
     /\ Give(s, "p")
 
-\* The person's prompt on a held session in Again (person_prompt_while_signed_out): the hold is lifted, the driver that
-\* refused is ended and a fresh one starts, on trial. The account stays out.
+\* The person's prompt on a held session (lift_hold_for_person): the hold is lifted, the driver that refused is ended
+\* and a fresh one starts. The account stays out.
 PersonAgain(s) ==
-    /\ held[s] /\ s \in Again
+    /\ held[s]
     /\ held' = [held EXCEPT ![s] = FALSE]
-    /\ trial' = [trial EXCEPT ![s] = TRUE]
     /\ Take(s, "p")
+
+\* The person's /restart of an idle session, and their prompt after it: the hold is lifted, the person's waiting prompts
+\* are dropped (another AI's stay), a fresh driver starts, and the prompt goes ahead of what waits.
+Restart(s) ==
+    LET kept == SelectSeq(queue[s], LAMBDA k: k = "m")
+    IN /\ open[s] = "none"
+       /\ held' = [held EXCEPT ![s] = FALSE]
+       /\ drv' = [drv EXCEPT ![s] = "fresh"]
+       /\ open' = [open EXCEPT ![s] = "p"]
+       /\ goOn' = [goOn EXCEPT ![s] = FALSE]
+       /\ queue' = [queue EXCEPT ![s] = kept]
+       /\ queued' = [queued EXCEPT ![s] = @ - (Len(queue[s]) - Len(kept))]
+       /\ UNCHANGED <<clock, out, due, taken, hist>>
 
 \* A wake (send_automated_wake) to an idle session with nothing waiting.
 Wake(s) ==
     /\ ~HeldFor(s) \/ Fault = "mailwhileout"
     /\ open[s] = "none" /\ queue[s] = <<>>
     /\ Opened(s, "w")
-    /\ UNCHANGED <<clock, held, trial, out, queue, due, queued, taken, goOnWithQueue, goOnEarly>>
+    /\ UNCHANGED <<clock, held, out, queue, due, queued, taken, goOnWithQueue, goOnEarly>>
 
 \* What is refused changes nothing, and the code's refusal is the model's guard (the trace binds both).
-PersonRefused(s) == held[s] /\ s \notin Again /\ UNCHANGED vars
 MailRefused(s) == HeldFor(s) /\ UNCHANGED vars
 
 \* A driver's NoCredential (apply_driver_message -> hold_for_sign_in): the turn closes, nothing is drained.
 NoCredential(s) ==
     /\ held' = [held EXCEPT ![s] = TRUE]
-    /\ trial' = [trial EXCEPT ![s] = FALSE]
+    /\ drv' = [x \in Sessions |-> IF x = s THEN "refused"
+                                 ELSE IF AccountOf[x] = AccountOf[s] /\ drv[x] = "fresh" THEN "stale" ELSE drv[x]]
     /\ out' = out \cup {AccountOf[s]}
     /\ open' = [open EXCEPT ![s] = "none"]
     /\ goOn' = [goOn EXCEPT ![s] = @ \/ open[s] # "none"]
@@ -158,21 +171,21 @@ NoCredential(s) ==
 \* The turn's Done, then one drain (sessions.cpp Done handler). Output never signs the account in.
 Done(s) ==
     /\ open[s] # "none"
-    /\ ~trial[s]
+    /\ ~(drv[s] = "fresh" /\ AccountOf[s] \in out)
     /\ out' = IF Fault = "outputlifts" THEN out \ {AccountOf[s]} ELSE out
     /\ LET i == IF held[s] THEN 0 ELSE Pick(s, queue[s])
        IN IF i = 0
           THEN /\ open' = [open EXCEPT ![s] = "none"]
-               /\ UNCHANGED <<queue, taken, goOn, autoWhileOut>>
+               /\ UNCHANGED <<queue, taken, goOn, autoWhileOut, drv>>
           ELSE /\ queue' = [queue EXCEPT ![s] = Without(@, i)]
                /\ taken' = [taken EXCEPT ![s] = @ + 1]
                /\ Opened(s, queue[s][i])
-    /\ UNCHANGED <<clock, held, trial, due, queued, goOnWithQueue, goOnEarly>>
+    /\ UNCHANGED <<clock, held, due, queued, goOnWithQueue, goOnEarly>>
 
 Tick ==
     /\ clock < MaxTime
     /\ clock' = clock + 1
-    /\ UNCHANGED <<held, trial, out, open, queue, goOn, due, queued, taken, hist>>
+    /\ UNCHANGED <<held, drv, out, open, queue, goOn, due, queued, taken, hist>>
 
 \* The timed check at each poll (go_on_if_due).
 GoOn(s) ==
@@ -184,7 +197,7 @@ GoOn(s) ==
     /\ Opened(s, "g")
     /\ goOnWithQueue' = [goOnWithQueue EXCEPT ![s] = @ \/ queue[s] # <<>>]
     /\ goOnEarly' = [goOnEarly EXCEPT ![s] = @ \/ clock < due[s]]
-    /\ UNCHANGED <<clock, held, trial, out, queue, due, queued, taken>>
+    /\ UNCHANGED <<clock, held, out, queue, due, queued, taken>>
 
 \* The login lands (clear_account_sign_in_hold): the account is in again, and each idle session on it opens at most
 \* one turn: a held one (resume_after_sign_in) its queue's front, else its due go-on; another its drain's take.
@@ -198,6 +211,7 @@ SignIn(a) ==
     /\ a \in out
     /\ out' = out \ {a}
     /\ held' = [s \in Sessions |-> IF AccountOf[s] = a THEN FALSE ELSE held[s]]
+    /\ drv' = [s \in Sessions |-> IF SignInOne(s, a) = "none" THEN drv[s] ELSE Runs(drv[s])]
     /\ open' = [s \in Sessions |-> IF SignInOne(s, a) = "none" THEN open[s] ELSE SignInOne(s, a)]
     /\ queue' = [s \in Sessions |->
                     IF SignInOne(s, a) \in {"p", "m"}
@@ -211,17 +225,17 @@ SignIn(a) ==
                            (SignInOne(s, a) \in {"m", "w", "g"} /\ AccountOf[s] \in out')]
     /\ goOnWithQueue' = [s \in Sessions |-> goOnWithQueue[s] \/ (SignInOne(s, a) = "g" /\ queue[s] # <<>>)]
     /\ goOnEarly' = [s \in Sessions |-> goOnEarly[s] \/ (SignInOne(s, a) = "g" /\ clock < due[s])]
-    /\ UNCHANGED <<clock, trial, due, queued>>
+    /\ UNCHANGED <<clock, due, queued>>
 
-\* The Done of a turn a driver on trial answered (sessions.cpp Done handler, login_proved): its account is in again, its
+\* The Done of a turn answered by a driver started after its account's last refusal (sessions.cpp Done handler, login_proved): its account is in again, its
 \* own drain then takes its queue's front, and every other session on the account goes on as the login landing lets it.
 DoneProves(s) ==
     /\ open[s] # "none"
-    /\ trial[s]
+    /\ drv[s] = "fresh" /\ AccountOf[s] \in out
     /\ LET a == AccountOf[s]
            Opens(x) == IF x = s THEN (IF queue[s] = <<>> THEN "none" ELSE queue[s][1]) ELSE SignInOne(x, a)
        IN /\ out' = out \ {a}
-          /\ trial' = [trial EXCEPT ![s] = FALSE]
+          /\ drv' = [x \in Sessions |-> IF Opens(x) = "none" THEN drv[x] ELSE Runs(drv[x])]
           /\ held' = [x \in Sessions |->
                          IF AccountOf[x] = a /\ Fault # "proofleavesheld" THEN FALSE ELSE held[x]]
           /\ open' = [x \in Sessions |-> IF x = s \/ Opens(x) # "none" THEN Opens(x) ELSE open[x]]
@@ -234,7 +248,7 @@ DoneProves(s) ==
 
 Next ==
     \/ Tick
-    \/ \E s \in Sessions: Mail(s) \/ Person(s) \/ PersonAgain(s) \/ Wake(s) \/ NoCredential(s) \/ Done(s)
+    \/ \E s \in Sessions: Mail(s) \/ Person(s) \/ PersonAgain(s) \/ Restart(s) \/ Wake(s) \/ NoCredential(s) \/ Done(s)
                              \/ DoneProves(s) \/ GoOn(s)
     \/ \E a \in Accounts: SignIn(a)
 

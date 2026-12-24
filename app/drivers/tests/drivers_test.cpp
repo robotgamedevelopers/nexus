@@ -8772,7 +8772,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     cfg.binary = "/bin/mock";
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
-    // Open turn 1 and deliver a NoCredential error -> session enters sign_in_held and refuses prompts.
+    // Open turn 1 and deliver a NoCredential error -> session enters sign_in_held and takes no other AI's prompt.
     CHECK(mgr->submit_prompt("s-signin", "initial prompt").is_ok());
     {
         proto::Error nc;
@@ -8784,7 +8784,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     }
     CHECK(mgr->poll_session("s-signin", 0, 1000ULL).is_ok());
     CHECK(mgr->session("s-signin")->sign_in_held);
-    CHECK(!mgr->submit_prompt("s-signin", "blocked while signed out").is_ok());
+    CHECK(!mgr->submit_prompt("s-signin", "blocked while signed out", nullptr, true).is_ok());
     // Admin start by another AI must still be refused while sign_in_held is active.
     CHECK(!mgr->admin_start("s-signin", true, 1000ULL).is_ok());
 

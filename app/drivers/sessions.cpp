@@ -1356,6 +1356,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.stderr_tail.reset();                 // and its stderr is its own (row 2.12)
     rt.stderr_holding_since_ms.reset();
     rt.started_key = decision;
+    rt.started_seq = ++login_seq_;
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
@@ -1753,10 +1754,8 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     // Held for a login: another AI's prompt is not taken, so its sender keeps it, as v1 keeps it on the bus until the
     // account signs in (holdReason, hub.cpp:2091-2095). sign_in.cpp.
     if (is_peer && held_for_sign_in(rt)) return Status::refused(std::string(kHeldForSignIn));
-    // The person's: refused, or its driver starts again (set_held_prompt_branch; sign_in.cpp).
-    if (!is_peer) {
-        if (Status hs = person_prompt_while_signed_out(rt); !hs.is_ok()) return hs;
-    }
+    // The person's: it lifts the session's own hold, and a fresh driver starts for it (sign_in.cpp).
+    if (!is_peer) lift_hold_for_person(rt);
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
@@ -2355,7 +2354,7 @@ void DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms,
     }
     rt.snap.turn_answered = true;
     // Output never lifts a hold for a login (audit fable M17 / drivers L10): only the login landing does
-    // (clear_account_sign_in_hold), or a whole turn answered by a driver started after the refusal (login_on_trial).
+    // (clear_account_sign_in_hold), or a whole turn answered by a driver started after the refusal (login_proved_by).
     rt.snap.credits.answered();
     if (!rt.snap.config.account.empty()) {
         (void)clear_account_credits(rt.snap.config.account, now_ms);
@@ -2658,11 +2657,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (!ps.is_ok()) return ps;
 
         // A driver started after the refusal answered a turn: the account's login works again (sign_in.cpp).
-        const bool login_proved = rt.login_on_trial && dn->outcome == proto::Outcome::Ok && !turn_errored;
-        if (login_proved) {
-            rt.login_on_trial = false;
-            signed_out_.erase(rt.snap.config.account);
-        }
+        const bool login_proved = dn->outcome == proto::Outcome::Ok && !turn_errored && login_proved_by(rt);
+        if (login_proved) signed_out_.erase(rt.snap.config.account);
         // Drain next queued prompt (including any steer requeued on timeout or second unacked result).
         Status drained = drain_queue_internal(rt, now_ms);
         if (login_proved) (void)clear_account_sign_in_hold(std::string(rt.snap.config.account), now_ms);
@@ -3164,10 +3160,9 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
                      "` **(current)**";
         }
     } else if (command_text == "/signin" || command_text == "/resume-sign-in") {
-        // The hold lifts only when the login lands (v1: Hub::signInEnrolled / signInPrinted, then Drivers::signedIn).
-        // The engine routes /signin to the vendor's login, run in the seat's wall by the walled runner, and calls
-        // clear_account_sign_in_hold when it lands (app/engine/sign_in_route.cpp); this layer runs no program.
-        return Status::refused("/signin is the engine's: it starts the vendor's login in the seat's wall");
+        // The hold lifts when the login lands, or when the person's next prompt finds it working (sign_in.cpp). Running
+        // the vendor's login here is row 2.5 part 4's: until then the person signs in with the vendor's own program.
+        return Status::refused("nexus cannot run the vendor's sign-in yet: sign in with its own program, then prompt again");
     } else if (command_text == "/info" || command_text.rfind("/info ", 0) == 0) {
         notice = "**Session info**\n- **AI:** " + rt.snap.config.ai_name + "\n- **Harness:** " +
                  std::string(harness_name(rt.snap.config.harness));

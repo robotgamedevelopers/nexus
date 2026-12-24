@@ -6,15 +6,15 @@
    too: the model must refuse it in the same state. *)
 EXTENDS Naturals, Sequences, TLC, AppDriversSignInTraceData
 
-VARIABLES clock, held, trial, out, open, queue, goOn, due, queued, taken, autoWhileOut, goOnWithQueue, goOnEarly, cursor
+VARIABLES clock, held, drv, out, open, queue, goOn, due, queued, taken, autoWhileOut, goOnWithQueue, goOnEarly, cursor
 
 TraceAccountOf == ("s1" :> "a") @@ ("s2" :> "a") @@ ("s3" :> "b")
 
 M == INSTANCE AppDriversSignIn WITH Sessions <- {"s1", "s2", "s3"}, Accounts <- {"a", "b"},
-                                    AccountOf <- TraceAccountOf, Again <- {"s2", "s3"}, MaxQueue <- 1000, MaxTime <- 100000,
+                                    AccountOf <- TraceAccountOf, MaxQueue <- 1000, MaxTime <- 100000,
                                     Backoff <- 2, Fault <- "none"
 
-allVars == <<clock, held, trial, out, open, queue, goOn, due, queued, taken, autoWhileOut, goOnWithQueue, goOnEarly,
+allVars == <<clock, held, drv, out, open, queue, goOn, due, queued, taken, autoWhileOut, goOnWithQueue, goOnEarly,
              cursor>>
 
 TraceStep(r) ==
@@ -22,7 +22,7 @@ TraceStep(r) ==
       [] r.op = "mail"           -> M!Mail(r.s)
       [] r.op = "mail_refused"   -> M!MailRefused(r.s)
       [] r.op = "person"         -> M!Person(r.s) \/ M!PersonAgain(r.s)
-      [] r.op = "person_refused" -> M!PersonRefused(r.s)
+      [] r.op = "restart"        -> M!Restart(r.s)
       [] r.op = "wake"           -> M!Wake(r.s)
       [] r.op = "wake_refused"   -> M!MailRefused(r.s)
       [] r.op = "nocred"         -> M!NoCredential(r.s)

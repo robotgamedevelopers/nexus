@@ -295,17 +295,13 @@ void held_driver_is_ended() {
 // needs a verified login, and "Sign in to <account> in nexus before sending a prompt." on the AI's primary chat when
 // its account signs in through nexus (hub.cpp:2770-2776; needsVerifiedLogin, hub.cpp:3830-3835). Otherwise the prompt
 // reaches the supervisor, which lifts the session's hold and starts a driver, which holds again if the login is still
-// missing (supervisor.cpp:927-932). Which branch a session is in is the engine's to say (set_held_prompt_branch,
-// answered by app/engine/sign_in_route.cpp from the account and the AI's primary chat): this case is the supervisor's
-// branch, for a non-primary session whose account is not Claude-with-email; the next is the hub's. The account stays
-// signed out: another AI's mail is still not taken. v1 test: supervisor_test.cpp:1667 and :1675-1679 (prompt("again")
-// -> Start).
+// missing (supervisor.cpp:927-932). This case is the supervisor's branch, which v2 takes for every session while it runs
+// no sign-in of its own (sign_in.cpp); the next is the hub's, marked. The account stays signed out: another AI's mail is
+// still not taken. v1 test: supervisor_test.cpp:1667 and :1675-1679 (prompt("again") -> Start).
 void person_prompt_after_hold_starts_again() {
     Rig r;
     r.add("s1", "ada", "acct-a");
     r.held("s1");
-    r.mgr->set_held_prompt_branch(
-        [](const SessionConfig&) { return DriverSessionManager::HeldPromptBranch::StartsAgain; });
     const std::int64_t held_pid = r.pid("s1");
     const std::size_t spawns = r.host.spawns;
     std::uint64_t turn = 0;
@@ -332,12 +328,7 @@ void person_prompt_on_the_held_primary_is_refused() {
     r.held("s1");
     const std::size_t spawns = r.host.spawns;
     std::uint64_t turn = 0;
-    CHECK(!r.mgr->submit_prompt("s1", "q-refused", &turn, false, 1300).is_ok());
-    // Named so, as the engine names it, also when the engine says this session is the hub's branch.
-    r.mgr->set_held_prompt_branch(
-        [](const SessionConfig&) { return DriverSessionManager::HeldPromptBranch::Refused; });
-    const Status refused = r.mgr->submit_prompt("s1", "q-refused", &turn, false, 1300);
-    CHECK(!refused.is_ok() && refused.message() == DriverSessionManager::kSignedOutPersonRefused);
+    CHECK_V1(!r.mgr->submit_prompt("s1", "q-refused", &turn, false, 1300).is_ok());
     CHECK(r.host.wrote("q-refused") == 0);
     CHECK(r.host.spawns == spawns);
     CHECK(r.s("s1").open_turn == 0);
@@ -625,8 +616,6 @@ void a_fresh_drivers_answered_turn_signs_the_account_in() {
     REQUIRE(r.person("s2", "bo-first", 1210) == 1);
     r.error("s2", proto::ErrorCode::NoCredential, 1, 1220);
     REQUIRE(r.s("s2").sign_in_held);
-    r.mgr->set_held_prompt_branch(
-        [](const SessionConfig&) { return DriverSessionManager::HeldPromptBranch::StartsAgain; });
     std::uint64_t turn = 0;
     REQUIRE(r.mgr->submit_prompt("s1", "q-again", &turn, false, 1300).is_ok() && turn == 2);
     r.done("s1", 2, proto::Outcome::Error, 1400);
@@ -640,20 +629,40 @@ void a_fresh_drivers_answered_turn_signs_the_account_in() {
     CHECK(r.host.wrote("mail-1") == 1);
 }
 
+// The same proof after /restart, which lifts the session's hold and starts a driver at once, and from a sibling session
+// whose first driver starts after the refusal: whichever session the person goes on in, the account comes back.
+void any_driver_started_after_the_refusal_proves_the_login() {
+    {
+        Rig r;
+        r.add("s1", "ada", "acct-a");
+        r.held("s1");
+        std::string said;
+        REQUIRE(r.mgr->restart_driver("s1", true, 1300, &said).is_ok());
+        CHECK(!r.s("s1").sign_in_held && r.mgr->account_signed_out("acct-a"));
+        const std::uint64_t turn = r.person("s1", "q-again", 1400);
+        r.done("s1", turn, proto::Outcome::Ok, 1500);
+        CHECK(!r.mgr->account_signed_out("acct-a"));
+    }
+    {
+        Rig r;
+        r.add("s1", "ada", "acct-a");
+        r.add("s2", "bo", "acct-a");
+        r.held("s1");
+        const std::uint64_t turn = r.person("s2", "bo-first", 1300);
+        r.done("s2", turn, proto::Outcome::Ok, 1400);
+        CHECK(!r.mgr->account_signed_out("acct-a") && !r.s("s1").sign_in_held);
+    }
+}
+
 // v1.0.80 has no /signin. A "/" line that is no command is a prompt (client/window.star:252-258; the server's
 // command rows, server/conversation.star:157-158, do not name it), so "/signin" on the held session goes as the
-// person's prompt does: on the primary chat it is refused by the hub (person_prompt_on_the_held_primary_is_refused),
-// and the hold stands. v1's sign-in is a SignInClaim from the card, /account <email> or `nexus-server config sign-in`
+// person's prompt does. v1's sign-in is a SignInClaim from the card, /account <email> or `nexus-server config sign-in`
 // (hub.cpp:4589-4648, 4243-4279), and the hold lifts only when the login lands (hub.cpp:5103-5115 and 4341-4409,
 // then drivers.cpp:1678-1688). So no command lifts the hold either: v2's own /signin command must not.
 void signin_command_does_not_lift_the_hold() {
     Rig r;
     r.add("s1", "ada", "acct-a");
     r.held("s1", {"q-waits"});
-    std::uint64_t turn = 0;
-    CHECK(!r.mgr->submit_prompt("s1", "/signin", &turn, false, 1300).is_ok());
-    CHECK(r.host.wrote("/signin") == 0);
-    CHECK(r.s("s1").sign_in_held);
     std::string notice;
     (void)r.mgr->submit_user_command("s1", "/signin", &notice);
     CHECK_V1(r.s("s1").sign_in_held);
@@ -1076,6 +1085,7 @@ const Case kCases[] = {
     {"signin_command_does_not_lift_the_hold", signin_command_does_not_lift_the_hold},
     {"sign_in_opens_its_turn_on_a_fresh_driver", sign_in_opens_its_turn_on_a_fresh_driver},
     {"a_fresh_drivers_answered_turn_signs_the_account_in", a_fresh_drivers_answered_turn_signs_the_account_in},
+    {"any_driver_started_after_the_refusal_proves_the_login", any_driver_started_after_the_refusal_proves_the_login},
     {"unreachable_is_not_a_hold", unreachable_is_not_a_hold},
     {"claude_authentication_failed", claude_authentication_failed},
     {"claude_account_refusals", claude_account_refusals},

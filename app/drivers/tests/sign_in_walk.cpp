@@ -1,7 +1,8 @@
 // The sign-in walk (roadmap row 2.5): a seeded random walk over the real DriverSessionManager that records, after
 // every step, what the code holds, as AppDriversSignInTraceData for models/AppDriversSignInTrace.tla, which checks it
 // is a behaviour of models/AppDriversSignIn.tla. Three Mock sessions of three AIs: s1 and s2 on account "a", s3 on
-// "b". Steps: the person's prompt, another AI's message, a wake, a driver's NoCredential, a turn's Done, a clock tick
+// "b". Steps: the person's prompt, the person's
+// /restart with a prompt after it, another AI's message, a wake, a driver's NoCredential, a turn's Done, a clock tick
 // (2.5 s; the timed check then runs at each session's poll), and the login landing for a signed-out account. A
 // refused prompt is a step too. No real time: the clock is a number the walk keeps.
 //
@@ -123,11 +124,6 @@ int main(int argc, char** argv) {
     // Linked against the library as shipped: a Mock driver starts only for an admin seat, so every AI is admin.
     mgr->set_admin_authority([](const std::string&) { return true; });
     mgr->set_driver_log([](std::string_view) {});
-    // s1 is the AI's primary chat, whose held prompt is refused; s2's and s3's start a driver again (the model's Again).
-    mgr->set_held_prompt_branch([](const SessionConfig& cfg) {
-        return cfg.session_id == "s1" ? DriverSessionManager::HeldPromptBranch::Refused
-                                      : DriverSessionManager::HeldPromptBranch::StartsAgain;
-    });
     const char* const ais[] = {"ada", "bo", "cy"};
     for (int i = 0; i < 3; ++i) {
         SessionConfig cfg;
@@ -178,7 +174,7 @@ int main(int argc, char** argv) {
 
     record("init");
     bool fault_fired = false;
-    std::size_t proved = 0;
+    std::size_t proved = 0, restarted_out = 0;
     std::uint64_t n = 0;
     for (std::uint64_t iter = 0; iter < min_steps * 50 && (trace.size() < min_steps || (!faulty.empty() && !fault_fired));
          ++iter) {
@@ -190,12 +186,12 @@ int main(int argc, char** argv) {
         // Ticks are a third of the draws, so that a go-on owed after a sign-in often comes due before a prompt
         // settles it: the walk exercises the timed check, not only the settling.
         std::uint32_t pick = next_rand() % 12;
-        if (pick >= 9) pick = 7;
+        if (pick >= 10) pick = 7;
         switch (pick) {
             case 0:
             case 1: {
                 const Status st = mgr->submit_prompt(s, "person " + text, &turn, false, now());
-                record(st.is_ok() ? "person" : "person_refused", s);
+                record(st.is_ok() ? "person" : "person_refused", s);  // never refused: the model has no such step
                 break;
             }
             case 2: {
@@ -252,6 +248,19 @@ int main(int argc, char** argv) {
                 record("signin", "s1", a);
                 break;
             }
+            case 9: {
+                // The person's /restart of an idle session, then their prompt (a restart alone leaves the AI stopped).
+                if (snap->open_turn != 0 || next_rand() % 2) break;
+                const bool out_before = mgr->account_signed_out(account_of(s));
+                if (!mgr->restart_driver(s, true, now(), nullptr).is_ok() ||
+                    !mgr->submit_prompt(s, "person " + text, &turn, false, now()).is_ok()) {
+                    std::fprintf(stderr, "sign_in_walk: a restart, or the prompt after it, was refused\n");
+                    return 1;
+                }
+                if (out_before) ++restarted_out;
+                record("restart", s);
+                break;
+            }
             default:
                 break;
         }
@@ -294,8 +303,8 @@ int main(int argc, char** argv) {
                 "%zu of them by the timed check, %zu refused prompts, %zu logins proved by a fresh driver's turn)\n",
                 trace.size(), holds, signins, host.go_ons, goons, refused, proved);
     // Every walk the checks run must hold the case, or the model is not bound to it.
-    if (faulty.empty() && proved == 0) {
-        std::fprintf(stderr, "sign_in_walk: no turn of a fresh driver signed an account in\n");
+    if (faulty.empty() && (proved == 0 || restarted_out == 0)) {
+        std::fprintf(stderr, "sign_in_walk: no turn of a fresh driver signed an account in, or no restart while out\n");
         return 1;
     }
     std::printf("records %zu\n", trace.size());
