@@ -81,7 +81,8 @@ struct AsyncJobSpec {
     WorkFn work;
     // The work holds a descriptor of its own for as long as it runs (an outbound call's socket). Such jobs run as many
     // at once as set_descriptor_slots allows; the rest wait their turn (descriptor_slots.h), with no thread and not
-    // counted as running, and are never refused for it. A deadline runs from submit, waiting included.
+    // counted as running, and are never refused for it. The deadline bounds the wait, and once the work starts out of it
+    // the work has the same time again: the time spent waiting never cuts it short in the middle of what it does.
     bool holds_descriptor = false;
 
     // Invoked synchronously on cancel, timeout, worker exception, connection close, AI stop, or engine shutdown
@@ -96,6 +97,8 @@ struct AsyncJobSpec {
 
     // Optional formatted reply factories when terminated while connection remains open (invoked outside mu_).
     std::function<std::string()> make_timeout_reply;
+    // In its place for a job that was still waiting for a descriptor slot: its work never began.
+    std::function<std::string()> make_never_started_reply;
     std::function<std::string()> make_cancel_reply;
     std::function<std::string()> make_stop_reply;
     std::function<std::string(const std::string& error)> make_error_reply;
@@ -196,11 +199,13 @@ private:
         bool worker_active = false;
         bool holds_slot = false;  // a descriptor slot, until its worker is done
         bool waiting = false;     // for one
+        bool deadline_restarts = false;  // it left the wait: its deadline runs again from the next check_deadlines
         bool reply_claimed = false;
         std::uint32_t replies_delivered = 0;
         AsyncJobSpec::CancelFn on_cancel;
         AsyncJobSpec::ReplyFn on_reply;
         std::function<std::string()> make_timeout_reply;
+        std::function<std::string()> make_never_started_reply;
         std::function<std::string()> make_cancel_reply;
         std::function<std::string()> make_stop_reply;
         std::function<std::string(const std::string&)> make_error_reply;

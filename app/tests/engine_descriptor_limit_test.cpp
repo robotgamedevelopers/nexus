@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -91,6 +92,15 @@ public:
     std::vector<std::string> hosts;
 };
 
+// The backend answers before any secret is wanted.
+class NoSecret final : public ob::SecretSource {
+public:
+    bool lease(std::string_view, std::string_view, nexus::app::vault::SecretBytes&, std::string& why) override {
+        why = "none in this test";
+        return false;
+    }
+};
+
 std::string mail_call(int id) {
     return "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) +
            ",\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_mail\",\"arguments\":{\"action\":\"list\"}}}";
@@ -109,7 +119,8 @@ int main() {
         << R"({"version":3,"owner":"pat","accounts":[{"name":"work","provider":"claude","billing":"subscription"}]})";
     std::ofstream(dir / "nexus-config" / "ais.json")
         << R"({"version":2,"ais":[{"name":"emma","accounts":["work"],"admin":false},)"
-           R"({"name":"ada","accounts":["work"],"admin":false}]})";
+           R"({"name":"ada","accounts":["work"],"admin":false},)"
+           R"({"name":"rowan","accounts":["work"],"admin":true}]})";
 
     // nexus_mail's own plan (plan_outbound_tool), each AI's mailbox on a host of its name.
     auto tools = std::make_shared<eng::OutboundTools>();
@@ -121,10 +132,11 @@ int main() {
               ".example\",\"imap_port\":\"993\",\"smtp_port\":\"465\",\"tls\":\"true\",\"why\":\"\"}";
         return true;
     };
+    tools->secrets = std::make_unique<NoSecret>();
     auto backend = std::make_unique<HoldingBackend>();
     HoldingBackend& wire = *backend;
     tools->mail = std::make_shared<const ob::MailClient>(
-        *backend, nullptr, [] { return std::uint64_t{0}; },
+        *backend, tools->secrets.get(), [] { return std::uint64_t{0}; },
         ob::MailEnv{[] { return std::int64_t{0}; }, [] { return std::string("t"); }});
     tools->backend = std::move(backend);
 
@@ -189,7 +201,7 @@ int main() {
     CHECK(wire.dialled(slots + 1));
     {
         std::lock_guard<std::mutex> lock(wire.mu);
-        CHECK(wire.hosts.back() == "ada.example");
+        CHECK(!wire.hosts.empty() && wire.hosts.back() == "ada.example");
         CHECK(static_cast<std::size_t>(wire.most) == slots);
     }
 

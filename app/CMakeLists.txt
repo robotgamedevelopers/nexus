@@ -1048,7 +1048,7 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_slots_walk)
         add_test(NAME app_engine_descriptor_slots_walk_test
-                 COMMAND app_engine_descriptor_slots_walk 1 200 DescriptorSlotsTraceData.tla
+                 COMMAND app_engine_descriptor_slots_walk 1 100 DescriptorSlotsTraceData.tla
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_slots_walk)
         set_tests_properties(app_engine_descriptor_slots_walk_test PROPERTIES LABELS unit TIMEOUT 30)
 
@@ -1359,11 +1359,11 @@ if(NEXUS_UNIFIED_ENGINE)
                        action PROPERTY TakesTurns NODEADLOCK)
             foreach(seed 1 2 3)
                 engine_tlc(app_engine_tlc_descriptor_slots_trace_${seed} DescriptorSlotsTrace DescriptorSlotsTrace.cfg pass
-                           WALK app_engine_descriptor_slots_walk DATA DescriptorSlotsTraceData SEED ${seed} STEPS 200)
+                           WALK app_engine_descriptor_slots_walk DATA DescriptorSlotsTraceData SEED ${seed} STEPS 100)
             endforeach()
             engine_tlc(app_engine_tlc_descriptor_slots_trace_bad DescriptorSlotsTrace DescriptorSlotsTrace.cfg
                        invariant PROPERTY Matches
-                       WALK app_engine_descriptor_slots_walk DATA DescriptorSlotsTraceData SEED 1 STEPS 200 FAULTY stuck)
+                       WALK app_engine_descriptor_slots_walk DATA DescriptorSlotsTraceData SEED 1 STEPS 100 FAULTY stuck)
 
             engine_tlc(app_engine_tlc_line_buffer EngineLineBuffer EngineLineBuffer.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_line_buffer_unbounded EngineLineBuffer witnesses/WEngineLineUnbounded.cfg

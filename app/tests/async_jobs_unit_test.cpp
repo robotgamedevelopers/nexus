@@ -246,11 +246,90 @@ void test_pruning_dropped_completions_and_limits_and_stop() {
     live_coord.shutdown();
 }
 
+// Jobs that wait for a descriptor slot. The time spent waiting never cuts the work short (a mail call stopped in the
+// middle of its send would be told as refused, and sent twice); one whose whole deadline passed in the wait is told that
+// it never started; and each way out of the wait but its turn (deadline, connection, AI stop) leaves the slots right.
+void test_waiting_for_a_descriptor_slot() {
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+    coord.set_descriptor_slots(1);
+    const auto conn = coord.open_connection(1);
+    const auto other = coord.open_connection(2);
+    std::vector<std::string> replies;
+    int ran = 0;
+    const auto submit = [&](const char* ai, engine::AsyncConnectionTag on, std::uint64_t now) {
+        engine::AsyncJobSpec spec;
+        spec.ai_name = ai;
+        spec.conn = on;
+        spec.tool_name = "nexus_mail";
+        spec.started_at_ms = now;
+        spec.deadline_ms = now + 32000;
+        spec.holds_descriptor = true;
+        spec.work = [&ran](const std::atomic<bool>&) { 
+            ++ran;
+            return std::string("sent");
+        };
+        spec.on_reply = [&replies](std::string p) { replies.push_back(std::move(p)); };
+        spec.make_timeout_reply = [] { return std::string("deadline"); };
+        spec.make_never_started_reply = [] { return std::string("never-started"); };
+        std::uint64_t id = 0;
+        CHECK(coord.submit(std::move(spec), &id).ok());
+        return id;
+    };
+    const auto waiting = [&](std::uint64_t id) {
+        const auto s = coord.snapshot_job(id);
+        return s.has_value() && s->waiting;
+    };
+
+    // It waits 29 of its 32 seconds, then starts: at 33 it is well inside its own time, at 61 no longer.
+    const auto a = submit("emma", conn, 1000);
+    const auto b = submit("ada", other, 1000);
+    CHECK(!waiting(a) && waiting(b));
+    CHECK(coord.finish_manual_worker(a));
+    CHECK(!waiting(b));
+    CHECK(coord.check_deadlines(30000) == 0);
+    CHECK(coord.check_deadlines(34000) == 0);
+    CHECK(coord.check_deadlines(61999) == 0);
+    CHECK(coord.check_deadlines(62000) == 1);
+    (void)coord.drain_completions();
+    CHECK(!replies.empty() && replies.back() == "deadline");
+    CHECK(coord.finish_manual_worker(b));
+
+    // The whole deadline passes in the wait: told so, and never run.
+    replies.clear();
+    const auto c = submit("emma", conn, 100000);
+    const auto d = submit("ada", other, 90000);
+    CHECK(waiting(d));
+    CHECK(coord.check_deadlines(122000) == 1);
+    (void)coord.drain_completions();
+    CHECK(replies.size() == 1 && replies[0] == "never-started");
+    // Its connection closes, or its AI is stopped, while it waits.
+    const auto e = submit("ada", other, 122000);
+    const auto f = submit("ivy", conn, 122000);
+    const auto g = submit("emma", conn, 122000);
+    CHECK(waiting(e) && waiting(f) && waiting(g));
+    coord.on_connection_closed(other.connection_id);
+    coord.on_ai_stopped("ivy");
+    CHECK(!waiting(e) && !waiting(f) && waiting(g));
+    ran = 0;
+    CHECK(coord.finish_manual_worker(c));
+    CHECK(!waiting(g));
+    CHECK(coord.finish_manual_worker(g));
+    CHECK(coord.active_worker_count() == 0);
+    CHECK(ran == 2);  // c and g; never the three that left the wait
+    const auto h = submit("ada", conn, 130000);
+    CHECK(!waiting(h));  // the slot came back
+    const auto i = submit("ada", conn, 130000);
+    CHECK(waiting(i));
+    coord.shutdown();
+    CHECK(coord.active_worker_count() == 0);
+}
+
 }  // namespace
 
 int main() {
     test_state_machine_and_worker_active_and_drain_refusal();
     test_throwing_worker_and_throwing_reply_and_abort_silent();
     test_pruning_dropped_completions_and_limits_and_stop();
+    test_waiting_for_a_descriptor_slot();
     return check::finish("app_async_jobs_unit_test");
 }
