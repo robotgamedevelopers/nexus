@@ -177,6 +177,22 @@ public:
     bool adopts_own_turn() const { return harness_ == Harness::Claude; }
     std::vector<std::string> take_own_turn_lines();
     void quell_own_turn();
+    // Claude is in a turn of its own (held, dropped, or going ahead of nexus's prompt): a stop interrupts it.
+    bool own_turn_running() const {
+        return claude_own_turn_quelled_ || claude_own_first_ ||
+               (!claude_own_turn_lines_.empty() && !claude_own_result_held_);
+    }
+    // Work of the harness's own with no nexus turn open, which an upgrade must not cut: an own turn, or a background
+    // result Claude has queued and will begin a turn for (v1 driver.ts syncBusy, :1115-1125). A result it never begins one
+    // for stops counting after kHandOverMs.
+    static inline constexpr std::uint64_t kHandOverMs = 60'000;
+    bool harness_busy(std::uint64_t now_ms) const {
+        return own_turn_running() || !claude_own_turn_lines_.empty() ||
+               (claude_hand_over_ms_ && now_ms < *claude_hand_over_ms_ + kHandOverMs);
+    }
+    // A prompt of nexus's that crossed Claude's own turn: what that turn said so far, for the turn just opened. Claude
+    // ends its own turn first, inside the open one, then runs the prompt (v1 driver.ts:1693-1720, 2462-2475).
+    std::vector<std::string> take_crossed_lines();
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
     bool can_dispatch_queued_steer(std::uint64_t now_ms);
@@ -284,6 +300,9 @@ private:
     bool claude_had_turn_ = false;                           // nexus has opened a turn on this Claude
     bool claude_own_turn_quelled_ = false;                   // the own turn the manager dropped, until its result
     bool claude_own_result_held_ = false;                    // the held own turn has ended (its result is held)
+    bool claude_own_first_ = false;                          // the own turn ends inside the open turn, before its prompt
+    std::vector<std::string> claude_crossed_lines_;          // what it said before that turn opened
+    std::optional<std::uint64_t> claude_hand_over_ms_;       // a background result ended at rest, its own turn to come
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
     ClaudeChildRuns claude_runs_;                            // each Claude child's model, effort and label
@@ -342,7 +361,12 @@ private:
     // Row 2.10: the ids of steer calls written and not yet answered (numeric JSON-RPC ids). An answer to one is that
     // steer's, not the turn's; an answer whose id is neither one of these nor the turn's own prompt is a stray (v1
     // drivers/rpc/nexus_rpc/driver.py:472-503 and :539-540).
-    std::set<std::uint64_t> steer_calls_;
+    std::map<std::uint64_t, std::uint64_t> steer_calls_;  // call id -> steer id
+    // Each steer written and not yet settled, whose words it is with it: one the harness refuses is given back, never lost
+    // (v1 driver.py:472-503, "it stays, for the next turn").
+    std::map<std::uint64_t, UntakenSteer> steer_texts_;
+    std::vector<UntakenSteer> refused_untaken_;
+    void give_back_refused(std::uint64_t steer_id);
     bool ahead_ = false;
     bool turn_is_wake_or_peer_ = false;
     bool tools_used_ = false;
@@ -402,6 +426,14 @@ struct HarnessAdapter::TurnContextSnapshot {
     std::set<std::uint64_t> refused_steers;
     std::set<std::uint64_t> person_steers;
     bool concurrent_steer_sent = false;
+    std::vector<std::string> claude_own_turn_lines;
+    std::vector<std::string> claude_finished;
+    std::uint32_t claude_finished_commands = 0;
+    bool claude_own_turn_quelled = false;
+    bool claude_own_result_held = false;
+    bool claude_own_first = false;
+    std::optional<std::uint64_t> claude_hand_over_ms;
+    std::vector<UntakenSteer> refused_untaken;
 };
 
 // Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);

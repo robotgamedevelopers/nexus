@@ -20,6 +20,8 @@ std::string DriverSessionManager::upgrade_work(const std::string& session_id) co
     if (rt.snap.child_count > 0) return "a background agent";
     if (rt.restart) return "a driver restarting";
     if (rt.closing_since_ms) return kUpgradeWorkEnding;
+    if (rt.proc != nullptr && rt.adapter && rt.adapter->harness_busy(last_now_ms_))
+        return "finished background work being handed over";
     if (rt.proc != nullptr && rt.codex_boot != Runtime::CodexBoot::Ready) return "a driver starting";
     return {};
 }

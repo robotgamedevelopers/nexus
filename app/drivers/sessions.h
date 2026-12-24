@@ -476,6 +476,8 @@ private:
         std::string started_key;
         // The running driver has finished a turn (v1 Supervisor::finished_): its end is no failed start.
         bool finished_since_start = false;
+        // The turn an Error ended, whose Done may still come with what it used.
+        std::uint64_t last_errored_turn = 0;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
         std::unique_ptr<StderrTail> stderr_tail;
@@ -515,6 +517,8 @@ private:
                               std::uint64_t* turn_out, bool is_peer = false, bool adopt = false);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
     Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms);
+    // Gives the open turn the lines a turn the harness began itself has said.
+    Status replay_own_lines(Runtime& rt, const std::vector<std::string>& lines, std::uint64_t now_ms);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     // The driver's wake, as v1's Supervisor takes it (src/server/supervisor.cpp:1475-1498, wakeable :1933-1939):
     // opened as a wake turn when the AI is at rest; kept as held_wake through a credits hold; otherwise dropped (a
@@ -526,6 +530,9 @@ private:
     Status fail_codex_boot(Runtime& rt, std::string reason);
     // A driver that ended before it finished a turn (v1 supervisor.cpp:1893-1929; peer_start.h).
     static void count_failed_start(Runtime& rt);
+    // start_driver for a prompt or a message: a start that fails before there is a process is a failed start too (v1
+    // drivers.cpp:2424-2427), so what waits does not try it without end.
+    Status start_for_turn(Runtime& rt);
     // The harness has lost the session it was asked to resume: a new one is opened (v1 backends.py:578-590).
     Status reopen_lost_session(Runtime& rt, std::uint64_t now_ms);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
