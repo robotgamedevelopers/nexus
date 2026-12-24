@@ -542,6 +542,7 @@ void test_link() {
             return std::make_unique<FakeHost>(r.shells);
         });
         r.server = std::make_unique<TerminalServerLink>(*r.centre, r.pair.server_side(), true);
+        r.pump();       // the window learns of the new run
         r.window->create("tab-1", "", 80, 24);
         r.pump();
         const auto refused = r.window->take_refusals();
