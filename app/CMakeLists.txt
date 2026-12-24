@@ -779,6 +779,64 @@ if(NEXUS_UNIFIED_ENGINE)
             endforeach()
             unset(target)
         endif()
+        if(TARGET nexus_app_window_prax)
+            # The referee: every driven scene against v1.0.80's own picture of it (tools/window-reference/README.md).
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(app_window_referee tests/window_referee.cpp)
+                add_library(app_window_referee_png STATIC tests/window_referee_png.cpp)
+                set_target_properties(app_window_referee_png PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+                target_compile_options(app_window_referee_png PRIVATE ${app_warnings})
+                target_link_libraries(app_window_referee_png PRIVATE prax::image prax::image_select prax::compress
+                    prax::compress_select)
+                target_link_libraries(app_window_referee PRIVATE nexus_app_engine nexus_app_window_prax app_window_referee_png)
+                target_compile_options(app_window_referee PRIVATE ${app_warnings})
+                # The window that ships is drawn with the fork's pin of Prax: that one is judged.
+                if(NEXUS_PRAX_PIN STREQUAL "fork")
+                    set(window_reference "${CMAKE_CURRENT_SOURCE_DIR}/../tools/window-reference")
+                    set(window_scenes "${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/window-scenes")
+                    set(window_runs "${CMAKE_CURRENT_BINARY_DIR}/run/window_referee")
+                    add_test(NAME app_window_referee_record
+                        COMMAND ${CMAKE_COMMAND} -DSCENES=${window_scenes}
+                                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/window_scenes_record_check.cmake)
+                    set_tests_properties(app_window_referee_record PROPERTIES LABELS "unit;check" TIMEOUT 30
+                        FIXTURES_SETUP window_scenes_record)
+                    # Each test in a directory of its own; its arguments after the name.
+                    function(window_referee_test name)
+                        file(MAKE_DIRECTORY "${window_runs}/${name}/cache")
+                        add_test(NAME app_window_referee_${name}
+                            COMMAND app_window_referee "${CMAKE_CURRENT_SOURCE_DIR}/.." "${window_scenes}/states"
+                                    "${window_scenes}" "${window_runs}/${name}" ${ARGN}
+                            WORKING_DIRECTORY "${window_runs}/${name}")
+                        set_tests_properties(app_window_referee_${name} PROPERTIES LABELS "unit;functional" TIMEOUT 60
+                            FIXTURES_REQUIRED "window_reference_fonts;window_scenes_record" ENVIRONMENT
+                            "FONTCONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/window-reference/fonts.conf;XDG_CACHE_HOME=${window_runs}/${name}/cache;TZ=UTC")
+                    endfunction()
+                    # One test a scene, at 1x; every scene at 2x, where nearly all the time goes, each night.
+                    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${window_reference}/scenes.txt")
+                    file(STRINGS "${window_reference}/scenes.txt" window_scene_lines REGEX "^[a-z0-9-]+ *\\|")
+                    foreach(window_scene IN LISTS window_scene_lines)
+                        string(REGEX REPLACE " .*" "" window_scene "${window_scene}")
+                        window_referee_test(${window_scene} ${window_scene} --1x)
+                    endforeach()
+                    unset(window_scene)
+                    unset(window_scene_lines)
+                    window_referee_test(at_2x --2x)
+                    set_tests_properties(app_window_referee_at_2x PROPERTIES LABELS "functional;nightly" TIMEOUT 1200)
+                    # The reversed runs: a header with another tab selected, and a place named that is v1.0.80's.
+                    # The first names the places of the two tabs in v1.0.80's header: they change with the scene alone.
+                    window_referee_test(refuses bar-idle --1x --witness)
+                    window_referee_test(refuses_stale bar-idle --1x --witness-stale)
+                    set_tests_properties(app_window_referee_refuses PROPERTIES
+                        PASS_REGULAR_EXPRESSION "FAIL: bar-idle at 1x is not v1.0.80's: [0-9]+ pixels .* 244,6,339,48\\([0-9]+\\) 22,6,109,48\\("
+                        FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:|not drawn by Prax")
+                    set_tests_properties(app_window_referee_refuses_stale PROPERTIES
+                        PASS_REGULAR_EXPRESSION "FAIL: bar-idle: 0,0,1000,55 is v1.0.80's by now"
+                        FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:|not drawn by Prax|is not v1.0.80's")
+                else()
+                    message(STATUS "window referee: its tests are left out, as Prax's pin is ${NEXUS_PRAX_PIN} and not fork")
+                endif()
+            endif()
+        endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
         # directory under one working directory. rig proves the harness. Every case fails on a sanitizer report.
