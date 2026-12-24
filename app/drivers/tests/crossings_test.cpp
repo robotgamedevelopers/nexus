@@ -199,6 +199,33 @@ void a_prompt_that_crosses_a_held_own_turn_shows_it_first() {
     std::printf("  PASS a_prompt_that_crosses_a_held_own_turn_shows_it_first\n");
 }
 
+// v1 supervisor.cpp:1142-1194 (queueIntoTurn: each prompt leaves the queue once, and the turn is not stopped for it): the
+// person's empty Enter while the open turn's own prompt still waits for Claude's own turn to end. The prompt is sent,
+// and what was queued is given once, joined, as the turn after it; child agents or none.
+void an_empty_enter_before_the_prompt_is_written_loses_nothing() {
+    for (const bool agents : {false, true}) {
+        Rig r(Harness::Claude);
+        claude_with_a_held_own_turn(r);
+        if (agents) r.out(R"({"type":"system","subtype":"task_started","task_id":"bg2","run_id":"r2","task_type":"local_agent","is_backgrounded":true,"description":"more"})", 1450);
+        CHECK(r.mgr->submit_prompt("s", "first-prompt", nullptr, false, 1500).is_ok());
+        const std::uint64_t turn = r.snap().open_turn;
+        CHECK(turn != 0 && r.count("first-prompt") == 0);
+        CHECK(r.mgr->submit_prompt("s", "second-prompt", nullptr, false, 1510).is_ok());
+        CHECK(r.mgr->submit_prompt("s", "third-prompt", nullptr, false, 1520).is_ok());
+        const std::size_t stops = r.count("interrupt");
+        CHECK(r.mgr->take_queue("s", "\n\n", 1530).is_ok());
+        CHECK(r.count("interrupt") == stops && r.mgr->joins_next_take("s") && r.snap().pending_steers.empty());
+        r.out(kResult, 1600);  // the own turn's result
+        CHECK(r.snap().open_turn == turn && r.count("first-prompt") == 1 && r.count("second-prompt") == 0);
+        r.out(kResult, 1700);  // the prompt's own
+        CHECK(r.snap().open_turn == turn + 1 && r.snap().queue.empty());
+        CHECK(r.count(R"(second-prompt\n\nthird-prompt)") == 1);
+        r.out(kResult, 1800);
+        CHECK(r.snap().open_turn == 0 && r.count("first-prompt") == 1 && r.count("second-prompt") == 1);
+    }
+    std::printf("  PASS an_empty_enter_before_the_prompt_is_written_loses_nothing\n");
+}
+
 // v1 driver.ts:2462 (t.stopping): a stop before the prompt was written: it is never sent, and the own turn's result
 // ends the open turn.
 void a_stop_before_the_prompt_is_written_ends_the_turn() {
@@ -474,6 +501,7 @@ void starts_that_fail_before_a_process_are_counted() {
 int main() {
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();
+    an_empty_enter_before_the_prompt_is_written_loses_nothing();
     a_stop_before_the_prompt_is_written_ends_the_turn();
     two_held_own_turns_end_no_other_turn();
     a_stop_forgets_a_finished_own_turn();
