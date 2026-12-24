@@ -142,18 +142,18 @@ int main() {
     check(!bad_ui.ok && has(bad_ui.error, "CPU deadline exceeded"), "a surface that runs away is stopped", bad_ui.error);
     clock.per_read(0, 0);
 
-    // Host calls that wait (a commit on a slow disk): 39 of 100 ms fit in the 4 s, and are far over 500 ms.
+    // Host calls that wait (a commit on a slow disk): 19 of 100 ms fit in the 2 s, and are far over 500 ms.
     call_wall_ms = 100;
     calls = 0;
-    const auto waits = host.call("clock.star", "host_calls", "[39]");
-    check(waits.ok && waits.result_json == "39", "waiting on the host is not the script's time", waits.error);
-    // Past 4 s no further one is started.
+    const auto waits = host.call("clock.star", "host_calls", "[19]");
+    check(waits.ok && waits.result_json == "19", "waiting on the host is not the script's time", waits.error);
+    // Past 2 s no further one is started.
     calls = 0;
     const auto held = host.call("clock.star", "host_calls", "[100]");
-    check(!held.ok && has(held.error, "wall-clock deadline exceeded: 4100 ms on the wall clock, limit 4000 ms"),
+    check(!held.ok && has(held.error, "wall-clock deadline exceeded: 2100 ms on the wall clock, limit 2000 ms"),
           "a script that holds its caller is stopped", held.error);
     check(has(held.error, "used 0 ms of CPU time, limit 500 ms"), "and the error gives both readings", held.error);
-    check(calls == 41, "no host call is started after the limit", std::to_string(calls));
+    check(calls == 21, "no host call is started after the limit", std::to_string(calls));
     // One long wait whose work is done keeps its answer: the script is not told that a commit failed.
     call_wall_ms = 60'000;
     calls = 0;

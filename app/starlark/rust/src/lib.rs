@@ -286,11 +286,13 @@ const ABORT_NONE: u8 = 0;
 const ABORT_STEP_BUDGET: u8 = 1;
 const ABORT_DEADLINE: u8 = 2;
 
-/// max_duration_ms is a limit on the evaluation's own CPU time. A script can also hold its caller (the engine's one
-/// loop) without computing, but only inside host calls that wait, such as store commits on a slow disk. No limit can
-/// break into such a call, so past this many times max_duration_ms on the wall clock no further one is started:
-/// 4 s for the default 500 ms, inside the 5 s after which core takes a silent application for dead.
-const WALL_FACTOR: u64 = 8;
+/// max_duration_ms is a limit on the evaluation's own CPU time. A script that waits still holds its caller (the
+/// engine's one loop): for a CPU, which is the machine's doing and is not refused, or in host calls such as store
+/// commits on a slow disk, which it goes on asking for. No limit can break into a host call, so past this many times
+/// max_duration_ms on the wall clock no further one is started: 2 s for the default 500 ms. Core takes an application
+/// for dead 5 s after the last heartbeat it answered; that one may be 1 s old when the script starts, and the last
+/// host call still runs to its end.
+const WALL_FACTOR: u64 = 4;
 
 struct EvalLimiter {
     watch: Stopwatch,
