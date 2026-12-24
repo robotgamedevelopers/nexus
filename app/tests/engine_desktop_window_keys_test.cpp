@@ -49,8 +49,10 @@ void put_layer(engine::UnifiedServerEngine& server, Desktop& desktop, std::strin
     namespace layer = engine::ui_layer_store;
     const auto held = [&] { return desktop.window_sync()->get(layer::kLayerKind, layer::kLayerKey); };
     const auto before = held();
+    store::AdditiveRecordBuilder record;
+    record.add_str(std::string(document)).add_u64(2);
     auto tx = server.store().begin();
-    require(tx->put(layer::kLayerKind, layer::kLayerKey, store::Bytes(document.begin(), document.end())).is_ok(), "put the layer");
+    require(tx->put(layer::kLayerKind, layer::kLayerKey, record.finish()).is_ok(), "put the layer");
     require(tx->commit().is_ok(), "commit the layer");
     require(desktop.pump_until([&] {
                 const auto now = held();
