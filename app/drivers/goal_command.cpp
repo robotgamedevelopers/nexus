@@ -72,6 +72,15 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
     return sent;
 }
 
+Status DriverSessionManager::submit_opening(const std::string& session_id, std::string text, std::uint64_t now_ms) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    it->second.sending = {false, true};
+    const Status sent = submit_prompt(session_id, std::move(text), nullptr, false, now_ms);
+    it->second.sending = {};
+    return sent;
+}
+
 Status DriverSessionManager::remind_goal(const std::string& session_id, std::uint64_t remind_ms, std::uint64_t now_ms) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);

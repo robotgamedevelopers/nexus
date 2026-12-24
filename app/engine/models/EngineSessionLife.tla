@@ -1,6 +1,7 @@
 ------------------------- MODULE EngineSessionLife -------------------------
 (* The life of one AI's sessions (app/engine/session_life.cpp): the person
-   closes one, which archives it, and loads one back (v1.0.80's
+   makes one, whose AI is sent an opening prompt, closes one, which archives
+   it, and loads one back (v1.0.80's
    models/SessionLife.tla, on v2's order of steps). Each act is taken from a
    durable queue and done step by step, each step stored by itself; when the
    server goes in the middle, the act is done again from its start.
@@ -15,6 +16,7 @@
      "drop"   another AI's mail that waited goes with the closed session
      "asis"   a close leaves the session's driver and queue as they are
      "early"  a close whose session is archived already is not done again
+     "twice"  a request for a new session done again sends its opening again
      "once"   mail handed on opens its turn only in the run that moved it *)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -34,10 +36,11 @@ VARIABLES
     typed,    \* ghost: the person's prompts given
     mail,     \* ghost: the mail given
     fresh,    \* ghost: the sessions made by closes
+    opens,    \* ghost: the openings each session was sent
     lasts,    \* ghost: the closes of an AI's last session
     crashes   \* ghost: how often the server went
 
-vars == <<s, job, typed, mail, fresh, lasts, crashes>>
+vars == <<s, job, typed, mail, fresh, opens, lasts, crashes>>
 
 Ids == 1..MaxId
 None == [kind |-> "none", id |-> 0, step |-> 0, last |-> FALSE, moved |-> FALSE]
@@ -71,42 +74,62 @@ Restore(x, i) == [x EXCEPT !.open = @ \cup {i}, !.arch = @ \ {i}]
 List(x, i) == [x EXCEPT !.listed = @ \cup {i}]
 IsLast(x, i) == x.open \ {i} = {}
 
-\* The whole of an act, for the walk, which sees the store only once an act is done.
-Closed(x, i) == LET y == IF IsLast(x, i) THEN Fresh([x EXCEPT !.stopped = TRUE]) ELSE x
-                IN Unlist(Archive(Hand(Aside(y, i), i), i), i)
-Loaded(x, i) == IF i \in x.arch THEN List(Restore(x, i), i) ELSE x
-
-Init ==
-    /\ s = Start /\ job = None /\ typed = 0 /\ mail = 0
-    /\ fresh = {} /\ lasts = 0 /\ crashes = 0
-
-Idle == job.kind = "none"
-
-Make ==
-    /\ Idle /\ s.next <= MaxId
-    /\ s' = Fresh(s)
-    /\ UNCHANGED <<job, typed, mail, fresh, lasts, crashes>>
-
-\* The person's prompt goes behind what waits, or, when it ends the AI's stop, ahead of it; the oldest opens a turn when
-\* none is open. What a crash held in this session goes, and what the stop held goes in every session.
+\* What the person's stop held goes, in every session.
 All(x) == LET d == {k \in x.open : Drains(x, k) # x}
               n(e) == Cardinality({k \in d : Head(x.q[k]) = e})
           IN [x EXCEPT !.turn = @ \cup d, !.q = [k \in Ids |-> IF k \in d THEN Tail(x.q[k]) ELSE x.q[k]],
                        !.sent = [p |-> @.p + n("p"), m |-> @.m + n("m")]]
+
+\* The whole of an act, for the walk, which sees the store only once an act is done.
+Closed(x, i) == LET y == IF IsLast(x, i) THEN Fresh([x EXCEPT !.stopped = TRUE]) ELSE x
+                IN Unlist(Archive(Hand(Aside(y, i), i), i), i)
+\* A new session, its opening prompt its first turn. It is the person's, and ends the AI's stop.
+Opened(x, i) ==
+    LET y == [x EXCEPT !.turn = @ \cup {i}, !.stopped = FALSE, !.sent["p"] = @ + 1]
+    IN IF x.stopped THEN All(y) ELSE y
+Made(x) == Opened(Fresh(x), x.next)
+Loaded(x, i) == IF i \in x.arch THEN List(Restore(x, i), i) ELSE x
+
+Init ==
+    /\ s = Start /\ job = None /\ typed = 0 /\ mail = 0
+    /\ fresh = {} /\ opens = [i \in Ids |-> 0] /\ lasts = 0 /\ crashes = 0
+
+Idle == job.kind = "none"
+
+\* The request keeps the ID it was given in the step that makes the session, so that done again it makes no second one.
+AskNew ==
+    /\ Idle /\ s.next <= MaxId
+    /\ job' = [None EXCEPT !.kind = "new", !.step = 1]
+    /\ UNCHANGED <<s, typed, mail, fresh, opens, lasts, crashes>>
+NewStep ==
+    /\ job.kind = "new"
+    /\ \/ /\ job.step = 1
+          /\ s' = Fresh(s) /\ job' = [job EXCEPT !.step = 2, !.id = s.next]
+          /\ UNCHANGED <<typed, opens>>
+       \/ /\ job.step = 2
+          /\ IF opens[job.id] = 0 \/ Fault = "twice"
+             THEN s' = Opened(s, job.id) /\ typed' = typed + 1 /\ opens' = [opens EXCEPT ![job.id] = @ + 1]
+             ELSE UNCHANGED <<s, typed, opens>>
+          /\ job' = [job EXCEPT !.step = 3]
+       \/ /\ job.step = 3 /\ job' = None /\ UNCHANGED <<s, typed, opens>>
+    /\ UNCHANGED <<mail, fresh, lasts, crashes>>
+
+\* The person's prompt goes behind what waits, or, when it ends the AI's stop, ahead of it; the oldest opens a turn when
+\* none is open. What a crash held in this session goes, and what the stop held goes in every session.
 Sent(x, i) ==
     LET y == [x EXCEPT !.q[i] = IF x.stopped THEN <<"p">> \o @ ELSE Append(@, "p"), !.stopped = FALSE, !.down = @ \ {i}]
     IN IF x.stopped THEN All(y) ELSE Drains(y, i)
 Send(i) ==
     /\ Idle /\ i \in s.open /\ Len(s.q[i]) < MaxQueue /\ typed < MaxTyped
     /\ s' = Sent(s, i) /\ typed' = typed + 1
-    /\ UNCHANGED <<job, mail, fresh, lasts, crashes>>
+    /\ UNCHANGED <<job, mail, fresh, opens, lasts, crashes>>
 
 \* Another AI's message handed to a session at work: it waits for the turn's end.
 Mailed(x, i) == [x EXCEPT !.q[i] = Append(@, "m")]
 Mail(i) ==
     /\ Idle /\ i \in s.turn /\ Len(s.q[i]) < MaxQueue /\ mail < MaxMail
     /\ s' = Mailed(s, i) /\ mail' = mail + 1
-    /\ UNCHANGED <<job, typed, fresh, lasts, crashes>>
+    /\ UNCHANGED <<job, typed, fresh, opens, lasts, crashes>>
 
 Begun(kind, i) == [kind |-> kind, id |-> i, step |-> 1, last |-> kind = "close" /\ IsLast(s, i),
                     moved |-> FALSE]
@@ -114,11 +137,11 @@ AskClose(i) ==
     /\ Idle /\ i \in s.open /\ (IsLast(s, i) => s.next <= MaxId)
     /\ job' = Begun("close", i)
     /\ lasts' = lasts + (IF IsLast(s, i) THEN 1 ELSE 0)
-    /\ UNCHANGED <<s, typed, mail, fresh, crashes>>
+    /\ UNCHANGED <<s, typed, mail, fresh, opens, crashes>>
 AskLoad(i) ==
     /\ Idle /\ i \in s.arch
     /\ job' = Begun("load", i)
-    /\ UNCHANGED <<s, typed, mail, fresh, lasts, crashes>>
+    /\ UNCHANGED <<s, typed, mail, fresh, opens, lasts, crashes>>
 
 \* The steps of a close, in order; one that is not the AI's last session's has no stop and no fresh session.
 CloseStep ==
@@ -138,13 +161,13 @@ CloseStep ==
        /\ fresh' = IF now = "fresh" /\ makes /\ s.next <= MaxId THEN fresh \cup {s.next} ELSE fresh
        /\ job' = IF job.step = 6 THEN None
                  ELSE [job EXCEPT !.step = @ + 1, !.moved = @ \/ (now = "aside" /\ Count(s.q[i], "m") # 0)]
-    /\ UNCHANGED <<typed, mail, lasts, crashes>>
+    /\ UNCHANGED <<typed, mail, opens, lasts, crashes>>
 
 LoadStep ==
     /\ job.kind = "load"
     /\ s' = IF job.step = 1 THEN Restore(s, job.id) ELSE List(s, job.id)
     /\ job' = IF job.step = 2 THEN None ELSE [job EXCEPT !.step = 2]
-    /\ UNCHANGED <<typed, mail, fresh, lasts, crashes>>
+    /\ UNCHANGED <<typed, mail, fresh, opens, lasts, crashes>>
 
 \* The server goes: no turn outlives it, a session cut in one is down until the person prompts, and the act it was in is
 \* begun again, judged by what is stored now.
@@ -153,10 +176,11 @@ Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ s' = Restarted(s)
-    /\ job' = IF Idle \/ (Fault = "early" /\ job.id \notin s.open) THEN None ELSE Begun(job.kind, job.id)
-    /\ UNCHANGED <<typed, mail, fresh, lasts>>
+    /\ job' = IF job.kind = "new" THEN [job EXCEPT !.step = IF job.id = 0 THEN 1 ELSE 2]
+              ELSE IF Idle \/ (Fault = "early" /\ job.id \notin s.open) THEN None ELSE Begun(job.kind, job.id)
+    /\ UNCHANGED <<typed, mail, fresh, opens, lasts>>
 
-Next == Make \/ CloseStep \/ LoadStep \/ Crash \/ \E i \in Ids : Send(i) \/ Mail(i) \/ AskClose(i) \/ AskLoad(i)
+Next == AskNew \/ NewStep \/ CloseStep \/ LoadStep \/ Crash \/ \E i \in Ids : Send(i) \/ Mail(i) \/ AskClose(i) \/ AskLoad(i)
 
 Spec == Init /\ [][Next]_vars
 
@@ -170,6 +194,9 @@ AlwaysOne == s.open # {}
 
 \* A close of the last session makes one, however often it is cut short.
 OneFreshEach == Cardinality(fresh) <= lasts
+
+\* A session made for the person is sent its opening once, however often the request is cut short.
+OpenedOnce == \A i \in Ids : opens[i] <= 1
 
 \* Every prompt the person gave was sent, waits, or is said in the conversation; mail was sent or waits.
 NothingLost ==

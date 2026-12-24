@@ -12,7 +12,7 @@ VARIABLE i
 traceVars == <<vars, i>>
 
 Act(r, x) ==
-    CASE r.op = "make"  -> Fresh(x)
+    CASE r.op = "make"  -> Made(x)
       [] r.op = "send"  -> Sent(x, r.id)
       [] r.op = "mail"  -> Mailed(x, r.id)
       [] r.op = "close" -> Closed(x, r.id)
@@ -34,7 +34,7 @@ TraceInit == Init /\ Holds(s, Trace[1]) /\ i = 2
 TraceNext ==
     \/ /\ i <= Len(Trace)
        /\ s' \in After(Trace[i]) /\ Holds(s', Trace[i]) /\ i' = i + 1
-       /\ UNCHANGED <<job, typed, mail, fresh, lasts, crashes>>
+       /\ UNCHANGED <<job, typed, mail, fresh, opens, lasts, crashes>>
     \/ i = Len(Trace) + 1 /\ UNCHANGED traceVars
 TraceSpec == TraceInit /\ [][TraceNext]_traceVars
 

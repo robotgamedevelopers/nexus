@@ -428,6 +428,9 @@ public:
     // Sends a kept goal's text again when it is due.
     Status remind_goal(const std::string& session_id, std::uint64_t remind_ms, std::uint64_t now_ms);
 
+    // A new session's first prompt, sent by the window itself: the AI gets it as the person's, and nothing shows it.
+    Status submit_opening(const std::string& session_id, std::string text, std::uint64_t now_ms);
+
     // The chosen account taken now when nothing runs, and nothing sent.
     Status take_chosen_account(const std::string& session_id);
 

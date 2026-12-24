@@ -111,6 +111,7 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
 
 void UnifiedWindowEngine::apply_session_action_results() {
     if (!win_sync_) return;
+    apply_new_session_results();
     for (auto it = session_action_commands_.begin(); it != session_action_commands_.end();) {
         const auto result = win_sync_->take_command_result(it->first);
         if (!result) {

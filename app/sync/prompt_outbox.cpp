@@ -127,6 +127,8 @@ bool decode_u64_be(store::ByteSpan data, std::uint64_t& out) {
 
 }  // namespace
 
+std::string session_name_as_kept(std::string_view text) { return short_session_name(text); }
+
 std::string session_name_of_prompt(std::string_view prompt) {
     prompt = trim_name_text(prompt);
     return prompt.empty() || prompt.front() == '/' ? std::string() : short_session_name(prompt);

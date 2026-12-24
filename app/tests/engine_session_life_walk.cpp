@@ -56,7 +56,7 @@ public:
     }
 
     // Closes of the last session, loads, and both cut short were seen; or the fault fired.
-    bool seen() const { return faulty_ ? fault_fired_ : last_closed_ && cut_close_ && cut_load_ && said_ && handed_on_; }
+    bool seen() const { return faulty_ ? fault_fired_ : last_closed_ && cut_close_ && cut_load_ && said_ && handed_on_ && cut_new_; }
     const std::vector<std::string>& records() const { return records_; }
 
 private:
@@ -126,8 +126,13 @@ private:
         switch (rng_.below(9)) {
             case 0:
                 if (made >= kMaxId || open.size() > 3) return;
-                (void)act("session.create", store::Bytes{'a', 'd', 'a'}, false);
-                return record("make", 0, false);
+                {
+                    // As Command-N: like one that is open, with an opening prompt.
+                    const bool cut = act(sync::kCmdSessionNew,
+                                         sync::encode_new_session_payload({"ada", sid(pick(open)), "", "begin"}), true);
+                    cut_new_ = cut_new_ || cut;
+                    return record("make", 0, cut);
+                }
             case 1: case 2: case 3: {
                 const auto id = pick(open);
                 if (snap(id).queue.size() >= kMaxQueue) return;
@@ -230,7 +235,7 @@ private:
     unsigned armed_ = 0;
     bool fired_ = false;
     std::size_t prompts_ = 0;
-    bool last_closed_ = false, cut_close_ = false, cut_load_ = false, said_ = false, handed_on_ = false, fault_fired_ = false;
+    bool last_closed_ = false, cut_close_ = false, cut_load_ = false, said_ = false, handed_on_ = false, cut_new_ = false, fault_fired_ = false;
     std::vector<std::string> records_;
 };
 

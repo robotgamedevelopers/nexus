@@ -1330,6 +1330,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NothingLost NODEADLOCK)
             engine_tlc(app_engine_tlc_session_life_drop EngineSessionLife witnesses/WEngineSessionLifeDrop.cfg
                        invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_session_life_twice EngineSessionLife witnesses/WEngineSessionLifeTwice.cfg
+                       invariant PROPERTY OpenedOnce NODEADLOCK)
             engine_tlc(app_engine_tlc_session_life_once EngineSessionLife witnesses/WEngineSessionLifeOnce.cfg
                        invariant PROPERTY NothingStuck NODEADLOCK)
             engine_tlc(app_engine_tlc_session_life_early EngineSessionLife witnesses/WEngineSessionLifeEarly.cfg
