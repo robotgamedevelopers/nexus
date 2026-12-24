@@ -193,6 +193,17 @@ int main() {
     for (int fd; (fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC)) >= 0;) taken.push_back(fd);
     CHECK(errno == EMFILE && !taken.empty());
     commits(30);
+    // Nor does a compaction built beside the commits and then published leave it failed.
+    std::shared_ptr<st::Compaction> compaction;
+    CHECK(engine.store().begin_compaction(compaction).is_ok() && compaction != nullptr);
+    if (compaction != nullptr) {
+        const auto built = compaction->run();
+        CHECK_MSG(built.is_ok(), built.message());
+        commits(2);
+        const auto published = engine.store().finish_compaction(compaction);
+        CHECK_MSG(published.is_ok(), published.message());
+    }
+    commits(30);
     for (const int fd : taken) ::close(fd);
 
     // Ada's one call, behind some 236 of emma's, is the next to run.

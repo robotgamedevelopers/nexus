@@ -208,7 +208,18 @@ struct Roots {
     int dup_of(const std::string& dir) {
         std::lock_guard<std::mutex> g(mu);
         const auto it = fds.find(dir);
-        return it == fds.end() ? -1 : ::fcntl(it->second, F_DUPFD_CLOEXEC, 0);
+        if (it == fds.end()) {
+            errno = ENOENT;
+            return -1;
+        }
+        return ::fcntl(it->second, F_DUPFD_CLOEXEC, 0);
+    }
+
+    // A descriptor of its own: a duplicate would share a locked directory's flock and hold it on after the store closed.
+    int open_any() {
+        std::lock_guard<std::mutex> g(mu);
+        return fds.empty() ? ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+                           : ::openat(fds.begin()->second, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     }
 };
 
@@ -343,11 +354,11 @@ public:
         names.clear();
         Fd dirfd;
         int raw = AT_FDCWD;
-        const Fd root(roots_->dup_of(dir));
+        const Fd root(opened_or_spare([&] { return roots_->dup_of(dir); }));
         if (root.get() >= 0) {
-            raw = ::openat(root.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            raw = opened_or_spare([&] { return ::openat(root.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC); });
         } else {
-            raw = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            raw = opened_or_spare([&] { return ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); });
         }
         if (raw < 0) {
             return os_error("opendir", dir);
@@ -525,7 +536,7 @@ public:
     }
 
     Status sync_dir(const std::string& dir) override {
-        const Fd root(roots_->dup_of(dir));
+        const Fd root(opened_or_spare([&] { return roots_->dup_of(dir); }));
         if (root.get() >= 0) {
             return full_sync(root.get(), dir);
         }
@@ -692,14 +703,12 @@ public:
     }
 
     // Spare descriptors, given up one at a time when the process has no other left (opened below) and taken again here.
-    // A commit needs one at a time; compaction two.
+    // A commit needs two at a time (its directory and a file), publishing a compaction four (the new log and its
+    // directory, the old log and its directory); the rest are for a compaction's worker, which may open files meanwhile.
     Status ready_to_commit() override {
         std::lock_guard<std::mutex> lock(spares_mu_);
         while (spares_.size() < kSpares) {
-            // Opened, never duplicated: a duplicate of the store's directory shares its flock, and would hold it on
-            // after the store closed.
-            Fd spare(roots_->empty() ? ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-                                     : ::openat(roots_->begin()->second, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            Fd spare(roots_->open_any());
             if (spare.get() < 0) break;
             spares_.push_back(std::move(spare));
         }
@@ -708,8 +717,8 @@ public:
     }
 
 private:
-    static constexpr std::size_t kSpares = 4;
-    static constexpr std::size_t kSparesNeeded = 2;
+    static constexpr std::size_t kSpares = 8;
+    static constexpr std::size_t kSparesNeeded = 4;
 
     // `open_call`'s descriptor; when the process (or the system) has none left, with a spare one given up for it.
     template <class OpenCall>
@@ -726,7 +735,7 @@ private:
     }
 
     int dir_handle(const std::string& dir, Fd& owned_temp) const {
-        owned_temp.reset(roots_->dup_of(dir));
+        owned_temp.reset(opened_or_spare([&] { return roots_->dup_of(dir); }));
         if (owned_temp.get() >= 0) {
             return owned_temp.get();
         }

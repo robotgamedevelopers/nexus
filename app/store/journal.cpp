@@ -836,6 +836,9 @@ Status Journal::publish_compaction(std::uint64_t seq, std::uint64_t copied_until
     clear_compaction_mark();
     Status size = check_log_size();
     if (!size.is_ok()) return size;
+    // With no descriptor for all of it, nothing is begun: stopping half way would leave the store failed.
+    Status ready = fs_.ready_to_commit();
+    if (!ready.is_ok()) return ready;
 
     // 1. log.new holds the log from the mark to copied_until (the worker's copy); the batches since follow it.
     std::unique_ptr<AppendFile> fresh;
