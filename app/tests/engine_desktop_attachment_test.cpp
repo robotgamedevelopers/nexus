@@ -116,6 +116,12 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::pat
         draft.text = "what is this?";
         press_enter(desktop);
         require(desktop.window().draft_upload_pending(alpha), "the image is uploading");
+        // Quoted after Enter, while the first image uploads: not part of this send, so it stays in the draft.
+        window::QuotedImageRef later = image;
+        later.path = (alpha_work / "out" / "later.png").string();
+        later.blob_id = sync::reply_image_blob_id(alpha, later.path);
+        desktop.shell().draft_for_session(alpha).quoted_images.push_back(later);
+        desktop.shell().draft_for_session(alpha).quoted_text_blocks.push_back("line one\nline two");
         require(!notice_says(desktop, alpha, "plain-text draft"), "the draft is not refused");
         run_placement(desktop, server);
         require(desktop.pump_until([&] { return !desktop.window().draft_upload_pending(alpha); }),
@@ -123,7 +129,10 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::pat
         require(desktop.pump_until([&] { return desktop.shell().draft_for_session(alpha).text.empty(); }),
                 "the prompt was accepted and the draft cleared");
         const auto& left = desktop.shell().draft_for_session(alpha);
-        require(left.quoted_images.empty() && left.quoted_text_blocks.empty(), "its quotes went with it");
+        require(left.quoted_images.size() == 1 && left.quoted_images[0].path == later.path &&
+                    left.quoted_text_blocks.size() == 1,
+                "the quotes it took went with it, and those added after Enter stayed");
+        desktop.shell().draft_for_session(alpha) = window::DraftState{};
         require(entries(alpha_work / "incoming") == 1, "one folder in alpha's incoming/");
         const fs::path folder = fs::directory_iterator(alpha_work / "incoming")->path();
         require(read_file(folder / "plot.png") == std::string(one_pixel_png().begin(), one_pixel_png().end()),

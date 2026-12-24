@@ -48,17 +48,18 @@ sync::ServerSync::UploadDecision UnifiedServerEngine::receive_window_upload(sync
         *placed = place_attachment(target, name, *bytes);
         return std::string("ok");
     };
-    spec.on_reply = [this, id = upload.id, placed](std::string outcome) {
+    // Answered by its ticket: the link, and the window with its ids, may be another by the time the job ends.
+    spec.on_reply = [this, ticket = upload.ticket, placed](std::string outcome) {
         if (!server_sync_) return;
         if (outcome == "ok" && placed->ok) {
-            (void)server_sync_->place_upload(id, placed->path);
+            (void)server_sync_->place_upload(ticket, placed->path);
             return;
         }
         // The reason on the wire: the code, then a space and the system's words when it has them, for the
         // person's sentence (scripts/views/attachments.star attachment_upload_failed_text).
         std::string reason = outcome == "ok" ? placed->refusal : std::string("unwritable");
         if (outcome == "ok" && !placed->detail.empty()) reason += " " + placed->detail;
-        (void)server_sync_->refuse_upload(id, reason);
+        (void)server_sync_->refuse_upload(ticket, reason);
     };
     if (!jobs->submit(std::move(spec)).ok()) return refuse("unwritable");
     sync::ServerSync::UploadDecision later;
