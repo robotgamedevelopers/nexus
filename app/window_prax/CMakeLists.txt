@@ -32,6 +32,12 @@ if(MSVC)
     set(window_prax_warnings /W4 /WX /permissive- /utf-8)
 else()
     set(window_prax_warnings -Wall -Wextra -Wpedantic -Werror)
+    # A designated initializer that names some of a struct's fields is how Prax's descriptors are written, and how v1's
+    # code, carried here, writes them: the rest take their zero defaults (v1's CMakeLists.txt, NEXUS_WARNINGS, which
+    # turns the same one report off). Apple's clang does not report it.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19)
+        list(APPEND window_prax_warnings -Wno-missing-designated-field-initializers)
+    endif()
 endif()
 
 # The Prax side: C++20, as Prax's headers are. Its header has no Prax in it, so C++17 code holds a PraxWindow.
