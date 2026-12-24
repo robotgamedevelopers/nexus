@@ -303,8 +303,6 @@ int main(int argc, char** argv) {
                                   "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456 end";
     vault::RedactScratch red_sc;
     red_sc.work.reserve(1024);
-    red_sc.tmp.reserve(1024);
-    red_sc.repl.reserve(128);
     std::string red_out;
     red_out.reserve(1024);
 
