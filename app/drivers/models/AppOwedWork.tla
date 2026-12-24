@@ -17,8 +17,8 @@
 (* are left to tests/owed_work_test.cpp and to AppDrivers.tla.             *)
 (*                                                                         *)
 (* Fault names a reversed witness: "neverstarts" (v2 before: what waits,   *)
-(* waits for a prompt), "startsstopped", "toldtwice" (a "w" beside one     *)
-(* that waits), "forgetschildren" (background work leaves no mark), and    *)
+(* waits for a prompt), "startsstopped", "toldtwice" (a "w" at every    *)
+(* restart one waits through), "forgetschildren" (background work leaves no mark), and    *)
 (* "startsforever" (failed starts are not counted out).                    *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
@@ -101,7 +101,8 @@ Told(q) == q # <<>> /\ Head(q) = "w"
 Restart ==
     LET cut == turn # "none" \/ kids
         seen == turn # "none" \/ (kids /\ Fault # "forgetschildren")
-        q == IF seen /\ ~stopped /\ (~Told(queue) \/ Fault = "toldtwice") THEN <<"w">> \o queue ELSE queue
+        again == Fault = "toldtwice" /\ Told(queue)
+        q == IF ~stopped /\ ((seen /\ ~Told(queue)) \/ again) THEN <<"w">> \o queue ELSE queue
     IN /\ queue' = q
        /\ owed' = (q # <<>>)
        /\ alive' = FALSE /\ turn' = "none" /\ kids' = FALSE /\ fails' = 0 /\ held' = FALSE

@@ -39,7 +39,7 @@ struct DriverFaultToggles {
     bool strand_child_wake = false;
     bool peer_steer_while_held = false;   // the walk's fault: another AI's steer goes into a held turn
     // owed_work_walk.cpp's faults (AppOwedWork.tla): what a restart left owed waits for a prompt; the AI is told to go on
-    // again beside a word that already waits; background work a restart cut leaves no mark.
+    // again at every restart that word waits through; background work a restart cut leaves no mark.
     bool owed_never_starts = false;
     bool go_on_twice = false;
     bool forget_children = false;

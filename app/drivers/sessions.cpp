@@ -959,8 +959,8 @@ Status DriverSessionManager::recover_from_store(
         // had stopped it or such a word waits already (v1 Supervisor's constructor, supervisor.cpp:171-192).
         if (!adopted_proc) {
             const bool cut = s.open_turn != 0 || (s.child_count != 0 && !faults_.forget_children);
-            const bool told = !s.queue.empty() && s.queue.front().is_wake && !faults_.go_on_twice;
-            if (cut && !told && !s.await_person && stop_rule::opensByItself(s.stopped_by_person)) {
+            const bool told = !s.queue.empty() && s.queue.front().is_wake;
+            if ((told ? faults_.go_on_twice : cut) && !s.await_person && stop_rule::opensByItself(s.stopped_by_person)) {
                 s.queue.push_front(SessionSnapshot::QueuedPrompt{std::string(kInterruptedPrompt), false, true});
                 mutated = true;
             }

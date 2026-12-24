@@ -68,32 +68,32 @@ int main(int argc, char** argv) {
         ++now;
         const SessionSnapshot& s = r.snap();
         const std::uint32_t roll = next_rand() % 100;
-        if (roll < 16) {
+        if (roll < 30) {
             if (s.queue.size() >= kMaxQueue) continue;
             if (!r.mgr->submit_prompt("s", "person", nullptr, false, now).is_ok()) return 1;
             record("person");
-        } else if (roll < 28) {
+        } else if (roll < 40) {
             if (s.queue.size() >= kMaxQueue || (s.open_turn == 0 && !s.stopped_by_person)) continue;
             if (!r.mgr->submit_prompt("s", "peer", nullptr, true, now).is_ok()) return 1;
             record("peer");
-        } else if (roll < 44) {
+        } else if (roll < 58) {
             if (s.open_turn == 0) continue;
             proto::Done d;
             d.turn = s.open_turn;
             d.outcome = proto::Outcome::Ok;
             if (!r.say(d, now)) return 1;
             record("end");
-        } else if (roll < 54) {
+        } else if (roll < 78) {
             if (!s.driver_alive) continue;
             proto::ChildAgents ca;
             ca.count = s.child_count > 0 ? 0 : 1;
             if (ca.count > 0) ca.labels.push_back("agent");
             if (!r.say(ca, now)) return 1;
             record("kids");
-        } else if (roll < 61) {
+        } else if (roll < 81) {
             if (!r.mgr->blank_slate("s").is_ok()) return 1;
             record("stop");
-        } else if (roll < 77) {
+        } else if (roll < 90) {
             if (!r.start_server(now)) return 1;
             record("restart");
         } else {
