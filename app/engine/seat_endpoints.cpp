@@ -1026,7 +1026,7 @@ public:
         // returns is not an open call.
         if (ep_.released) return {};
         struct Pending {
-            Pending(std::shared_ptr<DeferredQueue> q, std::uint64_t c) : inbox(std::move(q)), cid(c) {}
+            Pending(std::shared_ptr<DeferredQueue> q, std::uint64_t c, std::size_t n) : inbox(std::move(q)), cid(c), bytes(n) {}
             ~Pending() { finish({}); }
             Pending(const Pending&) = delete;
             Pending& operator=(const Pending&) = delete;
@@ -1035,14 +1035,15 @@ public:
                 const bool closes = counted.load();
                 if (payload.empty() && !closes) return;
                 std::lock_guard<std::mutex> lock(inbox->mu);
-                inbox->items.push_back(DeferredItem{cid, std::move(payload), closes});
+                inbox->items.push_back(DeferredItem{cid, std::move(payload), closes, bytes});
             }
             std::shared_ptr<DeferredQueue> inbox;
             std::uint64_t cid = 0;
+            std::size_t bytes = 0;
             std::atomic<bool> done{false};
             std::atomic<bool> counted{false};
         };
-        auto pending = std::make_shared<Pending>(m_.deferred_inbox_, s.id);
+        auto pending = std::make_shared<Pending>(m_.deferred_inbox_, s.id, line.size());
         std::string immediate = m_.engine_.handle_driver_rpc_async(
             ep_.credential, line, AsyncConnectionTag{s.id, s.generation},
             [pending](std::string deferred) { pending->finish(std::move(deferred)); },
@@ -1187,7 +1188,7 @@ std::size_t SeatEndpointManager::pump_pass() {
             for (auto& kv : endpoints_) {
                 if (kv.second.streams.find(item.conn_id) == nullptr) continue;
                 SocketHost host(*this, kv.second);
-                kv.second.streams.answer(host, item.conn_id, item.payload, item.closes_call);
+                kv.second.streams.answer(host, item.conn_id, item.payload, item.closes_call, item.request_bytes);
                 ++progressed;
                 break;
             }

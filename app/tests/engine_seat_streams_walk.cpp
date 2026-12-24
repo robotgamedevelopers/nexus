@@ -36,6 +36,7 @@ struct Peer {
     std::size_t outk = 0;  // answer bytes in the pipe to the peer
     bool reads = true;
     std::size_t calls = 0;  // requests whose answers come later
+    std::vector<std::size_t> call_bytes;  // the length of each, oldest first
     bool open = true;
     bool waited_on_calls = false;  // its stream ended while calls were open
 };
@@ -66,8 +67,9 @@ public:
         p.outk += n;
         return static_cast<long>(n);
     }
-    std::string dispatch(const engine::SeatStream&, std::string_view, bool& answer_later) override {
+    std::string dispatch(const engine::SeatStream&, std::string_view line, bool& answer_later) override {
         dispatched = true;
+        dispatched_bytes = line.size();
         answer_later = next_answer.empty();  // a = 0: its answer comes later
         return next_answer;
     }
@@ -80,6 +82,7 @@ public:
 
     std::string next_answer;
     bool dispatched = false;
+    std::size_t dispatched_bytes = 0;
     std::size_t refused_over_budget = 0;  // requests passed over and refused at the budget
     std::size_t refused_past_limit = 0;   // ... and past the line limit (at their newline, or at dispatch)
 
@@ -150,6 +153,7 @@ int main(int argc, char** argv) {
 
     std::array<std::string, kConns> last_conn;
     std::vector<std::string> records;
+    std::size_t completed = 0;  // which open call the last "complete" answered, from 1
     auto emit = [&](const char* op, int c, char b, std::size_t a) {
         std::string open = "<<", calls = "<<", inq = "<<", outk = "<<", shut = "<<", gone = "<<", written = "<<", conn = "<<";
         for (int k = 0; k < kConns; ++k) {
@@ -159,12 +163,23 @@ int main(int argc, char** argv) {
             {
                 const std::size_t ci = index_of(k);
                 const std::size_t code_calls = ci < streams.size() ? streams.at(ci).open_calls : 0u;
+                const std::size_t code_bytes = ci < streams.size() ? streams.at(ci).open_bytes : 0u;
+                std::size_t sum = 0;
+                std::string sizes;
+                for (const std::size_t n : p.call_bytes) {
+                    sum += n;
+                    sizes += (sizes.empty() ? "" : ", ") + std::to_string(n);
+                }
+                if (p.open && (code_calls != p.call_bytes.size() || code_bytes != sum)) {
+                    std::fprintf(stderr, "walk: connection %d counts %zu bytes of open calls, the walk %zu\n", k + 1, code_bytes, sum);
+                    std::exit(1);
+                }
                 if (p.open && code_calls != p.calls) {
                     std::fprintf(stderr, "walk: connection %d has %zu open calls, the walk counts %zu\n", k + 1,
                                  code_calls, p.calls);
                     std::exit(1);
                 }
-                calls += sep + std::to_string(code_calls);
+                calls += sep + "<<" + sizes + ">>";
             }
             inq += sep + seq(p.inq);
             outk += sep + std::to_string(p.outk);
@@ -188,7 +203,7 @@ int main(int argc, char** argv) {
             conn += sep + last_conn[static_cast<std::size_t>(k)];
         }
         records.push_back(std::string("[op |-> \"") + op + "\", c |-> " + std::to_string(c + 1) + ", b |-> \"" +
-                          (b == '\n' ? "n" : (b == '\r' ? "r" : "x")) + "\", a |-> " + std::to_string(a) + ", open |-> " + open +
+                          (b == '\n' ? "n" : (b == '\r' ? "r" : "x")) + "\", a |-> " + std::to_string(a) + ", j |-> " + std::to_string(completed) + ", open |-> " + open +
                           ">>, calls |-> " + calls + ">>, inq |-> " + inq + ">>, outk |-> " + outk +
                           ">>, shut |-> " + shut + ">>, gone |-> " + gone + ">>, written |-> " + written + ">>, conn |-> " + conn +
                           ">>, held |-> " + std::to_string(streams.held()) + ", unsent |-> " +
@@ -197,7 +212,7 @@ int main(int argc, char** argv) {
     emit("init", 0, 'x', 0);
 
     // What the walk reached (printed; the key ones are required).
-    std::size_t n_deferred = 0, n_shut_with_calls = 0;
+    std::size_t n_deferred = 0, n_shut_with_calls = 0, n_one_of_several = 0;
     std::size_t n_refused_at_dispatch = 0, n_replaced = 0, n_small_past = 0, n_stall_close = 0, n_abandoned = 0,
                 n_eof_close_after_calls = 0, n_eof_waited = 0;
 
@@ -297,6 +312,7 @@ int main(int argc, char** argv) {
                 if (line == engine::SeatStreams::Line::request && host.dispatched) {
                     if (a == 0) {
                         ++p.calls;
+                        p.call_bytes.push_back(host.dispatched_bytes);
                         ++n_deferred;
                     } else {
                         const std::size_t grew = streams.at(i).pending_tx() - tx_before;
@@ -310,8 +326,12 @@ int main(int argc, char** argv) {
             }
             case 6: {
                 const std::size_t a = kAnswerSizes[rnd.below(2)];
+                const std::size_t which = rnd.below(static_cast<unsigned>(p.call_bytes.size()));  // in any order
                 const std::size_t tx_before = streams.at(i).pending_tx();
-                streams.answer(host, p.id, std::string(a, 'a'), /*closes_call=*/true);
+                streams.answer(host, p.id, std::string(a, 'a'), /*closes_call=*/true, p.call_bytes[which]);
+                p.call_bytes.erase(p.call_bytes.begin() + static_cast<std::ptrdiff_t>(which));
+                completed = which + 1u;
+                if (!p.call_bytes.empty()) ++n_one_of_several;
                 // Only an answer that comes later can find ConnTxCap queued behind the one being sent.
                 if (a + 1u != kOwed && streams.at(i).pending_tx() - tx_before == kOwed) ++n_replaced;
                 --p.calls;
@@ -329,6 +349,7 @@ int main(int argc, char** argv) {
                 if (gone.err == engine::SeatStream::Closed::no && gone.eof && p.waited_on_calls) ++n_eof_close_after_calls;
                 p.open = false;
                 p.calls = 0;
+                p.call_bytes.clear();
                 emit("close", ch.c, 'x', 0);
                 break;
             }
@@ -359,11 +380,10 @@ int main(int argc, char** argv) {
                  n_skip_limit, n_skip_budget, n_refused_at_dispatch, n_replaced, n_small_past, n_stall_close,
                  n_abandoned, n_eof_close_after_calls, n_eof_waited, n_deferred, n_shut_with_calls);
     if (n_replaced == 0 || n_skip_limit == 0 || n_skip_budget == 0 || n_stall_close == 0 || n_abandoned == 0 ||
-        n_eof_close_after_calls == 0 || n_eof_waited == 0) {
+        n_eof_close_after_calls == 0 || n_eof_waited == 0 || n_one_of_several == 0) {
         std::fprintf(stderr, "walk: this seed did not reach an answer replaced, a refusal past the limit, one at the budget, a stalled "
                              "close, an ended stream abandoned with its calls, an end-of-stream close after waiting on calls, and an ended "
-                             "stream waiting on its "
-                             "calls; choose another\n");
+                             "stream waiting on its calls, and one of several open calls answered; choose another\n");
         return 1;
     }
     return walk::write(args.out, "EngineSeatStreamsTraceData", records, "TracePeerReads == " + peer_reads) ? 0 : 1;

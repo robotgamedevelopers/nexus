@@ -147,6 +147,7 @@ private:
         std::uint64_t conn_id = 0;
         std::string payload;  // the answer, or "" for a call dropped unanswered
         bool closes_call = false;  // it ends one of the connection's open calls
+        std::size_t request_bytes = 0;  // that call's request, counted against the budget until now
     };
     struct DeferredQueue {
         std::mutex mu;

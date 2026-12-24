@@ -1157,7 +1157,10 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(w_fd >= 0);
         eng.pump_seat_endpoints();
         wait_job = 0;
-        CHECK(write_line_fd(w_fd, R"({"jsonrpc":"2.0","id":1201,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"wait"}}})"));
+        constexpr std::size_t kOpenRequestBytes = 3000;
+        std::string w_call = R"({"jsonrpc":"2.0","id":1201,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"wait"}}})";
+        w_call.resize(kOpenRequestBytes, ' ');
+        CHECK(write_line_fd(w_fd, w_call));
         for (int p = 0; p < 8 && wait_job == 0; ++p) eng.pump_seat_endpoints();
         CHECK(wait_job != 0);
         (void)::shutdown(w_fd, SHUT_WR);
@@ -1166,6 +1169,8 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             eng.pump_seat_endpoints();
         }
         CHECK(clients_a() == 1u);  // the call is open
+        // It is counted with its request until it is answered, however large that was.
+        CHECK(seps->endpoint_held_bytes("51", false) >= kOpenRequestBytes + SEM::kAlwaysQueuedAnswerBytes);
         broker::BrokerInfraResult done;
         done.ok = true;
         done.text = "waited-1201";
@@ -1415,6 +1420,9 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         const auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < 100 && seps->passed_closing("51", false) == 0u; ++i) eng.pump_seat_endpoints();
         CHECK(!reset_within(p, 1000));
+        if (seps->passed_closing("51", false) != 1u) {
+            std::fprintf(stderr, "closing %zu, reset %d\n", seps->passed_closing("51", false), reset_within(p, 0) ? 1 : 0);
+        }
         CHECK(seps->passed_closing("51", false) == 1u);  // its close is waiting, and the loop is not
         CHECK(write_line_fd(other, batch_call(82)));
         std::string rx, rx_other;
