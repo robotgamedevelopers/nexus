@@ -162,6 +162,10 @@ bool lock_is_free(const std::string& v1) {
 Status import(const std::string& from, const std::string& to) {
     ImportOptions o;
     o.from = from;
+    o.home_dir = from + "-home";
+    fs::create_directories(o.home_dir);
+    o.client_dir = o.home_dir + "-window";
+    fs::create_directories(o.client_dir);
     o.to = to;
     ImportReport rep;
     return run_import(o, rep);
@@ -365,6 +369,10 @@ void as_v1_starts() {
     make_v1_from(v1, from);
     ImportOptions o;
     o.from = v1;
+    o.home_dir = v1 + "-home";
+    fs::create_directories(o.home_dir);
+    o.client_dir = o.home_dir + "-window";
+    fs::create_directories(o.client_dir);
     o.to = to;
     ImportReport irep;
     check(run_import(o, irep).ok(), "the import succeeds");
@@ -488,6 +496,10 @@ void refused_stale() {
     const auto import = [&](const std::string& to) {
         ImportOptions o;
         o.from = v1;
+        o.home_dir = v1 + "-home";
+        fs::create_directories(o.home_dir);
+        o.client_dir = o.home_dir + "-window";
+        fs::create_directories(o.client_dir);
         o.to = to;
         ImportReport rep;
         const Status st = run_import(o, rep);
