@@ -327,16 +327,19 @@ endforeach()
 
 # A Muse host's start and the model a prompt runs on (app/drivers/muse_host.cpp): one request after another, the prompt last.
 app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
-foreach(w Early NoModel)
-    string(TOLOWER ${w} lower)
-    app_drivers_tlc(app_drivers_tlc_muse_host_${lower} MuseHost witnesses/WMuseHost${w}.cfg invariant
-                    PROPERTY PromptInPlace NODEADLOCK)
+foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_muse_host_${lower} MuseHost witnesses/WMuseHost${witness}.cfg invariant
+                    PROPERTY ${property} NODEADLOCK)
 endforeach()
 foreach(seed 1 2 3 4 5 6)
     app_drivers_tlc(app_drivers_tlc_muse_host_trace_${seed} MuseHostTrace MuseHostTrace.cfg pass
                     WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED ${seed} STEPS 200)
 endforeach()
-# Faulty walks: the stand-in answers two requests the code did not wait for, or is given the prompt on the old model.
+# Faulty walks: the notice initialized never reaches the stand-in; session/setModel names the other model.
 foreach(fault unasked oldmodel)
     app_drivers_tlc(app_drivers_tlc_muse_host_trace_faulty_${fault} MuseHostTrace MuseHostTrace.cfg invariant
                     PROPERTY TraceMatches

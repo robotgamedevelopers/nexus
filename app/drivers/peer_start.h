@@ -51,13 +51,15 @@ inline bool credits_hold_peers(const SessionSnapshot& s, std::uint64_t now_ms) {
     return s.credits.holds(now_ms);
 }
 
-inline PeerStart peer_start(const SessionSnapshot& s, std::uint64_t now_ms) {
+// signed_out: DriverSessionManager::held_for_sign_in, the session's own refusal or its account's (a sibling session was
+// refused). The snapshot alone knows only the first.
+inline PeerStart peer_start(const SessionSnapshot& s, bool signed_out, std::uint64_t now_ms) {
     PeerStart out;
     if (s.stopped_by_person || s.await_person) {
         out.hold = PeerHold::Stopped;
         return out;
     }
-    if (s.sign_in_held) {
+    if (signed_out) {
         out.hold = PeerHold::SignedOut;
         return out;
     }

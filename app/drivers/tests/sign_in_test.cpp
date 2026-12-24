@@ -12,6 +12,7 @@
 //   CHECK_V1: the check a marked case fails at today; see below.
 //
 // Mock processes only: no real time (now_ms is an argument), no sockets, no network, no files.
+#include "peer_start.h"
 #include "sessions.h"
 
 #include <cstdio>
@@ -900,7 +901,7 @@ const char* harness_label(Harness h) {
 }
 
 bool is_open(Harness h, const std::string& method) {
-    if (h == Harness::Muse) return method == "session/start";
+    if (h == Harness::Muse) return method == "session/start" || method == "session/resume";
     if (h == Harness::Codex) return method == "thread/start" || method == "thread/resume";
     return method == "session/new" || method == "session/load";
 }
@@ -1321,6 +1322,34 @@ void restart_while_a_check_waits() {
     CHECK(r.s("v1").open_turn == turn);
 }
 
+// supervisor.cpp:961-971 (signedIn clears held_, whatever set it): three starts failed for another reason, and the login
+// that lands tries them again, for a session that was never held for it as well.
+void sign_in_lifts_the_hold_of_failed_starts() {
+    Rig r;
+    bool good = false;
+    r.host.respond = [&good](const std::string& method, std::uint64_t id) -> std::vector<std::string> {
+        if (method == "initialize") return {good ? rpc_result(id, "{}") : rpc_error(id, -32603, "no network")};
+        if (method == "account/read") return {rpc_result(id, R"({"account":{"type":"chatgpt","planType":"plus"}})")};
+        if (method == "thread/start") return {rpc_result(id, R"({"thread":{"id":"th-1"}})")};
+        return {};
+    };
+    r.add("v1", "ada", "acct-a", Harness::Codex);
+    (void)r.person("v1", "one", 1000);
+    for (std::uint64_t t = 1001; t < 1006; ++t) r.poll("v1", t);
+    for (int i = 0; i < 2; ++i) {
+        (void)r.mgr->start_driver("v1");  // two more, by no prompt: a prompt would count from 0 again
+        for (std::uint64_t t = 2001; t < 2006; ++t) r.poll("v1", t);
+    }
+    REQUIRE(r.s("v1").starts_held);
+    REQUIRE(!r.s("v1").sign_in_held && !r.s("v1").driver_alive && r.host.wrote("\"turn/start\"") == 0);
+    good = true;
+    const std::size_t spawns = r.host.spawns;
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 4000);
+    for (std::uint64_t t = 4001; t < 4010; ++t) r.poll("v1", t);
+    CHECK(r.host.spawns == spawns + 1);
+    CHECK(r.host.wrote("\"turn/start\"") == 1);
+}
+
 // What a refused driver wrote after its check is nobody's: no child of it is counted on a session with no driver.
 void nothing_is_read_after_a_failed_check() {
     Rig r;
@@ -1329,6 +1358,69 @@ void nothing_is_read_after_a_failed_check() {
                         R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"vend-1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","kind":"subagent","title":"late","status":"in_progress"}}})";
              }}});
     CHECK(!r.s("v1").driver_alive && r.s("v1").child_count == 0 && r.s("v1").last_turn_errored);
+}
+
+// Hub::holdReason (hub.cpp:2091-2095) asks the account, not the session: what holds another AI's message for a session
+// whose sibling was refused says so too, and nothing steers into the person's own turn there.
+void a_siblings_refusal_holds_other_ais_mail() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.add("s2", "bo", "acct-a");
+    r.add("s3", "cy", "acct-b");
+    REQUIRE(r.person("s2", "bo-work", 900) == 1);
+    r.held("s1");
+    REQUIRE(!r.s("s2").sign_in_held && r.s("s2").open_turn == 1);
+    const auto hold = [&](const char* id) {
+        return peer_start(r.s(id), r.mgr->held_for_sign_in(id), 1300).hold;
+    };
+    CHECK(hold("s1") == PeerHold::SignedOut);
+    CHECK(hold("s2") == PeerHold::SignedOut);
+    CHECK(hold("s3") == PeerHold::None);
+    CHECK(!r.mgr->held_for_sign_in("no-such-session"));
+    CHECK(!r.mgr->steer_open_turn("s2", "mail-steer", false, nullptr, 1300).is_ok());
+    r.poll("s2", 1310);
+    CHECK(r.host.wrote("mail-steer") == 0);
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
+    CHECK(hold("s2") == PeerHold::None);
+}
+
+// supervisor.cpp:1893-1929: a driver that ends before a turn is a failed start, and after three in a row nexus starts
+// it no more. A Muse that fails its account check before its session opens is one: else mail would start it for ever.
+void a_check_failed_at_the_start_is_a_failed_start() {
+    Rig r;
+    rpc_turn(r, Harness::Muse, Answers{{"session/start", [](std::uint64_t) { return std::string(); }},
+                                       {"account/read", [](std::uint64_t id) { return rpc_result(id, R"({"state":"x"})"); }}});
+    REQUIRE(!r.s("v1").driver_alive && !r.s("v1").sign_in_held);
+    CHECK(r.s("v1").failed_starts == 1 && !r.s("v1").starts_held);
+    for (std::uint64_t t : {2000ULL, 3000ULL}) {
+        REQUIRE(r.mgr->start_for_message("v1").is_ok());
+        r.poll("v1", t);
+        r.poll("v1", t + 1);
+        CHECK(!r.s("v1").driver_alive);
+    }
+    CHECK(r.s("v1").failed_starts == 3 && r.s("v1").starts_held);
+}
+
+// A missing login is its own hold (supervisor.cpp:1428-1442), never a failed start: three refusals of Codex's account
+// leave nothing held once the login lands.
+void a_missing_login_is_no_failed_start() {
+    Rig r;
+    bool in = false;
+    rpc_turn(r, Harness::Codex, Answers{{"account/read", [&in](std::uint64_t id) {
+                 return rpc_result(id, in ? R"({"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"}})"
+                                          : R"({"account":null,"requiresOpenaiAuth":true})");
+             }}});
+    REQUIRE(r.s("v1").sign_in_held);
+    for (std::uint64_t t : {2000ULL, 3000ULL, 4000ULL}) {
+        (void)r.person("v1", "again", t);
+        for (std::uint64_t k = 1; k < 5; ++k) r.poll("v1", t + k);
+        REQUIRE(r.s("v1").sign_in_held);
+    }
+    CHECK(r.s("v1").failed_starts == 0 && !r.s("v1").starts_held);
+    in = true;
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 5000);
+    for (std::uint64_t t = 5001; t < 5006; ++t) r.poll("v1", t);
+    CHECK(r.s("v1").open_turn != 0);
 }
 
 // driver.py:541-542 (only the answer with the request's own id is its answer; v1 fails the turn on another). v2 reads
@@ -1563,7 +1655,11 @@ const Case kCases[] = {
     {"failed_check_ends_the_driver", failed_check_ends_the_driver},
     {"account_check_never_answered", account_check_never_answered},
     {"restart_while_a_check_waits", restart_while_a_check_waits},
+    {"sign_in_lifts_the_hold_of_failed_starts", sign_in_lifts_the_hold_of_failed_starts},
     {"nothing_is_read_after_a_failed_check", nothing_is_read_after_a_failed_check},
+    {"a_siblings_refusal_holds_other_ais_mail", a_siblings_refusal_holds_other_ais_mail},
+    {"a_check_failed_at_the_start_is_a_failed_start", a_check_failed_at_the_start_is_a_failed_start},
+    {"a_missing_login_is_no_failed_start", a_missing_login_is_no_failed_start},
 };
 
 } // namespace

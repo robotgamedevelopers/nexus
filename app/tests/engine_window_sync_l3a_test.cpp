@@ -306,13 +306,13 @@ void test_l3a_window_prompt_failure_and_no_replay() {
         CHECK(wst_err->error_message.find("RETURNED:") != std::string::npos);
     }
 
-    // (b3) A driver that cannot start (its AI is no admin any more, and a Mock driver is only an admin's): submitting must
-    // fail dispatch once, surface dispatch_failed, and never loop. No hold refuses the person's prompt any more: neither a
-    // missing login nor a usage limit (v1 supervisor.cpp:867, 927-932).
+    // (b3) A start that is refused: the person's prompt must fail dispatch once, surface dispatch_failed, and never loop.
+    // (Neither a hold for a login nor one for credits refuses the person's prompt any more; a driver this server may not
+    // start does: a mock for an AI that is no admin.)
     eng.drivers().set_admin_authority([](const std::string&) { return false; });
 
     CHECK(win.send_command(sync::kCmdSessionSubmitPrompt,
-                           sync::encode_submit_prompt_payload({scfg.session_id, "to a driver that cannot start"}))
+                           sync::encode_submit_prompt_payload({scfg.session_id, "to an AI whose driver may not start"}))
               .is_ok());
     pump_all(eng, win, shell);
     auto acks3 = win.take_command_results();

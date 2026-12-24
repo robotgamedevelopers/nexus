@@ -108,13 +108,16 @@ Status DriverSessionManager::advance_muse_boot(Runtime& rt, const JsonValue& doc
 }
 
 Status DriverSessionManager::settle_muse_boot(Runtime& rt, const JsonValue& open, std::uint64_t now_ms) {
-    rt.muse_settle = MuseBoot(open, rt.snap.vendor_session_id, rt.snap.config.model);
+    // Why the children of the last host have ended, where nexus saw it end (v1 Turn.host_ended; driver.py ENDED_EXITED).
+    rt.muse_settle = MuseBoot(open, rt.snap.vendor_session_id, rt.snap.config.model,
+                              rt.snap.last_exit_status ? "its process had ended by itself" : "");
     rt.muse_model = rt.snap.config.model;
     rt.codex_boot = Runtime::CodexBoot::Settle;
     return write_muse_boot_call(rt, rt.muse_settle.method(), now_ms);
 }
 
-// None chosen leaves the session on the model it has (v1 `if turn.model and turn.model != turn.session_model`).
+// None chosen leaves the session on the model it has (v1 muse_prompt, `if turn.model and turn.model != turn.session_model`;
+// v1 has the catalog's first model by then: model_catalog.cpp's, once it is given to Muse too).
 bool DriverSessionManager::muse_model_changed(const Runtime& rt) {
     return rt.snap.config.harness == Harness::Muse && !rt.snap.config.model.empty() &&
            rt.snap.config.model != rt.muse_model;
@@ -126,6 +129,7 @@ Status DriverSessionManager::send_muse_model(Runtime& rt, std::string prompt_lin
                                                         rt.snap.config.model));
     if (!ws.is_ok()) return ws;
     rt.muse_model_req = id;
+    rt.muse_model_since_ms = last_now_ms_;
     rt.muse_model = rt.snap.config.model;
     rt.unsent_prompt = std::move(prompt_line);
     return ws;
@@ -138,26 +142,46 @@ Status DriverSessionManager::take_muse_model_answer(Runtime& rt, std::string_vie
         return Status::ok();
     }
     taken = true;
-    rt.muse_model_req = 0;
-    const std::uint64_t turn = rt.snap.open_turn;
     const JsonValue* error = doc.get("error");
-    const bool refused = error && !error->is_null();
-    if (refused) rt.muse_model.clear();  // whatever it runs, not the one chosen: the next prompt asks again
-    if (turn == 0) return Status::ok();
-    if (refused) {
-        rt.unsent_prompt.clear();
-        rt.unsent_peer_text.clear();
-        proto::Error failed;
-        failed.turn = turn;
-        failed.code = proto::ErrorCode::Harness;
-        failed.cause = refused_words("session/setModel", error);
-        return apply_driver_message(rt, failed, now_ms);
+    if (error && !error->is_null()) {
+        rt.muse_model.clear();  // whatever it runs, not the one chosen: the next prompt asks again
+        return end_unbegun_muse_turn(rt, refused_words("session/setModel", error), now_ms);
     }
-    if (!rt.unsent_prompt.empty()) return push_pending_steers(rt, now_ms);
-    proto::Done stopped;  // the person stopped the turn before its prompt went
-    stopped.turn = turn;
-    stopped.outcome = proto::Outcome::Stopped;
-    return apply_driver_message(rt, stopped, now_ms);
+    if (rt.unsent_prompt.empty()) return end_unbegun_muse_turn(rt, {}, now_ms);
+    rt.muse_model_req = 0;
+    return push_pending_steers(rt, now_ms);
+}
+
+// The open turn ends and Muse has had nothing of it: it failed (why), or the person stopped it before its prompt went.
+Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms) {
+    rt.muse_model_req = 0;
+    const bool stopped = rt.unsent_prompt.empty();
+    rt.unsent_prompt.clear();
+    rt.unsent_peer_text.clear();
+    const std::uint64_t turn = rt.snap.open_turn;
+    if (turn == 0) return Status::ok();
+    // The instructions the prompt carried go with the next one.
+    rt.snap.owe_cut_instructions();
+    if (stopped) {
+        proto::Done done;
+        done.turn = turn;
+        done.outcome = proto::Outcome::Stopped;
+        return apply_driver_message(rt, done, now_ms);
+    }
+    proto::Error failed;
+    failed.turn = turn;
+    failed.code = proto::ErrorCode::Harness;
+    failed.cause = std::move(why);
+    return apply_driver_message(rt, failed, now_ms);
+}
+
+// v1's 45 s for a call (driver.py Rpc._call): the turn fails, and a host that answers nothing is not asked again: the next
+// turn starts another.
+Status DriverSessionManager::check_muse_model_deadline(Runtime& rt, std::uint64_t now_ms) {
+    if (rt.muse_model_req == 0 || now_ms < rt.muse_model_since_ms + kCodexBootStepTimeoutMs) return Status::ok();
+    rt.refused_login = true;  // end_refused_driver: no turn opens on this driver any more
+    return end_unbegun_muse_turn(rt, "The harness failed to start or returned an invalid or late RPC response (no answer "
+                                     "to session/setModel within 45 s).", now_ms);
 }
 
 }  // namespace nexus::app::drivers

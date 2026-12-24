@@ -45,8 +45,17 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     const bool running = snap->driver_alive && !snap->driver_down;
     // A timed message starts it as another AI's mail does (row 2.7): v1 gives both through Hub::deliverBus
     // (src/sync/hub.cpp:1883-1916) to the same pending supervisor (src/server/drivers.cpp:1185-1202).
+    const bool signed_out = drivers_.held_for_sign_in(sid);
+    if (running && signed_out) {
+        // The account was refused on another session, or the person's own turn is trying the login: held until it lands
+        // (v1 Hub::deliverBus refuses a signed-out account, hub.cpp:1834-1835).
+        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+        out.detail = "held: " + sid;
+        out.retry_at_ms = bus::kRetryOnNewMail;
+        return out;
+    }
     if (!running) {
-        const auto hold = drivers::peer_start(*snap, clock_.now_ms());
+        const auto hold = drivers::peer_start(*snap, signed_out, clock_.now_ms());
         if (hold.hold != drivers::PeerHold::None) {
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = "held: " + sid;

@@ -21,6 +21,7 @@ using namespace nexus::app::test;
 namespace fs = std::filesystem;
 
 constexpr char kBody[] = "Mail for beta, whose driver never started.";
+constexpr char kBody3[] = "Mail for beta while the account is signed out.";
 constexpr char kBody2[] = "Mail for beta while its driver is down.";
 
 unsigned spawns_for(const PerSessionMockHost& host, std::string_view seat) {
@@ -49,6 +50,7 @@ void test_mail_starts_a_driver(const char* repo_root) {
 
     unsigned mail_sends = 0;
     unsigned down_sends = 0;
+    unsigned out_sends = 0;
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
         if (seat == "beta" && line.find(kBody) != std::string_view::npos) {
             ++mail_sends;
@@ -56,6 +58,7 @@ void test_mail_starts_a_driver(const char* repo_root) {
                     make_text_delta("Read ")};
         }
         if (seat == "beta" && line.find(kBody2) != std::string_view::npos) ++down_sends;
+        if (seat == "beta" && line.find(kBody3) != std::string_view::npos) ++out_sends;
         return {};
     });
     bus::ManualClock clock;
@@ -112,6 +115,56 @@ void test_mail_starts_a_driver(const char* repo_root) {
         }
         require(down_sends == 1u && spawns_for(host, "beta") == 2u, "mail starts a driver that is down, once");
         require(stage_of(server, "mail-to-down") == bus::MessageStage::Delivered, "the mail was delivered");
+        enqueue_completion(host, "beta", "Read.", "Read.");
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    return server.drivers().session(beta_sid)->open_turn == 0;
+                }, 64),
+                "beta's second mail turn ended");
+
+        // alpha is refused for want of a login. The account is beta's too: mail for beta is held by the bus, with no
+        // attempt at beta's driver on any pass, until the login lands (v1 Hub::holdReason, hub.cpp:2091-2095).
+        const std::string alpha_sid = std::to_string(alpha.session_id);
+        mail.from_session = beta.session_id;
+        mail.to = "alpha";
+        mail.subject = "mail-to-alpha";
+        mail.body = "Mail for alpha.";
+        require(server.bus().send(mail).status.ok, "beta's mail to alpha was accepted");
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    return server.drivers().session(alpha_sid)->open_turn != 0;
+                }, 64),
+                "alpha's turn opened");
+        host.enqueue_stdout("alpha", R"({"type":"assistant","error":"authentication_failed","message":{"role":"assistant","content":[{"type":"text","text":"Not logged in"}]}})");
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"success","is_error":true,"result":"Not logged in"})");
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    return server.drivers().session(alpha_sid)->sign_in_held;
+                }, 64),
+                "alpha is held for a sign-in");
+        require(!server.drivers().session(beta_sid)->sign_in_held && server.drivers().held_for_sign_in(beta_sid),
+                "beta was not refused itself: its account was");
+        mail.from_session = alpha.session_id;
+        mail.to = "beta";
+        mail.subject = "mail-while-out";
+        mail.body = kBody3;
+        require(server.bus().send(mail).status.ok, "alpha's third mail was accepted");
+        for (unsigned i = 0; i < 6; ++i) {
+            (void)server.tick_bus();
+            desktop.pump(2);
+        }
+        for (const auto& m : server.bus().snapshot().messages) {
+            if (m.subject == "mail-while-out") require(m.attempt == 0, "no attempt was made while signed out");
+        }
+        require(out_sends == 0u && stage_of(server, "mail-while-out") == bus::MessageStage::Queued,
+                "the mail waits for the sign-in");
+        const auto* account = server.drivers().session(beta_sid);
+        (void)server.drivers().clear_account_sign_in_hold(std::string(account->config.account), clock.now_ms());
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    return out_sends == 1u;
+                }, 64),
+                "it is given once the login landed");
     }
     fs::remove_all(dir, ec);
 }

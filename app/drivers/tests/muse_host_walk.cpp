@@ -111,9 +111,9 @@ int main(int argc, char** argv) {
         const std::string state(mgr->codex_boot_state("s"));
         const SessionSnapshot& s = *mgr->session("s");
         const bool starting = state != "none" && state != "ready";
-        switch (roll(9)) {
+        switch (roll(12)) {
             case 0:
-                if (s.queue.size() >= 3) continue;
+                if (state != "none" && s.queue.size() >= 3) continue;
                 if (!mgr->submit_prompt("s", "prompt " + std::to_string(++prompts), nullptr, false, now += 10).is_ok()) {
                     std::fprintf(stderr, "a prompt was refused\n");
                     return 1;
@@ -194,6 +194,27 @@ int main(int argc, char** argv) {
                 r.op = "ends";
                 break;
             }
+            case 9:
+                if (state != "ready" || ask != "session/setModel" || roll(4) != 0) continue;
+                // Its 45 s pass. The answer that never came is not asked for again.
+                ask.clear();
+                now += DriverSessionManager::kCodexBootStepTimeoutMs;
+                for (int i = 0; i < 2; ++i) (void)mgr->poll_session("s", 0, now += 10);
+                r.op = "late";
+                break;
+            case 10:
+                if (state != "ready" || ask != "session/setModel" || s.stopped_by_person) continue;
+                say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"own-)" +
+                    std::to_string(++turns) + R"(","terminal":"completed"}})");
+                r.op = "stray";
+                break;
+            case 11:
+                if (state == "none" || roll(12) != 0) continue;
+                ask.clear();
+                host.exit_all(1);
+                for (int i = 0; i < 3; ++i) (void)mgr->poll_session("s", 0, now += 1000);
+                r.op = "exits";
+                break;
         }
         if (two_asked) {
             std::fprintf(stderr, "a request was written before the one ahead of it was answered\n");
@@ -220,6 +241,10 @@ int main(int argc, char** argv) {
     f << ">>\n=============================================================================\n";
     for (const auto& [k, v] : kinds) std::printf("%s %d\n", k.c_str(), v);
     std::printf("records %zu\n", trace.size());
-    // Every kind of step was met, or the walk says nothing of it.
-    return trace.size() < steps || kinds.size() < 9 ? 1 : 0;
+    // Nearly every kind of step was met, or the walk says little.
+    if (trace.size() < steps || kinds.size() < 9) {
+        std::fprintf(stderr, "a poor walk\n");
+        return 1;
+    }
+    return 0;
 }

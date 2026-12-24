@@ -24,10 +24,12 @@ JsonValue model_target(std::string_view model) {
     return JsonValue(std::move(target));
 }
 
-// muse_close_reason (backends.py:985-995), of a host nexus ended or lost before this one.
-constexpr std::string_view kCloseReason =
-    "nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (nexus or this AI's driver was "
-    "started again). Spawn it again to run its work.";
+// muse_close_reason (backends.py:985-995).
+std::string close_reason(const std::string& ended) {
+    return "nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (" +
+           (ended.empty() ? "nexus or this AI's driver was started again" : "nexus ended it because " + ended) +
+           "). Spawn it again to run its work.";
+}
 
 }  // namespace
 
@@ -67,7 +69,8 @@ std::string muse_set_model_line(std::uint64_t req_id, const std::string& command
     return request(req_id, "session/setModel", std::move(p));
 }
 
-MuseBoot::MuseBoot(const JsonValue& open, std::string session, std::string_view model) : session_(std::move(session)) {
+MuseBoot::MuseBoot(const JsonValue& open, std::string session, std::string_view model, std::string ended)
+    : session_(std::move(session)), ended_(std::move(ended)) {
     const JsonValue* held = open.get("session");
     if (held && !held->is_object()) held = nullptr;
     const JsonValue* mode = held ? held->get("approvalMode") : nullptr;
@@ -121,7 +124,7 @@ std::optional<std::string> MuseBoot::answered(const JsonValue& doc, std::string*
         if (status == "resultReady" || status == "closed") continue;  // MUSE_ENDED
         Call c{"subagent/close", {}};
         c.params["subagentId"] = *child;
-        c.params["reason"] = std::string(kCloseReason);
+        c.params["reason"] = close_reason(ended_);
         calls_.push_back(std::move(c));
     }
     return std::nullopt;

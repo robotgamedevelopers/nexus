@@ -26,8 +26,9 @@ inline constexpr std::string_view kMuseApprovalMode = "promptUnmatched";
 class MuseBoot {
 public:
     MuseBoot() = default;
-    // open: the result of session/start or session/resume; model: the one chosen for the session, "" for none.
-    MuseBoot(const JsonValue& open, std::string session, std::string_view model);
+    // open: the result of session/start or session/resume; model: the one chosen for the session, "" for none; ended: why
+    // the last host ended, "" where that is not known.
+    MuseBoot(const JsonValue& open, std::string session, std::string_view model, std::string ended = {});
 
     bool done() const { return calls_.empty(); }
     const std::string& method() const { return calls_.front().method; }
@@ -43,6 +44,7 @@ private:
         JsonValue::Object params;
     };
     std::string session_;
+    std::string ended_;
     std::deque<Call> calls_;
 };
 

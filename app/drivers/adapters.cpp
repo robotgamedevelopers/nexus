@@ -2442,8 +2442,8 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
             p[harness_ == Harness::Codex ? "threadId" : "sessionId"] = std::string(vendor_sid);
             p["input"] = JsonValue(std::move(parts));
             if (harness_ == Harness::Muse) {
-                // v1 muse_prompt (backends.py:3002-3020). A changed model goes ahead of this, as session/setModel (sessions.cpp
-                // write_muse_prompt).
+                // v1 muse_prompt (backends.py:3002-3020). A changed model goes ahead of this, as session/setModel
+                // (muse_host.cpp).
                 p["commandId"] = new_muse_command_id(muse_clock_ms_);
                 p["displayText"] = std::string(prompt);
                 if (!effort.empty()) p["reasoningEffort"] = std::string(effort);

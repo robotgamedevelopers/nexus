@@ -9,7 +9,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, MuseHostTraceData
 
-VARIABLES phase, left, told, seen, runs, asked, chosen, turn, queue, prompts, wrong, i
+VARIABLES phase, left, told, seen, runs, asked, chosen, turn, queue, prompts, spent, lost, wrong, i
 
 M == INSTANCE MuseHost WITH Models <- {1, 2}, MaxPrompts <- TraceMaxPrompts, MaxChildren <- 2, Fault <- "none"
 
@@ -26,6 +26,9 @@ Step(r) ==
       [] r.op = "modelno" -> M!ModelRefused
       [] r.op = "stop"    -> M!Stop
       [] r.op = "ends"    -> M!TurnEnds
+      [] r.op = "late"    -> M!ModelLate
+      [] r.op = "stray"   -> M!Stray
+      [] r.op = "exits"   -> M!Exits
       [] OTHER            -> FALSE
 
 \* The code's state after record i - 1. ask is the last request Muse was given that waits for its answer.
@@ -48,7 +51,7 @@ TraceMatches ==
              /\ (turn # "none") = r.open /\ queue = r.queue /\ told = r.told
              /\ Ask = r.ask /\ (r.ask = "session/setModel" /\ asked # 0 => asked = r.model)
 
-traceVars == <<phase, left, told, seen, runs, asked, chosen, turn, queue, prompts, wrong, i>>
+traceVars == <<phase, left, told, seen, runs, asked, chosen, turn, queue, prompts, spent, lost, wrong, i>>
 
 TraceInit == M!Init /\ chosen = 0 /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
@@ -58,4 +61,5 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 PromptInPlace == M!PromptInPlace
 ReadyIsSettled == M!ReadyIsSettled
 NothingStuck == M!NothingStuck
+SpentHasNoTurn == M!SpentHasNoTurn
 =============================================================================
