@@ -803,7 +803,7 @@ void test_stream_redactor_never_cuts_a_whole_secret() {
         red.add_secret_view("HELD", end + held);
         StreamRedactor sr(red);
         CHECK(sr.feed("hello there" + end) == "hello there");
-        CHECK(sr.feed("beta ") == end + "beta" + (end == " " ? "" : " "));
+        CHECK(sr.feed("here ") == end + "here" + (end == " " ? "" : " "));
         CHECK(sr.finish() == (end == " " ? " " : ""));
     }
 
@@ -872,7 +872,8 @@ void test_stream_redactor_random_against_the_whole_text() {
     };
     const std::vector<std::string> values = {"p@ss!word-one", "correct horse battery", "battery staple", "7Q7x7Q7",
                                              "\n\x01line-key", "e\n\x02key", " q\x03key", "one\ntwo\nthree", "word-one more"};
-    const std::vector<std::string> lures = {"-----BEGIN ", "-----", "--", "Bearer ", "basic", "https://", "://", "eyJ", "sk-ant-",
+    // "Bearer" with no space after it: "Bearer /Bearer <token>" has "/Bearer" for its token, whole or cut.
+    const std::vector<std::string> lures = {"-----BEGIN ", "-----", "--", "Bearer", "basic", "https://", "://", "eyJ", "sk-ant-",
                                             "p@ss!", "correct horse", "7Q7x", "\\", "\\r", "\r", "one\ntwo\n", "AKIA", "M", "-----END "};
     const std::vector<std::string> seps = {" ", "\n", "\"", "\\n", ", ", "=", "/", "(", "\r\n"};
     std::size_t differ = 0, seen = 0, lost = 0;
