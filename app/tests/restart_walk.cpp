@@ -64,13 +64,8 @@
 #if defined(_WIN32)
 #include <process.h>
 #else
-#include <unistd.h>  // mkdtemp on macOS
-#endif
-
-#if defined(_WIN32)
-#include <process.h>
-#else
 #include <stdlib.h>
+#include <unistd.h>  // mkdtemp on macOS
 #endif
 
 namespace {
@@ -509,6 +504,9 @@ struct Walk {
         cfg.driver_process_host_override = &host;
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         if (!eng->open().ok()) return false;
+        // The walk's Claude has no account: it starts with no sign-in, as a manager outside the engine starts it
+        // (set_claude_token_source). A start refused for want of one is engine_claude_token_test's.
+        eng->drivers().set_claude_token_source(nullptr);
         for (int a = 0; a < 2; ++a) {
             vault::PqIdentity id;
             if (!eng->vault().create_seat_identity(kAiName[a], kAiName[a], vault::Owner{"made-up-owner"}, id, true, false).ok())
