@@ -3823,6 +3823,19 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
                                                         "check incoming/" + hex24 + "/shot.png please");
         CHECK(steer_json.find(R"("type":"image")") != std::string::npos);
         CHECK(steer_json.find(R"("mimeType":"image/png")") != std::string::npos);
+        // Claude is given it too, after the words, in its own shape: with a new prompt and with one sent into a turn.
+        const std::string named = "check incoming/" + hex24 + "/shot.png please";
+        HarnessAdapter claude(Harness::Claude);
+        claude.set_image_scope(CodexImageScope{tmp.path.string(), "", {}});
+        for (const auto& line : {claude.encode_turn_start(1, 1, "sid", named, "", ""), claude.encode_steer(2, 1, 43, "sid", named)}) {
+            const auto words = line.find("{\"text\":\"" + named + "\",\"type\":\"text\"}");
+            const auto image = line.find(R"("source":{"data":"iVBORw0KGgo)");
+            CHECK(words != std::string::npos && image != std::string::npos && words < image);
+            CHECK(line.find(R"("media_type":"image/png","type":"base64"},"type":"image"}])") != std::string::npos);
+        }
+        for (const std::string plain : {std::string("hello"), "see incoming/" + hex24 + "/gone.png"}) {
+            CHECK(claude.encode_turn_start(3, 2, "sid", plain, "", "").find("\"content\":\"" + plain + "\"") != std::string::npos);
+        }
     }
 
     // 4. v1.0.41 (63e052dd): Antigravity .gemini/config/config.json useAiCredits + dust credit filtering!

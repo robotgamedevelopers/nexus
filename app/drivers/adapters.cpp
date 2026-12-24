@@ -831,6 +831,30 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
 }
 
 
+// A user message's content as Claude reads it: the text alone, or, with pictures placed in incoming/ that the text names,
+// the text and then each of them (v1.0.80 drivers/claude/src/images.ts).
+JsonValue claude_content(std::string_view text, std::string_view cwd) {
+    std::vector<PastedImagePart> images;
+    std::string body = collect_prompt_with_images(text, cwd, true, images);
+    if (images.empty()) return JsonValue(std::move(body));
+    JsonValue::Array parts;
+    JsonValue::Object words;
+    words["type"] = "text";
+    words["text"] = std::move(body);
+    parts.push_back(JsonValue(std::move(words)));
+    for (auto& image : images) {
+        JsonValue::Object source;
+        source["type"] = "base64";
+        source["media_type"] = image.mime_type;
+        source["data"] = std::move(image.base64_data);
+        JsonValue::Object part;
+        part["type"] = "image";
+        part["source"] = JsonValue(std::move(source));
+        parts.push_back(JsonValue(std::move(part)));
+    }
+    return JsonValue(std::move(parts));
+}
+
 bool is_valid_subagent_cid(std::string_view cid) {
     if (cid.empty() || cid.size() > 128) return false;
     const unsigned char first = static_cast<unsigned char>(cid.front());
@@ -2041,7 +2065,7 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
         case Harness::Claude: {
             JsonValue::Object msg;
             msg["role"] = "user";
-            msg["content"] = std::string(prompt);
+            msg["content"] = claude_content(prompt, image_scope_.cwd);
             JsonValue::Object root;
             root["type"] = "user";
             root["message"] = JsonValue(std::move(msg));
@@ -2177,7 +2201,7 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
 
             JsonValue::Object msg;
             msg["role"] = "user";
-            msg["content"] = std::string(text);
+            msg["content"] = claude_content(text, image_scope_.cwd);
             JsonValue::Object root;
             root["type"] = "user";
             root["message"] = JsonValue(std::move(msg));
