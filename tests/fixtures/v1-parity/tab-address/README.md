@@ -1,7 +1,7 @@
 # v1 parity fixture: tab-address
 
-v1's behaviour for `nexus_bus_send` addressing as an AI sees it through MCP, written as data. Taken from main
-`01058c7a`; the files cited are unchanged at `e7a726da4`. All names, ids and times are made up.
+v1's behaviour for `nexus_bus_send` addressing as an AI sees it through MCP, written as data. Taken from release
+v1.0.80 (`6f6b54693`); the lines cited are main `01058c7a`'s, where the cited code is the same. All names, ids and times are made up.
 
 Covered:
 

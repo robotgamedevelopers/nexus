@@ -1,7 +1,7 @@
 # v1 parity fixture: nexus_source
 
-v1's `nexus_source` as data, for v2's behaviour test `tests/behaviour/v1-parity/source/`. Every citation is to main
-at 01058c7a (v1.0.73); the same files are unchanged on the v2 sync base e7a726da4.
+v1's `nexus_source` as data, for v2's behaviour test `tests/behaviour/v1-parity/source/`. The answers are release v1.0.80's
+(`6f6b54693`). Every citation is to main at 01058c7a (v1.0.73), where the cited files are the same as at v1.0.80.
 
 ## Where v1's behaviour lives
 
