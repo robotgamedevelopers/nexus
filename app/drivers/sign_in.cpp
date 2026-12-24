@@ -3,7 +3,8 @@
 //     person's prompt or the login landing opens a turn of it. Its driver is left running: v1 ends it, but v2 cannot
 //     yet start a driver for another AI's message (row 2.6), so an ended one would strand the mail the sign-in
 //     releases. No turn opens on it all the same: it was started with the old login, so the next turn ends it and
-//     starts a fresh one (end_refused_driver);
+//     starts a fresh one (end_refused_driver); so for every driver of the account older than the refusal, but one
+//     with sub-agents running, which did not refuse itself;
 //   - the account is signed out for this run (v1 Hub::reportSignedIn, hub.cpp:4111-4158, refused_): no session on it
 //     takes another AI's prompt or a wake, so their senders keep them (holdReason, hub.cpp:2091-2095; deliverNote,
 //     hub.cpp:1900-1912), and none queued before the refusal opens a turn; the person's own queued prompts go first;
@@ -14,7 +15,7 @@
 //     supervisor.cpp:927-932), which holds again if the login is still missing. v1's hub refuses it first on the AI's
 //     primary chat (hub.cpp:2770-2776), whose sign-in card is the way out; v2 runs no sign-in yet (part 4), so refused
 //     the session would have none;
-//   - a driver started after its account's last refusal that answers a whole turn proves the login: the account is
+//   - a driver started after its account's last refusal whose model answers a whole turn proves the login: the account is
 //     signed in (login_proved_by; v1's hub on the fresh driver's own report of its login, supervisor.cpp:1323,
 //     drivers.cpp:3370, which v2's drivers do not make for every harness). A person who signs in outside nexus and
 //     prompts, or restarts and prompts, on any session of the account, has it back;
@@ -47,7 +48,9 @@ void DriverSessionManager::hold_for_sign_in(Runtime& rt, std::uint64_t failed_tu
         if (!rt.go_on_owed) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
         rt.go_on_owed = true;
     }
-    if (!rt.snap.config.account.empty()) signed_out_[rt.snap.config.account] = ++login_seq_;
+    if (rt.snap.config.account.empty()) return;
+    signed_out_.insert(rt.snap.config.account);
+    last_refusal_[rt.snap.config.account] = ++login_seq_;
 }
 
 bool DriverSessionManager::person_first_while_signed_out(Runtime& rt) {
@@ -75,13 +78,19 @@ void DriverSessionManager::lift_hold_for_person(Runtime& rt) {
     (void)persist_session(rt.snap);
 }
 
-bool DriverSessionManager::login_proved_by(const Runtime& rt) const {
-    const auto out = signed_out_.find(rt.snap.config.account);
-    return out != signed_out_.end() && rt.started_seq > out->second;
+bool DriverSessionManager::driver_older_than_refusal(const Runtime& rt) const {
+    const auto last = last_refusal_.find(rt.snap.config.account);
+    return last != last_refusal_.end() && rt.started_seq < last->second;
+}
+
+bool DriverSessionManager::login_proved_by(const Runtime& rt, const proto::Done& done) const {
+    // A turn its harness answered by itself (a slash command of its own) reached no provider: no output tokens.
+    const bool no_model = done.usage && done.usage->output && *done.usage->output == 0;
+    return !no_model && account_signed_out(rt.snap.config.account) && !driver_older_than_refusal(rt);
 }
 
 void DriverSessionManager::end_refused_driver(Runtime& rt) {
-    if (!rt.refused_login) return;
+    if (!rt.refused_login && !(rt.proc && rt.snap.child_count == 0 && driver_older_than_refusal(rt))) return;
     rt.refused_login = false;
     if (rt.proc) {
         (void)rt.proc->terminate(true);

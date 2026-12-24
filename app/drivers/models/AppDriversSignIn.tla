@@ -6,8 +6,9 @@
      held[s]   SessionSnapshot::sign_in_held          out        DriverSessionManager::signed_out_ (in memory)
      open[s]   open_turn != 0, by what opened it      queue[s]   SessionSnapshot::queue (person "p", mail "m")
      goOn[s]   Runtime::go_on_owed                    due[s]     Runtime::go_on_due_ms, in ticks
-     drv[s]    its driver: "none" running, "refused" (Runtime::refused_login: the next turn replaces it), else "fresh"
-               when it started after its account's last refusal (Runtime::started_seq > signed_out_), or "stale"
+     drv[s]    its driver: "none" running, "fresh" when it started after its account's last refusal
+               (Runtime::started_seq > last_refusal_), or "stale": the next turn replaces it (end_refused_driver).
+               Not modelled: a stale driver with sub-agents running, which did not refuse itself, is kept.
 
    A driver's NoCredential holds its session and signs its account out. While the account is out no session on it
    takes another AI's message or a wake (Mail, Wake: the sender keeps it, as v1 keeps it on the bus), none queued
@@ -43,7 +44,7 @@ hist == <<autoWhileOut, goOnWithQueue, goOnEarly>>
 TypeOK ==
     /\ clock \in 0..MaxTime
     /\ held \in [Sessions -> BOOLEAN]
-    /\ drv \in [Sessions -> {"none", "fresh", "stale", "refused"}]
+    /\ drv \in [Sessions -> {"none", "fresh", "stale"}]
     /\ out \subseteq Accounts
     /\ open \in [Sessions -> Kinds]
     /\ queue \in [Sessions -> Seq({"p", "m"})]
@@ -85,10 +86,9 @@ Pick(s, q) ==
 Without(q, i) == SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q))
 
 \* Opening a turn of kind k on s: the go-on is settled, and the history says whether it opened while out.
-Runs(d) == IF d \in {"none", "refused"} THEN "fresh" ELSE d   \* a turn opening: a driver starts, or runs on
 Opened(s, k) ==
     /\ open' = [open EXCEPT ![s] = k]
-    /\ drv' = [drv EXCEPT ![s] = Runs(@)]
+    /\ drv' = [drv EXCEPT ![s] = "fresh"]   \* the one running, or a new one in place of a stale one or none
     /\ goOn' = [goOn EXCEPT ![s] = FALSE]
     /\ autoWhileOut' = [autoWhileOut EXCEPT ![s] = @ \/ (k \in {"m", "w", "g"} /\ AccountOf[s] \in out)]
 
@@ -160,8 +160,8 @@ MailRefused(s) == HeldFor(s) /\ UNCHANGED vars
 \* A driver's NoCredential (apply_driver_message -> hold_for_sign_in): the turn closes, nothing is drained.
 NoCredential(s) ==
     /\ held' = [held EXCEPT ![s] = TRUE]
-    /\ drv' = [x \in Sessions |-> IF x = s THEN "refused"
-                                 ELSE IF AccountOf[x] = AccountOf[s] /\ drv[x] = "fresh" THEN "stale" ELSE drv[x]]
+    /\ drv' = [x \in Sessions |-> IF x = s \/ (AccountOf[x] = AccountOf[s] /\ drv[x] = "fresh") THEN "stale"
+                                 ELSE drv[x]]
     /\ out' = out \cup {AccountOf[s]}
     /\ open' = [open EXCEPT ![s] = "none"]
     /\ goOn' = [goOn EXCEPT ![s] = @ \/ open[s] # "none"]
@@ -211,7 +211,7 @@ SignIn(a) ==
     /\ a \in out
     /\ out' = out \ {a}
     /\ held' = [s \in Sessions |-> IF AccountOf[s] = a THEN FALSE ELSE held[s]]
-    /\ drv' = [s \in Sessions |-> IF SignInOne(s, a) = "none" THEN drv[s] ELSE Runs(drv[s])]
+    /\ drv' = [s \in Sessions |-> IF SignInOne(s, a) = "none" THEN drv[s] ELSE "fresh"]
     /\ open' = [s \in Sessions |-> IF SignInOne(s, a) = "none" THEN open[s] ELSE SignInOne(s, a)]
     /\ queue' = [s \in Sessions |->
                     IF SignInOne(s, a) \in {"p", "m"}
@@ -235,7 +235,7 @@ DoneProves(s) ==
     /\ LET a == AccountOf[s]
            Opens(x) == IF x = s THEN (IF queue[s] = <<>> THEN "none" ELSE queue[s][1]) ELSE SignInOne(x, a)
        IN /\ out' = out \ {a}
-          /\ drv' = [x \in Sessions |-> IF Opens(x) = "none" THEN drv[x] ELSE Runs(drv[x])]
+          /\ drv' = [x \in Sessions |-> IF Opens(x) = "none" THEN drv[x] ELSE "fresh"]
           /\ held' = [x \in Sessions |->
                          IF AccountOf[x] = a /\ Fault # "proofleavesheld" THEN FALSE ELSE held[x]]
           /\ open' = [x \in Sessions |-> IF x = s \/ Opens(x) # "none" THEN Opens(x) ELSE open[x]]
@@ -258,7 +258,7 @@ Spec == Init /\ [][Next]_vars
 Bounded == \A s \in Sessions: queued[s] <= MaxQueue
 
 \* ---- Invariants, each with its reversed witness (witnesses/WAppDriversSignIn*.cfg) ----
-\* The session whose driver refused opens no turn until the login lands.                 (PersonPastHold)
+\* A held session has no turn open: the login landing or the person lifts the hold first.               (PersonPastHold)
 HeldOpensNothing == \A s \in Sessions: held[s] => open[s] = "none"
 \* A held session's account is out: only the login landing, or the proof of a fresh driver's turn, brings it back,
 \* and it frees every session held on it.                                    (OutputLifts, ProofLeavesHeld)

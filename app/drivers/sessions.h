@@ -402,8 +402,8 @@ private:
         // only, as v1's owed recovery is.
         bool go_on_owed = false;
         std::uint64_t go_on_due_ms = 0;
-        // sign_in.cpp. The driver running now refused its login, so it holds the old one: the next turn ends it and
-        // starts a fresh one. started_seq orders its start against the refusals (signed_out_).
+        // sign_in.cpp. The driver running now refused its login itself. started_seq orders its start against the
+        // refusals (last_refusal_): the next turn ends one older than its account's last and starts a fresh one.
         bool refused_login = false;
         std::uint64_t started_seq = 0;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
@@ -431,7 +431,8 @@ private:
     bool held_for_sign_in(const Runtime& rt) const;
     bool person_first_while_signed_out(Runtime& rt);
     void lift_hold_for_person(Runtime& rt);
-    bool login_proved_by(const Runtime& rt) const;
+    bool driver_older_than_refusal(const Runtime& rt) const;
+    bool login_proved_by(const Runtime& rt, const proto::Done& done) const;
     void end_refused_driver(Runtime& rt);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
@@ -510,9 +511,10 @@ private:
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
-    // account_signed_out: each account refused, with when (login_seq_); never stored. A driver started after its account's
-    // last refusal that answers a turn signs it in (sign_in.cpp login_proved_by).
-    std::map<std::string, std::uint64_t> signed_out_;
+    // account_signed_out, and when each account was last refused (login_seq_), signed in again or not; never stored. A
+    // driver started after its account's last refusal that answers a turn signs it in (sign_in.cpp login_proved_by).
+    std::set<std::string> signed_out_;
+    std::map<std::string, std::uint64_t> last_refusal_;
     std::uint64_t login_seq_ = 0;
     bool closed_ = false;
     WallWrapper wall_wrapper_;

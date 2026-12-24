@@ -1500,7 +1500,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.snap.driver_down || rt.snap.sign_in_held) {
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
-    end_refused_driver(rt);  // sign_in.cpp: a turn never opens on the driver that refused the login
+    end_refused_driver(rt);  // sign_in.cpp: a turn never opens on a driver that holds a refused login
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
     if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
         Status ss = start_driver(rt.snap.config.session_id);
@@ -2657,7 +2657,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (!ps.is_ok()) return ps;
 
         // A driver started after the refusal answered a turn: the account's login works again (sign_in.cpp).
-        const bool login_proved = dn->outcome == proto::Outcome::Ok && !turn_errored && login_proved_by(rt);
+        const bool login_proved = dn->outcome == proto::Outcome::Ok && !turn_errored && login_proved_by(rt, *dn);
         if (login_proved) signed_out_.erase(rt.snap.config.account);
         // Drain next queued prompt (including any steer requeued on timeout or second unacked result).
         Status drained = drain_queue_internal(rt, now_ms);
@@ -2730,6 +2730,9 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
         }
+        // The turn's end may have opened the next on a fresh driver (end_refused_driver): what the old one wrote after
+        // it, and its exit, are none of the new one's.
+        if (rt.proc && !same_process()) return Status::ok();
         if (rt.snap.open_turn != 0) {
             Status ps = push_pending_steers(rt, now_ms);
             if (!ps.is_ok()) return ps;
@@ -3195,6 +3198,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     };
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
         if (rt.stopped_for_oversized_line) return Status::ok();
+        if (read_from && rt.proc && !same_process()) return Status::ok();  // as poll_session: replaced by a fresh driver
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, line, now_ms);
             if (bs.is_ok() && rt.codex_boot == Runtime::CodexBoot::Ready)

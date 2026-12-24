@@ -203,6 +203,10 @@ if(APP_DRIVERS_TESTS)
         sign_in_opens_its_turn_on_a_fresh_driver
         a_fresh_drivers_answered_turn_signs_the_account_in
         any_driver_started_after_the_refusal_proves_the_login
+        a_clear_in_between_loses_no_proof
+        a_turn_with_no_model_answer_proves_nothing
+        a_siblings_old_driver_is_replaced_too
+        the_replaced_drivers_last_lines_are_dropped
         unreachable_is_not_a_hold
         claude_authentication_failed
         claude_account_refusals

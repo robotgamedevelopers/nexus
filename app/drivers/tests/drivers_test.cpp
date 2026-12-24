@@ -4516,7 +4516,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(t2 == 2 && mgr->session("s-derr")->open_turn == 2);
     }
 
-    // 4. Genuine holds (sign_in_held and UsageLimit WITH known resets_at > 0 without fallback) MUST still refuse!
+    // 4. A genuine hold (UsageLimit WITH known resets_at > 0 without fallback) MUST still refuse! A hold for a login does
+    // not: the person's prompt tries it again (sign_in.cpp).
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -4543,6 +4544,12 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             host.enqueue_stdout_all(proto::encode_driver_message(er));
             CHECK(mgr->poll_session(cfg.session_id, 0, 1000ULL).is_ok());
 
+            if (kind == 0) {
+                CHECK(mgr->session(cfg.session_id)->sign_in_held && mgr->session(cfg.session_id)->driver_down);
+                CHECK(mgr->submit_prompt(cfg.session_id, "try again", nullptr, false).is_ok());
+                CHECK(mgr->session(cfg.session_id)->open_turn == 2 && !mgr->session(cfg.session_id)->driver_down);
+                continue;
+            }
             CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person", nullptr, false).code() == st::Status::Code::Refused);
             CHECK(mgr->session(cfg.session_id)->open_turn == 0);
             CHECK(mgr->session(cfg.session_id)->driver_down);

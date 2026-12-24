@@ -654,6 +654,83 @@ void any_driver_started_after_the_refusal_proves_the_login() {
     }
 }
 
+// /clear in between starts a new driver too, and its answer proves the login like any other.
+void a_clear_in_between_loses_no_proof() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1");
+    const std::uint64_t cut = r.person("s1", "q-again", 1300);
+    r.done("s1", cut, proto::Outcome::Error, 1400);
+    REQUIRE(r.mgr->clear_session_context("s1").is_ok());
+    REQUIRE(r.mgr->account_signed_out("acct-a"));
+    const std::uint64_t turn = r.person("s1", "q-fresh", 1500);
+    r.done("s1", turn, proto::Outcome::Ok, 1600);
+    CHECK(!r.mgr->account_signed_out("acct-a"));
+}
+
+// A turn the harness answered by itself (a slash command of its own: no output tokens) never reached the provider, so
+// it proves nothing; one with output tokens does.
+void a_turn_with_no_model_answer_proves_nothing() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1");
+    proto::Done d;
+    d.outcome = proto::Outcome::Ok;
+    d.usage = proto::Usage{};
+    d.usage->output = 0;
+    d.turn = r.person("s1", "/cost", 1300);
+    r.say("s1", d, 1400);
+    CHECK(r.s("s1").open_turn == 0 && r.mgr->account_signed_out("acct-a"));
+    d.turn = r.person("s1", "q-again", 1500);
+    d.usage->output = 7;
+    r.say("s1", d, 1600);
+    CHECK(!r.mgr->account_signed_out("acct-a"));
+}
+
+// A sibling's driver older than the refusal holds the old login too: once the account is back, its next turn opens on a
+// fresh one, so it does not sign the account out again. One with sub-agents running is left alone.
+void a_siblings_old_driver_is_replaced_too() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.add("s2", "bo", "acct-a");
+    r.add("s3", "cy", "acct-a");
+    REQUIRE(r.mgr->start_driver("s2").is_ok() && r.mgr->start_driver("s3").is_ok());
+    const std::int64_t old2 = r.pid("s2"), old3 = r.pid("s3");
+    proto::ChildAgents kids;
+    kids.count = 1;
+    kids.labels = {"work"};
+    r.say("s3", kids, 900);
+    REQUIRE(r.s("s3").child_count == 1);
+    r.held("s1");
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1500).is_ok());
+    CHECK(r.host.ended.count(old2) == 1 && r.host.wrote("mail-bo", old2) == 0 && r.host.wrote("mail-bo") == 1);
+    CHECK(r.mgr->submit_prompt("s3", "mail-cy", &turn, true, 1500).is_ok());
+    CHECK(r.pid("s3") == old3 && r.host.wrote("mail-cy", old3) == 1);
+}
+
+// The old driver replaced as its turn ends: what it wrote after that turn's done is not read as the fresh one's.
+void the_replaced_drivers_last_lines_are_dropped() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.add("s2", "bo", "acct-a");
+    REQUIRE(r.person("s2", "bo-first", 900) == 1);
+    REQUIRE(r.person("s2", "bo-second", 901) == 0);
+    const std::int64_t old = r.pid("s2");
+    r.held("s1");
+    proto::Done d;
+    d.outcome = proto::Outcome::Ok;
+    d.turn = 1;
+    r.host.say(old, proto::encode_driver_message(d));
+    d.turn = 2;
+    r.host.say(old, proto::encode_driver_message(d));
+    r.poll("s2", 1300);
+    CHECK(r.pid("s2") != old && r.host.ended.count(old) == 1);
+    CHECK(r.host.wrote("bo-second", r.pid("s2")) == 1);
+    CHECK(r.s("s2").open_turn == 2 && r.mgr->account_signed_out("acct-a"));
+}
+
 // v1.0.80 has no /signin. A "/" line that is no command is a prompt (client/window.star:252-258; the server's
 // command rows, server/conversation.star:157-158, do not name it), so "/signin" on the held session goes as the
 // person's prompt does. v1's sign-in is a SignInClaim from the card, /account <email> or `nexus-server config sign-in`
@@ -1086,6 +1163,10 @@ const Case kCases[] = {
     {"sign_in_opens_its_turn_on_a_fresh_driver", sign_in_opens_its_turn_on_a_fresh_driver},
     {"a_fresh_drivers_answered_turn_signs_the_account_in", a_fresh_drivers_answered_turn_signs_the_account_in},
     {"any_driver_started_after_the_refusal_proves_the_login", any_driver_started_after_the_refusal_proves_the_login},
+    {"a_clear_in_between_loses_no_proof", a_clear_in_between_loses_no_proof},
+    {"a_turn_with_no_model_answer_proves_nothing", a_turn_with_no_model_answer_proves_nothing},
+    {"a_siblings_old_driver_is_replaced_too", a_siblings_old_driver_is_replaced_too},
+    {"the_replaced_drivers_last_lines_are_dropped", the_replaced_drivers_last_lines_are_dropped},
     {"unreachable_is_not_a_hold", unreachable_is_not_a_hold},
     {"claude_authentication_failed", claude_authentication_failed},
     {"claude_account_refusals", claude_account_refusals},

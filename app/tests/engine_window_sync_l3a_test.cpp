@@ -306,23 +306,24 @@ void test_l3a_window_prompt_failure_and_no_replay() {
         CHECK(wst_err->error_message.find("RETURNED:") != std::string::npos);
     }
 
-    // (b3) Restart driver, emit proto::Error{NoCredential} -> sign_in_held=true; submitting while
-    // sign_in_held must fail dispatch once, surface dispatch_failed, and never loop.
+    // (b3) Restart driver, emit proto::Error{UsageLimit} with a reset time ahead -> out of credits; submitting while
+    // held must fail dispatch once, surface dispatch_failed, and never loop.
     CHECK(eng.drivers().start_driver(scfg.session_id).is_ok());
     CHECK(eng.drivers().submit_prompt(scfg.session_id, "auth check", nullptr, false, manual_clock.now_ms()).is_ok());
     {
-        drivers::proto::Error no_cred;
-        no_cred.turn = eng.drivers().session(scfg.session_id)->open_turn;
-        no_cred.code = drivers::proto::ErrorCode::NoCredential;
-        no_cred.cause = "sign in required";
-        mock_host.enqueue_stdout_all(drivers::proto::encode_driver_message(no_cred));
+        drivers::proto::Error limit;
+        limit.turn = eng.drivers().session(scfg.session_id)->open_turn;
+        limit.code = drivers::proto::ErrorCode::UsageLimit;
+        limit.cause = "usage limit";
+        limit.resets_at = manual_clock.now_ms() / 1000 + 3600;
+        mock_host.enqueue_stdout_all(drivers::proto::encode_driver_message(limit));
         (void)eng.tick_bus();
     }
     const auto* held_snap = eng.drivers().session(scfg.session_id);
-    CHECK(held_snap != nullptr && held_snap->sign_in_held && held_snap->driver_down);
+    CHECK(held_snap != nullptr && held_snap->credits.out() && held_snap->driver_down);
 
     CHECK(win.send_command(sync::kCmdSessionSubmitPrompt,
-                           sync::encode_submit_prompt_payload({scfg.session_id, "while sign_in_held"}))
+                           sync::encode_submit_prompt_payload({scfg.session_id, "while out of credits"}))
               .is_ok());
     pump_all(eng, win, shell);
     auto acks3 = win.take_command_results();
