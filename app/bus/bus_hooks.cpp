@@ -63,10 +63,11 @@ HookAnswer hook_answer(const InboundResult& result) {
 }
 
 std::uint64_t hook_refused_wait(std::uint64_t refusals, const HookTiming& timing) {
-    BridgeOptions o;
-    o.first_retry_ms = timing.refused_first_ms;
-    o.retry_cap_ms = timing.refused_cap_ms;
-    return OutsideBridge::retry_after(refusals, o);
+    // v1 BusListeners::refusedRetryAfter: 1 s, doubling to 32 s, never past the cap.
+    std::uint64_t shift = refusals == 0 ? 0 : refusals - 1;
+    if (shift > 5) shift = 5;
+    const std::uint64_t wait = timing.refused_first_ms << shift;
+    return wait < timing.refused_cap_ms ? wait : timing.refused_cap_ms;
 }
 
 BusHooks::BusHooks(HookTiming timing) : timing_(timing) {}
