@@ -8,6 +8,7 @@ Step(r) ==
     CASE r.op = "open_conn"       -> OpenConnection(r.conn)
       [] r.op = "close_conn"      -> CloseConnection(r.conn)
       [] r.op = "submit"          -> Submit(r.ai, r.conn)
+      [] r.op = "submit_standing" -> SubmitStanding(r.ai, r.conn)
       [] r.op = "submit_wait"     -> SubmitWait(r.ai, r.conn)
       [] r.op = "worker_finish"   -> WorkerFinish(r.job)
       [] r.op = "worker_fail"     -> WorkerFail(r.job)

@@ -68,21 +68,20 @@ std::string quoted(const std::string& s) { return "\"" + s + "\""; }
 enum class Attempt { Idle, Started, Appended };
 
 // The bridge's store, which the walk can make refuse its next commit (a finish whose save fails).
-class FlakyStore final : public StoreBackend {
+class FlakyStore final : public MemoryOutboxStore {
 public:
     bool fail_next = false;
-    Status load(StoredState& out) override { return inner_.load(out); }
-    Status commit(std::uint64_t expected_version, const StoredState& next) override {
+    Status put(const std::string& key, const std::string& bytes) override {
         if (fail_next) {
             fail_next = false;
-            return Status::Refused("store_io", "the walk's store refused this commit", "none");
+            return Status::Refused("store_io", "the walk's store refused this write", "none");
         }
-        return inner_.commit(expected_version, next);
+        return MemoryOutboxStore::put(key, bytes);
     }
-
-private:
-    MemoryStoreBackend inner_;
 };
+
+// Who sends a message (BusBridge.tla Sender): every third is another AI's.
+std::string sender_of(int o) { return o % 3 == 0 ? "b" : "a"; }
 
 class World {
 public:
@@ -167,7 +166,7 @@ public:
     bool accept(int o) {
         if (accepted_.count(o) != 0) return false;
         const SendReceipt rc =
-            bus_->send(SendRequest{0, "a", "a-code", "out-" + std::to_string(o), "body", {}, out_key(o)});
+            bus_->send(SendRequest{0, sender_of(o), "a-code", "out-" + std::to_string(o), "body", {}, out_key(o)});
         if (!rc.status.ok) return fail("accept refused: " + rc.status.code);
         accepted_.insert(o);
         return true;
@@ -176,7 +175,7 @@ public:
     bool accept_again(int o) {
         if (accepted_.count(o) == 0) return false;
         const SendReceipt rc =
-            bus_->send(SendRequest{0, "a", "a-code", "out-" + std::to_string(o), "body", {}, out_key(o)});
+            bus_->send(SendRequest{0, sender_of(o), "a-code", "out-" + std::to_string(o), "body", {}, out_key(o)});
         if (!rc.status.ok && rc.status.code != "duplicate_upstream") return fail("again refused: " + rc.status.code);
         return true;
     }
@@ -392,6 +391,7 @@ int main(int argc, char** argv) {
     else if (args.faulty == "keywithoutinbox") fault = BridgeFault::KeyWithoutInbox;
     else if (args.faulty == "recoverinflight") fault = BridgeFault::RecoverInFlight;
     else if (args.faulty == "refusedrequeued") fault = BridgeFault::RefusedRequeued;
+    else if (args.faulty == "allatonce") fault = BridgeFault::AllAtOnce;
     else if (!args.faulty.empty()) {
         std::fprintf(stderr, "unknown fault %s\n", args.faulty.c_str());
         return 1;
@@ -446,7 +446,9 @@ int main(int argc, char** argv) {
                step(w.wire(4), "wire 4") && step(w.lose_answer(4), "lose 4's answer") &&
                step(w.recover(), "recover 4, not 6") && step(w.wire(6), "wire 6") &&
                step(w.finish(6, RelayOutcome::Relayed), "ack 6") && step(w.accept(5), "accept 5") &&
-               step(w.start(), "start 5") && step(w.refuse(5, RelayOutcome::Refused), "refuse 5"));
+               step(w.start(), "start 5") && step(w.accept(7), "accept 7") &&
+               (fault == BridgeFault::AllAtOnce ? step(w.start(), "start 7 beside 5") : true) &&
+               step(w.refuse(5, RelayOutcome::Refused), "refuse 5"));
     }();
 
     // Each step picks a kind of action, then an instance of it; a pick that is not enabled now is tried again.

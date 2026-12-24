@@ -15,9 +15,15 @@
 \* AI stopped or its connection closed exactly as a running one, with the same one
 \* reply (or none). Its deadline counts from its start, as v1.0.80's helper
 \* timeout starts at spawn: DeadlineExpire is enabled only for a running job.
+\*
+\* A standing job (AsyncJobSpec::standing: the outside bus's inbox hooks and its
+\* roster query) is one whose answer nobody waits for. It refuses no drain, and is
+\* in every other way a job: its stop, its connection's close and the engine's close
+\* end it. A room (reserved_room, server_room) is this model once more: each has
+\* workers and a queue of its own, and nothing of one is read or taken by another.
 EXTENDS Integers, Sequences, FiniteSets
 
-CONSTANTS Ais, ConnSlots, MaxGen, MaxJobs, Workers, Fault
+CONSTANTS Ais, ConnSlots, MaxGen, MaxJobs, Workers, MaxStanding, Fault
 
 \* Fault (each a reversed witness; "none" is the code):
 \*   double_reply, leave_group_alive, ignore_conn_gen  (the first model's three)
@@ -26,6 +32,8 @@ CONSTANTS Ais, ConnSlots, MaxGen, MaxJobs, Workers, Fault
 \*   start_cancelled_queued  a queued job that ends stays in `waiting`, and a
 \*                           freed worker still starts it
 \*   no_start_on_free        a freed worker never takes a queued job
+\*   drain_cuts_work         any job is passed over by a drain, not a standing one alone
+\*   standing_refuses_drain  a standing job refuses a drain as any other
 
 JobStates == {"unused", "running", "queued", "refused", "finished", "failed",
               "timed_out", "cancelled", "conn_closed", "ai_stopped", "engine_closed"}
@@ -35,12 +43,12 @@ ReplyKinds == {"finish", "error", "timeout", "cancel", "stop"}
 VARIABLES engineOpen, connOpen, connGen, nextGen, aiStopped,
           nextJob, jobState, jobAi, jobConn, jobGen, groupAlive,
           workerActive, replyClaimed, queued, deliveredLog, drainAllowed,
-          waiting, everStarted
+          waiting, everStarted, standing
 
 vars == <<engineOpen, connOpen, connGen, nextGen, aiStopped,
           nextJob, jobState, jobAi, jobConn, jobGen, groupAlive,
           workerActive, replyClaimed, queued, deliveredLog, drainAllowed,
-          waiting, everStarted>>
+          waiting, everStarted, standing>>
 
 DefaultAi == CHOOSE a \in Ais : TRUE
 DefaultConn == CHOOSE c \in ConnSlots : TRUE
@@ -64,6 +72,7 @@ Init ==
     /\ drainAllowed = FALSE
     /\ waiting = <<>>
     /\ everStarted = [j \in 1..MaxJobs |-> FALSE]
+    /\ standing = [j \in 1..MaxJobs |-> FALSE]
 
 ConnActive(c, g) ==
     /\ connOpen[c]
@@ -114,11 +123,11 @@ OpenConnection(c) ==
     /\ connGen' = [connGen EXCEPT ![c] = nextGen + 1]
     /\ UNCHANGED <<engineOpen, aiStopped, nextJob, jobState, jobAi,
                    jobConn, jobGen, groupAlive, workerActive, replyClaimed,
-                   queued, deliveredLog, drainAllowed, waiting, everStarted>>
+                   queued, deliveredLog, drainAllowed, waiting, everStarted, standing>>
 
 \* A job with work: it runs now if a worker is free and none waits, else it is queued
 \* behind the others (never refused for capacity).
-Submit(ai, c) ==
+SubmitAs(ai, c, stands) ==
     /\ engineOpen
     /\ connOpen[c]
     /\ ~aiStopped[ai]
@@ -139,9 +148,16 @@ Submit(ai, c) ==
        /\ everStarted' = [everStarted EXCEPT ![j] = free]
        /\ replyClaimed' = [replyClaimed EXCEPT ![j] = FALSE]
        /\ waiting' = IF st = "queued" THEN Append(waiting, j) ELSE waiting
+       /\ standing' = [standing EXCEPT ![j] = stands]
        /\ drainAllowed' = FALSE
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
                    queued, deliveredLog>>
+
+Submit(ai, c) == SubmitAs(ai, c, FALSE)
+\* Bounded for the model alone.
+SubmitStanding(ai, c) ==
+    /\ Cardinality({j \in 1..MaxJobs : standing[j]}) < MaxStanding
+    /\ SubmitAs(ai, c, TRUE)
 
 \* Worker finishes normal execution (if running) or finishes unwinding after
 \* timeout / cancel / stop / connection close (clearing workerActive[j]); the worker
@@ -163,7 +179,7 @@ WorkerFinish(j) ==
        /\ replyClaimed' = [replyClaimed EXCEPT ![j] = replyClaimed[j] \/ canQueue]
        /\ queued' = IF canQueue THEN queued \cup {<<j, c, g, "finish">>} ELSE queued
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
-                   nextJob, jobAi, jobConn, jobGen, deliveredLog, drainAllowed>>
+                   nextJob, jobAi, jobConn, jobGen, deliveredLog, drainAllowed, standing>>
 
 \* Worker throws an exception while running -> state "failed", reply kind "error" (never "cancel").
 WorkerFail(j) ==
@@ -177,7 +193,7 @@ WorkerFail(j) ==
        /\ replyClaimed' = [replyClaimed EXCEPT ![j] = replyClaimed[j] \/ canQueue]
        /\ queued' = IF canQueue THEN queued \cup {<<j, c, g, "error">>} ELSE queued
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
-                   nextJob, jobAi, jobConn, jobGen, deliveredLog, drainAllowed>>
+                   nextJob, jobAi, jobConn, jobGen, deliveredLog, drainAllowed, standing>>
 
 \* Event-driven async wait (e.g. child_batch_wait): no off-loop worker thread, so never queued.
 SubmitWait(ai, c) ==
@@ -196,7 +212,7 @@ SubmitWait(ai, c) ==
        /\ replyClaimed' = [replyClaimed EXCEPT ![j] = FALSE]
        /\ drainAllowed' = FALSE
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
-                   queued, deliveredLog, waiting, everStarted>>
+                   queued, deliveredLog, waiting, everStarted, standing>>
 
 \* Post-submit synchronous rejection (abort_without_reply): strictly for workerless waits; 0 queued completions.
 AbortSilent(j) ==
@@ -209,7 +225,7 @@ AbortSilent(j) ==
     /\ replyClaimed' = [replyClaimed EXCEPT ![j] = TRUE]
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
                    nextJob, jobAi, jobConn, jobGen, queued, deliveredLog, drainAllowed,
-                   waiting, everStarted>>
+                   waiting, everStarted, standing>>
 
 \* A deadline counts from the job's start: a queued job never times out while it waits.
 DeadlineExpire(j) ==
@@ -225,7 +241,7 @@ DeadlineExpire(j) ==
        /\ queued' = IF canQueue THEN queued \cup {<<j, c, g, "timeout">>} ELSE queued
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
                    nextJob, jobAi, jobConn, jobGen, workerActive, deliveredLog, drainAllowed,
-                   waiting, everStarted>>
+                   waiting, everStarted, standing>>
 
 \* Cancels a running or a queued job; a queued one leaves `waiting` and never starts.
 CancelRequest(j) ==
@@ -242,7 +258,7 @@ CancelRequest(j) ==
        /\ waiting' = Unqueue({j})
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
                    nextJob, jobAi, jobConn, jobGen, workerActive, deliveredLog, drainAllowed,
-                   everStarted>>
+                   everStarted, standing>>
 
 CloseConnection(c) ==
     /\ engineOpen
@@ -260,7 +276,7 @@ CloseConnection(c) ==
        /\ waiting' = Unqueue(ending)
     /\ UNCHANGED <<engineOpen, connGen, nextGen, aiStopped,
                    nextJob, jobAi, jobConn, jobGen, workerActive, replyClaimed,
-                   deliveredLog, drainAllowed, everStarted>>
+                   deliveredLog, drainAllowed, everStarted, standing>>
 
 StopAi(ai) ==
     /\ engineOpen
@@ -279,7 +295,7 @@ StopAi(ai) ==
        /\ waiting' = Unqueue(ending)
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen,
                    nextJob, jobAi, jobConn, jobGen, workerActive, deliveredLog, drainAllowed,
-                   everStarted>>
+                   everStarted, standing>>
 
 ResumeAi(ai) ==
     /\ engineOpen
@@ -288,7 +304,7 @@ ResumeAi(ai) ==
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen,
                    nextJob, jobState, jobAi, jobConn, jobGen, groupAlive,
                    workerActive, replyClaimed, queued, deliveredLog, drainAllowed,
-                   waiting, everStarted>>
+                   waiting, everStarted, standing>>
 
 DeliverReply(item) ==
     /\ engineOpen
@@ -306,14 +322,20 @@ DeliverReply(item) ==
                           ELSE deliveredLog
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
                    nextJob, jobState, jobAi, jobConn, jobGen, groupAlive,
-                   workerActive, replyClaimed, drainAllowed, waiting, everStarted>>
+                   workerActive, replyClaimed, drainAllowed, waiting, everStarted, standing>>
 
+\* The jobs a drain waits for: those whose answer somebody waits for, running, queued or unwinding.
+InFlight == {j \in 1..MaxJobs : (jobState[j] \in LiveStates \/ workerActive[j]) /\ ~standing[j]}
+WaitedFor == IF Fault = "drain_cuts_work" THEN {}
+             ELSE IF Fault = "standing_refuses_drain"
+                  THEN {j \in 1..MaxJobs : jobState[j] \in LiveStates \/ workerActive[j]}
+             ELSE InFlight
 RequestDrain ==
     /\ engineOpen
-    /\ drainAllowed' = (~AnyLive /\ ~AnyWorkerActive /\ queued = {})
+    /\ drainAllowed' = (WaitedFor = {} /\ queued = {})
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
                    nextJob, jobState, jobAi, jobConn, jobGen, groupAlive,
-                   workerActive, replyClaimed, queued, deliveredLog, waiting, everStarted>>
+                   workerActive, replyClaimed, queued, deliveredLog, waiting, everStarted, standing>>
 
 EngineClose ==
     /\ engineOpen
@@ -326,11 +348,11 @@ EngineClose ==
     /\ queued' = {}
     /\ waiting' = <<>>
     /\ UNCHANGED <<connGen, nextGen, aiStopped, nextJob, jobAi, jobConn, jobGen,
-                   replyClaimed, deliveredLog, drainAllowed, everStarted>>
+                   replyClaimed, deliveredLog, drainAllowed, everStarted, standing>>
 
 Next ==
     \/ \E c \in ConnSlots : OpenConnection(c) \/ CloseConnection(c)
-    \/ \E ai \in Ais, c \in ConnSlots : Submit(ai, c) \/ SubmitWait(ai, c)
+    \/ \E ai \in Ais, c \in ConnSlots : Submit(ai, c) \/ SubmitStanding(ai, c) \/ SubmitWait(ai, c)
     \/ \E j \in 1..MaxJobs :
         \/ WorkerFinish(j)
         \/ WorkerFail(j)
@@ -366,6 +388,7 @@ TypeOK ==
     /\ drainAllowed \in BOOLEAN
     /\ waiting \in Seq(1..MaxJobs)
     /\ everStarted \in [1..MaxJobs -> BOOLEAN]
+    /\ standing \in [1..MaxJobs -> BOOLEAN]
 
 AtMostOneReplyPerRequest ==
     \A j \in 1..MaxJobs : Cardinality({e \in deliveredLog : e[1] = j}) <= 1
@@ -381,7 +404,11 @@ StoppedAiHasNoRunningJobs ==
         (\A j \in 1..MaxJobs : jobAi[j] = ai => (jobState[j] \notin LiveStates /\ ~groupAlive[j]))
 
 DrainNeverCutsRunningWork ==
-    drainAllowed => (~AnyLive /\ ~AnyWorkerActive /\ queued = {})
+    drainAllowed => (InFlight = {} /\ queued = {})
+
+\* A standing job alone never refuses a drain: with none but such in it, one that is asked for is allowed.
+StandingRefusesNoDrain ==
+    [][RequestDrain /\ InFlight = {} /\ queued = {} => drainAllowed']_vars
 
 CloseTerminatesCleanly ==
     ~engineOpen => ((\A j \in 1..MaxJobs : jobState[j] \notin LiveStates /\ ~groupAlive[j] /\ ~workerActive[j])

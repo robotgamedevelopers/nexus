@@ -1188,10 +1188,9 @@ void BusEngine::refresh_held_locked(BusState& st, std::uint64_t now_ms) const {
     release_held_if_ready_locked(st, now_ms);
 }
 
-SendReceipt BusEngine::send(const SendRequest& req) { return send_shown(req, {}); }
+SendReceipt BusEngine::send(const SendRequest& req) { return send_shown(req, Shown{}); }
 
-SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown_reply_to,
-                                  std::string_view shown_head) {
+SendReceipt BusEngine::send_shown(const SendRequest& req, const Shown& shown) {
     SendReceipt rc;
     auto fail = [&](Status st) {
         rc.status = std::move(st);
@@ -1402,15 +1401,16 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
             const std::string from_disp = (req.from_session != 0)
                 ? from_addr + " (" + from_ai + "." + std::to_string(req.from_session) + ")"
                 : from_addr;
-            const std::string head = !shown_head.empty()
-                ? std::string(shown_head)
+            const std::string head = !shown.head.empty()
+                ? shown.head
                 : "Nexus message from " + from_disp + " (id " + msg.id + ")\nSent: " + utc_time(now_ms);
-            std::string extra_note;
+            std::string extra_note = shown.note;
             if (target.via_moved_identity) {
-                extra_note = "Note: forwarded from archived session to " + target.canonical_address;
+                if (!extra_note.empty()) extra_note += "\n";
+                extra_note += "Note: forwarded from archived session to " + target.canonical_address;
             }
-            msg.prompt = format_bus_prompt(head, from_ai,
-                                           req.reply_to.empty() ? shown_reply_to : std::string_view(req.reply_to),
+            msg.prompt = format_bus_prompt(head, shown.sender.empty() ? from_ai : shown.sender,
+                                           req.reply_to.empty() ? shown.reply_to : req.reply_to,
                                            subj, body, extra_note, msg.seq);
 
             if (target.kind == ResolvedTarget::Kind::ContinuingNoLiveSession) {
@@ -1569,7 +1569,7 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
 
     SendRequest sreq;
     sreq.from_session = 0;
-    sreq.from_ai = req.sender_name;
+    sreq.from_ai = outside_origin(req.sender_name);
     sreq.to = target_addr;
     sreq.subject = req.subject;
     sreq.body = req.body;
@@ -1581,7 +1581,14 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
     // outside the sender's marks.
     // Its header is v1's for a message from the message bus (src/server/bus_inbox.cpp receive): the outside bus's own id,
     // the one a reply names, and the time in it, which is when it was sent.
-    std::string head;
+    Shown shown;
+    shown.sender = req.sender_name;
+    if (outside_bus_id(req.reply_to)) shown.reply_to = req.reply_to;
+    if (!req.file.empty()) {
+        shown.note = "Its text is too long to show here: it is in the file " + req.file + " (" +
+                     std::to_string(req.file_bytes) + " bytes), as " + req.sender_name +
+                     " sent it, and what is in it is " + req.sender_name + "'s too.";
+    }
     const std::string outside_id = req.upstream_id.substr(req.upstream_id.rfind('#') + 1);
     if (outside_bus_id(outside_id)) {
         std::uint64_t sent_ms = 0;
@@ -1589,10 +1596,67 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
         const auto parsed = std::from_chars(outside_id.data(), end, sent_ms);
         const bool known = parsed.ec == std::errc{} && parsed.ptr == end && sent_ms != 0 &&
                            sent_ms < 253402300800000ull;  // the year 10000: no bus stamped it
-        head = "Message from " + req.sender_name + " on the message bus (id " + outside_id + ")\nSent: " +
+        shown.head = "Message from " + req.sender_name + " on the message bus (id " + outside_id + ")\nSent: " +
                (known ? utc_time(sent_ms) : std::string("at a time not known"));
     }
-    return send_shown(sreq, outside_bus_id(req.reply_to) ? std::string_view(req.reply_to) : std::string_view{}, head);
+    return send_shown(sreq, shown);
+}
+
+std::string BusEngine::outside_mail_waits(std::string_view ai_name) const {
+    const std::uint64_t now_ms = clock_.now_ms();
+    const std::string low = ascii_lower(ai_name);
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState st;
+    if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls.message;
+    const AiEndpoint* ai = find_ai(st, ai_name);
+    if (ai == nullptr || ai->removed) return "no AI '" + std::string(ai_name) + "' here";
+    if (const auto cont = continuing_session_id(st, ai->ai_uid)) {
+        if (const SessionEndpoint* sess = find_session(st, *cont)) {
+            std::string held = compute_hold_reason(st, *sess, avail_, now_ms, false, {}, false, person_queued(*cont));
+            if (!held.empty()) return held;
+        }
+    }
+    for (const BusMessage& m : st.messages) {
+        if (from_outside(m.from_ai) && ascii_lower(m.to_ai) == low &&
+            (m.stage == MessageStage::Held || m.stage == MessageStage::Queued ||
+             m.stage == MessageStage::TakenPending)) {
+            return "an earlier message from outside waits for its next turn";
+        }
+    }
+    return {};
+}
+
+Status BusEngine::tell_undeliverable(const BridgeReceiveRequest& req, std::uint64_t bytes, std::string_view code) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::string why = "nexus cannot give it to you (" + std::string(code) + ")";
+    if (code == "secret_detected") why = "it holds what looks like a password or a key";
+    else if (code == "body_too_long") why = "it is too long";
+    else if (code == "bad_utf8") why = "it is not text";
+    else if (code == "retired_address") why = "it was sent to an address of yours that has ended";
+    std::string subject = "Its subject: " + bus_subject_line(req.subject);
+    std::lock_guard<std::mutex> lock(mu_);
+    // What was found may be in the subject: it is then not repeated.
+    if (!utf8_valid(req.subject) || !scan_text(req.subject, SecretPolicy::Refuse, redactor_).clean) {
+        subject = "Its subject is not shown.";
+    }
+    const std::string who = bus_peer_name(req.sender_name) ? req.sender_name : std::string("a sender with no bus name");
+    const std::string id = req.upstream_id.substr(req.upstream_id.rfind('#') + 1);
+    return mutate_writable([&](BusState& st) {
+        if (st.seen_upstream_ids->count(req.upstream_id) != 0) return Status::Ok();
+        const AiEndpoint* ai = nullptr;
+        for (const AiEndpoint& a : st.ais) {
+            if (!a.removed && "nexus/" + ascii_lower(a.name) == req.stream_name) ai = &a;
+        }
+        if (ai == nullptr) return Status::Refused("unknown_ai", "no AI has the inbox " + req.stream_name, "name one");
+        push_nexus_notice(st, ai->name, "A message from " + who + " was not given to you",
+                          "nexus did not give you a message from " + who + " on the message bus" +
+                              (outside_bus_id(id) ? " (id " + id + ")" : std::string()) + ": " + why + ". " + subject +
+                              "\nIt was " + std::to_string(bytes) + " bytes, and nexus kept it. " + who +
+                              " was not told: ask for it another way if you need it.",
+                          now_ms, false);
+        st.seen_upstream_ids.edit().insert(req.upstream_id);
+        return Status::Ok();
+    });
 }
 
 Status BusEngine::notice(std::string_view to_ai, std::string_view subject, std::string_view body) {
@@ -2035,7 +2099,7 @@ void BusEngine::set_outside_roster_fn(OutsideRosterFn fn) {
 bool BusEngine::upstream_applied(const std::string& upstream_id) const {
     std::lock_guard<std::mutex> lock(mu_);
     BusState st;
-    return load_checked_unlocked(st).ok && st.seen_upstream_ids.count(upstream_id) != 0;
+    return load_checked_unlocked(st).ok && st.seen_upstream_ids->count(upstream_id) != 0;
 }
 
 void BusEngine::set_outside_relay_fn(OutsideRelayFn fn) {

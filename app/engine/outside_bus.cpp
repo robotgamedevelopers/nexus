@@ -177,7 +177,7 @@ std::string OutsideBus::own_name(std::string_view ai) const {
 
 void OutsideBus::start(std::uint64_t now_ms) {
     if (const bus::Status st = bridge_.recover(now_ms, bus::RecoverCause::Restart); !st.ok) {
-        report("outbox_unreadable", {}, st.message);
+        report("outbox_not_saved", {}, st.message);
     }
     bridge_due_ = true;
 }
@@ -207,7 +207,7 @@ void OutsideBus::apply(bus::HookEvents events, std::uint64_t now_ms) {
                     // A delivery it still holds is answered no: its mail stays outside, for the next hook.
                     const auto w = waiting_.find(a.inbox);
                     if (w != waiting_.end() && fault_ != OutsideFault::TakeAfterRelease) {
-                        runner_.answer(w->second.generation, w->second.number, OutsideReply::Withhold);
+                        runner_.answer(w->second.generation, w->second.number, false);
                         waiting_.erase(w);
                     }
                     runner_.release_hook(a.generation);
@@ -221,62 +221,136 @@ void OutsideBus::apply(bus::HookEvents events, std::uint64_t now_ms) {
     }
 }
 
-bool OutsideBus::decide(const std::string& inbox, const Waiting& w, std::uint64_t now_ms) {
-    enum class Sort { Turn, Filter, Quiet } sort = Sort::Turn;
-    bus::HookDelivery shown = w.delivery;
-    if (w.kept || shown.from.find('/') != std::string::npos) {
-        // Filtered once stays filtered; and no AI outside nexus has a name with '/' (v1 busAdmit).
-        sort = Sort::Filter;
-    } else if (shown.from == kSprintBusName) {
-        if (!sort_sprint_mail(w.delivery.subject, w.delivery.body, shown.body)) sort = Sort::Quiet;
-    } else if (fault_ != OutsideFault::ApplyUnasked) {
-        switch (grants_.sender(inbox, shown.id, shown.from)) {
-            case bus::BusPeer::Pending: refresh_due_ = true; return false;
-            case bus::BusPeer::Other: sort = Sort::Filter; break;
+bus::InboundMail OutsideBus::mail_of(const std::string& inbox, const Waiting& w) const {
+    bus::InboundMail mail;
+    mail.inbox = "nexus/" + lower(inbox);
+    mail.outside_id = w.delivery->id;
+    mail.from = w.delivery->from;
+    mail.subject = subject_line(w.delivery->subject);
+    mail.reply_to = w.delivery->reply_to;
+    return mail;
+}
+
+void OutsideBus::decide(const std::string& inbox, std::uint64_t now_ms) {
+    const auto at = waiting_.find(inbox);
+    if (at == waiting_.end() || at->second.step != Step::Sender) return;
+    Waiting& w = at->second;
+    const std::string& from = w.delivery->from;
+    // v1 busAdmit: filtered once stays filtered; no AI outside nexus has a name with '/'; the sprint is in no roster.
+    bool filtered = w.kept || from.find('/') != std::string::npos;
+    if (!filtered && from != kSprintBusName && fault_ != OutsideFault::ApplyUnasked) {
+        switch (grants_.sender(inbox, w.delivery->id, from)) {
+            case bus::BusPeer::Pending: refresh_due_ = true; return;
+            case bus::BusPeer::Other: filtered = true; break;
             case bus::BusPeer::AI: break;
         }
     }
-    shown.subject = subject_line(shown.subject);
-    bool keep = sort == Sort::Filter;
-    const auto apply_one = [&](const bus::InboundMail& mail) -> bus::InboundResult {
-        if (sort == Sort::Quiet) return not_shown("sprint_nag");
-        if (sort == Sort::Filter) return not_shown("not_an_ai");
-        // A message this bus has already is acknowledged whatever the AI does now (v1 hasBusReceipt).
-        const bool had = host_.applied &&
-                         host_.applied(bus::OutsideBridge::inbound_key(mail.inbox, mail.outside_id));
-        std::string why;
-        if (!had && fault_ != OutsideFault::ApplyWhileAway && host_.takes_mail && !host_.takes_mail(inbox, why)) {
-            return withheld("away", why);
+    if (filtered) {
+        if (w.kept) return settle(inbox, not_shown("not_an_ai"), now_ms);
+        w.step = Step::Kept;
+        runner_.keep(w.generation, w.number, false);
+        return;
+    }
+    if (std::string shown; from == kSprintBusName && !w.in_file &&
+                           !sort_sprint_mail(w.delivery->subject, w.delivery->body, shown)) {
+        return settle(inbox, not_shown("sprint_nag"), now_ms);
+    }
+    // A message this bus has already is acknowledged whatever the AI does now (v1 hasBusReceipt).
+    const bus::InboundMail mail = mail_of(inbox, w);
+    if (host_.applied && host_.applied(bus::OutsideBridge::inbound_key(mail.inbox, mail.outside_id))) {
+        return settle(inbox, not_shown("duplicate"), now_ms);
+    }
+    if (fault_ != OutsideFault::ApplyWhileAway) {
+        if (std::string why = host_.mail_waits ? host_.mail_waits(inbox) : std::string(); !why.empty()) {
+            return settle(inbox, withheld("left", std::move(why)), now_ms);
         }
-        return bridge_.receive(mail);
-    };
-    bus::HookDeliverResult r;
-    if (fault_ == OutsideFault::TakeAfterRelease && !serving(inbox, w.generation)) {
-        // The witness: applied, though its hook was asked to go.
-        r.applied = true;
-        r.result = apply_one(bus::hook_inbound_mail(inbox, shown));
-        r.answer = bus::hook_answer(r.result);
+    }
+    if (!w.in_file) return give(inbox, {}, now_ms);
+    w.step = Step::Placed;
+    runner_.place(w.generation, w.number, host_.working_dir ? host_.working_dir(inbox) : std::string());
+}
+
+void OutsideBus::give(const std::string& inbox, const std::string& file, std::uint64_t now_ms) {
+    Waiting& w = waiting_.at(inbox);
+    bus::InboundMail mail = mail_of(inbox, w);
+    if (!file.empty()) {
+        mail.file = file;
+        mail.file_bytes = w.bytes;
+    } else if (w.delivery->from == kSprintBusName) {
+        (void)sort_sprint_mail(w.delivery->subject, w.delivery->body, mail.body);
     } else {
-        r = hooks_.deliver(inbox, w.generation, shown, apply_one, now_ms);
+        mail.body = w.delivery->body;
     }
-    if (r.applied && r.result.kind == bus::InboundResult::Kind::Retry) {
-        report_once(inbox, r.result.status.code == "away" ? "left_" + r.result.status.message : "not_taken",
-                    r.result.status.code == "away" ? std::string() : r.result.status.message);
-    } else if (r.applied) {
-        refused_.erase(inbox);
-        if (sort == Sort::Turn && r.result.kind == bus::InboundResult::Kind::Refused) {
-            // Never deliverable here (too long, not text, a secret in it): kept as a filtered one is, so that it is
-            // not lost, and said, so that nothing behind it waits on it.
-            keep = true;
-            report("refused_for_good", inbox, "message " + w.delivery.id + " from " + w.delivery.from + ": " +
-                                                  r.result.status.message);
+    bus::InboundResult result = bridge_.receive(mail);
+    if (result.kind == bus::InboundResult::Kind::Refused) {
+        // Never to be given: kept, and its recipient told, before it is acknowledged.
+        w.code = result.status.code;
+        w.step = Step::KeptRefused;
+        runner_.keep(w.generation, w.number, true);
+        return;
+    }
+    settle(inbox, std::move(result), now_ms);
+}
+
+void OutsideBus::step_done(const OutsideEvent& event, std::uint64_t now_ms) {
+    const auto at = waiting_.find(event.inbox);
+    if (at == waiting_.end() || at->second.generation != event.generation || at->second.number != event.number) return;
+    Waiting& w = at->second;
+    switch (w.step) {
+        case Step::Sender: return;
+        case Step::Kept:
+            if (!event.ok && fault_ != OutsideFault::AckUnkept) {
+                return settle(event.inbox, withheld("not_kept", event.text), now_ms);
+            }
+            return settle(event.inbox, not_shown("not_an_ai"), now_ms);
+        case Step::KeptRefused: {
+            if (!event.ok) return settle(event.inbox, withheld("not_kept", event.text), now_ms);
+            const bus::InboundMail mail = mail_of(event.inbox, w);
+            bus::BridgeReceiveRequest req;
+            req.stream_name = mail.inbox;
+            req.upstream_id = bus::OutsideBridge::inbound_key(mail.inbox, mail.outside_id);
+            req.sender_name = mail.from;
+            req.subject = mail.subject;
+            const bus::Status told = host_.tell_undeliverable
+                                         ? host_.tell_undeliverable(req, w.bytes, w.code)
+                                         : bus::Status::Refused("no_bus", "no one to tell", "wire the bus");
+            if (!told.ok) return settle(event.inbox, withheld("not_taken", told.message), now_ms);
+            report("refused_for_good", event.inbox,
+                   "message " + w.delivery->id + " from " + w.delivery->from + " (" + w.code + ")");
+            return settle(event.inbox, not_shown(w.code), now_ms);
         }
+        case Step::Placed:
+            if (!event.ok) return settle(event.inbox, withheld("not_placed", event.text), now_ms);
+            // The AI may have gone while the file was written.
+            if (std::string why = host_.mail_waits ? host_.mail_waits(event.inbox) : std::string(); !why.empty()) {
+                return settle(event.inbox, withheld("left", std::move(why)), now_ms);
+            }
+            return give(event.inbox, event.text, now_ms);
     }
-    const bool take = r.answer == bus::HookAnswer::Acknowledge;
-    runner_.answer(w.generation, w.number,
-                   !take ? OutsideReply::Withhold : keep ? OutsideReply::KeepAndAcknowledge : OutsideReply::Acknowledge);
+}
+
+void OutsideBus::settle(const std::string& inbox, bus::InboundResult result, std::uint64_t now_ms) {
+    const auto at = waiting_.find(inbox);
+    const Waiting w = std::move(at->second);
+    waiting_.erase(at);
+    const bool take = result.acknowledge();
+    if (!take) {
+        report_once(inbox, result.status.code == "left" || result.status.code == "not_kept" ||
+                                   result.status.code == "not_placed"
+                               ? result.status.code
+                               : "not_taken",
+                    result.status.message);
+    } else {
+        refused_.erase(inbox);
+    }
+    // The supervisor hears how it went; the text is the bus's by now, and is not passed again.
+    bus::HookDelivery bare;
+    bare.id = w.delivery->id;
+    bare.from = w.delivery->from;
+    bus::HookDeliverResult r = hooks_.deliver(
+        inbox, w.generation, bare, [&](const bus::InboundMail&) { return result; }, now_ms);
+    runner_.answer(w.generation, w.number, take && (r.applied || fault_ == OutsideFault::TakeAfterRelease));
     apply(std::move(r.events), now_ms);
-    return true;
 }
 
 bool OutsideBus::serving(const std::string& inbox, std::uint64_t generation) const {
@@ -290,16 +364,24 @@ void OutsideBus::take(OutsideEvent&& event, std::uint64_t now_ms) {
             apply(hooks_.status_line(event.inbox, event.generation, event.text, now_ms), now_ms);
             return;
         case OutsideEvent::Kind::Delivery: {
-            Waiting w{event.generation, event.number, std::move(event.delivery), event.kept};
             // A hook delivers one message at a time: a later one means the helper of the one before was cut.
             waiting_.erase(event.inbox);
-            if (!serving(event.inbox, w.generation) && fault_ != OutsideFault::TakeAfterRelease) {
-                runner_.answer(w.generation, w.number, OutsideReply::Withhold);  // a hook asked to go takes nothing
+            if (!serving(event.inbox, event.generation) && fault_ != OutsideFault::TakeAfterRelease) {
+                runner_.answer(event.generation, event.number, false);  // a hook asked to go takes nothing
                 return;
             }
-            if (!decide(event.inbox, w, now_ms)) waiting_[event.inbox] = std::move(w);
+            Waiting w;
+            w.generation = event.generation;
+            w.number = event.number;
+            w.delivery = std::move(event.delivery);
+            w.bytes = event.bytes;
+            w.in_file = event.in_file;
+            w.kept = event.kept;
+            waiting_[event.inbox] = std::move(w);
+            decide(event.inbox, now_ms);
             return;
         }
+        case OutsideEvent::Kind::StepDone: step_done(event, now_ms); return;
         case OutsideEvent::Kind::BadDelivery:
             apply(hooks_.delivery_invalid(event.inbox, event.generation), now_ms);
             return;
@@ -315,13 +397,11 @@ void OutsideBus::take(OutsideEvent&& event, std::uint64_t now_ms) {
             return;
         }
         case OutsideEvent::Kind::SendEnded: {
-            if (sending_.erase(event.key) == 0) return;
-            bus::BridgeState st;
+            const auto sent = sending_.find(event.key);
+            if (sent == sending_.end()) return;
             bus::OutboundMail mail;
-            if (bridge_.load(st).ok) {
-                const auto e = st.entries.find(event.key);
-                if (e != st.entries.end()) mail = e->second.mail;
-            }
+            mail.endpoint = sent->second;
+            sending_.erase(sent);
             const bus::RelayVerdict v = bus::sort_nova_bus_send(mail, event.send);
             if (const bus::Status fs = bridge_.finish(event.key, v.outcome, now_ms, v.words); !fs.ok) {
                 report("outbox_not_saved", {}, fs.message);  // the next look settles it as unknown (recover)
@@ -370,12 +450,7 @@ void OutsideBus::refresh(std::uint64_t now_ms) {
     // A delivery that waited for this roster is decided now.
     std::vector<std::string> inboxes;
     for (const auto& w : waiting_) inboxes.push_back(w.first);
-    for (const std::string& inbox : inboxes) {
-        const auto it = waiting_.find(inbox);
-        if (it == waiting_.end()) continue;
-        const Waiting w = it->second;
-        if (decide(inbox, w, now_ms)) waiting_.erase(inbox);
-    }
+    for (const std::string& inbox : inboxes) decide(inbox, now_ms);
     refresh_due_ = false;  // one still waiting is looked at again when its query ends, or on the next tick
 }
 
@@ -410,7 +485,13 @@ void OutsideBus::step_bridge(std::uint64_t now_ms) {
     bridge_due_ = false;
     next_bridge_ms_ = now_ms + kBridgeMs;
     (void)bridge_.recover(now_ms, bus::RecoverCause::AnswerNotSaved);
-    if (!releasing_) {
+    if (bridge_.unreadable() != unreadable_said_) {
+        unreadable_said_ = bridge_.unreadable();
+        report("outbox_unreadable", {}, std::to_string(unreadable_said_));
+    }
+    // Before the first roster nobody's inbox is known: what a server before this one was asked to send waits for it.
+    const bool known = grants_.inspect({}).has_roster || !grants_.problem().empty();
+    if (!releasing_ && known) {
         for (const bus::OutboundMail& mail : bridge_.take_due(now_ms)) {
             const std::string ai = own_name(mail.from_ai);
             const auto address = addresses_.find(ai);
@@ -425,7 +506,7 @@ void OutsideBus::step_bridge(std::uint64_t now_ms) {
             }
             const OutsideRunner::Started s = runner_.start_send(mail.key, send, address->second);
             if (s.ok) {
-                sending_.insert(mail.key);
+                sending_[mail.key] = mail.endpoint;
             } else {
                 (void)bridge_.finish(mail.key,
                                      s.why.empty() ? bus::RelayOutcome::NotStarted : bus::RelayOutcome::Refused, now_ms,
@@ -491,13 +572,21 @@ void OutsideBus::release(std::uint64_t now_ms) {
     apply(hooks_.release(now_ms), now_ms);
 }
 
-bool OutsideBus::released() const {
-    return releasing_ && ((hooks_.released() && sending_.empty()) || fault_ == OutsideFault::ForgetHooks);
+const char* OutsideBus::waits_for(const std::string& inbox) const {
+    const auto it = waiting_.find(inbox);
+    if (it == waiting_.end()) return "none";
+    switch (it->second.step) {
+        case Step::Sender: return "sender";
+        case Step::Kept: return "kept";
+        case Step::KeptRefused: return "refused";
+        case Step::Placed: return "placed";
+    }
+    return "none";
 }
 
 std::string OutsideBus::waiting(const std::string& inbox) const {
     const auto it = waiting_.find(inbox);
-    return it == waiting_.end() ? std::string() : it->second.delivery.id;
+    return it == waiting_.end() ? std::string() : it->second.delivery->id;
 }
 
 }  // namespace nexus::app::engine

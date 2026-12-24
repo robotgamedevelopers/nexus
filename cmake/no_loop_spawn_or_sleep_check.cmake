@@ -46,8 +46,6 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/engine.cpp=11"
     # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
     "app/engine/macos_client_main.mm=4"
-    # The server's end alone, never its loop: close waits (at most 7 s in all) for the message bus's hooks to release their inboxes, as v1's stop did.
-    "app/engine/outside_bus_engine.cpp=1"
     # Event-loop wakeup multiplexer ::poll on non-blocking per-seat MCP listeners/streams (wait_for_io, <=5ms).
     "app/engine/seat_endpoints.cpp=1"
 )

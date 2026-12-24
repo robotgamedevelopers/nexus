@@ -278,7 +278,22 @@ struct BridgeReceiveRequest {
     std::string subject;
     std::string body;
     std::string reply_to;      // the outside bus's id of the message it answers: shown to the AI, never resolved
+    // Its text, when it is more than a body here may be: a file the recipient can read, by its path in the recipient's
+    // working directory. body is then empty, and the prompt names the file (v1 src/server/bus_attachment.cpp).
+    std::string file;
+    std::uint64_t file_bytes = 0;
 };
+
+// Who a message from the outside bus is from, as the store keeps it: "<name> (outside nexus)". No AI here can have such
+// a name, so nothing that asks whose message one is (its delivery status, a return, a reply, the person's stop) ever
+// takes an outside sender for the AI here of the same name (v1 keeps them apart the other way about: nexus/<name>,
+// src/sync/bus_peer.h kNativeBusPrefix). What is shown to the AI of its sender is the name alone.
+inline constexpr std::string_view kOutsideOrigin = " (outside nexus)";
+inline std::string outside_origin(std::string_view name) { return std::string(name) + std::string(kOutsideOrigin); }
+inline bool from_outside(std::string_view from_ai) {
+    return from_ai.size() > kOutsideOrigin.size() &&
+           from_ai.substr(from_ai.size() - kOutsideOrigin.size()) == kOutsideOrigin;
+}
 
 struct ScheduleRequest {
     std::uint64_t from_session = 0;

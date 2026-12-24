@@ -72,6 +72,11 @@ enum class WalledRunMode : std::uint8_t {
     ServerHelper = 4,
 };
 inline constexpr std::string_view kServerHelpers[] = {"nova-bus", "nova-config"};
+// The PATH a ServerHelper run is given, v1's (src/server/bus_listener.cpp Hook::start): never the server's own, which may
+// name a directory an AI can write, before the system's.
+inline constexpr std::string_view kServerHelperPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+// What a ServerHelper run's owner wants of its running program: nothing, that it end (SIGTERM, once), or its kill.
+enum class ServerAsk : std::uint8_t { Nothing = 0, End = 1, Kill = 2 };
 
 const char* walled_run_mode_name(WalledRunMode mode) noexcept;
 
@@ -191,6 +196,9 @@ struct WalledPreparedSpawn {
     std::string key_file;
     // ServerHelper with something on its standard input: that file, in the scratch directory. Empty: /dev/null.
     std::string stdin_file;
+    // ServerHelper: at a cancel (the server's end above all) the program is asked to end and left to it, never waited
+    // for and never killed: nova-bus then releases the inbox's name, which a kill would leave held.
+    bool leave_at_cancel = false;
 };
 
 struct WalledBackendCallbacks {
@@ -203,8 +211,8 @@ struct WalledBackendCallbacks {
     std::function<bool(AsyncJobSpec::CancelFn fn)> register_live_cancel;
     std::function<void()> clear_live_cancel;
     std::function<std::uint64_t()> now_ms;
-    // On the worker, at each look at the running program; true asks it to end (SIGTERM, once).
-    std::function<bool()> on_pass;
+    // On the worker, at each look at the running program.
+    std::function<ServerAsk()> on_pass;
 };
 
 struct WalledBackendOutcome {
@@ -309,11 +317,12 @@ struct WalledRunRequest {
 
     // ServerHelper only (refused in every other mode). What the program reads on its standard input (a file in its
     // scratch directory, written on the worker). server_pass is called on the worker at each look at the running
-    // program, with the scratch directory: it must not wait; true asks the program to end (SIGTERM, once).
-    // standing: a program the server keeps running (AsyncJobSpec::standing).
+    // program, with the scratch directory: it must not wait. standing: nobody waits for its answer
+    // (AsyncJobSpec::standing). leave_at_cancel: WalledPreparedSpawn's.
     std::string server_stdin;
-    std::function<bool(const std::string& scratch_dir)> server_pass;
+    std::function<ServerAsk(const std::string& scratch_dir)> server_pass;
     bool standing = false;
+    bool leave_at_cancel = false;
 
     // Optional streaming callback delivered strictly on the engine loop thread while `conn` stays open.
     std::function<void(WalledStreamKind stream, std::string_view redacted_chunk)> on_output;

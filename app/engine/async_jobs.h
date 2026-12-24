@@ -112,9 +112,13 @@ struct AsyncJobSpec {
     // guarded shell command must not wait for other AIs' work.
     bool reserved_room = false;
 
-    // A program the server keeps running for as long as it serves (the outside bus's inbox hooks, outside_bus_runner.h):
-    // no answer waits for it, so it is not work in flight: it refuses no upgrade (format_drain_refusal) and keeps no
-    // loop awake (has_active_work). Its owner ends it before shutdown.
+    // The same, a third room, for the server's own programs on the outside bus (outside_bus_runner.h): no AI's tool runs,
+    // however many, hold up another AI's mail. Not with reserved_room.
+    bool server_room = false;
+
+    // A program whose answer nobody waits for (the outside bus's inbox hooks and its roster query): it is not work in
+    // flight, so it refuses no upgrade (format_drain_refusal) and keeps no loop awake (has_active_work); shutdown ends
+    // it as any other (models/EngineAsyncJobs.tla DrainNeverCutsRunningWork).
     bool standing = false;
 
     // Optional formatted reply factories when terminated while connection remains open (invoked outside mu_).
@@ -231,7 +235,7 @@ private:
         bool worker_active = false;
         bool holds_slot = false;  // a descriptor slot, until its worker is released or it leaves the queue unstarted
         bool waiting = false;     // for one: in waiting_work_, not in its room's queue
-        bool reserved_room = false;
+        std::size_t room = 0;     // rooms_
         bool standing = false;
         bool reply_claimed = false;
         // Started from the queue and not yet stamped by check_deadlines: started_at_ms and the deadline count from
@@ -253,7 +257,7 @@ private:
         AsyncJobSpec::WorkFn work;
     };
 
-    // The ordinary jobs' (0) and the reserved one (AsyncJobSpec::reserved_room, 1).
+    // The ordinary jobs' (0), the admin guards' (AsyncJobSpec::reserved_room, 1) and the outside bus's (server_room, 2).
     struct Room {
         // Jobs whose worker_active is true: started and not yet released (at most max_workers_).
         std::size_t busy_workers = 0;
@@ -275,7 +279,7 @@ private:
     void prune_retired_jobs_locked();
     [[nodiscard]] core::platform::Status ensure_thread_for_start_locked();
     void start_queued_locked(Room& room, bool caller_takes_one);
-    [[nodiscard]] Room& room_of(bool reserved_room) noexcept { return rooms_[reserved_room ? 1 : 0]; }
+    [[nodiscard]] Room& room_of(std::size_t room) noexcept { return rooms_[room]; }
     void unqueue_ended_locked(std::vector<WorkItem>& dropped);
     // Gives the job's descriptor slot back; the waiting job whose turn it is takes it and joins its room's queue.
     void release_slot_locked(JobRecord& rec);
@@ -295,7 +299,7 @@ private:
     std::size_t max_workers_ = kMaxAsyncWorkers;
     bool force_thread_spawn_fault_ = false;
     std::size_t idle_workers_ = 0;
-    std::array<Room, 2> rooms_;
+    std::array<Room, 3> rooms_;
 
     std::uint64_t next_generation_ = 0;
     std::map<std::uint64_t, std::uint64_t> active_connections_;

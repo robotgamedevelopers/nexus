@@ -22,7 +22,6 @@ namespace {
 
 using namespace nexus::app;
 using engine::OutsideEvent;
-using engine::OutsideReply;
 
 int g_checks = 0;
 int g_failed = 0;
@@ -57,7 +56,7 @@ public:
     struct Answer {
         std::uint64_t generation = 0;
         std::uint64_t number = 0;
-        OutsideReply reply = OutsideReply::Withhold;
+        bool take = false;
     };
 
     std::vector<std::string> deliver_words() const override { return {"/bin/deliver"}; }
@@ -74,8 +73,28 @@ public:
         killed.push_back(generation);
         end_hook(generation);
     }
-    void answer(std::uint64_t generation, std::uint64_t number, OutsideReply reply) override {
-        answers.push_back({generation, number, reply});
+    void answer(std::uint64_t generation, std::uint64_t number, bool take) override {
+        answers.push_back({generation, number, take});
+    }
+    void keep(std::uint64_t generation, std::uint64_t number, bool refused) override {
+        (refused ? kept_refused : kept).push_back(number);
+        step_done(generation, number, keeps, keeps ? "" : "no room");
+    }
+    void place(std::uint64_t generation, std::uint64_t number, const std::string& working_dir) override {
+        placed_in = working_dir;
+        step_done(generation, number, true, "incoming/bus-made-up/message.txt");
+    }
+    void step_done(std::uint64_t generation, std::uint64_t number, bool ok, const std::string& text) {
+        OutsideEvent ev;
+        ev.kind = OutsideEvent::Kind::StepDone;
+        for (const auto& h : live) {
+            if (h.generation == generation) ev.inbox = h.inbox;
+        }
+        ev.generation = generation;
+        ev.number = number;
+        ev.ok = ok;
+        ev.text = text;
+        events.push_back(ev);
     }
     Started start_send(const std::string& key, const bus::NovaBusSend& send, const std::string& address) override {
         if (!sends_start) return {};
@@ -100,7 +119,6 @@ public:
         out.swap(events);
         return out;
     }
-    bool running() const override { return !lost && (!live.empty() || sends.size() > sends_ended); }
     std::string mark_problem() const override { return mark; }
     std::string helper_signature() const override { return signature; }
     std::string mark_signature() const override { return "1"; }
@@ -132,13 +150,15 @@ public:
         events.push_back(ev);
     }
     std::uint64_t deliver(const std::string& inbox, const std::string& id, const std::string& from,
-                          const std::string& subject, const std::string& body) {
+                          const std::string& subject, const std::string& body, std::uint64_t file_bytes = 0) {
         OutsideEvent ev;
         ev.kind = OutsideEvent::Kind::Delivery;
         ev.inbox = inbox;
         ev.generation = generation_of(inbox);
         ev.number = ++numbers;
-        ev.delivery = bus::HookDelivery{id, from, {}, subject, body};
+        ev.delivery = std::make_shared<const bus::HookDelivery>(bus::HookDelivery{id, from, {}, subject, body});
+        ev.in_file = file_bytes != 0;
+        ev.bytes = file_bytes != 0 ? file_bytes : body.size();
         events.push_back(ev);
         return ev.number;
     }
@@ -149,7 +169,6 @@ public:
         return nullptr;
     }
     void end_send(const std::string& key, bus::NovaBusSendEnd end) {
-        ++sends_ended;
         OutsideEvent ev;
         ev.kind = OutsideEvent::Kind::SendEnded;
         ev.key = key;
@@ -163,8 +182,9 @@ public:
     bool answer_queries = true;
     bool sends_start = true;
     bool deaf = false;
-    bool lost = false;  // its programs are gone unheard, as when the server dies
-    std::size_t sends_ended = 0;
+    bool keeps = true;
+    std::vector<std::uint64_t> kept, kept_refused;
+    std::string placed_in;
     int queries = 0;
     std::uint64_t numbers = 0;
     std::vector<Hook> started, live;
@@ -198,7 +218,6 @@ struct Rig {
         tick();
     }
     ~Rig() {
-        runner->lost = true;  // no test waits out a program nobody ends
         eng.reset();
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
@@ -266,14 +285,14 @@ void opens_a_turn() {
     CHECK(r.said(r.beta, "from the other side"));
     CHECK(r.said(r.beta, "Message from walnut on the message bus (id 1796003830024-0)"));
     CHECK(r.said(r.beta, "What walnut wrote is between"));
-    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->reply == OutsideReply::Acknowledge);
+    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->take);
     CHECK(r.snap(r.gamma).open_turn == 0);
     // The outside bus gives it again (its acknowledgement was lost): acknowledged, never a second message.
     const auto before = r.eng->bus().messages_for_session(r.beta).size();
     const auto again = r.runner->deliver("beta", "1796003830024-0", "walnut", "hello", "from the other side");
     r.tick();
     r.tick();
-    CHECK(r.runner->answer_to(again) != nullptr && r.runner->answer_to(again)->reply == OutsideReply::Acknowledge);
+    CHECK(r.runner->answer_to(again) != nullptr && r.runner->answer_to(again)->take);
     CHECK(r.eng->bus().messages_for_session(r.beta).size() == before);
 }
 
@@ -365,14 +384,14 @@ void filters_who_is_no_ai() {
     const auto m = r.runner->deliver("gamma", "1796003830025-0", "nexus/walnut", "hello", "a name with a slash");
     r.tick();
     r.tick();
-    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->reply == OutsideReply::KeepAndAcknowledge);
-    CHECK(r.runner->answer_to(m) != nullptr && r.runner->answer_to(m)->reply == OutsideReply::KeepAndAcknowledge);
+    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->take);
+    CHECK(r.runner->answer_to(m) != nullptr && r.runner->answer_to(m)->take);
     CHECK(r.snap(r.beta).open_turn == 0 && r.snap(r.gamma).open_turn == 0);
     CHECK(r.eng->bus().messages_for_session(r.beta).empty());
     // The sprint is in no roster and is let in; its nags are dropped unseen.
     const auto nag = r.runner->deliver("beta", "1796003830026-0", "sprint", "NUDGE", "NUDGE a card waits");
     r.tick();
-    CHECK(r.runner->answer_to(nag) != nullptr && r.runner->answer_to(nag)->reply == OutsideReply::Acknowledge);
+    CHECK(r.runner->answer_to(nag) != nullptr && r.runner->answer_to(nag)->take);
     CHECK(r.eng->bus().messages_for_session(r.beta).empty());
     (void)r.runner->deliver("beta", "1796003830027-0", "sprint", "SPRINT", "NUDGE x\nSTREAM LANDED mill\nMERGING y");
     r.tick();
@@ -398,8 +417,8 @@ void stays_outside_while_away() {
     const auto m = r.runner->deliver("gamma", "1796003830025-0", "walnut", "hello", "stopped");
     r.tick();
     r.tick();
-    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->reply == OutsideReply::Withhold);
-    CHECK(r.runner->answer_to(m) != nullptr && r.runner->answer_to(m)->reply == OutsideReply::Withhold);
+    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->take == false);
+    CHECK(r.runner->answer_to(m) != nullptr && r.runner->answer_to(m)->take == false);
     CHECK(r.eng->bus().messages_for_session(r.beta).empty());
     CHECK(r.eng->bus().messages_for_session(r.gamma).empty());
     // The hook ends on it and comes back; the AI too: the message is taken then.
@@ -412,7 +431,7 @@ void stays_outside_while_away() {
     const auto again = r.runner->deliver("beta", "1796003830024-0", "walnut", "hello", "off duty");
     r.tick();
     r.tick();
-    CHECK(r.runner->answer_to(again) != nullptr && r.runner->answer_to(again)->reply == OutsideReply::Acknowledge);
+    CHECK(r.runner->answer_to(again) != nullptr && r.runner->answer_to(again)->take);
     CHECK(r.said(r.beta, "off duty"));
 }
 
@@ -467,22 +486,98 @@ void an_old_nova_bus_is_not_tried_again() {
     CHECK(r.runner->generation_of("beta") != 0);
 }
 
-void what_cannot_be_delivered_is_kept() {
+void what_cannot_be_delivered_is_told() {
     Rig r("kept");
-    const auto n = r.runner->deliver("beta", "1796003830024-0", "walnut", "hello", std::string((1u << 20) + 1, 'x'));
+    // A secret in it: kept, and its recipient told who sent it, what about and how long, and none of its text.
+    const auto n = r.runner->deliver("beta", "1796003830024-0", "walnut", "a log", "access_token=tok_live_1234567890abcdef");
+    for (int i = 0; i < 3; ++i) r.tick();
+    CHECK(r.runner->kept_refused.size() == 1 && r.runner->kept.empty());
+    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->take);
+    CHECK(r.said(r.beta, "nexus did not give you a message from walnut on the message bus"));
+    CHECK(r.said(r.beta, "Its subject: a log") && r.said(r.beta, "It was 39 bytes"));
+    CHECK(!r.said(r.beta, "tok_live"));
+    const auto told = r.eng->bus().messages_for_session(r.beta).size();
+    const auto again = r.runner->deliver("beta", "1796003830024-0", "walnut", "a log", "access_token=tok_live_1234567890abcdef");
+    for (int i = 0; i < 3; ++i) r.tick();
+    CHECK(r.runner->answer_to(again) != nullptr && r.runner->answer_to(again)->take);
+    CHECK(r.eng->bus().messages_for_session(r.beta).size() == told);  // told once
+    // One that could not be kept stays outside, and no one is told it was.
+    r.runner->keeps = false;
+    const auto m = r.runner->deliver("gamma", "1796003830025-0", "walnut", "a log", "access_token=tok_live_1234567890abcdef");
+    for (int i = 0; i < 3; ++i) r.tick();
+    CHECK(r.runner->answer_to(m) != nullptr && r.runner->answer_to(m)->take == false);
+    CHECK(r.eng->bus().messages_for_session(r.gamma).empty());
+}
+
+void a_strangers_that_cannot_be_kept_stays() {
+    Rig r("unkept");
+    r.runner->keeps = false;
+    const auto n = r.runner->deliver("beta", "1796003830024-0", "stranger", "hello", "let me in");
+    for (int i = 0; i < 3; ++i) r.tick();
+    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->take == false);
+    // It is a refusal, with a refusal's backoff: 1 s, then 2 s; not the flat 2 s of a hook that ended by itself.
+    r.runner->end_hook(r.runner->generation_of("beta"));
     r.tick();
+    r.tick(1000);
+    CHECK(r.runner->generation_of("beta") != 0);
+    (void)r.runner->deliver("beta", "1796003830024-0", "stranger", "hello", "let me in");
+    for (int i = 0; i < 3; ++i) r.tick();
+    r.runner->end_hook(r.runner->generation_of("beta"));
     r.tick();
-    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->reply == OutsideReply::KeepAndAcknowledge);
-    CHECK(r.eng->bus().messages_for_session(r.beta).empty());
+    r.tick(1500);
+    CHECK(r.runner->generation_of("beta") == 0);
+    r.tick(1000);
+    CHECK(r.runner->generation_of("beta") != 0);
+}
+
+void a_long_text_is_a_file_of_the_ais() {
+    Rig r("long");
+    const auto n = r.runner->deliver("beta", "1796003830024-0", "walnut", "a book", "", 300u << 20);
+    for (int i = 0; i < 4; ++i) r.tick();
+    CHECK(r.runner->placed_in == r.dir.string());
+    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->take);
+    CHECK(r.said(r.beta, "it is in the file incoming/bus-made-up/message.txt (314572800 bytes)"));
     // A subject the outside bus takes and this one does not: on one line, or said to be none.
-    (void)r.runner->deliver("beta", "1796003830025-0", "walnut", "two\nlines\there", "first");
-    r.tick();
-    r.tick();
-    (void)r.runner->deliver("gamma", "1796003830026-0", "walnut", "", "no subject at all");
-    r.tick();
-    r.tick();
-    CHECK(r.said(r.beta, "Subject: two lines here"));
-    CHECK(r.said(r.gamma, "no subject at all"));
+    (void)r.runner->deliver("gamma", "1796003830026-0", "walnut", "two\nlines\there", "first");
+    for (int i = 0; i < 3; ++i) r.tick();
+    CHECK(r.said(r.gamma, "Subject: two lines here"));
+}
+
+// At most one from outside waits here for an AI; an AI that cannot take mail has none taken for it.
+void mail_waits_on_the_outside_bus() {
+    Rig r("waits");
+    // beta is in a turn and takes nothing into it: the first message waits for its next turn.
+    CHECK(r.eng->drivers().submit_prompt(std::to_string(r.beta), "the person's work", nullptr, false, r.clock.now_ms()).is_ok());
+    std::vector<std::uint64_t> n;
+    for (int i = 0; i < 5; ++i) {
+        n.push_back(r.runner->deliver("beta", "179600383003" + std::to_string(i) + "-0", "walnut", "m", "text"));
+        r.tick();
+        r.tick();
+    }
+    std::size_t taken = 0, waiting = 0;
+    for (const auto number : n) {
+        if (r.runner->answer_to(number) != nullptr && r.runner->answer_to(number)->take) ++taken;
+    }
+    for (const auto& m : r.eng->bus().messages_for_session(r.beta)) {
+        if (m.stage == bus::MessageStage::Held || m.stage == bus::MessageStage::Queued) ++waiting;
+    }
+    CHECK(waiting <= 1);
+    CHECK(waiting == 0 || taken == 1);
+    // Out of credits.
+    auto& g = r.eng->drivers();
+    std::uint64_t turn = 0;
+    CHECK(g.submit_prompt(std::to_string(r.gamma), "work", &turn, false, r.clock.now_ms()).is_ok());
+    drivers::proto::Error limit;
+    limit.turn = turn;
+    limit.code = drivers::proto::ErrorCode::UsageLimit;
+    limit.resets_at = r.clock.now_ms() / 1000 + 3600;
+    r.host.enqueue_stdout_all(drivers::proto::encode_driver_message(limit));
+    (void)g.poll_session(std::to_string(r.gamma), 0, r.clock.now_ms());
+    CHECK(r.snap(r.gamma).credits.out());
+    const auto out = r.runner->deliver("gamma", "1796003830050-0", "walnut", "m", "text");
+    for (int i = 0; i < 3; ++i) r.tick();
+    CHECK(r.runner->answer_to(out) != nullptr && r.runner->answer_to(out)->take == false);
+    CHECK(r.eng->bus().messages_for_session(r.gamma).empty());
 }
 
 void a_registry_that_fails_takes_nothing() {
@@ -551,7 +646,6 @@ void hooks_only_its_own_ais() {
         }
         CHECK(runner->live.size() == 1 && runner->generation_of("ada") != 0);
         CHECK(eng.outside_names("ada") == (std::set<std::string>{"bo", "gone"}));
-        runner->lost = true;
     }
     std::filesystem::remove_all(dir, ec);
 }
@@ -560,6 +654,7 @@ void outside_names() {
     Rig r("names");
     CHECK(r.eng->outside_names("beta") == std::set<std::string>{"walnut"});  // never this server's own
     CHECK(r.eng->outside_names("nobody").empty());
+    CHECK(r.eng->bus().who_for("beta", "", {}, {}).find("walnut\toutside nexus") != std::string::npos);
 }
 
 void close_releases() {
@@ -568,6 +663,15 @@ void close_releases() {
     r.eng->close();
     CHECK(r.runner->released.size() == 2);
     CHECK(r.runner->live.empty() && r.runner->killed.empty());
+    // A hook that does not end is not waited for: core gives the whole hand-over 1 s.
+    Rig deaf("close_deaf");
+    deaf.runner->deaf = true;
+    CHECK(deaf.send("beta", "walnut", "still going").empty());
+    deaf.tick();
+    const auto from = std::chrono::steady_clock::now();
+    deaf.eng->close();
+    CHECK(std::chrono::steady_clock::now() - from < std::chrono::milliseconds(1000));
+    CHECK(deaf.runner->released.size() == 2 && deaf.runner->live.size() == 2);
 }
 
 void unfinished_send_is_told() {
@@ -576,9 +680,7 @@ void unfinished_send_is_told() {
     CHECK(r.send("beta", "walnut", "in the middle").empty());
     r.tick();
     CHECK(r.runner->sends.size() == 1);
-    r.runner->lost = true;
     r.eng->close();
-    r.runner->lost = false;
     r.runner->events.clear();
     r.runner->live.clear();
     r.eng = std::make_unique<engine::UnifiedServerEngine>(r.cfg);
@@ -606,7 +708,10 @@ int main() {
     prefixed_names_need_the_mark();
     prefixed_names_wait_for_the_mark();
     an_old_nova_bus_is_not_tried_again();
-    what_cannot_be_delivered_is_kept();
+    what_cannot_be_delivered_is_told();
+    a_strangers_that_cannot_be_kept_stays();
+    a_long_text_is_a_file_of_the_ais();
+    mail_waits_on_the_outside_bus();
     a_registry_that_fails_takes_nothing();
     hooks_only_its_own_ais();
     outside_names();

@@ -64,6 +64,7 @@ AppliedOnce == R!AppliedOnce
 RecordedAfterRelay == R!RecordedAfterRelay
 WatchedIsSending == R!WatchedIsSending
 RefusedStaysNotSent == R!RefusedStaysNotSent
+OnePerSender == R!OnePerSender
 \* The walk ends with the bus up and everything drained: every accepted message settled (relayed, unknown or not sent),
 \* every published one applied and acknowledged.
 Drained == l = Len(Trace) =>

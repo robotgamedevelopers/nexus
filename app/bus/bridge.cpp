@@ -8,8 +8,7 @@ namespace nexus::app::bus {
 
 namespace {
 
-constexpr int kMaxCasRetries = 16;
-constexpr std::string_view kMagic = "NXBRIDGE3";
+constexpr std::string_view kMagic = "NXOUTBOX1";
 // How an attempt ended unknown, when its transport did not say (v1's words for each, src/server/bus_relay.cpp).
 constexpr std::string_view kCutHow = "it was cut before its answer";
 constexpr std::string_view kStoppedHow = "the server stopped while it ran";
@@ -58,15 +57,6 @@ private:
     std::size_t at_ = 0;
 };
 
-// The store's own failures: the message is not at fault, so it is not acknowledged and comes again.
-bool store_failure(const std::string& code) {
-    // A store that failed, or may have (row 3.8): never acknowledged, or the message is in neither bus.
-    if (code == kStoreFailed || code == kStoreUncertain) return true;
-    return code == "cas_conflict" || code == "cas_exhausted" || code == "store_io" || code == "corrupt_store" ||
-           code == "read_only" || code == "no_home" || code == "no_keyed_store" ||
-           code == "message_id_unavailable" || code == "message_id_collision";
-}
-
 bool settled(const OutboxEntry& e) {
     return e.stage == OutboxStage::Relayed ||
            ((e.stage == OutboxStage::Unknown || e.stage == OutboxStage::NotSent) && e.told);
@@ -93,58 +83,59 @@ void drop_text(OutboxEntry& e) {
 
 }  // namespace
 
-std::string encode_bridge_state(const BridgeState& st) {
+std::string encode_outbox_entry(const OutboxEntry& e) {
     std::string out(kMagic);
-    put_u64(out, static_cast<std::uint64_t>(st.entries.size()));
-    for (const auto& kv : st.entries) {
-        const OutboxEntry& e = kv.second;
-        put_str(out, e.mail.key);
-        put_str(out, e.mail.endpoint);
-        put_str(out, e.mail.from_ai);
-        put_str(out, e.mail.subject);
-        put_str(out, e.mail.body);
-        put_str(out, e.mail.reply_to);
-        put_u64(out, static_cast<std::uint64_t>(e.stage));
-        put_u64(out, e.accepted_at_ms);
-        put_u64(out, e.next_attempt_ms);
-        put_u64(out, e.settled_at_ms);
-        put_u64(out, e.told ? 1u : 0u);
-        put_str(out, e.detail);
-    }
+    put_str(out, e.mail.key);
+    put_str(out, e.mail.endpoint);
+    put_str(out, e.mail.from_ai);
+    put_str(out, e.mail.subject);
+    put_str(out, e.mail.body);
+    put_str(out, e.mail.reply_to);
+    put_str(out, e.detail);
+    put_u64(out, static_cast<std::uint64_t>(e.stage));
+    put_u64(out, e.accepted_at_ms);
+    put_u64(out, e.next_attempt_ms);
+    put_u64(out, e.settled_at_ms);
+    put_u64(out, e.order);
+    put_u64(out, e.told ? 1u : 0u);
     return out;
 }
 
-Status decode_bridge_state(std::string_view bytes, BridgeState& out) {
-    out = BridgeState{};
-    auto bad = [](const std::string& why) {
-        return Status::Refused("corrupt_store", "bridge record unreadable: " + why, "restore the store from backup");
+Status decode_outbox_entry(std::string_view bytes, OutboxEntry& out) {
+    out = OutboxEntry{};
+    const auto bad = [](const std::string& why) {
+        return Status::Refused("corrupt_store", "outbox record unreadable: " + why, "restore the store from backup");
     };
     Reader r(bytes);
-    if (!r.literal(kMagic)) return bad("not a bridge record");
-    std::uint64_t n = 0;
-    if (!r.u64(n)) return bad("truncated entry count");
-    for (std::uint64_t i = 0; i < n; ++i) {
-        OutboxEntry e;
-        std::uint64_t stage = 0, told = 0;
-        if (!r.str(e.mail.key) || !r.str(e.mail.endpoint) || !r.str(e.mail.from_ai) || !r.str(e.mail.subject) ||
-            !r.str(e.mail.body) || !r.str(e.mail.reply_to) || !r.u64(stage) || !r.u64(e.accepted_at_ms) ||
-            !r.u64(e.next_attempt_ms) || !r.u64(e.settled_at_ms) || !r.u64(told) ||
-            !r.str(e.detail)) {
-            return bad("truncated entry");
-        }
-        if (e.mail.key.empty()) return bad("entry without a key");
-        if (stage > static_cast<std::uint64_t>(OutboxStage::NotSent)) return bad("unknown stage");
-        if (told > 1) return bad("told is not a flag");
-        e.stage = static_cast<OutboxStage>(stage);
-        e.told = told == 1;
-        std::string key = e.mail.key;
-        if (!out.entries.emplace(std::move(key), std::move(e)).second) return bad("key twice");
+    if (!r.literal(kMagic)) return bad("not an outbox record");
+    OutboxEntry e;
+    std::uint64_t stage = 0, told = 0;
+    if (!r.str(e.mail.key) || !r.str(e.mail.endpoint) || !r.str(e.mail.from_ai) || !r.str(e.mail.subject) ||
+        !r.str(e.mail.body) || !r.str(e.mail.reply_to) || !r.str(e.detail) || !r.u64(stage) ||
+        !r.u64(e.accepted_at_ms) || !r.u64(e.next_attempt_ms) || !r.u64(e.settled_at_ms) || !r.u64(e.order) ||
+        !r.u64(told)) {
+        return bad("truncated");
     }
     if (!r.done()) return bad("trailing bytes");
+    if (e.mail.key.empty()) return bad("no key");
+    if (stage > static_cast<std::uint64_t>(OutboxStage::NotSent)) return bad("unknown stage");
+    if (told > 1) return bad("told is not a flag");
+    e.stage = static_cast<OutboxStage>(stage);
+    e.told = told == 1;
+    out = std::move(e);
     return Status::Ok();
 }
 
-OutsideBridge::OutsideBridge(StoreBackend& store, Apply apply, Tell tell, BridgeOptions opts)
+bool never_deliverable(std::string_view code) {
+    for (const std::string_view final : {"bad_bridge_stream", "missing_upstream_id", "missing_outside_id", "bad_sender",
+                                         "retired_address", "bad_utf8", "bad_subject", "body_too_long",
+                                         "secret_detected"}) {
+        if (code == final) return true;
+    }
+    return false;
+}
+
+OutsideBridge::OutsideBridge(OutboxStore& store, Apply apply, Tell tell, BridgeOptions opts)
     : store_(store), apply_(std::move(apply)), tell_(std::move(tell)), opts_(opts) {}
 
 void OutsideBridge::set_fault_for_test(BridgeFault fault) {
@@ -179,44 +170,87 @@ std::string OutsideBridge::not_sent_body(const OutboundMail& mail, std::string_v
 }
 
 Status OutsideBridge::load(BridgeState& out) const {
-    StoredState raw;
-    if (const Status ls = store_.load(raw); !ls.ok) return ls;
-    if (raw.encoded_bytes.empty()) {
-        out = BridgeState{};
-        return Status::Ok();
+    out = BridgeState{};
+    std::vector<std::string> keys;
+    if (const Status ks = store_.keys(keys); !ks.ok) return ks;
+    for (const std::string& key : keys) {
+        std::string bytes;
+        bool found = false;
+        if (const Status gs = store_.get(key, bytes, found); !gs.ok) return gs;
+        OutboxEntry e;
+        if (const Status ds = decode_outbox_entry(bytes, e); !ds.ok) return ds;
+        out.entries.emplace(key, std::move(e));
     }
-    return decode_bridge_state(raw.encoded_bytes, out);
+    return Status::Ok();
 }
 
-Status OutsideBridge::mutate(std::uint64_t now_ms, const std::function<Status(BridgeState&, bool&)>& fn) {
-    for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
-        StoredState raw;
-        if (const Status ls = store_.load(raw); !ls.ok) return ls;
-        BridgeState st;
-        if (!raw.encoded_bytes.empty()) {
-            if (const Status ds = decode_bridge_state(raw.encoded_bytes, st); !ds.ok) return ds;
+void OutsideBridge::open_locked() {
+    if (opened_) return;
+    std::vector<std::string> keys;
+    if (!store_.keys(keys).ok) return;  // asked again at the next call
+    opened_ = true;
+    for (const std::string& key : keys) {
+        OutboxEntry e;
+        if (!read_locked(key, e).ok) {
+            ++unreadable_;  // left as it is: it holds up no other
+            continue;
         }
-        bool changed = false;
-        if (const Status fs = fn(st, changed); !fs.ok) return fs;
-        // Settled keys past their time are forgotten (the record is rewritten whole on every change).
-        for (auto it = st.entries.begin(); it != st.entries.end();) {
-            const OutboxEntry& e = it->second;
-            if (settled(e) && now_ms > e.settled_at_ms && now_ms - e.settled_at_ms > opts_.settled_kept_ms) {
-                it = st.entries.erase(it);
-                changed = true;
-            } else {
-                ++it;
-            }
-        }
-        if (!changed) return Status::Ok();
-        StoredState next;
-        next.version = raw.version;
-        next.encoded_bytes = encode_bridge_state(st);
-        const Status cs = store_.commit(raw.version, next);
-        if (cs.ok) return Status::Ok();
-        if (cs.code != "cas_conflict") return cs;
+        place_locked(key, e);
+        if (e.order >= next_order_) next_order_ = e.order + 1;
     }
-    return Status::Refused("cas_exhausted", "bridge store commit conflicted across retries", "retry operation");
+}
+
+Status OutsideBridge::read_locked(const std::string& key, OutboxEntry& out) const {
+    std::string bytes;
+    bool found = false;
+    if (const Status gs = store_.get(key, bytes, found); !gs.ok) return gs;
+    if (!found) return Status::Refused("corrupt_store", "outbox record missing: " + key, "restore the store");
+    return decode_outbox_entry(bytes, out);
+}
+
+void OutsideBridge::unplace_locked(const std::string& key) {
+    const auto p = places_.find(key);
+    if (p == places_.end()) return;
+    if (const auto line = pending_.find(p->second.from_ai); line != pending_.end()) {
+        line->second.erase(p->second.order);
+        if (line->second.empty()) pending_.erase(line);
+    }
+    sending_.erase(key);
+    untold_.erase(key);
+    places_.erase(p);
+}
+
+void OutsideBridge::place_locked(const std::string& key, const OutboxEntry& e) {
+    unplace_locked(key);
+    places_[key] = Place{e.mail.from_ai, e.stage, e.next_attempt_ms, e.order, e.told};
+    if (e.stage == OutboxStage::Pending) pending_[e.mail.from_ai][e.order] = key;
+    if (e.stage == OutboxStage::Sending) sending_.insert(key);
+    if (to_tell(e)) untold_.insert(key);
+    if (settled(e)) settled_.insert({e.settled_at_ms, key});
+}
+
+Status OutsideBridge::write_locked(const std::string& key, const OutboxEntry& e) {
+    if (const Status ps = store_.put(key, encode_outbox_entry(e)); !ps.ok) return ps;
+    place_locked(key, e);
+    return Status::Ok();
+}
+
+void OutsideBridge::settle(OutboxEntry& e, OutboxStage stage, std::uint64_t now_ms, std::string detail) {
+    e.stage = stage;
+    e.settled_at_ms = now_ms;
+    e.told = false;
+    e.detail = std::move(detail);
+}
+
+void OutsideBridge::forget_old_locked(std::uint64_t now_ms) {
+    std::vector<std::string> old;
+    auto it = settled_.begin();
+    for (; it != settled_.end() && now_ms > it->first && now_ms - it->first > opts_.settled_kept_ms; ++it) {
+        old.push_back(it->second);
+    }
+    if (old.empty() || !store_.erase(old).ok) return;
+    settled_.erase(settled_.begin(), it);
+    for (const std::string& key : old) unplace_locked(key);
 }
 
 Status OutsideBridge::enqueue(const OutboundMail& mail, std::uint64_t now_ms, bool* duplicate) {
@@ -229,49 +263,55 @@ Status OutsideBridge::enqueue(const OutboundMail& mail, std::uint64_t now_ms, bo
                                "address an outside name");
     }
     std::lock_guard<std::mutex> lock(mu_);
-    bool dup = false;
-    const Status st = mutate(now_ms, [&](BridgeState& s, bool& changed) {
-        if (s.entries.count(mail.key) != 0) {
-            dup = true;
-            return Status::Ok();
-        }
-        OutboxEntry e;
-        e.mail = mail;
-        e.accepted_at_ms = now_ms;
-        e.next_attempt_ms = now_ms;
-        s.entries.emplace(mail.key, std::move(e));
-        changed = true;
+    open_locked();
+    if (!opened_) return Status::Refused("store_io", "the outbox could not be read", "try again");
+    forget_old_locked(now_ms);
+    if (places_.count(mail.key) != 0) {
+        if (duplicate != nullptr) *duplicate = true;
         return Status::Ok();
-    });
-    if (st.ok && duplicate != nullptr) *duplicate = dup;
-    return st;
+    }
+    OutboxEntry e;
+    e.mail = mail;
+    e.accepted_at_ms = now_ms;
+    e.next_attempt_ms = now_ms;
+    e.order = next_order_;
+    if (const Status ws = write_locked(mail.key, e); !ws.ok) return ws;
+    ++next_order_;
+    return Status::Ok();
 }
 
 std::vector<OutboundMail> OutsideBridge::take_due(std::uint64_t now_ms) {
     std::lock_guard<std::mutex> lock(mu_);
-    std::vector<OutboundMail> due;
-    const Status st = mutate(now_ms, [&](BridgeState& s, bool& changed) {
-        due.clear();
-        for (auto& kv : s.entries) {
-            OutboxEntry& e = kv.second;
-            if (e.stage != OutboxStage::Pending || e.next_attempt_ms > now_ms || in_flight_.count(kv.first) != 0) {
-                continue;
-            }
-            if (fault_ == BridgeFault::RecordBeforeRelay) {
-                // The reversed witness: the key recorded relayed before the transport has said anything.
-                e.stage = OutboxStage::Relayed;
-                e.settled_at_ms = now_ms;
-            } else {
-                // Marked sending in the store before the transport is handed it (v1 notes a nonce before its send).
-                e.stage = OutboxStage::Sending;
-            }
-            due.push_back(e.mail);
-            changed = true;
+    open_locked();
+    std::set<std::string> busy;
+    for (const std::string& key : in_flight_) {
+        if (const auto p = places_.find(key); p != places_.end()) busy.insert(p->second.from_ai);
+    }
+    std::vector<std::string> keys;
+    for (const auto& [ai, line] : pending_) {
+        if (fault_ != BridgeFault::AllAtOnce && busy.count(ai) != 0) continue;
+        for (const auto& [order, key] : line) {
+            (void)order;
+            if (places_.at(key).next_attempt_ms <= now_ms) keys.push_back(key);
+            if (fault_ != BridgeFault::AllAtOnce) break;  // its oldest alone
         }
-        return Status::Ok();
-    });
-    if (!st.ok) return {};
-    for (const auto& m : due) in_flight_.insert(m.key);
+    }
+    std::vector<OutboundMail> due;
+    for (const std::string& key : keys) {
+        OutboxEntry e;
+        if (!read_locked(key, e).ok) continue;
+        if (fault_ == BridgeFault::RecordBeforeRelay) {
+            // The reversed witness: the key recorded relayed before the transport has said anything.
+            e.stage = OutboxStage::Relayed;
+            e.settled_at_ms = now_ms;
+        } else {
+            // Marked sending in the store before the transport is handed it (v1 notes a nonce before its send).
+            e.stage = OutboxStage::Sending;
+        }
+        if (!write_locked(key, e).ok) continue;
+        in_flight_.insert(key);
+        due.push_back(std::move(e.mail));
+    }
     return due;
 }
 
@@ -281,89 +321,90 @@ Status OutsideBridge::finish(const std::string& key, RelayOutcome outcome, std::
         return Status::Refused("not_in_flight", "no attempt of this bridge relays '" + key + "'",
                                "an answer for an attempt this image did not start is not taken");
     }
-    return mutate(now_ms, [&](BridgeState& s, bool& changed) {
-        const auto p = s.entries.find(key);
-        if (p == s.entries.end() || p->second.stage != OutboxStage::Sending) return Status::Ok();
-        OutboxEntry& e = p->second;
-        switch (outcome) {
-            case RelayOutcome::Relayed:
-                // Only now, after the transport took it, is the key recorded as relayed.
-                e.stage = OutboxStage::Relayed;
-                e.settled_at_ms = now_ms;
-                e.detail = how;
-                drop_text(e);
+    const auto place = places_.find(key);
+    if (place == places_.end() || place->second.stage != OutboxStage::Sending) return Status::Ok();
+    OutboxEntry e;
+    if (const Status rs = read_locked(key, e); !rs.ok) return rs;
+    const auto again = [&] {
+        // A reversed witness: a message that was not sent, or may have been, made pending, and so sent again.
+        e.stage = OutboxStage::Pending;
+        e.next_attempt_ms = now_ms;
+    };
+    switch (outcome) {
+        case RelayOutcome::Relayed:
+            // Only now, after the transport took it, is the key recorded as relayed.
+            settle(e, OutboxStage::Relayed, now_ms, std::move(how));
+            drop_text(e);
+            break;
+        case RelayOutcome::Refused:
+        case RelayOutcome::NotStarted:
+            if (fault_ == BridgeFault::RefusedRequeued) {
+                again();
                 break;
-            case RelayOutcome::Refused:
-            case RelayOutcome::NotStarted:
-                if (fault_ == BridgeFault::RefusedRequeued) {
-                    // The reversed witness: a message that was not sent made pending, and so sent again.
-                    e.stage = OutboxStage::Pending;
-                    e.next_attempt_ms = now_ms;
-                    break;
-                }
-                // Not sent, by nova-bus's refusal or because the send could not start: never tried again (v1 never
-                // retries a send), and its sender is told why (tell).
-                e.stage = OutboxStage::NotSent;
-                e.settled_at_ms = now_ms;
-                e.told = false;
-                e.detail = outcome == RelayOutcome::NotStarted ? std::string(kNotStartedWords) : refused_words(how);
+            }
+            // Not sent, by nova-bus's refusal or because the send could not start: never tried again (v1 never
+            // retries a send), and its sender is told why (tell).
+            settle(e, OutboxStage::NotSent, now_ms,
+                   outcome == RelayOutcome::NotStarted ? std::string(kNotStartedWords) : refused_words(std::move(how)));
+            break;
+        case RelayOutcome::Unknown:
+            if (fault_ == BridgeFault::ResendUnknown) {
+                again();
                 break;
-            case RelayOutcome::Unknown:
-                if (fault_ == BridgeFault::ResendUnknown) {
-                    // The reversed witness: a message that may have been appended is sent again.
-                    e.stage = OutboxStage::Pending;
-                    e.next_attempt_ms = now_ms;
-                    break;
-                }
-                // It may or may not have been appended: never sent again, and its sender is told (tell).
-                e.stage = OutboxStage::Unknown;
-                e.settled_at_ms = now_ms;
-                e.told = false;
-                e.detail = how.empty() ? std::string(kCutHow) : how;
-                break;
-        }
-        changed = true;
-        return Status::Ok();
-    });
+            }
+            // It may or may not have been appended: never sent again, and its sender is told (tell).
+            settle(e, OutboxStage::Unknown, now_ms, how.empty() ? std::string(kCutHow) : std::move(how));
+            break;
+    }
+    return write_locked(key, e);
 }
 
 Status OutsideBridge::recover(std::uint64_t now_ms, RecoverCause cause) {
     std::lock_guard<std::mutex> lock(mu_);
-    return mutate(now_ms, [&](BridgeState& s, bool& changed) {
-        for (auto& kv : s.entries) {
-            OutboxEntry& e = kv.second;
-            // A message an attempt of this image still runs is that attempt's (the RecoverInFlight witness takes it).
-            if (e.stage != OutboxStage::Sending ||
-                (fault_ != BridgeFault::RecoverInFlight && in_flight_.count(kv.first) != 0)) {
-                continue;
-            }
+    open_locked();
+    if (!opened_) return Status::Refused("store_io", "the outbox could not be read", "try again");
+    Status first = Status::Ok();
+    const std::vector<std::string> keys(sending_.begin(), sending_.end());
+    for (const std::string& key : keys) {
+        // A message an attempt of this image still runs is that attempt's (the RecoverInFlight witness takes it).
+        if (fault_ != BridgeFault::RecoverInFlight && in_flight_.count(key) != 0) continue;
+        OutboxEntry e;
+        Status st = read_locked(key, e);
+        if (st.ok) {
             if (fault_ == BridgeFault::ResendUnknown) {
                 e.stage = OutboxStage::Pending;
                 e.next_attempt_ms = now_ms;
             } else {
-                e.stage = OutboxStage::Unknown;
-                e.settled_at_ms = now_ms;
-                e.told = false;
-                e.detail = std::string(cause == RecoverCause::Restart ? kStoppedHow : kNotSavedHow);
+                settle(e, OutboxStage::Unknown, now_ms,
+                       std::string(cause == RecoverCause::Restart ? kStoppedHow : kNotSavedHow));
             }
-            changed = true;
+            st = write_locked(key, e);
         }
-        return Status::Ok();
-    });
+        if (!st.ok && first.ok) first = st;  // the others are settled all the same
+    }
+    return first;
+}
+
+std::size_t OutsideBridge::unreadable() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return unreadable_;
 }
 
 std::size_t OutsideBridge::tell(std::uint64_t now_ms) {
-    std::vector<OutboxEntry> untold;
+    std::vector<std::string> keys;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        BridgeState st;
-        if (!tell_ || !load(st).ok) return 0;
-        for (const auto& kv : st.entries) {
-            if (to_tell(kv.second)) untold.push_back(kv.second);
-        }
+        open_locked();
+        if (!tell_) return 0;
+        keys.assign(untold_.begin(), untold_.end());
     }
     std::size_t told = 0;
-    for (const auto& e : untold) {
+    for (const std::string& key : keys) {
+        OutboxEntry e;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (!read_locked(key, e).ok || !to_tell(e)) continue;
+        }
         // Told first, then marked: a crash between the two tells it again, never not at all. A sender the bus no
         // longer has is marked told: there is no one to tell, and the key must still age out.
         const bool unknown = e.stage == OutboxStage::Unknown;
@@ -371,28 +412,24 @@ std::size_t OutsideBridge::tell(std::uint64_t now_ms) {
                                 unknown ? unknown_body(e.mail, e.detail) : not_sent_body(e.mail, e.detail));
         if (!ts.ok && ts.code != "unknown_ai") continue;
         std::lock_guard<std::mutex> lock(mu_);
-        const Status ms = mutate(now_ms, [&](BridgeState& s, bool& changed) {
-            const auto p = s.entries.find(e.mail.key);
-            if (p == s.entries.end() || !to_tell(p->second)) return Status::Ok();
-            p->second.told = true;
-            drop_text(p->second);
-            changed = true;
-            return Status::Ok();
-        });
-        if (ms.ok) ++told;
+        e.told = true;
+        drop_text(e);
+        if (write_locked(key, e).ok) ++told;
     }
+    std::lock_guard<std::mutex> lock(mu_);
+    forget_old_locked(now_ms);
     return told;
 }
 
 bool OutsideBridge::next_due(std::uint64_t& at_ms) const {
     std::lock_guard<std::mutex> lock(mu_);
-    BridgeState st;
-    if (!load(st).ok) return false;
     bool any = false;
-    for (const auto& kv : st.entries) {
-        if (kv.second.stage != OutboxStage::Pending) continue;
-        if (!any || kv.second.next_attempt_ms < at_ms) at_ms = kv.second.next_attempt_ms;
-        any = true;
+    for (const auto& line : pending_) {
+        for (const auto& waiting : line.second) {
+            const std::uint64_t at = places_.at(waiting.second).next_attempt_ms;
+            if (!any || at < at_ms) at_ms = at;
+            any = true;
+        }
     }
     return any;
 }
@@ -426,7 +463,8 @@ InboundResult OutsideBridge::receive(const InboundMail& mail) {
             case BridgeFault::RecordBeforeRelay:
             case BridgeFault::ResendUnknown:
             case BridgeFault::RecoverInFlight:
-            case BridgeFault::RefusedRequeued: key = inbound_key(mail.inbox, mail.outside_id); break;
+            case BridgeFault::RefusedRequeued:
+            case BridgeFault::AllAtOnce: key = inbound_key(mail.inbox, mail.outside_id); break;
         }
     }
     if (!apply_) {
@@ -434,7 +472,8 @@ InboundResult OutsideBridge::receive(const InboundMail& mail) {
         return res;
     }
     const SendReceipt rc =
-        apply_(BridgeReceiveRequest{mail.inbox, key, mail.from, mail.subject, mail.body, mail.reply_to});
+        apply_(BridgeReceiveRequest{mail.inbox, key, mail.from, mail.subject, mail.body, mail.reply_to, mail.file,
+                                    mail.file_bytes});
     if (rc.status.ok) {
         // receive_bridge answers a key it has already recorded with Ok and no message id.
         res.kind = rc.message_id.empty() ? InboundResult::Kind::Duplicate : InboundResult::Kind::Applied;
@@ -444,10 +483,8 @@ InboundResult OutsideBridge::receive(const InboundMail& mail) {
     res.status = rc.status;
     if (rc.status.code == "duplicate_upstream") {
         res.kind = InboundResult::Kind::Duplicate;
-    } else if (store_failure(rc.status.code)) {
-        res.kind = InboundResult::Kind::Retry;
     } else {
-        res.kind = InboundResult::Kind::Refused;
+        res.kind = never_deliverable(rc.status.code) ? InboundResult::Kind::Refused : InboundResult::Kind::Retry;
     }
     return res;
 }

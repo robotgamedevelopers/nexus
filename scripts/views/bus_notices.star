@@ -55,11 +55,12 @@ _OUTSIDE = {
     "invalid_envelope": "the pending message has an invalid envelope (its ids, its sender, or a subject over 1 MiB); correct the message on the bus",
     "roster_unreadable": "cannot read the message bus roster from the registry (%s); check the registry's address and password",
     "reader_not_started": "cannot start the registry reader for the message bus: %s",
-    "left_off_duty": "off duty; the message stays in its inbox and is delivered when it is back",
-    "left_stopped": "stopped by the person; the message stays in its inbox and is delivered once the person prompts it",
+    "left": "the message stays in its inbox for now: %s",
+    "not_kept": "a message this server does not show could not be kept, so it stays in its inbox: %s",
+    "not_placed": "a long message could not be put in a file for the AI, so it stays in its inbox: %s",
     "not_taken": "the message was not taken and stays in its inbox: %s",
-    "refused_for_good": "a message this server cannot deliver was kept in bus-filtered and not shown: %s",
-    "outbox_unreadable": "the messages waiting to be sent could not be read: %s",
+    "refused_for_good": "a message this server cannot deliver was kept in bus-kept, and its recipient told: %s",
+    "outbox_unreadable": "records of messages to be sent that could not be read, kept as they are: %s",
     "outbox_not_saved": "a send ended and its answer could not be saved: %s",
 }
 

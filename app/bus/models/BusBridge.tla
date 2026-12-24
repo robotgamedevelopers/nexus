@@ -49,6 +49,8 @@
 (*   recover_in_flight    recover settles a message whose attempt still  *)
 (*                        runs                                           *)
 (*   refused_requeued     a refused message is made pending, sent again  *)
+(*   all_at_once          every pending message of an AI is started at   *)
+(*                        once, not one after another                     *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -61,7 +63,7 @@ CONSTANTS Out,          \* outbound messages (v2 to the outside), by number
           Mode
 
 Modes == {"ok", "record_before_relay", "resend", "no_dedupe", "key_without_inbox", "recover_in_flight",
-          "refused_requeued"}
+          "refused_requeued", "all_at_once"}
 ASSUME Mode \in Modes
 ASSUME MaxCrashes \in Nat /\ MaxOutages \in Nat
 ASSUME \A m1, m2 \in InMsgs : (m1 # m2) => (InboxOf[m1] # InboxOf[m2] \/ IdOf[m1] # IdOf[m2])
@@ -145,12 +147,18 @@ AcceptAgain(o) ==
     /\ o \in accepted
     /\ UNCHANGED vars
 
-\* take_due: the due pending messages (any non-empty set of them: which are due is the backoff's choice) are marked
-\* sending in the store and each starts an attempt.
-CanStart(o) == outbox[o] = "pending" /\ attempt[o] = "idle"
+\* Who sends a message: every third is another AI's.
+Sender(o) == IF o % 3 = 0 THEN "b" ELSE "a"
+
+\* take_due: of each AI with no attempt running one pending message (any non-empty set of such: which is its oldest, and
+\* due, is the outbox's order) is marked sending in the store and starts an attempt.
+CanStart(o) ==
+    /\ outbox[o] = "pending" /\ attempt[o] = "idle"
+    /\ Mode = "all_at_once" \/ \A p \in Out : Sender(p) = Sender(o) => attempt[p] = "idle"
 StartSet(S) ==
     /\ S # {}
     /\ \A o \in S : CanStart(o)
+    /\ Mode = "all_at_once" \/ \A o, p \in S : Sender(o) = Sender(p) => o = p
     /\ attempt' = [o \in Out |-> IF o \in S THEN "started" ELSE attempt[o]]
     /\ outbox' = [o \in Out |-> IF o \in S THEN (IF Mode = "record_before_relay" THEN "relayed" ELSE "sending")
                                            ELSE outbox[o]]
@@ -319,6 +327,9 @@ RecordedAfterRelay == \A o \in Out : outbox[o] = "relayed" => outApplied[o] >= 1
 
 \* An attempt v2 watches has its message marked sending: nothing settles a message under a running attempt.
 WatchedIsSending == \A o \in Out : attempt[o] # "idle" => outbox[o] = "sending"
+
+\* An AI's sends go one after another.
+OnePerSender == \A o, p \in Out : (attempt[o] # "idle" /\ attempt[p] # "idle" /\ Sender(o) = Sender(p)) => o = p
 
 \* A refused message stays not sent: it is never retried.
 RefusedStaysNotSent == \A o \in refused : outbox[o] = "not_sent"

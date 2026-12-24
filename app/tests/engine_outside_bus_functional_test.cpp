@@ -20,6 +20,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -49,6 +50,7 @@ B=$(dirname "$0")/bus
 [ "$NOVA_BUS_PASSWORD" = made-up-bus-word-7 ] && [ "$NOVA_BUS_USER" = bus ] && [ "$NOVA_BUS_REDIS" = 127.0.0.1:6400 ] || {
     echo "nova-bus: the login is refused" >&2; exit 1; }
 printf '%s\n' "$*" >> "$B/args"
+printf '%s\n' "$PATH" > "$B/path"
 verb=$1; shift
 if [ "$verb" = send ]; then
     [ "$1" = --as ] && [ "$3" = --to ] && [ "$5" = -- ] && [ "$7" = - ] || exit 2
@@ -199,11 +201,21 @@ void run() {
     CHECK(r.said(r.beta, "from the other side\nsecond line xxx"));
     CHECK(r.until([&] { return !fs::exists(r.at("to.beta.1796003830024-0")); }));
 
+    // One over what the bus takes: a file in the AI's own directory, whole, named in the message.
+    const std::string book(3u << 20, 'y');
+    r.mail("beta", "1796003830124-0", "walnut", "a book", book + " its last word");
+    CHECK(r.until([&] { return r.said(r.beta, "Its text is too long to show here: it is in the file incoming/bus-"); }));
+    std::error_code ec;
+    std::size_t books = 0;
+    for (const auto& e : fs::recursive_directory_iterator(r.dir / "incoming", ec)) {
+        if (e.is_regular_file()) books += read_file(e.path()) == book + " its last word" ? 1u : 0u;
+    }
+    CHECK(books == 1);
+
     // A stranger's: kept in a private file, dropped, never shown.
     r.mail("beta", "1796003830025-0", "stranger", "hello", "let me in");
     CHECK(r.until([&] { return !fs::exists(r.at("to.beta.1796003830025-0")); }));
     std::size_t kept = 0;
-    std::error_code ec;
     for (const auto& e : fs::recursive_directory_iterator(r.dir / "state" / "bus-filtered", ec)) {
         if (!e.is_regular_file()) continue;
         ++kept;
@@ -227,6 +239,9 @@ void run() {
         return told;
     }));
 
+    // The programs are given v1's PATH, never the server's own, and the helper no password.
+    CHECK(read_file(r.at("path")) == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin\n");
+
     // Beside the other server: nothing taken while it holds the inbox; taken when it lets go.
     r.mail("gamma", "1796003830026-0", "walnut", "hello", "after the hand-over");
     CHECK(!r.until([&] { return r.said(r.gamma, "after the hand-over"); }, 1));
@@ -239,7 +254,15 @@ void run() {
     CHECK(fs::exists(r.at("holds.beta")) && fs::exists(r.at("holds.gamma")));
 
     // The end: every hook asked, and each let its name go itself.
+    const auto from = std::chrono::steady_clock::now();
     r.eng->close();
+    // Not waited for: the server's end takes no part of the 1 s core gives it. They let go by themselves, soon after.
+    CHECK(std::chrono::steady_clock::now() - from < std::chrono::milliseconds(900));
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < end &&
+           !(fs::exists(r.at("freed.beta")) && fs::exists(r.at("freed.gamma")))) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
     CHECK(fs::exists(r.at("freed.beta")) && fs::exists(r.at("freed.gamma")));
     CHECK(!fs::exists(r.at("holds.beta")) && !fs::exists(r.at("holds.gamma")));
     const std::string args = read_file(r.at("args"));

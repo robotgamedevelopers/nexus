@@ -141,7 +141,7 @@ int main(int argc, char** argv) {
 
     auto do_submit = [&](const std::string& ai, std::uint64_t c, const std::string& tool,
                          std::uint64_t started_ms, std::uint64_t deadline_ms,
-                         bool should_throw = false) -> std::uint64_t {
+                         bool should_throw = false, bool standing = false) -> std::uint64_t {
         const std::uint64_t expected_id = next_job + 1;
         const engine::AsyncConnectionTag tag{c, conn_gen[static_cast<std::size_t>(c)]};
         ext_group_alive[static_cast<std::size_t>(expected_id)] = true;
@@ -153,6 +153,7 @@ int main(int argc, char** argv) {
         spec.tool_name = tool;
         spec.started_at_ms = started_ms;
         spec.deadline_ms = deadline_ms;
+        spec.standing = standing;
         spec.work = [should_throw](const std::atomic<bool>&) -> std::string {
             if (should_throw) throw std::runtime_error("boom");
             return "finish";
@@ -178,7 +179,7 @@ int main(int argc, char** argv) {
         ext_group_alive[static_cast<std::size_t>(jid)] = after && after->state == engine::AsyncJobState::running;
         next_job = jid;
         drain_allowed = false;
-        emit("submit", ai, c, jid, tag.generation, "finish");
+        emit(standing ? "submit_standing" : "submit", ai, c, jid, tag.generation, "finish");
         return jid;
     };
 
@@ -369,6 +370,22 @@ int main(int argc, char** argv) {
     do_drain_check(44000, /*expect_allowed=*/false);
     do_deliver();
     do_drain_check(44000, /*expect_allowed=*/true);
+
+    // 1b. A standing job (an inbox hook) refuses no drain while it runs, and hides no other that does; its own completion
+    // is flushed as any other.
+    const auto js = do_submit("emma", 1, "nexus.bus.hook", 44000, 0, false, /*standing=*/true);
+    do_drain_check(45000, /*expect_allowed=*/true);
+    if (args.faulty == "standing-refuses") {
+        drain_allowed = false;  // What it would have said had the job counted: the negative check.
+        emit("drain_check", "emma", 1, 1, 1, "finish");
+    }
+    const auto jw = do_submit("emma", 1, "nexus_github", 45000, 90000);
+    do_drain_check(46000, /*expect_allowed=*/false);
+    do_worker_finish(jw);
+    do_deliver();
+    do_drain_check(47000, /*expect_allowed=*/true);
+    do_worker_finish(js);
+    do_deliver();
 
     // 2. Deadline expire while worker is still active -> drain refuses with "(stopping)" until worker finishes unwinding!
     const auto j2 = do_submit("emma", 1, "project_shell", 50000, 60000);

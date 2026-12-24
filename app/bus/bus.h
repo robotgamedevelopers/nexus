@@ -160,6 +160,15 @@ public:
     void set_outside_roster_fn(OutsideRosterFn fn);
     // Whether a message with this upstream id is committed already: a bridge delivery that need not be judged again.
     bool upstream_applied(const std::string& upstream_id) const;
+    // Why `ai_name` takes no mail from outside now, "" when it does: a reason its mail here would be held for (off duty,
+    // stopped, signed out, out of credits, the person's prompts ahead), or an earlier message from outside not yet given
+    // to it. The message then stays on the outside bus, as v1 (src/sync/hub.cpp deliverBus): at most one from outside
+    // ever waits here for an AI.
+    std::string outside_mail_waits(std::string_view ai_name) const;
+    // Tells the recipient of a message from outside that can never be given to it (never_deliverable): who sent it, its
+    // subject and size, and why. In one commit with the message's own key, so that it is told once and the message is
+    // then a duplicate.
+    Status tell_undeliverable(const BridgeReceiveRequest& req, std::uint64_t bytes, std::string_view code);
     void set_redactor(RedactorFn fn);
     // Friend notes (friends.cpp; presence.h FriendNotes; models/FriendPush.tla). The engine reads its drivers and gives
     // the reading here whenever friends_due says so; changed: something it reads changed since it last asked.
@@ -245,9 +254,12 @@ public:
 
 private:
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
-    // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own, and
-    // shown_head, when given, as the prompt's header (a message from the outside bus, by its own id and time).
-    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to, std::string_view shown_head = {});
+    // What the prompt of a message from the outside bus says in place of the request's own: the id it answers, its
+    // header (the outside bus's id and time), its sender's name alone, and the file its text is in.
+    struct Shown {
+        std::string reply_to, head, sender, note;
+    };
+    SendReceipt send_shown(const SendRequest& req, const Shown& shown);
     Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;

@@ -608,14 +608,15 @@ private:
     void load_committed_definitions();
     // The outside message bus (outside_bus_engine.cpp); all null with it off. In this order: the bus holds the runner,
     // which holds the walled runner.
-    std::unique_ptr<bus::StoreBackend> outside_store_;
+    std::unique_ptr<bus::OutboxStore> outside_store_;
     std::shared_ptr<OutsideRunner> outside_runner_;
     std::unique_ptr<OutsideBus> outside_bus_;
     std::set<std::string> outside_elsewhere_;  // the AIs whose place is another machine: not this server's to hook
     void open_outside_bus(const ConfiguredRoster& loaded, const std::string& host_name);
     std::size_t pump_outside_bus(bool tick);
-    // Before the jobs end: every hook is asked to go, so that the next server's claims its inbox at once; waited for.
+    // Before the jobs end: every hook is asked to go, and left to it.
     void release_outside_bus();
+    const drivers::SessionSnapshot* open_outside_tab(const std::string& sid) const;
     void log_outside_bus(const OutsideNotice& notice);
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;

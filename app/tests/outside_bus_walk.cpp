@@ -3,17 +3,18 @@
 // TLC to check against app/engine/models/OutsideBus.tla through OutsideBusTrace.tla.
 //
 // The walk plays what is outside the code: the outside bus (which gives the first message it still holds, and may lose
-// an acknowledgement), the registry's answers and failures, the AI going away and coming back, the programs' ends, and
-// a store that sometimes refuses a commit. After each step it writes what the code did and holds. No time passes but the
+// an acknowledgement), the registry's answers and failures, the AI going away and coming back, the hook's end, the
+// worker's steps (a file written or not), and a store that sometimes refuses a commit. After each step it writes what the code did and holds. No time passes but the
 // walk's own, no program runs.
 //
-// --faulty-KIND sets an OutsideFault (away, unasked, released, forget): each walk must then leave the model, which TLC
+// --faulty-KIND sets an OutsideFault (away, unasked, released, ackunkept): each walk must then leave the model, which TLC
 // reports as a deadlock.
 #include "app/bus/tests/walk.h"
 #include "app/engine/outside_bus.h"
 
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -25,10 +26,12 @@ using namespace nexus::app;
 using namespace nexus::app::engine;
 
 const char* kind_of(int m) {
-    switch (m % 5) {
-        case 0: return "nag";
+    switch (m % 7) {
         case 2: return "stranger";
-        case 3: return "sprint";
+        case 3: return "bad";
+        case 4: return "long";
+        case 5: return "nag";
+        case 6: return "sprint";
         default: return "ai";
     }
 }
@@ -55,12 +58,14 @@ public:
         if (g == generation && hook == "run") hook = "ending";
     }
     void kill_hook(std::uint64_t) override {}
-    void answer(std::uint64_t, std::uint64_t, OutsideReply reply) override {
+    void answer(std::uint64_t, std::uint64_t, bool take) override {
         ++answers;
-        last = reply == OutsideReply::Withhold ? "withhold" : reply == OutsideReply::Acknowledge ? "take" : "keep";
+        last = take ? "take" : "withhold";
     }
+    void keep(std::uint64_t, std::uint64_t number, bool) override { asked = number; }
+    void place(std::uint64_t, std::uint64_t number, const std::string&) override { asked = number; }
     Started start_send(const std::string& key, const bus::NovaBusSend&, const std::string&) override {
-        sending = key;
+        (void)key;
         return {true, {}};
     }
     Started start_query(std::uint64_t t) override {
@@ -72,13 +77,12 @@ public:
         out.swap(events);
         return out;
     }
-    bool running() const override { return hook != "none" || !sending.empty(); }
     std::string mark_problem() const override { return {}; }
     std::string helper_signature() const override { return {}; }
     std::string mark_signature() const override { return {}; }
 
-    std::string hook = "none", last = "none", sending, broken;
-    std::uint64_t generation = 0, ticket = 0;
+    std::string hook = "none", last = "none", broken;
+    std::uint64_t generation = 0, ticket = 0, asked = 0;
     int answers = 0;
     std::vector<OutsideEvent> events;
 };
@@ -92,7 +96,7 @@ int main(int argc, char** argv) {
     if (args.faulty == "away") fault = OutsideFault::ApplyWhileAway;
     else if (args.faulty == "unasked") fault = OutsideFault::ApplyUnasked;
     else if (args.faulty == "released") fault = OutsideFault::TakeAfterRelease;
-    else if (args.faulty == "forget") fault = OutsideFault::ForgetHooks;
+    else if (args.faulty == "ackunkept") fault = OutsideFault::AckUnkept;
     else if (!args.faulty.empty()) {
         std::fprintf(stderr, "unknown fault %s\n", args.faulty.c_str());
         return 2;
@@ -101,25 +105,35 @@ int main(int argc, char** argv) {
 
     int head = 1;
     bool away = false, store_fails = false, released = false;
-    std::set<int> applied, kept;
+    std::set<int> applied, kept, filed, told;
     std::string at = "ok";
-    int sends = 0, steps_took = 0, steps_kept = 0, steps_withheld = 0, failures = 0, away_applies = 0;
+    int took = 0, withheld = 0, failures = 0, unkept = 0, placed = 0, wrong = 0;
     std::uint64_t now = 0, deliveries = 0;
 
     Runner runner;
-    bus::MemoryStoreBackend store;
+    bus::MemoryOutboxStore store;
     OutsideBus* self = nullptr;
     OutsideBusHost host;
     host.local_ais = [] { return std::map<std::string, std::string>{{"ada", "codex"}}; };
-    host.takes_mail = [&](const std::string&, std::string& why) {
-        why = "stopped";
-        return !away;
+    host.mail_waits = [&](const std::string&) { return std::string(away ? "stopped" : ""); };
+    host.working_dir = [](const std::string&) { return std::string("/made/up"); };
+    host.applied = [&](const std::string& key) {
+        const int m = number_of(key.substr(key.rfind('#') + 1));
+        return applied.count(m) != 0 || told.count(m) != 0;
     };
-    host.applied = [&](const std::string& key) { return applied.count(number_of(key.substr(key.rfind('#') + 1))) != 0; };
+    host.tell_undeliverable = [&](const bus::BridgeReceiveRequest& req, std::uint64_t, const std::string&) {
+        if (store_fails) return bus::Status::Refused("store_failed", "the walk's store refused");
+        told.insert(number_of(req.upstream_id.substr(req.upstream_id.rfind('#') + 1)));
+        return bus::Status::Ok();
+    };
     host.apply = [&](const bus::BridgeReceiveRequest& req) {
         bus::SendReceipt rc;
         const int m = number_of(req.upstream_id.substr(req.upstream_id.rfind('#') + 1));
         if (applied.count(m) != 0) return rc;  // Ok with no message id: a duplicate
+        if (std::string(kind_of(m)) == "bad") {
+            rc.status = bus::Status::Refused("secret_detected", "made up");
+            return rc;
+        }
         if (store_fails) {
             rc.status = bus::Status::Refused("store_failed", "the walk's store refused");
             return rc;
@@ -128,7 +142,7 @@ int main(int argc, char** argv) {
         const bool asked = req.sender_name == "sprint" ||
                            (in.delivery_id == id_of(m) && in.completed >= in.delivery_required);
         at = released || runner.hook != "run" ? "released" : away ? "away" : !asked ? "unasked" : "ok";
-        if (at != "ok") ++away_applies;
+        if (at != "ok") ++wrong;
         applied.insert(m);
         rc.message_id = "nx-" + std::to_string(m);
         return rc;
@@ -146,28 +160,23 @@ int main(int argc, char** argv) {
         records.push_back(
             "[hook |-> \"" + runner.hook + "\", refused |-> " +
             walk::boolean(runner.hook != "none" && view && view->refused) + ", wire |-> " +
-            std::to_string(number_of(outside.waiting("ada"))) + ", head |-> " + std::to_string(head) + ", away |-> " +
-            walk::boolean(away) + ", addr |-> " + walk::boolean(outside.grants().addresses().count("ada") != 0) +
-            ", started |-> " + std::to_string(in.started) + ", done |-> " + std::to_string(in.completed) +
-            ", fl |-> " + walk::boolean(in.in_flight != 0) + ", dId |-> " + std::to_string(number_of(in.delivery_id)) +
+            std::to_string(number_of(outside.waiting("ada"))) + ", step |-> \"" + outside.waits_for("ada") +
+            "\", head |-> " + std::to_string(head) + ", away |-> " + walk::boolean(away) + ", addr |-> " +
+            walk::boolean(outside.grants().addresses().count("ada") != 0) + ", started |-> " +
+            std::to_string(in.started) + ", done |-> " + std::to_string(in.completed) + ", fl |-> " +
+            walk::boolean(in.in_flight != 0) + ", dId |-> " + std::to_string(number_of(in.delivery_id)) +
             ", dReq |-> " + std::to_string(in.delivery_required) + ", applied |-> " + set_lit(applied) +
-            ", kept |-> " + set_lit(kept) + ", last |-> \"" + runner.last + "\", at |-> \"" + at + "\", send |-> " +
-            walk::boolean(!runner.sending.empty()) + ", release |-> " + walk::boolean(released) + ", over |-> " +
-            walk::boolean(outside.released()) + "]");
+            ", kept |-> " + set_lit(kept) + ", filed |-> " + set_lit(filed) + ", told |-> " + set_lit(told) +
+            ", last |-> \"" + runner.last + "\", at |-> \"" + at + "\", release |-> " + walk::boolean(released) + "]");
     };
     // What the outside bus does with the answer the code gave, if it gave one.
-    const auto settle = [&](int before, int m) {
+    const auto settle = [&](int before) {
         if (runner.answers == before) return;
         if (runner.last == "withhold") {
-            ++steps_withheld;
+            ++withheld;
             return;
         }
-        if (runner.last == "keep") {
-            kept.insert(m);
-            ++steps_kept;
-        } else {
-            ++steps_took;
-        }
+        ++took;
         if (rnd.below(4) != 0) ++head;
     };
 
@@ -177,7 +186,7 @@ int main(int argc, char** argv) {
         const auto in = outside.grants().inspect("ada");
         const int before = runner.answers;
         store_fails = rnd.below(6) == 0;
-        switch (rnd.below(released ? 6 : 14)) {
+        switch (rnd.below(released ? 6 : 17)) {
             case 0: case 6: case 7: case 8: case 9: {  // Offer, OfferLate
                 const auto view = outside.hooks().view("ada");
                 const bool told = view && view->refused;
@@ -188,15 +197,17 @@ int main(int argc, char** argv) {
                 ev.generation = runner.generation;
                 ev.number = ++deliveries;
                 const std::string kind = kind_of(head);
-                ev.delivery.id = id_of(head);
-                ev.delivery.from = kind == "nag" || kind == "sprint" ? "sprint" : kind == "ai" ? "peer" : "stranger";
-                ev.delivery.subject = kind == "nag" ? "NUDGE" : "hello";
-                ev.delivery.body = "text";
+                bus::HookDelivery d;
+                d.id = id_of(head);
+                d.from = kind == "nag" || kind == "sprint" ? "sprint" : kind == "stranger" ? "stranger" : "peer";
+                d.subject = kind == "nag" ? "NUDGE" : "hello";
+                ev.in_file = kind == "long";
+                if (!ev.in_file) d.body = "text";
+                ev.delivery = std::make_shared<const bus::HookDelivery>(std::move(d));
                 ev.kept = kept.count(head) != 0;
-                const int m = head;
                 runner.events.push_back(ev);
                 (void)outside.pump(now);
-                settle(before, m);
+                settle(before);
                 break;
             }
             case 1: {  // QueryAnswers, QueryFails
@@ -208,10 +219,9 @@ int main(int argc, char** argv) {
                 ev.query.exit_code = rnd.below(5) == 0 ? 1 : 0;
                 if (ev.query.exit_code != 0) ++failures;
                 ev.query.out = "nexus-bus-roster-v1\nada\tcodex\t127.0.0.1:6379\npeer\tclaude\t\n";
-                const int m = head;
                 runner.events.push_back(ev);
                 (void)outside.pump(now);
-                settle(before, m);
+                settle(before);
                 break;
             }
             case 2: {  // HookEnds
@@ -232,37 +242,30 @@ int main(int argc, char** argv) {
                 if (!away && rnd.below(3) != 0) continue;
                 away = !away;
                 break;
-            case 4: {  // SendEnds
-                if (runner.sending.empty()) continue;
+            case 4: case 14: case 15: case 16: {  // StepEnds: the worker wrote the file, or could not
+                const std::string step = outside.waits_for("ada");
+                if (step != "kept" && step != "refused" && step != "placed") continue;
                 OutsideEvent ev;
-                ev.kind = OutsideEvent::Kind::SendEnded;
-                ev.key = std::exchange(runner.sending, {});
-                ev.send.launched = true;
-                ev.send.exit_code = static_cast<int>(rnd.below(2));
+                ev.kind = OutsideEvent::Kind::StepDone;
+                ev.inbox = "ada";
+                ev.generation = runner.generation;
+                ev.number = runner.asked;
+                ev.ok = rnd.below(4) != 0;
+                ev.text = ev.ok ? "incoming/made-up" : "no room";
+                if (!ev.ok) ++unkept;
+                if (ev.ok && step == "kept") kept.insert(head);
+                if (ev.ok && step == "refused") filed.insert(head);
+                if (ev.ok && step == "placed") ++placed;
                 runner.events.push_back(ev);
                 (void)outside.pump(now);
+                settle(before);
                 break;
             }
-            case 5: {  // SendStarts, Release
-                if (!released && static_cast<int>(records.size()) > args.steps - 30) {
-                    released = true;
-                    outside.release(now);
-                    break;
-                }
-                if (!runner.sending.empty()) continue;
-                bus::SendRequest req;
-                req.from_ai = "ada";
-                req.subject = "hello";
-                req.body = "text";
-                req.upstream_id = "s" + std::to_string(++sends);
-                if (!outside.relay("peer", req, now).ok) continue;
-                (void)outside.pump(now);
-                if (runner.sending.empty()) {
-                    std::fprintf(stderr, "a send that was taken was not started\n");
-                    return 1;
-                }
+            case 5:  // Release
+                if (released || static_cast<int>(records.size()) <= args.steps - 30) continue;
+                released = true;
+                outside.release(now);
                 break;
-            }
             default:  // Tick: past every wait of the code's
                 now += 31000;
                 outside.tick(now);
@@ -274,11 +277,13 @@ int main(int argc, char** argv) {
         }
         record();
     }
-    // Every kind of answer was given, so the trace exercises each path of the code; a faulty walk did its fault.
-    if (args.faulty.empty() ? (steps_took == 0 || steps_kept == 0 || steps_withheld == 0 || failures == 0 || sends == 0)
-                            : (fault != OutsideFault::ForgetHooks && away_applies == 0)) {
-        std::fprintf(stderr, "the walk missed a step kind: took %d kept %d withheld %d failures %d sends %d faults %d\n",
-                     steps_took, steps_kept, steps_withheld, failures, sends, away_applies);
+    // Every kind of answer and step was met, so the trace exercises each path of the code; a faulty walk did its fault.
+    if (args.faulty.empty() ? (took == 0 || kept.empty() || told.empty() || placed == 0 || unkept == 0 || withheld == 0 ||
+                               failures == 0 || !released)
+                            : (fault == OutsideFault::AckUnkept ? unkept == 0 : wrong == 0)) {
+        std::fprintf(stderr, "the walk missed a step kind: took %d kept %zu told %zu placed %d unkept %d withheld %d "
+                             "failures %d wrong %d\n",
+                     took, kept.size(), told.size(), placed, unkept, withheld, failures, wrong);
         return 1;
     }
     return walk::write(args.out, "OutsideBusTraceData", records, "TraceMax == 1000000\n") ? 0 : 1;

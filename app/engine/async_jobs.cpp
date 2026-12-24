@@ -414,7 +414,8 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     // One that holds a descriptor needs a slot first (descriptor_slots.h).
     const bool holds = with_work && spec.holds_descriptor;
     const bool waits = holds && !descriptor_slots_.has_room();
-    Room& room = room_of(spec.reserved_room);
+    const std::size_t room_at = spec.server_room ? 2 : spec.reserved_room ? 1 : 0;
+    Room& room = room_of(room_at);
     const bool start_now = with_work && !waits && room.queue.empty() && room.busy_workers < max_workers_;
     if (start_now) {
         if (Status ws = ensure_thread_for_start_locked(); !ws.ok()) return ws;
@@ -422,7 +423,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
 
     auto rec = std::make_shared<JobRecord>();
     rec->job_id = ++next_job_id_;
-    rec->reserved_room = spec.reserved_room;
+    rec->room = room_at;
     rec->standing = spec.standing;
     rec->ai_key = key;
     rec->ai_name = std::move(spec.ai_name);
@@ -477,7 +478,7 @@ void AsyncJobCoordinator::release_slot_locked(JobRecord& rec) {
     if (it == waiting_work_.end()) return;  // never: a job leaves both together
     it->second.rec->waiting = false;
     it->second.rec->holds_slot = true;
-    room_of(it->second.rec->reserved_room).queue.push_back(std::move(it->second));
+    room_of(it->second.rec->room).queue.push_back(std::move(it->second));
     waiting_work_.erase(it);
 }
 
@@ -486,7 +487,7 @@ void AsyncJobCoordinator::release_slot_locked(JobRecord& rec) {
 void AsyncJobCoordinator::release_worker_locked(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one) {
     if (!rec || !rec->worker_active) return;
     rec->worker_active = false;
-    Room& room = room_of(rec->reserved_room);
+    Room& room = room_of(rec->room);
     if (room.busy_workers > 0) --room.busy_workers;
     if (rec->state != AsyncJobState::running && !rec->on_reply) {
         retired_order_.push_back(rec->job_id);
@@ -1008,7 +1009,7 @@ void AsyncJobCoordinator::shutdown() {
         for (auto& wi : ready_) {
             if (wi.rec && wi.rec->worker_active) {
                 wi.rec->worker_active = false;
-                Room& room = room_of(wi.rec->reserved_room);
+                Room& room = room_of(wi.rec->room);
                 if (room.busy_workers > 0) --room.busy_workers;
             }
             dropped.push_back(std::move(wi));

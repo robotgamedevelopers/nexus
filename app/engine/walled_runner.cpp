@@ -743,6 +743,7 @@ public:
         sopts.inherit_environment = false;
         sopts.environment = spawn_env;
         sopts.directory = prepared.working_directory;
+        sopts.defer_reap = prepared.leave_at_cancel;
         sopts.handles.push_back({STDIN_FILENO, null_h.get()});
         // A broker run's key file (row 1.12 part 5): the sealed memfd, at the descriptor its argv names.
         if (prepared.key_fd >= 3 && prepared.key_parent_fd >= 0) {
@@ -804,8 +805,14 @@ public:
             }
         };
 
-        if (callbacks.register_live_cancel && !callbacks.register_live_cancel(kill_slot_group)) {
-            kill_slot_group();
+        const auto ask_slot_to_end = [slot]() {
+            std::lock_guard<std::mutex> lk(slot->mu);
+            if (slot->spawned && slot->proc.running()) (void)slot->proc.soft_terminate();
+        };
+        AsyncJobSpec::CancelFn at_cancel = kill_slot_group;
+        if (prepared.leave_at_cancel) at_cancel = ask_slot_to_end;
+        if (callbacks.register_live_cancel && !callbacks.register_live_cancel(at_cancel)) {
+            at_cancel();
         }
 
         auto drain_pipe = [&](core::platform::Handle& h, WalledStreamKind kind) {
@@ -860,16 +867,26 @@ public:
         for (;;) {
             drain_pipe(out_read, WalledStreamKind::Stdout);
             drain_pipe(err_read, WalledStreamKind::Stderr);
-            if (callbacks.on_pass && callbacks.on_pass() && !asked_to_end) {
+            const ServerAsk ask = callbacks.on_pass ? callbacks.on_pass() : ServerAsk::Nothing;
+            if (ask == ServerAsk::Kill) {
+                kill_slot_group();
+            } else if (ask == ServerAsk::End && !asked_to_end) {
                 asked_to_end = true;
-                std::lock_guard<std::mutex> lk(slot->mu);
-                if (slot->proc.running()) (void)slot->proc.soft_terminate();
+                ask_slot_to_end();
             }
 
             const std::uint64_t cur_ms = read_clock();
             const bool canceled = cancel_requested.load(std::memory_order_acquire);
             const bool expired = (deadline_ms > 0 && cur_ms >= deadline_ms);
 
+            if (canceled && prepared.leave_at_cancel) {
+                // Asked to end, and left: its pipes close as this returns, and it is reaped when it has ended.
+                out.cancelled = true;
+                ask_slot_to_end();
+                std::lock_guard<std::mutex> lk(slot->mu);
+                slot->proc.abandon_unreaped();
+                return Status{};
+            }
             if (canceled) {
                 out.cancelled = true;
                 kill_slot_group();
@@ -1459,7 +1476,8 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         return Status{};
     };
 
-    if (req.mode != WalledRunMode::ServerHelper && (!req.server_stdin.empty() || req.server_pass || req.standing)) {
+    if (req.mode != WalledRunMode::ServerHelper &&
+        (!req.server_stdin.empty() || req.server_pass || req.standing || req.leave_at_cancel)) {
         return Status{Code::invalid, 0, "walled runner refused: a standing program is a ServerHelper run only"};
     }
     if (req.mode != WalledRunMode::BrokerOwned &&
@@ -1621,8 +1639,22 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
             out_prepared.unwalled = true;
             out_prepared.argv.push_back(helper_bin);
             out_prepared.argv.insert(out_prepared.argv.end(), req.argv.begin(), req.argv.end());
-            out_prepared.base_environment = build_scrubbed_unwalled_env(req.server_env);
+            // v1's environment for them (`env -i`): the login's home, a fixed PATH, what the engine gives, and where
+            // the run's directory is.
+            if (std::string home; core::platform::environment_value("HOME", home) && !home.empty() && !has_nul(home)) {
+                set_or_replace_env(out_prepared.base_environment, "HOME", home);
+            }
+            set_or_replace_env(out_prepared.base_environment, "PATH", kServerHelperPath);
+            for (const std::string& kv : req.server_env) {
+                const std::size_t eq = kv.find('=');
+                if (eq == std::string::npos || eq == 0 || has_nul(kv)) continue;
+                const std::string_view name = std::string_view(kv).substr(0, eq);
+                if (name != "PATH" && !is_forbidden_untrusted_env_name(name)) {
+                    set_or_replace_env(out_prepared.base_environment, name, std::string_view(kv).substr(eq + 1));
+                }
+            }
             set_or_replace_env(out_prepared.base_environment, "NEXUS_RUN_DIR", scratch);
+            out_prepared.leave_at_cancel = req.leave_at_cancel;
             out_prepared.working_directory = scratch;
             out_prepared.scratch_dir = scratch;
             if (!req.server_stdin.empty()) out_prepared.stdin_file = scratch + "/stdin";
@@ -1881,6 +1913,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.session_id = resolved_session_id;
     spec.conn = req.conn;
     spec.standing = req.standing;
+    spec.server_room = req.mode == WalledRunMode::ServerHelper;
     if (!req.tool_name.empty()) {
         spec.tool_name = std::move(req.tool_name);
     } else if (req.mode == WalledRunMode::PinnedHelper && !req.helper_name.empty()) {

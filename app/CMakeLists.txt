@@ -342,6 +342,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/outside_bus_engine.cpp
         engine/outside_bus_runner.h
         engine/outside_bus_runner.cpp
+        engine/outside_bus_port.h
+        engine/outside_bus_port.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/roster_settings.h
@@ -861,6 +863,20 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_outside_bus_walk PRIVATE ${app_warnings})
         if(MSVC)
             target_compile_definitions(app_engine_outside_bus_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(NOT WIN32)
+            # The hand-over of its mail (engine/outside_bus_port.h) over real files, for engine/models/HookHandover.tla,
+            # and its tests.
+            add_executable(app_engine_outside_handover_walk tests/outside_handover_walk.cpp)
+            target_link_libraries(app_engine_outside_handover_walk PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_outside_handover_walk PRIVATE ${app_warnings})
+            add_executable(app_engine_outside_port_test tests/outside_bus_port_test.cpp)
+            target_link_libraries(app_engine_outside_port_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_outside_port_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_outside_port_test)
+            add_test(NAME app_engine_outside_port_test COMMAND app_engine_outside_port_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_outside_port_test)
+            set_tests_properties(app_engine_outside_port_test PROPERTIES LABELS unit TIMEOUT 60)
         endif()
         # The outside message bus in the running engine (engine/outside_bus.h, row 6.1), with a fake runner.
         add_executable(app_engine_outside_bus_test tests/engine_outside_bus_test.cpp)
@@ -1565,20 +1581,48 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY Proper NODEADLOCK)
             engine_tlc(app_engine_tlc_outside_bus_released OutsideBus witnesses/WOutsideBusReleased.cfg
                        invariant PROPERTY Proper NODEADLOCK)
-            engine_tlc(app_engine_tlc_outside_bus_forget OutsideBus witnesses/WOutsideBusForget.cfg
-                       invariant PROPERTY OverMeansEnded NODEADLOCK)
+            engine_tlc(app_engine_tlc_outside_bus_ackunkept OutsideBus witnesses/WOutsideBusAckUnkept.cfg
+                       invariant PROPERTY NothingLost NODEADLOCK)
             foreach(seed 1 2 3 4)
                 engine_tlc(app_engine_tlc_outside_bus_trace_${seed} OutsideBusTrace OutsideBusTrace.cfg pass
                            WALK app_engine_outside_bus_walk DATA OutsideBusTraceData SEED ${seed} STEPS 400)
             endforeach()
-            foreach(fault away unasked released forget)
+            foreach(fault away unasked released ackunkept)
                 engine_tlc(app_engine_tlc_outside_bus_trace_faulty_${fault} OutsideBusTrace OutsideBusTrace.cfg deadlock
                            WALK app_engine_outside_bus_walk DATA OutsideBusTraceData SEED 1 STEPS 400 FAULTY ${fault})
             endforeach()
+            # What the bridge's helper, the hook's worker and the loop do with one message (HookHandover.tla), and the walk
+            # of the real HookPort over real files, its helper played by the walk.
+            if(NOT WIN32)
+                engine_tlc(app_engine_tlc_outside_handover HookHandover HookHandover.cfg pass NODEADLOCK)
+                engine_tlc(app_engine_tlc_outside_handover_readpart HookHandover witnesses/WHookHandoverReadPart.cfg
+                           invariant PROPERTY NothingHalfGiven NODEADLOCK)
+                engine_tlc(app_engine_tlc_outside_handover_answeratonce HookHandover
+                           witnesses/WHookHandoverAnswerAtOnce.cfg invariant PROPERTY YesOnlyWhenTaken NODEADLOCK)
+                engine_tlc(app_engine_tlc_outside_handover_keepunkept HookHandover
+                           witnesses/WHookHandoverKeepUnkept.cfg invariant PROPERTY KeptIsOnDisk NODEADLOCK)
+                foreach(seed 1 2 3)
+                    engine_tlc(app_engine_tlc_outside_handover_trace_${seed} HookHandoverTrace HookHandoverTrace.cfg pass
+                               WALK app_engine_outside_handover_walk DATA HookHandoverTraceData SEED ${seed} STEPS 300)
+                endforeach()
+                foreach(fault readpart answeratonce keepunkept)
+                    engine_tlc(app_engine_tlc_outside_handover_trace_faulty_${fault} HookHandoverTrace
+                               HookHandoverTrace.cfg deadlock
+                               WALK app_engine_outside_handover_walk DATA HookHandoverTraceData SEED 1 STEPS 300
+                               FAULTY ${fault})
+                endforeach()
+            endif()
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg
                        invariant PROPERTY AtMostOneReplyPerRequest NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_drain_cuts_work EngineAsyncJobs witnesses/WEngineAsyncDrainCutsWork.cfg
+                       invariant PROPERTY DrainNeverCutsRunningWork NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_standing_refuses_drain EngineAsyncJobs
+                       witnesses/WEngineAsyncStandingRefusesDrain.cfg action PROPERTY StandingRefusesNoDrain NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_trace_standing_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY standing-refuses)
             engine_tlc(app_engine_tlc_async_group_alive EngineAsyncJobs witnesses/WEngineAsyncGroupLeftAlive.cfg
                        invariant PROPERTY NoGroupAliveWhenTerminal NODEADLOCK)
             engine_tlc(app_engine_tlc_async_reused_conn EngineAsyncJobs witnesses/WEngineAsyncReusedConnId.cfg

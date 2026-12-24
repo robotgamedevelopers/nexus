@@ -156,7 +156,7 @@ public:
             std::ifstream f(prepared.stdin_file, std::ios::binary);
             last_stdin.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         }
-        if (callbacks.on_pass) asked_to_end = callbacks.on_pass();
+        if (callbacks.on_pass) asked_to_end = callbacks.on_pass() == ServerAsk::End;
 
         if (killed || cancel_requested.load() || next_script.hold_until_cancelled) {
             out.cancelled = true;
@@ -1381,7 +1381,7 @@ void test_server_helper_is_the_servers_alone() {
     req.server_pass = [&](const std::string& dir) {
         scratch = dir;
         CHECK_TRUE(fs::is_directory(dir));
-        return true;
+        return ServerAsk::End;
     };
     req.standing = true;
     got.reset();

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace nexus::app::bus {
 
@@ -54,6 +55,9 @@ public:
     bool ended() const { return ended_; }
     // Whole once ended().
     const HookDelivery& delivery() const { return msg_; }
+    HookDelivery take() { return std::move(msg_); }
+    // The part of the body decoded so far, taken out: a long one is written away as it comes, never held whole.
+    std::string take_body() { return std::exchange(msg_.body, {}); }
 
 private:
     HookDelivery msg_;
