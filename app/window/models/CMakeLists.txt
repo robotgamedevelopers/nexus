@@ -117,6 +117,7 @@ app_window_tlc(app_window_tlc_items_stack AppTranscriptItems witnesses/WItemsSta
 app_window_tlc(app_window_tlc_items_noshift AppTranscriptItems witnesses/WItemsNoShift.cfg invariant PROPERTY HeldNames)
 app_window_tlc(app_window_tlc_items_nouncut AppTranscriptItems witnesses/WItemsNoUncut.cfg invariant PROPERTY PiecesWhole)
 app_window_tlc(app_window_tlc_items_notrim AppTranscriptItems witnesses/WItemsNoTrim.cfg invariant PROPERTY HeldNames)
+app_window_tlc(app_window_tlc_items_regive AppTranscriptItems witnesses/WItemsRegive.cfg invariant PROPERTY PiecesWhole)
 foreach(seed 1 2 3 4)
     app_window_tlc(app_window_tlc_items_trace_${seed} AppTranscriptItemsTrace AppTranscriptItemsTrace.cfg pass
                    WALK app_window_transcript_items_walk DATA AppTranscriptItemsTraceData SEED ${seed} STEPS 400)

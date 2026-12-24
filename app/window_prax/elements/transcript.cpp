@@ -256,7 +256,7 @@ private:
         std::vector<window::EntrySign> signs;    // the entries as they were grouped
         // `below`: past every item, in what is drawn under them (a reply still growing, a bubble being sent): `seq` is the
         // number the next entry has, `into` how far under the items.
-        struct At { std::uint64_t seq; float into; bool below = false; };
+        struct At { std::uint64_t seq; float into; bool below = false, at_end = false; };
         std::optional<At> at;                    // where the view stood at the last layout: the entry at its top, and how far in
         bool flush = false;                      // it was taller than its page at the last layout
         bool stood_again = false;                // it was moved there since the last round
@@ -551,6 +551,10 @@ void Transcript::stand_again(std::uint64_t session, Held& held, const Entries& n
     items.group(source, &held.shown(!spec_.hide));
     if (held.at->below && found == held.signs.end() && !held.signs.empty()) {
         motion_->stand(session, items.end(source, kept_->inset) + held.at->into);
+    } else if (held.at->below && held.at->at_end) {
+        // The reply that was growing there closed too, and its pieces are guesses until they are laid out: the view goes on
+        // from its end, which is exact.
+        motion_->follow_end(session);
     } else {
         motion_->stand(session, items.offset_of(source, anchor, kept_->inset));
     }
@@ -632,7 +636,8 @@ void Transcript::laid_out(Frame& f) {
         } else if (growing_ != nullptr || !held_->signs.empty()) {
             const std::uint64_t next = held_->signs.empty() ? 1 : held_->signs.back().seq + 1;
             held_->at = Held::At{growing_ != nullptr ? std::max(growing_->entry_seq, next) : next,
-                                 *offset - items().end(source(), kept_->inset), true};
+                                 *offset - items().end(source(), kept_->inset), true,
+                                 !motion_->scrolled(spec_.session)};
         }
     }
 }
