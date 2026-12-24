@@ -23,6 +23,7 @@
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/tab_start.h"
 #include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
@@ -218,6 +219,8 @@ struct ConfiguredRoster {
     std::vector<std::string> account_names;
     // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
     migration::V1Registry registry;
+    std::map<std::string, std::string> provider_of;  // each account's provider
+    std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -632,6 +635,9 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
+    LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
+    core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
+                                              bool cold_start);
     std::vector<std::string> roster_account_names_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,

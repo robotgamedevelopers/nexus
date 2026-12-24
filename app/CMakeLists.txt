@@ -319,6 +319,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/roster_selection.h
         engine/roster_settings.h
         engine/roster_settings.cpp
+        engine/tab_start.cpp
         engine/session_facts.h
         engine/session_facts.cpp
         engine/ai_checks.h
@@ -1669,6 +1670,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_roster_settings_unit_test COMMAND app_engine_roster_settings_unit_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_settings_unit_test)
         set_tests_properties(app_engine_roster_settings_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_tab_start_unit_test tests/tab_start_unit_test.cpp)
+        target_link_libraries(app_engine_tab_start_unit_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_tab_start_unit_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_tab_start_unit_test COMMAND app_engine_tab_start_unit_test)
+        set_tests_properties(app_engine_tab_start_unit_test PROPERTIES LABELS unit TIMEOUT 60)
         add_executable(app_engine_roster_settings_test tests/engine_roster_settings_test.cpp)
         target_link_libraries(app_engine_roster_settings_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_roster_settings_test PRIVATE
@@ -1676,13 +1682,16 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_roster_settings_test PRIVATE ${app_warnings})
         # Each mode in its own working directory: the scratch state, homes and old homes are made there, never in
         # the login's temporary directories (where v1 refuses an old home).
-        foreach(roster_mode IN ITEMS settings acp_model keep_out_wall startup_text committed_definition
+        foreach(roster_mode IN ITEMS settings every_tab acp_model keep_out_wall startup_text committed_definition
                                    committed_first_start committed_restart committed_refused)
             file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_${roster_mode}_test)
         endforeach()
         add_test(NAME app_engine_roster_settings_test COMMAND app_engine_roster_settings_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_settings_test)
         set_tests_properties(app_engine_roster_settings_test PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME app_engine_roster_every_tab_test COMMAND app_engine_roster_settings_test every-tab
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_every_tab_test)
+        set_tests_properties(app_engine_roster_every_tab_test PROPERTIES LABELS functional TIMEOUT 60)
         # The open part of the row, pinned exactly (Grok and Antigravity not given the session's model, after row 2.3).
         add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_acp_model_test)

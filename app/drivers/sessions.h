@@ -54,6 +54,9 @@ struct SessionConfig {
     std::string binary;
     std::string account_home;
     std::string project_dir;
+    // The AI's instance (ais.json) the session belongs to, when it is not its default one: the engine takes its
+    // directory from there at each open.
+    std::string instance;
     std::string memory_dir;
     // ais.json's "memory": false (v1's --no-memory, src/server/home.cpp addMemory): no memory directory, and the
     // harness's own memory is turned off too (Claude's autoMemoryEnabled, Codex's memories, Grok's GROK_MEMORY).
@@ -294,6 +297,10 @@ public:
     // Whether an AI is admin: the server's authority, asked by ai_name at every start (the engine answers from the
     // vault's seat registry, SeatRecord::is_admin). With none set, every AI is non-admin, so walled or refused.
     using AdminAuthority = std::function<bool(const std::string& ai_name)>;
+    // Why a session's driver may not start with what the server's files say now, or empty: asked at each start, before
+    // anything is written or spawned (app/engine/tab_start.h).
+    using StartRefusal = std::function<std::string(const SessionConfig& cfg)>;
+    void set_start_refusal(StartRefusal fn) { start_refusal_ = std::move(fn); }
     void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
     bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
 
@@ -340,6 +347,9 @@ public:
                                 std::uint64_t now_ms = 0);
     std::int64_t driver_pid(const std::string& session_id) const;
     std::set<std::string> seats_with_live_processes() const;
+    // Every session of `ai_name` on `harness`, closed ones too, starts its next conversation afresh: the harness's home
+    // it was held in is no longer the AI's. Refused while one of them runs.
+    Status forget_conversations(const std::string& ai_name, Harness harness);
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
@@ -805,6 +815,8 @@ private:
     // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
     HookLaunchNumbers hook_launch_numbers_;
     AdminAuthority admin_authority_;
+    StartRefusal start_refusal_;
+    bool start_refused(const SessionConfig& cfg) const { return start_refusal_ && !start_refusal_(cfg).empty(); }
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     LiveSession live_session_;
