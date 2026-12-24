@@ -23,6 +23,9 @@ public:
         ++tries;
         return refuse ? Status::failed("spawn refused") : inner_.spawn(spec, fds, out);
     }
+    Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) override {
+        return inner_.adopt(state, out);
+    }
 
 private:
     MockProcessHost& inner_;

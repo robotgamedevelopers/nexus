@@ -9251,9 +9251,8 @@ void test_terminal_notice_order_and_no_prompt_replay() {
     {
         const auto* snap = mgr2->session("7");
         CHECK(snap != nullptr);
-        CHECK(snap->last_turn_errored);
-        CHECK(snap->last_error_code == "other");
-        CHECK(snap->last_error_message.find("fixture-cli-died") != std::string::npos);
+        // A new server shows nothing failed now (v1 keeps the mark in memory); what was said stays in the session.
+        CHECK(!snap->last_turn_errored && snap->last_error_code.empty() && snap->last_error_message.empty());
         CHECK(has_prompt(*snap, "window-prompt-7"));
         CHECK(notices(*snap, "fixture-cli-died") == 1);
     }
