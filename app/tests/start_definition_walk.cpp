@@ -92,6 +92,7 @@ int main(int argc, char** argv) {
     int extra = 0;
     std::uint64_t now = 1000;
     bool restarting = false;
+    bool handed_over = false;  // by the step before
     auto snap = [&]() -> const drv::SessionSnapshot& { return *mgr->session("s1"); };
     auto emit = [&](const char* op) {
         const Wait w = mgr->definition_wait("s1");
@@ -130,7 +131,11 @@ int main(int argc, char** argv) {
             emit("take");
             continue;
         }
-        switch (rnd.below(23)) {
+        // The rare path on purpose: a driver up before its conversation's first prompt is often handed over, then prompted.
+        unsigned pick = rnd.below(23);
+        if (!told && snap().driver_alive && snap().open_turn == 0 && rnd.below(2) == 0) pick = handed_over ? 0 : 17;
+        handed_over = false;
+        switch (pick) {
             case 0:
             case 1:
             case 2:
@@ -210,6 +215,7 @@ int main(int argc, char** argv) {
                 if (!snap().driver_alive || snap().open_turn != 0) break;
                 std::map<std::string, drv::HandoverProcessState> live;
                 if (!mgr->detach_session_for_handover("s1", live["s1"]).is_ok() || !open(live)) return 1;
+                handed_over = true;
                 emit("handover");
                 break;
             }
