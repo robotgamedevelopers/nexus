@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/broker/status_tools.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/bus_set_aside_notice.h"
@@ -4331,6 +4332,85 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
     return reply;
 }
 
+
+#ifndef NEXUS_ENGINE_VERSION_STR
+#define NEXUS_ENGINE_VERSION_STR ""
+#endif
+#ifndef NEXUS_ENGINE_COMMIT_STR
+#define NEXUS_ENGINE_COMMIT_STR ""
+#endif
+
+void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller) const {
+    broker::SessionReadout session;
+    if (drivers_) {
+        bool saw = false;
+        bool native = false;
+        for (const std::string& id : drivers_->session_ids()) {
+            const drivers::SessionSnapshot* snap = drivers_->session(id);
+            if (snap == nullptr || snap->config.ai_name != caller.ai_name) continue;
+            if (!saw) {
+                // First driver session whose AI matches. Not the caller tab.
+                saw = true;
+                session.present = true;
+                session.harness = std::string(drivers::harness_name(snap->config.harness));
+                session.subagent_labels = snap->child_labels;
+                session.child_count = snap->child_count;
+                if (snap->config.harness == drivers::Harness::Antigravity) session.subagent_limit = -1;
+                else session.subagent_limit = static_cast<std::int64_t>(snap->config.max_subagents);
+            }
+            if (snap->config.native_bus_sender) native = true;
+            if (!session.has_meter && snap->meter.has_value()) {
+                session.has_meter = true;
+                const drivers::SessionMeter& m = *snap->meter;
+                if (m.context_used) session.meter.context_used = static_cast<std::int64_t>(*m.context_used);
+                if (m.context_window) session.meter.context_window = static_cast<std::int64_t>(*m.context_window);
+                if (m.tokens) {
+                    session.meter.has_tokens = true;
+                    session.meter.tokens_in = m.tokens->input;
+                    session.meter.tokens_out = m.tokens->output;
+                    session.meter.cached_read = m.tokens->cached_read.value_or(0);
+                    session.meter.cached_write = m.tokens->cached_write.value_or(0);
+                }
+                if (m.cost_usd) session.meter.cost_usd = *m.cost_usd;
+                for (const drivers::MeterQuota& q : m.quota) {
+                    broker::SessionMeterSnapshot::QuotaRow row;
+                    row.minutes = static_cast<int>(q.minutes);
+                    row.model = q.model;
+                    row.used_percent = q.used_percent;
+                    session.meter.quota.push_back(std::move(row));
+                }
+            }
+        }
+        session.native_bus_sender = native;
+    }
+    // The RPC has no originating tab. These figures are the first tab for this AI.
+    bool bus_failed = false;
+    std::string bus_failure;
+    const bool bus_present = bus_ != nullptr;
+    broker::WaitingMail mail;
+    if (bus_present) {
+        const std::uint64_t now = bus_clock_ ? bus_clock_->now_ms() : 0;
+        const bus::Status loaded =
+            bus_->waiting_mail_for_ai(caller.ai_name, now, mail.waiting, mail.in_driver, mail.oldest_minutes);
+        if (!loaded.ok) {
+            bus_failed = true;
+            mail = {};
+            if (!loaded.message.empty()) bus_failure = loaded.message;
+            else if (!loaded.code.empty()) bus_failure = loaded.code;
+            else bus_failure = "the bus is not answering";
+        }
+    }
+    std::vector<std::string> clients;
+    if (server_sync_) clients = server_sync_->connected_client_ids();
+    const std::string version_str = NEXUS_ENGINE_VERSION_STR;
+    const std::string commit_str = NEXUS_ENGINE_COMMIT_STR;
+    const std::string version = version_str.empty() ? std::string("missing") : version_str;
+    const std::string commit = commit_str.empty() ? std::string("missing") : commit_str;
+    const broker::RunningStatus status = broker::assemble_running_status(
+        version, "missing", commit, session, bus_present, mail, clients, bus_failed, std::move(bus_failure));
+    broker::apply_running_status(caller, status);
+}
+
 std::string UnifiedServerEngine::handle_rpc_async(
     const std::string& caller_ai, std::string_view request_json,
     AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
@@ -4404,9 +4484,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(
     // Standard JSON-RPC 2.0 ("jsonrpc": "2.0") -> route to A7 McpServer unless it's a Game Starlark tool!
     if (obj.count("jsonrpc")) {
         const std::string method = (obj.count("method") && obj.at("method").as_string()) ? *obj.at("method").as_string() : "";
+        std::string rpc_tool;
         if (method == "tools/call" && obj.count("params") && obj.at("params").is_object()) {
             const auto& params = *obj.at("params").as_object();
             const std::string tool_name = (params.count("name") && params.at("name").as_string()) ? *params.at("name").as_string() : "";
+            rpc_tool = tool_name;
             const std::string args_str = params.count("arguments") ? dump_jv(params.at("arguments")) : "{}";
             if (tool_name == "nexus_game_call" && params.count("arguments") && params.at("arguments").is_object()) {
                 const std::string rpc_id = [&]() -> std::string {
@@ -4458,6 +4540,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             ~RestoreConn() { slot = prev; }
         } restore_conn{active_async_conn_, active_async_conn_};
         active_async_conn_ = conn;
+        if (rpc_tool == "nexus_health" || rpc_tool == "nexus_version") fill_caller_from_server(caller);
         return broker_->handle_json(caller, request_json, std::move(on_reply));
     }
 

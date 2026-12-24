@@ -1,6 +1,6 @@
 # v1 parity fixture: ws-tools (nexus_sprint, nexus_tools, nexus_go_cache_clean)
 
-What v1 (main `01058c7a`, v1.0.73) does for the three passthrough tools, as data: each case is a tool call, the exact
+What v1 (tag v1.0.80, `6f6b54693`) does for the three passthrough tools, as data: each case is a tool call, the exact
 result an AI gets (`isError` and text), and every program the call runs (its argv and the environment names that
 matter). The behaviour test that drives v2's MCP surface with these cases is
 `tests/behaviour/v1-parity/ws-tools/v1_parity_ws_tools_test.cpp`.
@@ -17,10 +17,10 @@ host `bench-1`, a fixed clock time. Nothing is secret, and nothing remote or liv
 | `expected/*.txt` | exact answers too long for `cases.json` (nexus_tools help, catalog, plays, show, schema) |
 | `stubs/` | the stub binaries: `nova-sprint`, `nova-go-cache-clean`, `nexus-sandbox`, `python3.13`, and `stub-log.sh` |
 | `build_fixture.py` | how `cases.json`, `schemas.json` and `expected/` were made from v1's source (no build) |
-| `validate_v1.py` | checks every case against v1's own helpers built from `01058c7a`, run on the stubs |
+| `validate_v1.py` | checks every case against v1's own helpers built from `6f6b54693` (v1.0.80), run on the stubs |
 
 Rebuild: `python3 -I build_fixture.py <nexus checkout>`. Check against v1: build `tools/sprint`, `tools/toolkit` and
-`tools/nova` of `01058c7a` (`go build -o <dir>/nexus-sprint` and so on), then `python3 -I validate_v1.py <dir>`.
+`tools/nova` of `6f6b54693` (`go build -o <dir>/nexus-sprint` and so on), then `python3 -I validate_v1.py <dir>`.
 
 ## A case
 
@@ -52,7 +52,7 @@ answers `unexpected call` with exit 99. The layout is v1's release tree:
 | `<release>/bin/nexus-sandbox` | `check` passes, `probe` fails (exit 3) | `tools/toolkit/main.go:94-107` (beside nexus-tools) |
 | `<release>/drivers/fleet/python/bin/python3.13` | ansible-playbook `--version` and `--list-tasks`; the play `seat` fails (exit 4) | `tools/toolkit/fleet.go:15-57` |
 
-## What v1 does, and where (main `01058c7a`)
+## What v1 does, and where (v1.0.80 `6f6b54693`)
 
 The reference driver is the Claude driver (`drivers/claude/src`); the RPC driver (`drivers/rpc/nexus_rpc`) frames the
 same way (`sprint_tool.py`, `tool_helper.py:63-67`, `nova_tool.py:94-99`).

@@ -1,5 +1,6 @@
 // nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "app/broker/toolkit.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
 #include "app/broker/registry_tool.h"
@@ -1221,6 +1222,9 @@ BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_vi
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
                                      const std::vector<std::string>& inherited_env) {
+    if (tool_name == "nexus_tools") {
+        return handle_toolkit(caller, args, policy, dir);
+    }
     if (tool_name == "nexus_config") {
         // Only the legacy friend watch (also the default) uses the host bridge.
         const auto* requested = args.find("action");
@@ -1291,15 +1295,7 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     std::vector<std::string> cli_argv;
     bool writes = false;
 
-    if (tool_name == "nexus_tools") {
-        PolicyQuery pq{caller, "nexus_tools", action.empty() ? "help" : action, "nova-tools", false, args};
-        const PolicyDecision dec = policy.evaluate(pq);
-        if (!dec.allowed) return make_refusal(action, "nova-tools", dec.capability, dec.domain, {}, dec.reason);
-        return make_ok(action.empty() ? "help" : action, "nova-tools", dec.capability, dec.domain, {},
-                       "HostNovaBridge active: nova-bus, nova-cairn, nova-config, nova-fleet, nova-go-cache-clean, "
-                       "nova-reserve, nova-roadmap, nova-sandbox, nova-secrets, nova-sprint (server-pinned --as " +
-                       caller.ai_name + ")");
-    } else if (tool_name == "nexus_bus_send") {
+    if (tool_name == "nexus_bus_send") {
         bin_name = "nova-bus";
         writes = true;
         std::vector<std::string> recipients;

@@ -36,6 +36,11 @@ struct SessionMeterSnapshot {
 struct HealthSnapshot {
     // Each time the AI's tools dropped and came back on this host: (cause, outcome), oldest first.
     std::vector<std::pair<std::string, std::string>> drops;
+    // False when this snapshot did not measure drops. The report then says the tools reading is missing
+    // instead of "Tools: up". Default true so a v1 case with an empty list still reads as up.
+    bool drops_measured = true;
+    // Server fill used the first driver tab for this AI, not the caller's tab (row 1.3 carries that).
+    bool first_tab_figures = false;
     // The bus: query = the server's answer to a pending query (bus_text, bus_error); native, sender or none when there
     // is no query to ask (v1 HealthBus).
     enum class BusKind { query, native, sender, none };

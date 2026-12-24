@@ -375,6 +375,7 @@ private:
     std::string server_guid_;
     [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json,
                                                AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+    void fill_caller_from_server(broker::CallerContext& caller) const;
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;

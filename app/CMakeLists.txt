@@ -77,6 +77,8 @@ add_library(nexus_app_broker STATIC
     broker/social_services.cpp
     broker/status_tools.h
     broker/status_tools.cpp
+    broker/toolkit.h
+    broker/toolkit.cpp
     broker/timer_tools.h
     broker/timer_tools.cpp
     broker/ui_tool.h
@@ -91,6 +93,23 @@ add_library(nexus_app_broker STATIC
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
+set(nexus_toolkit_assets_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tools/toolkit/assets")
+if(NOT EXISTS "${nexus_toolkit_assets_dir}/ports.json"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/help.json"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/plays.txt"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/schema.sql"
+   OR NOT IS_DIRECTORY "${nexus_toolkit_assets_dir}/fleet")
+    message(FATAL_ERROR "toolkit assets missing under ${nexus_toolkit_assets_dir}")
+endif()
+file(GLOB_RECURSE nexus_toolkit_asset_files CONFIGURE_DEPENDS "${nexus_toolkit_assets_dir}/*")
+set(nexus_toolkit_embedded_cpp "${CMAKE_CURRENT_BINARY_DIR}/toolkit_assets_gen.cpp")
+add_custom_command(
+    OUTPUT "${nexus_toolkit_embedded_cpp}"
+    COMMAND ${CMAKE_COMMAND} -DASSETS=${nexus_toolkit_assets_dir} -DOUT=${nexus_toolkit_embedded_cpp}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/broker/embed_toolkit.cmake
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/broker/embed_toolkit.cmake ${nexus_toolkit_asset_files}
+    VERBATIM)
+target_sources(nexus_app_broker PRIVATE "${nexus_toolkit_embedded_cpp}")
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
 target_compile_definitions(nexus_application PRIVATE
@@ -260,6 +279,31 @@ if(NEXUS_UNIFIED_ENGINE)
     if(NEXUS_APP_TESTS)
         target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
     endif()
+    # v2 reports project nexus_v2 VERSION 2.0.0. Any other project leaves the version empty,
+    # and the server says that field is missing. The commit is HEAD at configure time.
+    set(nexus_engine_version "")
+    if(CMAKE_PROJECT_NAME STREQUAL "nexus_v2")
+        set(nexus_engine_version "${CMAKE_PROJECT_VERSION}")
+    endif()
+    set(nexus_engine_commit "")
+    find_package(Git QUIET)
+    if(GIT_EXECUTABLE)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}/.." rev-parse HEAD
+            OUTPUT_VARIABLE nexus_engine_commit
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE nexus_engine_commit_rc)
+        if(NOT nexus_engine_commit_rc EQUAL 0)
+            set(nexus_engine_commit "")
+        endif()
+    endif()
+    if(NOT nexus_engine_commit MATCHES "^[0-9a-fA-F]+$")
+        set(nexus_engine_commit "")
+    endif()
+    target_compile_definitions(nexus_app_engine PRIVATE
+        NEXUS_ENGINE_VERSION_STR="${nexus_engine_version}"
+        NEXUS_ENGINE_COMMIT_STR="${nexus_engine_commit}")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(nexus_app_engine PRIVATE
             NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Builds the ws-tools v1-parity fixture (cases.json, schemas.json, expected/*) from v1's source at main 01058c7a.
+"""Builds the ws-tools v1-parity fixture (cases.json, schemas.json, expected/*) from v1's source at v1.0.80 (`6f6b54693`).
 
-    python3 -I build_fixture.py <nexus checkout> [<commit, default 01058c7a>]
+    python3 -I build_fixture.py <nexus checkout> [<commit, default 6f6b54693>]
 
 Nothing is compiled and nothing live is called: the toolkit's answers are v1's embedded assets
 (tools/toolkit/assets at the commit, read with `git show`) put through the same formatting as tools/toolkit/{main,help,
@@ -16,7 +16,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = sys.argv[1] if len(sys.argv) > 1 else None
-COMMIT = sys.argv[2] if len(sys.argv) > 2 else "01058c7a"
+COMMIT = sys.argv[2] if len(sys.argv) > 2 else "6f6b54693"
 if not REPO:
     sys.exit("usage: build_fixture.py <nexus checkout> [<commit>]")
 

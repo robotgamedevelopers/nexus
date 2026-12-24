@@ -1351,6 +1351,15 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
 }
 
 bool ServerSync::has_client(const std::string& id) const { std::lock_guard<std::mutex> g(mu_); return clients_.count(id) > 0; }
+std::vector<std::string> ServerSync::connected_client_ids() const {
+    std::lock_guard<std::mutex> g(mu_);
+    std::vector<std::string> ids;
+    ids.reserve(live_client_to_conn_.size());
+    for (const auto& [id, conn] : live_client_to_conn_) {
+        if (!id.empty() && conn != 0) ids.push_back(id);
+    }
+    return ids;
+}
 std::uint64_t ServerSync::client_stream_seq(const std::string& id) const {
     std::lock_guard<std::mutex> g(mu_);
     auto it = clients_.find(id);
