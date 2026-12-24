@@ -82,7 +82,7 @@ Submit ==
             /\ IF phase = "none" THEN Started ELSE UNCHANGED <<phase, checked>>
     /\ held' = FALSE
 
-\* A ready driver's process ends by itself (handle_driver_crash): its turn is cut, what waits stays, and nothing starts
+\* A ready driver's process ends by itself (poll_session's closing path): its turn is cut, what waits stays, and nothing starts
 \* until the next prompt. One that cut a turn leaves the driver down; an idle one just went.
 Exit ==
     /\ phase = "ready"

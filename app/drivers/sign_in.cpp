@@ -1,6 +1,7 @@
 // A refused login on the server (roadmap row 2.5, t-sp-sign-in), as v1.0.80 holds it:
 //   - a driver's NoCredential holds its session (v1 supervisor.cpp:1428-1442: held_, signInHeld_): nothing but the
-//     person's prompt or the login landing opens a turn of it. Its driver is left running: v1 ends it, but v2 cannot
+//     person's prompt or the login landing opens a turn of it. Its driver is left running, unless it failed its own
+//     account check (below): v1 ends it, but v2 cannot
 //     yet start a driver for another AI's message (row 2.6), so an ended one would strand the mail the sign-in
 //     releases. No turn opens on it all the same: it was started with the old login, so the next turn ends it and
 //     starts a fresh one (end_refused_driver); so for every driver of the account older than the refusal, but one
@@ -125,6 +126,10 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
 }
 
 Status DriverSessionManager::end_unchecked_driver(Runtime& rt, const proto::Error& why, bool had_turn) {
+    if (rt.restart_pending) {
+        // A /restart waited for this driver's turn, which is over now: it ends the driver and starts the next, checked anew.
+        return restart_step(rt, rt.snap.config.session_id, last_now_ms_, ProcessExit{}, false);
+    }
     if (rt.proc) (void)rt.proc->terminate(true);
     reset_dead_driver(rt);
     rt.codex_boot_reaping = rt.proc != nullptr;     // whichever harness it is: a new driver waits for the old one's end

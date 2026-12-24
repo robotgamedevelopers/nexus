@@ -901,8 +901,14 @@ void rpc_turn(Rig& r, Harness h, Answers answers) {
     r.host.respond = [h, answers](const std::string& method, std::uint64_t id) -> std::vector<std::string> {
         if (auto it = answers.find(method); it != answers.end()) {
             std::string line = it->second(id);
-            if (line.empty()) return {};
-            return {std::move(line)};
+            // One answer, and what follows it in the same read, a line each.
+            std::vector<std::string> out;
+            for (std::size_t at = 0; at < line.size();) {
+                const std::size_t end = std::min(line.find('\n', at), line.size());
+                out.push_back(line.substr(at, end - at));
+                at = end + 1;
+            }
+            return out;
         }
         if (method == "initialize") {
             if (h == Harness::Codex || h == Harness::Muse) return {rpc_result(id, R"({"userAgent":"fixture"})")};
@@ -1233,6 +1239,17 @@ void codex_account_kinds() {
 // driver.py:518-529 (account/read waits its answer up to 45 s, then TimeoutError: "harness", :1888-1898). v2 bounds
 // each step of the Codex boot at 30 s (sessions.cpp kCodexBootStepTimeoutMs, as initialize and the thread): no answer
 // fails the boot with the login kept and the prompt queued.
+void codex_account_read_never_answered() {
+    Rig r;
+    rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t) { return std::string(); }}});
+    CHECK(r.host.wrote("\"account/read\"") == 1);
+    r.poll("v1", 1004 + 29'000);
+    CHECK(r.s("v1").last_error_code.empty());
+    CHECK(r.s("v1").queue.size() == 1);
+    r.poll("v1", 1004 + 31'000);
+    codex_boot_failed_keeping_the_login(r, "account check timed out");
+}
+
 // A check that fails ends the driver it was made on: the prompts after it, one that waited and one given later, go only to
 // a driver that passed its own (v1 raises before each prompt).
 void failed_check_ends_the_driver() {
@@ -1247,8 +1264,9 @@ void failed_check_ends_the_driver() {
         CHECK(r.s("v1").last_turn_errored && !r.s("v1").sign_in_held && !r.s("v1").driver_alive);
         CHECK(r.host.wrote("\"" + method + "\"") == 1);
         good = true;
-        const std::uint64_t turn = r.person("v1", "again", 2000);
-        for (std::uint64_t t = 2001; t < 2006; ++t) r.poll("v1", t);
+        // A minute later: the new driver's check has its own 45 s, whatever became of the old one's.
+        const std::uint64_t turn = r.person("v1", "again", 62'000);
+        for (std::uint64_t t = 62'001; t < 62'006; ++t) r.poll("v1", t);
         CHECK(turn != 0 || r.s("v1").open_turn != 0);
         CHECK(r.host.wrote("\"" + method + "\"") == 2);     // the new driver is checked by itself
         CHECK(r.s("v1").driver_alive && r.s("v1").open_turn != 0);
@@ -1270,15 +1288,31 @@ void account_check_never_answered() {
     }
 }
 
-void codex_account_read_never_answered() {
+// A /restart that waits for the turn is done by the check that ends it, and is over then: it never cuts a later turn.
+void restart_waits_for_an_unanswered_check() {
     Rig r;
-    rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t) { return std::string(); }}});
-    CHECK(r.host.wrote("\"account/read\"") == 1);
-    r.poll("v1", 1004 + 29'000);
-    CHECK(r.s("v1").last_error_code.empty());
-    CHECK(r.s("v1").queue.size() == 1);
-    r.poll("v1", 1004 + 31'000);
-    codex_boot_failed_keeping_the_login(r, "account check timed out");
+    rpc_turn(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t) { return std::string(); }}});
+    REQUIRE(r.s("v1").open_turn != 0);
+    const std::int64_t old = r.pid("v1");
+    REQUIRE(r.mgr->restart_driver("v1", true, 45'500).is_ok());
+    r.poll("v1", 1004 + 46'000);
+    CHECK(r.s("v1").open_turn == 0 && r.pid("v1") != old && r.s("v1").driver_alive);   // the restart's own new driver
+    (void)r.person("v1", "after", 48'000);
+    for (std::uint64_t t = 48'001; t < 48'004; ++t) r.poll("v1", t);
+    const std::uint64_t turn = r.s("v1").open_turn;
+    CHECK(turn != 0);
+    r.poll("v1", 90'000);       // long past the restart's own deadline, and inside the new check's
+    CHECK(r.s("v1").open_turn == turn);
+}
+
+// What a refused driver wrote after its check is nobody's: no child of it is counted on a session with no driver.
+void nothing_is_read_after_a_failed_check() {
+    Rig r;
+    rpc_turn(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t id) {
+                 return rpc_result(id, R"({"subscription_tier":"Basic"})") + "\n" +
+                        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"vend-1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","kind":"subagent","title":"late","status":"in_progress"}}})";
+             }}});
+    CHECK(!r.s("v1").driver_alive && r.s("v1").child_count == 0 && r.s("v1").last_turn_errored);
 }
 
 // driver.py:541-542 (only the answer with the request's own id is its answer; v1 fails the turn on another). v2 reads
@@ -1512,6 +1546,8 @@ const Case kCases[] = {
     {"grok_billing_answers", grok_billing_answers},
     {"failed_check_ends_the_driver", failed_check_ends_the_driver},
     {"account_check_never_answered", account_check_never_answered},
+    {"restart_waits_for_an_unanswered_check", restart_waits_for_an_unanswered_check},
+    {"nothing_is_read_after_a_failed_check", nothing_is_read_after_a_failed_check},
 };
 
 } // namespace

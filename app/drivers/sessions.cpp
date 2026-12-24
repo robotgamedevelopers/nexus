@@ -1231,7 +1231,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
-    if (!reap_failed_codex_boot(rt)) return Status::refused("Codex driver is still stopping. Retry after it exits.");
+    if (!reap_failed_codex_boot(rt)) return Status::refused("The driver is still stopping. Retry after it exits.");
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     const auto decision = launch_key(rt.snap.config, admin);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
@@ -2736,6 +2736,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, ln, now_ms);
             if (!bs.is_ok()) return bs;
+            if (!rt.proc || rt.codex_boot_reaping) return Status::ok();  // its account was refused: it was ended
             continue;
         }
         std::vector<proto::DriverMessage> evs;
@@ -2758,6 +2759,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
         }
+        // Its account check failed and it was ended (end_unchecked_driver): nothing it wrote after is read.
+        if (!rt.proc || rt.codex_boot_reaping) return Status::ok();
         // The turn's end may have opened the next on a fresh driver (end_refused_driver): what the old one wrote after
         // it, and its exit, are none of the new one's.
         if (rt.proc && !same_process()) return Status::ok();
@@ -2925,6 +2928,8 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.stopped_for_oversized_line = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
+    rt.account_check = 0;   // the next driver's checks count their own time, by the same ids
+    rt.account_check_since_ms = 0;
     rt.refused_login = false;
     seal_growing_internal(rt, false);
     rt.snap.driver_alive = false;

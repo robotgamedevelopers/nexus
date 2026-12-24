@@ -455,12 +455,12 @@ private:
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
     // sign_in.cpp: Codex's account/read answered during its boot: signed in opens the thread; NoCredential ends the
     // driver and holds the session for its login; any other failure fails the boot with the login kept.
+    Status codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms);
     // sign_in.cpp: a Muse or Grok driver whose account check failed is ended, as a failed Codex boot is: the next prompt
     // starts a fresh one, which is checked again. Its failed turn was closed first (apply_driver_message).
     Status end_unchecked_driver(Runtime& rt, const proto::Error& why, bool had_turn);
     // The check's deadline: true when it has passed, and the driver was ended.
     bool account_check_overdue(Runtime& rt, std::uint64_t now_ms);
-    Status codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
