@@ -6,6 +6,7 @@
 #include "chrome.h"
 #include "client_lock.h"
 #include "codec.h"
+#include "pressed_prompts.h"
 #include "secret_dialog.h"
 #include "terminal_audio.h"
 #include "transcript.h"
@@ -242,6 +243,9 @@ public:
     void clear_account_credits(std::string_view account);
 
     KnightRiderBar& cursor_for_session(std::uint64_t session_id);
+    // The prompts the person sent that the state heard does not hold yet (pressed_prompts.h): while there is one, the AI
+    // is shown at work, never stopped.
+    PressedPrompts& pressed_for_session(std::uint64_t session_id) { return pressed_[session_id]; }
     TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
     const TerminalTabView* find_terminal_for_tab(std::uint64_t tab_id) const noexcept;
     DraftState& draft_for_session(std::uint64_t session_id);
@@ -299,6 +303,7 @@ private:
     std::uint32_t prompt_drag_widget_ = kInvalidNode;
 
     std::map<std::uint64_t, KnightRiderBar> cursors_;
+    std::map<std::uint64_t, PressedPrompts> pressed_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;

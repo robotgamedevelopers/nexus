@@ -1060,7 +1060,7 @@ void test_session_cursor_pending_waits() {
         CHECK(look_of(s1) == CursorLook::Grey);
     }
 
-    // Exceptions: broken -> Red, credits_out -> None/CreditsCheck, link lost -> Outline
+    // Exceptions: broken -> Red, credits_out -> Grey, as any stop (v1.0.80 withCredits), link lost -> Outline
     {
         auto s = idle_inputs(1);
         s.goal = "pending goal";
@@ -1075,8 +1075,8 @@ void test_session_cursor_pending_waits() {
         s.model_limit_pending = false;
         s.credits_out = true;
         const CursorState passive_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
-        CHECK(passive_out_cs == CursorState::None);
-        CHECK(look_of(s) == CursorLook::None);
+        CHECK(passive_out_cs == CursorState::Idle);
+        CHECK(look_of(s) == CursorLook::Grey);
         CHECK(sync_ns::shows_out_of_credits(passive_out_cs, s.credits_out));
 
         s.open_turn = true;
@@ -1088,8 +1088,8 @@ void test_session_cursor_pending_waits() {
 
         s.goal.clear();
         const CursorState idle_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
-        CHECK(idle_out_cs == CursorState::None);
-        CHECK(look_of(s) == CursorLook::None);
+        CHECK(idle_out_cs == CursorState::Idle);
+        CHECK(look_of(s) == CursorLook::Grey);
         CHECK(sync_ns::shows_out_of_credits(idle_out_cs, s.credits_out));
 
         s.credits_out = false;
@@ -1505,7 +1505,7 @@ void test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear() {
     s20.account = "shared-acct";
     s20.credits_out = true;
     CHECK(cur.set_session_state(s20).is_ok());
-    CHECK(cur.cursor_for(20, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(cur.cursor_for(20, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Idle);
 
     // NeverOutWithCredits: clearing account clears BOTH sibling sessions 10 and 20!
     CHECK(cur.clear_account_credits_out("shared-acct").is_ok());
@@ -1574,7 +1574,7 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     CHECK(rec_out.has_value() && rec_out->activity == sync_ns::Activity::Idle && rec_out->active_agents == 0u &&
           rec_out->credits_out);
     const auto cs_out = sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0, &active_n);
-    CHECK(cs_out == sync_ns::CursorState::None && active_n == 0u);
+    CHECK(cs_out == sync_ns::CursorState::Idle && active_n == 0u);
     CHECK(sync_ns::shows_out_of_credits(cs_out, true));
     CHECK(engine->friend_raw_credits_out("alpha"));
 
@@ -1591,8 +1591,8 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     s1.credits_out = false;  // Even if /clear-like state update clears flag locally, CreditsBook preserves Out of credits!
     CHECK(engine->set_session_state(s1).is_ok());
     pump();
-    CHECK(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
-    CHECK(sync_ns::shows_out_of_credits(sync_ns::CursorState::None, true));
+    CHECK(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Idle);
+    CHECK(sync_ns::shows_out_of_credits(sync_ns::CursorState::Idle, true));
 
     // 4. Child agent model/effort replication up to kMaxChildLabels=1024 and overflow past 1024 (`child_count = 1050`).
     sync_ns::SessionAgentsRecord agents;
@@ -1624,7 +1624,7 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
     CHECK(engine->restore_handover(eng_ho).is_ok());
     CHECK(engine->account_credits_until("acct-1") == kReset);
-    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Idle);
     CHECK(engine->agents_for(1).has_value() && engine->agents_for(1)->child_count == 1050u);
     srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
     CHECK(srv->restore_handover(srv_ho).is_ok() && srv->start().is_ok());
@@ -1643,7 +1643,7 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
     CHECK(engine->open(true).is_ok());
     CHECK(engine->account_credits_until("acct-1") == kReset);
-    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Idle);
     CHECK(engine->agents_for(1).has_value() && engine->agents_for(1)->child_count == 0u);
 
     // 7. Clearing CreditsBook via clear_account_credits_out resumes Working (Pulse) for remaining passive waits!
