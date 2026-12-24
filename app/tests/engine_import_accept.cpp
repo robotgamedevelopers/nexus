@@ -305,6 +305,10 @@ int main(int argc, char** argv) {
         const std::string login = v1 + "-home/.config/nova-secrets/", slot = v1 + "/vault/birch/acct-north/.config/nova-secrets/";
         mig::testing::fixture_put(login + fx::kStoreSeat + ".key", fx::key_file_text(fx::kStoreSeatKeyHex, true));
         mig::testing::fixture_put(login + "store/" + fx::kStoreSeat + ".yaml", fx::kStoreFile);
+        mig::testing::fixture_put(login + "nexus-server.key", fx::key_file_text(fx::kOtherKeyHex, false));
+        mig::testing::fixture_put(login + "store/nexus-server.yaml", fx::kOtherFile);
+        mig::testing::fixture_put(v1 + "/nexus-config/credentials.json",
+                                  "{\"mail\":{\"box\":{\"secret\":\"PEA_TOKEN\"}},\"ais\":{\"birch\":{\"mail\":\"box\"}}}\n");
         mig::testing::fixture_put(slot + "owner.key", fx::key_file_text(fx::kClassicKeyHex, false));
         mig::testing::fixture_put(slot + "store/owner.yaml", fx::kClassicFile);
         mig::testing::fixture_put(v1 + "/accounts/acct-north/oauth-token", "made-up-claude-token-0009\n");

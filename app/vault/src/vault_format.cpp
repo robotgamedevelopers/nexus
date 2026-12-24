@@ -339,9 +339,12 @@ std::string encode_private_identity(const PqIdentity& id) {
     std::vector<std::uint8_t> packed(64 + ct_tag.size());
     std::memcpy(packed.data(), id.seed.data(), 64);
     std::memcpy(packed.data() + 64, ct_tag.data(), ct_tag.size());
-    std::string out = "# pq_recipient: " + id.pub.bech32 + "\n" + std::string(kKeyPrefix) +
-                      crypto::base64_encode(packed.data(), packed.size(), false) + "\n";
+    std::string seed_text = crypto::base64_encode(packed.data(), packed.size(), false);
     wipe_memory(packed.data(), packed.size());
+    std::string out;
+    out.reserve(32 + id.pub.bech32.size() + kKeyPrefix.size() + seed_text.size());  // one copy, the caller's to wipe
+    out.append("# pq_recipient: ").append(id.pub.bech32).append("\n").append(kKeyPrefix).append(seed_text).append("\n");
+    wipe_memory(seed_text.data(), seed_text.size());
     return out;
 }
 

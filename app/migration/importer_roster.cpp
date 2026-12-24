@@ -65,6 +65,7 @@ public:
     Status read(V1Source& v1) override {
         seeded_logins_.clear();
         notes_.clear();
+        notices_.clear();
         logins_wait_ = false;
         bool has_accounts = false;
         bool has_ais = false;
@@ -163,13 +164,15 @@ public:
             for (const std::string& cand_rel : probe_rels) {
                 vault::SecretBytes bytes;
                 bool exists = false;
-                if (const Status st = v1.read_secret(cand_rel, kMaxVendorLoginBytes, bytes, exists); !st.ok()) {
-                    return st;
+                const Status st = v1.read_secret(cand_rel, kMaxVendorLoginBytes, bytes, exists);
+                if (st.code == StatusCode::Refused || (st.ok() && exists && bytes.empty())) {
+                    // One odd login file does not stop the import: that account signs in again.
+                    notices_.push_back("account " + acc.name + ": its sign-in is not carried, sign in on v2: " +
+                                       (st.ok() ? cand_rel + " is empty" : st.message));
+                    break;
                 }
+                if (!st.ok()) return st;
                 if (!exists) continue;
-                if (bytes.empty()) {
-                    return Status::Refused("import: roster: vendor login file " + cand_rel + " is empty");
-                }
                 acct_candidates.emplace(
                     acc.name,
                     AccountCandidate{acc.name, acc.provider, designated, std::move(unseeded), std::move(bytes)});
@@ -239,7 +242,7 @@ public:
     KindTally tally() const override { return tally_; }
     std::vector<std::string> notes() const override { return notes_; }
     std::vector<std::string> notices() const override {
-        if (!logins_wait_) return {};
+        if (!logins_wait_) return notices_;
         return {"v1 is running (or cannot be confirmed stopped), so no vendor sign-in is copied: they move at the switch"};
     }
 
@@ -251,6 +254,7 @@ private:
     std::vector<SeededVendorLogin> seeded_logins_;
     std::vector<std::string> notes_;
     bool logins_wait_ = false;
+    std::vector<std::string> notices_;
     KindTally tally_;
 };
 

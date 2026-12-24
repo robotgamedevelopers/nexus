@@ -330,6 +330,7 @@ app/store/**
 app/common/**
 app/vault/**
 app/bus/**
+app/drivers/**
 app/migration/**
 
 area app-security

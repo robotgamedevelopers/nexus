@@ -78,11 +78,13 @@ struct V1ReadBounds {
 };
 
 // One file the importer read from v1, as it was read: the receipt lists these. A file that holds a secret (read_secret)
-// has "-" for its SHA-256: nothing of a value, not even its hash, is kept.
+// has "-" for its SHA-256: nothing of a value, not even its hash, is kept. What says later whether it is still the file
+// that was read is its stamp: inode, modification and change time.
 struct V1ReadRecord {
     std::string rel_path;
     std::uint64_t size = 0;
     std::string sha256;
+    std::string stamp;  // of a secret file only
 };
 
 // One symbolic link the importer followed in v1 (resolve()), as it read it: the receipt lists these.
@@ -145,8 +147,12 @@ public:
     // renew, a grant, a service) carries nothing when it is false, and says so in a notice.
     bool stopped() const noexcept { return stopped_; }
 
+    // The canonical path of the run's --to, which a kind may have to judge in read() (importer_secrets.cpp: where the
+    // vault's wrapping key would go). It may not exist yet. Empty outside a run.
+    const std::string& to() const noexcept { return to_; }
+
     // A run's to call, before any read (importer.cpp run_import).
-    void set_run(std::unique_ptr<V1Source> client, std::unique_ptr<V1Source> home, bool stopped);
+    void set_run(std::unique_ptr<V1Source> client, std::unique_ptr<V1Source> home, bool stopped, std::string to);
     // The v1 directory's descriptor (read only), for comparing it with --to by (device, inode).
     int root_fd() const noexcept { return root_fd_; }
 
@@ -164,6 +170,10 @@ public:
     // Reads a file that holds a secret (a key, a token, a vault's file) whole, into memory that is wiped, never through a
     // buffer or a string: refused over `max_bytes`, otherwise as read_file. Read once, in read().
     [[nodiscard]] Status read_secret(std::string_view rel, std::size_t max_bytes, vault::SecretBytes& out, bool& exists);
+
+    // The size and stamp (V1ReadRecord) of a file as it is now, none of it read: for the gate, which compares a secret
+    // file with what the import read. Missing and refused as read_file.
+    [[nodiscard]] Status stamp_file(std::string_view rel, std::uint64_t& size, std::string& stamp, bool& exists) const;
 
     // Reads a regular file as a stream, for files of any size: `piece` is called with each piece in order, each at
     // most kV1StreamPiece bytes, so memory stays bounded; a piece's status other than Ok ends the read with it. The
@@ -262,6 +272,7 @@ private:
     std::vector<DirSeen> dirs_seen_;
     bool sealed_ = false;
     bool stopped_ = false;
+    std::string to_;
     std::unique_ptr<V1Source> client_, home_;
 };
 
@@ -456,6 +467,8 @@ struct ImportReport {
     std::string from;  // canonical
     std::uint64_t from_inode = 0;  // that directory's, by which the gate knows it again
     std::string to;    // canonical
+    bool stopped = false;  // V1Source::stopped: only then is everything carried, and only such an import is released
+    std::string home;      // the home's canonical path, when the run was given one
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;
     std::vector<V1LinkRecord> v1_links;

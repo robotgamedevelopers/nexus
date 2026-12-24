@@ -4,18 +4,26 @@
 //
 // Where v1 keeps them (v1.0.80), and what maps to what:
 //   the login's store     <home>/.config/nova-secrets/: store/<seat>.yaml and <seat>.grants.yaml (sops), opened with
-//                         <seat>.key (tools/secrets/main.go), the seat this machine's (its short host name when there are
-//                         several). nexus_secrets exec reads it first for the admin. Into the admin AI's seat.
+//                         <seat>.key. v1 reads two seats of it: this machine's (its short host name, tools/secrets/main.go
+//                         ownSeat) for nexus_secrets exec, and "nexus-server" for its own calls (discord_call.cpp,
+//                         bsky_call.cpp, mail_call.cpp, ssh_call.cpp). Into the admin AI's seat, the machine's value
+//                         winning; into the "server" seat, where v2's server looks for what it uses itself (the fleet's
+//                         registry password, a GitHub login's token), nexus-server's value winning.
+//   an AI's own service   the bot, mailbox or account nexus-config/credentials.json gives it (ais.<ai>.discord, mail, bsky)
+//                         names a secret of that store: v1's server read it for the AI's calls, v2's reads it in the AI's
+//                         own seat (app/engine/outbound_tools.cpp). Into that seat, under its name.
 //   an AI's vault         <v1>/vault/<ai>/<account>/.config/nova-secrets/: store/owner.yaml (and owner.grants.yaml), opened
 //                         with owner.key (tools/secrets/popup.go lockedSlot): what /secrets set wrote. Into that AI's seat.
 //                         v1 has one vault for each account of an AI and v2 one seat for the AI: the first account it has
 //                         in ais.json wins a name that two hold with different values. In the admin's seat the login's
 //                         store wins, as in v1's exec (store_exec.go). Each such name is a notice.
-//   Claude's sign-in      <v1>/accounts/<account>/oauth-token and verified-claude.json (src/server/secret_files.cpp), into
-//                         the seat of the first AI that has the account, else the server's, under
-//                         canonical_vault_secret_name: where v2's Claude start looks (app/engine/claude_token.h). One whose
-//                         renewal was cut (.verified-claude-renew, src/server/nexus-claude-auth JOURNAL) may be spent: not
-//                         carried, a notice says to sign in again.
+//   Claude's sign-in      <v1>/accounts/<account>/verified-claude.json for an account with an email, oauth-token for one
+//                         without: v1 reads no other (src/accounts/registry.h requiresVerifiedEmail). Into the "server"
+//                         seat, never an AI's (v1 keeps accounts/ from every tool, and an AI's seat is what its own
+//                         nexus_secrets exec reads), under canonical_vault_secret_name; the file as it is. A verified one's
+//                         renewal journal (.verified-claude-renew/source.json, src/server/nexus-claude-auth) is there at
+//                         rest too, its phase "guard". Any other phase is a renewal whose outcome v1 does not know, so
+//                         the grant may be spent: not carried, a notice says what to do.
 // The other vendors' logins are files in their homes: importer_roster.cpp.
 //
 // No value is in a string, a log, a receipt, a message, an argument or a temporary file: files are read into wiped memory
@@ -30,10 +38,12 @@
 
 #include "nexus/vault/compat.h"
 #include "nexus/vault/crypto.h"
+#include "nexus/vault/format.h"
 #include "nexus/vault/vault.h"
 #include "nexus/vault/wrap.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <set>
@@ -54,8 +64,17 @@ constexpr std::size_t kMaxKeyFile = 64u * 1024u;
 // A value is at most 64 KiB (main.go maxValue) and a store holds some hundreds.
 constexpr std::size_t kMaxStoreFile = 16u * 1024u * 1024u;
 constexpr const char* kLoginDir = ".config/nova-secrets";
+constexpr const char* kServerSeat = "server";          // v2's
+constexpr const char* kV1ServerSeat = "nexus-server";  // v1's, in the login's store
 
 using Values = std::map<std::string, vlt::SecretBytes>;
+
+std::string lowered(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return s;
+}
 
 bool same(const vlt::SecretBytes& a, const vlt::SecretBytes& b) {
     return a.size() == b.size() && vlt::crypto::ct_equal(a.data(), b.data(), a.size());
@@ -113,6 +132,9 @@ public:
         seats_.clear();
         ais_.clear();
         owner_.clear();
+        mas_owner_.clear();
+        machine_.clear();
+        server_.clear();
         notices_.clear();
         if (!v1.stopped()) {
             notices_.push_back("v1 is running (or cannot be confirmed stopped), so no secret and no sign-in is carried: they "
@@ -128,9 +150,14 @@ public:
         }
         for (const V1Ai& ai : reg.ais) ais_.emplace_back(ai.name, ai.admin);
         if (const Status st = read_owner(v1); !st.ok()) return st;
+        // In this order: of two values for one name in a seat, the first stays.
+        if (const Status st = read_claude(v1, reg); !st.ok()) return st;
         if (const Status st = read_login_store(v1, reg); !st.ok()) return st;
+        if (const Status st = read_services(v1); !st.ok()) return st;
         if (const Status st = read_vaults(v1, reg); !st.ok()) return st;
-        return read_claude(v1, reg);
+        machine_.clear();
+        server_.clear();
+        return check_writable(v1);
     }
 
     Status write(V1Source&, ImportSink& v2) override {
@@ -146,14 +173,16 @@ public:
         if (const auto ws = vlt::make_file_server_wrap_key_store(v2.root(), wrap); !ws.ok()) {
             return Status::Refused("import: secrets: the vault's wrapping key: " + ws.message);
         }
-        vlt::VaultStore store(v2.root() + "/vault", wrap);
+        notices_.push_back("the vault's wrapping key is in " + wrap->directory() + ": keep the two together, and remove both "
+                           "if this import is not used");
+        vlt::VaultStore store(v2.root() + "/vault", wrap, mas_owner_);
         if (const auto vs = store.load(); !vs.ok()) return failed("the vault does not open", vs);
         // Every seat the engine makes at its first open (engine.cpp), as it makes them.
         std::map<std::string, vlt::PqIdentity> keys;
         const auto seat = [&](const std::string& name, bool admin, bool server) {
             return store.create_seat_identity(name, name, vlt::parse_owner(owner_), keys[name], admin, server);
         };
-        if (const auto cs = seat("server", false, true); !cs.ok()) return failed("the server's seat", cs);
+        if (const auto cs = seat(kServerSeat, false, true); !cs.ok()) return failed("the server's seat", cs);
         for (const auto& [ai, admin] : ais_) {
             if (const auto cs = seat(ai, admin, false); !cs.ok()) return failed("the seat of " + ai, cs);
         }
@@ -198,21 +227,54 @@ private:
             if (const Status st = v1.read_file(rel, text, exists); !st.ok()) return st;
             JsonValue doc;
             if (!exists || !parse_json(text, doc).ok()) continue;
-            if (const JsonValue* o = doc.find("owner"); o != nullptr && o->is_string() && !o->s.empty()) {
-                owner_ = o->s;
-                break;
+            for (const auto& [key, out] : {std::pair<const char*, std::string*>{"owner", &owner_}, {"mas_owner", &mas_owner_}}) {
+                const JsonValue* o = doc.find(key);
+                if (out->empty() && o != nullptr && o->is_string()) *out = o->s;
+            }
+        }
+        return Status::Ok();
+    }
+
+    // What the vault would refuse only once --to is half written, found before it is made.
+    Status check_writable(const V1Source& v1) const {
+        if (std::all_of(seats_.begin(), seats_.end(), [](const auto& s) { return s.second.empty(); })) return Status::Ok();
+        std::set<std::string> taken{kServerSeat};
+        for (const auto& [ai, admin] : ais_) {
+            if (!vlt::is_valid_seat_name(ai) || !taken.insert(lowered(ai)).second) {
+                return Status::Refused("import: secrets: the AI " + ai + " cannot have a seat in v2's vault: a seat's name is "
+                                       "letters, digits, '-' and '_', is not \"server\" or \"recovery\", and differs from "
+                                       "every other's by more than case",
+                                       "rename the AI in v1's ais.json");
+            }
+        }
+        vlt::WrapLocation where;
+        if (const auto ws = vlt::server_wrap_location(v1.to(), where); !ws.ok()) {
+            return Status::Refused("import: secrets: the vault's wrapping key: " + ws.message, ws.fix);
+        }
+        if (where.kind != vlt::WrapLocation::Kind::file) {
+            return Status::Refused("import: secrets: NEXUS_VAULT_WRAP asks for the keychain, which the import cannot reach",
+                                   "unset NEXUS_VAULT_WRAP");
+        }
+        for (const V1Source* from : {&v1, static_cast<const V1Source*>(v1.client())}) {
+            if (from == nullptr) continue;
+            std::error_code ec;
+            const std::string real = std::filesystem::weakly_canonical(where.dir, ec).string();
+            if (ec || path_within_root(from->root(), real)) {
+                return Status::Refused("import: secrets: the vault's wrapping key would be written in v1's directory (" +
+                                           where.dir + ")",
+                                       "unset NEXUS_VAULT_WRAP_DIR, or name a directory outside v1's");
             }
         }
         return Status::Ok();
     }
 
     // Puts `values` into a seat; a name the seat has already, with another value, stays as it is and is a notice.
-    void put(const std::string& who, Values values, const std::string& from) {
+    void put(const std::string& who, const Values& values, const std::string& from) {
         Values& seat = seats_[who];
-        for (auto& [name, value] : values) {
+        for (const auto& [name, value] : values) {
             const auto [at, added] = seat.emplace(name, vlt::SecretBytes());
             if (added) {
-                at->second = std::move(value);
+                at->second = value;
             } else if (!same(at->second, value)) {
                 notices_.push_back(name + " for " + who + " has another value in " + from + ": not carried from there");
             }
@@ -244,18 +306,71 @@ private:
             notices_.push_back("no AI is admin, so the login's own secret store is not carried");
             return Status::Ok();
         }
-        if (seats.size() > 1) {
-            const std::string host = short_host_name();
-            if (std::find(seats.begin(), seats.end(), host) == seats.end()) {
-                return Status::Refused("import: secrets: the login's store has the keys of " + std::to_string(seats.size()) +
-                                           " seats, and none is this machine's (" + host + ")",
-                                       "leave this machine's seat key alone in ~/.config/nova-secrets");
-            }
-            seats = {host};
+        // This machine's seat (the one there is, or the host's of several), and v1's server's own.
+        const auto own = std::find(seats.begin(), seats.end(), kV1ServerSeat);
+        const bool has_own = own != seats.end();
+        if (has_own) seats.erase(own);
+        const std::string host = short_host_name();
+        const bool by_host = std::find(seats.begin(), seats.end(), host) != seats.end();
+        if (seats.size() > 1 && !by_host) {
+            return Status::Refused("import: secrets: the login's store has the keys of " + std::to_string(seats.size()) +
+                                       " seats, and none is this machine's (" + host + ")",
+                                   "leave this machine's seat key alone in ~/.config/nova-secrets");
         }
-        Values got;
-        if (const Status st = open_store(*v1.home(), kLoginDir, seats.front(), got, notices_); !st.ok()) return st;
-        put(admin->name, std::move(got), "the login's store");
+        if (!seats.empty()) {
+            const std::string mine = by_host ? host : seats.front();
+            for (const std::string& other : seats) {
+                if (other != mine) notices_.push_back("the login's key of the seat " + other + " is not this machine's: not used");
+            }
+            if (const Status st = open_store(*v1.home(), kLoginDir, mine, machine_, notices_); !st.ok()) return st;
+        }
+        if (has_own) {
+            if (const Status st = open_store(*v1.home(), kLoginDir, kV1ServerSeat, server_, notices_); !st.ok()) return st;
+        }
+        const std::string first = "the login's store", second = first + "'s seat " + kV1ServerSeat;
+        put(admin->name, machine_, first);
+        put(admin->name, server_, second);
+        put(kServerSeat, server_, second);
+        put(kServerSeat, machine_, first);
+        return Status::Ok();
+    }
+
+    // credentials.json is checked by v2's own policy at each call (scripts/policy/credentials_services.star); here it only
+    // says which name goes to whom.
+    Status read_services(V1Source& v1) {
+        std::string text;
+        bool exists = false;
+        if (const Status st = v1.read_file("nexus-config/credentials.json", text, exists); !st.ok()) return st;
+        if (!exists) return Status::Ok();
+        JsonValue doc;
+        const bool parsed = parse_json(text, doc, /*reject_duplicate_keys=*/true).ok();
+        const JsonValue* ais = parsed ? doc.find("ais") : nullptr;
+        if (!parsed || (ais != nullptr && !ais->is_object())) {
+            notices_.push_back("nexus-config/credentials.json does not parse, so no AI is given its bot, mailbox or account");
+            return Status::Ok();
+        }
+        if (ais == nullptr) return Status::Ok();
+        const auto text_of = [](const JsonValue* v) { return v != nullptr && v->is_string() ? v->s : std::string(); };
+        for (const auto& [ai, entry] : ais->obj) {
+            const std::string& who = ai;
+            if (std::none_of(ais_.begin(), ais_.end(), [&](const auto& a) { return a.first == who; })) continue;
+            for (const char* service : {"discord", "mail", "bsky"}) {
+                const std::string named = text_of(entry.find(service));
+                const JsonValue* all = doc.find(service);
+                const JsonValue* one = named.empty() || all == nullptr ? nullptr : all->find(named);
+                const std::string secret = one == nullptr ? std::string() : text_of(one->find("secret"));
+                if (secret.empty()) continue;
+                auto at = server_.find(secret);
+                if (at == server_.end()) at = machine_.find(secret);
+                if (at == machine_.end()) {
+                    notices_.push_back(who + "'s " + service + " secret " + secret + " is not in the login's store: not carried");
+                    continue;
+                }
+                Values single;
+                single.emplace(secret, at->second);
+                put(who, single, std::string("its ") + service + " entry");
+            }
+        }
         return Status::Ok();
     }
 
@@ -284,54 +399,70 @@ private:
                 if (const Status st = open_store(v1, rel + "/.config/nova-secrets", "owner", got, notices_); !st.ok()) {
                     return st;
                 }
-                put(ai->name, std::move(got), rel);
+                put(ai->name, got, rel);
             }
         }
         return Status::Ok();
     }
 
+    // Whether v1 knows the stored grant to be good (nexus-claude-auth journal_state, renew): no journal, or one cut before
+    // its record (no request had left), or a guard. A record it could not read is no answer, so not good.
+    Status grant_is_good(V1Source& v1, const std::string& dir, bool& good) {
+        good = false;
+        vlt::SecretBytes raw;  // the record binds the grant by a hash: read as a secret, so none of it is in the receipt
+        bool exists = false;
+        if (const Status st = v1.read_secret(dir + "/.verified-claude-renew/source.json", kMaxKeyFile, raw, exists); !st.ok()) {
+            return st.code == StatusCode::Refused ? Status::Ok() : st;
+        }
+        JsonValue doc;
+        const JsonValue* phase =
+            exists && parse_json(raw.view_utf8(), doc, /*reject_duplicate_keys=*/true).ok() ? doc.find("phase") : nullptr;
+        good = !exists || (phase != nullptr && phase->is_string() && phase->s == "guard");
+        return Status::Ok();
+    }
+
     Status read_claude(V1Source& v1, const V1Registry& reg) {
-        std::set<std::pair<std::string, std::string>> named;
         for (const V1Account& acc : reg.accounts) {
             if (acc.provider != "claude") continue;
-            const auto holder = std::find_if(reg.ais.begin(), reg.ais.end(), [&](const V1Ai& a) {
-                return std::find(a.accounts.begin(), a.accounts.end(), acc.name) != a.accounts.end();
-            });
-            const std::string who = holder == reg.ais.end() ? std::string("server") : holder->name;
             const std::string dir = "accounts/" + acc.name;
+            const bool verified = !acc.email.empty();
+            const char* what = verified ? "verified-claude.json" : "oauth-token";
+            const char* other = verified ? "oauth-token" : "verified-claude.json";
             std::vector<V1DirEntry> files;
             bool exists = false;
             if (const Status st = v1.list_dir(dir, files, exists); !st.ok()) return st;
-            const bool cut = std::any_of(files.begin(), files.end(),
-                                         [](const V1DirEntry& f) { return f.name == ".verified-claude-renew"; });
-            for (const char* what : {"oauth-token", "verified-claude.json"}) {
-                vlt::SecretBytes raw;
-                bool there = false;
-                if (const Status st = v1.read_secret(dir + "/" + what, kMaxKeyFile, raw, there); !st.ok()) return st;
-                if (!there) continue;
-                if (cut && std::string_view(what) != "oauth-token") {
-                    notices_.push_back("account " + acc.name + ": its Claude sign-in's renewal was cut short in v1, so it may be "
-                                       "spent: not carried; sign in again");
+            if (std::any_of(files.begin(), files.end(), [&](const V1DirEntry& f) { return f.name == other; })) {
+                notices_.push_back("account " + acc.name + ": v1 does not use its " + other + " (the account " +
+                                   (verified ? "has" : "has no") + " email): not carried");
+            }
+            vlt::SecretBytes raw;
+            if (const Status st = v1.read_secret(dir + "/" + what, kMaxKeyFile, raw, exists); !st.ok()) return st;
+            std::string_view text = raw.view_utf8();
+            while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.remove_suffix(1);
+            if (text.empty()) {
+                notices_.push_back("account " + acc.name + " is not signed in to Claude in v1: sign in on v2");
+                continue;
+            }
+            if (verified) {
+                bool good = false;
+                if (const Status st = grant_is_good(v1, dir, good); !st.ok()) return st;
+                if (!good) {
+                    notices_.push_back("account " + acc.name + ": a renewal of its Claude sign-in did not finish in v1, so it may "
+                                       "be spent: not carried; start v1 until it has renewed it and import again, or sign in on v2");
                     continue;
                 }
-                std::string_view text = raw.view_utf8();
-                while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.remove_suffix(1);
-                if (text.empty()) {
-                    notices_.push_back(dir + "/" + what + " is empty: not carried");
-                    continue;
-                }
-                const std::string name = canonical_vault_secret_name(acc.name, what);
-                if (!named.insert({who, name}).second || seats_[who].count(name) != 0) {
-                    return Status::Refused("import: secrets: two values would be " + name + " for " + who);
-                }
-                seats_[who].emplace(name, vlt::SecretBytes(text));
+            }
+            const std::string name = canonical_vault_secret_name(acc.name, what);
+            if (!seats_[kServerSeat].emplace(name, vlt::SecretBytes(text)).second) {
+                return Status::Refused("import: secrets: two accounts' sign-ins would both be " + name);
             }
         }
         return Status::Ok();
     }
 
     std::vector<std::pair<std::string, bool>> ais_;  // in the roster's order; admin
-    std::string owner_;
+    std::string owner_, mas_owner_;
+    Values machine_, server_;  // the login's store, while read() runs
     std::map<std::string, Values> seats_;
     std::vector<std::string> notices_;
     KindTally tally_;

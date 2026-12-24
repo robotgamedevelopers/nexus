@@ -293,32 +293,51 @@ def folded(account, what):
     return ("ACCT_" + re.sub("[^A-Za-z0-9]", "_", account) + "_" + re.sub("[^A-Za-z0-9]", "_", what)).upper()[:120].encode()
 
 
+def spent(folder):
+    """Whether v1 left a renewal of the account's grant unfinished (nexus-claude-auth): any record but a guard's."""
+    record = read(os.path.join(folder, ".verified-claude-renew", "source.json"))
+    try:
+        return record is not None and json.loads(record).get("phase") != "guard"
+    except (ValueError, AttributeError):
+        return True
+
+
 def secrets(v1, home):
     """Every (seat, name) the import should hold (docs/design/import-decisions.md kinds 1, 2 and 4)."""
     config, out = os.path.join(v1, "nexus-config"), set()
-    ais = json.loads(read(os.path.join(config, "ais.json")) or b"{}").get("ais", [])
-    accounts = json.loads(read(os.path.join(config, "accounts.json")) or b"{}").get("accounts", [])
+
+    def settings(name):
+        return json.loads(read(os.path.join(config, name)) or b"{}")
+
+    ais, given = settings("ais.json").get("ais", []), settings("credentials.json")
     store = os.path.join(home or "", ".config", "nova-secrets")
     admin = next((a["name"] for a in ais if a.get("admin")), None)
+    held = set()
     if home and admin and os.path.isdir(store):
-        seats = [f[:-4] for f in os.listdir(store) if f.endswith(".key") and f != "recovery.key"]
-        host = os.uname().nodename.split(".")[0]
-        for seat in seats if len(seats) == 1 else [s for s in seats if s == host]:
+        seats = {f[:-4] for f in os.listdir(store) if f.endswith(".key") and f != "recovery.key"}
+        machines, host = seats - {"nexus-server"}, os.uname().nodename.split(".")[0]
+        for seat in (seats & {"nexus-server"}) | (machines if len(machines) == 1 else machines & {host}):
             for tail in (".yaml", ".grants.yaml"):
-                out |= {(admin.encode(), n) for n in sops_names(os.path.join(store, "store", seat + tail))}
+                held |= sops_names(os.path.join(store, "store", seat + tail))
+        out |= {(who, name) for who in (admin.encode(), b"server") for name in held}
     for a in ais:
+        mine = given.get("ais", {}).get(a["name"], {})
+        for service in ("discord", "mail", "bsky"):
+            name = given.get(service, {}).get(mine.get(service), {}).get("secret", "").encode()
+            if name in held:
+                out.add((a["name"].encode(), name))
         vault = os.path.join(v1, "vault", a["name"])
         for account in os.listdir(vault) if os.path.isdir(vault) else []:
             for tail in ("owner.yaml", "owner.grants.yaml"):
                 path = os.path.join(vault, account, ".config", "nova-secrets", "store", tail)
                 out |= {(a["name"].encode(), n) for n in sops_names(path)}
-    for account in (a["name"] for a in accounts if a["provider"] == "claude"):
-        who = next((a["name"] for a in ais if account in a.get("accounts", [])), "server")
-        folder = os.path.join(v1, "accounts", account)
-        for what in ("oauth-token", "verified-claude.json"):
-            cut = what != "oauth-token" and os.path.lexists(os.path.join(folder, ".verified-claude-renew"))
-            if (read(os.path.join(folder, what)) or b"").strip() and not cut:
-                out.add((who.encode(), folded(account, what)))
+    for account in settings("accounts.json").get("accounts", []):
+        if account["provider"] != "claude":
+            continue
+        folder = os.path.join(v1, "accounts", account["name"])
+        what = "verified-claude.json" if account.get("email") else "oauth-token"
+        if (read(os.path.join(folder, what)) or b"").strip() and not (account.get("email") and spent(folder)):
+            out.add((b"server", folded(account["name"], what)))
     return out
 
 

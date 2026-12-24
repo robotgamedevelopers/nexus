@@ -87,7 +87,8 @@ store::Bytes bytes_of(const std::string& s) { return store::Bytes(s.begin(), s.e
 
 // Whether opts.from is the directory the import was made from (its receipt's `from` line: a copy of a running v1 has a
 // free lock and the same bytes), and what the import read there is byte for byte as it was (the `read` lines; a file with
-// no line was not there). v1 went on working if not: it may have given the held mail, sent a wake or run a prompt since,
+// no line was not there; one that holds a secret has a stamp in place of a hash, and is not opened to read: its inode and
+// times say whether it was written since). v1 went on working if not: it may have given the held mail, sent a wake or run a prompt since,
 // and what the import holds back would then run twice, and what v1 wrote since would be missing from v2. Not looked at
 // again: a placed build and a note's files, which v1 never changes once written (a note is in notes/notes).
 Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
@@ -96,28 +97,45 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
     if (const auto rs = os.read_whole(path, raw); !rs.is_ok()) {
         return Status::IoError("release: the import's receipt " + path + " does not read: " + rs.message());
     }
-    std::string from;
-    std::map<std::string, std::pair<std::uint64_t, std::string>, std::less<>> read;  // path -> size, SHA-256
+    std::string from, home;
+    bool whole = false;
+    struct Then {
+        std::uint64_t size = 0;
+        std::string sha256;
+        std::string stamp;
+    };
+    std::map<std::string, Then, std::less<>> read;
     const std::string text = str_of(raw);
     for (std::size_t at = 0; at < text.size();) {
         const std::size_t nl = std::min(text.find('\n', at), text.size());
         const std::string line = text.substr(at, nl - at);
         at = nl + 1;
         if (line.rfind("from\t", 0) == 0) from = line.substr(5);
+        if (line.rfind("home\t", 0) == 0) home = line.substr(5);
+        if (line == "stopped\t1") whole = true;
         if (line.rfind("read\t", 0) != 0) continue;
         const std::size_t size_at = line.find('\t', 5);
         const std::size_t sha_at = size_at == std::string::npos ? size_at : line.find('\t', size_at + 1);
         if (sha_at == std::string::npos) return Status::Corrupt("release: " + path + " has a read line cut short");
         const std::string rel = line.substr(5, size_at - 5);
         const std::uint64_t size = std::strtoull(line.c_str() + size_at + 1, nullptr, 10);
+        const std::size_t sha_end = std::min(line.find('\t', sha_at + 1), line.size());
+        const std::string sha = line.substr(sha_at + 1, sha_end - sha_at - 1);
+        const std::string stamp = line.substr(std::min(sha_end + 1, line.size()));
+        // Of the two other directories, the secrets only: the rest of them v1's server does not write.
         if (rel.rfind("builds/", 0) == 0 || rel.rfind("notes/files/", 0) == 0 || rel.rfind("client:", 0) == 0 ||
-            rel.rfind("home:", 0) == 0) {
+            (rel.rfind("home:", 0) == 0 && sha != "-")) {
             continue;
         }
         // A file read twice: its longest read is the whole of it (a house file is read again only as far as its last
         // whole line).
         auto& seen = read[rel];
-        if (seen.second.empty() || size > seen.first) seen = {size, line.substr(sha_at + 1)};
+        if (seen.sha256.empty() || size > seen.size) seen = {size, sha, stamp};
+    }
+    if (!whole) {
+        return Status::Refused("release: this import was made while v1 ran (or could not be confirmed stopped), so it carries "
+                               "no secret and no sign-in",
+                               "with v1 stopped, import into a new directory and release that one");
     }
     std::unique_ptr<V1Source> v1;
     if (const Status st = V1Source::open(opts.from, v1); !st.ok()) return st;
@@ -134,15 +152,26 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
                             "nexus-config/ais.json", "nexus-config/friends.json"}) {
         read[rel];  // not read: must not be there
     }
+    std::unique_ptr<V1Source> person;
     for (const auto& [rel, then] : read) {
-        bool exists = false;
-        if (const Status st = v1->stream_file(rel, [](std::string_view) { return Status::Ok(); }, exists); !st.ok()) {
-            return st;
+        bool exists = false, same = false;
+        if (then.sha256 == "-") {
+            const bool at_home = rel.rfind("home:", 0) == 0;
+            if (at_home && !person) {
+                if (const Status st = V1Source::open(home, person); !st.ok()) return st;
+            }
+            std::uint64_t size = 0;
+            std::string stamp;
+            const Status st = (at_home ? person : v1)->stamp_file(at_home ? rel.substr(5) : rel, size, stamp, exists);
+            if (!st.ok()) return st;
+            same = exists && size == then.size && stamp == then.stamp;
+        } else {
+            const Status st = v1->stream_file(rel, [](std::string_view) { return Status::Ok(); }, exists);
+            if (!st.ok()) return st;
+            same = exists ? v1->reads().back().size == then.size && v1->reads().back().sha256 == then.sha256
+                          : then.sha256.empty();
         }
-        // A file that holds a secret has no hash in the receipt ("-"): its size is what there is to compare.
-        if (exists == then.second.empty() ||
-            (exists && (v1->reads().back().size != then.first ||
-                        (then.second != "-" && v1->reads().back().sha256 != then.second)))) {
+        if (!same) {
             return Status::Refused("release: v1's " + rel + " is not what this import read: v1 went on "
                                    "working after the import",
                                    "with v1 stopped, import into a new directory and release that one");

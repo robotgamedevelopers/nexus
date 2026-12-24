@@ -1,19 +1,27 @@
 // The secrets kind (importer_secrets.cpp): v1's secrets and Claude's sign-ins into v2's vault. The stores are files v1's own
 // tools wrote, with made-up keys and values (app/vault/tests/v1_store_fixture.h).
 //
-//   carried            the login's store into the admin's seat, each AI's vault into its own, each Claude account's sign-in
-//                      into its first holder's; read back with the vault's own reader; the name two sources hold with
-//                      different values is the login's (admin) or the first account's, a notice each; what cannot be
-//                      carried is a notice; the vendors' login files are in one AI's home, 0600
+//   carried            the login's store, this machine's seat of it and nexus-server's, into the admin's seat and the
+//                      server's; each AI's vault, and the mailbox secret credentials.json gives it, into its own; the
+//                      Claude sign-in v1 uses for each account into the server's and no AI's; read back with the vault's
+//                      own reader; the name two sources hold with different values has the first's, a notice each; what
+//                      cannot be carried is a notice; the vendors' login files are in one AI's home, 0600
 //   nowhere_else       no value and no key, as text or bytes, is in any file under --to but the vendor's own login files,
 //                      in the report, the receipt, a notice or a message; the wrapping key is beside --to, not in it
 //   freed_memory       this program's operator delete looks through every block freed while a run runs: no value, no key
 //   running_v1         while v1 holds its store lock nothing is carried, vendor logins neither, and a notice says so
-//   refusals           a file its key does not open, a store with no key, several seats and none this machine's: refused by
+//   refusals           a file its key does not open, a store with no key, several seats and none this machine's, an AI whose
+//                      name no seat can have, a wrapping key that would go in v1's directory or the keychain: refused by
 //                      name before --to is made, no value in the message
-//   cut_renewal        a verified Claude sign-in whose renewal was cut is not carried; a notice says to sign in again
+//   damaged_store      a store whose last value is damaged: the values opened before it are not in freed memory either
+//   renewals           a verified sign-in is carried with v1's journal at rest, absent or cut before its record, and not
+//                      with any other: a notice says what to do
+//   odd_login          a vendor login that is a link, empty or too long is a notice, and the rest is carried
+//   release_sees       the release is refused once a secret file, v1's or the login's, was written again at the same length,
+//                      and reads none of them; and for an import made while v1 ran
 //   v1_untouched       v1's directories are byte for byte as they were
 #include "../importer.h"
+#include "../importer_gate.h"
 #include "../v1_json.h"
 #include "../v1_parsers.h"
 #include "importer_v1_fixture.h"
@@ -170,16 +178,26 @@ std::string tree_hash(const std::string& root) {
 
 constexpr const char* kOauth = "made-up-claude-oauth-token-0005";
 constexpr const char* kVerified = "{\"accessToken\":\"made-up-access-0006\",\"refreshToken\":\"made-up-refresh-0007\"}";
+constexpr const char* kUnusedOauth = "made-up-unused-oauth-token-0010";
 constexpr const char* kCodexLogin = "{\"tokens\":\"made-up-codex-login-0008\"}";
 
 std::string classic_key(const char* hex) { return fx::key_file_text(hex, false); }
 
-// The login's store: v1's nova-secrets home under the home.
+// v1's renewal journal of an account, as nexus-claude-auth write_journal leaves it.
+void put_journal(const std::string& v1, const std::string& account, const std::string& phase) {
+    put(v1 + "/accounts/" + account + "/.verified-claude-renew/config/.credentials.json", "{}");
+    put(v1 + "/accounts/" + account + "/.verified-claude-renew/source.json",
+        "{\"version\":2,\"sha256\":\"" + std::string(64, 'a') + "\",\"phase\":" + phase + "}");
+}
+
+// The login's store: v1's nova-secrets home under the home, with this machine's seat and v1's server's.
 void make_login(const std::string& home) {
     const std::string dir = home + "/.config/nova-secrets";
     put(dir + "/" + fx::kStoreSeat + ".key", fx::key_file_text(fx::kStoreSeatKeyHex, true));
     put(dir + "/recovery.key", fx::key_file_text(fx::kStoreRecoveryKeyHex, true));
     put(dir + "/store/" + fx::kStoreSeat + ".yaml", fx::kStoreFile);
+    put(dir + "/nexus-server.key", classic_key(fx::kOtherKeyHex));
+    put(dir + "/store/nexus-server.yaml", fx::kOtherFile);
 }
 
 void make_vault(const std::string& v1, const std::string& slot, const char* key_hex, const char* file) {
@@ -188,14 +206,19 @@ void make_vault(const std::string& v1, const std::string& slot, const char* key_
     put(dir + "/store/owner.yaml", file);
 }
 
-// alder is admin, on two Claude accounts; birch on a Codex account and the second Claude account.
+// alder is admin, on two Claude accounts, the second with an email; birch on a Codex account and the second Claude account,
+// with a mailbox.
 void make_v1(const std::string& v1) {
     put(v1 + "/nexus-config/accounts.json",
         "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-north\",\"provider\":\"claude\"},"
-        "{\"name\":\"acct-south\",\"provider\":\"claude\"},{\"name\":\"codex-main\",\"provider\":\"codex\"}]}\n");
+        "{\"name\":\"acct-south\",\"provider\":\"claude\",\"email\":\"casey@mail.example\"},{\"name\":\"codex-main\",\"provider\":\"codex\"}]}\n");
     put(v1 + "/nexus-config/ais.json",
         "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\",\"acct-south\"],\"admin\":true},"
         "{\"name\":\"birch\",\"accounts\":[\"codex-main\",\"acct-south\"]}]}\n");
+    put(v1 + "/nexus-config/credentials.json",
+        "{\"mail\":{\"birch-box\":{\"address\":\"birch@mail.example\",\"secret\":\"PEA_TOKEN\",\"host\":\"mail.example\"}},"
+        "\"discord\":{\"birch-bot\":{\"bot\":\"birch\",\"secret\":\"DISCORD_BIRCH\"}},"
+        "\"ais\":{\"birch\":{\"mail\":\"birch-box\",\"discord\":\"birch-bot\"},\"gone\":{\"mail\":\"birch-box\"}}}\n");
     fs::create_directories(v1 + "/store");
     // birch's first account holds BEAN_TOKEN; its second another value of it, and PEA_TOKEN.
     make_vault(v1, "birch/codex-main", fx::kClassicKeyHex, fx::kClassicFile);
@@ -204,6 +227,8 @@ void make_v1(const std::string& v1) {
     make_vault(v1, "gone/acct-north", fx::kClassicKeyHex, fx::kClassicFile);
     put(v1 + "/accounts/acct-north/oauth-token", std::string(kOauth) + "\n");
     put(v1 + "/accounts/acct-south/verified-claude.json", kVerified);
+    put(v1 + "/accounts/acct-south/oauth-token", std::string(kUnusedOauth) + "\n");
+    put_journal(v1, "acct-south", "\"guard\"");
     put(v1 + "/harness/codex/codex-main/.codex/auth.json", kCodexLogin);
 }
 
@@ -252,10 +277,12 @@ void add_needle(const void* bytes, std::size_t size) {
 // Every value, and every key both as its text (without its prefix) and as its 32 bytes.
 void fill_needles() {
     if (g_needle_count != 0) return;
-    for (const char* v : {fx::kGardenToken, fx::kFencePassword, fx::kBeanToken, fx::kOtherBeanToken, fx::kPeaToken, kOauth,
+    for (const char* v : {fx::kGardenToken, fx::kFencePassword, fx::kBeanToken, fx::kOtherBeanToken, fx::kPeaToken, kOauth, kUnusedOauth,
                           "made-up-access-0006", "made-up-refresh-0007", "made-up-codex-login-0008"}) {
         add_needle(v, std::strlen(v));
     }
+    // A new seat's own key file, whole: "NXKEY-SECRET-V2-" and the seed.
+    add_needle("NXKEY-SECRET-V2-", 16);
     for (const auto& [hex, pq] : {std::pair<const char*, bool>{fx::kStoreSeatKeyHex, true}, {fx::kClassicKeyHex, false},
                                   {fx::kOtherKeyHex, false}}) {
         std::vector<std::uint8_t> raw;
@@ -292,17 +319,24 @@ void carried() {
     check(g_freed_copies == 0, "no value and no key in freed memory (" + std::to_string(g_freed_copies.load()) +
                                    " blocks, the last with needle " + std::to_string(g_freed_which.load()) + ")");
     const KindTally* tally = tally_of(rep);
-    check(tally != nullptr && tally->count == 8, "eight values carried (" + std::to_string(tally ? tally->count : 0) + ")");
+    check(tally != nullptr && tally->count == 14, "fourteen values carried (" + std::to_string(tally ? tally->count : 0) + ")");
 
     const auto alder = seat(to, "alder"), birch = seat(to, "birch");
-    check(alder.size() == 6 && alder.at("GARDEN_TOKEN") == fx::kGardenToken && alder.at("FENCE_PASSWORD") == fx::kFencePassword &&
-              alder.at("SHED_KEY") == fx::shed_key() && alder.at("BEAN_TOKEN") == fx::kBeanToken,
-          "the admin's seat has the login's store and its own vault");
-    check(alder.at(canonical_vault_secret_name("acct-north", "oauth-token")) == kOauth &&
-              alder.at(canonical_vault_secret_name("acct-south", "verified-claude.json")) == kVerified,
-          "and the Claude sign-ins of the accounts it is the first to have, each without its newline");
+    auto server = seat(to, "server");
+    check(alder.size() == 5 && alder.at("GARDEN_TOKEN") == fx::kGardenToken && alder.at("FENCE_PASSWORD") == fx::kFencePassword &&
+              alder.at("SHED_KEY") == fx::shed_key() && alder.at("PEA_TOKEN") == fx::kPeaToken &&
+              alder.at("BEAN_TOKEN") == fx::kOtherBeanToken,
+          "the admin's seat has both seats of the login's store, whose value goes before its own vault's");
+    check(noticed(rep, "BEAN_TOKEN for alder has another value in vault/alder/acct-north"), "which is a notice");
+    check(server.size() == 7 && server[canonical_vault_secret_name("acct-north", "oauth-token")] == kOauth &&
+              server[canonical_vault_secret_name("acct-south", "verified-claude.json")] == kVerified,
+          "the server's has them too, and the Claude sign-ins, each without its newline, in no AI's seat");
+    for (const auto& [name, value] : alder) check(server[name] == value, name + " is in the server's seat");
+    check(noticed(rep, "acct-south: v1 does not use its oauth-token"), "a token v1 no longer uses is a notice");
+    check(noticed(rep, "birch's discord secret DISCORD_BIRCH is not in the login's store"), "as is a bot with no secret");
+    check(noticed(rep, "wrapping key is in " + to + "-vault-wrap"), "and where the wrapping key is");
     check(birch.size() == 2 && birch.at("BEAN_TOKEN") == fx::kBeanToken && birch.at("PEA_TOKEN") == fx::kPeaToken,
-          "birch's seat has its two vaults, the first account's value of the name both have");
+          "birch's seat has its mailbox's secret and its two vaults, the first account's value of the name both have");
     check(noticed(rep, "BEAN_TOKEN for birch has another value in vault/birch/acct-south"), "which is a notice");
     check(noticed(rep, "vault/gone is no vault of an AI in the roster"), "as is a vault of no AI");
 
@@ -377,7 +411,22 @@ void refusals() {
     refused([&](const std::string& home, const std::string&) {
                 put(home + "/.config/nova-secrets/no-such-machine-b.key", classic_key(fx::kOtherKeyHex));
             },
-            "keys of 2 seats", "two seats, neither this machine's");
+            "keys of 2 seats", "two seats besides the server's, neither this machine's");
+    const auto renamed = [](const std::string& v1, const std::string& name) {
+        std::string ais = slurp(v1 + "/nexus-config/ais.json");
+        ais.replace(ais.find("birch"), 5, name);
+        put(v1 + "/nexus-config/ais.json", ais);
+    };
+    for (const char* name : {"bir.ch", "Server", "ALDER"}) {
+        refused([&](const std::string&, const std::string& v1) { renamed(v1, name); }, "cannot have a seat",
+                std::string("an AI named ") + name);
+    }
+    refused([&](const std::string&, const std::string& v1) { ::setenv("NEXUS_VAULT_WRAP_DIR", (v1 + "/keys").c_str(), 1); },
+            "would be written in v1's directory", "a wrapping key inside v1");
+    ::unsetenv("NEXUS_VAULT_WRAP_DIR");
+    refused([&](const std::string&, const std::string&) { ::setenv("NEXUS_VAULT_WRAP", "keychain", 1); },
+            "the vault's wrapping key", "the keychain");
+    ::unsetenv("NEXUS_VAULT_WRAP");
     refused([&](const std::string&, const std::string& v1) {
                 fs::remove(v1 + slot + "/owner.key");
                 fs::create_symlink(v1 + "/vault/alder/acct-north/.config/nova-secrets/owner.key", v1 + slot + "/owner.key");
@@ -385,18 +434,124 @@ void refusals() {
             "symbolic link", "a key that is a link");
 }
 
-void cut_renewal() {
+void damaged_store() {
     TempDir t;
     const std::string home = t.path + "/home", v1 = home + "/v1", to = home + "/v2";
     make_v1(v1);
-    fs::create_directories(v1 + "/accounts/acct-south/.verified-claude-renew");
+    make_login(home);
+    std::string doc = fx::kStoreFile;  // FENCE_PASSWORD, GARDEN_TOKEN, SHED_KEY: the last one's sealed text changed
+    const std::size_t at = doc.find("data:", doc.find("SHED_KEY:")) + 5;
+    doc[at] = doc[at] == 'A' ? 'B' : 'A';
+    put(home + "/.config/nova-secrets/store/" + fx::kStoreSeat + ".yaml", doc);
+    g_freed_copies = 0;
+    g_scan = true;
     ImportReport rep;
-    const Status st = import(v1, {}, to, rep);
-    check(st.ok(), "the import succeeds: " + st.message);
-    check(seat(to, "alder").count(canonical_vault_secret_name("acct-south", "verified-claude.json")) == 0 &&
-              noticed(rep, "acct-south: its Claude sign-in's renewal was cut short"),
-          "a sign-in whose renewal was cut is not carried, and a notice says to sign in again");
-    check(noticed(rep, "no --home was given"), "nor the login's store with no --home, a notice too");
+    const Status st = import(v1, home, to, rep);
+    g_scan = false;
+    check(st.code == StatusCode::Refused && st.message.find("does not open") != std::string::npos, "refused: " + st.message);
+    check(g_freed_copies == 0, "no value of a store that fails part way in freed memory (needle " +
+                                   std::to_string(g_freed_which.load()) + ")");
+}
+
+void renewals() {
+    TempDir t;
+    int n = 0;
+    const std::string name = canonical_vault_secret_name("acct-south", "verified-claude.json");
+    const auto carried_with = [&](const std::string& what, const std::function<void(const std::string&)>& journal, bool good) {
+        const std::string home = t.path + "/home" + std::to_string(++n), v1 = home + "/v1", to = home + "/v2";
+        make_v1(v1);
+        const std::string dir = v1 + "/accounts/acct-south/.verified-claude-renew";
+        fs::remove_all(dir);
+        journal(v1);
+        ImportReport rep;
+        const Status st = import(v1, {}, to, rep);
+        check(st.ok(), what + ": the import succeeds: " + st.message);
+        check((seat(to, "server").count(name) == 1) == good, what + (good ? ": carried" : ": not carried"));
+        check(noticed(rep, "acct-south: a renewal of its Claude sign-in did not finish") == !good, what + ": the notice");
+        check(noticed(rep, "no --home was given"), "nor the login's store with no --home, a notice too");
+    };
+    carried_with("no journal", [](const std::string&) {}, true);
+    carried_with("a journal cut before its record", [](const std::string& v1) {
+        fs::create_directories(v1 + "/accounts/acct-south/.verified-claude-renew");
+    }, true);
+    carried_with("a guard", [](const std::string& v1) { put_journal(v1, "acct-south", "\"guard\""); }, true);
+    for (const char* phase : {"\"sending\"", "\"resending\"", "\"revoked\"", "null"}) {
+        carried_with(std::string("phase ") + phase, [&](const std::string& v1) { put_journal(v1, "acct-south", phase); }, false);
+    }
+    carried_with("a record that does not parse", [](const std::string& v1) {
+        put(v1 + "/accounts/acct-south/.verified-claude-renew/source.json", "{");
+    }, false);
+}
+
+void odd_login() {
+    TempDir t;
+    int n = 0;
+    const auto odd = [&](const std::string& what, const std::function<void(const std::string&)>& change) {
+        const std::string home = t.path + "/home" + std::to_string(++n), v1 = home + "/v1", to = home + "/v2";
+        make_v1(v1);
+        const std::string login = v1 + "/harness/codex/codex-main/.codex/auth.json";
+        fs::remove(login);
+        change(login);
+        ImportReport rep;
+        const Status st = import(v1, {}, to, rep);
+        check(st.ok() && noticed(rep, "account codex-main: its sign-in is not carried, sign in on v2") &&
+                  !fs::exists(to + "/harness") && !fs::exists(to + "/migration/login-seeded") && seat(to, "birch").size() == 2,
+              what + ": a notice, and the rest is carried: " + st.message);
+    };
+    odd("a link", [&](const std::string& login) { fs::create_symlink(t.path, login); });
+    odd("an empty file", [](const std::string& login) { put(login, ""); });
+    odd("too long a file", [](const std::string& login) { put(login, std::string(1024 * 1024 + 1, 'x')); });
+}
+
+void release_sees() {
+    TempDir t;
+    const std::string home = t.path + "/home", v1 = home + "/v1";
+    make_v1(v1);
+    make_login(home);
+    int n = 0;
+    const auto fresh = [&] {
+        const std::string to = home + "/v2-" + std::to_string(++n);
+        ImportReport rep;
+        const Status st = import(v1, home, to, rep);
+        check(st.ok(), "the import succeeds: " + st.message);
+        return to;
+    };
+    const auto release = [&](const std::string& to) {
+        GateOptions g;
+        g.from = v1;
+        g.to = to;
+        GateReport rep;
+        g_freed_copies = 0;
+        g_scan = true;
+        const Status st = release_v1_gate(g, rep);
+        g_scan = false;
+        check(g_freed_copies == 0, "the release leaves nothing of a secret in freed memory");
+        return st;
+    };
+    for (const std::string& path : {v1 + "/accounts/acct-north/oauth-token", v1 + "/harness/codex/codex-main/.codex/auth.json",
+                                    home + "/.config/nova-secrets/store/nexus-server.yaml"}) {
+        const std::string to = fresh();
+        const std::string was = slurp(path);
+        std::string other = was;
+        other[other.size() / 2] = other[other.size() / 2] == 'x' ? 'y' : 'x';
+        put(path, other);
+        const Status st = release(to);
+        check(st.code == StatusCode::Refused && st.message.find("is not what this import read") != std::string::npos,
+              path + " written again at the same length: " + st.message);
+        put(path, was);
+    }
+    const std::string whole = fresh();
+    const int fd = ::open((v1 + "/store").c_str(), O_RDONLY | O_DIRECTORY);
+    check(fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0, "a stand-in v1 holds its store lock");
+    const std::string part = fresh();
+    ::close(fd);
+    const Status st = release(part);
+    check(st.code == StatusCode::Refused && st.message.find("made while v1 ran") != std::string::npos,
+          "an import made while v1 ran is not released: " + st.message);
+    const Status done = release(whole);  // this v1 has no sessions, so there is no store to release
+    check(done.message.find("is not what this import read") == std::string::npos &&
+              done.message.find("made while v1 ran") == std::string::npos,
+          "one with nothing changed gets past both: " + done.message);
 }
 
 }  // namespace
@@ -405,7 +560,10 @@ int main() {
     carried();
     running_v1();
     refusals();
-    cut_renewal();
+    damaged_store();
+    renewals();
+    odd_login();
+    release_sees();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_secrets_test: %d check(s) failed\n", failures);
         return 1;
