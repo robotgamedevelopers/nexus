@@ -514,7 +514,7 @@ void cards() {
     for (int i = 0; i < 3; ++i) check(rig.paint() && !rig.shell.help_open(), "closed, and the window goes on");
 }
 
-// The Disconnected card holds its tab, a failing script or not: a stop and the tabs' keys go on, and nothing else.
+// The Disconnected card holds its tab, a failing script or not: a stop goes on, and what is typed does not.
 void lost() {
     Rig rig;
     rig.write(kGame);
@@ -534,7 +534,7 @@ void lost() {
     rig.compile();
     check(rig.paint(), "a script whose events fail");
     check(rig.key(13) && rig.key('q') && rig.key('v', kCommand) && rig.host.input(rig.context(), text), "holds the tab all the same");
-    check(!rig.key(27, kCommand) && !rig.key(27) && !rig.key('2', kCommand), "and lets a stop, Escape and a tab's number by");
+    check(!rig.key(27, kCommand) && !rig.key(27), "and lets a stop and Escape by");
     rig.shell.set_link_refusal({});
     check(rig.paint() && !rig.shell.disconnected_holds(), "heard again");
 }

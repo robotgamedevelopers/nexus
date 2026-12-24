@@ -260,7 +260,6 @@ bool WindowHost::locked_input(const Context& c, const core::interface::Input& in
 bool WindowHost::rescue_key(const Context& c, const core::interface::Input& input) {
     const std::string chord = key_chord(input);
     if (chord == "Escape" || chord == "Command+Escape") return true;
-    if (chord.size() == 9 && chord.compare(0, 8, "Command+") == 0 && chord[8] >= '0' && chord[8] <= '9') return true;
     return keys_.session_key(c.game, c.sync, chord, input.repeated, false, false).what == SessionKeyAction::Do::Stop;
 }
 
@@ -326,7 +325,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
             return help;
         }
         // A key it lets by, with no action of its own here yet, is the hand-drawn window's. While the script fails, those
-        // that must always go: a stop, wherever it is bound, Escape, and the numbered tabs.
+        // that must always go: a stop, wherever it is bound, and Escape. The strip is still clicked.
         if (held && event_error_.empty()) return false;
         if (held) return !rescue_key(c, input);
     }
