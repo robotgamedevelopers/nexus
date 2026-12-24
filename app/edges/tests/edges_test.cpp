@@ -2152,6 +2152,11 @@ void forge_ci_status_newest_verdict() {
                         {"v2-parity inverse (linux-gcc)", "completed", "skipped", 6}},
                        ci));
         CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+        // A skipped verdict that superseded a red one is no pass, whatever else passed.
+        CHECK_OK(judge({{"core-everywhere", "completed", "failure", 10}, {"core-everywhere", "completed", "skipped", 20},
+                        {"ci/linux", "completed", "success", 6}},
+                       ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified" && ci.superseded.size() == 1);
         CHECK_OK(judge({{"v2-parity (linux-gcc)", "completed", "skipped", 5}, {"ci/linux", "completed", "success", 6}},
                        ci));
         CHECK(!ci.all_passed && ci.overall_state == "not_verified");

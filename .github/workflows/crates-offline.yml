@@ -14,8 +14,8 @@
 # the source path) hold within one archive's target directory.
 # The builds use cargo's dev profile: the sources are what is checked. A machine's first run for an archive compiles
 # every crate (measured: 63 s in all on hetzner-1's runner, 152 s on a loaded vision bench slot; 189 s in release); a
-# first run that passes its 2 minutes is reported as timed out, "not verified", never as failed, and re-running it on
-# that machine is warm.
+# first run that passes the fleet's 2 minutes is stopped and shows as failed or cancelled, since this workflow has no
+# -everywhere verdict to name the cut: run it again, warm on that machine.
 
 name: crates-offline
 
@@ -63,7 +63,7 @@ jobs:
     name: crates-offline (linux)
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

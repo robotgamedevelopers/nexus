@@ -546,6 +546,10 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
             // An -everywhere check whose legs did not all finish (.github/everywhere.py), or a draft's: green, but no
             // verdict on the code. Never read as passed.
             any_unverified = true;
+        } else if (chk.conclusion == "skipped" && !base.empty()) {
+            // The newest verdict of its workflow did not run: it says nothing of the legs, and an older verdict it
+            // superseded may have been red.
+            any_unverified = true;
         } else if (chk.conclusion == "skipped") {
             // A job that did not run checked nothing. Beside a verdict it decides nothing (the verdict judges it);
             // with no verdict on the head it leaves the head not verified (below), never passed.

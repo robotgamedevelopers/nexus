@@ -19,7 +19,8 @@ Run by .github/workflows/cancel-stale.yml, on one of two events:
                         job of the newer run has that name and GitHub reads the cancelled row as the check's latest
                         result: the pull request reads red for a run nobody needs. Deleting the run takes its check
                         rows off the pull request. A run in which any job ended other than success, skipped, neutral or
-                        cancelled is kept, so a real failure is never removed; a run not yet completed is looked at
+                        cancelled, or any step ended failed or timed out before its job was
+                        cancelled, is kept, so a real failure is never removed; a run not yet completed is looked at
                         again (six passes, ten seconds apart) and then left alone.
 
 This run never cancels itself. A run that finishes or starts between listing and cancelling answers 409, which is fine.
@@ -128,6 +129,22 @@ def push(sha):
 NOTHING_TOLD = {None, "success", "skipped", "neutral", "cancelled"}
 
 
+def ends(job):
+    """How a job, and each of its steps, ended: a job whose test step failed and which was then cancelled ends
+    cancelled, and is red all the same (.github/everywhere.py). The runner's own last step, which the fleet's hook
+    fails when a job is stopped, is not a result."""
+    yield job["conclusion"]
+    for step in job.get("steps") or []:
+        if step["name"] != "Complete runner":
+            yield step["conclusion"]
+
+
+def shares_no_pull_request(run, newer):
+    """True when GitHub names the pull requests of both runs and none is the same: two on one head commit."""
+    a, b = ({p["number"] for p in r.get("pull_requests") or []} for r in (run, newer))
+    return bool(a and b and not a & b)
+
+
 def paged(path, key, query):
     page = 1
     while True:
@@ -160,25 +177,28 @@ def superseded(sha, passes=6, pause=10):
             if run["status"] != "completed":
                 waiting += 1
                 continue
-            if run["conclusion"] != "cancelled":
+            if run["conclusion"] != "cancelled" or shares_no_pull_request(run, newest[run["workflow_id"]]):
                 kept.add(rid)
                 continue
-            told = sorted({j["conclusion"] for j in paged(f"actions/runs/{rid}/jobs", "jobs", {"filter": "all"})}
+            told = sorted({end for j in paged(f"actions/runs/{rid}/jobs", "jobs", {"filter": "all"}) for end in ends(j)}
                           - NOTHING_TOLD)
             if told:
-                print(f"kept {rid} {run['name']}: a job in it ended {', '.join(told)}")
+                print(f"kept {rid} {run['name']}: a job or step in it ended {', '.join(told)}")
                 kept.add(rid)
                 continue
             try:
                 call("DELETE", f"actions/runs/{rid}")
                 by = newest[run["workflow_id"]]["id"]
                 print(f"deleted {rid} {run['name']} {sha[:12]}: cancelled, superseded by run {by} on the same head")
+                deleted.add(rid)
             except urllib.error.HTTPError as e:
                 if e.code == 403:  # a fork's pull request: the run's token cannot write actions
                     print(f"not deleted {rid} {run['name']}: {e.code} {e.reason}")
-                elif e.code not in (404, 409):  # gone, or busy, since it was listed
+                    kept.add(rid)
+                elif e.code == 409:  # busy since it was listed: looked at again
+                    waiting += 1
+                elif e.code != 404:  # 404: gone since it was listed
                     raise
-            deleted.add(rid)
         if not waiting:
             break
     print(f"{len(deleted)} superseded runs deleted on {sha[:12]}")
