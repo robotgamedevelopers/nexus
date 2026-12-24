@@ -52,7 +52,9 @@ enum InputKind
     PointerCancel,
     Scroll,
     Resize,
-    Focus
+    Focus,
+    Paste,
+    Drop
 }
 
 table Manifest
@@ -143,6 +145,10 @@ table FrameTick
     width_logical  float32
     height_logical float32
     scale          float32
+    // Minor 1.
+    present_at_ns      uint64
+    headroom           float32
+    potential_headroom float32
 }
 
 table Surface
@@ -154,6 +160,13 @@ table Surface
     kind         SurfaceKind
     stride       uint32
     format       uint32
+    // Minor 1.
+    unchanged    bool
+    color_space  uint32
+    caret_x      uint32
+    caret_y      uint32
+    caret_width  uint32
+    caret_height uint32
 }
 
 table Input
@@ -175,6 +188,14 @@ table Input
     width_px     uint32
     height_px    uint32
     scale        float32
+    // Minor 1.
+    clicks          uint32
+    scroll_lines    bool
+    selection_start uint32
+    selection_end   uint32
+    files           []string
+    image_bytes     uint64
+    read_failed     bool
 }
 
 union Body

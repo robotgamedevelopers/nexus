@@ -49,7 +49,7 @@ public:
     void poll_events(std::vector<AppEvent>& out) override;
     bool pair_alive(PairId pair) const override;
     bool terminal_handover(PairId pair) const override;
-    void send_input(PairId pair, const interface::Message& message) override;
+    void send_input(PairId pair, interface::Message& message) override;
     void set_held(held::Manager& manager, const ManagerHeldHost& host) {
         held_ = &manager;
         held_host_ = &host;

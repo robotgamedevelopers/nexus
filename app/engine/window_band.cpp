@@ -165,7 +165,9 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     case InputKind::key_up:
     case InputKind::text:
     case InputKind::scroll:
-    case InputKind::resize: return false;
+    case InputKind::resize:
+    case InputKind::paste:
+    case InputKind::drop: return false;
     }
     if ((input.kind == InputKind::pointer_down || input.kind == InputKind::pointer_up) && input.button != 0) {
         return false;
@@ -200,7 +202,7 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
 bool route_window_band_key(WindowPainter& painter, window::WindowShell& shell, const core::interface::Input& input,
                            double now_sec) {
     using core::interface::InputKind;
-    if (input.kind != InputKind::key_down && input.kind != InputKind::text) return false;
+    if (input.kind != InputKind::key_down && input.kind != InputKind::text && input.kind != InputKind::paste) return false;
     // As the pointer: read live, a menu, popup, question or dialog open takes the strip's keys.
     if (!shell.tab_header_input_clear()) return false;
     WindowKey key;

@@ -5435,6 +5435,9 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         }
         break;
     }
+    case InputKind::paste:
+        if (!input.text.empty()) (void)shell_.insert_committed_text(input.text, now_sec);
+        break;
     case InputKind::text:
         if (input.composing) shell_.update_composing_text(input.text, input.key_code, input.key_sym);
         else (void)shell_.insert_committed_text(input.text, now_sec);
@@ -5446,6 +5449,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         shell_.cancel_transcript_drag();
         break;
     case InputKind::key_up:
+    case InputKind::drop:   // the composer takes a drop (row 4.4)
         break;
     }
     checkpoint_roster_selection();

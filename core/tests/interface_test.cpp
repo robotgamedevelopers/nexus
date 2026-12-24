@@ -5,17 +5,21 @@
 //              messages, pre-hello & duplicate-hello refusals, rescue-chord send & receive guards, frame framing bounds
 //              (zero/oversize/corrupt/truncated), full-duplex threads, handover, channels, processes + lent handles,
 //              frame_tick, surface handle passing, heartbeats, and input events
+#include <algorithm>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "check.h"
 #include "interface/interface.h"
+#include "interface_minor0_bytes.h"
 
 using namespace nexus::core;
 using namespace nexus::core::interface;
@@ -924,6 +928,208 @@ void func_slice1_aurora_hardening() {
     }
 }
 
+// The messages whose minor 0 bytes are kept in interface_minor0_bytes.h.
+std::vector<std::pair<const char*, Message>> minor0_messages() {
+    std::vector<std::pair<const char*, Message>> all;
+    Message m;
+    m.kind = MessageKind::hello; m.hello = {Side::window, 1, 0, 0, 0x1122334455667788ull, 1, 2};
+    all.emplace_back("hello", std::move(m)); m = Message{};
+    m.kind = MessageKind::hello_reply; m.hello_reply = {true, 1, 0, "ok"};
+    all.emplace_back("hello_reply", std::move(m)); m = Message{};
+    m.kind = MessageKind::frame_tick; m.frame_tick = {321, 2560, 1440, 1280.0f, 720.0f, 2.0f};
+    all.emplace_back("frame_tick", std::move(m)); m = Message{};
+    m.kind = MessageKind::surface; m.surface = {321, 2560, 1440, 2.0f, SurfaceKind::iosurface, 10240, 2};
+    all.emplace_back("surface", std::move(m)); m = Message{};
+    m.kind = MessageKind::input; m.input = {InputKind::pointer_down, mod::shift, 0, 0, false, false, "", 1.5f, 2.5f, 0.0f, 0.0f, 0, 0, false, 0, 0, 2.0f};
+    all.emplace_back("pointer_down", std::move(m)); m = Message{};
+    m.kind = MessageKind::input; m.input = {InputKind::scroll, 0, 0, 0, false, false, "", 1.5f, 2.5f, 0.0f, -40.0f, 0, 0, false, 0, 0, 1.0f};
+    all.emplace_back("scroll", std::move(m)); m = Message{};
+    m.kind = MessageKind::input; m.input = {InputKind::text, 0, 0, 6, false, true, "\xE6\x97\xA5\xE6\x9C\xAC", 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 1.0f};
+    all.emplace_back("composing", std::move(m)); m = Message{};
+    m.kind = MessageKind::input; m.input = {InputKind::text, 0, 0, 0, false, false, "pasted\ntext", 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 1.0f};
+    all.emplace_back("pasted_text", std::move(m));
+    return all;
+}
+
+std::string hex(const std::vector<std::uint8_t>& bytes) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    for (const std::uint8_t b : bytes) { out += digits[b >> 4]; out += digits[b & 15]; }
+    return out;
+}
+
+std::vector<std::uint8_t> unhex(const std::string& text) {
+    std::vector<std::uint8_t> out;
+    for (std::size_t i = 0; i + 1 < text.size(); i += 2) {
+        out.push_back(static_cast<std::uint8_t>(std::stoul(text.substr(i, 2), nullptr, 16)));
+    }
+    return out;
+}
+
+// An old side and a new one still talk, by the bytes: a build of minor 0 wrote interface_minor0_bytes.h. What this build
+// sends a minor 0 peer is those bytes exactly, whatever the later fields hold; and it reads those bytes, with every later
+// field at its default.
+void unit_minor0_bytes_both_ways() {
+    phase("unit_minor0_bytes_both_ways");
+    const auto messages = minor0_messages();
+    CHECK(messages.size() == std::size(kMinor0Bytes));
+    for (std::size_t i = 0; i < messages.size() && i < std::size(kMinor0Bytes); ++i) {
+        const auto& [name, message] = messages[i];
+        CHECK(std::string(name) == kMinor0Bytes[i].name);
+        const bool handshake = message.kind == MessageKind::hello || message.kind == MessageKind::hello_reply;
+        std::vector<std::uint8_t> bytes;
+        CHECK_OK(encode_message(message, kMaxFrameBytes, bytes, 0));
+        CHECK(hex(bytes) == kMinor0Bytes[i].hex);
+
+        Message later;
+        later.kind = message.kind;
+        later.hello = message.hello;
+        later.hello_reply = message.hello_reply;
+        later.frame_tick = message.frame_tick;
+        later.frame_tick.present_at_ns = 77; later.frame_tick.headroom = 2.0f; later.frame_tick.potential_headroom = 4.0f;
+        later.surface = message.surface;
+        later.surface.color_space = color_space::extended_srgb; later.surface.caret_x = 5; later.surface.caret_width = 2; later.surface.caret_height = 9;
+        later.input = message.input;
+        later.input.clicks = 2; later.input.scroll_lines = true; later.input.selection_end = 3; later.input.files = {"/a"};
+        CHECK_OK(encode_message(later, kMaxFrameBytes, bytes, 0));
+        CHECK(hex(bytes) == kMinor0Bytes[i].hex);
+        CHECK_OK(encode_message(later, kMaxFrameBytes, bytes));
+        CHECK(handshake || hex(bytes) != kMinor0Bytes[i].hex);
+
+        const std::vector<std::uint8_t> old = unhex(kMinor0Bytes[i].hex);
+        Message read;
+        CHECK_OK(decode_message(old.data(), old.size(), read));
+        CHECK(read.kind == message.kind);
+        CHECK(read.hello.schema_build == message.hello.schema_build && read.hello_reply.reason == message.hello_reply.reason);
+        CHECK(read.frame_tick.frame_number == message.frame_tick.frame_number && read.frame_tick.scale == message.frame_tick.scale);
+        CHECK(read.frame_tick.present_at_ns == 0 && read.frame_tick.headroom == 0.0f && read.frame_tick.potential_headroom == 0.0f);
+        CHECK(read.surface.stride == message.surface.stride && read.surface.format == message.surface.format);
+        CHECK(!read.surface.unchanged && read.surface.color_space == color_space::unspecified && read.surface.caret_width == 0);
+        CHECK(read.input.kind == message.input.kind && read.input.text == message.input.text && read.input.dy == message.input.dy);
+        CHECK(read.input.clicks == 0 && !read.input.scroll_lines && read.input.files.empty() && read.input.image_bytes == 0);
+    }
+}
+
+void unit_minor1_messages() {
+    phase("unit_minor1_messages");
+    std::vector<std::uint8_t> bytes;
+    Message m, o;
+    m.kind = MessageKind::frame_tick;
+    m.frame_tick = {9, 2560, 1440, 1280.0f, 720.0f, 2.0f, 123456789012345ull, 1.5f, 16.0f};
+    CHECK_OK(encode_message(m, kMaxFrameBytes, bytes));
+    CHECK_OK(decode_message(bytes.data(), bytes.size(), o));
+    CHECK(o.frame_tick.present_at_ns == 123456789012345ull && o.frame_tick.headroom == 1.5f && o.frame_tick.potential_headroom == 16.0f);
+
+    m = Message{};
+    m.kind = MessageKind::surface;
+    m.surface = {9, 2560, 1440, 2.0f, SurfaceKind::iosurface, 20480, surface_format::rgba16f, false, color_space::extended_srgb, 1, 2, 3, 4};
+    CHECK_OK(encode_message(m, kMaxFrameBytes, bytes));
+    CHECK_OK(decode_message(bytes.data(), bytes.size(), o));
+    CHECK(o.surface.format == surface_format::rgba16f && o.surface.color_space == color_space::extended_srgb);
+    CHECK(o.surface.caret_x == 1 && o.surface.caret_y == 2 && o.surface.caret_width == 3 && o.surface.caret_height == 4);
+    // Half floats, an unchanged answer, a paste and a drop have no form in minor 0.
+    CHECK_REFUSED(encode_message(m, kMaxFrameBytes, bytes, 0), platform::Code::invalid);
+    m.surface = Surface{};
+    m.surface.unchanged = true;
+    CHECK_REFUSED(encode_message(m, kMaxFrameBytes, bytes, 0), platform::Code::invalid);
+
+    m = Message{};
+    m.kind = MessageKind::input;
+    m.input.kind = InputKind::paste;
+    m.input.text = "words";
+    m.input.files = {"/tmp/one.png", "/tmp/two words.txt"};
+    m.input.image_bytes = 5ull << 30;
+    CHECK_REFUSED(encode_message(m, kMaxFrameBytes, bytes, 0), platform::Code::invalid);
+    CHECK_OK(encode_message(m, kMaxFrameBytes, bytes));
+    CHECK_OK(decode_message(bytes.data(), bytes.size(), o));
+    CHECK(o.input.kind == InputKind::paste && o.input.text == "words" && o.input.files == m.input.files && o.input.image_bytes == 5ull << 30);
+    // A minor 0 peer is sent a paste's text as text, and nothing for what it has no form for.
+    CHECK(input_for_minor(m, 1) && m.input.kind == InputKind::paste);
+    CHECK(input_for_minor(m, 0) && m.input.kind == InputKind::text && m.input.text == "words" && m.input.image_bytes == 0);
+    m.input = Input{};
+    m.input.kind = InputKind::paste;
+    m.input.files = {"/tmp/one.png"};
+    CHECK(!input_for_minor(m, 0));
+    m.input.kind = InputKind::drop;
+    m.input.text = "words";
+    CHECK(!input_for_minor(m, 0));
+    CHECK(input_for_minor(m, 1));
+}
+
+// A session of each side at each pair of minors: they agree on the lower, and only at 1 does an unchanged answer or a
+// paste pass, either way.
+void func_minors_agree() {
+    phase("func_minors_agree");
+    for (const std::uint32_t core_minor : {0u, 1u}) {
+        for (const std::uint32_t app_minor : {0u, 1u}) {
+            platform::Handle c, a;
+            CHECK_OK(platform::local_pair(c, a));
+            Limits limits;
+            limits.minor = core_minor;
+            Session core(Role::core, limits), app(Role::application);
+            CHECK(core.agreed_minor() == 0 && app.agreed_minor() == 0);
+            platform::Status hs;
+            std::thread t([&] { hs = app.client_handshake(a, Hello{Side::window, 1, 0, app_minor, schema_build(), 1, 1}); });
+            Hello hello;
+            CHECK_OK(core.accept_hello(c, hello));
+            t.join();
+            CHECK_OK(hs);
+            const std::uint32_t agreed = std::min(core_minor, app_minor);
+            CHECK(core.agreed_minor() == agreed && app.agreed_minor() == agreed);
+
+            Message tick, got;
+            tick.kind = MessageKind::frame_tick;
+            tick.frame_tick = {4, 640, 400, 320.0f, 200.0f, 2.0f, 99, 1.0f, 2.0f};
+            CHECK_OK(core.send(c, tick));
+            CHECK_OK(app.recv(a, got));
+            CHECK(got.frame_tick.frame_number == 4 && got.frame_tick.present_at_ns == (agreed == 1 ? 99u : 0u));
+
+            Message paste;
+            paste.kind = MessageKind::input;
+            paste.input.kind = InputKind::paste;
+            paste.input.text = "words";
+            platform::Handle image, image_far;
+            CHECK_OK(platform::local_pair(image, image_far));
+            paste.input.image_bytes = 2;
+            // The image's length and its file go together.
+            CHECK_REFUSED(core.send(c, paste), platform::Code::invalid);
+            paste.handle = std::move(image);
+            Message same;
+            same.kind = MessageKind::surface;
+            same.surface.frame_number = 4;
+            same.surface.unchanged = true;
+            if (agreed == 1) {
+                CHECK_OK(core.send(c, paste));
+                CHECK_OK(app.recv(a, got));
+                CHECK(got.input.kind == InputKind::paste && got.input.text == "words" && got.handle.valid());
+                CHECK_OK(app.send(a, same));
+                CHECK_OK(core.recv(c, got));
+                CHECK(got.kind == MessageKind::surface && got.surface.unchanged && got.surface.frame_number == 4 && !got.handle.valid());
+                // A surface that is not "unchanged" still needs its handle.
+                same.surface.unchanged = false;
+                CHECK_REFUSED(app.send(a, same), platform::Code::invalid);
+            } else {
+                CHECK_REFUSED(core.send(c, paste), platform::Code::invalid);
+                CHECK(input_for_minor(paste, core.agreed_minor()));
+                CHECK_OK(core.send(c, paste));
+                CHECK_OK(app.recv(a, got));
+                CHECK(got.input.kind == InputKind::text && got.input.text == "words" && !got.handle.valid());
+                CHECK_REFUSED(app.send(a, same), platform::Code::invalid);
+                CHECK(app.phase() == Phase::accepted);
+                // Written to the wire all the same, it is refused where it arrives.
+                std::vector<std::uint8_t> body;
+                CHECK_OK(encode_message(same, kMaxFrameBytes, body));
+                std::uint8_t header[8] = {'N', 'I', 0, 0, 0, 0, 0, 0};
+                write_u32(header + 4, static_cast<std::uint32_t>(body.size()));
+                CHECK_OK(platform::write_all(a, header, sizeof header));
+                CHECK_OK(platform::write_all(a, body.data(), body.size()));
+                CHECK_REFUSED(core.recv(c, got), platform::Code::invalid);
+                CHECK(core.phase() == Phase::refused);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -939,6 +1145,8 @@ int main(int argc, char** argv) {
         unit_codec_roundtrip();
         unit_codec_refusals_and_rescue();
         unit_slice1_aurora_hardening();
+        unit_minor0_bytes_both_ways();
+        unit_minor1_messages();
     }
     if (run_func) {
         func_handshake_and_version_refusals();
@@ -948,6 +1156,7 @@ int main(int argc, char** argv) {
         func_all_families_and_handles();
         func_handover_keeps_outgoing_session_ready();
         func_slice1_aurora_hardening();
+        func_minors_agree();
     }
     return check::finish("interface_test");
 }
