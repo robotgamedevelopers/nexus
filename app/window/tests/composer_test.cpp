@@ -58,6 +58,37 @@ void what_comes_back_is_held_first() {
     CHECK(d.held_text == "sent\n\nsince" && d.text == "typing");
     composer::hold_again(d, "");
     CHECK(d.held_text == "sent\n\nsince");
+    // Two that come back stand in the order they were sent, ahead of what was held since, and after a release anew.
+    composer::hold_again(d, "sent after");
+    CHECK(d.held_text == "sent\n\nsent after\n\nsince");
+    d.text.clear();
+    CHECK(composer::take(d) == "sent\n\nsent after\n\nsince" && d.held_returned == 0);
+    composer::hold_again(d, "a");
+    composer::hold_again(d, "b");
+    CHECK(d.held_text == "a\n\nb");
+}
+
+void a_message_with_files_comes_back_as_it_was_written() {
+    SentPrompts sent;
+    for (std::uint64_t id : {1, 2}) {
+        SentPrompt prompt{id, 7, "[a.png (1 bytes) #1]\nlook"};
+        prompt.typed = "look";
+        prompt.images.push_back({"a.png", "", "", {1}, {}});
+        sent.sent(std::move(prompt));
+    }
+    sent.sent({3, 7, "/model x", std::size_t{0}});
+    DraftState d;
+    d.quoted_images.push_back({"since.png", "", "", {2}, {}});
+    composer::take_back(d, *sent.answered(1, false));
+    CHECK(d.held_text == "look" && d.quoted_images.size() == 2 && d.quoted_images[0].path == "a.png");
+    CHECK(sent.answered(2, true) && sent.all().front().images.empty() && sent.bubbles(7).size() == 1);
+    d.text = "typed since";
+    auto command = *sent.answered(3, false);
+    composer::take_back(d, command);
+    CHECK(d.text == "typed since" && d.held_text == "look");
+    d.text.clear();
+    composer::take_back(d, command);
+    CHECK(d.text == "/model x" && d.caret == 8);
 }
 
 void clearing_clears_everything() {
@@ -96,8 +127,9 @@ int main() {
     quoted_text_goes_ahead_of_the_words();
     a_message_holds_32_kib();
     what_comes_back_is_held_first();
+    a_message_with_files_comes_back_as_it_was_written();
     clearing_clears_everything();
     a_bubble_stands_until_the_state_shows_it();
-    if (failures == 0) std::printf("composer: 6 cases passed\n");
+    if (failures == 0) std::printf("composer: 7 cases passed\n");
     return failures == 0 ? 0 : 1;
 }

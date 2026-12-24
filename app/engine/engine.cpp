@@ -24,6 +24,7 @@
 #include "app/migration/importer.h"
 #include "app/starlark/json_lite.h"
 #include "app/window/prompt_lines.h"
+#include "app/window/quoted_image_codec.h"
 #include "app/window/composer_key_event.h"
 #include "app/store/codec.h"
 #include "core/crypto/pq_sign.h"
@@ -5505,6 +5506,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
 namespace {
 constexpr std::uint32_t kWindowEngineHandover = 0x3145574eu;  // NWE1
 constexpr std::uint32_t kPositionsByCommand = 0xffffffffu;
+constexpr std::uint32_t kSentWithFiles = 0xfffffffeu;
 }
 
 Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer,
@@ -5526,14 +5528,31 @@ Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer
     const auto positions = std::count_if(unanswered.begin(), unanswered.end(),
                                          [](const auto& sent) { return sent.slash_position.has_value(); });
     if (positions != 0) {
-        // Each position is its command's (kPositionsByCommand); before a session could have two on their way it was its
-        // session's, with no mark.
-        w.u32(kPositionsByCommand);
+        // Where no session has two on their way a position is its session's, as builds before this one read it; else its
+        // command's, marked so.
+        std::set<std::uint64_t> sessions;
+        for (const auto& sent : unanswered) sessions.insert(sent.session);
+        const bool by_command = sessions.size() != unanswered.size();
+        if (by_command) w.u32(kPositionsByCommand);
         w.u32(static_cast<std::uint32_t>(positions));
         for (const auto& sent : unanswered) {
             if (!sent.slash_position) continue;
-            w.u64(sent.id);
+            w.u64(by_command ? sent.id : sent.session);
             w.u64(*sent.slash_position);
+        }
+    }
+    // The words and images of a message whose files the server has: his again if it is refused.
+    const auto with_files = std::count_if(unanswered.begin(), unanswered.end(),
+                                          [](const auto& sent) { return sent.with_files(); });
+    if (with_files != 0) {
+        w.u32(kSentWithFiles);
+        w.u32(static_cast<std::uint32_t>(with_files));
+        for (const auto& sent : unanswered) {
+            if (!sent.with_files()) continue;
+            w.u64(sent.id);
+            w.str(sent.typed);
+            w.u32(static_cast<std::uint32_t>(sent.images.size()));
+            for (const auto& image : sent.images) window::write_quoted_image(w, image);
         }
     }
     out = w.take();
@@ -5554,8 +5573,9 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
         if (!r.ok() || sid == 0 || seq == 0 || text.empty() || text.size() > sync::kMaxPromptBytes || known) return invalid;
         sent.push_back({seq, sid, std::move(text), std::nullopt, false});
     }
-    if (!r.done()) {
-        auto positions = r.u32();
+    std::uint32_t mark = r.done() ? 0 : r.u32();
+    if (mark != 0 && mark != kSentWithFiles) {
+        auto positions = mark;
         const bool by_command = positions == kPositionsByCommand;
         if (by_command) positions = r.u32();
         if (!r.ok() || positions == 0 || positions > count) return invalid;
@@ -5568,8 +5588,29 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
                 position > std::numeric_limits<std::size_t>::max()) return invalid;
             it->slash_position = static_cast<std::size_t>(position);
         }
+        mark = r.done() ? 0 : r.u32();
     }
-    if (!r.done()) return invalid;
+    if (mark == kSentWithFiles) {
+        const auto with_files = r.u32();
+        if (!r.ok() || with_files == 0 || with_files > count) return invalid;
+        for (std::uint32_t i = 0; i < with_files; ++i) {
+            const auto id = r.u64();
+            const auto it = std::find_if(sent.begin(), sent.end(), [id](const auto& p) { return p.id == id; });
+            auto typed = r.str();
+            const auto images = r.u32();
+            if (!r.ok() || it == sent.end() || it->with_files() || images == 0) return invalid;
+            it->typed = std::move(typed);
+            for (std::uint32_t k = 0; k < images; ++k) {
+                window::QuotedImageRef image;
+                (void)window::read_quoted_image(r, image);
+                if (!r.ok()) return invalid;
+                it->images.push_back(std::move(image));
+            }
+        }
+    } else if (mark != 0) {
+        return invalid;
+    }
+    if (!r.ok() || !r.done()) return invalid;
     if (const auto status = synchronizer.restore_handover(sync_bytes, true); !status.is_ok()) {
         return {Code::invalid, 0, status.message};
     }
@@ -5586,8 +5627,10 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     apply_draft_submission_results();
     if (const auto status = flush_composer_checkpoint(); !status.ok()) return status;
 
-    // A message whose files are still going is not sent: the next window has it held.
+    // A message whose files are still going is not sent, nor what waits for it: the next window has them in its prompt.
     for (auto& [sid, upload] : std::exchange(draft_uploads_, {})) take_back_upload(sid, std::move(upload));
+    for (auto& [sid, waiting] : std::exchange(after_uploads_, {}))
+        for (auto& next : waiting) take_back_waiting(shell_.draft_for_session(sid), std::move(next));
     auto shell_bytes = shell_.save_handover();
     if (!win_sync_) {
         out = std::move(shell_bytes);

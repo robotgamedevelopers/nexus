@@ -9,6 +9,10 @@
 (* A text is its number, 1, 2, ... in the order written.                    *)
 (*   draft     the text being typed, 0 for none                             *)
 (*   held      the texts held, in the bubble's order                        *)
+(*   back      how many of the held texts, from the first, were sent and came  *)
+(*             back                                                         *)
+(*   order     every text, in the order it was last sent, those never sent   *)
+(*             after all the others in the order written                    *)
 (*   sent      the messages on their way, oldest first: their texts, and    *)
 (*             whether the server took them ("taken"); each is a sending    *)
 (*             bubble                                                       *)
@@ -25,8 +29,8 @@ EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS MaxText, Fault
 
-VARIABLES n, draft, held, sent, server, applied, shown, cleared, bubbleless
-vars == <<n, draft, held, sent, server, applied, shown, cleared, bubbleless>>
+VARIABLES n, draft, held, back, order, sent, server, applied, shown, cleared, bubbleless
+vars == <<n, draft, held, back, order, sent, server, applied, shown, cleared, bubbleless>>
 
 Range(s) == {s[i] : i \in DOMAIN s}
 RECURSIVE Flat(_)
@@ -39,6 +43,8 @@ Drafted == IF draft = 0 THEN <<>> ELSE <<draft>>
 TypeOK == /\ n \in 0..MaxText
           /\ draft \in 0..MaxText
           /\ held \in Seq(1..MaxText)
+          /\ back \in 0..Len(held)
+          /\ order \in Seq(1..MaxText) /\ Len(order) = n
           /\ \A i \in DOMAIN sent : /\ sent[i].texts \in Seq(1..MaxText) /\ sent[i].texts # <<>>
                                     /\ sent[i].st \in {"sent", "taken"}
           /\ server \in Seq(Seq(1..MaxText))
@@ -46,24 +52,25 @@ TypeOK == /\ n \in 0..MaxText
           /\ cleared \subseteq 1..MaxText
           /\ bubbleless \subseteq 1..MaxText
 
-Init == /\ n = 0 /\ draft = 0 /\ held = <<>> /\ sent = <<>> /\ server = <<>>
+Init == /\ n = 0 /\ draft = 0 /\ held = <<>> /\ back = 0 /\ order = <<>> /\ sent = <<>> /\ server = <<>>
         /\ applied = 0 /\ shown = 0 /\ cleared = {} /\ bubbleless = {}
 
 Type == /\ draft = 0 /\ n < MaxText
-        /\ n' = n + 1 /\ draft' = n + 1
-        /\ UNCHANGED <<held, sent, server, applied, shown, cleared, bubbleless>>
+        /\ n' = n + 1 /\ draft' = n + 1 /\ order' = Append(order, n + 1)
+        /\ UNCHANGED <<held, back, sent, server, applied, shown, cleared, bubbleless>>
 
 \* Enter on text: it goes after what is held.
 Hold == /\ draft # 0
         /\ held' = IF Fault = "hold-over" THEN <<draft>> ELSE Append(held, draft)
         /\ draft' = 0
-        /\ UNCHANGED <<n, sent, server, applied, shown, cleared, bubbleless>>
+        /\ UNCHANGED <<n, back, order, sent, server, applied, shown, cleared, bubbleless>>
 
 \* A send: everything held and the draft last, as one message, out of the prompt on the press.
 Release == /\ held \o Drafted # <<>>
            /\ sent' = Append(sent, [texts |-> held \o Drafted, st |-> "sent"])
            /\ held' = IF Fault = "keep-held" THEN held ELSE <<>>
-           /\ draft' = 0
+           /\ draft' = 0 /\ back' = 0
+           /\ order' = SelectSeq(order, LAMBDA t : t \notin Range(held \o Drafted)) \o held \o Drafted
            /\ UNCHANGED <<n, server, applied, shown, cleared, bubbleless>>
 
 First == CHOOSE i \in DOMAIN sent : sent[i].st = "sent" /\ \A j \in DOMAIN sent : sent[j].st = "sent" => i <= j
@@ -73,30 +80,33 @@ Without(s, i) == SubSeq(s, 1, i - 1) \o SubSeq(s, i + 1, Len(s))
 Take == /\ Waiting(sent) # <<>>
         /\ server' = Append(server, sent[First].texts)
         /\ sent' = IF Fault = "answer-ends" THEN Without(sent, First) ELSE [sent EXCEPT ![First].st = "taken"]
-        /\ UNCHANGED <<n, draft, held, applied, shown, cleared, bubbleless>>
+        /\ UNCHANGED <<n, draft, held, back, order, applied, shown, cleared, bubbleless>>
 
-\* It refuses it: the texts are held again, before what was held since.
+\* It refuses it: the texts are held again, after those that came back before them and ahead of what was held since.
 Refuse == /\ Waiting(sent) # <<>>
-          /\ held' = IF Fault = "drop-refused" THEN held ELSE sent[First].texts \o held
+          /\ LET at == IF Fault = "refused-first" THEN 0 ELSE back
+             IN IF Fault = "drop-refused" THEN UNCHANGED <<held, back>>
+                ELSE /\ held' = SubSeq(held, 1, at) \o sent[First].texts \o SubSeq(held, at + 1, Len(held))
+                     /\ back' = back + Len(sent[First].texts)
           /\ sent' = Without(sent, First)
-          /\ UNCHANGED <<n, draft, server, applied, shown, cleared, bubbleless>>
+          /\ UNCHANGED <<n, draft, order, server, applied, shown, cleared, bubbleless>>
 
 \* The server's state shows its next message, in the queue or the transcript; then the window hears a state.
 Apply == /\ applied < Len(server) /\ applied' = applied + 1
-         /\ UNCHANGED <<n, draft, held, sent, server, shown, cleared, bubbleless>>
+         /\ UNCHANGED <<n, draft, held, back, order, sent, server, shown, cleared, bubbleless>>
 Hear == /\ shown < applied
         /\ shown' = applied
         /\ sent' = SelectSeq(sent, LAMBDA m : ~(m.st = "taken" /\ \E i \in 1..applied : server[i] = m.texts))
-        /\ UNCHANGED <<n, draft, held, server, applied, cleared, bubbleless>>
+        /\ UNCHANGED <<n, draft, held, back, order, server, applied, cleared, bubbleless>>
 
 Clear == /\ held \o Drafted # <<>>
          /\ cleared' = cleared \cup Range(held \o Drafted)
-         /\ held' = <<>> /\ draft' = 0
-         /\ UNCHANGED <<n, sent, server, applied, shown, bubbleless>>
+         /\ held' = <<>> /\ draft' = 0 /\ back' = 0
+         /\ UNCHANGED <<n, order, sent, server, applied, shown, bubbleless>>
 
 Reopen == /\ sent' = IF Fault = "reopen-forgets" THEN <<>> ELSE Waiting(sent)
           /\ bubbleless' = bubbleless \cup Range(Flat(Texts(Taken(sent))))
-          /\ UNCHANGED <<n, draft, held, server, applied, shown, cleared>>
+          /\ UNCHANGED <<n, draft, held, back, order, server, applied, shown, cleared>>
 
 Next == Type \/ Hold \/ Release \/ Take \/ Refuse \/ Apply \/ Hear \/ Clear \/ Reopen
 Spec == Init /\ [][Next]_vars
@@ -107,6 +117,9 @@ Places(t) == Times(t, Drafted) + Times(t, held) + Times(t, Flat(Texts(Waiting(se
 
 \* Every text written is in exactly one place: none is lost, and none is sent twice or sent and still held.
 InOnePlace == \A t \in 1..n : Places(t) = 1
+\* What is held is in the order it was sent, and what was never sent after that, in the order written.
+Place(t) == CHOOSE i \in DOMAIN order : order[i] = t
+HeldInOrder == \A i, j \in DOMAIN held : i < j => Place(held[i]) < Place(held[j])
 \* What the server took and the window's state does not show yet is still a bubble: it never leaves the screen between.
 NeverOffScreen == \A i \in (shown + 1)..Len(server) : \A t \in Range(server[i]) :
                      t \in bubbleless \/ t \in Range(Flat(Texts(Taken(sent))))

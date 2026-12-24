@@ -42,6 +42,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -539,7 +540,7 @@ public:
     void nudge_shown();
     void hold_draft();
     void submit_active_draft(bool interrupt = false);
-    void send_draft();
+    void send_draft(bool after_files = false);
     void take_queue();
     void clear_prompt();
     void prompt_notice(const std::string& text);
@@ -649,12 +650,24 @@ private:
         std::uint64_t upload_id = 0;
     };
     std::map<std::uint64_t, DraftUpload> draft_uploads_;
+    // A command pressed while an earlier message's files are on their way: sent after it, in the order pressed.
+    struct AfterUpload {
+        std::string text;
+        std::optional<std::size_t> position;    // where it was typed, for the prompt's history
+        std::optional<DraftUpload> upload;      // a goal's own files
+    };
+    std::map<std::uint64_t, std::deque<AfterUpload>> after_uploads_;
     std::uint64_t next_attachment_number_ = 0;
     // attachment_send.cpp
     bool begin_draft_send_with_images(std::uint64_t session_id, bool interrupt);
+    std::optional<DraftUpload> take_draft_with_images(std::uint64_t session_id);
+    bool start_upload(std::uint64_t session_id, DraftUpload upload);
     void take_back_upload(std::uint64_t session_id, DraftUpload upload);
+    static void take_back_waiting(window::DraftState& draft, AfterUpload next);
+    void send_after_uploads();
     void advance_draft_uploads();
     std::string attachment_words(const char* fn, const std::string& args_json) const;
+    std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;

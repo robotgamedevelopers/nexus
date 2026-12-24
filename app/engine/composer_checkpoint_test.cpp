@@ -47,13 +47,22 @@ static int check_legacy_drafts(const std::string& path) {
         CHECK(draft.quoted_text_blocks == std::vector<std::string>{"old quote"});
         CHECK(snapshot.command_recovery == commands);
 
+        // With nothing held it is written as it was read, for the build before this one.
+        const std::string before(reinterpret_cast<const char*>(legacy.out().data()), legacy.out().size());
+        checkpoint.save(snapshot);
+        CHECK(checkpoint.flush().ok());
+        std::string after;
+        CHECK(platform::read_file(path, ComposerCheckpoint::kMaxBytes, after).ok());
+        CHECK(after == before);
+
         snapshot.drafts[31].held_text = "one\n\ntwo";
+        snapshot.drafts[31].held_returned = 3;
         snapshot.drafts[32].held_text = "held only";
         checkpoint.save(std::move(snapshot));
         CHECK(checkpoint.flush().ok());
         ComposerCheckpoint::Snapshot updated;
         CHECK(checkpoint.load(updated).ok());
-        CHECK(updated.drafts.at(31).held_text == "one\n\ntwo");
+        CHECK(updated.drafts.at(31).held_text == "one\n\ntwo" && updated.drafts.at(31).held_returned == 3);
         CHECK(updated.drafts.at(31).text == "unfinished");
         CHECK(updated.drafts.at(32).held_text == "held only" && updated.drafts.at(32).text.empty());
         CHECK(updated.command_recovery == commands);

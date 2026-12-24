@@ -64,6 +64,11 @@ inline std::string body(const DraftState& draft) {
 // Whether something is held above the prompt: text, or an image that goes with the next message.
 inline bool holds(const DraftState& draft) noexcept { return !draft.held_text.empty() || !draft.quoted_images.empty(); }
 
+// Whether the prompt has anything of the person's that was not sent.
+inline bool unsent(const DraftState& draft) noexcept {
+    return !draft.text.empty() || !draft.quoted_text_blocks.empty() || holds(draft);
+}
+
 inline void clear_text(DraftState& draft) {
     draft.text.clear();
     draft.quoted_text_blocks.clear();
@@ -87,23 +92,41 @@ inline bool hold(DraftState& draft) {
     return true;
 }
 
-// Text that was sent and came back (refused, or its upload failed) is held again, before what was held since.
+// Text that was sent and came back (refused, or its upload failed) is held again: after what came back before it, which
+// was sent before it, and ahead of what was held since.
 inline void hold_again(DraftState& draft, std::string text) {
     if (text.empty()) return;
-    if (!draft.held_text.empty()) text += std::string(kHeldJoin) + draft.held_text;
-    draft.held_text = std::move(text);
+    const auto at = std::min(draft.held_returned, draft.held_text.size());
+    if (at > 0) text.insert(0, kHeldJoin);
+    draft.held_returned = at + text.size();
+    if (at == 0 && !draft.held_text.empty()) text += kHeldJoin;
+    draft.held_text.insert(at, text);
+}
+
+// The images of a message that came back wait again, ahead of those quoted since.
+inline void quote_again(DraftState& draft, std::vector<QuotedImageRef> images) {
+    draft.quoted_images.insert(draft.quoted_images.begin(), std::make_move_iterator(images.begin()),
+                               std::make_move_iterator(images.end()));
+}
+
+// A command that came back is in the prompt, when nothing was typed since.
+inline void type_again(DraftState& draft, std::string text) {
+    if (!draft.text.empty()) return;
+    draft.text = std::move(text);
+    draft.caret = draft.selection_anchor = draft.text.size();
 }
 
 // The message a send takes: the held text, then the draft. Both are then empty; the images stay for the caller.
 inline std::string take(DraftState& draft) {
     (void)hold(draft);
     clear_text(draft);
+    draft.held_returned = 0;
     return std::exchange(draft.held_text, {});
 }
 
 // Everything the person has not sent. False when there was nothing to clear.
 inline bool clear(DraftState& draft) {
-    const bool had = !draft.text.empty() || !draft.quoted_text_blocks.empty() || holds(draft);
+    const bool had = unsent(draft);
     draft = DraftState{};
     return had;
 }
@@ -116,9 +139,30 @@ struct SentPrompt {
     std::uint64_t session = 0;
     std::string text;
     // A slash command, which shows no bubble: where it was typed, for the prompt's history.
-    std::optional<std::size_t> slash_position;
+    std::optional<std::size_t> slash_position{};
     bool answered = false;   // the server took it: it is the server's to keep now
+    // A message that went with files: the person's own words and his images, which `text` has as the files' places.
+    std::string typed{};
+    std::vector<QuotedImageRef> images{};
+
+    bool with_files() const noexcept { return !images.empty(); }
 };
+
+namespace composer {
+
+// A message the server did not take is the person's again, as he wrote it.
+inline void take_back(DraftState& draft, SentPrompt sent) {
+    if (sent.slash_position) {
+        type_again(draft, std::move(sent.text));
+    } else if (sent.with_files()) {
+        hold_again(draft, std::move(sent.typed));
+        quote_again(draft, std::move(sent.images));
+    } else {
+        hold_again(draft, std::move(sent.text));
+    }
+}
+
+}  // namespace composer
 
 // What this window sent, oldest first, over all its sessions.
 class SentPrompts {
@@ -132,8 +176,15 @@ public:
                                      [id](const SentPrompt& p) { return p.id == id && !p.answered; });
         if (at == prompts_.end()) return std::nullopt;
         at->answered = true;
+        if (!accepted) {
+            SentPrompt out = std::move(*at);
+            prompts_.erase(at);
+            return out;
+        }
+        at->typed.clear();      // the server has the files
+        at->images.clear();
         SentPrompt out = *at;
-        if (!accepted || at->slash_position) prompts_.erase(at);
+        if (at->slash_position) prompts_.erase(at);
         return out;
     }
 
