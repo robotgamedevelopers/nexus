@@ -5,7 +5,9 @@
    from v1's models/TakeQueue.tla; what differs is this manager's: one queue
    holds the person's prompts and other AIs' (peer) in the order they came, a
    turn opens as soon as the driver is free, and a driver that exits under a
-   turn stays down until the person prompts.
+   turn stays down until the next prompt, the person's or, unless the person has
+   the AI stopped, another AI's. A driver whose login was refused (stale) is
+   replaced as the next turn opens, and its child agents end with it.
 
    The empty Enter, with a turn open and something of the person's queued:
      - to a driver that gives back what it did not take in (steers), working,
@@ -40,7 +42,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANTS Prompts, MaxExits, MaxAgents, Fault
 ASSUME Fault \in {"none", "drop", "single", "stopagents", "keepjoin", "lose", "unsent"}
 
-VARIABLES s,        \* phase, turn (ids), q (entries), join, held, slated, agents, steers, into, exits, own, unsent
+VARIABLES s,        \* phase, turn (ids), q (entries), join, held, slated, agents, steers, into, exits, own, unsent, stale
           ids,      \* ids handed out
           mine,     \* history: the ids the person sent
           dropped,  \* history: the ids a stop dropped
@@ -65,7 +67,7 @@ Fresh(q) == SelectSeq(q, LAMBDA e : ~e.peer /\ ~e.back)
 \* Which harness it is does not change while it runs.
 Init == /\ s \in {[phase |-> "idle", turn |-> <<>>, q |-> <<>>, join |-> FALSE, held |-> FALSE, slated |-> FALSE,
                    agents |-> 0, steers |-> st, into |-> <<>>, exits |-> 0, own |-> FALSE,
-                   unsent |-> FALSE] : st \in BOOLEAN}
+                   unsent |-> FALSE, stale |-> FALSE] : st \in BOOLEAN}
         /\ ids = 0 /\ mine = {} /\ dropped = {} /\ written = <<>>
         /\ killed = FALSE /\ asked = FALSE /\ split = FALSE
 
@@ -76,7 +78,8 @@ Taken(x) == IF Joins(x) THEN Ids(Persons(x.q)) ELSE Head(x.q).ids
 Left(x) == IF Joins(x) THEN Peers(x.q) ELSE Tail(x.q)
 Opened(x, turn, q) ==
     [x EXCEPT !.phase = "working", !.turn = turn, !.q = q, !.slated = FALSE, !.into = <<>>,
-              !.join = x.join /\ Persons(q) # <<>>, !.unsent = x.own]
+              !.join = x.join /\ Persons(q) # <<>>, !.unsent = x.own,
+              !.agents = IF x.stale THEN 0 ELSE @, !.stale = FALSE]
 \* `w` is the history of what was given to the driver before this step's turn.
 Drain(x, w, a) ==
     IF CanDrain(x)
@@ -103,13 +106,15 @@ Send == /\ ids < Prompts /\ s.phase # "signin" /\ ids' = ids + 1 /\ mine' = mine
                 [] OTHER -> Drain([up EXCEPT !.q = Append(@, Entry(i, FALSE))], written, asked)
         /\ UNCHANGED <<dropped, killed>>
 
-\* Another AI's prompt (never to a down driver with nothing queued, nor while the login is missing: the bus holds that).
-Peer == /\ ids < Prompts /\ s.phase # "signin" /\ (s.phase # "down" \/ s.q # <<>>)
+\* Another AI's prompt (never while the login is missing: the bus holds that). It starts a down driver, unless the person
+\* has the AI stopped: then it waits.
+Peer == /\ ids < Prompts /\ s.phase # "signin"
         /\ ids' = ids + 1
-        /\ LET i == ids + 1 IN
-           IF s.phase = "idle" /\ ~s.held /\ s.q = <<>>
-           THEN Open(s, i)
-           ELSE s' = [s EXCEPT !.q = Append(@, Entry(i, TRUE))] /\ UNCHANGED <<written, asked, split>>
+        /\ LET i == ids + 1
+               up == IF s.phase = "down" /\ ~s.held THEN [s EXCEPT !.phase = "idle"] ELSE s
+           IN IF up.phase = "idle" /\ ~up.held /\ up.q = <<>>
+              THEN Open(up, i)
+              ELSE Drain([up EXCEPT !.q = Append(@, Entry(i, TRUE))], written, asked)
         /\ UNCHANGED <<mine, dropped, killed>>
 
 Take ==
@@ -183,7 +188,7 @@ Done == /\ s.phase \in {"working", "stopping"} /\ ~s.own
 \* The driver exits: the turn is cut with what was written into it, never written again, and the driver stays down.
 Exit == /\ s.phase \in {"working", "stopping"} /\ s.exits < MaxExits
         /\ s' = [s EXCEPT !.phase = "down", !.turn = <<>>, !.into = <<>>, !.agents = 0, !.slated = FALSE,
-                          !.exits = @ + 1, !.own = FALSE, !.unsent = FALSE]
+                          !.exits = @ + 1, !.own = FALSE, !.unsent = FALSE, !.stale = FALSE]
         /\ UNCHANGED <<ids, mine, dropped, written, killed, asked, split>>
 
 \* The turn fails: what was written into it and not known taken in goes back, unless the person stopped it. With no
@@ -194,7 +199,7 @@ Fail(next) ==
            back == [i \in 1..Len(s.into) |-> [ids |-> s.into[i], peer |-> FALSE, back |-> TRUE]]
            kept == IF s.slated \/ Fault = "lose" THEN <<>> ELSE back
        IN /\ dropped' = IF s.slated THEN dropped \cup gone ELSE dropped
-          /\ Drain([s EXCEPT !.phase = next, !.turn = <<>>, !.into = <<>>, !.slated = FALSE, !.q = kept \o @],
+          /\ Drain([s EXCEPT !.phase = next, !.stale = (next = "signin"), !.turn = <<>>, !.into = <<>>, !.slated = FALSE, !.q = kept \o @],
                    SelectSeq(written, LAMBDA i : i \notin gone), asked)
     /\ UNCHANGED <<ids, mine, killed>>
 Error == Fail("idle")
