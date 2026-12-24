@@ -65,7 +65,7 @@ app_window_tlc(app_window_tlc_ho_trace_faulty AppWindowHandoverTrace AppWindowHa
 app_window_tlc(app_window_tlc_reply_images AppReplyImages AppReplyImages.cfg pass)
 app_window_tlc(app_window_tlc_reply_images_norecheck AppReplyImages witnesses/WReplyImagesNoRecheck.cfg invariant PROPERTY ShownOnlyAllowed)
 app_window_tlc(app_window_tlc_reply_images_nocap AppReplyImages witnesses/WReplyImagesNoCap.cfg invariant PROPERTY InFlightBound)
-app_window_tlc(app_window_tlc_reply_images_endless AppReplyImages witnesses/WReplyImagesEndlessRetry.cfg temporal PROPERTY NeverSilent)
+app_window_tlc(app_window_tlc_reply_images_endless AppReplyImages witnesses/WReplyImagesEndlessRetry.cfg liveness PROPERTY NeverSilent)
 foreach(seed 1 2 3)
     app_window_tlc(app_window_tlc_reply_images_trace_${seed} AppReplyImagesTrace AppReplyImagesTrace.cfg pass
                    WALK app_window_reply_images_walk DATA AppReplyImagesTraceData SEED ${seed} STEPS 300)

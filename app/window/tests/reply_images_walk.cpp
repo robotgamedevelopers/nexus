@@ -71,6 +71,7 @@ int main(int argc, char** argv) {
         << "\nTraceTries == " << ReplyImageCache::kMaxTries << "\nTraceInFlight == " << ReplyImageCache::kMaxInFlight
         << "\nTrace == <<\n";
     bool first = true;
+    int records = 0;
     const auto record = [&](const std::string& op, int ref, const std::string& kind, const std::vector<int>& refs,
                             int shown_still = 0) {
         out << (first ? "" : ",\n") << "[op |-> \"" << op << "\", ref |-> " << ref << ", kind |-> \"" << kind
@@ -87,11 +88,12 @@ int main(int argc, char** argv) {
         }
         out << ">>]";
         first = false;
+        ++records;
     };
     record("init", 0, "", {});
     std::uint64_t frame = 1;
     // A faulty walk goes on until its fault has fired, within a bound.
-    for (int step = 0; step < steps || (faulty && !fired && step < 100000); ++step) {
+    for (int step = 0; records < steps + 1 || (faulty && !fired && step < 100000); ++step) {
         ++frame;
         const int what = pick(0, 9);
         if (what < 4) {
