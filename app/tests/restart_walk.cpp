@@ -40,6 +40,7 @@
 // before the person prompts), deadready (the fresh driver of a /restart is dead and its death is not reported),
 // oldalive (the old driver ignores the end a /restart gives it).
 #include "app/bus/tests/walk.h"
+#include "app/drivers/hook_calls.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/engine.h"
@@ -64,13 +65,8 @@
 #if defined(_WIN32)
 #include <process.h>
 #else
-#include <unistd.h>  // mkdtemp on macOS
-#endif
-
-#if defined(_WIN32)
-#include <process.h>
-#else
 #include <stdlib.h>
+#include <unistd.h>  // mkdtemp on macOS
 #endif
 
 namespace {
@@ -154,7 +150,9 @@ std::string hello_line() {
 
 // The first line the Claude CLI writes: its session.
 std::string claude_init_line(int tab) {
-    return std::string(R"({"type":"system","subtype":"init","session_id":"vend-)") + kTabLabel[tab] + R"("})";
+    // With a version that can hold the admin's shell-guard hook: an older one is stopped at its init (hook_calls.h).
+    return std::string(R"({"type":"system","subtype":"init","claude_code_version":")") +
+           std::string(dr::kGuardHookMinClaudeVersion) + R"(","session_id":"vend-)" + kTabLabel[tab] + R"("})";
 }
 
 // The value of a string field in a line of JSON the adapters wrote (no escapes in what the walk looks for).
@@ -509,6 +507,9 @@ struct Walk {
         cfg.driver_process_host_override = &host;
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         if (!eng->open().ok()) return false;
+        // The walk's Claude has no account: it starts with no sign-in, as a manager outside the engine starts it
+        // (set_claude_token_source). A start refused for want of one is engine_claude_token_test's.
+        eng->drivers().set_claude_token_source(nullptr);
         for (int a = 0; a < 2; ++a) {
             vault::PqIdentity id;
             if (!eng->vault().create_seat_identity(kAiName[a], kAiName[a], vault::Owner{"made-up-owner"}, id, true, false).ok())
