@@ -107,15 +107,18 @@ public:
         EvalStats stats{};
         if (!host_.call_into(module, fn, args, out, error, &stats)) return "error: " + error;
         most_steps_ = std::max(most_steps_, stats.steps);
+        last_ = stats;
         return out;
     }
 
     std::uint64_t most_steps() const { return most_steps_; }
+    const EvalStats& last() const { return last_; }
 
 private:
     CapabilityHost caps_;
     StarlarkHost host_;
     std::uint64_t most_steps_ = 0;
+    EvalStats last_{};
 };
 
 // The settings a window answer passes on unchanged. They are compared in the cases marked full, and in the
@@ -347,6 +350,23 @@ int main(int argc, char** argv) {
         compare_with_v1(rules, repo);
         locked_table(rules);
         live_edit(rules, modules);
+        // What a typed letter costs, in the log: the window asks for every key press no element took.
+        const std::string typed = rules.call(
+            kRules, "event",
+            R"([{"window":{"platform":"linux"},"tabs":{"tabs":[{"id":"1","kind":"ai"}],"selected":"1"},"session":{"id":"3"}},)"
+            R"({"kind":"key","chord":"A","repeat":false},{}])");
+        check(typed == "[]", "a typed letter is nobody's binding: " + typed);
+        std::printf("a typed letter took %llu steps, %llu us\n", static_cast<unsigned long long>(rules.last().steps),
+                    static_cast<unsigned long long>(rules.last().duration_us));
+        // The one call that names every key, with a long map of a person's own.
+        std::string map;
+        for (int i = 0; i < 100; ++i) {
+            map += (i == 0 ? "" : ",") + std::string("\"Command+Option+") + (i < 50 ? "" : "Shift+") + static_cast<char>('A' + i % 50) +
+                   "\":\"tab_1\"";
+        }
+        const std::string named = rules.call(kRules, "key_chords", R"([{"window_keys":{)" + map + R"(}},"linux"])");
+        check(named.rfind("error: ", 0) != 0, "the keys are named with a long map: " + named.substr(0, 200));
+        std::printf("naming the keys of a long map took %llu steps\n", static_cast<unsigned long long>(rules.last().steps));
         // A rule must answer inside the budget a call has (EvalLimits::max_steps), with room for a longer catalog.
         std::printf("the longest answer took %llu steps\n", static_cast<unsigned long long>(rules.most_steps()));
         check(rules.most_steps() < EvalLimits{}.max_steps / 2, "an answer takes less than half its budget");

@@ -56,7 +56,7 @@ there. Long data (a transcript's text, an image's bytes) is not in it: the eleme
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`), `open_session_menu`. One the engine does not know is refused with a line in the log, and the rest go on.
+`to`, `strip`, `select`), `open_session_menu`. One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.
@@ -89,7 +89,8 @@ one slot whatever the surface settings say, set it in `ui_palette`.
 The rules module answers for every key and every card, and is checked against v1.0.80's own recorded answers. Today the
 window's keys that go through it are the tab keys, hide mode, the session menu's keys and the stop; the hand-drawn window
 still decides the rest. A piece that adds an action to `app/engine/window_actions.cpp` adds its name to `_CARRIED_OUT`
-there, and its keys follow the rules from then on. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+there, and its keys follow the rules from then on. `nexus_ui set` still refuses `tab_navigation`,
+`tab_navigation_wrap`, `repeating_keys` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
 
 ## What happens on an edit
 
@@ -103,9 +104,9 @@ The window watches `scripts/`. When a `.star` file changes, the window compiles 
 - If it compiles but the view fails when it runs, or the engine refuses the tree it returns, or `event` fails, the last
   good view is drawn with that line too.
 
-A change to the settings layer is drawn on the next frame. If a layer does not resolve, the view refuses it, and the window keeps
-drawing with the last good layer, not the defaults. For example, a `tab_style.tab_height` above `tab_style.height`
-does not resolve.
+A change to the settings layer is drawn on the next frame. If a layer does not resolve (a `tab_style.tab_height` above
+`tab_style.height`), or gives what the engine refuses (a `ui_style.body_size` of 5000), the window goes on with the last
+layer that drew, or with v1's own settings if none has yet.
 
 The script-error line's words are in `window_tabs.star` for the Prax window. The hand-drawn window's panels still have
 their own copy in `app/engine/engine.cpp`. That copy goes when the hand-drawn window does (row 4.3, part 3).
@@ -122,8 +123,10 @@ a broken layer, on every build.
 Ported so far: the AI tab strip, as v1.0.80 draws it (`src/view.cpp`, `strip`). The window child draws it over the
 hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp`). It covers:
 - its titles, order and selection, with a click that selects;
-- its keys: once a click gave a tab the keyboard, Left and Right step between tabs, on the press only (a held key's repeats change nothing); at an end, Left or Right goes round to the other end unless
-  `tab_navigation_wrap` is false; any other key, or a press outside the header, takes the keyboard from the strip;
+- its keys, on a dashboard's tab alone (an AI's tab has a prompt and a terminal's a shell, which hold the keyboard): once
+  a click gave the tab the keyboard, Left and Right step between tabs, on the press only (a held key's repeats change
+  nothing); at an end, Left or Right goes round to the other end unless `tab_navigation_wrap` is false; any other key goes
+  on and leaves the strip the keyboard, and a press outside the header takes it;
 - the selected pill: fill, radius, no rule, its pulse and its flash (SDR);
 - reserved widths, so the tabs do not move when the selection does;
 - reorderable when `reorder_tabs` is on: a drag moves the tab in the window's order;

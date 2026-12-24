@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 
 namespace nexus::app::engine {
 
@@ -31,48 +32,80 @@ const jl::JsonValue* field(const jl::JsonObject& object, const char* name) {
     return it == object.end() ? nullptr : &it->second;
 }
 
-bool read_chords(const starlark::StarlarkHost& game, const std::string& layer, std::vector<std::string>& out,
-                 std::string& why) {
-    jl::JsonValue value;
-    if (!ask(game, "session_chords", "[" + layer + ",\"" + key_platform_name(kHostKeyPlatform) + "\"]", value, why)) {
-        return false;
-    }
-    const auto* list = value.as_array();
-    if (list == nullptr) {
-        why = "session_chords gave no list";
-        return false;
-    }
+bool read_list(const jl::JsonObject& object, const char* name, std::vector<std::string>& out) {
+    const auto* value = field(object, name);
+    const auto* list = value != nullptr ? value->as_array() : nullptr;
+    if (list == nullptr) return false;
     out.clear();
     for (const auto& item : *list) {
-        if (const auto* chord = item.as_string(); chord != nullptr && !chord->empty()) out.push_back(*chord);
+        if (const auto* chord = item.as_string()) out.push_back(*chord);
     }
     return true;
 }
 
+bool read_chords(const starlark::StarlarkHost& game, const std::string& layer, std::vector<std::string>& window,
+                 std::vector<std::string>& session, std::string& why) {
+    jl::JsonValue value;
+    if (!ask(game, "key_chords", "[" + layer + ",\"" + key_platform_name(kHostKeyPlatform) + "\"]", value, why)) {
+        return false;
+    }
+    std::vector<std::string> of_window, of_session;
+    const auto* object = value.as_object();
+    if (object == nullptr || !read_list(*object, "window", of_window) || !read_list(*object, "session", of_session)) {
+        why = "key_chords gave no lists";
+        return false;
+    }
+    window = std::move(of_window);
+    session = std::move(of_session);
+    return true;
+}
+
+bool holds(const std::vector<std::string>& list, const std::string& chord) {
+    return std::find(list.begin(), list.end(), chord) != list.end();
+}
+
 }  // namespace
+
+void WindowKeyRules::refresh(const starlark::StarlarkHost& game, const sync::WindowSync* win) {
+    Seen now{game.live_generation(), std::nullopt};
+    if (win != nullptr) {
+        if (const auto record = win->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey)) now.layer = record->version;
+    }
+    if (seen_ && *seen_ == now) return;
+    seen_ = now;
+    std::string layer = window_layer_json(win);
+    std::string why;
+    known_ = read_chords(game, layer, window_, session_, why);
+    if (known_) {
+        layer_json_ = std::move(layer);
+        return;
+    }
+    // The last layer the rules could read, then the shipped keys.
+    std::string unread;
+    known_ = read_chords(game, layer_json_, window_, session_, unread);
+    if (!known_ && layer_json_ != "{}") {
+        layer_json_ = "{}";
+        known_ = read_chords(game, layer_json_, window_, session_, unread);
+    }
+    if (known_) {
+        std::fprintf(stderr, "nexus window: the key rules cannot read the settings layer, the last good keys stand: %s\n",
+                     why.c_str());
+    }
+}
+
+bool WindowKeyRules::window_binds(const starlark::StarlarkHost& game, const sync::WindowSync* win,
+                                  const std::string& chord) {
+    refresh(game, win);
+    return !known_ || holds(window_, chord);
+}
 
 SessionKeyAction WindowKeyRules::session_key(const starlark::StarlarkHost& game, const sync::WindowSync* win,
                                              const std::string& chord, bool repeated, bool menu_open, bool modal_open) {
     using Do = SessionKeyAction::Do;
     if (chord.empty()) return {};
-    Seen now{game.live_generation(), std::nullopt};
-    if (win != nullptr) {
-        if (const auto record = win->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey)) now.layer = record->version;
-    }
-    if (!seen_ || !(*seen_ == now)) {
-        layer_json_ = window_layer_json(win);
-        std::string why;
-        if (!read_chords(game, layer_json_, chords_, why)) {
-            std::fprintf(stderr, "nexus window: the key rules refused the settings layer, the shipped keys stand: %s\n",
-                         why.c_str());
-            layer_json_ = "{}";
-            if (!read_chords(game, layer_json_, chords_, why)) {
-                std::fprintf(stderr, "nexus window: the key rules failed: %s\n", why.c_str());
-            }
-        }
-        seen_ = now;
-    }
-    if (!menu_open && std::find(chords_.begin(), chords_.end(), chord) == chords_.end()) return {};
+    refresh(game, win);
+    if (!known_) return {};
+    if (!menu_open && !holds(session_, chord)) return {};
 
     std::string args = "[" + jl::json_escape(chord);
     args += repeated ? ",true" : ",false";
@@ -91,6 +124,8 @@ SessionKeyAction WindowKeyRules::session_key(const starlark::StarlarkHost& game,
     const auto* said = what != nullptr ? what->as_string() : nullptr;
     const std::string name = said != nullptr ? *said : std::string();
     SessionKeyAction out;
+    const auto* close = field(*action, "close_menu");
+    out.close_menu = close != nullptr && *close == jl::JsonValue(true);
     if (name == "step_session" || name == "menu_step") {
         const auto* by = field(*action, "by");
         const auto* wrap = field(*action, "wrap");
