@@ -182,51 +182,57 @@ MsgType frame_type(const store::Bytes& frame) {
     return frame.size() > kTypeAt ? static_cast<MsgType>(frame[kTypeAt]) : MsgType{};
 }
 
-Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got) {
+FrameTaker::~FrameTaker() {
+    if (head_ >= buf_.size()) {
+        buf_.clear();
+    } else if (head_ != 0) {
+        buf_.erase(buf_.begin(), buf_.begin() + static_cast<std::ptrdiff_t>(head_));
+    }
+}
+
+bool holds_frame(const std::vector<std::uint8_t>& rx_buf) {
+    if (rx_buf.size() < 8) return false;
+    const std::size_t payload_len = store::get_u32(rx_buf.data() + 4);
+    return store::get_u32(rx_buf.data()) != kFrameMagic || payload_len > kMaxFrameBytes ||
+           rx_buf.size() >= 8u + payload_len + 4u;
+}
+
+Status FrameTaker::next(FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got) {
     out_got = false;
     out_body.clear();
-    if (rx_buf.size() < 8) return Status::ok();
-    std::uint32_t magic = store::get_u32(rx_buf.data());
-    if (magic != kFrameMagic) {
-        rx_buf.clear();
-        return Status::make(Code::Failed, "bad sync frame magic");
-    }
-    std::uint32_t payload_len = store::get_u32(rx_buf.data() + 4);
-    if (payload_len < 19 || payload_len > kMaxFrameBytes) {
-        rx_buf.clear();
-        return Status::make(Code::Failed, "invalid sync frame length");
-    }
-    std::size_t total = 8u + static_cast<std::size_t>(payload_len) + 4u;
-    if (rx_buf.size() < total) return Status::ok();
+    const std::size_t held = buf_.size() - std::min(head_, buf_.size());
+    const auto refuse = [this](const char* why) {
+        buf_.clear();
+        head_ = 0;
+        return Status::make(Code::Failed, why);
+    };
+    if (held < 8) return Status::ok();
+    const std::uint8_t* at = buf_.data() + head_;
+    if (store::get_u32(at) != kFrameMagic) return refuse("bad sync frame magic");
+    const std::uint32_t payload_len = store::get_u32(at + 4);
+    if (payload_len < kFrameHeadBytes || payload_len > kMaxFrameBytes) return refuse("invalid sync frame length");
+    const std::size_t total = 8u + static_cast<std::size_t>(payload_len) + 4u;
+    if (held < total) return Status::ok();
 
-    store::ByteSpan payload(rx_buf.data() + 8, payload_len);
-    std::uint32_t want_crc = store::get_u32(rx_buf.data() + 8 + payload_len);
-    if (store::crc32c(payload) != want_crc) {
-        rx_buf.clear();
-        return Status::make(Code::Failed, "sync frame CRC mismatch");
-    }
+    const store::ByteSpan payload(at + 8, payload_len);
+    if (store::crc32c(payload) != store::get_u32(at + 8 + payload_len)) return refuse("sync frame CRC mismatch");
 
     store::Reader r(payload);
-    if (!read_version(r, out_hdr.version)) {
-        rx_buf.clear();
-        return Status::make(Code::Failed, "truncated sync header");
-    }
+    if (!read_version(r, out_hdr.version)) return refuse("truncated sync header");
     const std::uint8_t raw_type = r.u8();
     if (!r.ok() || raw_type < static_cast<std::uint8_t>(MsgType::WindowHello) ||
         raw_type > static_cast<std::uint8_t>(MsgType::HistoryPage)) {
-        rx_buf.clear();
-        return Status::make(Code::Failed, "invalid sync message type");
+        return refuse("invalid sync message type");
     }
     out_hdr.type = static_cast<MsgType>(raw_type);
-    std::size_t rem = r.remaining();
-    out_body.assign(payload.data() + (payload_len - rem), payload.data() + payload_len);
-    if (total == rx_buf.size()) {
-        rx_buf.clear();
-    } else {
-        rx_buf.erase(rx_buf.begin(), rx_buf.begin() + static_cast<std::ptrdiff_t>(total));
-    }
+    out_body.assign(payload.data() + (payload_len - r.remaining()), payload.data() + payload_len);
+    head_ += total;
     out_got = true;
     return Status::ok();
+}
+
+Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got) {
+    return FrameTaker(rx_buf).next(out_hdr, out_body, out_got);
 }
 
 store::Bytes encode_window_handover(const SyncVersion& ver, const std::string& client_id, std::uint64_t applied_seq,

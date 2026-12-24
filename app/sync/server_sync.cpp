@@ -1136,6 +1136,13 @@ std::size_t ServerSync::stream_frames_waiting() const {
                                                   [](const store::Bytes& f) { return !is_snapshot_frame(f); }));
 }
 
+std::size_t ServerSync::unread_bytes() const {
+    std::lock_guard<std::mutex> g(mu_);
+    std::size_t n = 0;
+    for (const auto& [ch, fb] : rx_frames_) n += fb.buf.size();
+    return n;
+}
+
 std::uint64_t ServerSync::history_ask_stalls() const {
     std::lock_guard<std::mutex> g(mu_);
     return history_ask_stalls_;
@@ -1434,9 +1441,10 @@ Status ServerSync::pump_channel(const std::string& ch) {
         }
         if (!hs.is_ok()) return hs;
     }
-    for (int iter = 0; iter < 64; ++iter) {
-        // Never more than one frame's worth is held: the rest waits on the link, behind a stall as behind a frame
-        // of the largest size.
+    // Frames left unread behind a stall are read before anything more is taken from the link, which holds the peer up:
+    // what it sends meanwhile never piles up here. Never more than one frame's worth is held.
+    const bool behind = wire::holds_frame(fb);
+    for (int iter = 0; iter < 64 && !behind; ++iter) {
         const std::size_t room = kMaxFrameBytes + 64u - std::min(fb.size(), kMaxFrameBytes + 64u);
         if (room == 0) break;
         std::size_t got = 0;
@@ -1446,6 +1454,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
         fb.insert(fb.end(), scratch, scratch + got);
     }
 
+    wire::FrameTaker frames(fb);
     for (;;) {
         // A hello just read may have queued a snapshot: the rest of sync.state waits behind it. A blob just asked
         // for, its chunks: the next request waits.
@@ -1453,7 +1462,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
         wire::FrameHeader hdr;
         store::Bytes body;
         bool got_frame = false;
-        Status ps = wire::pop_frame(fb, hdr, body, got_frame);
+        Status ps = frames.next(hdr, body, got_frame);
         if (!ps.is_ok()) return ps;
         if (!got_frame) break;
         if (!SyncVersion::compatible(opts_.version, hdr.version)) {

@@ -65,6 +65,22 @@ void encode_frame_into(store::Bytes& out_frame, store::Bytes& scratch_inner,
 inline constexpr std::size_t kFrameHeadBytes = 19;
 // The type of a whole frame encode_frame made.
 MsgType frame_type(const store::Bytes& frame);
+// Takes frames off the front of a receive buffer, one after another, and closes the gap once, when it goes out of scope:
+// a buffer of many small frames costs one move, not one a frame. The buffer may be cleared under it, no more.
+class FrameTaker {
+public:
+    explicit FrameTaker(std::vector<std::uint8_t>& rx_buf) : buf_(rx_buf) {}
+    FrameTaker(const FrameTaker&) = delete;
+    FrameTaker& operator=(const FrameTaker&) = delete;
+    ~FrameTaker();
+    [[nodiscard]] Status next(FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got);
+
+private:
+    std::vector<std::uint8_t>& buf_;
+    std::size_t head_ = 0;
+};
+// The buffer begins with a whole frame, or with what can never be one.
+bool holds_frame(const std::vector<std::uint8_t>& rx_buf);
 [[nodiscard]] Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got);
 
 void write_version(store::Writer& w, const SyncVersion& v);

@@ -240,3 +240,18 @@ app_sync_tlc(app_transcript_history_trace_faulty AppTranscriptHistoryTrace AppTr
 app_sync_tlc(app_transcript_history_trace_faulty_unpaced AppTranscriptHistoryTrace AppTranscriptHistoryTrace.cfg invariant
              PROPERTY Matches NODEADLOCK WALK app_transcript_history_walk DATA AppTranscriptHistoryTraceData SEED 1
              STEPS 3 FAULTY unpaced)
+
+# Frames larger than the link's queue (app/sync/frame_pieces.h): one channel, a queue of two pieces, frames of one to
+# three; each reversed witness; the trace walk over the real object.
+app_sync_tlc(app_frame_pieces_tlc_model AppFramePieces AppFramePieces.cfg pass)
+app_sync_tlc(app_frame_pieces_tlc_live AppFramePieces AppFramePiecesLive.cfg pass)
+app_sync_tlc(app_frame_pieces_tlc_whole AppFramePieces witnesses/WAppFramePiecesWhole.cfg liveness PROPERTY Done)
+app_sync_tlc(app_frame_pieces_tlc_passes AppFramePieces witnesses/WAppFramePiecesPasses.cfg invariant PROPERTY Stream)
+app_sync_tlc(app_frame_pieces_tlc_forget AppFramePieces witnesses/WAppFramePiecesForget.cfg invariant PROPERTY Stream)
+app_sync_tlc(app_frame_pieces_tlc_keeps AppFramePieces witnesses/WAppFramePiecesKeeps.cfg invariant PROPERTY Stream)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_frame_pieces_trace_${seed} AppFramePiecesTrace AppFramePiecesTrace.cfg pass
+                 WALK app_frame_pieces_walk DATA AppFramePiecesTraceData SEED ${seed} STEPS 150)
+endforeach()
+app_sync_tlc(app_frame_pieces_trace_faulty AppFramePiecesTrace AppFramePiecesTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_frame_pieces_walk DATA AppFramePiecesTraceData SEED 1 STEPS 20 FAULTY rest)

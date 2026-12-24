@@ -201,7 +201,8 @@ public:
                                       std::uint64_t after_tx_seq = 0, std::size_t limit = 1000) const;
     Status get_at(const std::string& kind, const std::string& key, std::uint64_t at_tx_seq,
                   std::optional<Record>& out) const;
-    // max_bytes (0: no bound): stop after the transaction that brings the values copied to it. Transactions are
+    // max_bytes (0: no bound): stop after the transaction that brings what is copied (names, values, 64 for each
+    // event) to it. Transactions are
     // whole, so go on from the last event's tx_seq.
     [[nodiscard]] Status poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& out,
                                       const WatchFilter& filter = {}, std::size_t max_bytes = 0) const;

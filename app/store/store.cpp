@@ -575,7 +575,7 @@ Status Store::poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& 
         if (max_bytes != 0 && bytes >= max_bytes && !out.empty() && h.tx_seq != out.back().tx_seq) break;
         WatchEvent e{h.tx_seq, h.op, h.kind, h.key, h.record_version, h.schema, h.value};
         if (filter.matches(e)) {
-            bytes += e.value.size();
+            bytes += e.kind.size() + e.key.size() + e.value.size() + 64u;
             out.push_back(std::move(e));
         }
     }

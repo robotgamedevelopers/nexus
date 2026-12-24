@@ -1,5 +1,6 @@
 // Functional, nightly: the server child's own loop (run_unified_l6_side over a local pair, on a thread) and a window with
-// more conversation than the sync outbox bound: five sessions of 60 MiB each. A window that takes the newest entries and
+// 300 MiB of conversation: five sessions of 60 MiB each. The local pair takes every write, so the server's outbox and its
+// bound play no part here (app_sync_large_state and app_engine_ssp_sync_test are for those): this holds the size itself. A window that takes the newest entries and
 // asks for the rest, as nexus's does, ends with every entry; so does one that takes whole transcripts in one snapshot.
 // Every wait has a bound; the times are said and never checked.
 #include "app/engine/engine.h"

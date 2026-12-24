@@ -815,10 +815,11 @@ Status WindowSync::pump_channel(const std::string& ch) {
         buf.insert(buf.end(), scratch, scratch + got);
     }
 
+    wire::FrameTaker frames(buf);
     for (;;) {
         wire::FrameHeader hdr;
         bool got_frame = false;
-        Status ps = wire::pop_frame(buf, hdr, rx_body_scratch_, got_frame);
+        Status ps = frames.next(hdr, rx_body_scratch_, got_frame);
         if (!ps.is_ok()) { last_error_ = ps; return ps; }
         if (!got_frame) break;
         if (!SyncVersion::compatible(opts_.version, hdr.version)) {

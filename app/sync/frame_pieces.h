@@ -16,6 +16,10 @@ namespace nexus::app::sync {
 // link can never take would hold its channel up for good. So a frame goes in pieces: once its first piece is taken the
 // frame is accepted, and what the link has no room for is kept here, before anything newer on that channel. At most one
 // frame a channel is kept. The other end reads a stream of bytes, so it sees no pieces.
+// The model is AppFramePieces.tla.
+//
+// What is kept belongs to the link and goes with it: a ServerSync handed over (save_handover) while its link lives on must
+// keep the same FramePieces, or the frame's end is lost. Nothing in the app hands over a server on such a link today.
 //
 // write(bytes, size) says whether the link took them all.
 class FramePieces {
@@ -42,6 +46,12 @@ public:
         if (rest.head < rest.bytes.size()) return false;
         rest_.erase(it);
         return true;
+    }
+
+    // Bytes of a frame kept for the channel.
+    std::size_t kept(const std::string& channel) const {
+        const auto it = rest_.find(channel);
+        return it == rest_.end() ? 0 : it->second.bytes.size() - it->second.head;
     }
 
     // A new link: the old one's half-sent frames are not for it.

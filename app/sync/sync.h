@@ -58,8 +58,9 @@ inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a s
 // Every record the store can hold fits in one frame: a frame that could not be sent would drop its window's link for
 // good. The rest is the record's names and the message around it.
 inline constexpr std::size_t kMaxFrameBytes = store::kMaxValueBytes + 1024u * 1024u;
-// What one catch-up step copies out of the store's history, at least one transaction.
-inline constexpr std::size_t kCatchUpBytes = 4u * 1024u * 1024u;
+// What one catch-up step copies out of the store's history, at least one transaction. Small: when the link takes only a
+// part of it, the rest is copied again on a later tick. The UDP link's queue holds as much.
+inline constexpr std::size_t kCatchUpBytes = 256u * 1024u;
 inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
 // One upload (an attachment) at most: v1.0.80's bound (tools/nexus-receive MAX_BYTES). It goes in chunks of at most
 // kUploadChunkBytes, one at a time: the window sends the next only when the server has answered the last. Half
@@ -260,7 +261,8 @@ struct ServerOptions {
     // most one snapshot; while blob chunks wait it reads no blob request. What is left (acks, blobs
     // the engine pushes) would grow without end for a window that stops reading for good, so past
     // this the server drops the link (ChannelTransport::drop_link), forgets what it held for it, and
-    // tick returns Closed with the reason. 0 = no cap.
+    // tick returns Closed with the reason. 0 = no cap. What a link has itself taken of a frame and not yet
+    // sent (FramePieces: at most one frame a channel) is the link's, and not counted.
     std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
     SyncObserver* observer = nullptr;
     // If supplied, only these Store kinds are visible to the window. Sync internals
@@ -368,8 +370,11 @@ public:
     std::uint64_t unreported_ack_drops() const;
     // Times an ask for older entries waited because the link took no more of the changes its page stands on.
     std::uint64_t history_ask_stalls() const;
-    // Frames of sync.state waiting in the outbox, a snapshot's apart: never more than two (send_delta_range).
+    // Frames of sync.state waiting in the outbox, a snapshot's apart: of the stream (changes and pages) never more than
+    // two (send_delta_range). A refusal said to the window (SyncError) waits here too.
     std::size_t stream_frames_waiting() const;
+    // Bytes read from the link and not yet taken as frames, all channels.
+    std::size_t unread_bytes() const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
     std::uint64_t sends_deferred() const;
     // Bytes waiting in the outbox now; links dropped because it passed max_outbox_bytes.

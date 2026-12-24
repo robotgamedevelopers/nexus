@@ -58,10 +58,16 @@ public:
     explicit FlakyTransport(sync_ns::ChannelTransport& inner) : inner_(inner) {}
     std::map<std::string, int> fail_next;
     std::map<std::string, bool> refuse_all;
+    std::map<std::string, int> take_only;  // where set: this many sends more, then none
     int refused = 0;
     std::string captured;
     sync_ns::Status send(const std::string& ch, const void* data, std::size_t size) override {
         if (refuse_all[ch] || (fail_next[ch] > 0 && fail_next[ch]-- > 0)) {
+            ++refused;
+            return sync_ns::Status::make(sync_ns::Code::Busy, "tx queue full");
+        }
+        if (const auto it = take_only.find(ch); it != take_only.end() && it->second-- <= 0) {
+            it->second = 0;
             ++refused;
             return sync_ns::Status::make(sync_ns::Code::Busy, "tx queue full");
         }
@@ -3894,6 +3900,13 @@ void test_an_ask_waits_for_the_changes_before_its_page() {
     srv = std::make_unique<sync_ns::ServerSync>(*store, link);
     CHECK(srv->start().is_ok() && srv->restore_handover(ho).is_ok());
     link.refuse_all[sync_ns::kChannelState] = false;
+    // One frame a tick: the ask is tried again each time and waits until the last change has gone.
+    for (int i = 0; i < 2; ++i) {
+        link.take_only[sync_ns::kChannelState] = 1;
+        CHECK(srv->tick().is_ok() && win.tick().is_ok());
+        CHECK(win.history_first(kSid) > 1 && srv->stream_frames_waiting() >= 1);
+    }
+    link.take_only.clear();
     pump(*srv, win);
     CHECK(win.history_first(kSid) == 1);
     std::uint64_t open = 0;
@@ -3916,6 +3929,7 @@ void test_three_hundred_megabytes() {
     std::unique_ptr<store_ns::Store> store;
     store_ns::OpenOptions oo;
     oo.auto_compact_bytes = 0;  // the store is not what is measured
+    oo.max_history_bytes = std::size_t{1} << 30;  // so that what a window missed comes as changes
     CHECK(store_ns::Store::open(*fs, dir.string(), oo, store).is_ok());
     const auto text = [](int i, char c) { return bytes_of(std::to_string(i) + std::string(kRecord, c)); };
     const auto fill = [&](char c) {
@@ -3967,11 +3981,43 @@ void test_three_hundred_megabytes() {
 
     fill('c');  // more than the bound, while the window reads nothing
     settle();
-    CHECK(holds('c'));
+    CHECK(holds('c') && srv.snapshots_sent() == 2);
     srv.stop();
     CHECK(store->close().is_ok());
     std::filesystem::remove_all(dir);
     std::printf("sync large state: 300 MiB synced twice, links dropped 0\n");
+}
+
+// What a window sends while the server waits for it stays on the link: the server reads the frames it holds first, and
+// many small ones cost one pass. A window asks for snapshots it is slow to take, with 200,000 marks behind them.
+void test_a_flood_behind_a_stall_stays_on_the_link() {
+    r5::StuckReader r("flood", 256u * 1024u * 1024u);
+    r.hello();
+    CHECK(r.srv->tick().is_ok());
+    CHECK(r.srv->outbox_bytes() > 0);
+    for (int i = 0; i < 3; ++i) r.hello();
+    store_ns::Writer w;
+    w.str("stuck-reader");
+    w.u64(41);
+    w.u64(0);
+    const auto mark = sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::CommandWatermark, w.out());
+    store_ns::Bytes flood;
+    for (int i = 0; i < 200000; ++i) flood.insert(flood.end(), mark.begin(), mark.end());
+    r.ch.inject_window_to_server(sync_ns::kChannelState, flood);
+    // The link takes each snapshot, then refuses the next one's first frame: one hello a tick, the rest behind it.
+    const std::size_t frames = 64;
+    std::size_t most = 0;
+    for (int i = 0; i < 40; ++i) {
+        r.flaky->refuse_all[sync_ns::kChannelState] = false;
+        r.flaky->take_only[sync_ns::kChannelState] = static_cast<int>(frames);
+        CHECK(r.srv->tick().is_ok());
+        most = std::max(most, r.srv->unread_bytes());
+    }
+    r.flaky->take_only.clear();
+    for (int i = 0; i < 20; ++i) CHECK(r.srv->tick().is_ok());
+    CHECK(r.srv->unread_bytes() == 0 && r.srv->snapshots_sent() == 4);
+    CHECK(most < 5u * 1024u * 1024u);
+    r.srv->stop();
 }
 
 // FramePieces alone: a frame past the link's queue goes in pieces, in order, and nothing newer on the channel passes it;
@@ -4227,6 +4273,7 @@ int main(int argc, char** argv) {
         test_a_slow_window_costs_one_change();
         test_an_ask_waits_for_the_changes_before_its_page();
         test_frame_pieces();
+        test_a_flood_behind_a_stall_stays_on_the_link();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();
