@@ -307,8 +307,12 @@ void busy(const char* repo_root) {
     const store::Bytes one = frame(sync::wire::MsgType::WindowHello, hello.take());
     store::Bytes many;
     for (int i = 0; i < 400; ++i) many.insert(many.end(), one.begin(), one.end());
-    for (int i = 0; i < 20; ++i) server.send(ci::ChannelOp::data, kState, 256, many);
     const auto began = Clock::now();
+    for (int i = 0; i < 20; ++i) {
+        server.send(ci::ChannelOp::data, kState, 256, many);
+        server.turn();      // core reads whatever it sends
+        server.forget();
+    }
     for (int i = 0; i < 5; ++i) server.lives("the server answers between two of a window's requests");
     require(Clock::now() - began < std::chrono::seconds(4), "and soon");
 }
