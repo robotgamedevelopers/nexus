@@ -1,10 +1,11 @@
 # Changing the window while nexus runs
 
-**What is under the header is still drawn by hand.** The Prax window draws the whole window (roadmap row 4.3): the AI tabs'
-strip and its line from the Starlark below, and under them the hand-drawn picture of everything not ported yet (the
-transcript, the composer, the menus), which one node, `legacy`, shows. A click there is the hand-drawn window's, as it
-was. The lock screen, the secret dialog and the archive question are hand-drawn over the whole window. Each part that is
-ported takes its room from `legacy`, until nothing is left of it.
+**What is not ported yet is still drawn by hand.** The Prax window draws the whole window (roadmap row 4.3): the AI tabs'
+strip and its line, and an AI tab's conversation, from the Starlark below; and under them the hand-drawn picture of what
+is not ported yet (the composer; the menus, which have the whole page while one is open; the other tabs' pages), which
+one node, `legacy`, shows. A click there is the hand-drawn window's, as it was. The lock screen, the secret dialog and
+the archive question are hand-drawn over the whole window. Each part that is ported takes its room from `legacy`, until
+nothing is left of it.
 
 The goal: a new programmer changes any part of nexus's window (a view, a word, a layout, a colour, a font, a key, a
 timing) by editing Starlark or a setting, and sees it on the next frame. Nothing is rebuilt and nothing is restarted,

@@ -109,6 +109,12 @@ sync::SessionProjectionInput build_projection(const drivers::SessionSnapshot& sn
             case drivers::SessionSnapshot::TranscriptItem::Kind::Notice:
                 e.kind = sync::SyncedTranscriptKind::CommandNotice;
                 break;
+            case drivers::SessionSnapshot::TranscriptItem::Kind::Tool:
+                e.kind = sync::SyncedTranscriptKind::Tool;
+                break;
+            case drivers::SessionSnapshot::TranscriptItem::Kind::Bus:
+                e.kind = sync::SyncedTranscriptKind::Bus;
+                break;
         }
         in.transcript_entries.push_back(std::move(e));
     }

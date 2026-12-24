@@ -245,6 +245,24 @@ void heights_go_with_the_mode() {
     CHECK(!t.hidden.offset_of(hide, {9, 0}, 0));
 }
 
+// An entry that comes between others leaves their heights as they were laid out.
+void heights_survive_a_regrouping() {
+    Table t;
+    t.entries = {person("a"), ai("one"), ai("two"), person("b")};
+    for (std::size_t i = 0; i < t.entries.size(); ++i) t.entries[i].entry_seq = 10 * (i + 1);
+    t.group(false);
+    t.all.laid_out(900, {{0, 80}, {1, 40}, {2, 50}}, t.size);
+    t.all.clear_for({10, 20, 30, 40}, t.size);
+    Entry between = bus("emma\nhi");
+    between.entry_seq = 25;
+    t.entries.insert(t.entries.begin() + 2, between);
+    t.group(false);
+    const ItemSource source = t.source(false);
+    CHECK(t.all.size() == 5 && std::abs(t.all.height(0, source) - (80 + 44.8f)) < 0.01f);
+    CHECK(std::abs(t.all.height(1, source) - (40 + 44.8f)) < 0.01f);   // no longer a reply that goes on: an entry's gap
+    CHECK(t.all[2].height == 0 && std::abs(t.all.height(3, source) - (50 + 44.8f)) < 0.01f && t.all[4].height == 0);
+}
+
 void only_what_is_in_sight() {
     Table t;
     for (int i = 0; i < 10000; ++i) t.entries.push_back(i % 2 != 0 ? ai("line") : person("line"));
@@ -332,6 +350,7 @@ int main() {
     tool_labels();
     usage_reports();
     heights_go_with_the_mode();
+    heights_survive_a_regrouping();
     only_what_is_in_sight();
     the_overscan_fills_over_frames();
     a_long_reply_is_cut_in_sight();

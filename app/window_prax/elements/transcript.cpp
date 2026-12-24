@@ -338,7 +338,9 @@ private:
     std::size_t whole_ = 0;
     const Entry* growing_ = nullptr;
     bool growing_joins_ = false;                    // it is drawn in the last item, as one text with it
-    std::set<std::pair<std::uint64_t, std::uint64_t>> open_details_;   // by session and entry
+    // The notices whose detail is open, by session and entry: numbers alone, and past another tab's showing.
+    using OpenDetails = std::set<std::pair<std::uint64_t, std::uint64_t>>;
+    std::shared_ptr<OpenDetails> open_details_ = std::make_shared<OpenDetails>();
     std::optional<bool> stood_hide_;                                   // the mode of the last round
 
     std::vector<std::pair<std::size_t, PrLayoutNode>> declared_;   // the last round's items
@@ -522,9 +524,13 @@ bool Transcript::take(Held& held, const Entries& now) {
     bool same = signs.size() <= now.whole;
     for (std::size_t i = 0; same && i < signs.size(); ++i) same = signs[i] == sign(i);
     if (!same) {
+        // What still reads as it did keeps the height it had; an entry whose text changed is laid out again.
+        std::vector<std::uint64_t> seqs;
+        seqs.reserve(signs.size());
+        for (const auto& s : signs) seqs.push_back(s.seq);
+        held.all.clear_for(seqs, spec_.sizes);
+        held.hidden.clear_for(seqs, spec_.sizes);
         signs.clear();
-        held.all.clear();
-        held.hidden.clear();
         ++held.generation;
         if (&held == held_) declared_.clear();
     }
@@ -559,6 +565,13 @@ void Transcript::refresh(Frame& f) {
             (void)take(held, now);
             stand_again(id, held, now);
         }
+    }
+    open_details_ = f.kept<OpenDetails>("transcript.details");
+    if (column_session_ != spec_.session) {
+        // Another session comes to show: the ones the window no longer holds are let go.
+        std::erase_if(sessions_, [&](const auto& kept) {
+            return kept.first != spec_.session && !f.facts().transcript(kept.first);
+        });
     }
     held_ = &sessions_[spec_.session];
     now_ = entries_of(f, spec_.session);
@@ -814,8 +827,10 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
 
     const float viewport = std::max(f.height, 1.0f);
     const TranscriptPlace place = motion_->place(f, *this, scroller, viewport);
-    if (place.at_end) {
-        // It follows its end, and the items slide as entries arrive: anchoring would hold the view on what showed.
+    const bool stood_again = std::exchange(held_->stood_again, false);
+    if (place.at_end || stood_again) {
+        // It follows its end, and the items slide as entries arrive: anchoring would hold the view on what showed. And
+        // where the view was just stood on an entry, anchoring would move it by the same change a second time.
         f.restyle_box(scroller, [](PrLayoutBoxStyle& box) { box.overflowAnchor = PrLayoutOverflowAnchor_None; });
     }
     // Growing text that goes on the AI's block before it, with nothing shown between, draws in that block's item, as one
@@ -834,7 +849,6 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
         }
         return spans;
     };
-    const bool stood_again = std::exchange(held_->stood_again, false);
     const auto sight = items.in_sight(source(), place.at_end, place.offset, viewport, inset_, f.serial, cut,
                                       stood_again && !place.at_end);
     const auto spacer = [&](std::string_view name, float height) {
@@ -902,9 +916,9 @@ PrLayoutNode Transcript::declare_item(Frame& f, PrLayoutNode column, std::size_t
     const auto& items = this->items();
     const Item& item = items[i];
     const Entry& e = (*entries_)[item.first];
-    // Keyed by its session and place, so it keeps its node and its set text as the items in sight change. A long entry's
+    // Keyed by its session and entry, so it keeps its node and its set text as the items in sight change. A long entry's
     // first piece has the key the whole entry has.
-    PrUiKey key = prHashMixKeys(prHashMixKeys(key_of("entry"), spec_.session), item.first);
+    PrUiKey key = prHashMixKeys(prHashMixKeys(key_of("entry"), spec_.session), e.entry_seq);
     if (item.piece.index != 0) key = prHashMixKeys(key, item.piece.index);
     const bool last = i + 1 == items.size();
     switch (e.kind) {
@@ -1027,7 +1041,7 @@ void Transcript::declare_notice(Frame& f, PrLayoutNode row, std::size_t i) {
     }
     // Plain words, and their technical detail behind a button.
     const std::pair<std::uint64_t, std::uint64_t> id{spec_.session, e.entry_seq};
-    const bool open = open_details_.contains(id);
+    const bool open = open_details_->contains(id);
     std::string_view plain = std::string_view(e.text).substr(0, start);
     while (!plain.empty() && (plain.back() == '\n' || plain.back() == ' ')) plain.remove_suffix(1);
     message(open ? std::string_view(e.text) : plain);
@@ -1038,8 +1052,8 @@ void Transcript::declare_notice(Frame& f, PrLayoutNode row, std::size_t i) {
     motion_->aside(toggle);
     buttons_.push_back(toggle);
     if (prKitActivated(f.kit, toggle)) {
-        if (open) open_details_.erase(id);
-        else open_details_.insert(id);
+        if (open) open_details_->erase(id);
+        else open_details_->insert(id);
         prUiRequestFrame(f.ui);
     }
 }

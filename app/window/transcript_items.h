@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::window {
@@ -108,6 +109,10 @@ public:
     float width() const noexcept { return width_; }
 
     void clear();
+    // As clear(), for entries that are to be grouped again because one of them changed or came between: the heights laid
+    // out are kept by the entries' own numbers (`seqs`, of the entries grouped so far, rising), and the next group() gives
+    // them back. Without it a view scrolled up would stand on guesses for all that is above it.
+    void clear_for(const std::vector<std::uint64_t>& seqs, const ItemSizes& sizes);
     // Groups the entries that arrived since. `other`: the same entries in hide mode's other state, whose heights an item
     // of one entry takes. The entries before entries() must be the ones it grouped: otherwise clear() first.
     void group(const ItemSource& source, const TranscriptItems* other);
@@ -150,6 +155,7 @@ private:
     void cut(std::size_t i, std::vector<PieceSpan> spans);
 
     std::vector<Item> items_;
+    std::vector<std::pair<std::uint64_t, float>> kept_;   // by entry number, without the gap below; until the next group()
     std::size_t entries_ = 0;
     float width_ = 0;
     // The items the last frame declared: the overscan keeps them at no cost, and takes on at most kOverscanBytes of

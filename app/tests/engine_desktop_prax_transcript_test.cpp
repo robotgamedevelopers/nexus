@@ -93,8 +93,7 @@ void test_conversation(const char* repo_root) {
     int drawn = 0;
     for (int i = 0; i < 100; ++i) {
         host.enqueue_stdout("alpha", make_text_delta("word" + std::to_string(i) + " "));
-        desktop.pump(1);
-        draw(1);
+        draw(2);   // at the one size: the harness's own pump draws a smaller window
         drawn += rgba != last ? 1 : 0;
         last = rgba;
     }
