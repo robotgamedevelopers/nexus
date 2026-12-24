@@ -201,6 +201,7 @@ void run(const std::string& repo_root) {
     const Part help{"help", KeyHolder::Card, false, [&] { act(R"([{"do":"show_help"}])"); }, [&] { shell.set_help(false); }, {}};
     const Part ask{"the secret's card", KeyHolder::Secret, false,
                    [&] {
+                       clock.advance(61'000);   // five a minute are asked, and no more
                        require(server.secrets()->ask(alpha.session_id, "fixture", "oauth-token", "to sign in",
                                                      [&](const signin::SecretReply& r) { answers.push_back(r.stored ? "stored" : r.reason); }).empty(),
                                "alpha asks");
