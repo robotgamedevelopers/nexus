@@ -35,6 +35,7 @@ struct Walk {
     std::vector<Id> claims, reports;
     std::optional<PromptOutboxRecord> claimed;
     Id sent = 0;
+    bool retry = false;
 
     bool reopen() {
         store.reset();
@@ -80,7 +81,8 @@ struct Walk {
             if (!silent) reports.push_back(r.cmd_seq);
             return db::Status::ok();
         });
-        if (op == "fail") return called && !status.is_ok();
+        retry = op == "fail";
+        if (retry) return called && !status.is_ok();
         claimed.reset();
         return status.is_ok();
     }
@@ -103,7 +105,8 @@ struct Walk {
         sequence(out, input);
         out << ", observed |-> [pending |-> ";
         sequence(out, pending);
-        out << ", active |-> " << active << ", claims |-> ";
+        out << ", active |-> " << active << ", retry |-> " << (retry ? "TRUE" : "FALSE")
+            << ", claims |-> ";
         sequence(out, claims);
         out << ", reports |-> ";
         sequence(out, reports);
@@ -117,8 +120,10 @@ struct Walk {
 
 int main(int argc, char** argv) {
     if (argc != 4 && argc != 5) return 1;
-    const bool silent = argc == 5;
-    if (silent && std::string(argv[4]) != "--faulty-silent") return 1;
+    const std::string fault = argc == 5 ? argv[4] : "";
+    const bool silent = fault == "--faulty-silent";
+    const bool early = fault == "--faulty-complete";
+    if (argc == 5 && !silent && !early) return 1;
     std::mt19937 rng(static_cast<unsigned>(std::strtoul(argv[1], nullptr, 10)));
     const int steps = std::atoi(argv[2]);
     std::ofstream out(argv[3]);
@@ -131,9 +136,13 @@ int main(int argc, char** argv) {
     for (int n = 0; n < steps; ++n) {
         const auto i = static_cast<std::size_t>(n);
         std::vector<std::string> choices{"enqueue", "enqueue", "publish", "recover"};
-        if (w.claimed) choices.insert(choices.end(), {"complete", "fail"});
+        if (w.retry) choices = {"recover", "fail"};
+        else if (w.claimed) choices.insert(choices.end(), {"complete", "fail"});
         else choices.insert(choices.end(), {"claim", "claim"});
-        const auto op = i < prefix.size() ? prefix[i] : choices[rng() % choices.size()];
+        auto op = i < prefix.size() ? prefix[i] : choices[rng() % choices.size()];
+        // Negative trace only: use the stale key to erase the uncertain row.
+        if (early && w.retry) op = "complete";
+        if (!early && w.retry && op != "recover" && op != "fail") return 1;
         Prompts input;
         if (op == "publish") input = snapshots[i == 3 ? 4 : i == 8 ? 0 : rng() % snapshots.size()];
         out << ",\n";

@@ -1,15 +1,17 @@
 ------------------------- MODULE AppPromptTrace -------------------------
 EXTENDS AppPrompt, AppPromptTraceData
 
-VARIABLE cursor
-Start == cursor = 1 /\ Init
+VARIABLES cursor, legal
+Start == cursor = 1 /\ legal /\ Init
 Advance ==
-    IF cursor = Len(Trace) THEN UNCHANGED <<cursor, vars>>
+    IF cursor = Len(Trace) THEN UNCHANGED <<cursor, legal, vars>>
     ELSE LET r == Trace[cursor+1] IN
          /\ cursor' = cursor + 1
+         /\ legal' = Allowed(state, r.op)
+         /\ owed' = Owed(state, r.op, owed)
          /\ sent' = IF r.op = "enqueue" THEN sent+1 ELSE sent
          /\ desired' = IF r.op = "publish" THEN r.input ELSE desired
          /\ state' = Step(state, r.op, sent', r.input)
 
-Matches == state = Trace[cursor].observed
+Matches == legal /\ Accounted /\ state = Trace[cursor].observed
 =========================================================================
