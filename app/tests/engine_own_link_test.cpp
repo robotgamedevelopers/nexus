@@ -372,6 +372,31 @@ void busy_with_commands(const char* repo_root) {
     require(server.closes == 0, "for they are all in good form");
 }
 
+// Core reads nothing for longer than a write to it once waited (5 s), for its window does not: the server's loop goes on,
+// what it has to say waits its turn, and nothing is lost of it.
+void unread(const char* repo_root) {
+    World w(repo_root);
+    Child server(ci::Side::server, w.config);
+    store::Writer hello;
+    hello.str("window-unread");
+    hello.u64(0);
+    hello.u64(0);
+    hello.u8(1);
+    hello.u64(77);
+    const store::Bytes one = frame(sync::wire::MsgType::WindowHello, hello.take());
+    server.lives("a server");
+    const auto end = Clock::now() + std::chrono::milliseconds(5600);
+    int asked = 0;
+    while (Clock::now() < end) {
+        server.send(ci::ChannelOp::data, kState, 256, one);     // the whole state again
+        ++asked;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    require(asked > 1000, "the server took in all it was sent, though nobody read its answers");
+    server.lives("the server is there, and answers");
+    require(server.closes == 0, "and its window has not lost its link");
+}
+
 // The window's prompt is on its way when the link is spoilt: it goes again on the next, and the AI has it once.
 void once(const char* repo_root) {
     World w(repo_root);
@@ -579,6 +604,7 @@ int main(int argc, char** argv) {
         others_connections(argv[1]);
         busy(argv[1]);
         busy_with_commands(argv[1]);
+        unread(argv[1]);
         once(argv[1]);
         stopped(argv[1]);
         endless(argv[1]);

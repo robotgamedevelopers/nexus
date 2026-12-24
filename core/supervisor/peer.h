@@ -83,6 +83,7 @@ private:
     Status start_side(PairId pair, Pair& p, int r, const std::string& build_id,
                       const std::vector<std::uint8_t>& handover, const platform::ResourceLimits& limits);
     void pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_drain = false);
+    bool post(PairId pair, Side& side, int r, interface::Message m);
     void ended(PairId pair, Side& side, int r, const std::string& why, const platform::ExitStatus* known = nullptr);
     void push(PairId pair, int r, AppEvent::Kind kind);
     static void stop(Pair& p);

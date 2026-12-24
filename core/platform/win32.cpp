@@ -1445,6 +1445,16 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
 
 
 
+Status write_some_now(const Handle& connection, const void* data, std::size_t size, std::size_t& wrote) {
+    wrote = 0;
+    Status s = write_all_timeout(connection, data, size, 5000);
+    if (s.ok()) wrote = size;
+    else if (s.code == Code::busy) s.code = Code::closed;   // some of it may have gone: the connection is of no more use
+    return s;
+}
+
+void wait_read_or_write(const Handle&, int timeout_ms) { std::this_thread::sleep_for(std::chrono::milliseconds(std::min(timeout_ms, 1))); }
+
 Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms) {
     if (!connection.valid()) return refuse(Code::os, ERROR_INVALID_HANDLE, "write: invalid handle");
     if (size > 0 && data == nullptr) return refuse(Code::invalid, 0, "write: null data");
@@ -1580,7 +1590,9 @@ Status peer_process(const Handle& connection, const char* call, DWORD access, Ha
 // writes a frame naming it with a fresh nonce; the receiver duplicates it into itself and sets the ACK. Only the sender
 // closes its staged duplicate: on the ACK, or at its deadline or its channel's close when it takes the claim, or when
 // the receiver that took the claim has died. Within one process the receiver takes the staged handle itself.
-Status send_handle(const Handle& connection, native_handle handle) {
+Status send_handle(const Handle& connection, native_handle handle) { return send_handle_timeout(connection, handle, -1); }
+
+Status send_handle_timeout(const Handle& connection, native_handle handle, int timeout_ms) {
     DWORD info = 0;
     if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) return refuse(Code::invalid, 0, "send_handle: not an open handle");
     HANDLE pipe = as_handle(connection.get()); Handle peer_proc; ULONG peer = 0;
@@ -1622,7 +1634,7 @@ Status send_handle(const Handle& connection, native_handle handle) {
     }
     unsigned char message[handoff::frame_bytes];
     handoff::encode(frame, message);
-    Status s = write_all(connection, message, sizeof message);
+    Status s = write_all_timeout(connection, message, sizeof message, timeout_ms);
     if (!s.ok()) { if (!unstage(guard.get())) (void)guard.release(); return s; }
     (void)guard.release();
     if (entry.wait != nullptr) arm_if_staged(entry.wait);

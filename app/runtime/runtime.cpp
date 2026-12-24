@@ -2,6 +2,7 @@
 #include "app/runtime/runtime.h"
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 namespace nexus::app::runtime {
@@ -140,7 +141,7 @@ Status AppHost::send_heartbeat(const Handle& connection, std::uint64_t round, st
     msg.kind = MessageKind::heartbeat;
     msg.heartbeat.side = config_.side;
     msg.heartbeat.round = round;
-    Status s = session_.send(connection, msg);
+    Status s = session_.post(connection, std::move(msg));
     if (!s.ok()) return refuse(s.code, s.what);
     last_beat_sent_ms_ = std::max(last_beat_sent_ms_, now_ms);
     return check_deadline(now_ms);
@@ -170,7 +171,7 @@ Status AppHost::send_channel_wire(const Handle& connection, const Channel& ch) {
     Message msg;
     msg.kind = MessageKind::channel;
     msg.channel = ch;
-    Status s = session_.send(connection, msg);
+    Status s = session_.post(connection, std::move(msg));
     if (!s.ok()) return refuse(s.code, s.what);
 
     ChannelState& state = channels_[ch.id];
@@ -217,7 +218,7 @@ Status AppHost::request_process(const Handle& connection, core::interface::Proce
     msg.kind = MessageKind::process_request;
     msg.process_request = std::move(request);
     msg.handle = std::move(attached);
-    Status s = session_.send(connection, msg);
+    Status s = session_.post(connection, std::move(msg));
     if (!s.ok()) return refuse(s.code, s.what);
     return Status{};
 }
@@ -237,7 +238,7 @@ Status AppHost::submit_surface(const Handle& connection, const core::interface::
     msg.kind = MessageKind::surface;
     msg.surface = surface;
     msg.handle = std::move(surface_handle);
-    Status s = session_.send(connection, msg);
+    Status s = session_.post(connection, std::move(msg));
     if (!s.ok()) return refuse(s.code, s.what);
     return Status{};
 }
@@ -386,6 +387,14 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
 
 Status AppHost::recv_once(const Handle& connection, AppHandler& handler, std::uint64_t now_ms) {
     if (Status ds = check_deadline(now_ms); !ds.ok()) return ds;
+    // While core has not taken all that was sent to it, both are waited for: what it has room for, and what it says.
+    const auto start = std::chrono::steady_clock::now();
+    const auto limit = std::chrono::milliseconds(config_.limits.io_timeout_ms);
+    while (session_.unsent() != 0 && (limit.count() < 0 || std::chrono::steady_clock::now() - start < limit)) {
+        bool got = false;
+        if (Status ps = poll_recv_once(connection, handler, got, now_ms); !ps.ok() || got) return ps;
+        if (session_.unsent() != 0) core::platform::wait_read_or_write(connection, 5);
+    }
     Message msg;
     Status rs = session_.recv(connection, msg);
     if (!rs.ok()) {
@@ -398,6 +407,7 @@ Status AppHost::recv_once(const Handle& connection, AppHandler& handler, std::ui
 Status AppHost::poll_recv_once(const Handle& connection, AppHandler& handler, bool& got_message, std::uint64_t now_ms) {
     got_message = false;
     if (Status ds = check_deadline(now_ms); !ds.ok()) return ds;
+    if (Status fs = session_.flush(connection); !fs.ok()) return refuse(fs.code, fs.what, fs.code == Code::closed);
     Message msg;
     bool ready = false;
     Status rs = session_.poll_recv(connection, msg, ready);

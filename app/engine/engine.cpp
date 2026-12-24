@@ -6584,6 +6584,7 @@ public:
         const auto id = wire_id(name);
         if (id == 0) return sync::Status::make(sync::Code::Failed, "L6 sync: unknown channel " + channel);
         if (!up_) return sync::Status::make(sync::Code::Busy, "L6 sync: the link is down");
+        if (!has_room()) return sync::Status::make(sync::Code::Busy, "L6 sync: the window has much to read already");
         const auto* bytes = static_cast<const std::uint8_t*>(data);
         while (size != 0) {
             const auto n = std::min(size, kChunkBytes);
@@ -6618,6 +6619,11 @@ public:
     static bool about_the_link(const core::interface::Channel& ch) {
         return ch.name == wire_name(sync::kChannelState) && ch.op != core::interface::ChannelOp::data;
     }
+    // The server's end: with this much on its way to core, which passes it on to the window, a frame is refused, and the
+    // sync keeps it, up to its own bound (ServerOptions::max_outbox_bytes); past that the window's link ends. So no write
+    // of this server's waits for a window, or for a core that does.
+    void keep_unsent_below(std::size_t bytes) { most_unsent_ = bytes; }
+    bool has_room() const { return most_unsent_ == 0 || host_.session().unsent() < most_unsent_; }
     // Core did not take what was sent: it is core that is gone, not the other child, and this one ends.
     const Status& core_lost() const noexcept { return core_lost_; }
 
@@ -6671,6 +6677,7 @@ private:
     std::vector<core::interface::Channel> before_ready_;
     std::map<std::string, ReceiveQueue> incoming_;
     bool up_ = true;
+    std::size_t most_unsent_ = 0;
     Status core_lost_;
 };
 
@@ -6690,7 +6697,9 @@ std::int64_t link_now_ms() {
 class L6ServerHandler final : public runtime::AppHandler {
 public:
     L6ServerHandler(runtime::AppHost& host, const Handle& conn, UnifiedServerEngine& eng, L6SyncTransport& transport)
-        : host_(host), conn_(conn), eng_(eng), transport_(transport) {}
+        : host_(host), conn_(conn), eng_(eng), transport_(transport) {
+        transport_.keep_unsent_below(kMostUnsent);
+    }
 
     Status start_server(bool recovery) {
         if (Status st = eng_.open(recovery); !st.ok()) return st;
@@ -6722,9 +6731,11 @@ public:
         return synced.is_ok() ? Status{} : end_link(synced.message);
     }
 
-    // The window sent something no step has taken yet: the loop goes round without a wait.
+    // The window sent something no step has taken yet, or has room again for what the sync kept: the loop goes round
+    // without a wait.
     bool step_waits() const {
-        return link_.up() && eng_.server_sync() && (heard_ || eng_.server_sync()->more_to_read());
+        return link_.up() && eng_.server_sync() &&
+               (heard_ || eng_.server_sync()->more_to_read() || (transport_.has_room() && eng_.server_sync()->outbox_bytes() != 0));
     }
 
     // The step for it, in its turn. Core's beat and the AIs' calls come behind the window's messages, so these are only
@@ -6922,6 +6933,7 @@ private:
     UnifiedServerEngine& eng_;
     L6SyncTransport& transport_;
     static constexpr std::int64_t kDrainSettlesMs = 500;
+    static constexpr std::size_t kMostUnsent = 1024u * 1024u;
     PairServerEnd link_;
     bool heard_ = false;            // bytes of the window's came since the last step
     std::int64_t stepped_ms_ = 0;
@@ -7244,6 +7256,7 @@ int run_unified_l6_side(
             }
             if (!server_eng.has_active_async_work() &&
                 !handler.step_waits() &&
+                host.session().unsent() == 0 &&
                 !server_eng.has_open_seat_endpoints() &&
                 !handler.has_deferred_replies()) {
                 Status s = host.recv_once(borrowed.handle, handler);
@@ -7279,6 +7292,8 @@ int run_unified_l6_side(
                         return static_cast<int>(wfs.code);
                     }
                 }
+            } else if (!got_msg && !handler.step_waits() && host.session().unsent() != 0) {
+                core::platform::wait_read_or_write(borrowed.handle, 5);     // core has not read all of what it was sent
             }
         }
         return 0;

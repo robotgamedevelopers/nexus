@@ -11,6 +11,7 @@ namespace {
 constexpr int kStartupHandshakeMs = 5000;
 // How long its hello, or any one message to or from it, may take: a side that does not read holds a send this long.
 constexpr int kMessageTimeoutMs = 2000;
+constexpr std::size_t kMostUnsent = std::size_t(64) << 20;  // twice the largest frame of the sync between the two sides
 // The longest a drain for a handover is waited on.
 constexpr std::int64_t kHandoverWaitMs = 1000;
 constexpr char kDrainChannel[] = "nexus.runtime.drain";
@@ -178,6 +179,20 @@ void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why, 
     events_.push_back(std::move(ev));
 }
 
+// Core's loop never waits for an application: what a side does not take is kept for it, and one that leaves kMostUnsent
+// unread has stopped reading.
+bool ProcessPeer::post(PairId pair, Side& side, int r, interface::Message m) {
+    if (Status s = side.session->post(side.conn, std::move(m)); !s.ok()) {
+        ended(pair, side, r, s.what);
+        return false;
+    }
+    if (side.session->unsent() > kMostUnsent) {
+        ended(pair, side, r, "it does not read what it is sent");
+        return false;
+    }
+    return true;
+}
+
 void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_drain) {
     for (int r = 0; r < 2; ++r) {
         Side& side = p.sides[r];
@@ -194,6 +209,12 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
         if (!side.drain_pending && side.proc.running() && side.proc.poll(done, status).ok() && done) {
             ended(pair, side, r, "", &status);
             continue;
+        }
+        if (side.session) {
+            if (Status fs = side.session->flush(side.conn); !fs.ok()) {
+                ended(pair, side, r, fs.what);
+                continue;
+            }
         }
         Side& sibling = p.sides[1 - r];
         for (int n = 0; n < 32 && side.session; ++n) {
@@ -257,9 +278,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
             } else if (m.kind == interface::MessageKind::channel &&
                        m.channel.name.rfind("app.pair.", 0) == 0 && side.ready &&
                        sibling.ready && sibling.session && !sibling.handed_over) {
-                if (Status s = sibling.session->send(sibling.conn, m); !s.ok()) {
-                    ended(pair, sibling, 1 - r, s.what);
-                }
+                post(pair, sibling, 1 - r, std::move(m));
             } else if (m.kind == interface::MessageKind::process_request && r == 0 && held_ != nullptr &&
                        !sibling.ended) {
                 handle_process_request(pair, side, m.process_request);
@@ -272,9 +291,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
             interface::Message beat{};
             beat.kind = interface::MessageKind::heartbeat;
             beat.heartbeat = {side_of(r), ++side.round};
-            if (Status s = side.session->send(side.conn, beat); !s.ok()) {
-                ended(pair, side, r, s.what);
-            } else {
+            if (post(pair, side, r, std::move(beat))) {
                 side.last_beat_ms = now;
                 ++side.unanswered;
             }
@@ -333,10 +350,7 @@ Status ProcessPeer::request_pair_handover(PairId pair, std::vector<std::uint8_t>
         interface::Message drain{};
         drain.kind = interface::MessageKind::channel;
         drain.channel = {interface::ChannelOp::data, 1, kDrainChannel, {}, {}};
-        if (Status s = side.session->send(side.conn, drain); !s.ok()) {
-            ended(pair, side, r, s.what);
-            return s;
-        }
+        if (!post(pair, side, r, std::move(drain))) return Status{Code::closed, 0, "handover: the application does not take the request"};
         side.drain_pending = true;
         while (side.drain_pending) {
             pump(pair, p, clock_.now_ms(), true);
@@ -381,11 +395,7 @@ void ProcessPeer::send_frame_tick(PairId pair, std::uint64_t frame_seq) {
     tick.kind = interface::MessageKind::frame_tick;
     tick.frame_tick = {frame_seq, g.width_px, g.height_px, static_cast<float>(g.width_px), static_cast<float>(g.height_px),
                        g.scale};
-    if (Status s = side.session->send(side.conn, tick); !s.ok()) {
-        ended(pair, side, 1, s.what);
-    } else {
-        ++side.unanswered;
-    }
+    if (post(pair, side, 1, std::move(tick))) ++side.unanswered;
 }
 
 void ProcessPeer::switch_presentation(PairId, std::uint64_t, std::uint64_t) {
@@ -428,9 +438,10 @@ void ProcessPeer::send_input(PairId pair, const interface::Message& message) {
     if (side.ended || !side.ready || !side.session) {
         return;
     }
-    if (Status s = side.session->send(side.conn, message); !s.ok()) {
-        ended(pair, side, 1, s.what);
-    }
+    interface::Message input{};
+    input.kind = message.kind;
+    input.input = message.input;
+    (void)post(pair, side, 1, std::move(input));
 }
 
 Status ProcessPeer::send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice,
