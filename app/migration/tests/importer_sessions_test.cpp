@@ -460,7 +460,7 @@ void too_long_an_entry_refuses() {
     make_v1_from(v1_waiting, waiting);
     const Status unsent = import(v1_waiting, to_waiting, rep);
     check(unsent.code == StatusCode::Refused &&
-              unsent.message.find("v1 session 1 of alder with its waiting prompts is 6710") != std::string::npos,
+              unsent.message.find("v1 session 1 of alder with its waiting prompts is 6711") != std::string::npos,
           "so are waiting prompts no record holds: " + unsent.message);
     check(!fs::exists(to_waiting), "and --to is never made for them");
 }
