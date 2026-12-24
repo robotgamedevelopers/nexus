@@ -18,6 +18,7 @@
 #include "app/engine/attention_facts.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
+#include "app/engine/outside_bus.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
@@ -127,6 +128,10 @@ struct EngineConfig {
     std::int64_t bridge_deadline_ms = 5000;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
+    // The outside message bus (app/engine/outside_bus.h): off unless `--outside-bus bare|prefixed` or
+    // NEXUS_OUTSIDE_BUS says otherwise. The runner override stands in for its programs (tests).
+    OutsideNames outside_bus = OutsideNames::Off;
+    std::shared_ptr<OutsideRunner> outside_runner_override;
     // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
     bus::Clock* clock_override = nullptr;
     // Deterministic frame time for pixel comparisons across independent renderers.
@@ -323,6 +328,9 @@ public:
     const edges::Redactor& edges_redactor() const noexcept { return *edges_redactor_; }
     bus::BusEngine& bus() noexcept { return *bus_; }
     bus::Clock& bus_clock() noexcept { return *bus_clock_; }
+    // The names outside this server `ai` may send a message to (v1 busSenders_): the registry's roster less this
+    // server's own AIs. Empty with the outside bus off, and for a name that is not an AI of this server.
+    [[nodiscard]] std::set<std::string> outside_names(const std::string& ai) const;
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     // Which sessions want the person, and what each window views (app/engine/attention_facts.h).
     AttentionFacts& attention() noexcept { return *attention_; }

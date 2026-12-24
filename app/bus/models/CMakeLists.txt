@@ -198,6 +198,8 @@ endforeach()
 foreach(fault ackwithoutcommit restartatonce rehookwhilerefused startwhilerunning releasenokill)
     app_bus_tlc(app_bus_tlc_hooks_trace_faulty_${fault} BusHooksTrace BusHooksTrace.cfg deadlock
                 WALK app_bus_hooks_walk DATA BusHooksTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()
+
 # Each AI's outside bus address and the sender wait (bus_grants.h, row 6.1 part 3c): the model, its reversed
 # witnesses, and the walk of the real BusGrants checked through BusGrantsTrace.tla; each faulty walk must leave the
 # model.

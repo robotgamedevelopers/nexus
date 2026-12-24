@@ -3913,6 +3913,11 @@ void UnifiedServerEngine::stop_sync_channel() {
     }
 }
 
+std::set<std::string> UnifiedServerEngine::outside_names(const std::string& ai) const {
+    (void)ai;
+    return {};
+}
+
 std::size_t UnifiedServerEngine::tick_bus() {
     if (!bus_) return 0;
     if (drivers_) {

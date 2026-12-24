@@ -112,6 +112,11 @@ struct AsyncJobSpec {
     // guarded shell command must not wait for other AIs' work.
     bool reserved_room = false;
 
+    // A program the server keeps running for as long as it serves (the outside bus's inbox hooks, outside_bus_runner.h):
+    // no answer waits for it, so it is not work in flight: it refuses no upgrade (format_drain_refusal) and keeps no
+    // loop awake (has_active_work). Its owner ends it before shutdown.
+    bool standing = false;
+
     // Optional formatted reply factories when terminated while connection remains open (invoked outside mu_).
     std::function<std::string()> make_timeout_reply;
     std::function<std::string()> make_cancel_reply;
@@ -227,6 +232,7 @@ private:
         bool holds_slot = false;  // a descriptor slot, until its worker is released or it leaves the queue unstarted
         bool waiting = false;     // for one: in waiting_work_, not in its room's queue
         bool reserved_room = false;
+        bool standing = false;
         bool reply_claimed = false;
         // Started from the queue and not yet stamped by check_deadlines: started_at_ms and the deadline count from
         // the stamp. `timeout_after_start_ms` is deadline_ms - started_at_ms as submitted (with_deadline: one given).
