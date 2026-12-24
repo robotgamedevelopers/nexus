@@ -119,7 +119,7 @@ void run(const char* repo_root) {
         desktop.render_once();
         return page->view.find(words) != std::string::npos;
     };
-    constexpr char kLine[] = "/restart takes nothing after it.";
+    constexpr char kLine[] = "Use /restart on its own";
     desktop.select(desktop.tab("alpha"));
     require(!says(kLine), "nothing is wrong yet");
     type(desktop, "/restart now");

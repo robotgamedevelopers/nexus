@@ -484,7 +484,10 @@ bool PraxWindow::frame(std::string_view view_json, double time_s, float width, f
 }
 
 bool PraxWindow::refresh(double time_s, std::string& error) {
-    return run(time_s, impl_->extent.x, impl_->extent.y, error);
+    impl_->frame->settling = true;
+    const bool ran = run(time_s, impl_->extent.x, impl_->extent.y, error);
+    impl_->frame->settling = false;
+    return ran;
 }
 
 bool PraxWindow::offer(const core::interface::Input& input) {

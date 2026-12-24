@@ -13,7 +13,7 @@ load("scripts/views/window_sounds.star", sound_event = "event", cue = "cue")
 # Only what the engine sends (app/engine/window_sections): a field made up here would count a setting as read that is not.
 _TABS = [
     {"id": "1", "kind": "dashboard", "ai": "", "title": "sprint"},
-    {"id": "2", "kind": "ai", "ai": "ada", "title": "ada"},
+    {"id": "2", "kind": "ai", "ai": "ada", "title": "ada", "account": {"label": "work"}},
     {"id": "3", "kind": "ai", "ai": "bo", "title": "bo"},
     {"id": "4", "kind": "terminal", "ai": "", "title": "shell"},
 ]

@@ -147,6 +147,7 @@ public:
     float width = 0.0f, height = 0.0f;            // the window, logical px
     bool saving_power = false;                    // on battery, or in low power mode
     double last_input_s = 0.0;                    // when the person last typed or pressed
+    bool settling = false;                        // laid out for an input, at the last frame's time: the next frame draws it
     bool keys_last = false;                       // the last input was a key: the pointer has not moved or pressed since
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
     std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it

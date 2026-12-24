@@ -463,8 +463,8 @@ void test_the_windows_rules_are_the_validator() {
     for (const auto& [key, value, why] : {
              std::array<const char*, 3>{"ui_style.zoom_max", "2", "v2's window does not apply ui_style.zoom_max yet."},
              std::array<const char*, 3>{"tab_types", "[]", "v2's window does not apply tab_types yet."},
-             std::array<const char*, 3>{"prompt_style", "{\\\"fill\\\":\\\"#101010\\\",\\\"bold\\\":true}",
-                                        "v2's window does not apply prompt_style.bold yet."},
+             std::array<const char*, 3>{"prompt_style", "{\\\"fill\\\":\\\"#101010\\\",\\\"gap\\\":4}",
+                                        "v2's window does not apply prompt_style.gap yet."},
              std::array<const char*, 3>{"ui_keys", "0", "ui_keys holds ui_keys.dismiss, which is locked: "}}) {
         t = text_of(call_tool(srv, emma(), unapplied_id++, std::string(R"({"action":"set","who":"Person","key":")") + key +
                                                                R"(","value":")" + value + "\"}"), err);

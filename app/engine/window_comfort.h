@@ -9,7 +9,8 @@ namespace nexus::app::engine {
 struct WindowComfort {
     bool reduced_motion = false;
     bool saving_power = false;
-    bool overlay_scrollbars = false;    // scroll bars lie over the content and show while it scrolls
+    // Scroll bars lie over the content and show while it scrolls: so too where the system says nothing of them (v1 on Linux).
+    bool overlay_scrollbars = true;
 };
 
 // Asks the system now. The window role alone gives it to its engine (engine/engine_entry.cpp).

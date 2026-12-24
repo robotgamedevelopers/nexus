@@ -151,9 +151,11 @@ public:
         const std::string& selected_id = at < spec_.tabs.size() ? spec_.tabs[at].id : key();
         if (since_id_ != selected_id) {
             since_id_ = selected_id;
-            since_s_ = f.time_s;
+            since_unseen_ = true;
             if (chosen_ != selected_id) chosen_.clear();
         }
+        if (since_unseen_) since_s_ = f.time_s;
+        since_unseen_ = since_unseen_ && f.settling;
         sync_tabs(selected);
         PrKitChoiceStyle choice{};
         if (spec_.size) choice.size = *spec_.size;
@@ -478,6 +480,7 @@ private:
     std::string since_id_;              // the selected tab, and since when
     bool pulsing_ = false;      // the selected tab's fill moved in the last round
     double since_s_ = 0.0;
+    bool since_unseen_ = false;         // no frame has drawn it yet: its flash begins with the one that does
     std::string press_;                 // the tab a held press began on, empty for none
     bool press_selected_ = false;
     bool dragged_ = false;              // that press left its tab, or moved one
