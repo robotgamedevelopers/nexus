@@ -4,9 +4,8 @@
 //                     no store of its own; the AIs' own are shared, and stay where they are
 //   credential_names  nexus-config/credentials.json: which credential each account uses, by name (v2 reads it there:
 //                     app/engine/outbound_tools.cpp)
-//   fleet_config      fleet-config/state.json, history.jsonl and profiles/ (tools/config/local.go, fleet_job.go), and
-//                     nova-registry.json (tools/capabilities/registry.go); not fleet-config/runs/, finished runs and their
-//                     locks
+//   fleet_config      fleet-config/state.json, history.jsonl and profiles/ (tools/config/local.go, fleet_job.go), not
+//                     fleet-config/runs/, finished runs and their locks; nova-registry.json is importer_registry.cpp's
 //   services          services.json: what the server keeps running (src/server/service_manifest.cpp)
 // The last two are carried at the switch only (V1Source::stopped()): until then v1 changes them, and two servers must never
 // run the same services. A file v1 itself refuses to read because another login could have written it is left, with a
@@ -182,7 +181,7 @@ std::unique_ptr<ImportKind> make_credential_names_kind() {
 std::unique_ptr<ImportKind> make_fleet_config_kind() {
     Files f;
     f.kind = "fleet_config";
-    f.roots = {"fleet-config/state.json", "fleet-config/history.jsonl", "fleet-config/profiles", "nova-registry.json"};
+    f.roots = {"fleet-config/state.json", "fleet-config/history.jsonl", "fleet-config/profiles"};
     f.at_switch = true;
     f.only_mine = true;
     f.what = "the fleet's configuration is";

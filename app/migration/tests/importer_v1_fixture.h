@@ -340,6 +340,8 @@ inline void make_v1_given(const std::string& v1) {
                 "signin codex /made/up/enroll\nai birch claude ~/birch\nprimary-admin\n");
     fixture_put(v1 + "/config", "machine shed-1\nclaude /made/up/other-claude\nasked-every 7\n"
                                 "dashboard http://127.0.0.1:8080/ Fences\n");
+    fixture_put(v1 + "/vault-jobs/birch/acct-north/water.json", "{\"argv\":[\"/made/up/water\"],\"keys\":[\"MADE_UP\"]}\n");
+    fixture_put(v1 + "/ssh-identities.json", "{}\n");
     fixture_put(v1 + "/reserve/capacity", "8\n");
     fixture_put(v1 + "/reserve/leases.json", "{}\n");
     fixture_put(v1 + "/tool-grants", "# extra powers\nbirch registry.machine.set\nbirch reserve.set\n");
@@ -377,6 +379,7 @@ inline void make_v1_window(const std::string& client) {
     fixture_put(client + "/tab-order.txt", "nexus tab order 1\nalder\nbirch\n");  // an older one: the layout is what counts
     fixture_put(client + "/selected-tab.txt", "nexus selected tab 2\nai alder\n");
     fixture_put(client + "/text-scale.txt", "nexus text scale 1\n2\n");
+    fixture_put(client + "/config", "server localhost\n");
     fixture_put(client + "/hide-mode.txt", "nexus hide mode 1\nshow\n");
     fixture_put(client + "/composers.txt",
                 "nexus composers 1\ncomposer localhost alder 15 14\nThe other gate?\nand its\nhinge\n\n"

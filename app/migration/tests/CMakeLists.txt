@@ -170,6 +170,26 @@ add_test(NAME app_migration_importer_given_test COMMAND app_migration_importer_g
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_given_test)
 set_tests_properties(app_migration_importer_given_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# The registry kind: v1's nova-registry.json, byte for byte, where v2 reads it.
+add_executable(app_migration_importer_registry_test importer_registry_test.cpp)
+target_link_libraries(app_migration_importer_registry_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_registry_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_registry_test)
+add_test(NAME app_migration_importer_registry_test COMMAND app_migration_importer_registry_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_registry_test)
+set_tests_properties(app_migration_importer_registry_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# What the import leaves behind, by name. The rules v1.0.80 packages are this tree's own policy/rules, which v2 does not change;
+# whoever takes v1's sources out of the tree keeps a copy of them for this test.
+add_executable(app_migration_importer_left_behind_test importer_left_behind_test.cpp)
+target_link_libraries(app_migration_importer_left_behind_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_left_behind_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_left_behind_test)
+add_test(NAME app_migration_importer_left_behind_test
+         COMMAND app_migration_importer_left_behind_test ${CMAKE_CURRENT_SOURCE_DIR}/../../../policy/rules
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_left_behind_test)
+set_tests_properties(app_migration_importer_left_behind_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_migration_importer_walk importer_walk.cpp)
 target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)
 target_compile_options(app_migration_importer_walk PRIVATE ${app_migration_warnings})
@@ -226,6 +246,8 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_driver_launch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_tool_grants.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_reserve.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_registry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_left_behind.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.cpp
     # and the v1 readers it links (nexus_app_migration_v1)

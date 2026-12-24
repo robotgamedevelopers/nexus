@@ -264,16 +264,30 @@ int counts(const std::string& dir) {
     for (const std::string kind : {"cairn", "fleet-config", "nexus-config/credentials.json", "nova-registry.json",
                                    "services.json", "tool-grants"}) {
         lines.clear();
-        std::vector<std::filesystem::path> all{dir + "/" + kind};
+        const std::string at = dir + (kind == "nova-registry.json" ? "/nexus-config/" : "/");  // v2 keeps that one there
+        std::vector<std::filesystem::path> all{at + kind};
         if (std::filesystem::is_directory(all[0])) {
             all.assign(std::filesystem::recursive_directory_iterator(all[0]), {});
         }
         for (const auto& p : all) {
             if (!std::filesystem::is_regular_file(p)) continue;
-            lines.push_back(p.string().substr(dir.size() + 1) + " " + mig::sha256_hex_str(slurp(p.string())) + "\n");
+            lines.push_back(p.string().substr(at.size()) + " " + mig::sha256_hex_str(slurp(p.string())) + "\n");
         }
         std::printf("files %s %zu sha256 %s\n", kind.c_str(), lines.size(), sorted_sha(lines).c_str());
     }
+    // What was left behind, but for a changed policy bundle, which the counter of v1's side does not judge.
+    lines.clear();
+    std::ifstream receipt(dir + "/" + mig::kImportReceiptName);
+    for (std::string line; std::getline(receipt, line);) {
+        if (line.rfind("note\tleft\t", 0) == 0 && line.rfind("note\tleft\tpolicy\t", 0) != 0) lines.push_back(line.substr(10) + "\n");
+    }
+    std::printf("left_behind %zu sha256 %s\n", lines.size(), sorted_sha(lines).c_str());
+    std::string asked = "none";
+    std::ifstream config(dir + "/config");
+    for (std::string line; std::getline(config, line);) {
+        if (line.rfind("asked-every ", 0) == 0) asked = line.substr(12);
+    }
+    std::printf("asked_every %s\n", asked.c_str());
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;

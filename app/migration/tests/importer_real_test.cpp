@@ -1211,6 +1211,7 @@ void real_shaped_v1() {
     nexus::app::migration::testing::make_v1_data(v1, nexus::app::migration::testing::fixture_store());
     put(v1 + "/config", "machine studio\ndashboard http://board.example:8080/ Sprint board\n");
     put(v1 + "/drivers", "claude drivers/claude\n");
+    put(v1 + "/nova-registry.json", "{\"dsn\": \"postgres://reader@db.example/fleet\"}\n");
     put(v1 + "/server.log", "started\n");
     put(v1 + "/accounts/acct-north/token", "made-up-not-a-secret\n");
     // Where the control socket is: a FIFO stands for it (no sockets in a unit test). Opening it to read would block.
@@ -1222,7 +1223,7 @@ void real_shaped_v1() {
     const Status st = import(v1, to, rep);
     check(st.ok(), "a real-shaped v1 imports: " + st.message);
     check(tree_hash(v1) == before, "and v1 is byte for byte unchanged");
-    for (const char* never : {"server.sock", "server.log", "accounts/acct-north/token", "drivers"}) {
+    for (const char* never : {"server.sock", "server.log", "accounts/acct-north/token"}) {
         check(!read_listed(rep, never), std::string("the importer did not read ") + never);
     }
     ImportState s = ImportState::NotStarted;
@@ -1230,7 +1231,7 @@ void real_shaped_v1() {
     check(import_state_of(*os, to, s).ok() && s == ImportState::Complete, "the import is complete");
     const std::pair<const char*, std::uint64_t> want[] = {{"v1_build", 1}, {"roster", 2},       {"house", 6},
                                                           {"sessions", 3}, {"bus_messages", 1}, {"board", 2},
-                                                          {"timers", 2},   {"dashboards", 1}};
+                                                          {"timers", 2},   {"dashboards", 1},   {"registry", 1}};
     for (const auto& [k, n] : want) {
         const KindTally* got = kind_of(rep, k);
         check(got != nullptr && got->count == n, std::string("the report counts ") + k + ": " +

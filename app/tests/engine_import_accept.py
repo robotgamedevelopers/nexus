@@ -546,6 +546,28 @@ def main():
             found.setdefault(kind, b"")  # once v1 is stopped, v2 has a file of its own, whatever v1 had
         lines = sorted(b"%s %s\n" % (os.fsencode(rel), of(data)) for rel, data in found.items())
         print("files", kind, len(lines), "sha256", sha(b"".join(lines)))
+    client, left = sys.argv[2] if len(sys.argv) == 3 else None, []
+    for line in settings:
+        word = line.split()[:1]
+        if word and word[0] in (b"bus-launcher", b"bus-names", b"retire-at-idle", b"mock-provider"):
+            left.append(b"setting\t" + word[0])
+    for line in ((client and read(os.path.join(client, "config"))) or b"").split(b"\n"):
+        if line.split() and not line.split()[0].startswith(b"#"):
+            left.append(b"window_setting\t" + line.split()[0])
+    for words in map(bytes.split, (read(os.path.join(v1, "drivers")) or b"").split(b"\n")):
+        if words and words[0] in (b"signin", b"ai", b"friend"):
+            left.append(b"drivers\t" + b" ".join(words[:2]))
+        elif words and words[0].startswith(b"primary") and words[0] != b"primary-driver":
+            left.append(b"drivers\t" + words[0])
+    jobs = os.path.join(v1, "vault-jobs")
+    for at, _dirs, names in os.walk(jobs):
+        if os.path.relpath(at, jobs).count("/") == 1:
+            left += [b"vault_job\t" + os.fsencode(os.path.relpath(at, jobs) + "/" + n[:-5]) for n in names if n.endswith(".json")]
+    left += [b"installed\t" + n.encode() for n in ("nightly", "ssh-identities.json", "push-guard", "profile")
+             if os.path.lexists(os.path.join(v1, n))]
+    print("left_behind", len(set(left)), "sha256", sha(b"".join(line + b"\n" for line in sorted(set(left)))))
+    asked = [w[1] for w in map(bytes.split, settings) if w[:1] == [b"asked-every"] and len(w) == 2]
+    print("asked_every", (asked or [b"none"])[-1].decode())
     config = os.path.join(v1, "nexus-config")
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:

@@ -17,7 +17,8 @@
 //
 // The `machine` line goes with them, first: the name this machine has in ais.json's instances (src/server/home.h
 // serverMachine), without which an AI placed on it by that name would not work in its own home (app/engine/roster_settings.h).
-// The config's other settings are not carried by this kind.
+// So does `asked-every` (how many days apart the three questions are asked, readServerConfig: at most three digits), which
+// v2's nexus_asked reads there. The config's other settings are importer_left_behind.cpp's to name.
 #include "importer.h"
 
 #include "../bus/types.h"
@@ -116,6 +117,7 @@ public:
         kept_.clear();  // a run may read v1 again (a v1 still running): each read starts over
         notices_.clear();
         machine_.clear();
+        asked_every_.clear();
         std::string text;
         bool exists = false;
         if (const Status st = v1.read_file("config", text, exists); !st.ok()) return st;
@@ -137,6 +139,13 @@ public:
             if (line.substr(0, end) == "machine") {
                 if (is_v1_machine(value)) machine_ = std::string(value);
                 else notices_.push_back(where + "`machine` is not a machine's name, so the line is not carried");
+            }
+            if (line.substr(0, end) == "asked-every") {
+                if (!value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string_view::npos) {
+                    asked_every_ = std::string(value);
+                } else {
+                    notices_.push_back(where + "`asked-every` is not a whole number of days, so the line is not carried");
+                }
             }
             if (line.substr(0, end) != "dashboard") continue;
             if (value.empty()) {
@@ -175,6 +184,7 @@ public:
         // Checksum: SHA-256 over "config\n<length>\n<bytes>" of <to>/config as written (nothing written: of "").
         // Count: the dashboards carried.
         std::string text = machine_.empty() ? std::string() : "machine " + machine_ + "\n";
+        if (!asked_every_.empty()) text += "asked-every " + asked_every_ + "\n";
         for (const Dashboard& d : kept_) {
             text += "dashboard " + (d.id.empty() ? std::string() : "id=" + d.id + " ") + d.url + " " + d.name + "\n";
         }
@@ -194,6 +204,7 @@ public:
 private:
     std::vector<Dashboard> kept_;
     std::string machine_;
+    std::string asked_every_;
     std::vector<std::string> notices_;
     KindTally tally_;
 };

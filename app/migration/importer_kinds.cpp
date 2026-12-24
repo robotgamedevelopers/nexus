@@ -27,6 +27,8 @@ std::vector<std::unique_ptr<ImportKind>> default_import_kinds() {
     kinds.push_back(make_tool_grants_kind());
     kinds.push_back(make_fleet_config_kind());
     kinds.push_back(make_services_kind());
+    kinds.push_back(make_registry_kind());
+    kinds.push_back(make_left_behind_kind());
     return kinds;
 }
 

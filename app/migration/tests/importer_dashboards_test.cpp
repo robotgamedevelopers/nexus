@@ -81,7 +81,7 @@ void carried_and_refused() {
     fixture_put(v1 + "/config",
                 "# made-up settings\n"
                 "machine studio-a\n"
-                "dashboard http://board.example:8080/ Sprint board\n"           // line 3: carried
+                "machine studio-a\ndashboard http://board.example:8080/ Sprint board\n"           // line 3: carried
                 "dashboard  id=fleet\thttps://fleet.example/v  Fleet view \r\n"  // line 4: carried
                 "dashboard ftp://files.example/ Files\n"                         // line 5: not http
                 "dashboard id=x\n"                                               // line 6: no address
@@ -93,7 +93,7 @@ void carried_and_refused() {
     check(st.ok(), "the import succeeds: " + st.message);
     check(slurp(to + "/config") ==
               "dashboard http://board.example:8080/ Sprint board\ndashboard id=fleet https://fleet.example/v Fleet view\n",
-          "the two lines v1.0.80 takes are in <to>/config, in v1's order and form: " + slurp(to + "/config"));
+          "the machine's name and the two lines v1.0.80 takes are in <to>/config, in v1's order and form: " + slurp(to + "/config"));
     const KindTally* tally = tally_of(rep, "dashboards");
     check(tally != nullptr && tally->count == 2, "two dashboards carried");
     std::vector<std::string> lines;
@@ -124,11 +124,16 @@ void none() {
     check(import(v1, t.path + "/v2a", rep).ok(), "a v1 with no config imports");
     const KindTally* tally = tally_of(rep, "dashboards");
     check(tally != nullptr && tally->count == 0 && !fs::exists(t.path + "/v2a/config"), "no config: nothing carried");
-    fixture_put(v1 + "/config", "machine studio-a\n");
+    fixture_put(v1 + "/config", "machine studio-a\nasked-every 7\n");
     check(import(v1, t.path + "/v2b", rep).ok(), "a v1 config with no dashboard imports");
-    check(slurp(t.path + "/v2b/config") == "machine studio-a\n" &&
+    check(slurp(t.path + "/v2b/config") == "machine studio-a\nasked-every 7\n" &&
               std::none_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) { return n.first == "dashboards"; }),
-          "no dashboard line: the machine's name alone, no notice");
+          "no dashboard line: the machine's name and how often the questions are asked, no notice");
+    fixture_put(v1 + "/config", "asked-every weekly\n");
+    check(import(v1, t.path + "/v2c", rep).ok() && !fs::exists(t.path + "/v2c/config"), "an asked-every v1 refuses is left");
+    check(std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.first == "dashboards" && n.second.find("config line 1: `asked-every`") == 0;
+          }), "and named");
 }
 
 }  // namespace

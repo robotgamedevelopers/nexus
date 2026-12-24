@@ -104,7 +104,7 @@ const std::vector<std::string> kAlways{"cairn/1/sessions/nexus-1.md", "cairn/1/e
                                        "cairn/1/log.jsonl", "nexus-config/credentials.json"};
 const std::vector<std::string> kAtSwitch{"tool-grants", "fleet-config/state.json", "fleet-config/history.jsonl",
                                          "fleet-config/profiles/shed/profile.json",
-                                         "fleet-config/profiles/shed/inventory.yml", "nova-registry.json", "services.json"};
+                                         "fleet-config/profiles/shed/inventory.yml", "services.json"};
 
 void stopped() {
     Run r;
@@ -115,13 +115,13 @@ void stopped() {
     check(!r.has("fleet-config/runs") && !r.has("reserve") && !r.has("cairn/1/entries/nexus-1/beans.json.0a1b.tmp"),
           "no finished run, no lease, no write cut short");
     check(r.count("cairns") == 3 && r.count("credential_names") == 1 && r.count("reserve") == 1 &&
-              r.count("tool_grants") == 2 && r.count("fleet_config") == 5 && r.count("services") == 1,
+              r.count("tool_grants") == 2 && r.count("fleet_config") == 4 && r.count("services") == 1,
           "the counts are v1's");
     check(slurp(r.to + "/nexus-config/driver-launch.json") ==
               "{\"binaries\":{\"claude\":\"/made/up/claude\",\"codex\":\"/made/up/codex\"},\"version\":1}\n",
           "each harness's program is the one v1's drivers names: " + slurp(r.to + "/nexus-config/driver-launch.json"));
-    check(slurp(r.to + "/config") == "machine shed-1\ndashboard http://127.0.0.1:8080/ Fences\n",
-          "the config has the machine's name and the dashboard, nothing else");
+    check(slurp(r.to + "/config") == "machine shed-1\nasked-every 7\ndashboard http://127.0.0.1:8080/ Fences\n",
+          "the config has the machine's name, how often the questions are asked and the dashboard, nothing else");
     auto os = store::make_os_fs();
     std::unique_ptr<store::Store> st;
     store::OpenOptions opts;
@@ -212,7 +212,7 @@ void untrusted() {
     check(!r.has("nexus-config/driver-launch.json") &&
               r.notices("driver_launch").find("names no program for claude") != std::string::npos,
           "with none named, the harness the AIs run is named: " + r.notices("driver_launch"));
-    check(r.same("fleet-config/history.jsonl") && r.same("nova-registry.json"), "the rest is carried");
+    check(r.same("fleet-config/history.jsonl"), "the rest is carried");
 }
 
 }  // namespace
