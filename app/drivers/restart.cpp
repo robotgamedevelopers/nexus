@@ -312,7 +312,6 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         rt.snap.stopped_by_person = true;
         rt.snap.await_person = false;
         rt.snap.sign_in_held = false;
-        rt.snap.sign_in_at_open = false;
         rt.snap.driver_down = false;
         if (!slate.is_ok()) {
             say_failed(sid, slate.message());

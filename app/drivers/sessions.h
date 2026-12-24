@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -77,9 +78,6 @@ struct SessionSnapshot {
     std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
-    // The hold came from a session open refused for want of a login: the person's next prompt tries that open again (v2
-    // has no other word yet that the sign-in was done).
-    bool sign_in_at_open = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     // A ready /restart cleared the stop. Mail from other AIs stays held until the person's next prompt.
     bool await_person = false;
@@ -434,7 +432,14 @@ public:
                                                    Status* status_out = nullptr);
     // Clears sign_in_held after the person signs in (and resumes queued prompts / pending wakes if not credit-held).
     Status resume_after_sign_in(const std::string& session_id, std::uint64_t now_ms = 0);
+    // The account's login landed (sign_in.cpp; v1 Drivers::signedIn, drivers.cpp:1678-1688): it is signed in again,
+    // and every session on it opens at most one turn: its oldest waiting prompt, else its wake, else the one "go on"
+    // a turn the missing login cut is owed. Answers the sessions it released.
     std::vector<std::string> clear_account_sign_in_hold(std::string_view account, std::uint64_t now_ms = 0);
+    // Whether a driver refused this account's login in this run (v1 Hub::refused_, hub.h:1415): kept in memory only,
+    // so a server restart forgets it. While it is, no session on the account takes another AI's prompt or a wake (its
+    // sender keeps it), and no other AI's prompt queued before the refusal opens a turn; the person's prompts do.
+    bool account_signed_out(std::string_view account) const;
 
     // Formats 4-line nexus_health readout for a session.
     std::string health_report(const std::string& session_id,
@@ -526,6 +531,15 @@ private:
         // The running guarded Claude said it is too old to hold the hook closed (claude_holds_guard_hooks): it is
         // stopped, and every call it asks meanwhile is refused.
         bool guard_version_refused = false;
+        // sign_in.cpp. A turn the refusal cut is owed one "go on", due at the refusal plus v1's first recovery
+        // backoff, sent once the session may go on with nothing waiting; any turn that opens settles it. In memory
+        // only, as v1's owed recovery is.
+        bool go_on_owed = false;
+        std::uint64_t go_on_due_ms = 0;
+        // sign_in.cpp. The driver running now refused its login itself. started_seq orders its start against the
+        // refusals (last_refusal_): the next turn ends one older than its account's last and starts a fresh one.
+        bool refused_login = false;
+        std::uint64_t started_seq = 0;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
         std::unique_ptr<StderrTail> stderr_tail;
@@ -560,6 +574,16 @@ private:
     Status mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false, bool release_account = true);
     // session_goal.cpp: what the harness said of its goal, kept with the session.
     Status goal_reported(Runtime& rt, const proto::Goal& said);
+    // sign_in.cpp: the refusal of a login (ErrorCode::NoCredential), whether a session is held for its login or its
+    // account's, the person's queued prompt going ahead of held mail, and the timed "go on".
+    void hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
+    bool held_for_sign_in(const Runtime& rt) const;
+    bool person_first_while_signed_out(Runtime& rt);
+    void lift_hold_for_person(Runtime& rt);
+    bool driver_older_than_refusal(const Runtime& rt) const;
+    bool login_proved_by(const Runtime& rt, const proto::Done& done) const;
+    void end_refused_driver(Runtime& rt);
+    Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false, bool shown = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
@@ -578,6 +602,11 @@ private:
     static constexpr std::string_view kSessionRecordTooLarge =
         "session record with this turn would exceed the store's max value bytes";
     static constexpr std::string_view kSteerLineTooLarge = "steer line exceeds harness max write line bytes";
+    // v1's one prompt for a turn its harness cut, once the session may go on (supervisor.h:100, kInterruptedPrompt).
+    static constexpr std::string_view kSignInGoOn = "The session was interrupted. Please continue";
+    // v1's first recovery backoff (drivers.h:167, recoveryBackoff{5'000, 30'000, 120'000}).
+    static constexpr std::uint64_t kSignInGoOnBackoffMs = 5000;
+    static constexpr std::string_view kHeldForSignIn = "held for sign-in: its sender keeps it until the account signs in";
     void sync_steer_tracking(Runtime& rt);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
@@ -671,6 +700,11 @@ private:
     std::map<std::string, Runtime> sessions_;
     std::optional<BusGive> bus_give_;  // set only inside submit_bus_prompt / steer_bus_turn
     std::string bus_give_session_;
+    // account_signed_out, and when each account was last refused (login_seq_), signed in again or not; never stored. A
+    // driver started after its account's last refusal that answers a turn signs it in (sign_in.cpp login_proved_by).
+    std::set<std::string> signed_out_;
+    std::map<std::string, std::uint64_t> last_refusal_;
+    std::uint64_t login_seq_ = 0;
     bool closed_ = false;
     // The engine's wall is set, by either setter (each clears the other's).
     bool has_wall() const { return static_cast<bool>(wall_wrapper_) || static_cast<bool>(wall_env_wrapper_); }

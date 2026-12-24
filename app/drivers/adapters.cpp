@@ -1,6 +1,7 @@
 #include "adapters.h"
 #include "agent_requests.h"
 #include "grok_batch.h"
+#include "login_words.h"
 
 #include <algorithm>
 #include <cctype>
@@ -2032,8 +2033,10 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         auto params = grok_batch::acp_session_params(cwd, include_mcp ? project_tools : nullptr);
         if (!resume_id.empty()) {
             (*params.as_object_mut())["sessionId"] = std::string(resume_id);
+            login_requests_[req_id] = "session/load";
             return build_jsonrpc_req(req_id, "session/load", std::move(params));
         }
+        login_requests_[req_id] = "session/new";
         return build_jsonrpc_req(req_id, "session/new", std::move(params));
     }
     if (harness_ == Harness::Codex) {
@@ -2054,6 +2057,7 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         open_req_id_ = req_id;
         open_loaded_id_ = std::string(resume_id);
         open_recorded_ = true;
+        login_requests_[req_id] = resume_id.empty() ? "session/start" : "session/resume";
         auto make_muse_mcp_config = [&]() -> JsonValue {
             JsonValue::Array args_arr;
             for (const auto& a : project_tools->args) args_arr.emplace_back(a);
@@ -2728,6 +2732,24 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
                 return Status::ok();
             }
+            // A failed login is the SDK's typed error, never the words alone (v1 driver.ts:2373-2377, 2710-2730). A
+            // sub-agent's own message is never one: v1 reads only the main AI's assistant message (driver.ts:2293-2304).
+            if (const auto code = doc.get_str("error"); active_turn && code && !code->empty()) {
+                std::string said;
+                const JsonValue* msg = doc.get("message");
+                const JsonValue* content = msg ? msg->get("content") : nullptr;
+                if (content && content->as_array()) {
+                    for (const auto& blk : *content->as_array()) {
+                        if (blk.get_str("type") != "text") continue;
+                        if (!said.empty()) said += ' ';
+                        said += blk.get_str("text").value_or("");
+                    }
+                }
+                if (auto login = claude_login_error(*code, said, active_turn)) {
+                    events_out.push_back(std::move(*login));
+                    return Status::ok();
+                }
+            }
             if (const JsonValue* msg = doc.get("message")) {
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {
                     const auto mid = msg->get_str("id").value_or("");
@@ -2953,6 +2975,19 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
             return Status::ok();
         }
+        // The answer to a request that checks the login (v1 driver.py:540-582).
+        if (const auto id = doc.get_u64("id")) {
+            if (auto it = login_requests_.find(*id); it != login_requests_.end()) {
+                const std::string method = it->second;
+                login_requests_.erase(it);
+                if (auto login = rpc_login_refusal(method, *error_obj,
+                                                   active_turn > 0 ? std::optional<std::uint64_t>(active_turn)
+                                                                   : std::nullopt)) {
+                    events_out.push_back(std::move(*login));
+                    return Status::ok();
+                }
+            }
+        }
         if (harness_ == Harness::Antigravity) {
             if (const auto steer_id = extract_steer_id_from_doc(doc)) {
                 const bool silent_ok = is_silent_turn_error_obj(*error_obj) &&
@@ -3037,6 +3072,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     if (result && result->is_object()) {
+        if (const auto id = doc.get_u64("id")) {
+            if (auto it = login_requests_.find(*id); it != login_requests_.end()) {
+                login_requests_.erase(it);
+                // Antigravity names its plan's tier in the session's answer (v1 backends.py:2241-2248).
+                if (harness_ == Harness::Antigravity) {
+                    if (auto login = antigravity_tier_refusal(
+                            *result, active_turn > 0 ? std::optional<std::uint64_t>(active_turn) : std::nullopt)) {
+                        events_out.push_back(std::move(*login));
+                    }
+                }
+            }
+        }
         if (harness_ == Harness::Muse && active_turn && p0_req_id_ &&
             doc.get_u64("id") == p0_req_id_) {
             if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_) {

@@ -4694,7 +4694,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(t2 == 2 && mgr->session("s-derr")->open_turn == 2);
     }
 
-    // 4. Genuine holds (sign_in_held and UsageLimit WITH known resets_at > 0 without fallback) MUST still refuse!
+    // 4. A genuine hold (UsageLimit WITH known resets_at > 0 without fallback) MUST still refuse! A hold for a login does
+    // not: the person's prompt tries it again (sign_in.cpp).
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -4721,6 +4722,12 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             host.enqueue_stdout_all(proto::encode_driver_message(er));
             CHECK(mgr->poll_session(cfg.session_id, 0, 1000ULL).is_ok());
 
+            if (kind == 0) {
+                CHECK(mgr->session(cfg.session_id)->sign_in_held && mgr->session(cfg.session_id)->driver_down);
+                CHECK(mgr->submit_prompt(cfg.session_id, "try again", nullptr, false).is_ok());
+                CHECK(mgr->session(cfg.session_id)->open_turn == 2 && !mgr->session(cfg.session_id)->driver_down);
+                continue;
+            }
             CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person", nullptr, false).code() == st::Status::Code::Refused);
             CHECK(mgr->session(cfg.session_id)->open_turn == 0);
             CHECK(mgr->session(cfg.session_id)->driver_down);
@@ -9052,7 +9059,7 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     cfg.binary = "/bin/mock";
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
-    // Open turn 1 and deliver a NoCredential error -> session enters sign_in_held and refuses prompts.
+    // Open turn 1 and deliver a NoCredential error -> session enters sign_in_held and takes no other AI's prompt.
     CHECK(mgr->submit_prompt("s-signin", "initial prompt").is_ok());
     {
         proto::Error nc;
@@ -9064,15 +9071,19 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     }
     CHECK(mgr->poll_session("s-signin", 0, 1000ULL).is_ok());
     CHECK(mgr->session("s-signin")->sign_in_held);
-    CHECK(!mgr->submit_prompt("s-signin", "blocked while signed out").is_ok());
+    CHECK(!mgr->submit_prompt("s-signin", "blocked while signed out", nullptr, true).is_ok());
     // Admin start by another AI must still be refused while sign_in_held is active.
     CHECK(!mgr->admin_start("s-signin", true, 1000ULL).is_ok());
 
-    // Path 1: Person runs /signin user command -> sign_in_held clears and subsequent prompt succeeds!
+    // Path 1: /signin never lifts the hold by itself (v1 has no /signin; it starts the vendor's login, row 2.5
+    // part 4): the login landing does (v1 Hub::signInEnrolled, then Drivers::signedIn = clear_account_sign_in_hold),
+    // and the subsequent prompt succeeds.
     std::string notice;
-    CHECK(mgr->submit_user_command("s-signin", "/signin", &notice).is_ok());
+    CHECK(!mgr->submit_user_command("s-signin", "/signin", &notice).is_ok());
+    CHECK(mgr->session("s-signin")->sign_in_held);
+    CHECK(mgr->clear_account_sign_in_hold("acct-1", 1500ULL).size() == 1);
     CHECK(!mgr->session("s-signin")->sign_in_held);
-    CHECK(mgr->submit_prompt("s-signin", "prompt after /signin").is_ok());
+    CHECK(mgr->submit_prompt("s-signin", "prompt after the sign-in").is_ok());
     {
         proto::Done d;
         d.turn = mgr->session("s-signin")->open_turn;

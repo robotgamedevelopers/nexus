@@ -294,6 +294,9 @@ private:
 
     Harness harness_;
     std::string vendor_sid_;
+    // The requests whose refusal can mean a lost login (login_words.h), by id, until they are answered. Written by
+    // encode_session_open, which is const because the encoders are; read and cleared by feed_vendor_line.
+    mutable std::map<std::uint64_t, std::string> login_requests_;
     bool codex_thread_bound_ = false;
     // Row 2.3: the request that opened this process's session (ACP session/new or session/load, Muse session/start)
     // until it is answered, and the id it loaded ("" for a new one). encode_session_open records them; its answer
