@@ -204,6 +204,12 @@ def test_agents_table():
     if got != "| Model | Agents |\n|:--|:-:|\n| grok-3 | 1 |\n| grok-4 | 1 |\n| **Total** | ==**2**== |":
         fail(got)
 
+def test_a_name_and_the_id_it_stands_for_are_one_model():
+    catalog = {"order": ["opus"], "models": {"opus": ["high"]}, "resolved": {"opus": "claude-opus-5-6"}}
+    got = _agents(1, 2, [["claude-opus-5-6", "high"], ["opus", "high"]], model = "opus", catalog = catalog)
+    if got != "| Model | Agents | high |\n|:--|:-:|:-:|\n| Opus 5.6 | 3 | 3 |\n| **Total** | ==**3**== | **3** |":
+        fail(got)
+
 def test_agents_with_nothing_chosen():
     levels = ["minimal", "low", "medium", "high", "xhigh", "max"]
     muse = {"order": ["muse-wonder-1.0", "muse-spark-1.3"], "models": {"muse-wonder-1.0": levels, "muse-spark-1.3": levels}}
