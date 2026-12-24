@@ -192,6 +192,8 @@ bool is_redirection(const std::string& w, bool& alone) {
         i = w.find('}');
         if (i == std::string::npos) return false;
         ++i;
+    } else if (w.size() > 1 && w[0] == '&' && w[1] == '>') {
+        i = 1;
     } else {
         while (i < w.size() && w[i] >= '0' && w[i] <= '9') ++i;
     }
@@ -239,8 +241,9 @@ size_t shell_script(const std::vector<std::string>& words, size_t at, bool& read
         // -c alone or in a cluster (`bash -lc`, `zsh -ec`), wherever it stands. The script is the first operand after it.
         for (size_t k = at + 1; k < words.size(); ++k) {
             const std::string& w = words[k];
+            if (w == "--") break;
             if (w.size() < 2 || w[0] != '-' || w[1] == '-' || w.find('c') == std::string::npos) continue;
-            const size_t script = operand(k + 1);
+            const size_t script = operand(k);  // from the cluster itself, whose last letter may take a value (-ceuo NAME)
             return script < words.size() ? script : std::string::npos;
         }
     }
@@ -282,7 +285,6 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
     struct Body {
         std::string text;
         bool quoted;
-        bool string;  // a here-string: its substitutions are read in the words already
         size_t command;
     };
     std::vector<Body> bodies;
@@ -294,13 +296,13 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
     // A comment runs to the end of its line. Its words are still read as commands (an interactive zsh, `zsh -i -c`,
     // starts with comments off, and a backquote may close past a #), but a << in it starts no here-document.
     bool in_comment = false;
-    // Of each command: the line it is on and how many pipes are before it, to know which reads another's output.
+    // Of each command: the pipeline it is in and how many pipes are before it there, to know which reads another's output.
     struct Place {
-        size_t line;
+        size_t pipeline;
         size_t pipes;
     };
     std::vector<Place> places;
-    size_t line_no = 0;
+    size_t pipeline = 0;
     size_t pipes = 0;
     std::optional<size_t> here_string;  // where in the command's words the text of a <<< is
     auto flush = [&]() {
@@ -312,14 +314,14 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
         flush();
         if (here_string.has_value()) {
             if (*here_string < words.size()) {
-                bodies.push_back(Body{words[*here_string], false, true, out.size()});
+                bodies.push_back(Body{words[*here_string], false, out.size()});
                 words.erase(words.begin() + static_cast<std::ptrdiff_t>(*here_string));
             }
             here_string.reset();
         }
         if (!words.empty()) {
             out.push_back(SimpleCommand{words, {}, {}});
-            places.push_back(Place{line_no, pipes});
+            places.push_back(Place{pipeline, pipes});
         }
         words.clear();
     };
@@ -336,12 +338,12 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
             for (const HereDoc& d : heredocs) {
                 size_t body_end = line.size();
                 const size_t past = from < line.size() ? heredoc_close(line, from, d.delim, body_end) : std::string_view::npos;
-                if (from + 1 < body_end) bodies.push_back(Body{std::string(line.substr(from + 1, body_end - from - 1)), d.quoted, false, d.command});
+                if (from + 1 < body_end) bodies.push_back(Body{std::string(line.substr(from + 1, body_end - from - 1)), d.quoted, d.command});
                 from = past == std::string_view::npos ? line.size() : past - 1;
             }
             i = from;
             heredocs.clear();
-            ++line_no;
+            ++pipeline;
             pipes = 0;
             continue;
         }
@@ -426,8 +428,11 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
             } else {
                 ++i;
             }
-        } else if (c == '&' && i > 0 && (line[i - 1] == '>' || line[i - 1] == '<') && !(i > 1 && line[i - 2] == '\\')) {
-            // 2>&1, <&3: part of the redirection, and no end of the command. An escaped or quoted > is a word's own.
+        } else if (((c == '&' || c == '|') && i > 0 && (line[i - 1] == '>' || (c == '&' && line[i - 1] == '<')) &&
+                    !(i > 1 && line[i - 2] == '\\')) ||
+                   (c == '&' && i + 1 < line.size() && line[i + 1] == '>')) {
+            // 2>&1, <&3, >|f and &>f: part of the redirection, and no end of the command. An escaped or quoted > is a
+            // word's own.
             word += c;
             in_word = true;
         } else if (c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '\n') {
@@ -442,12 +447,13 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
                 --arith_parens;
             }
             end();
-            if (c == '\n') {
-                ++line_no;
+            const bool doubled = i + 1 < line.size() && line[i + 1] == c;
+            if (c == '|' && !doubled) {
+                ++pipes;
+            } else if (c != '(' && c != ')') {
+                if (c == '|') ++i;  // ||
+                ++pipeline;
                 pipes = 0;
-            } else if (c == '|') {
-                if (i + 1 < line.size() && line[i + 1] == '|') ++i;  // ||
-                else ++pipes;
             }
         } else if (c == ' ' || c == '\t') {
             flush();
@@ -457,21 +463,29 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
         }
     }
     end();
+    if (bodies.empty()) return out;
     // What of the bodies a shell runs: the substitutions of one with no quote in its delimiter, and the whole of one that
-    // is the input of a shell with no other script, its own or, through a pipe on the same line, one after it.
-    for (Body& b : bodies) {
+    // is the input of a shell with no other script, its own or, through a pipe, one after it in its pipeline.
+    for (const Body& b : bodies) {
         while (out.size() <= b.command) {
             out.push_back(SimpleCommand{});
-            places.push_back(Place{line_no, pipes});
+            places.push_back(Place{pipeline, pipes});
         }
-        if (!b.quoted && !b.string) {
+    }
+    constexpr size_t kNone = std::string::npos;
+    std::vector<size_t> own(out.size(), kNone);    // k when command k runs its input
+    std::vector<size_t> after(out.size(), kNone);  // the next that does, past a pipe
+    for (size_t k = out.size(); k-- > 0;) {
+        if (runs_its_input(out[k].words)) own[k] = k;
+        if (k + 1 >= out.size() || places[k + 1].pipeline != places[k].pipeline) continue;
+        after[k] = places[k + 1].pipes != places[k].pipes && own[k + 1] != kNone ? k + 1 : after[k + 1];
+    }
+    for (Body& b : bodies) {
+        if (!b.quoted) {
             for (auto& s : substitutions_in(b.text)) out[b.command].scripts.push_back(std::move(s));
         }
-        for (size_t k = b.command; k < out.size() && places[k].line == places[b.command].line; ++k) {
-            if ((k != b.command && places[k].pipes == places[b.command].pipes) || !runs_its_input(out[k].words)) continue;
-            out[k].fed.push_back(SimpleCommand::Fed{std::move(b.text), !b.quoted});
-            break;
-        }
+        const size_t reader = own[b.command] != kNone ? own[b.command] : after[b.command];
+        if (reader != kNone) out[reader].fed.push_back(SimpleCommand::Fed{std::move(b.text), !b.quoted});
     }
     return out;
 }

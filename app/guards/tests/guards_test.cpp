@@ -555,12 +555,16 @@ void test_landing_reader_cases() {
                  "env -S'" + text + "' bash", "env --split-string='" + text + "' sh", "env X=1 env -S '" + text + "'",
                  "cat <<EOF\n$(echo \")\"; " + text + ")\nEOF", "bash <<< '" + text + "'", "cat <<< '" + text + "' | bash",
                  "eval -- '" + text + "'", ". /dev/stdin <<'EOF'\n" + text + "\nEOF", "command -v bash; bash <<'EOF'\n" + text + "\nEOF",
-                 "echo \\>& " + text, "echo '>'& " + text, "ls 2>&1; " + text, "ls >& f; " + text, "ls &> f; " + text, "ls & " + text}) {
+                 "echo \\>& " + text, "echo '>'& " + text, "ls 2>&1; " + text, "ls >& f; " + text, "ls &> f; " + text, "ls & " + text,
+                 "grep x <<< \"$(" + text + ")\"", "cat <<< \"`" + text + "`\"", "bash -ceuo pipefail '" + text + "'",
+                 "bash &> out.log <<'EOF'\n" + text + "\nEOF", "bash >| out.log <<'EOF'\n" + text + "\nEOF",
+                 "bash -s -- -c x <<'EOF'\n" + text + "\nEOF", "cat <<'EOF' | tee x | bash\n" + text + "\nEOF"}) {
             CHECK_DETAIL(judge(line).kind == kind, line);
         }
         for (const std::string& line : std::vector<std::string>{
                  "command -v bash; cat > run.sh <<'EOF'\n" + text + "\nEOF", "bash --version; cat > run.sh <<'EOF'\n" + text + "\nEOF",
                  "command -v bash <<'EOF'\n" + text + "\nEOF", "cat > run.sh <<'EOF' || bash\n" + text + "\nEOF",
+                 "cat > run.sh <<'EOF'; ls | bash\n" + text + "\nEOF",
                  "# cost $[5\ncat > x <<'EOF'\n" + text + "\nEOF", "cat <<< '" + text + "'", "bash run.sh > log <<< '" + text + "'"}) {
             CHECK_DETAIL(judge(line).kind == Kind::allow, line);
         }
@@ -588,7 +592,10 @@ void test_landing_reader_cases() {
     CHECK(judge(chain + "ls " + std::string(100000, 'y')).kind != Kind::allow);
     std::string shells;
     for (int i = 0; i < 3000; ++i) shells += "bash | ";
-    (void)judge("cat <<'EOF' | " + shells + "cat\n" + std::string(100000, 'y') + "\nEOF");
+    CHECK(judge("cat <<'EOF' | " + shells + "cat\n" + std::string(100000, 'y') + "\nEOF").kind == Kind::allow);
+    std::string strings;  // a here-string to each of eleven thousand commands: looked at once each
+    for (int i = 0; i < 11000; ++i) strings += "cat <<<a|";
+    CHECK(judge(strings + "cat").kind == Kind::allow);
     std::string deep = "ssh root@h";
     for (int i = 0; i < 14; ++i) deep = "bash -c " + g::quoted_line({"echo \"$(" + deep + ")\""}, 0);
     CHECK(judge(deep).kind != Kind::allow);
