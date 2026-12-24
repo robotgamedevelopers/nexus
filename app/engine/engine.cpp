@@ -6908,8 +6908,18 @@ core::platform::Status run_unified_cutover(
     using core::platform::Code;
     using core::platform::Status;
     migration::HandoverEngine mig;
+    const auto give_owner = [&out_report](migration::HandoverOptions& opts) -> Status {
+        Status os = give_handover_owner(opts);
+        if (!os.ok()) {
+            out_report = migration::HandoverReport{};
+            out_report.status = migration::Status::Refused("cutover: " + os.what);
+        }
+        return os;
+    };
     if (cfg.dry_run) {
-        out_report = mig.dry_run(cfg.handover);
+        migration::HandoverOptions dry_opts = cfg.handover;
+        if (Status os = give_owner(dry_opts); !os.ok()) return os;
+        out_report = mig.dry_run(dry_opts);
         if (!out_report.status.ok()) {
             return Status{Code::invalid, 0, out_report.status.message};
         }
@@ -6928,10 +6938,9 @@ core::platform::Status run_unified_cutover(
     if (live_opts.service_controller == nullptr) {
         live_opts.service_controller = &live_ctrl;
     }
-    if (Status os = give_handover_owner(live_opts); !os.ok()) {
-        out_report = migration::HandoverReport{};
-        out_report.status = migration::Status::Refused("cutover: " + os.what);
-        return os;
+    // A build with no live cutover says so itself (execute_cutover), before anything about the config.
+    if (migration::HandoverEngine::cutover_enabled_in_build()) {
+        if (Status os = give_owner(live_opts); !os.ok()) return os;
     }
     // The handover stages the vault with its seat keys wrapped under the key the v2 server will use (a failure
     // here leaves it unset: the handover then makes the file store itself, or refuses and says why).

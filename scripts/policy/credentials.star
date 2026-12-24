@@ -152,7 +152,7 @@ def test_credentials_policy():
     # Non-owner (harbor) NEVER gets _MAS even in mas-bandwidth workspace!
     r4 = resolve_credentials({"ai": "muse", "owner": "harbor", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "space", "key_requested": "ID_MUSE_MAS"})
     if r4["outcome"] != "refused":
-        fail("non-owner patrick must never load _MAS key")
+        fail("a non-owner must never load _MAS key")
     r5 = resolve_credentials({"ai": "muse", "owner": "harbor", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "op": "ssh", "target": "bench"})
     if r5["keys"] != ["ID_MUSE"]:
         fail("a non-owner's SSH must load ID_MUSE only")
