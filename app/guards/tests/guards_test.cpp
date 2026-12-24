@@ -554,7 +554,8 @@ void test_landing_reader_cases() {
                  "bash 2>&1 <<'EOF'\n" + text + "\nEOF", "bash > out.log 2> err <<'EOF'\n" + text + "\nEOF",
                  "env -S'" + text + "' bash", "env --split-string='" + text + "' sh", "env X=1 env -S '" + text + "'",
                  "cat <<EOF\n$(echo \")\"; " + text + ")\nEOF", "bash <<< '" + text + "'", "cat <<< '" + text + "' | bash",
-                 "eval -- '" + text + "'", ". /dev/stdin <<'EOF'\n" + text + "\nEOF", "command -v bash; bash <<'EOF'\n" + text + "\nEOF"}) {
+                 "eval -- '" + text + "'", ". /dev/stdin <<'EOF'\n" + text + "\nEOF", "command -v bash; bash <<'EOF'\n" + text + "\nEOF",
+                 "echo \\>& " + text, "echo '>'& " + text, "ls 2>&1; " + text, "ls >& f; " + text, "ls &> f; " + text, "ls & " + text}) {
             CHECK_DETAIL(judge(line).kind == kind, line);
         }
         for (const std::string& line : std::vector<std::string>{

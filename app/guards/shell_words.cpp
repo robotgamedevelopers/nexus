@@ -196,7 +196,7 @@ bool is_redirection(const std::string& w, bool& alone) {
         while (i < w.size() && w[i] >= '0' && w[i] <= '9') ++i;
     }
     if (i >= w.size() || (w[i] != '<' && w[i] != '>')) return false;
-    while (i < w.size() && (w[i] == '<' || w[i] == '>' || w[i] == '|')) ++i;
+    while (i < w.size() && (w[i] == '<' || w[i] == '>' || w[i] == '|' || w[i] == '&')) ++i;
     alone = i == w.size();
     return true;
 }
@@ -426,6 +426,10 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
             } else {
                 ++i;
             }
+        } else if (c == '&' && i > 0 && (line[i - 1] == '>' || line[i - 1] == '<') && !(i > 1 && line[i - 2] == '\\')) {
+            // 2>&1, <&3: part of the redirection, and no end of the command. An escaped or quoted > is a word's own.
+            word += c;
+            in_word = true;
         } else if (c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '\n') {
             if (c == '(') {
                 if (arith_parens > 0) {
