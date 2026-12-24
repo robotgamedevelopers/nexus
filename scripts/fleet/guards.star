@@ -16,9 +16,16 @@ def guard_rules_text(people):
         return None
     lines = []
     for p in people:
-        if type(p) != "string" or not p.strip() or " " in p.strip() or "\n" in p or "\r" in p:
+        # A bare address, folded as a commit's is: one in any other form would never match, and the guard would pass all.
+        if type(p) != "string":
             return None
-        lines.append("person " + p.strip())
+        addr = _normalize_email(p)
+        if addr.count("@") != 1 or addr.startswith("@") or addr.endswith("@"):
+            return None
+        for bad in (" ", "\t", "\n", "\r", "<", ">", ","):
+            if bad in addr:
+                return None
+        lines.append("person " + addr)
     for m in GUARD_MARKERS:
         lines.append("marker " + m)
     return "\n".join(lines) + "\n"
@@ -173,6 +180,14 @@ def test_guards():
     walk_seed_guard_people(["two words"])
     bad = check_commits("nexus", "HEAD")
     _assert(not bad["ok"] and bad["code"] == "bad_rules", "an owner record with a malformed address: commit guard refuses")
+
+    for wrong in ["Person <person@example.com>", "person", "person@example.com,x@example.com", "@example.com"]:
+        walk_seed_guard_people(["person@example.com", wrong])
+        refused = check_commits("nexus", "HEAD")
+        _assert(not refused["ok"] and refused["code"] == "bad_rules", "a configured person that is not a bare address: commit guard refuses")
+    walk_seed_guard_people([" <Person@Example.com> "])
+    bracketed = check_commits("nexus", "HEAD")
+    _assert(bracketed["ok"] and bracketed["refused"] == ["3333333"], "a configured address in angle brackets guards that address")
 
     # The configured owner is the guarded person; another configured address guards only that address.
     walk_seed_guard_people(["person@example.com"])
