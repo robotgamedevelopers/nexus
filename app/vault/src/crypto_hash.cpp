@@ -153,6 +153,14 @@ void SecretBytes::assign_utf8(std::string_view utf8) {
 
 void SecretBytes::resize(std::size_t new_size) {
     if (new_size < data_.size()) wipe_memory(data_.data() + new_size, data_.size() - new_size);
+    if (new_size > data_.capacity() && !data_.empty()) {
+        // Grown into a buffer of its own, and the old one wiped before it is freed.
+        std::vector<std::uint8_t> grown(new_size, 0);
+        std::memcpy(grown.data(), data_.data(), data_.size());
+        clear();
+        data_ = std::move(grown);
+        return;
+    }
     data_.resize(new_size, 0);
 }
 

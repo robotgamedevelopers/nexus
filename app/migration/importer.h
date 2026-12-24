@@ -303,7 +303,7 @@ public:
     // The canonical absolute path of --to.
     const std::string& root() const noexcept { return root_; }
 
-    // For the one writer that takes a path and not the pinned file system (the vault, importer_secrets.cpp): whether the
+    // For the one writer that takes a path and not the pinned files (the vault, importer_secrets.cpp): whether the
     // path root() still names the directory this run opened. Asked before and after; refused when it does not.
     [[nodiscard]] Status still_pinned() const { return still_pinned_ ? still_pinned_() : Status::Ok(); }
 
