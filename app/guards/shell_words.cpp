@@ -378,16 +378,20 @@ size_t command_start(const std::vector<std::string>& words, std::vector<std::pai
         if (is_prefix(base)) {
             if (base == "xargs" && via_xargs != nullptr) *via_xargs = true;
             ++i;
-            while (i < words.size() && words[i].size() > 0 && words[i][0] == '-') {
-                // Each prefix has its own options that take a value.
-                if (prefix_option_takes_value(base, words[i])) ++i;
-                ++i;
-            }
-            // env and sudo set any NAME=value, a shell's name or not (a.b=1).
-            for (; (base == "env" || base == "sudo") && i < words.size() && words[i].find('=') != std::string::npos; ++i) {
-                if (is_assignment(words[i], eq) && assigns != nullptr) {
-                    assigns->emplace_back(words[i].substr(0, eq), words[i].substr(eq + 1));
+            // env and sudo set any NAME=value, a shell's name or not (a.b=1), and sudo takes options after one too.
+            const bool sets = base == "env" || base == "sudo";
+            while (i < words.size()) {
+                if (!words[i].empty() && words[i][0] == '-') {
+                    // Each prefix has its own options that take a value.
+                    if (prefix_option_takes_value(base, words[i])) ++i;
+                } else if (sets && words[i].find('=') != std::string::npos) {
+                    if (is_assignment(words[i], eq) && assigns != nullptr) {
+                        assigns->emplace_back(words[i].substr(0, eq), words[i].substr(eq + 1));
+                    }
+                } else {
+                    break;
                 }
+                ++i;
             }
             continue;
         }

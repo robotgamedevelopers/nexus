@@ -510,6 +510,12 @@ void test_landing_reader_cases() {
     CHECK(judge("echo $'\\c\\''; ssh root@h; echo 'x'").kind == Kind::ssh_identity);
     CHECK(judge("pkill 'a{32767}{32767}'").kind == Kind::unchecked);
     CHECK(judge("pkill '(" + std::string(900, 'a') + "){255}{255}'").kind == Kind::unchecked);
+    CHECK(judge("pkill 'a" + std::string(40, '+') + "'").kind == Kind::unchecked);
+    CHECK(judge("pkill '(a?){120}{150}'").kind == Kind::unchecked);
+    CHECK(judge("pkill -f '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'").kind == Kind::allow);
+    CHECK(judge("pkill -f '(codex|claude)+ .*[^]x]{2,}'").kind != Kind::unchecked);
+    CHECK(judge("sudo A=1 -n pkill -f codex").kind == Kind::kill);
+    CHECK(judge("sudo A=1 -u root b.c=2 ssh root@h").kind == Kind::ssh_identity);
     CHECK(judge("pkill '(a*)*\\1'").kind == Kind::unchecked);
     CHECK(judge("env a.b=1 ssh root@h").kind == Kind::ssh_identity);
     // The supervisor above the server is nexus's; the shell above that is not.

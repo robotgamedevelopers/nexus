@@ -28,7 +28,66 @@ std::string lower(std::string s) {
 
 std::string at_or_empty(const Words& w, size_t i) { return i < w.size() ? w[i] : std::string(); }
 
-constexpr size_t kMaxPatternBuilt = 1u << 18;
+constexpr size_t kMaxPatternBuilt = 4096;
+
+/**
+ * About how many nodes a C library builds for a POSIX extended expression: what stands side by side adds, and a repeat
+ * multiplies the one atom or group before it ({n,m} by m, {n,} by n + 1, + by 2). It stops growing just past
+ * kMaxPatternBuilt; a back-reference, whose matching has no bound, counts as past it.
+ */
+size_t pattern_built(const std::string& p) {
+    constexpr size_t kPast = kMaxPatternBuilt + 1;
+    std::vector<size_t> sums{0};  // one per open group, the whole expression's first
+    size_t last = 0;              // the atom or group a repeat would take, already in its group's sum
+    const auto put = [&](size_t n) {
+        last = std::min(n, kPast);
+        sums.back() = std::min(sums.back() + last, kPast);
+    };
+    const auto repeat = [&](size_t times) {
+        sums.back() -= std::min(last, sums.back());
+        put(last * std::min(std::max<size_t>(times, 1), kPast));
+    };
+    for (size_t i = 0; i < p.size(); ++i) {
+        const char c = p[i];
+        if (c == '\\' && i + 1 < p.size()) {
+            if (p[++i] >= '1' && p[i] <= '9') return kPast;
+            put(1);
+        } else if (c == '[') {
+            size_t k = i + 1;
+            if (k < p.size() && p[k] == '^') ++k;
+            if (k < p.size() && p[k] == ']') ++k;
+            while (k < p.size() && p[k] != ']') ++k;
+            i = k;
+            put(1);
+        } else if (c == '(') {
+            sums.push_back(0);
+            last = 0;
+        } else if (c == ')' && sums.size() > 1) {
+            const size_t group = sums.back() + 1;
+            sums.pop_back();
+            put(group);
+        } else if (c == '+') {
+            repeat(2);
+        } else if (c == '{') {
+            size_t n = 0;
+            size_t most = 0;
+            bool open = false;
+            size_t k = i + 1;
+            for (; k < p.size() && (std::isdigit(static_cast<unsigned char>(p[k])) || p[k] == ','); ++k) {
+                open = p[k] == ',';
+                n = open ? 0 : std::min(n * 10 + static_cast<size_t>(p[k] - '0'), kPast);
+                most = std::max(most, n);
+            }
+            repeat(open ? most + 1 : most);
+            if (k < p.size() && p[k] == '}') i = k;
+        } else if (c != '*' && c != '?') {
+            put(1);
+        }
+    }
+    size_t all = 0;
+    for (const size_t s : sums) all = std::min(all + s, kPast);
+    return all;
+}
 
 /**
  * v1 regexOf: a pattern as pkill and killall read it, a POSIX extended regular expression (v1 used JavaScript's, the
@@ -37,21 +96,8 @@ constexpr size_t kMaxPatternBuilt = 1u << 18;
 std::function<bool(const std::string&)> regex_of(const std::string& pattern, bool ignore_case) {
     // regcomp copies what a {n} repeats and recurses into each (, in this process: a pattern past these is no name of a
     // process, and the call is refused as one that cannot be checked (judge.cpp).
-    // Every repeat count multiplied by the pattern's length bounds what is built; a back-reference has no bound.
-    size_t built = pattern.size();
-    for (size_t i = 0; i < pattern.size() && built <= kMaxPatternBuilt; ++i) {
-        if (pattern[i] == '\\' && i + 1 < pattern.size()) {
-            if (pattern[++i] >= '1' && pattern[i] <= '9') throw std::length_error("kill pattern");
-        } else if (pattern[i] == '{') {
-            size_t most = 1;
-            for (size_t n = 0, k = i + 1; k < pattern.size() && (std::isdigit(static_cast<unsigned char>(pattern[k])) || pattern[k] == ','); ++k) {
-                n = pattern[k] == ',' ? 0 : std::min<size_t>(n * 10 + static_cast<size_t>(pattern[k] - '0'), kMaxPatternBuilt + 1);
-                most = std::max(most, n);
-            }
-            built *= most;
-        }
-    }
-    if (pattern.size() > 1024 || built > kMaxPatternBuilt || std::count(pattern.begin(), pattern.end(), '(') > 64) {
+    if (pattern.size() > 1024 || std::count(pattern.begin(), pattern.end(), '(') > 64 ||
+        pattern_built(pattern) > kMaxPatternBuilt) {
         throw std::length_error("kill pattern");
     }
     auto raw = std::make_unique<regex_t>();
