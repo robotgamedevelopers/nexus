@@ -3051,7 +3051,8 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
         }
         return ps;
     }
-    if (rt.snap.driver_down || waits_for_login(rt, false)) {
+    // Nor from a driver whose login was refused, which the next turn ends: what it says is the refused turn's end.
+    if (rt.snap.driver_down || rt.refused_login || waits_for_login(rt, false)) {
         if (adopts) rt.adapter->quell_own_turn();
         return Status::ok();
     }
