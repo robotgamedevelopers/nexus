@@ -31,8 +31,6 @@ _ROW_ROLE = "caption"
 def _heading(text):
     return {"text": text, "role": "display", "tone": "inverse", "wrap": "auto", "preserve": True, "align": "center"}
 
-row_heading = _heading
-
 def _row_label(role, ink = None):
     label = {"role": role, "tone": "inverse", "wrap": "auto", "preserve": True, "align": "center"}
     if ink:

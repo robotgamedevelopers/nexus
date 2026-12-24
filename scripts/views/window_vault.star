@@ -11,7 +11,7 @@ never in it: the pill reads it itself (app/window_prax/elements/card.h secret_he
 
 load("scripts/views/window_cards.star", "pill", "plain_card", "rows_card", "vault_typed_line")
 load("scripts/views/window_config.star", "client_config", "normal_chord", "ui_keys")
-load("scripts/views/window_pickers.star", "row_heading", "rows_selector")
+load("scripts/views/window_pickers.star", "rows_selector")
 load("scripts/views/window_rules.star", "modals", "picker_state", "window_answer")
 load("scripts/views/window_sounds.star", sound_event = "event")
 load("scripts/views/window_words.star", "fill")
@@ -42,7 +42,7 @@ def view(state, layer = {}):
     if page["page"] == "names" and page["names"]:
         message = window_answer(picker_state(state), config)["message_card"]
         rows = [{"id": name, "text": name, "selected": name == page["lit"]} for name in page["names"]]
-        return [rows_card(config, VAULT, state["window"], message, rows_selector(config, message, "vault_names", [row_heading(title)], rows))]
+        return [rows_card(config, VAULT, state["window"], message, rows_selector(config, message, "vault_names", [title], rows))]
     if page["page"] == "read":
         return [plain_card(config, VAULT, fill(declared["vault_entry"]["title"], **words), [], pill(config, "secret_held", "vault-value"))]
     return [plain_card(config, VAULT, title, [fill(line, **words) for line in declared["vault"]["lines"]])]
