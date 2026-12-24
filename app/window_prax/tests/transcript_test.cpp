@@ -465,6 +465,8 @@ void history_as_a_scroll_leaves_the_end_moves_nothing() {
             for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
             for (auto& e : r.facts.sessions[7]) e.entry_seq += 1000;
             r.look();
+            r.scroll(700, 8);     // every reply is laid out once: a guess put right under the glide is not what is asked here
+            r.scroll(-700, 10);
             core::interface::Input up;
             up.kind = core::interface::InputKind::scroll;
             up.x = 500;
@@ -486,7 +488,7 @@ void history_as_a_scroll_leaves_the_end_moves_nothing() {
             return need("answer 52").at.top;
         };
         const float alone = top_after(false), with = top_after(true);
-        check(near(alone, with, 1.5f), std::string(wheel ? "a wheel" : "a trackpad") + ": the reply stands at " +
+        check(near(alone, with, 1.5f) && alone > 170, std::string(wheel ? "a wheel" : "a trackpad") + ": the reply stands at " +
                                            std::to_string(with) + ", without history at " + std::to_string(alone));
     }
 }

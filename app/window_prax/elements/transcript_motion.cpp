@@ -272,16 +272,16 @@ public:
         // The place the column takes its anchor at (scrolled), and what the person scrolls before the next round is
         // measured from.
         read_place(f, shown_);
-        if (const float left = std::exchange(glide_left_, 0.0f); left != 0) {
-            // The rest of the glide, over the range there is now.
-            PrLayoutVec to = prLayoutNodeScroll(f.tree, scroller_);
-            to.y = prLayoutUnitFromPx(prLayoutUnitToPx(to.y) + left);
-            prUiScrollTo(f.ui, scroller_, to, PrUiScrollBehavior_Smooth);
-        }
+        const float left = std::exchange(glide_left_, 0.0f);
         PrLayoutScrollInfo info{};
         laid_at_.reset();
         if (scroller_ != kPrLayoutNodeNone && prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
             laid_at_ = prLayoutUnitToPx(info.offset.y);
+            if (left != 0) {
+                // The rest of the glide, from where the view was laid out: what was set may be past the end.
+                const PrLayoutVec to{info.offset.x, prLayoutUnitFromPx(*laid_at_ + left)};
+                prUiScrollTo(f.ui, scroller_, to, PrUiScrollBehavior_Smooth);
+            }
         }
         leaving_ = false;
         now_ = f.time_s;
