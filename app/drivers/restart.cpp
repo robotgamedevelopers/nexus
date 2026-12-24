@@ -9,8 +9,8 @@
 //      waitpid). An open turn is cut in the session with the restart named;
 //   3. a fresh driver starts on the same vendor session (the context is the one thing kept). A sign-in hold is
 //      lifted. The AI is told at its next prompt what of its old driver's background work ended, and nothing else.
-// The restart is then pending: every session still stopped, until each fresh driver has been seen alive (a Codex one
-// with its thread open, any other by its first line of output: observe_pending_restart). Then both stop flags end
+// The restart is then pending: every session still stopped, until each fresh driver has been seen alive (one
+// that boots with its session open, any other by its first line of output: observe_pending_restart). Then both stop flags end
 // and await_person is set: mail from other AIs stays held until the person's next prompt. A start that fails, a
 // fresh driver that exits first, or one that says nothing for kCodexBootStepTimeoutMs fails the restart, and every
 // session stays stopped. The person's prompt, /stop or another /restart meanwhile takes the pending restart's place.
@@ -145,11 +145,12 @@ bool DriverSessionManager::observe_pending_restart(Runtime& rt, const std::strin
         return true;
     }
     if (rt.closing_since_ms) return true;
-    const bool codex = rt.snap.config.harness == Harness::Codex;
-    if (rt.codex_boot == Runtime::CodexBoot::Ready && (codex || saw_output)) rt.restart->seen = true;
+    // One whose session opens before its first prompt is ready when its boot is; any other at its first line.
+    const bool boots = boots_before_prompt(rt.snap.config.harness);
+    if (rt.codex_boot == Runtime::CodexBoot::Ready && (boots || saw_output)) rt.restart->seen = true;
     if (!rt.restart->seen) {
-        // A Codex boot has its own budgets (poll_session, fail_codex_boot); any other harness has one for its first line.
-        if (codex || now_ms < *rt.restart->since_ms || now_ms - *rt.restart->since_ms < kCodexBootStepTimeoutMs) return true;
+        // A boot has its own budgets (poll_session, fail_codex_boot); any other harness has one for its first line.
+        if (boots || now_ms < *rt.restart->since_ms || now_ms - *rt.restart->since_ms < kCodexBootStepTimeoutMs) return true;
         park_stopped_driver(rt, now_ms);
         reset_dead_driver(rt);
         rt.snap.driver_down = true;

@@ -830,7 +830,7 @@ struct Walk {
             p->boot_id = 0;
             break;
         case Op::Timeout:
-            clock.advance(30'000);
+            clock.advance(dr::DriverSessionManager::kCodexBootStepTimeoutMs);
             break;
         case Op::StdinClose:
             p->wr = Wr::Closed;

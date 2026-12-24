@@ -509,7 +509,7 @@ DoExit(C, t) ==
     ELSE IF x.boot # "ready" THEN BootFail(C, t)
     ELSE ExitReset(C, t)
 
-\* The time budgets pass (kCodexBootStepTimeoutMs, 30 s; the restart's stop deadline, 10 s): every boot still
+\* The time budgets pass (kCodexBootStepTimeoutMs, 45 s): every boot still
 \* running has failed, and by the rule so has every fresh driver of a restart that has not been seen alive; a
 \* restart that waits for its stopped turn ends the old driver now.
 Unseen(C, t) == C.s[t].proc = "live" /\ (C.s[t].boot # "ready" \/ (C.s[t].pending /\ ~C.s[t].seen))

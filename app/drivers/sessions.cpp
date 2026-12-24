@@ -20,7 +20,18 @@ namespace nexus::app::drivers {
 
 namespace {
 
-constexpr std::uint64_t kCodexBootStepTimeoutMs = 30'000;
+// The request a harness's session open is (v1's names, for the boot's failure sentence).
+std::string open_method(Harness h, bool loading) {
+    switch (h) {
+        case Harness::Grok:
+        case Harness::Antigravity: return loading ? "session/load" : "session/new";
+        case Harness::Muse: return "session/start";
+        case Harness::Codex: return loading ? "thread/resume" : "thread/start";
+        case Harness::Claude:
+        case Harness::Mock: break;
+    }
+    return "initialize";
+}
 
 JsonValue serialize_string_list(const std::vector<std::string>& values) {
     JsonValue::Array array;
@@ -530,6 +541,10 @@ struct DriverContinuation {
         rt.stderr_tail = std::make_unique<StderrTail>(std::move(fresh), std::move(stderr_lines));
     }
 };
+
+bool DriverSessionManager::boots_before_prompt(Harness h) {
+    return h == Harness::Codex || h == Harness::Grok || h == Harness::Antigravity || h == Harness::Muse;
+}
 
 DriverSessionManager::~DriverSessionManager() {
     for (auto& kv : sessions_) flush_turn_redactor(kv.second);
@@ -1333,12 +1348,18 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
             Status ws = rt.proc->write_line(init_msg);
             if (!ws.is_ok()) return ws;
         }
+        const std::uint64_t open_id = rt.next_req_id++;
         const std::string open_msg = rt.adapter->encode_session_open(
-            rt.next_req_id++, rt.snap.config.project_dir, rt.snap.vendor_session_id,
+            open_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
             rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort);
         if (!open_msg.empty()) {
             Status ws = rt.proc->write_line(open_msg);
             if (!ws.is_ok()) return ws;
+            // Row 2.3: Grok, Antigravity and Muse boot as Codex does. No turn is written until the open answers with
+            // the session id (v1 backends.py acp() 2218 and muse() 2880 await it before acp_prompt and muse_prompt).
+            rt.codex_boot = Runtime::CodexBoot::OpenThread;
+            rt.codex_boot_req_id = open_id;
+            rt.codex_boot_started_ms.reset();
         }
     }
     return Status::ok();
@@ -1360,7 +1381,8 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     (void)reap_failed_codex_boot(rt);
     rt.snap.driver_down = true;
     rt.snap.last_turn_errored = true;
-    rt.snap.last_error_code = "codex_startup";
+    // v1 reports a failed boot as the harness error (driver.py:1888-1899); Codex keeps its own code.
+    rt.snap.last_error_code = rt.snap.config.harness == Harness::Codex ? "codex_startup" : "harness";
     rt.snap.last_error_message = reason;
     Status ps = persist_session(rt.snap);
     if (rt.restart) fail_pending_restart(rt.snap.config.ai_name, reason);
@@ -1369,6 +1391,44 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
 
 Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms) {
     if (rt.closing_since_ms) return Status::ok();
+    if (rt.snap.config.harness != Harness::Codex) {
+        // Row 2.3: Grok, Antigravity and Muse while their session opens. A notification is dropped, as v1 drops every
+        // one during the open but Grok's model list (capture_replay, backends.py:2197-2202): on a load it is the
+        // conversation's replay. An answer, or a request the agent waits on, goes to the adapter as ever. The open's own answer ends the boot, with the session id the
+        // adapter bound from it, or as a failed boot.
+        JsonValue doc;
+        if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || !doc.is_object()) return Status::ok();
+        const std::string asked = doc.get_str("method").value_or("");
+        if (!asked.empty() && !doc.get("id") &&
+            !(rt.snap.config.harness == Harness::Grok && asked == "_x.ai/models/update")) {
+            return Status::ok();
+        }
+        const bool loading = !rt.snap.vendor_session_id.empty();
+        const std::string method = open_method(rt.snap.config.harness, loading);
+        const bool open_answer = asked.empty() && doc.get_u64("id") == rt.codex_boot_req_id;
+        const JsonValue* result = doc.get("result");
+        if (open_answer && (doc.get("error") || !result || !result->is_object())) {
+            const JsonValue* err = doc.get("error");
+            const std::string words = err ? err->get_str("message").value_or("") : std::string();
+            return fail_codex_boot(rt, words.empty() ? "The harness refused " + method + "."
+                                                     : "The harness refused " + method + ": " + words);
+        }
+        std::vector<proto::DriverMessage> evs;
+        const Status fed = rt.adapter->feed_vendor_line(line, 0, evs, now_ms);
+        write_agent_replies(rt.snap.config.session_id, *rt.adapter, rt.proc.get());
+        if (fed.is_ok()) {
+            for (const auto& ev : evs) {
+                Status as = apply_driver_message(rt, ev, now_ms);
+                if (!as.is_ok()) return as;
+            }
+        }
+        if (!open_answer) return Status::ok();
+        if (rt.adapter->vendor_session_id().empty() || rt.snap.vendor_session_id.empty()) {
+            return fail_codex_boot(rt, "The harness answered " + method + " with no session id.");
+        }
+        rt.codex_boot = Runtime::CodexBoot::Ready;
+        return Status::ok();
+    }
     JsonValue doc;
     if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || doc.get("method") ||
         doc.get_u64("id") != rt.codex_boot_req_id) {
@@ -1658,7 +1718,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
                                            rt.snap.config.account_has_fallback)) {
             return Status::ok();
         }
-        if (rt.snap.config.harness == Harness::Codex) {
+        if (boots_before_prompt(rt.snap.config.harness)) {
             Status ss = start_driver(rt.snap.config.session_id);
             if (!ss.is_ok()) return ss;
             if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
@@ -1780,7 +1840,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         rt.snap.driver_down = false;
         cleared_down = true;
     }
-    if (!rt.snap.queue.empty() && (!person_first || rt.snap.config.harness == Harness::Codex)) {
+    if (!rt.snap.queue.empty() && (!person_first || boots_before_prompt(rt.snap.config.harness))) {
         // A Codex bootstrap may need to queue this prompt until the thread is ready. Put the
         // person who resumed a stopped session ahead of held work even across that wait.
         std::string scrubbed = scrub_text(prompt);
@@ -2695,6 +2755,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if (!rt.closing_since_ms && rt.codex_boot != Runtime::CodexBoot::Ready &&
         rt.codex_boot_started_ms && now_ms >= *rt.codex_boot_started_ms &&
         now_ms - *rt.codex_boot_started_ms >= kCodexBootStepTimeoutMs) {
+        if (rt.snap.config.harness != Harness::Codex) {
+            // v1's words for a call not answered in time (driver.py:1893-1897).
+            return fail_codex_boot(rt, "The harness failed to start or returned an invalid or late RPC response (no "
+                                       "answer to " + open_method(rt.snap.config.harness,
+                                                                  !rt.snap.vendor_session_id.empty()) +
+                                       " within 45 s).");
+        }
         return fail_codex_boot(rt, rt.codex_boot == Runtime::CodexBoot::Initialize
             ? "Codex initialize timed out. Restart the driver to retry."
             : "Codex thread open timed out. Restart the driver to retry.");
@@ -2744,6 +2811,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         drain_stderr(rt, session_id, true);
         const std::string said = stderr_ends(rt);
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
+            if (rt.snap.config.harness != Harness::Codex) {
+                // v1's words for a harness that ended its stream, and how it ended (driver.py:386, 1860-1863).
+                const std::string how = ex.signal ? "it was ended by signal " + std::to_string(*ex.signal)
+                                      : ex.status ? "it exited with status " + std::to_string(*ex.status)
+                                                  : std::string("it closed its output");
+                return fail_codex_boot(rt, "The harness closed its RPC stream: " + how + said + ".");
+            }
             return fail_codex_boot(rt, "Codex exited before its thread was ready" + said +
                                            ". Restart the driver to retry.");
         }

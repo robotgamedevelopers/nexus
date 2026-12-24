@@ -590,10 +590,10 @@ void test_a_silent_fresh_driver_fails_the_restart() {
     CHECK(r.mgr->restart_driver("ada", 1000).is_ok());
     const auto fresh = r.mgr->driver_pid("ada");
     CHECK(r.mgr->poll_session("ada", 0, 1001).is_ok());
-    CHECK(r.mgr->poll_session("ada", 0, 31'000).is_ok());
+    CHECK(r.mgr->poll_session("ada", 0, 46'000).is_ok());
     CHECK(r.mgr->session("ada")->driver_alive);
-    CHECK(r.mgr->poll_session("ada", 0, 31'001).is_ok());
-    CHECK(r.last_notice("ada") == "Restarting ada's driver: the start failed: the fresh driver said nothing for 30 s.");
+    CHECK(r.mgr->poll_session("ada", 0, 46'001).is_ok());
+    CHECK(r.last_notice("ada") == "Restarting ada's driver: the start failed: the fresh driver said nothing for 45 s.");
     CHECK(r.ends.ended.count(fresh) == 1);
     CHECK(r.mgr->session("ada")->stopped_by_person);
     CHECK(r.mgr->submit_prompt("ada", "again").is_ok());

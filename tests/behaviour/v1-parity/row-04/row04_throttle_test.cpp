@@ -131,6 +131,19 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
         expect(false, part, name, "session not created");
         return;
     }
+    // Grok, Antigravity and Muse open their session before the first prompt (row 2.3): the driver starts and the
+    // vendor answers its open (initialize is request 1, the open 2), as v1's driver awaits it.
+    if (h == Harness::Grok || h == Harness::Antigravity || h == Harness::Muse) {
+        if (!mgr->start_driver(cfg.session_id).is_ok()) {
+            expect(false, part, name, "the driver did not start");
+            return;
+        }
+        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-row04-vendor"}})");
+        if (!mgr->poll_session(cfg.session_id, 0, 1000).is_ok() || mgr->session(cfg.session_id)->vendor_session_id.empty()) {
+            expect(false, part, name, "the session did not open");
+            return;
+        }
+    }
     std::uint64_t turn = 0;
     if (!mgr->submit_prompt(cfg.session_id, "Example?", &turn, false, 1000).is_ok() || turn == 0) {
         expect(false, part, name, "the person's prompt did not open a turn");

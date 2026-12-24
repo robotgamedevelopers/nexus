@@ -183,6 +183,9 @@ public:
     // block that holds all after it) before it stops that driver instead, as a restart stops one: v1's stop time
     // (src/server/supervisor.h Timing::stop). Never handed over mid-block.
     static inline constexpr std::uint64_t kStderrHoldHandoverMs = 10'000;
+    // Each step of a harness's boot (initialize, then the session's open) may take as long as v1 let each of its calls
+    // take: 45 s (drivers/rpc/nexus_rpc/driver.py:518, Rpc._call timeout=45). Row 2.3.
+    static inline constexpr std::uint64_t kCodexBootStepTimeoutMs = 45'000;
     // TERM, then this long (in the caller's now_ms) before KILL. The loop polls; it does not sleep.
     static inline constexpr std::uint64_t kTermGraceMs = 200;
 
@@ -467,6 +470,10 @@ private:
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
+    // Row 2.3: the harnesses whose first prompt waits for the session id their open answers (Runtime::codex_boot is
+    // every such harness's boot; the name is kept while the restart walk binds the same state). Claude opens no session
+    // before its first prompt, as v1's Claude driver does not (drivers/claude/src/main.ts:184-196).
+    static bool boots_before_prompt(Harness h);
     // restart.cpp. Ends the session's driver at the person's word, with its children: cut_line, when not empty, goes in
     // the transcript, and the AI is told at its next prompt what of its background work ended.
     void end_driver_by_person(Runtime& rt, std::uint64_t now_ms, const std::string& cut_line);
