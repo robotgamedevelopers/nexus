@@ -377,6 +377,11 @@ def header(state, layer = {}):
          "border": {"top": {"width": theme["strip_border_height"], "color": colors["control_divider"]}}},
     ]}
 
+def header_height(layer = {}):
+    """How far down the window its header reaches, px."""
+    theme = _theme(layer)
+    return theme["tab_style"]["height"] + theme["strip_border_height"] + theme["tab_divider_height"]
+
 def window_panel(children):
     """The window itself: the canvas, with `children` down it."""
     return {

@@ -1,6 +1,10 @@
 #include "app/engine/engine.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/sync/wire.h"
 #include "core/window/window.h"
+#if defined(NEXUS_TEST_PRAX_WINDOW)
+#include "app/window_prax/prax_painter.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -26,6 +30,7 @@ bool expect(bool condition, const char* description) {
     return condition;
 }
 
+#if !defined(NEXUS_TEST_PRAX_WINDOW)
 bool stock_ai_composer(const ae::EngineConfig& config) {
     ae::UnifiedWindowEngine engine(config);
     if (!expect(engine.open().ok(), "open stock script tree")) return false;
@@ -148,6 +153,8 @@ bool live_selected_tab_opacity(const ae::EngineConfig& config) {
            paint(opaque, "apply a new highlight after resetting") &&
            erase_layer() && paint(stock, "restore stock opacity when the layer is removed");
 }
+
+#endif
 
 bool receive(ci::Session& session, const cp::Handle& connection, ci::Message& message) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -316,6 +323,50 @@ bool housing_tick(ae::EngineConfig config) {
     if (!passed && options.error_buf[0] != '\0') std::fprintf(stderr, "%s\n", options.error_buf);
     return passed;
 }
+
+// A server of a wire this window cannot read: the window's process goes on, answers core, and draws the card that says
+// which end to update (v1.0.80 View::refusal), as the reference, told the same, draws it.
+bool refused_wire(ci::Session& session, const cp::Handle& connection, cw::Presenter& presenter,
+                  ae::UnifiedWindowEngine& reference, nexus::app::sync::MemoryChannelPair& reference_link,
+                  const ci::Channel& state_channel) {
+    namespace sync = nexus::app::sync;
+    sync::SyncVersion newer;
+    newer.wire_major = newer.min_reader_major = 99;
+    const auto alien = sync::wire::encode_frame(newer, sync::wire::MsgType::DeltaBatch, {});
+    std::vector<std::uint8_t> before;
+    if (!expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 7, 640, 400,
+                                              before, 1.0f).ok(), "the reference before")) return false;
+    reference_link.inject_server_to_window(sync::kChannelState, nexus::app::store::ByteSpan(alien));
+    ci::Message message{};
+    message.kind = ci::MessageKind::channel;
+    message.channel = {ci::ChannelOp::data, state_channel.id, state_channel.name, {}, alien};
+    ci::Message beat{};
+    beat.kind = ci::MessageKind::heartbeat;
+    // Again and again, as a server that knows no better sends: none of it ends the window.
+    for (std::uint64_t round = 100; round < 103; ++round) {
+        beat.heartbeat.round = round;
+        ci::Message answer{};
+        if (!expect(session.send(connection, message).ok() && session.send(connection, beat).ok(), "send the refused wire") ||
+            !receive(session, connection, answer) ||
+            !expect(answer.kind == ci::MessageKind::heartbeat && answer.heartbeat.round == round,
+                    "the window's process answers core after a refused wire")) return false;
+    }
+    // More than the window would ever hold unread (sync::kMaxFrameBytes and a chunk): a refused link is emptied.
+    message.channel.payload.assign(512u * 1024u, 0);
+    for (std::size_t sent = 0; sent <= sync::kMaxFrameBytes + 1024u * 1024u; sent += message.channel.payload.size()) {
+        if (!expect(session.send(connection, message).ok(), "a refused link still takes what comes")) return false;
+    }
+    if (!present_tick(session, connection, presenter, reference, 8, 640, 400, 1.0f) ||
+        !present_tick(session, connection, presenter, reference, 9, 640, 400, 2.0f) ||
+        !expect(!reference.shell().link_refusal().empty(), "the refusal is known")) return false;
+#if defined(NEXUS_TEST_PRAX_WINDOW)
+    std::vector<std::uint8_t> after;
+    if (!expect(reference.shell().disconnected_holds(), "its card is up") ||
+        !expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 10, 640, 400,
+                                              after, 1.0f).ok() && after != before, "and drawn")) return false;
+#endif
+    return true;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -325,10 +376,19 @@ int main(int argc, char** argv) {
     config.frame_time_override = [](std::uint64_t frame) {
         return ae::AnimationClock::Clock::time_point{} + 17ms * static_cast<std::int64_t>(frame);
     };
+#if defined(NEXUS_TEST_PRAX_WINDOW)
+    // The same process with the Prax window in it: each engine its own.
+    auto reference_config = config;
+    reference_config.window_painter = nexus::app::window_prax::make_prax_painter();
+    if (!housing_tick(config)) return 1;
+    config.window_painter = nexus::app::window_prax::make_prax_painter();
+#else
+    const auto& reference_config = config;
     if (!stock_ai_composer(config) || !live_selected_tab_opacity(config) || !housing_tick(config)) return 1;
+#endif
     // Match the real window's connecting state without feeding it a server snapshot.
     nexus::app::sync::MemoryChannelPair reference_link;
-    ae::UnifiedWindowEngine reference(config);
+    ae::UnifiedWindowEngine reference(reference_config);
 
     cw::Presenter presenter;
     cw::WindowOptions options{};
@@ -364,7 +424,8 @@ int main(int argc, char** argv) {
         present_tick(session, core_end, presenter, reference, 4, 481, 300, 2.0f) &&
         unchanged_tick(session, core_end, presenter, 5, 481, 300, 2.0f) &&
         must_draw_tick(session, core_end, 6, 481, 300, 2.0f) &&
-        present_tick(session, core_end, presenter, reference, 7, 640, 400, 2.0f);
+        present_tick(session, core_end, presenter, reference, 7, 640, 400, 2.0f) &&
+        refused_wire(session, core_end, presenter, reference, reference_link, ready.channel);
     core_end.reset();
     app.join();
     if (!passed && app_options.error_buf[0] != '\0') std::fprintf(stderr, "%s\n", app_options.error_buf);
