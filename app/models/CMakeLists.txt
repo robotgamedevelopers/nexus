@@ -86,3 +86,24 @@ if(TARGET app_broker_ssh_job_walk)
                 WALK app_broker_ssh_job_walk DATA SshJobTraceData SEED 1 STEPS 150 FAULTY ${fault})
     endforeach()
 endif()
+
+# ---- Row 1.19, jobs part 2: the sweep of an AI's nexus_ssh declarations (app/broker/ssh_job_sweep.h) ----
+# Released when the job is done with (exited, or unknown to its machine), the wait backing off while none come off, a
+# stale answer acting on nothing. The spec with its liveness (FinishedReleased); reversed witnesses for a job its
+# machine has no record of held (v1 WStopGreyUnknownHeld, b7ceed2eb), a dead ask's answer acting on its slot, and no
+# back-off; the binding, the walk over the real sweeper and ledger (app/tests/ssh_job_sweep_walk.cpp), each fault
+# shown rejected.
+app_tlc(app_tlc_job_sweep JobSweep JobSweep.cfg pass)
+app_tlc(app_tlc_job_sweep_unknown_held JobSweep witnesses/WJobSweepUnknownHeld.cfg temporal PROPERTY FinishedReleased)
+app_tlc(app_tlc_job_sweep_stale_acts JobSweep witnesses/WJobSweepStaleActs.cfg invariant PROPERTY NeverReleasesRunning)
+app_tlc(app_tlc_job_sweep_no_backoff JobSweep witnesses/WJobSweepNoBackoff.cfg invariant PROPERTY Backoff)
+if(TARGET app_broker_ssh_job_sweep_walk)
+    foreach(seed 1 2 3)
+        app_tlc(app_tlc_job_sweep_trace_${seed} JobSweepTrace JobSweepTrace.cfg pass
+                WALK app_broker_ssh_job_sweep_walk DATA JobSweepTraceData SEED ${seed} STEPS 300)
+    endforeach()
+    foreach(fault unknown-held stale-acts no-backoff)
+        app_tlc(app_tlc_job_sweep_trace_faulty_${fault} JobSweepTrace JobSweepTrace.cfg invariant PROPERTY TraceMatches
+                WALK app_broker_ssh_job_sweep_walk DATA JobSweepTraceData SEED 1 STEPS 300 FAULTY ${fault})
+    endforeach()
+endif()
