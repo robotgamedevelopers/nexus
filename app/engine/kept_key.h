@@ -26,9 +26,10 @@ public:
         key_ = key;
         types_ = key == kSpace;
     }
-    // Text comes; true: it is what that key typed, and goes nowhere.
+    // Text comes; true: it is what that key typed, and goes nowhere: a space, in the width its input source gives it
+    // (U+3000, U+00A0).
     bool text(std::string_view typed, bool composing) {
-        const bool its = types_ && !composing && typed == " ";
+        const bool its = types_ && !composing && (typed == " " || typed == "\xE3\x80\x80" || typed == "\xC2\xA0");
         types_ = false;
         return its;
     }

@@ -14,8 +14,9 @@
 //   (app/engine/window_key_rules.h): typing calls nothing.
 //
 // The order an input goes: something hand-drawn that is over the window has it first (a menu, a dialog, the lock); then
-// the elements and Prax's kit, but for what a key that pressed a button types or repeats (kept_key.h); then, for a key, the game's bindings, and then the node with the keyboard; and what is
-// left is the hand-drawn window's (the caller's), until its pieces are ported.
+// what a key that pressed a button types or repeats goes nowhere (kept_key.h); then the elements and Prax's kit; then,
+// for a key, the game's bindings, and then the node with the keyboard; and what is left is the hand-drawn window's (the
+// caller's), until its pieces are ported.
 #pragma once
 
 #include "app/engine/kept_key.h"
@@ -77,7 +78,8 @@ public:
     // How often the game has been called, for the tests of cost.
     std::uint64_t frame_calls() const noexcept { return frame_calls_; }
     std::uint64_t event_calls() const noexcept { return event_calls_; }
-    // The lines written to stderr of what failed: one a failure, however often the window is drawn while it lasts.
+    // The lines written to stderr of what failed: one a cause, however often the window is
+    // drawn while it lasts; one that was over (a frame drew) and comes back is said again.
     std::uint64_t lines_said() const noexcept { return lines_said_; }
 
 private:

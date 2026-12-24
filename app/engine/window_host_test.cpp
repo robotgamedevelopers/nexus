@@ -289,6 +289,13 @@ void failures_said_once() {
     rig.write(kGame);
     rig.compile();
     check(rig.paint() && rig.host.lines_said() == 3, "all mended");
+    // A broken edit waits while the script in force fails on one tab alone: the edit is said once through all of it.
+    rig.write("def broken(:");
+    rig.compile();
+    check(rig.paint() && rig.host.lines_said() == 4, "the edit");
+    rig.tab(3, "crash");
+    check(rig.shell.tab_strip().move_tab(3, 0).is_ok() && rig.paint() && rig.host.lines_said() == 5, "and a frame that fails");
+    check(rig.shell.tab_strip().move_tab(3, 2).is_ok() && rig.paint() && rig.host.lines_said() == 5, "not the edit again");
 }
 
 void events_and_actions() {
@@ -358,6 +365,10 @@ void events_and_actions() {
     up.key_sym = ' ';
     (void)rig.host.input(rig.context(), up);
     check(!rig.key(' ') && !type(), "let go and pressed again, it is the composer's space");
+    rig.painter->has_keyboard = rig.painter->keeps = true;
+    check(rig.key(' '), "Space on a button");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    check(type("\xE3\x80\x80"), "a wide space is a space");
     // Enter types nothing, and a paste or a composition has no key before it: neither is ever lost.
     rig.painter->has_keyboard = rig.painter->keeps = true;
     check(rig.key(0xFF0D), "Enter on a button");
