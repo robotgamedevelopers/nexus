@@ -17,16 +17,22 @@
 #include "app/broker/board_bus_host.h"
 #include "app/bus/bus.h"
 #include "app/bus/traits.h"
+#include "app/drivers/credits.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/engine.h"
+#include "app/engine/jobs_store.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_v1_state.h"
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/schema.h"
 #include "app/store/store.h"
+#include "app/vault/include/nexus/vault/vault.h"
+#include "app/vault/include/nexus/vault/wrap.h"
+#include "app/vault/tests/v1_store_fixture.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -41,6 +47,7 @@ namespace mig = nexus::app::migration;
 namespace bus = nexus::app::bus;
 namespace drivers = nexus::app::drivers;
 namespace store = nexus::app::store;
+namespace vault = nexus::app::vault;
 
 unsigned long long ull(std::uint64_t v) { return static_cast<unsigned long long>(v); }
 
@@ -103,7 +110,13 @@ int counts(const std::string& dir) {
     }
     std::printf("entries person %zu bus %zu ai %zu other %zu\n", person, peer, ai, other);
 
-    std::vector<std::string> lines;
+    std::vector<std::string> lines, ended;
+    for (const auto& r : st->list(mig::kV1GatedEndedWorkKind)) {
+        store::SchemaVersion v;
+        store::AdditiveRecordView f;
+        if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value), v, f).is_ok()) return fail("a notice does not read");
+        ended.push_back(r.key + " " + mig::sha256_hex_str("[" + f.str(0).value_or("") + "]") + "\n");
+    }
     std::size_t delivered = 0, returned = 0, held = 0;
     for (const char* kind : {"bus.msg", mig::kV1GatedMailKind}) {
         for (const auto& r : st->list(kind)) {
@@ -169,6 +182,83 @@ int counts(const std::string& dir) {
     std::printf("owed sessions %llu open %llu waiting %llu queued %llu working %llu\n", ull(owing), ull(open),
                 ull(waiting), ull(queued), ull(working));
     std::printf("stopped %zu\n", meta.stopped.size());
+
+    lines.clear();
+    std::size_t off = 0;
+    for (const auto& [ai, p] : meta.presences) {
+        if (p.duty == bus::Duty::Off) ++off;
+        lines.push_back(ai + " " + std::to_string(static_cast<int>(p.duty)) + " " + std::to_string(p.since_ms) + " " +
+                        std::to_string(p.until_ms) + " " + mig::sha256_hex_str(p.note) + "\n");
+    }
+    std::printf("duty %zu off %zu sha256 %s\n", lines.size(), off, sorted_sha(lines).c_str());
+    std::printf("ended_work %zu sha256 %s\n", ended.size(), sorted_sha(ended).c_str());
+    lines.clear();
+    std::uint64_t next_own = 1;
+    std::vector<nexus::app::jobs::OwnedEntry> owned;
+    if (!nexus::app::engine::A2OwnedStore(*st).load(next_own, owned).ok()) return fail("the ledger does not load");
+    for (const auto& o : owned) {
+        lines.push_back(o.owner + "/" + o.id + " " + std::to_string(o.declared_unix) + " " + std::to_string(o.until_unix) +
+                        " " + mig::sha256_hex_str(o.what) + " " + mig::sha256_hex_str(o.how_to_stop) + "\n");
+    }
+    std::printf("own_work %zu next %llu sha256 %s\n", owned.size(), ull(next_own), sorted_sha(lines).c_str());
+    lines.clear();
+    for (const auto& c : drivers::CreditsBook::entries(*st, 0)) {
+        lines.push_back(c.account + " " + std::to_string(c.reset_at_s) + "\n");
+    }
+    std::printf("credits %zu sha256 %s\n", lines.size(), sorted_sha(lines).c_str());
+    lines.clear();
+    std::size_t goals = 0, names = 0, archived = 0, automatic = 0, clean = 0;
+    for (const auto& r : st->list(mig::kV1SessionFactsKind)) {
+        store::SchemaVersion v;
+        store::AdditiveRecordView f;
+        if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value), v, f).is_ok()) return fail("a session's facts do not read");
+        const auto s = [&](std::size_t i) { return f.str(i).value_or(""); };
+        const auto n = [&](std::size_t i) { return f.u64(i).value_or(0); };
+        goals += !s(0).empty() || n(2) != 0 ? 1 : 0;
+        names += !s(4).empty() || !s(5).empty() ? 1 : 0;
+        archived += n(6) != 0 ? 1 : 0;
+        automatic += static_cast<std::size_t>(n(7));
+        clean += static_cast<std::size_t>(n(8));
+        lines.push_back(r.key + " " + mig::sha256_hex_str(s(0)) + " " + std::to_string(n(1)) + " " + mig::sha256_hex_str(s(3)) +
+                        " " + mig::sha256_hex_str(s(4)) + " " + mig::sha256_hex_str(s(5)) + " " + std::to_string(n(6)) + "\n");
+    }
+    std::printf("session_facts goals %zu names %zu archived %zu automatic %zu clean %zu sha256 %s\n", goals, names, archived,
+                automatic, clean, sorted_sha(lines).c_str());
+    lines.clear();
+    std::size_t ais_off = 0;
+    for (const auto& r : st->list(mig::kV1NotesOffKind)) {
+        store::SchemaVersion v;
+        store::AdditiveRecordView f;
+        if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value), v, f).is_ok()) return fail("an AI's notes do not read");
+        ++ais_off;
+        for (std::size_t i = 1; i <= f.u64(0).value_or(0); ++i) lines.push_back(r.key + ":" + f.str(i).value_or("") + "\n");
+    }
+    std::printf("notes_off ais %zu kinds %zu sha256 %s\n", ais_off, lines.size(), sorted_sha(lines).c_str());
+    // The vault's names, seat by seat, each value decrypted (never printed): the receipt's own checksum for the kind.
+    std::map<std::string, std::vector<std::string>> kept;
+    std::error_code ec;
+    if (std::filesystem::exists(dir + "/vault", ec)) {
+        std::shared_ptr<vault::WrapKeyStore> wrap;
+        if (const auto ws = vault::make_file_server_wrap_key_store(dir, wrap); !ws.ok()) return fail(ws.message);
+        vault::VaultStore seats(dir + "/vault", wrap);
+        if (const auto ls = seats.load(); !ls.ok()) return fail("the vault does not open: " + ls.message);
+        for (const auto& seat : seats.list_seats()) {
+            vault::PqIdentity key;
+            vault::VaultPayload payload;
+            if (!seats.load_local_identity(seat.seat, key).ok() ||
+                !seats.load_seat_payload({}, seat.seat, key, payload, true).ok()) {
+                return fail("a seat does not open");
+            }
+            for (const auto& [name, value] : payload.secrets) kept[seat.seat].push_back(name);
+        }
+    }
+    std::size_t secrets = 0;
+    std::string all_names;
+    for (const auto& [seat, list] : kept) {
+        for (const auto& name : list) all_names += seat + "\n" + name + "\n";
+        secrets += list.size();
+    }
+    std::printf("secrets %zu sha256 %s\n", secrets, mig::sha256_hex_str(all_names).c_str());
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;
@@ -268,7 +358,20 @@ int main(int argc, char** argv) {
     if (mode == "counts") return counts(argv[2]);
     if (mode == "resolve") return resolve(argv[2]);
     if (mode == "fixture") {
-        mig::testing::make_v1_for_gate(argv[2]);
+        const std::string v1 = argv[2];
+        mig::testing::make_v1_whole(v1);
+        // A login's store beside it, a vault of birch's and a Claude sign-in of alder's: v1's own tools' files, made up.
+        namespace fx = vault::testing;
+        const std::string login = v1 + "-home/.config/nova-secrets/", slot = v1 + "/vault/birch/acct-north/.config/nova-secrets/";
+        mig::testing::fixture_put(login + fx::kStoreSeat + ".key", fx::key_file_text(fx::kStoreSeatKeyHex, true));
+        mig::testing::fixture_put(login + "store/" + fx::kStoreSeat + ".yaml", fx::kStoreFile);
+        mig::testing::fixture_put(login + "nexus-server.key", fx::key_file_text(fx::kOtherKeyHex, false));
+        mig::testing::fixture_put(login + "store/nexus-server.yaml", fx::kOtherFile);
+        mig::testing::fixture_put(v1 + "/nexus-config/credentials.json",
+                                  "{\"mail\":{\"box\":{\"secret\":\"MOX_BIRCH\"}},\"ais\":{\"birch\":{\"mail\":\"box\"}}}\n");
+        mig::testing::fixture_put(slot + "owner.key", fx::key_file_text(fx::kClassicKeyHex, false));
+        mig::testing::fixture_put(slot + "store/owner.yaml", fx::kClassicFile);
+        mig::testing::fixture_put(v1 + "/accounts/acct-north/oauth-token", "made-up-claude-token-0009\n");
         return 0;
     }
     std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture <directory>\n");

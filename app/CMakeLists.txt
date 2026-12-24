@@ -313,8 +313,6 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_record_kinds.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
-        engine/jobs_store.h
-        engine/jobs_store.cpp
         engine/bus_set_aside_notice.h
         engine/bus_set_aside_notice.cpp
         engine/reply_image.h
@@ -367,6 +365,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_ui_kit
         nexus_app_migration
         nexus_app_importer
+        nexus_app_jobs_store
         nexus_core_held
         nexus_core_link
         nexus_core_window
@@ -673,6 +672,15 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_import_release_test COMMAND app_engine_import_release_test
                  WORKING_DIRECTORY "${import_release_dir}")
         set_tests_properties(app_engine_import_release_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # Row 5.3: an AI off duty in v1 is off duty in the engine, and is given what v1 held for it only once it is back.
+        add_executable(app_engine_import_duty_test engine/engine_import_duty_test.cpp)
+        target_link_libraries(app_engine_import_duty_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_duty_test PRIVATE ${app_warnings})
+        set(import_duty_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_duty_test")
+        file(MAKE_DIRECTORY "${import_duty_dir}")
+        add_test(NAME app_engine_import_duty_test COMMAND app_engine_import_duty_test
+                 WORKING_DIRECTORY "${import_duty_dir}")
+        set_tests_properties(app_engine_import_duty_test PROPERTIES LABELS "functional" TIMEOUT 60)
         # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
         add_test(NAME nexus_engine_import_cli
                  COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"

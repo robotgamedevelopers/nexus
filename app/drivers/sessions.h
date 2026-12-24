@@ -96,6 +96,9 @@ struct SessionSnapshot {
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
     std::string last_return_notice;
+    // Owes the RETURNED `text`. A notice of ended work ("nexus: notice ended-work-...") no turn has confirmed goes again,
+    // ahead of it (v1 keeps the two apart; here they share this field).
+    void owe_returned(std::string text);
     std::string instructions_commit_sha;
     std::string instructions_sha256;
     // Grok and Muse: the standing instructions ride the first prompt of a conversation the driver began (row 1.16).
