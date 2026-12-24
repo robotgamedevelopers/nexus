@@ -2555,7 +2555,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     const std::string previous_goal = rt.snap.goal;
     const auto previous_goal_next = rt.snap.goal_next_ms;
     const bool previous_clear_owed = rt.snap.goal_clear_owed;
-    end_goal_on_stop(rt);
+    end_goal_on_stop(rt, previous_queue);
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
         rt.snap.goal = previous_goal;

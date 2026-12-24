@@ -155,6 +155,8 @@ app_drivers_tlc(app_drivers_tlc_goal_command_forget AppGoalCommand witnesses/WAp
                 invariant PROPERTY StopEndsIt NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_goal_command_behind AppGoalCommand witnesses/WAppGoalCommandBehind.cfg
                 invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_drop AppGoalCommand witnesses/WAppGoalCommandDrop.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_goal_command_believe AppGoalCommand witnesses/WAppGoalCommandBelieve.cfg
                 invariant PROPERTY StopEndsIt NODEADLOCK)
 foreach(seed 1 2 3 4)

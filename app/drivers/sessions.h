@@ -645,7 +645,7 @@ private:
     // session_goal.cpp: what the harness said of its goal, kept with the session.
     Status goal_reported(Runtime& rt, const proto::Goal& said);
     // goal_command.cpp
-    void end_goal_on_stop(Runtime& rt) const;
+    void end_goal_on_stop(Runtime& rt, const std::deque<SessionSnapshot::QueuedPrompt>& dropped) const;
     Status write_codex_goal(Runtime& rt, const std::string& command, bool shown);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false, bool shown = false, bool command = false);

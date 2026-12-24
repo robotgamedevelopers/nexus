@@ -12,6 +12,8 @@
    Fault selects a broken variant for the reversed witnesses:
      "forget"  a restart of the server loses the clear that is owed
      "behind"  the owed clear goes behind the person's prompt
+     "drop"    a stop that drops a clear, or a goal set in its place, from
+               the queue does not owe the clear again
      "believe" a goal the harness speaks of after the stop is shown, and none
                is owed for it *)
 EXTENDS Naturals, Sequences
@@ -77,7 +79,8 @@ Stop ==
     /\ stops < MaxStops
     /\ stops' = stops + 1
     /\ stopped' = TRUE /\ q' = <<>> /\ shown' = ""
-    /\ owed' = (owed \/ shown # "" \/ turn \in Commands)
+    /\ owed' = (owed \/ shown # "" \/ turn \in Commands
+                     \/ (Fault # "drop" /\ \E k \in 1..Len(q) : q[k] \in Commands))
     /\ dead' = held
     /\ cut' = (turn # "none")
     /\ UNCHANGED <<turn, told, held>>

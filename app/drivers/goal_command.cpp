@@ -90,13 +90,15 @@ Status DriverSessionManager::remind_goal(const std::string& session_id, std::uin
     return sends ? drain_queue_internal(rt, now_ms) : Status::ok();
 }
 
-void DriverSessionManager::end_goal_on_stop(Runtime& rt) const {
-    // A command that waited was dropped with the person's other prompts. One the harness has and has not answered may
-    // stand there all the same.
+void DriverSessionManager::end_goal_on_stop(Runtime& rt,
+                                            const std::deque<SessionSnapshot::QueuedPrompt>& dropped) const {
+    // One the harness has and has not answered may stand there all the same; and a command dropped from the queue was the
+    // clear an earlier stop left owed, or a goal that would have taken the place of the one it ended.
     auto& snap = rt.snap;
     const bool held = !snap.goal.empty() && snap.goal_next_ms == 0;
     const bool asked = snap.open_turn != 0 && rt.command_turn == snap.open_turn;
-    if ((held || asked) && harness_holds_goals(snap.config.harness)) snap.goal_clear_owed = true;
+    const bool waited = std::any_of(dropped.begin(), dropped.end(), [](const auto& p) { return p.command; });
+    if ((held || asked || waited) && harness_holds_goals(snap.config.harness)) snap.goal_clear_owed = true;
     snap.goal.clear();
     snap.goal_next_ms = 0;
 }
