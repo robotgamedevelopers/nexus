@@ -208,6 +208,14 @@ void pump_until_lines(engine::UnifiedServerEngine& eng, int fd, std::string& rx,
     }
 }
 
+// The server's side is closed and nothing more was sent. The seat's lane closes it, a moment after the pass that let it
+// go: waited for, 5 s at most.
+bool at_its_end(int fd, int wait_ms = 5000) {
+    struct pollfd p{fd, POLLIN, 0};
+    char c = 0;
+    return ::poll(&p, 1, wait_ms) == 1 && ::recv(fd, &c, 1, MSG_DONTWAIT) == 0;
+}
+
 const std::string* line_with(const std::vector<std::string>& lines, const std::string& needle) {
     for (const auto& l : lines) {
         if (l.find(needle) != std::string::npos) return &l;
@@ -1008,8 +1016,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(clients_a() == 3u);
         std::size_t ended = 0;
         for (int fd : fds) {
-            char c = 0;
-            if (fd >= 0 && ::recv(fd, &c, 1, MSG_DONTWAIT) == 0) ++ended;
+            if (fd >= 0 && at_its_end(fd, 1000)) ++ended;
         }
         CHECK(ended == 5u);  // closed at once, never left queued
         CHECK(!seps->wait_for_io(5));  // and nothing is left for the loop to spin on
@@ -1130,8 +1137,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
         CHECK(clients_a() == 0u);
         {
-            char c = 0;
-            CHECK(::recv(n_fd, &c, 1, MSG_DONTWAIT) == 0);  // closed, and nothing was sent
+            CHECK(at_its_end(n_fd));  // closed, and nothing was sent
         }
         ::close(n_fd);
 
@@ -1635,8 +1641,7 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     {
         struct pollfd ended{pfd, POLLIN, 0};
         CHECK(::poll(&ended, 1, 1000) == 1);
-        char c = 0;
-        CHECK(::recv(pfd, &c, 1, MSG_DONTWAIT) == 0);
+        CHECK(at_its_end(pfd));
     }
     ::close(pfd);
 
