@@ -3,6 +3,7 @@
 #include "addressing.h"
 
 #include <algorithm>
+#include <charconv>
 #include <limits>
 #include <set>
 
@@ -435,23 +436,37 @@ std::uint64_t waiting_until_ms(const BusState& state, std::string_view ai_name) 
     return earliest;
 }
 
+// The time a timer is listed at: while an occurrence of it waits to be given, that one's (v1 wakeDelivered moves a
+// timer on only once a turn has taken it), though its cadence here has gone on.
+static std::uint64_t listed_due_ms(const BusState& state, const ScheduledWake& w) {
+    if (w.every_ms == 0) return w.due_at_ms;
+    for (const auto& m : state.messages) {
+        if (m.stage != MessageStage::Held && m.stage != MessageStage::Queued && m.stage != MessageStage::WakeFailed) continue;
+        if (!is_occurrence_of(m, w.id)) continue;
+        std::uint64_t due = 0;
+        const char* end = m.id.data() + m.id.size();
+        const auto r = std::from_chars(m.id.data() + w.id.size() + 1, end, due);
+        if (r.ec == std::errc{} && r.ptr == end) return due;
+    }
+    return w.due_at_ms;
+}
+
 std::string format_scheduled_list(const BusState& state, std::string_view ai_name, std::uint64_t caller_session) {
     const std::string low = ascii_lower(ai_name);
-    std::vector<const ScheduledWake*> mine;
+    std::vector<std::pair<std::uint64_t, const ScheduledWake*>> mine;
     for (const auto& w : state.wakes) {
         if (ascii_lower(w.author_ai) != low && ascii_lower(w.target_ai) != low) continue;
         if (wake_spent(state, w)) continue;
-        mine.push_back(&w);
+        mine.emplace_back(listed_due_ms(state, w), &w);
     }
     if (mine.empty()) return "No timed messages pending.";
-    std::stable_sort(mine.begin(), mine.end(),
-                     [](const ScheduledWake* a, const ScheduledWake* b) { return a->due_at_ms < b->due_at_ms; });
+    std::stable_sort(mine.begin(), mine.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     std::string out = "Pending " + std::to_string(mine.size());
-    for (const auto* w : mine) {
+    for (const auto& [due, w] : mine) {
         const bool by_me = ascii_lower(w->author_ai) == low;
         const bool to_me = ascii_lower(w->target_ai) == low;
         const std::string target = w->target_identity.empty() ? w->target_ai : w->target_identity;
-        out += "\n" + w->id + "  " + utc_time(w->due_at_ms) + "  " +
+        out += "\n" + w->id + "  " + utc_time(due) + "  " +
                (by_me ? (to_me ? std::string("to yourself") : "to " + target) : "from " + w->author_ai);
         if (w->every_ms > 0) out += "  every " + duration_text(w->every_ms);
         if (!w->key.empty()) out += "  key " + w->key;

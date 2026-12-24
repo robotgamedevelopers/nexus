@@ -1495,7 +1495,9 @@ std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_v
                 return line;
             }
             case MessageStage::WakeFailed:
-                return "WAKE FAILED " + utc_time(m.sent_at_ms) + ": " + m.wake_error;
+                // When it failed, and that nothing need be sent again (v1 Hub::busDelivery).
+                return "WAKE FAILED " + utc_time(m.given_at_ms != 0 ? m.given_at_ms : m.sent_at_ms) + ": " + m.wake_error +
+                       "; nexus starts " + m.to_ai + "'s driver again for what waits.";
             case MessageStage::Unknown:
                 return "UNKNOWN: may have been accepted by " + m.to_address;
             case MessageStage::Returned:
@@ -2073,9 +2075,13 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                         break; // keep order: older blocked holds newer mail
                     }
                 }
-                if (auto* timer = repeating_timer_for(st, m)) {
-                    if (timer_in_batch) continue; // one timer per turn; the next waits for the turn after
+                if (m.from_timer && overdue_wake(st, m, now_ms) == nullptr) {
+                    // One timed message a turn, one-time or repeating; the next waits for the turn after (v1
+                    // Drivers::serveWakes, deliverOne). Only overdue ones go together.
+                    if (timer_in_batch) continue;
                     timer_in_batch = true;
+                }
+                if (auto* timer = repeating_timer_for(st, m)) {
                     // Dispatch can precede tick after downtime. This outstanding occurrence
                     // covers all missed intervals through the time we take it.
                     if (timer->due_at_ms <= now_ms)
@@ -2098,6 +2104,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 std::stable_sort(overdue.begin(), overdue.end(), [](const auto& a, const auto& b) {
                     return a.second->due_at_ms < b.second->due_at_ms;
                 });
+                // Behind one that is on time, as in v1: they are a turn of their own.
+                if (timer_in_batch) overdue.clear();
                 if (overdue.size() > kMaxOverduePerTurn) overdue.resize(kMaxOverduePerTurn);
                 batch.clear();
                 for (const auto& o : overdue) batch.push_back(o.first);

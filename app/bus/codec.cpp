@@ -293,6 +293,7 @@ std::optional<std::uint64_t> parse_duration(std::string_view text) {
             if (n > (std::numeric_limits<std::uint64_t>::max() - d) / 10) return std::nullopt;
             n = n * 10 + d;
         }
+        if (n > 1'000'000) return std::nullopt;  // v1 parseDuration (src/sync/notes.cpp)
         if (i >= text.size()) return std::nullopt;
         std::uint64_t mult = 0;
         switch (text[i++]) {
