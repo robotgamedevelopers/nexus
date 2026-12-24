@@ -148,7 +148,12 @@ bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const
         why = "no registry runner";
         return false;
     }
-    const auto spec = std::make_shared<broker::CommandSpec>();
+    // The registry's password is in its environment: wiped when the read is over, and when it never ran (a refused
+    // submit, a cancel in the queue).
+    const std::shared_ptr<broker::CommandSpec> spec(new broker::CommandSpec, [](broker::CommandSpec* s) {
+        for (std::string& kv : s->env) vault::wipe_memory(kv.data(), kv.size());
+        delete s;
+    });
     int registry_seconds = 0;
     if (!broker::fleet_registry_read_spec(caller, dir, inherited_env, *spec, registry_seconds, why)) return false;
 
@@ -171,7 +176,6 @@ bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const
         }
         *slot = broker::read_fleet_for(host, *spec, registry_seconds, *with.registry_runner, with.probe, source, dest,
                                        want_types);
-        // The registry's password was in it.
         for (std::string& kv : spec->env) vault::wipe_memory(kv.data(), kv.size());
         if (want_types && !slot->key_types.empty()) {
             std::lock_guard<std::mutex> lock(*with.key_types_mu);
