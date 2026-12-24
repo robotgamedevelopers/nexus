@@ -1888,6 +1888,7 @@ Status UnifiedServerEngine::open_components(
     auto feed_redactor = [this](std::string_view seat, std::string_view sname, const vault::SecretBytes& sval) {
         if (!shared_redactor_ || sval.empty()) return;
         if (sval.size() < 6) {
+            shared_redactor_->add_secret(sname, sval, seat);     // scrubs nothing; what it replaced is replaced
             std::fprintf(stderr,
                          "nexus: redactor: secret '%.*s' is shorter than 6 bytes and cannot be redacted\n",
                          static_cast<int>(sname.size()), sname.data());

@@ -638,6 +638,20 @@ void test_compat_import_and_redactor() {
         kept.add_secret_view("TOKEN", "shared-by-both", "beta");
         for (int i = 0; i < 20; ++i) kept.add_secret_view("TOKEN", "later-value-" + std::to_string(100 + i), "alpha");
         CHECK(kept.scrub("shared-by-both") == "<TOKEN>");
+        // The current value given again keeps its seven before it.
+        kept.add_secret_view("TOKEN", "later-value-119", "alpha");
+        CHECK(kept.scrub("later-value-112") == "<TOKEN>" && kept.scrub("later-value-111") == "later-value-111");
+        // Name after name, a long value replaced by one too short to scrub: bounded, and no current value is lost.
+        kept.add_secret_view("STAYS", "a-current-value", "alpha");
+        std::size_t most = 0;
+        for (int i = 0; i < 40; ++i) {
+            const std::string of = "NAME_" + std::to_string(i);
+            kept.add_secret_view(of, std::string(65000, static_cast<char>('a' + i % 26)) + std::to_string(i), "alpha");
+            kept.add_secret_view(of, "x", "alpha");
+            most = std::max(most, kept.rule_bytes());
+        }
+        CHECK(most < 4 * Redactor::kReplacedBytes);
+        CHECK(kept.scrub("a-current-value") == "<STAYS>" && kept.scrub("later-value-119") == "<TOKEN>");
     }
     Redactor red;
     red.add_secret_view("SHORT_VAL", "abc"); // below min_secret_len=6 -> ignored in prose

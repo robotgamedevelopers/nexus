@@ -248,7 +248,7 @@ void run(const std::string& repo_root) {
         require(engine::ui_layer_store::save(server.store(), R"({"settings":{}})", "[]", error), error.c_str());
         desktop.pump();
     }
-    // Locked, and another account or link in front, with a value shown: each wipes it.
+    // Locked, or its link lost, with a value shown: each wipes it.
     say("/secrets EXAMPLE_API_KEY");
     require(page() == Page::Read, "shown");
     shell.client_lock() = window::ClientLock(60.0, true);

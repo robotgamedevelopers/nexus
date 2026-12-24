@@ -99,7 +99,7 @@ int walk(const std::string& root, std::uint64_t seed, int steps, const char* pat
         case 4:
         case 5: {
             // Nothing in the prompt's way, nor put away since the last beat: the person types a command.
-            if (!tab || locked || unlocked_since || card || dialog.is_open() || page != Page::None || (ask && !dialog.is_open() && records > 0)) continue;
+            if (!tab || locked || unlocked_since || card || dialog.is_open() || page != Page::None) continue;
             constexpr const char* kOps[][3] = {{"open_names", "names", ""}, {"open_show", "show", "THERE"}, {"open_missing", "show", "MISSING"},
                                                {"open_set", "set", "OTHER"}, {"open_taken", "set", "ACCT_FIXTURE_OAUTH_TOKEN"}};
             const auto& one = kOps[rng() % 5u];
@@ -154,7 +154,7 @@ int walk(const std::string& root, std::uint64_t seed, int steps, const char* pat
         waits += ask && now.page != Page::None;
         out << (records++ > 0 ? ",\n" : "") << "    [op |-> \"" << op << "\", page |-> \"" << kPages[static_cast<int>(now.page)]
             << "\", card |-> " << (shell.vault_card() ? "TRUE" : "FALSE") << ", dialog |-> \"" << shown << "\", ask |-> "
-            << (ask ? "TRUE" : "FALSE") << ", value |-> " << (value ? "TRUE" : "FALSE") << "]";
+            << (ask ? "TRUE" : "FALSE") << ", held |-> " << (dialog.held() ? "TRUE" : "FALSE") << ", value |-> " << (value ? "TRUE" : "FALSE") << "]";
     }
     out << "\n>>\n====\n";
     std::printf("app_engine_vault_card_walk seed=%llu records %d, shown %d, saved %d, asks held back %d\n",

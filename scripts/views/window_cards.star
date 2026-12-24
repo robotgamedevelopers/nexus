@@ -246,6 +246,8 @@ def event(state, event, layer = {}):
                 return [{"do": "none"}]
             # Return on a card that has a value sends it, and is heard (src/view.cpp askCard).
             sends = name == "confirm" and state["modal"]["open"] == "secret" and not state["modal"].get("empty", True)
+            vault = state.get("secrets", {}).get("vault")
+            sends = sends and not (vault and vault["page"] == "saving")
             return (sound_event("modal_accepted") if sends else []) + [{"do": action}]
     return []
 

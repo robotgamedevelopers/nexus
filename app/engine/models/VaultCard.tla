@@ -14,11 +14,12 @@ VARIABLES page,         \* the page: none, waiting, saving, names, read, write, 
           card,         \* the shell's card is one of the pages that take no typing
           dialog,       \* the shell's dialog is open, and whose: none, page, ask
           held,         \* the dialog takes no typing
+          due,          \* the page's dialog opens with the beat: an ask's was put away and not heard of yet
           ask,          \* an AI's ask is open on the server
           away,         \* the ask's card was put away, and the server has not heard
           tab, locked,  \* the AI's tab is in front; the window is locked
           op
-vars == <<page, want, card, dialog, held, ask, away, tab, locked, op>>
+vars == <<page, want, card, dialog, held, due, ask, away, tab, locked, op>>
 
 Typed == {"write", "saving"}
 Cards == {"waiting", "names", "read", "message"}
@@ -27,19 +28,20 @@ Wants == {"names", "show", "missing", "set", "taken"}
 TypeOK ==
     /\ page \in {"none"} \cup Typed \cup Cards /\ want \in Wants \cup {"none"}
     /\ card \in BOOLEAN /\ dialog \in {"none", "page", "ask"} /\ held \in BOOLEAN
-    /\ ask \in BOOLEAN /\ away \in BOOLEAN /\ tab \in BOOLEAN /\ locked \in BOOLEAN
+    /\ due \in BOOLEAN /\ ask \in BOOLEAN /\ away \in BOOLEAN /\ tab \in BOOLEAN /\ locked \in BOOLEAN
 
 Init ==
-    /\ page = "none" /\ want = "none" /\ card = FALSE /\ dialog = "none" /\ held = FALSE
+    /\ page = "none" /\ want = "none" /\ card = FALSE /\ dialog = "none" /\ held = FALSE /\ due = FALSE
     /\ ask = FALSE /\ away = FALSE /\ tab = TRUE /\ locked = FALSE /\ op = "beat"
 
 \* A command, typed in the prompt: no card is in its way.
 Open(w) ==
-    /\ tab /\ ~locked /\ ~card /\ dialog = "none" /\ ~away
+    /\ tab /\ ~locked /\ ~card /\ dialog = "none"
     /\ op' = "open_" \o w /\ want' = w
     /\ page' = (IF w \in {"set", "taken"} THEN "write" ELSE "waiting")
     /\ card' = (page' \in Cards)
-    /\ dialog' = (IF page' = "write" THEN "page" ELSE "none")
+    /\ due' = (page' = "write" /\ away)
+    /\ dialog' = (IF page' = "write" /\ ~due' THEN "page" ELSE "none")
     /\ held' = FALSE
     /\ UNCHANGED <<ask, away, tab, locked>>
 
@@ -47,25 +49,25 @@ Open(w) ==
 Save ==
     /\ page = "write" /\ dialog = "page"
     /\ page' = "saving" /\ held' = (Bug # "not_held") /\ op' = "save"
-    /\ UNCHANGED <<want, card, dialog, ask, away, tab, locked>>
+    /\ UNCHANGED <<due, want, card, dialog, ask, away, tab, locked>>
 
 \* Escape, or a press outside. A page that takes no typing is gone at once; a dialog's owner hears with the beat.
 Dismiss ==
     /\ op' = "dismiss" /\ (card \/ dialog # "none") /\ ~locked
     /\ card' = FALSE /\ dialog' = "none" /\ held' = FALSE
     /\ page' = (IF card THEN "none" ELSE page) /\ want' = (IF card THEN "none" ELSE want)
-    /\ away' = (dialog = "ask")
-    /\ UNCHANGED <<ask, tab, locked>>
+    /\ away' = (away \/ dialog = "ask")
+    /\ UNCHANGED <<due, ask, tab, locked>>
 
-AskComes == ~ask /\ ask' = TRUE /\ op' = "ask" /\ UNCHANGED <<page, want, card, dialog, held, away, tab, locked>>
-SetTab(t) == tab # t /\ tab' = t /\ op' = (IF t THEN "tab" ELSE "tab_away") /\ UNCHANGED <<page, want, card, dialog, held, ask, away, locked>>
-SetLock(l) == locked # l /\ locked' = l /\ op' = (IF l THEN "lock" ELSE "unlock") /\ UNCHANGED <<page, want, card, dialog, held, ask, away, tab>>
+AskComes == ~ask /\ ask' = TRUE /\ op' = "ask" /\ UNCHANGED <<page, want, card, dialog, held, due, away, tab, locked>>
+SetTab(t) == tab # t /\ tab' = t /\ op' = (IF t THEN "tab" ELSE "tab_away") /\ UNCHANGED <<page, want, card, dialog, held, due, ask, away, locked>>
+SetLock(l) == locked # l /\ locked' = l /\ op' = (IF l THEN "lock" ELSE "unlock") /\ UNCHANGED <<page, want, card, dialog, held, due, ask, away, tab>>
 
 Answered(p) ==
     CASE p = "waiting" -> IF want = "names" THEN "names" ELSE IF want = "show" THEN "read" ELSE "message"
       [] p = "saving"  -> IF want = "set" THEN "none" ELSE "write"
       [] OTHER         -> p
-Closed == locked \/ ~tab \/ (page \in Cards /\ ~card /\ Bug # "unseen") \/ (page \in Typed /\ dialog # "page" /\ Bug # "unseen")
+Closed == locked \/ ~tab \/ (page \in Cards /\ ~card /\ Bug # "unseen") \/ (page \in Typed /\ dialog # "page" /\ ~due /\ Bug # "unseen")
 Beat ==
     /\ page' = (IF Closed THEN "none" ELSE Answered(page))
     /\ want' = (IF page' = "none" THEN "none" ELSE want)
@@ -78,6 +80,7 @@ Beat ==
                   ELSE IF page' # "none" /\ Bug # "over" THEN "none"
                   ELSE IF ask' THEN "ask" ELSE "none")
     /\ held' = (page' = "saving")
+    /\ due' = FALSE
     /\ op' = "beat"
     /\ UNCHANGED <<tab, locked>>
 

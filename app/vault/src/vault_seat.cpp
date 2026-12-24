@@ -688,7 +688,7 @@ Status VaultStore::accept_secret(std::string_view seat, std::string_view name, c
             }
         }
         if (!updated) pending_.push_back({std::string(seat), std::string(name), value, false});
-        if (secret_observer_) secret_observer_(seat, name, value);
+        if (secret_observer_) secret_observer_("unstored/" + std::string(seat), name, value);     // it takes no stored value's place
         record_audit({"accept_secret", rec.ai_name, rec.seat, owner_name(rec.owner), {std::string(name)},
                       "held_pending_durability", ws.message});
         return Status::fail(ErrorCode::held_pending_durability,

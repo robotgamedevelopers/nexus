@@ -85,6 +85,7 @@ public:
                                               std::size_t most_bytes = 16384);
     // What is typed is on its way: the field takes nothing until it is let go again.
     void hold(bool held) noexcept { held_ = held; }
+    bool held() const noexcept { return held_; }
 
     // R240: Paste populates centered masked pill WITHOUT closing before Enter.
     [[nodiscard]] Status paste(std::string_view text);

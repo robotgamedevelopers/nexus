@@ -33,4 +33,5 @@ Matches == cursor > 0 =>
     LET r == Trace[cursor] IN
     /\ op = r.op /\ page = r.page /\ card = r.card /\ dialog = r.dialog /\ ask = r.ask
     /\ r.value = (page = "read")
+    /\ dialog = "page" => held = r.held
 =============================================================================
