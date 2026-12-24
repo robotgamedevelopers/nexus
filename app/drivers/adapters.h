@@ -41,6 +41,7 @@ struct HarnessCatalog {
     Harness harness = Harness::Mock;
     std::uint64_t refreshed_at_ms = 0;
     std::vector<CatalogModelEntry> models;
+    std::string account;    // the account it was offered on; empty: the harness's own login
 };
 
 // Persists and sweeps 24h vendor CLI model catalogs inside Layer A2 `app/store`.
@@ -52,7 +53,12 @@ public:
                               std::uint64_t interval_ms = kCatalogSweepIntervalMs);
 
     static Status save(store::Store& st, const HarnessCatalog& cat);
-    static Status load(const store::Store& st, Harness harness, std::optional<HarnessCatalog>& out);
+    // The stored form of a catalog (its size is what v1 bounds).
+    static std::string encode(const HarnessCatalog& cat);
+    static Status load(const store::Store& st, Harness harness, std::optional<HarnessCatalog>& out,
+                       const std::string& account = {});
+    // Every catalog kept; one that does not read is left out, as if it were not there.
+    static std::vector<HarnessCatalog> load_all(const store::Store& st);
 };
 
 // Parses catalog lists from native harness initialization / model/list JSON responses.
@@ -117,7 +123,9 @@ public:
     std::string encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
-    std::string encode_catalog_query(std::uint64_t req_id) const;
+    // Codex and Muse: asks the models they offer, from `cursor` on (empty: the first page); empty for the others, which
+    // name them in another answer.
+    std::string encode_model_list(std::uint64_t req_id, const std::string& cursor) const;
     // Codex: asks the goal its thread holds. The id carries the goal's revision, so an answer that a later notification
     // has overtaken is known for old.
     std::string encode_goal_query() const;

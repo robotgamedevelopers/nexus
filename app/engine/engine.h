@@ -14,6 +14,7 @@
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/attention_facts.h"
+#include "app/engine/picker_facts.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
@@ -460,6 +461,7 @@ private:
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<AiFacts> ai_facts_;
     std::unique_ptr<AttentionFacts> attention_;
+    std::unique_ptr<PickerFacts> picker_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;

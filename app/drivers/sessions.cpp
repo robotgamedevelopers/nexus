@@ -460,6 +460,7 @@ struct DriverContinuation {
     std::uint64_t discard_steers_for_turn;
     DriverSessionManager::Runtime::TakeQueue take;
     DriverSessionManager::Runtime::Settings settings;
+    DriverSessionManager::Runtime::CatalogAsk catalog_ask;
     std::unique_ptr<HarnessAdapter> adapter;
     std::unique_ptr<TurnStreamRedactor> redactor;
     std::deque<Runtime::NoticeCut> cuts;
@@ -493,6 +494,7 @@ struct DriverContinuation {
           discard_steers_for_turn(rt.discard_steers_for_turn),
           take(std::move(rt.take)),
           settings(std::move(rt.settings)),
+          catalog_ask(std::move(rt.catalog_ask)),
           adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
           redactor(std::move(rt.turn_redactor)), cuts(std::move(rt.notice_cuts)) {
         if (rt.stderr_tail) stderr_lines = rt.stderr_tail->take_lines();
@@ -525,6 +527,7 @@ struct DriverContinuation {
         rt.discard_steers_for_turn = discard_steers_for_turn;
         rt.take = std::move(take);
         rt.settings = std::move(settings);
+        rt.catalog_ask = std::move(catalog_ask);
         rt.adapter = std::move(adapter);
         rt.turn_redactor = std::move(redactor);
         rt.notice_cuts = std::move(cuts);
@@ -786,6 +789,10 @@ Status DriverSessionManager::recover_from_store(
         for (auto& [id, proc] : rejected) restore_handover(id, proc);
         return status;
     };
+    for (auto& known : ModelCatalogStore::load_all(store_)) {
+        auto of = std::make_pair(known.harness, known.account);
+        catalogs_[std::move(of)] = std::move(known);
+    }
     std::uint64_t qseq = 1;
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
@@ -1221,7 +1228,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.binary = rt.snap.config.binary;
     lopts.account_home = rt.snap.config.account_home;
     lopts.resume_session = rt.snap.vendor_session_id;
-    lopts.model = rt.snap.config.model;
+    lopts.model = catalog_value(rt.snap.config);
     lopts.effort = rt.snap.config.effort;
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
@@ -1361,6 +1368,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
             Status ws = rt.proc->write_line(open_msg);
             if (!ws.is_ok()) return ws;
         }
+        ask_catalog(rt);
     }
     return Status::ok();
 }
@@ -1429,6 +1437,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     rt.codex_boot = Runtime::CodexBoot::Ready;
     // The goal the thread holds already. One that cannot be asked is not worth the driver (v1 backends.py:1789, optional).
     (void)rt.proc->write_line(rt.adapter->encode_goal_query());
+    ask_catalog(rt);
     return Status::ok();
 }
 
@@ -2664,7 +2673,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (!bs.is_ok()) return bs;
             continue;
         }
-        if (settings_answered(rt, ln)) continue;
+        if (settings_answered(rt, ln) || catalog_answered(rt, ln, now_ms)) continue;
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
         write_agent_replies(session_id, *rt.adapter, rt.proc.get());
@@ -3139,6 +3148,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             return bs;
         }
         evs.clear();
+        if (catalog_answered(rt, line, now_ms)) return Status::ok();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
         write_agent_replies(session_id, *rt.adapter, rt.proc.get());
         if (!fs.is_ok()) {

@@ -1081,41 +1081,18 @@ bool ModelCatalogStore::needs_refresh(const std::optional<HarnessCatalog>& curre
     return (now_ms - current->refreshed_at_ms) >= interval_ms;
 }
 
-Status ModelCatalogStore::save(store::Store& st, const HarnessCatalog& cat) {
-    JsonValue::Object root;
-    root["harness"] = std::string(harness_name(cat.harness));
-    root["refreshed_at_ms"] = JsonValue(cat.refreshed_at_ms);
-    JsonValue::Array arr;
-    for (const auto& m : cat.models) {
-        JsonValue::Object mo;
-        mo["id"] = m.id;
-        mo["is_default"] = m.is_default;
-        if (!m.default_effort.empty()) mo["default_effort"] = m.default_effort;
-        JsonValue::Array ea;
-        for (const auto& e : m.efforts) ea.emplace_back(e);
-        mo["efforts"] = JsonValue(std::move(ea));
-        arr.emplace_back(std::move(mo));
-    }
-    root["models"] = JsonValue(std::move(arr));
-    const std::string dumped = JsonValue(std::move(root)).dump();
-    Bytes raw(reinterpret_cast<const std::uint8_t*>(dumped.data()),
-              reinterpret_cast<const std::uint8_t*>(dumped.data()) + dumped.size());
-    return st.transact([&](store::Transaction& tx) {
-        return tx.put(std::string(kKind), std::string(harness_name(cat.harness)), raw,
-                      store::SchemaVersion{1, 0, 1});
-    });
+namespace {
+
+std::string catalog_key(Harness harness, const std::string& account) {
+    return std::string(harness_name(harness)) + (account.empty() ? "" : "/" + account);
 }
 
-Status ModelCatalogStore::load(const store::Store& st, Harness harness, std::optional<HarnessCatalog>& out) {
-    out.reset();
-    auto rec = st.get(std::string(kKind), std::string(harness_name(harness)));
-    if (!rec.has_value()) return Status::ok();
-    const std::string txt(reinterpret_cast<const char*>(rec->value.data()), rec->value.size());
+std::optional<HarnessCatalog> read_catalog(const store::Bytes& raw, Harness harness) {
     JsonValue doc;
-    Status ps = parse_json(txt, doc);
-    if (!ps.is_ok()) return ps;
+    if (!parse_json(std::string(raw.begin(), raw.end()), doc).is_ok()) return std::nullopt;
     HarnessCatalog cat;
     cat.harness = harness;
+    cat.account = doc.get_str("account").value_or("");
     cat.refreshed_at_ms = doc.get_u64("refreshed_at_ms").value_or(0);
     if (const JsonValue* ma = doc.get("models"); ma && ma->as_array()) {
         for (const auto& item : *ma->as_array()) {
@@ -1125,6 +1102,9 @@ Status ModelCatalogStore::load(const store::Store& st, Harness harness, std::opt
             e.id = *id;
             e.is_default = item.get_bool("is_default").value_or(false);
             e.default_effort = item.get_str("default_effort").value_or("");
+            e.resolved = item.get_str("resolved").value_or("");
+            e.label = item.get_str("label").value_or("");
+            e.value = item.get_str("value").value_or("");
             if (const JsonValue* ea = item.get("efforts"); ea && ea->as_array()) {
                 for (const auto& ev : *ea->as_array()) {
                     if (const auto* s = ev.as_string()) e.efforts.push_back(*s);
@@ -1133,8 +1113,60 @@ Status ModelCatalogStore::load(const store::Store& st, Harness harness, std::opt
             cat.models.push_back(std::move(e));
         }
     }
-    out = std::move(cat);
-    return Status::ok();
+    return cat;
+}
+
+} // namespace
+
+std::string ModelCatalogStore::encode(const HarnessCatalog& cat) {
+    JsonValue::Object root;
+    root["harness"] = std::string(harness_name(cat.harness));
+    if (!cat.account.empty()) root["account"] = cat.account;
+    root["refreshed_at_ms"] = JsonValue(cat.refreshed_at_ms);
+    JsonValue::Array arr;
+    for (const auto& m : cat.models) {
+        JsonValue::Object mo;
+        mo["id"] = m.id;
+        mo["is_default"] = m.is_default;
+        if (!m.default_effort.empty()) mo["default_effort"] = m.default_effort;
+        if (!m.resolved.empty()) mo["resolved"] = m.resolved;
+        if (!m.label.empty()) mo["label"] = m.label;
+        if (!m.value.empty()) mo["value"] = m.value;
+        JsonValue::Array ea;
+        for (const auto& e : m.efforts) ea.emplace_back(e);
+        mo["efforts"] = JsonValue(std::move(ea));
+        arr.emplace_back(std::move(mo));
+    }
+    root["models"] = JsonValue(std::move(arr));
+    return JsonValue(std::move(root)).dump();
+}
+
+Status ModelCatalogStore::save(store::Store& st, const HarnessCatalog& cat) {
+    const std::string dumped = encode(cat);
+    const Bytes raw(dumped.begin(), dumped.end());
+    return st.transact([&](store::Transaction& tx) {
+        return tx.put(std::string(kKind), catalog_key(cat.harness, cat.account), raw, store::SchemaVersion{1, 0, 1});
+    });
+}
+
+Status ModelCatalogStore::load(const store::Store& st, Harness harness, std::optional<HarnessCatalog>& out,
+                               const std::string& account) {
+    out.reset();
+    const auto rec = st.get(std::string(kKind), catalog_key(harness, account));
+    if (!rec.has_value()) return Status::ok();
+    out = read_catalog(rec->value, harness);
+    return out ? Status::ok() : Status::failed("the stored model catalog does not read");
+}
+
+std::vector<HarnessCatalog> ModelCatalogStore::load_all(const store::Store& st) {
+    std::vector<HarnessCatalog> all;
+    for (const auto& rec : st.list(std::string(kKind))) {
+        const auto harness = parse_harness(rec.key.substr(0, rec.key.find('/')));
+        if (!harness) continue;
+        auto cat = read_catalog(rec.value, *harness);
+        if (cat && !cat->models.empty() && rec.key == catalog_key(cat->harness, cat->account)) all.push_back(std::move(*cat));
+    }
+    return all;
 }
 
 Status parse_claude_catalog(const JsonValue& init_response, std::uint64_t now_ms, HarnessCatalog& out) {
@@ -1221,7 +1253,8 @@ Status parse_codex_catalog(const JsonValue& model_list_result, std::uint64_t now
         CatalogModelEntry e;
         e.id = *id;
         e.is_default = row.get_bool("isDefault").value_or(false);
-        e.default_effort = row.get_str("defaultReasoningEffort").value_or("");
+        if (auto de = row.get_str("defaultReasoningEffort"); de && is_valid_catalog_id(*de)) e.default_effort = *de;
+        if (auto target = row.get_str("model"); target && is_valid_catalog_id(*target)) e.resolved = *target;
         if (const JsonValue* se = row.get("supportedReasoningEfforts"); se && se->as_array()) {
             for (const auto& r : *se->as_array()) {
                 if (auto ef = r.get_str("reasoningEffort"); ef && is_valid_catalog_id(*ef)) {
@@ -2350,14 +2383,11 @@ void HarnessAdapter::report_codex_goal(std::vector<proto::DriverMessage>& events
     events_out.push_back(goal_.active() ? proto::Goal{"set", goal_.objective} : proto::Goal{"cleared", {}});
 }
 
-std::string HarnessAdapter::encode_catalog_query(std::uint64_t req_id) const {
-    if (harness_ == Harness::Codex || harness_ == Harness::Muse) {
-        return build_jsonrpc_req(req_id, "model/list", JsonValue::object());
-    }
-    if (harness_ == Harness::Claude) {
-        return encode_initialize(req_id);
-    }
-    return {};
+std::string HarnessAdapter::encode_model_list(std::uint64_t req_id, const std::string& cursor) const {
+    if (harness_ != Harness::Codex && harness_ != Harness::Muse) return {};
+    JsonValue::Object params;
+    if (!cursor.empty()) params["cursor"] = cursor;
+    return build_jsonrpc_req(req_id, "model/list", JsonValue(std::move(params)));
 }
 
 void HarnessAdapter::set_image_scope(CodexImageScope scope) {

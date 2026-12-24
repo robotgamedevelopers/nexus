@@ -78,7 +78,7 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
             const std::string id = "model-" + std::to_string(rt.next_req_id++);
             JsonValue::Object request;
             request["subtype"] = "set_model";
-            request["model"] = cfg.model;
+            request["model"] = catalog_value(cfg);
             if (const Status ws = rt.proc->write_line(claude_control(id, std::move(request))); !ws.is_ok()) return ws;
             used.asked[id] = Runtime::Settings::Asked{true, used.model, cfg.model};
             used.turn_changed = Runtime::Settings::Asked{true, used.model, cfg.model};
