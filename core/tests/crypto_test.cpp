@@ -1,6 +1,7 @@
 // Unit tests of nexus core crypto (core/crypto): FIPS-197 AES-128/256, RFC 7253 Appendix A AES-OCB3 (128 and 256
 // cross-checked against OpenSSL), Mosh 1.4.0 wire compatibility, exhaustive adversarial bit-flip tests, API refusals,
 // stateful nonce-reuse and 2^47-block guards, explicit zeroization, and concurrent stateless AEAD execution.
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -1135,6 +1136,43 @@ void sha3_shake_x25519_and_hedged_mldsa() {
     CHECK(!mldsa65_sign_hedged(abc, 3, sk.data(), sk.size() - 1, fresh1).ok() && fresh1.empty());
 }
 
+// Sha256Stream: pieces of any size give the one-shot digest (FIPS 180-2 "abc" and the 1,000,000 'a' vector).
+void sha256_stream_matches_one_shot() {
+    phase("sha256_stream_matches_one_shot");
+    using namespace nexus::core::crypto;
+    {
+        Sha256Stream s;
+        s.update("a");
+        s.update("");
+        s.update("bc");
+        CHECK(s.finish_hex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        CHECK(s.finish().empty());
+    }
+    {
+        Sha256Stream s;
+        CHECK(s.finish_hex() == sha256_hex(nullptr, 0));
+    }
+    {
+        // A length with no data spoils the stream, as sha256(nullptr, n) gives nothing.
+        Sha256Stream s;
+        s.update("ab");
+        s.update(nullptr, 3);
+        s.update("c");
+        CHECK(s.finish_hex().empty());
+    }
+    {
+        const std::string million(1000000, 'a');
+        Sha256Stream s;
+        std::size_t at = 0;
+        for (std::size_t piece = 1; at < million.size(); piece = piece * 3 + 1) {
+            const std::size_t take = std::min(piece, million.size() - at);
+            s.update(reinterpret_cast<const std::uint8_t*>(million.data() + at), take);
+            at += take;
+        }
+        CHECK(s.finish_hex() == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1150,5 +1188,6 @@ int main() {
     slice1_null_guards_and_ocb_zeroization();
     cnsa2_key_size_guards();
     sha3_shake_x25519_and_hedged_mldsa();
+    sha256_stream_matches_one_shot();
     return check::finish("core_crypto_test");
 }

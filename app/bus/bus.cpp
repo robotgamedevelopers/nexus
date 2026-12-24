@@ -1381,7 +1381,7 @@ std::string BusEngine::who(std::string_view name,
             const char* state = pips > 0 ? "working" : "idle";
             out += is_stopped ? "stopped" : state;
             out += "\tpips " + std::to_string(pips);
-            if (is_stopped && now_ms >= stop->second) {
+            if (is_stopped && stop->second != 0 && now_ms >= stop->second) {  // 0: since when is not known
                 out += "\tfor " + std::to_string((now_ms - stop->second) / 1000) + "s";
             }
             if (p.duty != Duty::On || p.until_ms != 0 || !p.note.empty()) out += "\t" + presence_line(p, now_ms);

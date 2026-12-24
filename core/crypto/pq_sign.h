@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,6 +31,26 @@ Bytes sha256(std::string_view s);
 // HMAC-SHA256 (RFC 2104). Every buffer holding key material is wiped; empty on a null pointer with a length.
 Bytes hmac_sha256(const std::uint8_t* key, std::size_t key_len, const std::uint8_t* msg, std::size_t msg_len);
 std::string sha256_hex(const std::uint8_t* data, std::size_t len);
+// SHA-256 over bytes given in pieces (a file read as a stream, in bounded memory): the digest is sha256() of the
+// pieces joined. finish() once; the stream takes no more after it. A piece with no data but a length (nullptr, n > 0)
+// spoils the stream: finish() then gives nothing, as sha256() does for the same call.
+class Sha256Stream {
+public:
+    Sha256Stream();
+    ~Sha256Stream();
+    Sha256Stream(const Sha256Stream&) = delete;
+    Sha256Stream& operator=(const Sha256Stream&) = delete;
+    void update(const std::uint8_t* data, std::size_t len);
+    void update(std::string_view s) { update(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()); }
+    Bytes finish();
+    std::string finish_hex();
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+    bool finished_ = false;
+    bool failed_ = false;
+};
 Bytes sha512(const std::uint8_t* data, std::size_t len);
 Bytes shake128(const std::uint8_t* data, std::size_t len, std::size_t out_len);
 Bytes shake256(const std::uint8_t* data, std::size_t len, std::size_t out_len);

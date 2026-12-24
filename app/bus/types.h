@@ -366,7 +366,8 @@ struct BusState {
     // the bytes themselves persist under the bus.quarantine store kind.
     std::vector<QuarantinedRecord> quarantined;
     std::vector<std::string> session_notices;                   // human/system audit notices attached to sessions
-    // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms.
+    // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms
+    // (0: not known, as for one imported from v1, whose store does not say).
     // Durable, so a server that starts again finds the AI stopped; only the person's prompt takes it out.
     std::map<std::string, std::uint64_t> stopped;
 };

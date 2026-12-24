@@ -65,9 +65,31 @@ app_migration_tlc(app_migration_tlc_import_open_incomplete V1Import witnesses/WI
 app_migration_tlc(app_migration_tlc_import_marker_late V1Import witnesses/WImpMarkerLate.cfg invariant PROPERTY NoOpenPartial)
 app_migration_tlc(app_migration_tlc_import_rerun_overwrites V1Import witnesses/WImpRerunOverwrites.cfg invariant PROPERTY CompleteStays)
 app_migration_tlc(app_migration_tlc_import_write_v1 V1Import witnesses/WImpWriteV1.cfg invariant PROPERTY V1Untouched)
+app_migration_tlc(app_migration_tlc_import_no_verify V1Import witnesses/WImpNoVerify.cfg invariant PROPERTY NoStaleImport)
 foreach(seed 1 2 3)
     app_migration_tlc(app_migration_tlc_import_trace_${seed} V1ImportTrace V1ImportTrace.cfg pass
                       WALK app_migration_importer_walk DATA V1ImportTraceData SEED ${seed} STEPS 150)
 endforeach()
 app_migration_tlc(app_migration_tlc_import_trace_faulty_open V1ImportTrace V1ImportTrace.cfg deadlock
                   WALK app_migration_importer_walk DATA V1ImportTraceData SEED 1 STEPS 40 FAULTY open-incomplete)
+# A walk whose v1 changes, unseen by the importer's check, a file the trace says was read: the code takes its snapshot
+# where the model must read again, and TLC finds no step for it.
+app_migration_tlc(app_migration_tlc_import_trace_faulty_blind V1ImportTrace V1ImportTrace.cfg deadlock
+                  WALK app_migration_importer_walk DATA V1ImportTraceData SEED 1 STEPS 40 FAULTY blind-write)
+# The real importer with its snapshot check turned off (a test-only option) while v1 changes what it read: the code
+# takes a stale snapshot, which the model allows no step for.
+app_migration_tlc(app_migration_tlc_import_trace_faulty_no_verify V1ImportTrace V1ImportTrace.cfg deadlock
+                  WALK app_migration_importer_walk DATA V1ImportTraceData SEED 1 STEPS 40 FAULTY no-verify)
+
+# The importer's gate (row 5.3): released only under v1's own store lock and as v1 was imported; its reversed witnesses and its trace walk.
+app_migration_tlc(app_migration_tlc_import_gate V1Gate V1Gate.cfg pass)
+app_migration_tlc(app_migration_tlc_import_gate_no_lock V1Gate witnesses/WGateNoLock.cfg invariant PROPERTY NoBothRun)
+app_migration_tlc(app_migration_tlc_import_gate_unlock_first V1Gate witnesses/WGateUnlockFirst.cfg invariant
+                  PROPERTY ReleaseUnderLock)
+app_migration_tlc(app_migration_tlc_import_gate_stale V1Gate witnesses/WGateStale.cfg invariant PROPERTY NoStaleRelease)
+foreach(seed 1 2 3)
+    app_migration_tlc(app_migration_tlc_import_gate_trace_${seed} V1GateTrace V1GateTrace.cfg pass
+                      WALK app_migration_importer_gate_walk DATA V1GateTraceData SEED ${seed} STEPS 120)
+endforeach()
+app_migration_tlc(app_migration_tlc_import_gate_trace_faulty_no_lock V1GateTrace V1GateTrace.cfg deadlock
+                  WALK app_migration_importer_gate_walk DATA V1GateTraceData SEED 1 STEPS 30 FAULTY no-lock)
