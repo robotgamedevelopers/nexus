@@ -230,9 +230,21 @@ void update(const char* root) {
 // A session whose harness had no login is held, over a restart of the server too: /info says so.
 void signed_out(const char* root) {
     Rig r(root);
-    r.work("one");
-    r.say(R"({"type":"assistant","error":"authentication_failed","parent_tool_use_id":null,"message":{"role":"assistant","content":[]}})");
-    r.say(R"({"type":"result","subtype":"success","is_error":true,"result":"not logged in"})");
+    // A Mock driver says it plainly.
+    const auto as = [&](drivers::Harness harness) {
+        auto config = r.snap().config;
+        config.harness = harness;
+        require(r.server->drivers().create_or_update_session(std::move(config)).is_ok(), "switch the harness");
+    };
+    as(drivers::Harness::Mock);
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "one");
+    require(r.desktop->pump_until([&] { return r.snap().open_turn != 0; }), "the AI works");
+    drivers::proto::Error refused;
+    refused.turn = r.snap().open_turn;
+    refused.code = drivers::proto::ErrorCode::NoCredential;
+    refused.cause = "no login";
+    r.say(drivers::proto::encode_driver_message(refused));
+    as(drivers::Harness::Claude);
     require(r.snap().sign_in_held, "the session is held for its sign-in");
     require(r.answer("/info").find("ada\\_b@example.com (signed out)") != std::string::npos, "/info says signed out");
     r.reopen();
