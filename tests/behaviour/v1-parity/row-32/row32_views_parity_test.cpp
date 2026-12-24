@@ -16,6 +16,7 @@
 // No time, sockets or network. Usage: row32_views_parity_test [repo-root] [fixture-dir]
 
 #include "views_host.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -36,13 +37,10 @@ namespace {
 using namespace nexus::views;
 namespace fs = std::filesystem;
 
-int g_cases = 0;
-int g_failed = 0;
-
+// Each fixture row is a case of its own, named by its id, with one counted check.
 void verdict(const std::string& id, bool ok, const std::string& why) {
-    ++g_cases;
-    if (!ok) ++g_failed;
-    std::printf("%s row-32 %s%s%s\n", ok ? "PASS" : "FAIL", id.c_str(), ok ? "" : ": ", ok ? "" : why.c_str());
+    v1p::Case c(id);
+    CHECK_V1(ok, why);
 }
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
@@ -101,32 +99,24 @@ bool same(const Live& a, const Live& b) { return a.generation == b.generation &&
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1parity_row32_views_test");
+    {  // the views host is torn down before finish()
     const std::string root = argc > 1 ? argv[1] : NEXUS_V1_PARITY_ROW32_ROOT;
     const fs::path dir = argc > 2 ? fs::path(argv[2]) : fs::path(NEXUS_V1_PARITY_ROW32_DIR);
 
     const auto sources = read_sources(root);
     ViewsHost host;
     const CompileReport first = host.load_from_sources(sources);
-    if (!first.ok) {
-        std::printf("FAIL row-32 setup: the packaged scripts/views bundle did not load: %s\n", first.error.c_str());
-        return 1;
-    }
+    SETUP(first.ok, "the packaged scripts/views bundle did not load: " + first.error);
 
     // refused-edits.tsv: id, key, value_json, names, never, v1_reason, v1_source
     for (const auto& row : read_tsv(dir / "refused-edits.tsv")) {
-        if (row.size() < 6) {
-            verdict("fixture", false, "refused-edits.tsv row with fewer than 6 columns");
-            continue;
-        }
+        SETUP(row.size() >= 6, "refused-edits.tsv row with fewer than 6 columns");
         const std::string& id = row[0];
         detail::JsonValue value;
         std::string jerr;
-        if (!detail::parse_json(row[2], value, jerr)) {
-            verdict(id, false, "fixture value is not JSON: " + jerr);
-            continue;
-        }
+        SETUP(detail::parse_json(row[2], value, jerr), id + ": fixture value is not JSON: " + jerr);
         const Live before = live(host);
         const LayerOpOutcome out = host.apply_ui_layer_op("set", row[1], value, "aria", "row-32 fixture", 1000);
         const Live after = live(host);
@@ -148,10 +138,7 @@ int main(int argc, char** argv) {
 
     // taken-edits.tsv: id, key, value_json, expect_json
     for (const auto& row : read_tsv(dir / "taken-edits.tsv")) {
-        if (row.size() < 4) {
-            verdict("fixture", false, "taken-edits.tsv row with fewer than 4 columns");
-            continue;
-        }
+        SETUP(row.size() >= 4, "taken-edits.tsv row with fewer than 4 columns");
         detail::JsonValue value;
         std::string jerr;
         (void)detail::parse_json(row[2], value, jerr);
@@ -190,10 +177,7 @@ int main(int argc, char** argv) {
 
     // refused-bundles.tsv: id, module, find, replace, names, never, v1_reason, v1_source
     for (const auto& row : read_tsv(dir / "refused-bundles.tsv")) {
-        if (row.size() < 6) {
-            verdict("fixture", false, "refused-bundles.tsv row with fewer than 6 columns");
-            continue;
-        }
+        SETUP(row.size() >= 6, "refused-bundles.tsv row with fewer than 6 columns");
         const std::string& id = row[0];
         auto edited = sources;
         bool found = false;
@@ -205,10 +189,7 @@ int main(int argc, char** argv) {
                 found = true;
             }
         }
-        if (!found) {
-            verdict(id, false, "fixture edit not found in " + row[1] + ": " + row[2]);
-            continue;
-        }
+        SETUP(found, id + ": fixture edit not found in " + row[1] + ": " + row[2]);
         const Live before = live(host);
         const uint64_t rejected = host.rejected_reloads();
         const CompileReport rep = host.load_from_sources(edited);
@@ -238,7 +219,6 @@ int main(int argc, char** argv) {
     for (const auto& row : read_tsv(dir / "v1-only-wording.tsv"))
         if (!row.empty()) std::printf("NOTE row-32 %s: v1 surface not in v2 yet (not driven)\n", row[0].c_str());
 
-    std::printf("row-32 views: %d cases, %d failed\n", g_cases, g_failed);
-    parity_line("v1parity_row32_views_test", g_cases - g_failed, g_failed);
-    return g_failed == 0 && g_cases > 0 ? 0 : 1;
+    }
+    return v1p::finish();
 }

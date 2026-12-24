@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "../common/v1_check.h"
+
 #ifdef NEXUS_ROW65_V1
 #include "linux_hotkey.h"
 namespace adapter {
@@ -75,11 +77,11 @@ inline std::optional<std::string> note(const std::string& c, const std::string& 
 #endif
 
 namespace {
-int failures = 0, cases = 0, passes = 0;
+int failures = 0, cases = 0;
 
 std::vector<std::vector<std::string>> rows(const std::string& path) {
     std::ifstream in(path);
-    if (!in) { std::fprintf(stderr, "cannot read %s\n", path.c_str()); ++failures; return {}; }
+    SETUP(static_cast<bool>(in), "cannot read " + path);
     std::vector<std::vector<std::string>> out;
     for (std::string line; std::getline(in, line);) {
         if (line.empty() || line[0] == '#') continue;
@@ -93,9 +95,7 @@ std::vector<std::vector<std::string>> rows(const std::string& path) {
 }
 
 void expect(const std::string& what, const std::string& got, const std::string& want) {
-    if (got == want) { ++passes; return; }
-    ++failures;
-    std::fprintf(stderr, "FAIL %s\n  want: %s\n  got:  %s\n", what.c_str(), want.c_str(), got.c_str());
+    if (!CHECK_V1(got == want, what + "\n  want: " + want + "\n  got:  " + got)) ++failures;
 }
 
 // <unset> is a null pointer, <empty> the empty string.
@@ -103,17 +103,23 @@ const char* env(const std::string& v) { return v == "<unset>" ? nullptr : v == "
 std::string text(const std::string& v) { return v == "<empty>" ? "" : v; }
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc != 2) { std::fprintf(stderr, "usage: %s <tests/fixtures/v1-parity/row-65>\n", argv[0]); return 2; }
+#ifdef NEXUS_ROW65_V1
+    v1p::card("v1_parity_row65_v1");
+#else
+    v1p::card("v1_parity_row65_v2");
+#endif
+    SETUP(argc == 2, std::string("usage: ") + argv[0] + " <tests/fixtures/v1-parity/row-65>");
     const std::string dir = argv[1];
     const std::string toggle = "/home/ada/.nexus/server/current/bin/nexus --toggle";
 
     for (const auto& r : rows(dir + "/session.tsv")) {
+        v1p::Case c("session");
         ++cases;
         expect("session " + r[0] + " " + r[1] + " " + r[2], adapter::session(env(r[0]), env(r[1]), env(r[2])), text(r[3]));
     }
     for (const auto& r : rows(dir + "/desktops.tsv")) {
+        v1p::Case cs("desktops");
         ++cases;
         const std::string d = text(r[0]), at = "desktop '" + d + "' ";
         const std::string c = adapter::cls(d), p = adapter::portal(d) ? "yes" : "no";
@@ -130,15 +136,11 @@ int main(int argc, char** argv) {
     for (const auto& r : rows(dir + "/steps.tsv")) {
         const auto got = adapter::note(r[0], toggle);
         if (!got) continue;
+        v1p::Case c("steps");
         ++cases, ++notes;
         expect("step " + r[0], *got, r[1]);
     }
     std::printf("row-65: %d cases (%d step lines)%s, %d failed\n", cases, notes,
                 notes ? "" : " [steps.tsv not checked in the v1 build]", failures);
-#ifdef NEXUS_ROW65_V1
-    parity_line("v1_parity_row65_v1", passes, failures);
-#else
-    parity_line("v1_parity_row65_v2", passes, failures);
-#endif
-    return failures == 0 ? 0 : 1;
+    return v1p::finish();
 }

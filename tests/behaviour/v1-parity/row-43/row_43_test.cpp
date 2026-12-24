@@ -30,6 +30,7 @@
 //   std::size_t send_chirps() const;
 // plus what WindowShell has today: open_tab, select_tab, draft_for_session.
 #include "window.h"
+#include "../common/v1_check.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -164,10 +165,10 @@ std::string run_case(const std::vector<Step>& steps) {
                 tab.session_id = std::stoull(w[2]);
                 tab.title = w[1];
                 tabs[w[1]] = {tab.tab_id, tab.session_id};
-                if (!shell.open_tab(tab).is_ok()) return where(s, "open_tab refused");
+                SETUP(shell.open_tab(tab).is_ok(), where(s, "open_tab refused"));
             } else if (verb == "tab") {
                 active = tabs.at(w[1]).first;
-                if (!shell.select_tab(active, 0.0).is_ok()) return where(s, "select_tab refused");
+                SETUP(shell.select_tab(active, 0.0).is_ok(), where(s, "select_tab refused"));
             } else if (verb == "receiver") {
                 receiver_ok = w[1] == "ok";
                 receiver_err = s.rest(2);
@@ -237,10 +238,10 @@ std::string run_case(const std::vector<Step>& steps) {
                     if (std::string(shell.problem_line()) != s.rest(2))
                         return where(s, "problem is '" + std::string(shell.problem_line()) + "'");
                 } else {
-                    return where(s, "unknown expectation " + what);
+                    SETUP(false, where(s, "unknown expectation " + what));
                 }
             } else {
-                return where(s, "unknown step " + verb);
+                SETUP(false, where(s, "unknown step " + verb));
             }
         }
         return {};
@@ -249,25 +250,19 @@ std::string run_case(const std::vector<Step>& steps) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row_43");
     const fs::path dir = argc > 1 ? fs::path(argv[1]) : fs::path("tests/fixtures/v1-parity/row-43");
     std::vector<fs::path> cases;
     for (const auto& e : fs::directory_iterator(dir))
         if (e.path().extension() == ".case") cases.push_back(e.path());
     std::sort(cases.begin(), cases.end());
-    if (cases.empty()) {
-        std::fprintf(stderr, "row 43: no .case files in %s\n", dir.string().c_str());
-        return 2;
-    }
-    int failed = 0;
+    SETUP(!cases.empty(), "no .case files in " + dir.string());
+    // Each .case file is a case of its own (its file name); its shell is torn down inside run_case.
     for (const auto& c : cases) {
         const std::string why = run_case<win::WindowShell>(load_case(c));
-        std::printf("%s %s%s%s\n", why.empty() ? "PASS" : "FAIL", c.filename().string().c_str(),
-                    why.empty() ? "" : ": ", why.c_str());
-        failed += !why.empty();
+        v1p::Case kase(c.filename().string());
+        if (CHECK_V1(why.empty(), why)) std::printf("PASS %s\n", c.filename().string().c_str());
     }
-    std::printf("row 43: %zu cases, %d failed\n", cases.size(), failed);
-    parity_line("v1_parity_row_43", static_cast<long long>(cases.size()) - failed, failed);
-    return failed ? 1 : 0;
+    return v1p::finish();
 }
