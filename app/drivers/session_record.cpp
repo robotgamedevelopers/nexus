@@ -170,10 +170,7 @@ Status SessionRecords::stage(store::Transaction& tx, const Plan& plan) const {
             if (!es.is_ok()) return es;
         }
     }
-    if (plan.whole || count != plan.now.count) {
-        Status ls = tx.put(kTranscriptLogKind, sid, log_bytes(plan.generation, count), kLogSchema);
-        if (!ls.is_ok()) return ls;
-    }
+    if (Status ls = tx.put(kTranscriptLogKind, sid, log_bytes(plan.generation, count), kLogSchema); !ls.is_ok()) return ls;
     return tx.put(session_kind(), sid, encode_session_head(snap), kSessionSchema);
 }
 
@@ -254,6 +251,15 @@ Status SessionRecords::sweep(const std::function<bool(const std::string&)>& kept
         }
         return Status::ok();
     });
+}
+
+std::optional<store::Record> whole_session_record(store::Store& store, const std::string& session_id) {
+    auto rec = store.get(DriverSessionManager::kSessionKind, session_id);
+    SessionSnapshot snap;
+    bool move_over = false;
+    if (!rec || !SessionRecords(store).load(*rec, snap, move_over).is_ok()) return std::nullopt;
+    rec->value = encode_session_record(snap);
+    return rec;
 }
 
 Status put_session_whole(store::Transaction& tx, const SessionSnapshot& session) {

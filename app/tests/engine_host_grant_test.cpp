@@ -436,6 +436,8 @@ int main() {
 
             const char* refused_kinds[] = {
                 "driver_session",
+                "driver_transcript",
+                "driver_transcript_entry",
                 "sprint",
                 "fleet_machine",
                 "fleet_history",

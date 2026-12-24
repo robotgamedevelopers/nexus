@@ -190,8 +190,11 @@ void verify_redacted_everywhere(engine::UnifiedServerEngine& server,
             "redaction marker present in kKindSessionTranscript store bytes");
 
     // 3. Persisted driver_session store records + in-memory SessionSnapshot
-    const auto driver_recs = server.store().list("driver_session");
+    auto driver_recs = server.store().list("driver_session");
     require(!driver_recs.empty(), "driver_session store record persisted");
+    const auto entry_recs = server.store().list(drivers::kTranscriptEntryKind);
+    require(!entry_recs.empty(), "its transcript's entries persisted");
+    driver_recs.insert(driver_recs.end(), entry_recs.begin(), entry_recs.end());
     for (const auto& rec : driver_recs) {
         require(!bytes_contain(rec.value, kDummySecret),
                 "raw dummy secret NEVER appears in driver_session store record");

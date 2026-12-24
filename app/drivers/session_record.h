@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -79,6 +80,10 @@ private:
     std::map<std::string, Log> logs_;
     std::uint64_t writes_ = 0;
 };
+
+// The session as one record with its transcript in it (encode_session_record), for a reader that wants the whole: tests and
+// tools. nullopt: there is none, or it is corrupt.
+[[nodiscard]] std::optional<store::Record> whole_session_record(store::Store& store, const std::string& session_id);
 
 // One session in one transaction, whatever its size: for a writer that is no engine and has the store to itself (the
 // importer's gate). `session` is as SessionRecords::load gave it.

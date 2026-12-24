@@ -186,7 +186,7 @@ void require_no_raw_secret_anywhere(engine::UnifiedServerEngine& server,
         const std::string bytes(reinterpret_cast<const char*>(raw->value.data()), raw->value.size());
         test::require(bytes.find(kDummySecret) == std::string::npos, context);
     }
-    if (const auto drec = server.store().get(drivers::DriverSessionManager::kSessionKind, key);
+    if (const auto drec = drivers::whole_session_record(server.store(), key);
         drec.has_value()) {
         const std::string bytes(reinterpret_cast<const char*>(drec->value.data()), drec->value.size());
         test::require(bytes.find(kDummySecret) == std::string::npos, context);

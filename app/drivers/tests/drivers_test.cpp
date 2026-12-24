@@ -5844,41 +5844,29 @@ void test_terminal_projection_persists_until_next_turn() {
 void test_pr1280_record_cap_steer_escape_and_wake() {
     using pr1280::Rig;
 
-    // Record cap: each 15 MiB prompt stays in the transcript, so an open whose record would pass the store's
-    // 64 MiB is refused with nothing written, the driver up and no turn open; a small prompt still opens.
+    // A conversation of any length is kept: the store's 64 MiB is for one record, and each entry is one
+    // (session_record.h). Eight prompts of 15 MiB, each opened and stored.
     {
         Rig r("/1280-record-cap", Harness::Claude);
         const std::string big(15u << 20, 'x');
-        int opened = 0;
-        bool refused = false;
-        for (int i = 0; i < 8 && !refused; ++i) {
-            const int writes = r.host.write_attempts;
-            const std::uint64_t next_turn = r.snap().next_turn;
-            Status st = r.mgr->submit_prompt("s", big);
-            if (!st.is_ok()) {
-                refused = true;
-                CHECK(st.message().find("max value bytes") != std::string::npos);
-                CHECK(r.host.write_attempts == writes);
-                CHECK(!r.snap().driver_down && r.snap().driver_alive);
-                CHECK(r.snap().open_turn == 0 && r.snap().next_turn == next_turn);
-                break;
-            }
-            ++opened;
+        for (int i = 0; i < 8; ++i) {
+            CHECK(r.mgr->submit_prompt("s", big).is_ok());
             CHECK(r.feed(pr1280::kClaudeResult, 2000 + static_cast<std::uint64_t>(i)).is_ok());
             CHECK(r.snap().open_turn == 0);
         }
-        CHECK(refused && opened >= 3);
         CHECK(r.mgr->submit_prompt("s", "small").is_ok());
-        CHECK(r.snap().open_turn != 0);
         CHECK(r.host.last->written.back().find("small") != std::string::npos);
 
-        // Queued behind the open turn, a prompt whose record could not be stored is refused and taken back out,
-        // in memory and in the store: nothing is left to be sent later.
-        CHECK(!r.mgr->submit_prompt("s", big).is_ok());
-        CHECK(r.snap().queue.empty());
-        CHECK(r.stored_queue().empty());
+        // Queued behind the open turn the prompts are in the session's own record: the one it could not be stored with
+        // is refused and taken back out, in memory and in the store, so nothing is left to be sent later.
+        int queued = 0;
+        Status st = Status::ok();
+        while (queued < 8 && (st = r.mgr->submit_prompt("s", big)).is_ok()) ++queued;
+        CHECK(queued >= 3 && queued < 5 && st.message().find("max value bytes") != std::string::npos);
+        CHECK(r.snap().queue.size() == static_cast<std::size_t>(queued));
+        CHECK(r.stored_queue().size() == static_cast<std::size_t>(queued));
         CHECK(r.mgr->submit_prompt("s", "after").is_ok());
-        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "after");
+        CHECK(r.snap().queue.back().text == "after");
     }
 
     // Steer escaping: under the cap as text, over it as a line (every quote escaped): refused before it is

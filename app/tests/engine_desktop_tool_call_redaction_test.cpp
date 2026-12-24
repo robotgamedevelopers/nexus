@@ -60,7 +60,7 @@ void require_no_raw_secret_anywhere(engine::UnifiedServerEngine& server,
             require(!bytes_contain(wrec->value, kDummySecret), context);
         }
     }
-    if (const auto drec = server.store().get(drivers::DriverSessionManager::kSessionKind, sid)) {
+    if (const auto drec = drivers::whole_session_record(server.store(), sid)) {
         require(!bytes_contain(drec->value, kDummySecret), context);
     }
 }

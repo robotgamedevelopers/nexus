@@ -1,0 +1,231 @@
+// How a session is kept (session_record.h): a change writes what changed, an old store is moved over, a rollback to an
+// older build loses nothing, and what is broken is set aside and never guessed at. A store in memory, no real time.
+#include "sessions.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+using Item = SessionSnapshot::TranscriptItem;
+
+#define CHECK(expr)                                                                    \
+    do {                                                                               \
+        if (!(expr)) {                                                                 \
+            std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #expr);    \
+            std::exit(1);                                                              \
+        }                                                                              \
+    } while (false)
+
+Item entry(const std::string& text, std::uint64_t turn = 1) {
+    Item i;
+    i.kind = Item::Kind::AiText;
+    i.turn = turn;
+    i.text = text;
+    return i;
+}
+
+struct Bench {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+
+    Bench() { reopen_store(); }
+    void reopen_store() {
+        mgr.reset();
+        store.reset();
+        CHECK(st::Store::open(mem, "record", st::OpenOptions{}, store).is_ok());
+    }
+    void manage() {
+        mgr.reset();
+        CHECK(DriverSessionManager::open(*store, host, "guid", "/srv", mgr).is_ok());
+        mgr->set_admin_authority([](const std::string&) { return true; });
+    }
+    void create() {
+        SessionConfig cfg;
+        cfg.session_id = "7";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/fixture";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    const TranscriptList<Item>& items() const { return mgr->session("7")->transcript; }
+    // A store of a build before this one: the session with its transcript in its record.
+    void old_store(const std::vector<Item>& entries) {
+        SessionSnapshot s;
+        s.config.session_id = "7";
+        s.config.ai_name = "emma";
+        s.config.harness = Harness::Mock;
+        s.config.binary = "/bin/fixture";
+        s.transcript = entries;
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s), st::SchemaVersion{1, 1, 1});
+        }).is_ok());
+    }
+    std::size_t bytes_of_last_commit() const {
+        std::size_t n = 0;
+        for (const auto& h : store->history({}, {}, store->seq() - 1)) n += h.value.size();
+        return n;
+    }
+};
+
+void test_a_change_writes_what_changed() {
+    Bench b;
+    std::vector<Item> many;
+    for (int i = 0; i < 2000; ++i) many.push_back(entry(std::string(500, 'w')));
+    b.old_store(many);
+    b.manage();
+    CHECK(b.items().size() == 2000);
+    CHECK(b.mgr->append_mid_turn_notice("7", "a line").is_ok());
+    const auto one = b.bytes_of_last_commit();
+    CHECK(one < 4000);      // of a megabyte
+    std::uint64_t turn = 0;
+    CHECK(b.mgr->submit_prompt("7", "go on", &turn).is_ok() && b.bytes_of_last_commit() < 4000);
+    proto::Done done;
+    done.turn = turn;
+    done.outcome = proto::Outcome::Ok;
+    b.host.enqueue_stdout_all(proto::encode_driver_message(done));
+    CHECK(b.mgr->poll_session("7", 0, 1000).is_ok() && b.bytes_of_last_commit() < 4000);
+    b.reopen_store();
+    b.manage();
+    CHECK(b.items().size() == 2002 && b.items()[2000].text == "a line" && b.items()[2001].text == "go on");
+}
+
+void test_an_old_store_opens_and_is_moved_over() {
+    Bench b;
+    Item marked = entry("three", 2);
+    marked.kind = Item::Kind::Notice;
+    marked.peer = true;
+    marked.at_ms = 1700000000123u;
+    b.old_store({entry("one"), entry("two \"quoted\"\n"), marked});
+    b.manage();
+    const auto same = [&] {
+        return b.items().size() == 3 && b.items()[0].text == "one" && b.items()[1].text == "two \"quoted\"\n" &&
+               b.items()[2].kind == Item::Kind::Notice && b.items()[2].peer && b.items()[2].turn == 2 &&
+               b.items()[2].at_ms == 1700000000123u;
+    };
+    CHECK(same());
+    CHECK(b.store->list(kTranscriptEntryKind).size() == 3);
+    bool in_record = true;
+    SessionSnapshot head;
+    const auto rec = b.store->get(DriverSessionManager::kSessionKind, "7");
+    CHECK(rec && decode_session_record(st::ByteSpan(rec->value), head, &in_record).is_ok() && !in_record && head.transcript.empty());
+    b.reopen_store();
+    b.manage();
+    CHECK(same());
+    const auto seq = b.store->seq();
+    b.manage();
+    CHECK(b.store->seq() == seq && same());    // moved over once
+}
+
+// A rollback: an older build reads the session with no transcript, adds its own, and this one joins the two.
+void test_an_older_build_in_between() {
+    Bench b;
+    b.manage();
+    b.create();
+    CHECK(b.mgr->append_mid_turn_notice("7", "before").is_ok());
+    b.mgr.reset();
+    SessionSnapshot old;
+    const auto rec = b.store->get(DriverSessionManager::kSessionKind, "7");
+    CHECK(rec && decode_session_record(st::ByteSpan(rec->value), old).is_ok() && old.transcript.empty());
+    CHECK(old.config.ai_name == "emma" && old.global_id == "guid.7");
+    b.old_store({entry("during")});
+    b.manage();
+    CHECK(b.items().size() == 2 && b.items()[0].text == "before" && b.items()[1].text == "during");
+    b.manage();
+    CHECK(b.items().size() == 2);
+}
+
+void test_a_fresh_conversation_and_a_failed_write() {
+    Bench b;
+    b.manage();
+    b.create();
+    for (int i = 0; i < 5; ++i) CHECK(b.mgr->append_mid_turn_notice("7", "line " + std::to_string(i)).is_ok());
+    CHECK(b.mgr->clear_session_context("7").is_ok() && b.items().empty());
+    CHECK(b.store->list(kTranscriptEntryKind).empty());
+    CHECK(b.mgr->append_mid_turn_notice("7", "anew").is_ok());
+    b.reopen_store();
+    b.manage();
+    CHECK(b.items().size() == 1 && b.items()[0].text == "anew");
+}
+
+void test_what_is_broken_is_set_aside() {
+    Bench b;
+    b.manage();
+    b.create();
+    for (int i = 0; i < 3; ++i) CHECK(b.mgr->append_mid_turn_notice("7", "line").is_ok());
+    b.mgr.reset();
+    const auto entries = b.store->list(kTranscriptEntryKind);
+    CHECK(entries.size() == 3);
+    CHECK(b.store->transact([&](st::Transaction& tx) { return tx.erase(kTranscriptEntryKind, entries[1].key); }).is_ok());
+    b.manage();
+    CHECK(b.mgr->session("7") == nullptr && b.mgr->corrupt_sessions().size() == 1);
+    CHECK(b.mgr->corrupt_sessions()[0].error.find("2 of 3 entries") != std::string::npos);
+    CHECK(b.store->list(kTranscriptEntryKind).size() == 2);     // kept, for whoever mends it
+    b.manage();
+    CHECK(b.store->list(kTranscriptEntryKind).size() == 2);
+    // A session made anew under the id is not mixed up with it.
+    b.create();
+    CHECK(b.mgr->append_mid_turn_notice("7", "anew").is_ok());
+    b.manage();
+    CHECK(b.items().size() == 1 && b.items()[0].text == "anew");
+}
+
+void test_nobodys_entries_go() {
+    Bench b;
+    b.manage();
+    b.create();
+    CHECK(b.mgr->append_mid_turn_notice("7", "line").is_ok());
+    const std::string mine = b.store->list(kTranscriptEntryKind)[0].key;
+    b.mgr.reset();
+    CHECK(b.store->transact([&](st::Transaction& tx) {
+        const st::Bytes junk{'{', '}'};
+        for (const char* key : {"7/0000000000000009/0000000000000001", "9/0000000000000001/0000000000000001"}) {
+            if (Status s = tx.put(kTranscriptEntryKind, key, junk); !s.is_ok()) return s;
+        }
+        return tx.put(kTranscriptEntryKind, mine.substr(0, mine.size() - 1) + "8", junk);     // past the count
+    }).is_ok());
+    b.manage();
+    const auto left = b.store->list(kTranscriptEntryKind);
+    CHECK(left.size() == 1 && left[0].key == mine && b.items().size() == 1);
+}
+
+void test_the_list() {
+    TranscriptList<Item> a{entry("1"), entry("2"), entry("3")};
+    CHECK(a.same() == 0 && a.stored_as() == 0);
+    a.stored(9);
+    a.push_back(entry("4"));
+    CHECK(a.same() == 3 && a.stored_as() == 9);
+    a.append_text(1, "b");
+    CHECK(a.same() == 1 && a[1].text == "2b");
+    a.stored(10);
+    a.insert(a.begin() + 2, entry("x"));
+    CHECK(a.same() == 2 && a.size() == 5);
+    a.stored(11);
+    TranscriptList<Item> copy = a;
+    TranscriptList<Item> moved = std::move(a);
+    CHECK(moved.same() == 5 && copy.stored_as() == 11 && a.empty() && a.same() == 0 && a.stored_as() == 0);
+    moved.resize(1);
+    moved.push_back(entry("y"));
+    CHECK(moved.same() == 1 && copy.same() == 5);
+}
+
+}  // namespace
+
+int main() {
+    test_the_list();
+    test_a_change_writes_what_changed();
+    test_an_old_store_opens_and_is_moved_over();
+    test_an_older_build_in_between();
+    test_a_fresh_conversation_and_a_failed_write();
+    test_what_is_broken_is_set_aside();
+    test_nobodys_entries_go();
+    std::puts("session record: ok");
+    return 0;
+}

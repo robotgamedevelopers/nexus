@@ -133,10 +133,10 @@ void test_release_drains() {
     CHECK(s->queue.empty());
 
     // The record the manager keeps says the same.
-    st::Record rec;
-    CHECK(store->get_into(std::string(DriverSessionManager::kSessionKind), "7", rec));
+    const auto rec = whole_session_record(*store, "7");
+    CHECK(rec.has_value());
     SessionSnapshot stored;
-    CHECK(decode_session_record(st::ByteSpan(rec.value), stored).is_ok());
+    CHECK(decode_session_record(st::ByteSpan(rec->value), stored).is_ok());
     CHECK(stored.queue.empty() && user_items(stored, kHeld) == 1 && user_items(stored, kPerson) == 1);
     std::printf("  PASS test_release_drains\n");
 }
