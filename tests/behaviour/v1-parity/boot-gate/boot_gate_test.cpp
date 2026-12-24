@@ -612,11 +612,6 @@ void load_replay_dropped(Harness h) {
 
 int main() {
     v1p::card("v1_parity_boot_gate");
-    // The cases v2 fails today (row 2.3), measured with parity on at the merge of v2 0370a6652. Exact: a case that
-    // starts to pass must come off, and a new failing case must be named here.
-    v1p::expected_fail({
-        {"load-replay-dropped/muse", "Muse loads with session/start, not session/resume with excludeItems"},
-    });
     const Harness gated[] = {Harness::Grok, Harness::Antigravity, Harness::Muse, Harness::Codex};
     for (Harness h : gated) prompt_waits_for_id(h);
     claude_does_not_wait();

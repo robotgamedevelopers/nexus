@@ -542,6 +542,12 @@ void startup_text_handed_over() {
             doc.get_u64("id").has_value()) {
             return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":{}}"};
         }
+        // The open is answered too: Grok, Antigravity and Muse are given their first prompt only then (row 2.3).
+        const std::string method = doc.get_str("method").value_or("");
+        if ((method == "session/new" || method == "session/start") && doc.get_u64("id").has_value()) {
+            return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) +
+                    ",\"result\":{\"sessionId\":\"fixture-sid\",\"session\":{\"sessionId\":\"fixture-sid\"}}}"};
+        }
         return {};
     });
     bus::ManualClock clock;

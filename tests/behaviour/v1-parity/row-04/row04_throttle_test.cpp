@@ -13,6 +13,7 @@
 #include "../common/v1_check.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -124,7 +125,11 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
     cfg.binary = std::string("/bin/") + std::string(harness_name(h));
     // v2 starts Grok and Antigravity only with an isolated account home (app/drivers/wall_spec.cpp); synthetic.
     if (h == Harness::Grok || h == Harness::Antigravity) {
-        cfg.account_home = dir + "/account";
+        // Its room is written there at each start (app/drivers/rooms.h), inside the test's own directory.
+        const auto home = std::filesystem::current_path() / ".row04-accounts" / std::string(harness_name(h));
+        std::filesystem::create_directories(home);
+        std::filesystem::permissions(home, std::filesystem::perms::owner_all);
+        cfg.account_home = home.string();
         cfg.include_project_tools = false;
     }
     SETUP(mgr->create_or_update_session(cfg).is_ok(), name + ": session not created");
