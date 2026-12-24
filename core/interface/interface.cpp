@@ -521,8 +521,7 @@ Status Session::validate_recv(const Message& m) {
 }
 
 Status Session::encode_frame(const Message& message, std::vector<std::uint8_t>& out) const {
-    if (Status s = encode_message(message, limits_.max_frame_bytes, out,
-                                  message.kind == MessageKind::hello || message.kind == MessageKind::hello_reply ? kInterfaceMinor : agreed_minor()); !s.ok()) return s;
+    if (Status s = encode_message(message, limits_.max_frame_bytes, out); !s.ok()) return s;
     std::uint8_t header[kHeaderBytes] = {kMagic0, kMagic1, static_cast<std::uint8_t>(message.handle.valid() ? kFlagHandle : 0), 0};
     write_u32(header + 4, static_cast<std::uint32_t>(out.size()));
     out.insert(out.begin(), header, header + kHeaderBytes);
