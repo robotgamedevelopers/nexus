@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../store/store.h"
+#include "claude_child_runs.h"
 #include "json.h"
 #include "meter.h"
 #include "protocol.h"
@@ -233,6 +234,8 @@ private:
     void record_child_start(const std::string& id, std::string_view label,
                             std::string_view model = {}, std::string_view effort = {});
     bool record_child_end(const std::string& id);
+    // Each active Claude child's {model, effort} again from claude_runs_; true when one changed.
+    bool refresh_claude_child_runs();
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
     void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
                          std::vector<proto::DriverMessage>& events_out);
@@ -279,6 +282,7 @@ private:
     bool claude_own_result_held_ = false;                    // the held own turn has ended (its result is held)
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
+    ClaudeChildRuns claude_runs_;                            // each Claude child's model, effort and label
     // Every task_started tool_use_id, including background. parent_tool_use_id on a
     // sub-agent message is the tool id; the child key is the task id after task_started.
     std::map<std::string, std::string> claude_tool_to_task_;

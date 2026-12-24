@@ -85,6 +85,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Each child agent's label, model and effort, per harness, and the rows `who` reads (child_rows.h).
+    add_executable(app_drivers_child_agents_test child_agents_test.cpp)
+    target_link_libraries(app_drivers_child_agents_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_child_agents_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_child_agents COMMAND app_drivers_child_agents_test)
+    set_tests_properties(app_drivers_child_agents PROPERTIES LABELS unit TIMEOUT 60)
+
     # Requests from the agent are answered (swap row 2.4): permission and approval by v1.0.80's policy, anything else
     # refused at once, for each of the five harnesses, through the adapter and through the session manager.
     add_executable(app_drivers_agent_requests_test agent_requests_test.cpp)
