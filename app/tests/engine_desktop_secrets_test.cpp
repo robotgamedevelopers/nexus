@@ -357,7 +357,7 @@ void enter_signs_in(const std::string& repo_root) {
     typed(desktop.window(), "carry on");
     key(desktop.window(), 13);
     require(desktop.pump_until([&] { return pages.size() == 1; }), "Enter opens the page");
-    require(pages[0].find("login_hint=pat%40example.com") != std::string::npos, "asked for by its email, beside the other account");
+    require(pages[0].find("?email=pat%40example.com&selectAccount=true") != std::string::npos, "asked for by its email, beside the other account");
     require(desktop.shell().draft_for_session(alpha.session_id).text == "carry on", "what is typed stays");
     require(server.drivers().session(sid)->next_turn == turns && server.drivers().session(sid)->queue.empty(), "and nothing was sent");
     require(started.size() == 1, "one sign-in");
@@ -366,10 +366,9 @@ void enter_signs_in(const std::string& repo_root) {
     hub.sign_in_code_wanted("acct-alpha", started[0]);
     auto& secrets = *desktop.window().secrets();
     using AskKind = engine::WindowSecrets::AskKind;
-    if (desktop.pump_until([&] { return secrets.ask() && secrets.ask()->kind == AskKind::Code; })) {
-        require(secrets.answer(*secrets.ask(), signin::SecretValue("fakeCode-123456#state")), "the code is sent");
-        desktop.pump();
-    }
+    require(desktop.pump_until([&] { return secrets.ask() && secrets.ask()->kind == AskKind::Code; }), "the code is asked for");
+    require(secrets.answer(*secrets.ask(), signin::SecretValue("fakeCode-123456#state")), "the code is sent");
+    desktop.pump();
     hub.sign_in_exited("acct-alpha", started[0], "it exited 1");
     require(desktop.pump_until([&] { return secrets.facts_json().find("\"holder\":\"none\"") != std::string::npos; }), "offered anew");
     require(secrets.facts_json().find("code-not-finished") != std::string::npos, "the code was not enough");
