@@ -156,7 +156,6 @@ foreach(seed 1 2 3)
 endforeach()
 app_sync_tlc(app_sync_upload_trace_faulty AppUploadTrace AppUploadTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY twice)
-<<<<<<< HEAD
 
 # Row 3.7, the transcript's append-only layout and its record-by-record sync (AppTranscript.tla):
 # capacity 3, two transactions, both views; each reversed witness refused by its invariant; the
@@ -202,7 +201,6 @@ endforeach()
 app_sync_tlc(app_transcript_growth_trace_faulty AppTranscriptGrowthTrace AppTranscriptGrowthTrace.cfg invariant
              PROPERTY Matches NODEADLOCK WALK app_transcript_growth_walk DATA AppTranscriptGrowthTraceData SEED 1
              STEPS 1 FAULTY extra)
-=======
+
 app_sync_tlc(app_sync_upload_trace_faulty_by_id AppUploadTrace AppUploadTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY byid)
->>>>>>> gh/rowan/v2-port-f
