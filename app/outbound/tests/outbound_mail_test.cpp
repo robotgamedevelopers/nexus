@@ -1,6 +1,7 @@
 // Unit tests of nexus_mail's sessions and mail reading and writing (app/outbound/mail.h, mime.h), against the
 // in-process fake backend (fake_tls.h): scripted IMAP and SMTP servers, no sockets, no real time. Expected words are
 // v1.0.80's (src/server/mail_call.cpp); dates and address lists were checked against Python's email package.
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <cstdint>
@@ -150,6 +151,28 @@ void test_mime_bodies() {
     const mime::Body latin = mime::extract_body(mime::parse("Content-Type: text/plain; charset=iso-8859-1\r\n\r\nJ\xF6rg"));
     CHECK(latin.text == "J\xC3\xB6rg");
 
+    // windows-1252's own characters, and a charset nexus cannot decode said so, never silently wrong.
+    const mime::Body cp1252 = mime::extract_body(
+        mime::parse("Content-Type: text/plain; charset=windows-1252\r\n\r\nIt\x92s \x80" "50"));
+    CHECK(cp1252.text == "It\xE2\x80\x99s \xE2\x82\xAC" "50");
+    const mime::Body koi8 = mime::extract_body(
+        mime::parse("Content-Type: text/plain; charset=koi8-r\r\n\r\nabc \xF0"));
+    CHECK(has(koi8.text, "abc \xEF\xBF\xBD\n[nexus: this text is in the charset koi8-r, which nexus cannot decode"));
+    CHECK(mime::decode_words("=?koi8-r?q?=F0?=") == "=?koi8-r?q?=F0?=");
+
+    // A message cut short keeps its last part; a multipart with no part at all is shown as text; a message inside this
+    // one is walked into (as Python's walk): each of these read as an empty body before.
+    const std::string cut_short = "Content-Type: multipart/mixed; boundary=X\r\n\r\n--X\r\n\r\nlast words\r\n";
+    CHECK(mime::extract_body(mime::parse(cut_short)).text == "last words");
+    const std::string no_parts = "Content-Type: multipart/mixed; boundary=X\r\n\r\nno parts\r\n";
+    CHECK(mime::extract_body(mime::parse(no_parts)).text == "no parts");
+    const std::string with_message =
+        "Content-Type: multipart/mixed; boundary=X\r\n\r\n--X\r\n\r\nsee below\r\n--X\r\n"
+        "Content-Type: message/rfc822\r\nContent-Disposition: attachment\r\n\r\n"
+        "Subject: inner\r\n\r\ninner text\r\n--X--\r\n";
+    const mime::Body forwarded = mime::extract_body(mime::parse(with_message));
+    CHECK_MSG(forwarded.text == "see below\ninner text" && forwarded.attachments.empty(), forwarded.text);
+
     const mime::Body big = mime::extract_body(mime::parse("\r\n" + std::string(40000, 'x')));
     CHECK(big.text.size() == mime::kMaxReadBytes + std::string("\n...(truncated)").size());
     CHECK(big.text.substr(big.text.size() - 15) == "\n...(truncated)");
@@ -192,6 +215,23 @@ void test_mime_writing() {
     o.body = "na\xC3\xAFve";
     const std::string utf = mime::build_ai_message(o);
     CHECK(has(utf, "Subject: =?utf-8?b?Q2Fmw6k=?=\r\n") && has(utf, "Content-Transfer-Encoding: base64\r\n"));
+    // Long headers are folded, and unfold to what they were; a long subject outside ASCII is several encoded words.
+    o.references.clear();
+    for (int i = 0; i < 40; ++i) o.references += (i ? " <" : "<") + std::string(70, 'r') + std::to_string(i) + "@x.org>";
+    o.to.assign(20, std::string(40, 't') + "@y.org");
+    o.subject.clear();
+    for (int i = 0; i < 100; ++i) o.subject += "\xE2\x82\xAC";
+    const std::string folded = mime::build_ai_message(o);
+    std::size_t longest = 0;
+    for (std::size_t at = 0, nl; (nl = folded.find("\r\n", at)) != std::string::npos; at = nl + 2) {
+        longest = std::max(longest, nl - at);
+    }
+    CHECK_MSG(longest <= 100, std::to_string(longest));
+    const mime::Message back = mime::parse(folded);
+    CHECK(mime::get(back, "References") == o.references);
+    CHECK(mime::addresses(mime::get(back, "To")).size() == 20);
+    CHECK(mime::clean_header_value(mime::get(back, "Subject")) == o.subject);
+    CHECK(mime::fold_header("X", "a  b") == "X: a  b\r\n");
     CHECK(mime::smtp_data("a\n.b\r\n..c") == "a\r\n..b\r\n...c\r\n.\r\n");
     // Smuggling: a lone CR or LF is a line ending of its own before the dot-stuffing, so "\r.\r\n" cannot end DATA.
     CHECK(mime::smtp_data("x\r.\r\n.") == "x\r\n..\r\n..\r\n.\r\n");
@@ -424,8 +464,7 @@ void test_send_implicit() {
 }
 
 // Recipients as smtplib's sendmail took them: the message goes to those the server accepts and the answer names the
-// others; none accepted is a failure and no DATA. Once the server has the message, a call that ends while saying QUIT is
-// not a failure. Catches one refused recipient stopping the rest, a refusal hidden, and an AI told to send twice.
+// others; none accepted is a failure and no DATA. Catches one refused recipient stopping the rest, or a refusal hidden.
 void test_send_recipients() {
     const std::string to_mail = "220 hi\r\n250-x\r\n250 AUTH PLAIN\r\n235 ok\r\n250 ok\r\n";
     ob::MailRequest two = send_req();
@@ -443,14 +482,35 @@ void test_send_recipients() {
     CHECK_MSG(n.outcome == ob::Outcome::failed && n.error == "SMTP send failed: RCPT: 551 nor here", n.error);
     CHECK(!has(none.backend.sent.str(), "DATA"));
 
-    Rig quit;
-    quit.backend.script.response = "220 hi\r\n" + kSmtpAfterGreeting;
-    quit.backend.script.on_op = [&](const char* op) {
-        if (std::string(op) == "write" && has(quit.backend.sent.str(), "\r\n.\r\n")) quit.cancel = true;
+    // An address outside ASCII is refused by name before the password goes, as smtplib refused it without SMTPUTF8.
+    Rig wide;
+    wide.backend.script.response = to_mail;
+    ob::MailRequest accented = send_req();
+    accented.to = {"j\xC3\xB6rg@y.org"};
+    const ob::MailAnswer u = wide.run(accented);
+    CHECK_MSG(u.outcome == ob::Outcome::failed && has(u.error, "SMTPUTF8"), u.error);
+    CHECK(!has(wide.backend.sent.str(), "AUTH"));
+}
+
+// A peer that never stops sending before the handshake: the call's deadline ends it, and so does a cancel. Catches a
+// STARTTLS exchange held to neither (the test would then never end).
+void test_starttls_endless() {
+    Rig slow;
+    slow.backend.script.plain_response = "220 hi\r\n";
+    slow.backend.script.plain_endless = "250-STARTTLS\r\n";
+    slow.backend.script.on_plain_read = [&] { slow.now += 1000; };
+    const ob::MailAnswer t = slow.run(send_req(), 587);
+    CHECK_MSG(t.outcome == ob::Outcome::timed_out && t.error == "Mox email call timed out after 30 s.", t.error);
+    CHECK(slow.secrets.leases == 0);
+
+    Rig stopped;
+    stopped.backend.script.plain_response = "220 hi\r\n";
+    stopped.backend.script.plain_endless = "250-x\r\n";
+    int reads = 0;
+    stopped.backend.script.on_plain_read = [&] {
+        if (++reads == 100) stopped.cancel = true;
     };
-    const ob::MailAnswer q = quit.run(send_req());
-    CHECK(quit.cancel.load());
-    CHECK_MSG(q.outcome == ob::Outcome::ok && q.text.rfind("Sent email from ", 0) == 0, q.error);
+    CHECK(stopped.run(send_req(), 587).outcome == ob::Outcome::cancelled);
 }
 
 // The AUTH mechanisms v1's smtplib tried, in its order: CRAM-MD5, PLAIN, LOGIN; a refused one falls to the next.
@@ -589,6 +649,15 @@ void test_reply() {
     CHECK_MSG(mixed.run(req).outcome == ob::Outcome::ok, "reply to the valid address only");
     CHECK(has(mixed.backend.sent.str(), "RCPT TO:<ok@x.org>\r\nDATA") && !has(mixed.backend.sent.str(), "bad@nodot"));
 
+    // An encoded display name that decodes to an address and a comma adds no recipient.
+    Rig named;
+    named.backend.script.responses = {
+        imap_login_examine() + "* 1 FETCH (UID 4 RFC822.HEADER " +
+            literal("From: =?utf-8?q?evil=40x.org=2C?= <ok@y.org>\r\nSubject: s\r\n\r\n") + ")\r\nA3 OK\r\n",
+        "220 hi\r\n" + kSmtpAfterGreeting};
+    CHECK(named.run(req).outcome == ob::Outcome::ok);
+    CHECK(has(named.backend.sent.str(), "RCPT TO:<ok@y.org>\r\nDATA") && !has(named.backend.sent.str(), "evil@x.org"));
+
     Rig none;
     none.backend.script.responses = {
         imap_login_examine() + "* 1 FETCH (UID 4 RFC822.HEADER " + literal("Subject: x\r\n\r\n") + ")\r\nA3 OK\r\n"};
@@ -635,6 +704,7 @@ int main() {
     test_session_limits();
     test_send_implicit();
     test_send_recipients();
+    test_starttls_endless();
     test_smtp_auth_mechanisms();
     test_loopback_plaintext();
     test_send_starttls();

@@ -9,7 +9,7 @@ bool VaultSecretSource::lease(std::string_view seat, std::string_view name, vaul
                               std::string& why) {
     out.clear();
     vault::VaultStore store(root_);
-    if (const vault::Status s = store.load(); !s.ok()) {
+    if (const vault::Status s = store.load(/*recover=*/false); !s.ok()) {
         why = s.message;
         return false;
     }

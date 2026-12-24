@@ -93,7 +93,7 @@ Cert make_cert(const std::string& name) {
     X509_set_issuer_name(x, subject);
     X509V3_CTX ctx;
     X509V3_set_ctx(&ctx, x, x, nullptr, nullptr, 0);
-    const std::string san = "DNS:" + name;
+    const std::string san = (name == "127.0.0.1" ? "IP:" : "DNS:") + name;
     for (const auto& [nid, value] : {std::pair<int, std::string>{NID_subject_alt_name, san},
                                      std::pair<int, std::string>{NID_basic_constraints, "critical,CA:TRUE"}}) {
         X509_EXTENSION* ext = X509V3_EXT_conf_nid(nullptr, &ctx, nid, value.c_str());
@@ -220,11 +220,12 @@ public:
     }
 };
 
-ob::HttpsAnswer call(ob::TlsBackend& backend, std::uint16_t port, bool with_credential) {
+ob::HttpsAnswer call(ob::TlsBackend& backend, std::uint16_t port, bool with_credential,
+                     const std::string& host = "localhost") {
     OneSecret secrets;
     ob::HttpsClient client(backend, &secrets, steady_ms);
     ob::HttpsCall c;
-    c.url = "https://localhost:" + std::to_string(port) + "/x";
+    c.url = "https://" + host + ":" + std::to_string(port) + "/x";
     c.timeout_ms = 10000;
     if (with_credential) {
         ob::Credential cred;
@@ -259,6 +260,19 @@ int main() {
         CHECK(a.tls.kex == "X25519MLKEM768" && a.tls.tls_version == "TLSv1.3" && a.tls.peer_verified);
         CHECK(a.tls.verified_name == "localhost");
         CHECK(a.tls.cipher == "TLS_AES_256_GCM_SHA384" || a.tls.cipher == "TLS_CHACHA20_POLY1305_SHA256");
+    }
+    // An address, verified by the certificate's IP entry: OpenSSL reports no peer name for one (nor the host for a
+    // wildcard), so this catches the name checked against the certificate's own entry instead of the host verified.
+    {
+        const Cert address = make_cert("127.0.0.1");
+        std::string awhy;
+        auto trusting = ob::make_test_tls_backend(address.cert_pem, awhy);
+        CHECK_MSG(trusting != nullptr, awhy);
+        if (trusting) {
+            Server s(address, "X25519MLKEM768", false);
+            const ob::HttpsAnswer a = call(*trusting, s.port(), false, "127.0.0.1");
+            CHECK_MSG(a.outcome == ob::Outcome::ok && a.tls.verified_name == "127.0.0.1", a.error);
+        }
     }
     {
         Server s(local, "X25519", false);

@@ -399,11 +399,14 @@ private:
 
 struct Reply {
     int code = 0;
-    std::vector<std::string> lines;  // the text of each line, after the code
+    std::vector<std::string> lines;  // the text of each line, after the code (the last alone, when not keeping them)
+    bool starttls = false;           // a line offered STARTTLS
 };
 
+// Before the handshake the peer is anyone on the path, so the lines are not kept (`keep` false): a reply without end
+// then costs no memory, and the call's deadline ends it.
 template <typename ReadLine>
-std::optional<Stop> read_reply(ReadLine&& read_line, Reply& reply) {
+std::optional<Stop> read_reply(ReadLine&& read_line, Reply& reply, bool keep = true) {
     reply = Reply{};
     for (;;) {
         std::string line;
@@ -413,7 +416,10 @@ std::optional<Stop> read_reply(ReadLine&& read_line, Reply& reply) {
             return Stop{Outcome::failed, "SMTP send failed: malformed reply " + clean_one_line(line)};
         }
         reply.code = (line[0] - '0') * 100 + (line[1] - '0') * 10 + (line[2] - '0');
+        if (!keep) reply.lines.clear();
         reply.lines.push_back(line.size() > 4 ? line.substr(4) : std::string());
+        const std::string word = lower(std::string_view(reply.lines.back()).substr(0, 9));
+        reply.starttls = reply.starttls || word == "starttls" || word == "starttls ";
         if (line.size() < 4 || line[3] != '-') return std::nullopt;
     }
 }
@@ -470,14 +476,14 @@ BeforeTls starttls(const std::string& helo) {
             return true;
         };
         Reply reply;
-        if (auto stop = read_reply(read_line, reply)) { why = stop->why; return false; }
+        if (auto stop = read_reply(read_line, reply, false)) { why = stop->why; return false; }
         if (reply.code != 220) { why = "SMTP send failed: " + reply_words(reply); return false; }
         if (!say("EHLO " + helo + "\r\n")) { why = "SMTP send failed: could not send EHLO"; return false; }
-        if (auto stop = read_reply(read_line, reply)) { why = stop->why; return false; }
+        if (auto stop = read_reply(read_line, reply, false)) { why = stop->why; return false; }
         if (reply.code != 250) { why = "SMTP send failed: EHLO: " + reply_words(reply); return false; }
-        if (!offers(reply, "STARTTLS")) { why = "SMTP send failed: the server does not offer STARTTLS"; return false; }
+        if (!reply.starttls) { why = "SMTP send failed: the server does not offer STARTTLS"; return false; }
         if (!say("STARTTLS\r\n")) { why = "SMTP send failed: could not send STARTTLS"; return false; }
-        if (auto stop = read_reply(read_line, reply)) { why = stop->why; return false; }
+        if (auto stop = read_reply(read_line, reply, false)) { why = stop->why; return false; }
         if (reply.code != 220) { why = "SMTP send failed: STARTTLS: " + reply_words(reply); return false; }
         if (!in.empty()) { why = "SMTP send failed: bytes after STARTTLS's answer"; return false; }
         return true;
@@ -512,6 +518,15 @@ public:
             if (reply.code != 220) return Stop{Outcome::failed, "SMTP send failed: " + reply_words(reply)};
         }
         if (auto stop = exchange("EHLO " + helo, 250, reply)) return stop;
+        // As smtplib: an address outside ASCII needs SMTPUTF8, which this client does not speak.
+        for (const std::string& r : to) {
+            for (const char c : r) {
+                if (static_cast<unsigned char>(c) >= 0x80u) {
+                    return Stop{Outcome::failed, "SMTP send failed: One or more delivery addresses require "
+                                                 "internationalized delivery support (SMTPUTF8), which is not supported"};
+                }
+            }
+        }
         if (auto stop = login(reply)) return stop;
         if (auto stop = exchange("MAIL FROM:<" + account_.address + ">", 250, reply)) return stop;
         // As smtplib's sendmail: the message goes to every recipient the server takes, and fails when it takes none.
@@ -536,8 +551,8 @@ public:
         }
         if (auto stop = read_reply(read_line, reply)) return failed(*stop);
         if (reply.code != 250) return Stop{Outcome::failed, "SMTP send failed: DATA: " + reply_words(reply)};
-        // The server has the message: nothing after this makes the call a failure, or the AI would send it twice.
-        (void)send_text(conn_, "QUIT\r\n");
+        // QUIT, as smtplib's close: a failure to say it is no failure of the call.
+        if (auto stop = send_text(conn_, "QUIT\r\n"); stop && stop->outcome != Outcome::failed) return stop;
         return std::nullopt;
     }
 
@@ -645,13 +660,15 @@ private:
 
     // CRAM-MD5: no initial response; to each 334 challenge, base64(address + " " + hex(HMAC-MD5(password, challenge))).
     std::optional<Stop> cram_md5(Reply& reply) {
-        if (auto stop = exchange_raw("AUTH CRAM-MD5", reply)) return stop;
         const vault::SecretBytes& password = conn_.secret();
         for (std::size_t i = 0; i < password.size(); ++i) {
-            if (password.data()[i] >= 0x80u) {  // smtplib encodes the password as ASCII, or fails this mechanism
+            // smtplib encodes the password as ASCII, or fails this mechanism; said before the exchange starts, so the
+            // next mechanism's line is not taken for an answer to this one's challenge.
+            if (password.data()[i] >= 0x80u) {
                 return Stop{Outcome::failed, "SMTP send failed: AUTH CRAM-MD5: the credential is not ASCII"};
             }
         }
+        if (auto stop = exchange_raw("AUTH CRAM-MD5", reply)) return stop;
         for (int round = 0; reply.code == 334 && round < 5; ++round) {
             const std::string challenge = mime_unb64(reply.lines.empty() ? std::string() : reply.lines.back());
             const std::string answer = mime_b64(account_.address + " " + hmac_md5_hex(password, challenge));
@@ -982,8 +999,8 @@ MailAnswer MailClient::run_sessions(const std::string& ai, const MailAccount& ac
         out.to = req.to;
         if (out.to.empty()) {
             const std::string reply_to = mime::get(orig, "Reply-To");
-            for (const std::string& addr :
-                 mime::addresses(mime::decode_words(reply_to.empty() ? mime::get(orig, "From") : reply_to))) {
+            // Split as it was written, never decoded first: an encoded display name may hold a comma and an address.
+            for (const std::string& addr : mime::addresses(reply_to.empty() ? mime::get(orig, "From") : reply_to)) {
                 if (valid_recipient(addr)) out.to.push_back(addr);  // what a reply goes to is checked as `to` is
             }
             if (out.to.empty()) {

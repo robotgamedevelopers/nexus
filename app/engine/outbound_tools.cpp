@@ -100,6 +100,10 @@ broker::BrokerInfraResult result(bool ok, bool refused, std::string text, const 
     return r;
 }
 
+// The coordinator's deadline is this much later than the mail call's own, which ends every wait but a host lookup: a
+// call that runs out of time then says so in v1's words, and the coordinator ends only one that does not end itself.
+constexpr std::uint64_t kDeadlineSlackMs = 2000;
+
 // A plan whose work answers at once: a refusal decided on the loop, delivered as every answer is.
 AsyncMcpToolPlan answer_now(broker::BrokerInfraResult r) {
     AsyncMcpToolPlan plan;
@@ -342,11 +346,14 @@ std::optional<AsyncMcpToolPlan> plan_outbound_tool(const std::shared_ptr<Outboun
                                  req.action, account.address, caller));
     }
     AsyncMcpToolPlan plan;
-    plan.timeout_ms = tools->mail->timeout_ms();
+    plan.timeout_ms = tools->mail->timeout_ms() + kDeadlineSlackMs;
     plan.work = [tools, ai = caller.ai_name, account, req, caller](const std::atomic<bool>& cancel) {
         const outbound::MailAnswer a = tools->mail->run(ai, account, req, cancel);
-        if (a.outcome == outbound::Outcome::ok) return result(true, false, a.text, req.action, account.address, caller);
-        return result(false, a.outcome == outbound::Outcome::refused, a.error, req.action, account.address, caller);
+        const bool ok = a.outcome == outbound::Outcome::ok;
+        broker::BrokerInfraResult r = result(ok, a.outcome == outbound::Outcome::refused, ok ? a.text : a.error,
+                                             req.action, account.address, caller);
+        r.key_names = {account.secret_name};  // for the audit: the credential's name, never its value
+        return r;
     };
     return plan;
 }

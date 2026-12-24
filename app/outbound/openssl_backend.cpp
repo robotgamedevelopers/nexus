@@ -4,8 +4,8 @@
 //
 // A connection offers only the hybrid post-quantum groups (SSL_CTX_set1_groups_list) and TLS 1.3 with 256-bit suites
 // (SSL_CTX_set_ciphersuites), verifies the peer's chain against the system's roots and that it names the host
-// (SSL_set1_host); it reports the group it negotiated (SSL_get0_group_name) and the name it verified
-// (SSL_get0_peername), and Connection checks both. Sockets are non-blocking; every wait is a poll bounded by the call's
+// (SSL_set1_host); it reports the group it negotiated (SSL_get0_group_name) and the host it verified
+// the peer for, and Connection checks both. Sockets are non-blocking; every wait is a poll bounded by the call's
 // deadline and broken into short slices to see the cancel flag. This runs on a job's worker, never the engine's loop.
 //
 // macOS and Windows roots (SecTrust, CertGetCertificateChain from the verify callback) are not built yet: on those
@@ -19,7 +19,9 @@
 #include <chrono>
 #include <cstring>
 #include <string>
+#include <utility>
 
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -190,7 +192,8 @@ private:
 
 class OpensslStream final : public TlsStream {
 public:
-    OpensslStream(int fd, SSL* ssl, std::uint64_t end) : fd_(fd), ssl_(ssl), end_(end) {}
+    OpensslStream(int fd, SSL* ssl, std::uint64_t end, std::string host)
+        : fd_(fd), ssl_(ssl), end_(end), host_(std::move(host)) {}
     ~OpensslStream() override {
         SSL_shutdown(ssl_);  // our close_notify, without waiting for the peer's
         SSL_free(ssl_);
@@ -207,8 +210,9 @@ public:
         X509* peer = SSL_get1_peer_certificate(ssl_);
         info.peer_verified = peer != nullptr && SSL_get_verify_result(ssl_) == X509_V_OK;
         if (peer != nullptr) X509_free(peer);
-        const char* name = SSL_get0_peername(ssl_);
-        info.verified_name = info.peer_verified && name != nullptr ? name : "";
+        // The verification above includes the name (SSL_set1_host), so what it verified the peer for is the host dialled.
+        // Not SSL_get0_peername: that is the certificate's own entry, a wildcard, or none for an IP address.
+        info.verified_name = info.peer_verified ? host_ : "";
         return info;
     }
 
@@ -250,6 +254,7 @@ private:
     int fd_;
     SSL* ssl_;
     std::uint64_t end_;
+    std::string host_;
 };
 
 class OpensslBackend final : public TlsBackend {
@@ -310,8 +315,13 @@ public:
             }
         }
         SSL* ssl = SSL_new(ctx_);
+        // SSL_set1_host takes an IP address as one, matched with the certificate's IP entries; SNI names no address
+        // (RFC 6066 3).
+        in6_addr address;
+        const bool is_ip = ::inet_pton(AF_INET, dial.host.c_str(), &address) == 1 ||
+                           ::inet_pton(AF_INET6, dial.host.c_str(), &address) == 1;
         if (ssl == nullptr || SSL_set_fd(ssl, fd) != 1 || SSL_set1_host(ssl, dial.host.c_str()) != 1 ||
-            SSL_set_tlsext_host_name(ssl, dial.host.c_str()) != 1) {
+            (!is_ip && SSL_set_tlsext_host_name(ssl, dial.host.c_str()) != 1)) {
             why = last_ssl_error();
             if (ssl != nullptr) SSL_free(ssl);
             ::close(fd);
@@ -333,7 +343,7 @@ public:
                 return nullptr;
             }
         }
-        return std::make_unique<OpensslStream>(fd, ssl, b.end_ms);
+        return std::make_unique<OpensslStream>(fd, ssl, b.end_ms, dial.host);
     }
 
     std::unique_ptr<TlsStream> connect_plain(const TlsDial& dial, std::string& why) override {

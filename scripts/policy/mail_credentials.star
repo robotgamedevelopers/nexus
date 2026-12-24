@@ -41,14 +41,15 @@ def _parse(file):
     if err:
         return None, err
     d = c["default"]
-    if type(d) == "dict":
-        if "discord" in d:
-            return None, (where("default.discord") +
-                          " is not allowed; every AI must have its own Discord bot account in ais.<ai>.discord")
-        if "mail" in d:
-            return None, where("default.mail") + " is not allowed: each AI must have its own Mox mailbox in ais.<ai>.mail"
-        if "bsky" in d:
-            return None, where("default.bsky") + " is not allowed: each AI must have its own Bluesky account in ais.<ai>.bsky"
+    if type(d) != "dict":
+        return None, where("default") + " must be an object"
+    if "discord" in d:
+        return None, (where("default.discord") +
+                      " is not allowed; every AI must have its own Discord bot account in ais.<ai>.discord")
+    if "mail" in d:
+        return None, where("default.mail") + " is not allowed: each AI must have its own Mox mailbox in ais.<ai>.mail"
+    if "bsky" in d:
+        return None, where("default.bsky") + " is not allowed: each AI must have its own Bluesky account in ais.<ai>.bsky"
     seen = new_service_seen()
     for ai in c["ais"]:
         if not is_name(ai):
@@ -107,6 +108,9 @@ def test_mail_credentials():
     d = decide_mail({"mail": good["mail"], "default": {"mail": "emma-box"}}, "emma")
     if d["outcome"] != "refused-config" or "default.mail is not allowed" not in d["why"]:
         fail("a default mailbox is refused: " + repr(d))
+    w = decide_mail({"default": "x"}, "emma")
+    if w["outcome"] != "refused-config" or "default must be an object" not in w["why"]:
+        fail("a default that is no object is refused: " + repr(w))
     remote_plain = {"mail": {"x": {"address": "x@mail.example", "secret": "MOX_X", "host": "mail.example", "tls": False}},
                     "ais": {"x": {"mail": "x"}}}
     r = decide_mail(remote_plain, "x")

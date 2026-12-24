@@ -70,7 +70,7 @@ void VaultStore::record_audit(AuditEvent ev) {
     audit_.push_back(std::move(ev));
 }
 
-Status VaultStore::load() {
+Status VaultStore::load(bool recover) {
     Status s = fs::ensure_private_dir(root_dir_);
     if (!s.ok()) return s;
     s = fs::ensure_private_dir(root_dir_ + "/seats");
@@ -171,7 +171,7 @@ Status VaultStore::load() {
     }
     seats_ = std::move(loaded_seats);
     recovery_recipient_ = std::move(loaded_rec);
-    return recover_intents();
+    return recover ? recover_intents() : Status::success();
 }
 
 Status VaultStore::save_registry_unlocked() {
