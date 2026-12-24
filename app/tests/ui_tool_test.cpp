@@ -278,6 +278,17 @@ std::string read_file(const char* path) {
     return ss.str();
 }
 
+// Every view module of the repository, as the engine loads them.
+std::vector<nexus::starlark::ModuleSource> view_modules() {
+    std::vector<nexus::starlark::ModuleSource> modules;
+    for (const auto& entry : std::filesystem::directory_iterator(NEXUS_UI_VIEWS)) {
+        if (entry.path().extension() == ".star") {
+            modules.push_back({"scripts/views/" + entry.path().filename().string(), read_file(entry.path().string().c_str())});
+        }
+    }
+    return modules;
+}
+
 // The whole path: MCP call -> handle_ui -> ThemeStarUiLayer -> the real scripts/views/window_settings.star, over an in-memory store.
 struct MemStore {
     std::string layer, history;
@@ -311,12 +322,7 @@ void test_the_windows_rules_are_the_validator() {
     nexus::starlark::CapabilityHost caps;
     nexus::starlark::StarlarkHost star(caps);
     // A probe module reads theme.star's own lists, so the mirrored ones cannot drift from it.
-    std::vector<nexus::starlark::ModuleSource> modules;
-    for (const auto& entry : std::filesystem::directory_iterator(NEXUS_UI_VIEWS)) {
-        if (entry.path().extension() == ".star") {
-            modules.push_back({"scripts/views/" + entry.path().filename().string(), read_file(entry.path().string().c_str())});
-        }
-    }
+    auto modules = view_modules();
     modules.push_back({"probe.star", "load(\"scripts/views/theme.star\", \"ALLOWED_ROOT_KEYS\", \"LOCKED_KEYS\")\n"
                                      "def roots():\n    return ALLOWED_ROOT_KEYS\n"
                                      "def locked():\n    return [[k, v] for k, v in LOCKED_KEYS.items()]\n"});
@@ -639,6 +645,26 @@ void test_the_windows_rules_are_the_validator() {
     CHECK(err && has(t, kept) && mem.layer == mine);
 }
 
+// v1.0.80 accepts ui_fonts.mono in the client layer. No system font lookup is needed here.
+void test_set_mono_font() {
+    nexus::starlark::CapabilityHost caps;
+    nexus::starlark::StarlarkHost star(caps);
+    CHECK(star.load_modules(view_modules()).ok);
+    MemStore mem;
+    ThemeStarUiLayer layer = make_layer(star, mem);
+    McpServer srv = make_server(&layer);
+    bool err = false;
+    const auto reply = text_of(call_tool(srv, emma(), 200,
+        R"({"action":"set","key":"ui_fonts.mono","value":"Menlo","who":"tester"})"), err);
+    if (err) std::fprintf(stderr, "ui_fonts.mono: %s\n", reply.c_str());
+    CHECK(!err && mem.saves == 1);
+    JsonValue saved;
+    std::string why, mono;
+    const auto* settings = parse_json(mem.layer, saved, why) ? saved.find("settings") : nullptr;
+    const auto* fonts = settings ? settings->find("ui_fonts") : nullptr;
+    CHECK(fonts && fonts->get_string("mono", mono) && mono == "Menlo");
+}
+
 void test_large_history_is_returned_without_saving() {
     nexus::starlark::CapabilityHost caps;
     nexus::starlark::StarlarkHost star(caps);
@@ -696,6 +722,7 @@ int main() {
     test_policy_rule_blocks_before_the_layer();
 #if defined(NEXUS_UI_TOOL_STARLARK)
     test_the_windows_rules_are_the_validator();
+    test_set_mono_font();
     test_large_history_is_returned_without_saving();
 #endif
     test_ui_json_numbers();
