@@ -1075,22 +1075,22 @@ int main(int argc, char** argv) {
     test_live_kernel_wall_probes(live_base);
     fs::remove_all(live_base);
     {
-        std::string smuggled = "/Users/glenn/NexusWorkspaces/emma/ok";
+        std::string smuggled = "/Users/person/Workspace/emma/ok";
         smuggled.push_back('\0');
         smuggled += "/../../../../etc/passwd";
-        CHECK(!check_command_line("cat " + smuggled, "/Users/glenn/NexusWorkspaces/emma",
-                                  "/Users/glenn/NexusWorkspaces/emma", "/Users/glenn").ok);
-        CHECK(!check_exec_argv({"/bin/cat", smuggled}, "/Users/glenn/NexusWorkspaces/emma",
-                               "/Users/glenn/NexusWorkspaces/emma", "/Users/glenn").ok);
+        CHECK(!check_command_line("cat " + smuggled, "/Users/person/Workspace/emma",
+                                  "/Users/person/Workspace/emma", "/Users/person").ok);
+        CHECK(!check_exec_argv({"/bin/cat", smuggled}, "/Users/person/Workspace/emma",
+                               "/Users/person/Workspace/emma", "/Users/person").ok);
     }
     // F1 + F2 + F3 Slice 2 audit regression suite:
     // - <ai_home>/docs symlink -> ~/Documents rejected by wallFloor & build_plan
-    // - /Users/glenn/.SSH and Unicode/APFS case-folded variants rejected
+    // - /Users/person/.SSH and Unicode/APFS case-folded variants rejected
     // - grant-inside-deny rejected on Linux Landlock AND macOS
     // - inherited FDs > 1024 closed across full RLIMIT_NOFILE range while --dial-fd stays open
     {
         const std::string f_base = base + "/slice2_f1_f3";
-        const std::string login_h = f_base + "/Users/glenn";
+        const std::string login_h = f_base + "/Users/person";
         const std::string ai_h = f_base + "/workspaces/emma";
         const std::string docs_real = login_h + "/Documents";
         const std::string denied_root = f_base + "/secret_vault";
@@ -1109,7 +1109,7 @@ int main(int argc, char** argv) {
         CHECK(kept_sym.empty());
         CHECK(dropped.size() == 3);
 
-        // macOS APFS case-folded deny check (/Users/glenn/.SSH vs ~/.ssh) + symlink canonicalization:
+        // macOS APFS case-folded deny check (/Users/person/.SSH vs ~/.ssh) + symlink canonicalization:
         HostCapabilities mac_host;
         mac_host.os = TargetOS::macos;
         mac_host.sandbox_exec_available = true;

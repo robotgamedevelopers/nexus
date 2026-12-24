@@ -34,12 +34,12 @@ The unbound session with cached quota checks the account prerequisite in `Hub::u
 | Percent over 100 is accepted from a driver and capped on the card | `grok-over-100-capped` | `src/driver/protocol.cpp:820` (used_percent up to INT32_MAX); `conversation.star:71` |
 | Lookup line to windows | `claude-*`, `codex*` | `src/sync/credit_checks.h:104` (`readUsage`); `src/sync/hub.cpp:3815-3826` (`setVerifiedQuota`: 10080 "", 10080 "Fable", 300 "") |
 | Antigravity buckets are windows by model | `antigravity*` | `src/sync/hub.cpp:4011-4024` (`usageLooked`, `reportQuota` per bucket) |
-| Extra usage, credits or G1 credits on: the card is unchanged, no paid-usage line | `*-no-paid-notice` | `AGENTS.md:192-193` (item 3: no "Using API Rate" line); `conversation.star:52` ("no ... API-rate line"); Glenn 2026-12-12 (no paid-usage notice in nexus) |
+| Extra usage, credits or G1 credits on: the card is unchanged, no paid-usage line | `*-no-paid-notice` | `AGENTS.md:192-193` (item 3: no "Using API Rate" line); `conversation.star:52` ("no ... API-rate line"); the person 2026-12-12 (no paid-usage notice in nexus) |
 | Session context, tokens and cost never on the card | `claude-session-meter-never-shown`, `no-account-session-meter-only` | `AGENTS.md:192-193`, `:198-200` (df2dd1a6 #1114 Context/Tokens lines removed); `src/sync/hub.cpp:3944-3955` (handed to policy, unused by `_usage_lines`) |
 | No account (or not a subscription): no rows, nothing drawn | `no-account-session-meter-only` | `src/sync/hub.cpp:3891-3897` (`usageState`: rows only for a subscription account of the session's harness) |
 | Words after `/usage` ask for nothing else: same answer | `usage-with-words-after` | `policy/rules/server/conversation.star:173-175` |
 | Answered by nexus in every state, never sent to the AI | all | `AGENTS.md:165`; `policy/rules/client/window.star:196` (`"/usage": ("server", False)`); `conversation.star:158` |
-| Never answers with a wait ("Looking up usage now ...") | `forbidden` | `AGENTS.md:293` (Glenn 2026-12-07) |
+| Never answers with a wait ("Looking up usage now ...") | `forbidden` | `AGENTS.md:293` (the person 2026-12-07) |
 | Purchase commands: one fixed notice, first word lowercased, never handed to the AI | `purchase` | `policy/rules/server/conversation.star:44-47` (`_PURCHASE_COMMANDS`), `:154-155`; `AGENTS.md:178` |
 
 The v1 cases named in `v1_corpus` are the same readings as `tests/driver/usage_card_cases.json` (v1's own locked
@@ -51,6 +51,6 @@ corpus, guarded by `tests/server/usage_card_test.cpp`), taken after the server's
 - The lookup itself (when it runs, the five-minute rule, the 20 s wait for a running lookup): v1 server timing, not
   the answer's text; v2 has no lookup helper. A port that adds one must keep `AGENTS.md:293`.
 - The driver-level `extra_usage` notice ("... is now using paid extra usage ...", `policy/rules/config.json:107`,
-  `src/server/driver_messages.cpp:45`): still in main 01058c7a, but Glenn ruled it out on 2026-12-12 ("I don't even
+  `src/server/driver_messages.cpp:45`): still in main 01058c7a, but the person ruled it out on 2026-12-12 ("I don't even
   want to see this in nexus"). It is not part of `/usage` and is not a parity target.
 - Window 0 (the limit mark a usage-limit stop leaves): its interplay with a running lookup is hub timing.
