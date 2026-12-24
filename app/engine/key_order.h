@@ -8,6 +8,7 @@
 // The model: app/engine/models/EngineWindowKeys.tla, bound by window_keys_walk.cpp through the real host.
 #pragma once
 
+#include "app/engine/window_keys.h"
 #include "core/interface/interface.h"
 
 #include <array>
@@ -93,12 +94,12 @@ public:
             if (input.repeated) {
                 const auto held = pressed_.find(id);
                 if (held != pressed_.end() && held->second != holder_) {
-                    typed_by_ = held->second;
+                    typed_by_ = types(input) ? held->second : std::optional<KeyHolder>();
                     return {false, tab_has_keys(holder_) && held->second > KeyHolder::HandMenu};
                 }
             }
             pressed_[id] = holder_;
-            typed_by_ = holder_;
+            typed_by_ = types(input) ? holder_ : std::optional<KeyHolder>();
             return {};
         }
         case InputKind::key_up: {
@@ -150,7 +151,7 @@ public:
     // The press just routed opened the holder of now (a key that opens the session menu): it is its press.
     void adopt(const core::interface::Input& input) {
         pressed_[key_id(input)] = holder_;
-        typed_by_ = holder_;
+        if (typed_by_) typed_by_ = holder_;
     }
 
     // The window lost the keyboard: no release of what is held comes to it.
@@ -162,6 +163,8 @@ public:
     }
 
 private:
+    // Whether a text may follow the press. Return, Escape and the arrows send none.
+    static bool types(const core::interface::Input& e) { return !is_modifier(e) && key_may_type(e); }
     static std::uint64_t key_id(const core::interface::Input& e) {
         return e.key_code != 0 ? e.key_code : (std::uint64_t{1} << 32) | e.key_sym;
     }

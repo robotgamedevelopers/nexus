@@ -1305,8 +1305,8 @@ bool WindowShell::tab_header_input_clear() const noexcept {
 
 bool WindowShell::hand_menu_open() const noexcept {
     const TabMenuKind menu = active_tab_menu();
-    return (menu != TabMenuKind::None && !(menus_painted_ && menu == TabMenuKind::SessionMenu)) ||
-           renderer_.has_open_menu_or_popup(live_tree_);
+    if (menus_painted_ && menu == TabMenuKind::SessionMenu) return false;
+    return menu != TabMenuKind::None || renderer_.has_open_menu_or_popup(live_tree_);
 }
 
 bool WindowShell::header_input(double now_sec, HeaderInput what) {

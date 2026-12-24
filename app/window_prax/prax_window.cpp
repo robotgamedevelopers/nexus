@@ -396,6 +396,7 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
     w.elements->release();
     w.ran = true;
     w.stale = false;
+    settle_keys();
     return true;
 }
 
