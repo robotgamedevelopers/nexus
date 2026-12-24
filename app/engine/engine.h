@@ -98,6 +98,10 @@ struct EngineConfig {
     std::string machine_name;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
+    // TEST-ONLY seam (row 3.8, ENG-8): the filesystem the engine's store opens on, so a test can inject a store
+    // fault (a failing directory sync). Not owned; it must outlive the engine. nullptr (every non-test caller)
+    // uses store::make_os_fs().
+    store::Fs* store_fs_override = nullptr;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
     // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
     const std::map<std::string, std::string>* driver_env_override = nullptr;
@@ -171,9 +175,10 @@ struct ConfiguredRoster {
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
-class A2StoreBusBackend final : public bus::StoreBackend {
+class A2StoreBusBackend final : public bus::StoreBackend, public broker::BusStoreTransaction {
 public:
     explicit A2StoreBusBackend(store::Store& store) : store_(store) {}
+    [[nodiscard]] const store::Store& bus_store() const override { return store_; }
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
@@ -182,7 +187,7 @@ public:
     [[nodiscard]] bus::Status load_keyed_message(const std::string& message_id, bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-                                          const std::function<store::Status(store::Transaction&)>& stage);
+                                          const std::function<store::Status(store::Transaction&)>& stage) override;
 
 private:
     store::Store& store_;
@@ -234,6 +239,16 @@ public:
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     store::Store& store() noexcept { return *store_; }
+    // Row 3.8 (ENG-4, BUS-9): fail stop, as v1 does. Once a store commit failed for good or with an uncertain outcome,
+    // the store refuses every write until it is reopened and memory may lack a durable batch. This then answers not ok
+    // (Code::os, what "store_failed" or "store_uncertain"). handle_rpc and handle_rpc_async run nothing more and put
+    // fail_stop_reply in place of the op's own answer, and drop late answers. Their hosts never send that reply: the
+    // L6 server handler (on_heartbeat, on_channel, flush_deferred_replies) and the SSP server loop check after each
+    // piece of engine work and, once this is not ok, write nothing more (no reply, ack or heartbeat) and exit with
+    // Code::os, so core restarts the server and its open recovers the store. Within the pass that failed the store,
+    // what its hosts wrote before the failing commit (earlier replies, committed sync deltas) stays sent. ok while the
+    // store has not failed.
+    [[nodiscard]] core::platform::Status fail_stop() const;
     vault::VaultStore& vault() noexcept { return *vault_; }
     vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }
     const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }

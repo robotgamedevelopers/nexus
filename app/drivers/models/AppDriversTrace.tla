@@ -2,7 +2,7 @@
 (* Trace validation: binds AppDrivers.tla directly via INSTANCE (Fault = "none")
    to a seeded run of the real C++ Engine Layer A8 components in
    app/drivers/tests/drivers_walk.cpp. Zero inline transitions, zero shadow fields,
-   zero fault flags. *)
+   zero fault flags. A walk ends with the step whose commit the store failed (fail_stop), as the engine then stops. *)
 EXTENDS Naturals, Sequences, TLC, AppDriversTraceData
 
 CONSTANTS Sessions, MaxTurns, MaxTime, MaxCrashes
@@ -11,16 +11,17 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, stopped, wakesQueued,
-          openWake, peerSteered, cursor
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, storeOk, storedOpen, storedSeq,
+          storedOut, sentSeq, steerAfterCommit, stopped, wakesQueued, openWake, peerSteered, cursor
 
-M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE
+M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE, CommitFailures <- TRUE
 
 allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
                   queueLen, children, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
                   cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
                   steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
+                  storeOk, storedOpen, storedSeq, storedOut, sentSeq, steerAfterCommit,
                   stopped, wakesQueued, openWake, peerSteered>>
 
 TraceStep(r) ==
@@ -35,6 +36,7 @@ TraceStep(r) ==
       [] r.op = "quota_limit"  -> M!HitQuotaLimit(r.s, ~r.val)
       [] r.op = "meter_quota"  -> M!MeterUpdate(r.s, r.val)
       [] r.op = "wake"         -> M!LiftCreditHoldWake(r.s)
+      [] r.op = "credit_reset" -> M!CreditReset(r.s)
       [] r.op = "admin_start"  -> M!AdminStart(r.s)
       [] r.op = "crash"        -> M!CrashOrCutDriver(r.s)
       [] r.op = "try_cli"      -> M!TryUpdateCli(r.verified, r.canaryOk)
@@ -47,12 +49,15 @@ TraceStep(r) ==
       [] r.op = "sign_out"     -> M!SignOut(r.s)
       [] r.op = "sign_in"      -> M!SignIn(r.s)
       [] r.op = "peer_steer"   -> M!PeerSteer(r.s)
+      [] r.op = "fail_stop"    -> M!FailStop(r.s)
       [] OTHER -> FALSE
 
 TraceInit == M!Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ TraceStep(Trace[cursor'])
+         \* A crash commits or fails (CrashOrCutDriver): the store's state the walk read decides which.
+         /\ storeOk' = Trace[cursor'].storeOk
     ELSE UNCHANGED allTraceVars
 TraceSpec == TraceInit /\ [][TraceNext]_allTraceVars
 
@@ -77,6 +82,13 @@ Matches == LET r == Trace[cursor] IN
         /\ r.stopped = stopped["s1"]
         /\ r.wakesQueued = wakesQueued["s1"]
         /\ (r.openTurns = 1 => r.openWake = openWake["s1"])
+        \* Row 3.8: the store's copy of the record, read back from the store after the step, and the store's state; a
+        \* step whose commit failed (fail_stop) wrote no line to the driver.
+        /\ r.storeOk = storeOk
+        /\ r.storedOpen = storedOpen["s1"]
+        /\ r.storedSeq = storedSeq["s1"]
+        /\ r.storedOut = storedOut["s1"]
+        /\ r.storeOk \/ r.wrote = 0
 
 TraceTypeOK == M!TypeOK
 TraceOneTurn == M!OneTurn
@@ -92,4 +104,8 @@ TraceNoPhantomSteer == M!NoPhantomSteer
 TraceWakeNeverQueued == M!WakeNeverQueued
 TraceStoppedOpensNothing == M!StoppedOpensNothing
 TraceSignedOutOpensNothing == M!SignedOutOpensNothing
+TraceNothingSentUnlessStored == M!NothingSentUnlessStored
+TraceSteerSentAfterCommit == M!SteerSentAfterCommit
+TraceHoldLiftStored == M!HoldLiftStored
+TraceTurnShownIsStored == M!TurnShownIsStored
 =============================================================================

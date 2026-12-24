@@ -19,26 +19,34 @@ bool valid_account_name(std::string_view s) {
 
 } // namespace
 
-Status CreditsBook::record_out(store::Store& st, const std::string& account, std::uint64_t reset_at_s) {
-    if (!valid_account_name(account) || reset_at_s == 0 || reset_at_s > kMaxResetAtSeconds) {
-        return Status::refused("invalid credit book entry");
-    }
+bool CreditsBook::takes(const std::string& account, std::uint64_t reset_at_s) {
+    return valid_account_name(account) && reset_at_s != 0 && reset_at_s <= kMaxResetAtSeconds;
+}
+
+Status CreditsBook::stage_out(store::Transaction& tx, const std::string& account, std::uint64_t reset_at_s) {
+    if (!takes(account, reset_at_s)) return Status::refused("invalid credit book entry");
     JsonValue::Object o;
     o["account"] = account;
     o["reset_at"] = JsonValue(reset_at_s);
     const std::string dump = JsonValue(std::move(o)).dump();
     Bytes raw(reinterpret_cast<const std::uint8_t*>(dump.data()),
               reinterpret_cast<const std::uint8_t*>(dump.data()) + dump.size());
-    return st.transact([&](store::Transaction& tx) {
-        return tx.put(std::string(kKind), account, raw, store::SchemaVersion{1, 0, 1});
-    });
+    return tx.put(std::string(kKind), account, std::move(raw), store::SchemaVersion{1, 0, 1});
+}
+
+Status CreditsBook::stage_back(store::Transaction& tx, const std::string& account) {
+    if (!valid_account_name(account)) return Status::refused("invalid account name");
+    return tx.erase(std::string(kKind), account);
+}
+
+Status CreditsBook::record_out(store::Store& st, const std::string& account, std::uint64_t reset_at_s) {
+    if (!takes(account, reset_at_s)) return Status::refused("invalid credit book entry");
+    return st.transact([&](store::Transaction& tx) { return stage_out(tx, account, reset_at_s); });
 }
 
 Status CreditsBook::record_back(store::Store& st, const std::string& account) {
     if (!valid_account_name(account)) return Status::refused("invalid account name");
-    return st.transact([&](store::Transaction& tx) {
-        return tx.erase(std::string(kKind), account);
-    });
+    return st.transact([&](store::Transaction& tx) { return stage_back(tx, account); });
 }
 
 Status CreditsBook::expire(store::Store& st, std::uint64_t now_s, std::vector<std::string>* expired_accounts) {

@@ -4,6 +4,7 @@
 // Usage:
 //   app_drivers_walk SEED STEPS OUT.tla [--faulty-KIND]
 
+#include "json.h"
 #include "sessions.h"
 
 #include <array>
@@ -50,6 +51,13 @@ struct TraceStep {
     // through a stdout line over the reader's limit (row 1.15), "" otherwise. Written to the trace and read by
     // nothing in the model; it lets a checked trace be searched for the step.
     std::string via;
+    // Row 3.8: the store's copy of the session's record after the step (open_turn != 0, next_turn - 1, credits_out),
+    // whether the store still takes commits, and how many lines the step wrote to the driver.
+    bool store_ok = true;
+    std::uint64_t stored_open = 0;
+    std::uint64_t stored_seq = 0;
+    bool stored_out = false;
+    std::uint64_t wrote = 0;
 };
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
@@ -127,6 +135,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
+    const std::uint64_t seed0 = seed;
     const std::uint64_t min_steps = std::strtoull(argv[2], nullptr, 10);
     const std::string out_path = argv[3];
     std::string faulty;
@@ -143,7 +152,12 @@ int main(int argc, char** argv) {
     std::unique_ptr<st::Store> store;
     if (!st::Store::open(fs, "a8walk", st::OpenOptions{}, store).is_ok()) return 1;
 
-    MockProcessHost host;
+    // Every line written to a driver is counted: a step whose commit fails must have written none (row 3.8).
+    std::uint64_t lines_written = 0;
+    MockProcessHost host([&lines_written](std::string_view) {
+        ++lines_written;
+        return std::vector<std::string>{};
+    });
     // Row 1.15: the walk's drivers cut stdout bytes with a small line limit, so a line over it (the
     // "crash" step through the reader below) costs a few KiB, not the 64 MiB of the vendor limit; the rule is the same.
     constexpr std::size_t kWalkLineLimit = 4096;
@@ -194,9 +208,23 @@ int main(int argc, char** argv) {
     std::uint32_t children_shadow = 0;
     bool person_woke_down = false;
 
+    std::uint64_t lines_at_last_record = 0;
     auto emit_state = [&](std::string op, bool val = false, bool ver = false, bool can = false) -> TraceStep {
         const SessionSnapshot* snap = mgr->session("s1");
         TraceStep ts;
+        ts.store_ok = !store->failed();
+        if (const auto rec = store->get(DriverSessionManager::kSessionKind, "s1")) {
+            JsonValue doc;
+            const std::string text(rec->value.begin(), rec->value.end());
+            if (parse_json(text, doc).is_ok()) {
+                ts.stored_open = doc.get_u64("open_turn").value_or(0) != 0 ? 1 : 0;
+                const std::uint64_t next_turn = doc.get_u64("next_turn").value_or(1);
+                ts.stored_seq = next_turn > 0 ? next_turn - 1 : 0;
+                ts.stored_out = doc.get_bool("credits_out").value_or(false);
+            }
+        }
+        ts.wrote = lines_written - lines_at_last_record;
+        lines_at_last_record = lines_written;
         ts.op = std::move(op);
         ts.val = val;
         ts.verified = ver;
@@ -275,6 +303,7 @@ int main(int argc, char** argv) {
     };
 
     bool fault_fired = false;
+    std::string commit_fault;  // the kind of step whose commit the store failed (row 3.8); empty until then
     for (std::uint64_t step = 0; trace.size() < min_steps + 40 && step < 1200; ++step) {
         const SessionSnapshot* snap = mgr->session("s1");
         const bool is_held = snap->credits.out() && snap->credits.reset_at() > clock;
@@ -517,11 +546,75 @@ int main(int argc, char** argv) {
             }
         }
 
+        // The engine's tick for a session out of credits (engine.cpp tick_bus, check_session_credit_reset): once the
+        // reset time has passed (or with fallback credits) the hold lifts and an owed wake opens its turn. Without it a
+        // walk whose driver went down out of credits could never come back (row 3.8 cold read).
+        if (faulty.empty() && snap->credits.out()) {
+            bool reset = false;
+            if (!mgr->check_session_credit_reset("s1", clock * 1000ULL, reset).is_ok()) return 1;
+            if (reset) {
+                trace.push_back(emit_state("credit_reset"));
+                continue;
+            }
+        }
+
         const std::uint32_t c = next_rand() % 100u;
         // The person's prompt opens whatever the credits or the quota say (AppDrivers.tla OpenHumanTurn), so wanting
         // it on a down driver never repeats a refused step to the step limit.
         const bool want_person_wake =
             faulty.empty() && !person_woke_down && snap->driver_down && snap->open_turn == 0;
+        // Row 3.8: a clean walk ends with one commit the store fails (MemFs fail_next_write, the knob the after-commit
+        // checks use), from its last record on, at a step of the seed's own kind (seed mod 6: an open, a Done, a
+        // usage-limit Error, a steer, an automated wake, a crash) if one can be taken within 20 records, else the
+        // first that can from there in that order. The step must fail with the store failed, write nothing to the
+        // driver and leave memory as it was (AppDrivers.tla FailStop; a crash ends the turn with its driver,
+        // CrashOrCutDriver); the engine stops there, and so does the walk.
+        if (faulty.empty() && trace.size() + 1 >= min_steps) {
+            static const char* const kinds[] = {"open", "done", "error", "steer", "wake", "crash"};
+            // For its first 20 records from there the walk waits for the seed's own kind, then takes any.
+            const std::uint64_t tries = trace.size() + 1 < min_steps + 20 ? 1 : 6;
+            for (std::uint64_t k = 0; k < tries && commit_fault.empty(); ++k) {
+                const std::string kind = kinds[(seed0 + k) % 6];
+                const std::uint64_t now = clock * 1000ULL;
+                Status st = Status::ok();
+                if (kind == "open" && snap->open_turn == 0 && snap->queue.empty() && !snap->sign_in_held) {
+                    fs.fail_next_write(4);
+                    st = mgr->submit_prompt("s1", "work-at-fault", nullptr, false, now);
+                } else if (kind == "done" && snap->open_turn != 0) {
+                    fs.fail_next_write(4);
+                    host.enqueue_stdout_all(make_done_ok_json(cfg.harness, snap->open_turn));
+                    st = mgr->poll_session("s1", 0, now);
+                } else if (kind == "error" && snap->open_turn != 0 && !snap->credits.out()) {
+                    fs.fail_next_write(4);
+                    host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "limit"));
+                    st = mgr->poll_session("s1", 0, now);
+                } else if (kind == "steer" && snap->open_turn != 0 && !snap->mcp_wait_active && !is_held) {
+                    fs.fail_next_write(4);
+                    st = mgr->steer_open_turn("s1", "steer-at-fault", false, nullptr, now);
+                } else if (kind == "wake" && snap->wake_pending && snap->open_turn == 0 && !is_held && !snap->stopped_by_person &&
+                           !snap->sign_in_held) {
+                    fs.fail_next_write(4);
+                    st = mgr->send_automated_wake("s1", "wake-at-fault", now);
+                } else if (kind == "crash" && snap->durable_live) {
+                    fs.fail_next_write(4);
+                    st = mgr->handle_driver_crash("s1", "crash at the failed commit");
+                } else {
+                    continue;
+                }
+                if (st.is_ok() || !store->failed()) {
+                    std::fprintf(stderr, "app_drivers_walk: the %s step went on past its failed commit: %s\n",
+                                 kind.c_str(), st.message().c_str());
+                    return 1;
+                }
+                commit_fault = kind;
+                // A crash is the one step whose memory change stands after its failed commit (the driver is gone).
+                TraceStep stop = emit_state(kind == "crash" ? "crash" : "fail_stop");
+                stop.via = kind;
+                trace.push_back(std::move(stop));
+            }
+            if (!commit_fault.empty()) break;
+        }
+
         if ((c < 18 || want_person_wake) && snap->open_turn == 0) {
             const bool was_down = snap->driver_down;
             if (mgr->submit_prompt("s1", "work-" + std::to_string(trace.size()), nullptr, false).is_ok()) {
@@ -700,9 +793,33 @@ int main(int argc, char** argv) {
             ++clock;
             trace.push_back(emit_state("tick"));
         }
-        if (faulty.empty() && trace.size() >= min_steps) {
-            break;
-        }
+    }
+
+    // A clean walk that never met its failed commit has not shown the fail-stop, unless the AI it drives is stuck: its
+    // driver down with no turn and no wake owed, and either out of credits with no reset time or holding a 0% meter
+    // reading. No step of the walk wakes it there, nor does the engine's credit-reset tick (no reset time is due); only
+    // another AI's reply on the account or the person's /restart would. A liveness hole: the person's prompt is
+    // refused there by admin start's gate (credits.cpp can_admin_start), while v1 holds an AI out of credits only for a
+    // reset time still to come (src/server/supervisor.cpp:533-547).
+    // Such a walk ends in ticks, as it did before row 3.8; it says so, and TLC still checks every record of it.
+    if (faulty.empty() && commit_fault.empty()) {
+        const SessionSnapshot* last = mgr->session("s1");
+        const bool zero_reading =
+            last->meter.has_value() && !zero_quota_window(last->config.harness, last->config.account_has_fallback,
+                                                          last->meter->quota, last->config.model)
+                                            .empty();
+        const bool no_reset = last->credits.out() && last->credits.reset_at() == 0 && !has_fallback;
+        const bool stuck = last->driver_down && last->open_turn == 0 && !last->wake_pending && last->queue.empty() &&
+                           (no_reset || zero_reading);
+        std::fprintf(stderr,
+                     "app_drivers_walk: no step could take the failed commit in %zu records (open_turn %llu, alive %d, "
+                     "down %d, credits out %d, reset at %llu, 0%% reading %d, wake pending %d, queue %zu, last op %s)%s\n",
+                     trace.size(), static_cast<unsigned long long>(last->open_turn), last->driver_alive ? 1 : 0,
+                     last->driver_down ? 1 : 0, last->credits.out() ? 1 : 0,
+                     static_cast<unsigned long long>(last->credits.reset_at()), zero_reading ? 1 : 0,
+                     last->wake_pending ? 1 : 0, last->queue.size(), trace.empty() ? "-" : trace.back().op.c_str(),
+                     stuck ? ": stuck, nothing wakes this AI again" : "");
+        if (!stuck || trace.size() < min_steps) return 1;
     }
 
     // A faulty walk that never reached its fault proves nothing, whatever TLC then says of its trace.
@@ -742,7 +859,12 @@ int main(int argc, char** argv) {
             << ", stopped |-> " << tbool(r.stopped)
             << ", wakesQueued |-> " << r.wakes_queued
             << ", openWake |-> " << tbool(r.open_wake)
-            << ", via |-> \"" << r.via << "\"]";
+            << ", via |-> \"" << r.via << "\""
+            << ", storeOk |-> " << tbool(r.store_ok)
+            << ", storedOpen |-> " << r.stored_open
+            << ", storedSeq |-> " << r.stored_seq
+            << ", storedOut |-> " << tbool(r.stored_out)
+            << ", wrote |-> " << r.wrote << "]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";
     }
@@ -752,5 +874,6 @@ int main(int argc, char** argv) {
     std::printf("AppDriversTraceData: %zu records\n", trace.size());
     std::printf("records %zu\n", trace.size());
     std::printf("reader-limit crash steps %zu\n", reader_cuts);
+    if (!commit_fault.empty()) std::printf("failed commit at %s\n", commit_fault.c_str());
     return 0;
 }

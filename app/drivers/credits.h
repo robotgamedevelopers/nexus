@@ -26,6 +26,11 @@ public:
 
     static Status record_out(store::Store& st, const std::string& account, std::uint64_t reset_at_s);
     static Status record_back(store::Store& st, const std::string& account);
+    // The same writes staged in a caller's transaction, so the book and the sessions it holds commit together (row 3.8,
+    // as v1 flushes one batch). takes: whether record_out/stage_out would accept the entry at all.
+    static bool takes(const std::string& account, std::uint64_t reset_at_s);
+    static Status stage_out(store::Transaction& tx, const std::string& account, std::uint64_t reset_at_s);
+    static Status stage_back(store::Transaction& tx, const std::string& account);
     static Status expire(store::Store& st, std::uint64_t now_s, std::vector<std::string>* expired_accounts = nullptr);
     static std::uint64_t until(const store::Store& st, const std::string& account, std::uint64_t now_s);
     static std::vector<CreditBookEntry> entries(const store::Store& st, std::uint64_t now_s);

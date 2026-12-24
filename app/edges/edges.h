@@ -102,9 +102,13 @@ struct CommandResult {
     bool timed_out = false;
     bool truncated = false;
     std::string output;
+    // The command ran to this end, but an audit record of it was not written (jobs/audit_gate.h): the log's cause.
+    std::string audit_failure;
 };
 
 // Runs a pinned executable via A6 JobManager, drains lent handles without sleep, and enforces deadline.
+// Not ok only when the command did not run or its end is not known. One that ended and whose outcome record alone was
+// not written keeps its outcome: ok, with out.audit_failure beside it, so no caller takes it for not done and repeats it.
 [[nodiscard]] Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& principal, const std::string& name,
                           const std::string& session_id, const std::vector<std::string>& argv,
                           const std::string& directory, const WallSpec& wall,

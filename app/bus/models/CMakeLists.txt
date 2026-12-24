@@ -32,6 +32,7 @@ function(app_bus_tlc name module cfg expect)
 endfunction()
 
 app_bus_tlc(app_bus_tlc AppBus AppBus.cfg pass)
+app_bus_tlc(app_bus_tlc_finish AppBus AppBusFinish.cfg pass)
 app_bus_tlc(app_bus_tlc_silentlylost AppBus witnesses/WAppBusSilentlyLost.cfg invariant PROPERTY NeverSilentlyLost)
 # Set aside (row 3.5): with the notice skipped, a set-aside message goes untold.
 app_bus_tlc(app_bus_tlc_skipnotice AppBus witnesses/WAppBusSkipNotice.cfg invariant PROPERTY SetAsideNoticed)
@@ -42,6 +43,17 @@ app_bus_tlc(app_bus_tlc_secretmessage AppBus witnesses/WAppBusSecretMessage.cfg 
 app_bus_tlc(app_bus_tlc_stackscheduled AppBus witnesses/WAppBusStackScheduled.cfg invariant PROPERTY NoStackedScheduled)
 app_bus_tlc(app_bus_tlc_closerestores AppBus witnesses/WAppBusCloseRestores.cfg invariant PROPERTY ArchivedStaysArchived)
 app_bus_tlc(app_bus_tlc_migratedrop AppBus witnesses/WAppBusMigrateDrop.cfg invariant PROPERTY NoMessageLostOnMigrate)
+# Row 3.8 (after commit): a refused finish forgotten gives a message twice; a note posted before its files are under
+# its id is open without them.
+app_bus_tlc(app_bus_tlc_finishforget AppBus witnesses/WAppBusFinishForget.cfg invariant PROPERTY OneTurnPerMessage)
+app_bus_tlc(app_bus_tlc_postbeforefiles AppBus witnesses/WAppBusPostBeforeFiles.cfg invariant PROPERTY OpenNoteHasFiles)
+# Row 3.8 (BUS-9): a send whose commit is uncertain told refused, as before; the resend would duplicate it.
+app_bus_tlc(app_bus_tlc_uncertainasrefused AppBus witnesses/WAppBusUncertainAsRefused.cfg invariant PROPERTY RefusedMeansAbsent)
+# Row 3.8 (BUS-1 restart half): a restart with a kept answer, decided by the driver's liveness and not by its record
+# (EngineBusWakeSink::probe_attempt before), gives the message twice.
+app_bus_tlc(app_bus_tlc_probebyliveness AppBus witnesses/WAppBusProbeByLiveness.cfg invariant PROPERTY OneTurnPerMessage)
+# The driver's record is stored before the line is written: taken as proof, it tells a message nobody got delivered.
+app_bus_tlc(app_bus_tlc_evidenceisproof AppBus witnesses/WAppBusEvidenceIsProof.cfg invariant PROPERTY DeliveredWasGiven)
 
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_trace_${seed} AppBusTrace AppBusTrace.cfg pass
@@ -51,6 +63,14 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY silentlylost)
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
+app_bus_tlc(app_bus_tlc_trace_faulty_finishforget AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY finishforget)
+# Seed 2: its walk restarts with a kept finish of the authoritative tab (seed 1's restart is of tab 2, which is never
+# probed); the walk fails by name if the fault is not reached.
+app_bus_tlc(app_bus_tlc_trace_faulty_probebyliveness AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_walk DATA AppBusTraceData SEED 2 STEPS 300 FAULTY probebyliveness)
+app_bus_tlc(app_bus_tlc_trace_faulty_evidenceisproof AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_walk DATA AppBusTraceData SEED 2 STEPS 300 FAULTY evidenceisproof)
 app_bus_tlc(app_bus_tlc_trace_faulty_skipnotice AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY skipnotice)
 
