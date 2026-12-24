@@ -1236,6 +1236,7 @@ if(NEXUS_UNIFIED_ENGINE)
                        temporal PROPERTY AllGoneCloses NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_at_budget EngineSeatStreams witnesses/WEngineSeatAtBudget.cfg
                        invariant PROPERTY HeldBounded NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_call_counted EngineSeatStreams EngineSeatStreamsCallCounted.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_call_uncounted EngineSeatStreams witnesses/WEngineSeatCallUncounted.cfg
                        invariant PROPERTY HeldBounded NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_large_cut EngineSeatStreams witnesses/WEngineSeatLargeCut.cfg

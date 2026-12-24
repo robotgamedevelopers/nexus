@@ -1355,8 +1355,9 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             struct pollfd gone{fd, POLLIN, 0};
             CHECK(::poll(&gone, 1, 1000) == 1);
             ssize_t n = 1;
-            while (n > 0) n = ::recv(fd, &byte, 1, MSG_DONTWAIT);
-            CHECK(n == 0 || errno == ECONNRESET);  // closed by the server
+            struct pollfd until_closed{fd, POLLIN, 0};  // the seat's lane closes it, a moment after the pass
+            while (n > 0 && ::poll(&until_closed, 1, 5000) == 1) n = ::recv(fd, &byte, 1, MSG_DONTWAIT);
+            CHECK(n == 0 || (n < 0 && errno == ECONNRESET));  // closed by the server
             ::close(fd);
         }
         CHECK(!new_ep.mcp_socket.empty() && new_ep.mcp_socket != old_ep.mcp_socket);

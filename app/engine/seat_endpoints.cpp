@@ -707,7 +707,9 @@ drivers::Status SeatEndpointManager::acquire(const drivers::SessionConfig& cfg,
 #if !defined(_WIN32)
     auto& lane = closers_[cfg.ai_name];  // outlives the endpoint: what an ended one left waits with the AI's next
     if (!lane) lane = std::make_shared<SeatCloser>();
-    if (lane->own() >= kMaxClientsPerEndpoint) {
+    lane->start();  // closes whose thread the system refused earlier are tried again
+    // Four endpoints' worth: one full endpoint released a moment ago is still closing, and is no reason to refuse.
+    if (lane->own() >= 4u * kMaxClientsPerEndpoint) {
         engine_.revoke_seat_credential(credential);
         return drivers::Status::refused(cfg.ai_name + "'s last connections are still being closed: a socket it passed keeps the "
                                         "close waiting. Start it again once they are.");
