@@ -31,6 +31,7 @@ public:
     bool blob(std::string_view blob_id, const BytesFn& read) const override;
     std::string blob_refusal(std::string_view blob_id) const override;
     ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
+    std::string_view secret_text() const override;
     bool draft(std::uint64_t session_id, WindowDraft& out) const override;
 
 private:
@@ -57,6 +58,7 @@ public:
     }
 
     bool set_draft(std::uint64_t session_id, const WindowDraft& draft) override;
+    bool set_secret(std::string_view text) override;
     bool copy_text(std::string_view text) override;
     bool copy(const WindowClip& clip) override;
     bool hand_over(const std::string& id, WindowClip clip) override;

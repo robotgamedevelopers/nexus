@@ -8,6 +8,7 @@
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_order.h"
 #include "app/sync/session_action.h"
+#include "app/engine/secret_service.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/server_pace.h"
 #include "app/engine/session_facts.h"
@@ -15,6 +16,7 @@
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
 #include "app/engine/window_sounds.h"
+#include "app/engine/window_secrets.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -2261,6 +2263,21 @@ Status UnifiedServerEngine::open_components(
     (void)announce_failed_login_seeds();
 
     (void)announce_bus_set_aside();
+    secrets_ = std::make_unique<SecretService>(
+        SecretService::Env{store_.get(), vault_.get(), drivers_.get(),
+                           [this](const std::string& fn, const std::string& args) -> std::optional<std::string> {
+                               const auto said = starlark_->call("scripts/views/secret_words.star", fn, args);
+                               starlark::detail::JsonValue value;
+                               std::string why;
+                               if (!said.ok || !starlark::detail::parse_json(said.result_json, value, why) ||
+                                   value.as_string() == nullptr) {
+                                   return std::nullopt;
+                               }
+                               return *value.as_string();
+                           },
+                           [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; },
+                           {}, {}, false},
+        cfg_.state_dir);
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
@@ -2932,6 +2949,7 @@ void UnifiedServerEngine::close() {
         async_conn_sessions_.clear();
     }
     stop_sync_channel();
+    secrets_.reset();
     broker_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
@@ -3409,6 +3427,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+            if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
                     if (const auto* post_sess = drivers_->session(row.session_id)) {
@@ -3626,6 +3645,8 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
         return !expose || expose(kind);
     };
     active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
+    // A listener for one conversation's text alone (text_session) is given no secret's card and no sign-in.
+    const bool whole_window = options.text_session.empty();
     server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
     server_sync_->set_active_connection(active_sync_conn_id_);
     server_sync_->set_blob_resolver([this](const std::string& blob_id) { return resolve_window_blob(blob_id); });
@@ -3648,10 +3669,12 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
         stop_sync_channel();
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
+    if (secrets_ && whole_window) secrets_->attach(transport);
     return Status{};
 }
 
 void UnifiedServerEngine::stop_sync_channel() {
+    if (secrets_) secrets_->detach();
     if (server_sync_) {
         if (active_sync_conn_id_ != 0) {
             server_sync_->unbind_connection(active_sync_conn_id_);
@@ -3672,6 +3695,7 @@ bool UnifiedServerEngine::drivers_at_work() const {
 }
 
 std::size_t UnifiedServerEngine::tick_bus() {
+    if (secrets_) secrets_->tick();
     if (!bus_) return 0;
     if (drivers_) {
         if (const auto provisioned = provision_window_sessions(); !provisioned.is_ok()) {
@@ -5336,6 +5360,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
     }
     win_sync_ = std::move(pending);
+    if (sync_transport != nullptr) open_window_secrets(*sync_transport);
     open_ = true;
     return Status{};
 }
@@ -5362,6 +5387,15 @@ bool UnifiedWindowEngine::dispatch_view_capability(
         return false;
     }
     const auto& obj = *parsed.as_object();
+
+    // Locked, a script reads nothing of what the window holds, whatever it asks and wherever it is called from: the
+    // answers are those of a window that holds nothing. The lock's own view needs none of it (window_state.h).
+    if (!shell_.client_lock().draws_content() &&
+        (cap == "sprint_store_get" || cap == "sprint_store_prefix" || cap == "sync_facts" || cap == "host_store_list")) {
+        handled = true;
+        out_json = cap == "sprint_store_get" ? "{\"exists\":false,\"version\":0,\"value\":null}" : "[]";
+        return true;
+    }
 
     if (cap == "sprint_store_get") {
         handled = true;
@@ -5787,6 +5821,10 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
         if (tab.group == window::TabGroup::Ai && tab.session_id != 0) win_sync_->want_history(tab.session_id);
     }
     const auto status = win_sync_->tick();
+    if (secrets_) {
+        secrets_->tick();
+        show_secret_ask();
+    }
     advance_draft_uploads();
     apply_draft_submission_results();
     apply_session_action_results();
@@ -6084,7 +6122,7 @@ public:
 
     static bool handles(const core::interface::Channel& ch) {
         return ch.name == wire_name(sync::kChannelState) || ch.name == wire_name(sync::kChannelCmd) ||
-               ch.name == wire_name(sync::kChannelBlob);
+               ch.name == wire_name(sync::kChannelBlob) || ch.name == wire_name(signin::kPrivateChannel);
     }
 
     Status accept(const core::interface::Channel& ch) {
@@ -6160,6 +6198,7 @@ private:
         if (name == "app.pair.sync.state") return 256;
         if (name == "app.pair.sync.cmd") return 257;
         if (name == "app.pair.sync.blob") return 258;
+        if (name == "app.pair.sync.private") return 259;
         return 0;
     }
 

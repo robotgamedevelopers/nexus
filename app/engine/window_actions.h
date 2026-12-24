@@ -27,6 +27,7 @@ struct WindowActionContext {
     sync::WindowSync* sync = nullptr;         // null: no server
     UnifiedWindowEngine* engine = nullptr;    // null in a test without one
     const WindowEditsWriter* clips = nullptr;                    // what the elements handed over with this event
+    bool locked = false;                      // the window is locked: only an action marked for it is carried out
 };
 
 struct WindowActionResult {

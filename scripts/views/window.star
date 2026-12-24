@@ -21,6 +21,7 @@ view(state, layer), its nodes, and event(state, event, layer), its actions, [] f
 
 load("scripts/views/window_reply.star", "reply_types", reply_event = "event")
 load("scripts/views/window_menus.star", menus_event = "event", menus_view = "view")
+load("scripts/views/window_cards.star", "lock_view", cards_event = "event", cards_view = "view")
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_transcript.star", transcript_event = "event", transcript_shows = "shows", transcript_view = "view")
 load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
@@ -31,7 +32,7 @@ load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel",
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [menus_event, tabs_event, reply_event, transcript_event, rules_event]
+_EVENTS = [cards_event, menus_event, tabs_event, reply_event, transcript_event, rules_event]
 
 def _theme(layer):
     theme = kit_theme(layer)
@@ -53,10 +54,11 @@ def _page(state, layer):
 
 def frame(state, layer = {}):
     """The kit theme and the tree of the whole window."""
-    if state["lock"]["locked"] or state["modal"]["covers"]:
-        # The lock screen and the dialogs are drawn by hand still, over the whole window.
-        return {"theme": _theme(layer), "view": window_panel([HAND_DRAWN])}
-    return {"theme": _theme(layer), "view": window_panel(tabs_view(in_groups(state, layer), layer) + _page(state, layer) + menus_view(state, layer))}
+    if state["lock"]["locked"]:
+        # The lock's card and nothing else: no tab, no page, no word of a conversation is in the tree.
+        return {"theme": _theme(layer), "view": window_panel(lock_view(state, layer))}
+    parts = tabs_view(in_groups(state, layer), layer) + _page(state, layer) + menus_view(state, layer) + cards_view(state, layer)
+    return {"theme": _theme(layer), "view": window_panel(parts)}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""
@@ -78,7 +80,7 @@ _TEST_STATE = {
     "lock": {"locked": False},
     "link": {"ready": True},
     "tabs": {"tabs": [{"id": "1", "kind": "ai", "ai": "ada", "title": "ada"}], "selected": "1"},
-    "modal": {"open": "", "covers": False},
+    "modal": {"open": ""},
 }
 
 def test_frame_shows_the_header_and_the_page():
@@ -96,8 +98,8 @@ def test_a_conversation_stands_over_the_prompt():
 
 def test_a_locked_window_names_nothing():
     locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}
-    if [n["key"] for n in frame(locked)["view"]["children"]] != ["page"]:
-        fail("a locked window has no header")
+    if [n["key"] for n in frame(locked)["view"]["children"]] != ["lock"]:
+        fail("a locked window has its lock's card alone")
 
 def test_keys_count_the_tabs_as_they_are_shown():
     tabs = [{"id": "1", "kind": "dashboard", "title": "d"}, {"id": "2", "kind": "ai", "ai": "ada", "title": "ada"}]

@@ -2,6 +2,7 @@
 
 #include "app/broker/json.h"
 #include "app/broker/ui_tool.h"
+#include "app/engine/engine.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_keys.h"
@@ -33,10 +34,11 @@ bool read_frame(const std::string& json, std::string& theme_json, std::string& v
 
 bool is_escape(const core::interface::Input& input) { return key_name(input) == "Escape"; }
 
-// Whether something still drawn by hand covers the whole window: the lock screen, the secret dialog, the archive
-// question. Each goes from here when its piece is ported.
+// Whether a card covers the whole window: the lock, the secret dialog, the archive question. The game draws each
+// (scripts/views/window_cards.star); where it cannot, the hand-drawn one shows.
 bool hand_drawn_covers(const window::WindowShell& shell) {
-    return !shell.client_lock().draws_content() || shell.secret_dialog_covers() || shell.archive_question_open();
+    return !shell.client_lock().draws_content() || shell.secret_dialog_covers() || shell.archive_question_open() ||
+           shell.help_open();
 }
 
 }  // namespace
@@ -85,7 +87,8 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     const auto* front = c.shell.tab_strip().active_tab();
     c.shell.transcript_control().follow(front != nullptr ? front->tab_id : 0,
                                         front != nullptr && front->group == window::TabGroup::Ai ? front->session_id : 0);
-    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch});
+    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch,
+                                                           c.engine != nullptr ? c.engine->secrets() : nullptr});
     const std::string* const given = c.layer_json;
     if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
         c.script_error == script_error_ && event_error_ == drawn_event_error_ && state == state_) {
@@ -120,6 +123,8 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     }
     if (ok && c.script_error.empty() && event_error_.empty() && failure.empty()) said_.clear();
     const bool covered = hand_drawn_covers(c.shell);
+    // Whose cards the person sees: the game's, or the hand-drawn window's where the game has none to show.
+    c.shell.set_painter_cards(ok);
     if (ok) {
         failure = !c.script_error.empty() ? c.script_error : event_error_;
         // The tree of a covered window is never the one a failing script falls back to, nor has it room for the line.
@@ -161,14 +166,16 @@ bool WindowHost::ask(const Context& c, const std::string& event, std::string& ac
 }
 
 void WindowHost::act(const Context& c, const std::string& actions) {
-    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, &edits_}, actions);
+    const bool locked = !c.shell.client_lock().draws_content();
+    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, &edits_, locked}, actions);
     for (const auto& why : result.refused) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
 }
 
 void WindowHost::dispatch(const Context& c, const WindowPainter::Events& events) {
+    const auto lock = c.shell.client_lock().state();
     for (const auto& event : events) {
-        // What was said before the window locked is not acted on after.
-        if (!c.shell.client_lock().draws_content()) return;
+        // What was said before the window locked is not acted on after, nor the lock card's own press once it is open.
+        if (c.shell.client_lock().state() != lock) return;
         std::string actions, error;
         if (ask(c, event, actions)) act(c, actions);
         // The state and the tree follow at once: the next event, and the next input, meet the window as it is now.
@@ -180,6 +187,7 @@ void WindowHost::dispatch(const Context& c, const WindowPainter::Events& events)
 bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t height_px, float scale,
                        std::vector<std::uint8_t>& rgba, std::string& error) {
     painted_ = false;
+    painted_locked_ = false;
     if (rgba.size() < static_cast<std::size_t>(width_px) * height_px * 4u || width_px == 0 || height_px == 0) {
         error = "the frame is smaller than its size";
         return false;
@@ -188,7 +196,10 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     width_ = static_cast<float>(width_px) / ratio;
     height_ = static_cast<float>(height_px) / ratio;
     const bool drawable = refresh(c, error);
-    if (!drawable || hand_drawn_covers(c.shell)) painter_->cancel(c.time_s, true, true);
+    // What the page held (a press, the keyboard) goes when something comes over it; a card of the game's keeps its own.
+    const bool covered = hand_drawn_covers(c.shell);
+    if (!drawable || (covered && (!covered_ || !c.shell.painter_cards()))) painter_->cancel(c.time_s, true, true);
+    covered_ = covered;
     if (!drawable) {
         c.shell.set_menus_painted(false);
         return false;
@@ -204,11 +215,35 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     paint.rgba = &frame_;
     WindowPainter::Events events;
     painted_ = painter_->paint(paint, events, error);
+    painted_locked_ = painted_ && !c.shell.client_lock().draws_content();
     if (painted_) rgba.swap(frame_);
     // Under something hand-drawn that covers it the tree has no menu, and it is the painter's again once that goes.
     if (!painted_ || !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painted_ && painter_->draws_menus());
     dispatch(c, events);
     return painted_;
+}
+
+// A locked window's: its one card's press and its keys, and nothing of the rest. The game may only ask for what the table
+// lets a locked window do (window_actions.cpp): ask the system to unlock, or hide. Whatever it answers, the hand-drawn
+// window gets nothing, unless it is what shows.
+bool WindowHost::locked_input(const Context& c, const core::interface::Input& input) {
+    using core::interface::InputKind;
+    std::string error;
+    const bool drawn = refresh(c, error) && painted_locked_;
+    if (!drawn) {
+        painter_->cancel(c.time_s, true, true);
+        return false;
+    }
+    WindowPainter::Events events;
+    if (input.kind == InputKind::pointer_down) {
+        (void)painter_->input(input, c.time_s, events);
+        dispatch(c, events);
+    } else if (input.kind == InputKind::key_down && !input.composing) {
+        std::string actions;
+        if (ask(c, window_key_event_json(input), actions)) act(c, actions);
+        (void)refresh(c, error);
+    }
+    return true;
 }
 
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
@@ -229,10 +264,13 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     // Read live, not from the last frame: a hand-drawn menu, popup, question or dialog opened since, or the lock, has
     // every input (the painter lets go of a press it held). So has the hand-drawn window while it is what shows.
     std::string error;
+    if (!c.shell.client_lock().draws_content()) return locked_input(c, input);
     if (!painted_ || !c.shell.tab_header_input_clear() || !refresh(c, error)) {
         painter_->cancel(c.time_s, true, !painted_ || hand_drawn_covers(c.shell));
         return false;
     }
+    // Under one of the game's cards nothing else of the window has input: what the card leaves goes nowhere.
+    const bool card = hand_drawn_covers(c.shell) && c.shell.painter_cards();
     // Escape during a drag cancels the drag (the kit's own rule) and goes no further. A drag of the page's is the page's.
     if (input.kind == InputKind::key_down && is_escape(input) && painter_->holds_press()) {
         painter_->cancel(c.time_s, false, false);
@@ -260,7 +298,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     }
     if (!taken) {
         dispatch(c, events);
-        return false;
+        return card;
     }
     // A lock that refuses it (idle too long) takes nothing the person chose, and a press asks to unlock.
     if (!c.shell.header_input(c.time_s, act_kind)) {

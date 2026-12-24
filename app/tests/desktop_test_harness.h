@@ -286,6 +286,19 @@ public:
         require(shell.focused_composer_session() == t.session_id, "selected tab composer owns focus");
     }
 
+    // nexus asks for the login of an account a session is held on: the card is over the window, with its keys, until
+    // the person answers it or, as here, puts it away with Escape.
+    void put_away_login_ask() {
+        const auto& dialog = window_.shell().secret_dialog();
+        require(pump_until([&] { return dialog.is_open(); }), "nexus asks for the held account's login");
+        nexus::core::interface::Input escape;
+        escape.kind = nexus::core::interface::InputKind::key_down;
+        escape.key_sym = 27;
+        window_.route_input(escape);
+        pump();
+        require(!dialog.is_open(), "Escape puts the ask away");
+    }
+
     void type_and_submit(const window::TabState& t, std::string_view prompt) {
         namespace ci = nexus::core::interface;
         auto& shell = window_.shell();

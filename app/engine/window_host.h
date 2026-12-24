@@ -97,6 +97,7 @@ private:
     // `layer` is the settings layer it is asked with, the drawn one for null.
     bool ask(const Context& context, const std::string& event, std::string& actions, const std::string* layer = nullptr);
     void act(const Context& context, const std::string& actions);
+    bool locked_input(const Context& context, const core::interface::Input& input);
 
     std::shared_ptr<WindowPainter> painter_;
     WindowKeyRules keys_;   // which keys the game is asked about
@@ -113,6 +114,8 @@ private:
 
     Good good_;                 // the last frame the game made and the engine took, with nothing hand-drawn over it
     bool painted_ = false;      // the last frame drawn is the window's, not the hand-drawn picture alone
+    bool covered_ = false;      // a card was over the page at the last frame
+    bool painted_locked_ = false;   // and it was the lock's
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
     std::string said_;          // what say() last said, empty once it is over

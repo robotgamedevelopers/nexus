@@ -307,7 +307,7 @@ _MODAL_DEFAULTS = {
     "title_size": "large",
 }
 
-def _modals(config):
+def modals(config):
     text = config.get("ui_text", {})
     declared = {
         "archive_session": {"title": ARCHIVE_SESSION, "action": "archive_session", "accept_cue": "select", "open_cue": True},
@@ -327,12 +327,12 @@ def _modals(config):
         merged = dict(declared.get(name, {}))
         merged.update(change)
         declared[name] = merged
-    modals = {}
+    out = {}
     for name, declaration in declared.items():
         modal = dict(_MODAL_DEFAULTS)
         modal.update(declaration)
-        modals[name] = modal
-    return modals
+        out[name] = modal
+    return out
 
 # ---- Cards, pickers and the prompt's keys ---------------------------------------------------------------------------
 
@@ -582,7 +582,7 @@ def window_answer(state, config):
         "notification_quiet_ais": config.get("notification_quiet_ais", []),
         "hide_when_apps_open": config.get("hide_when_apps_open", []),
         "account_menu": _account_menu(config),
-        "modals": _modals(config),
+        "modals": modals(config),
         "overlay_opacity": config.get("overlay_opacity", 1),
         "tab_groups": groups,
         "closable": closable,

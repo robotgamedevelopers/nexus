@@ -9,6 +9,8 @@ namespace nexus::app::window {
 
 namespace {
 
+constexpr std::size_t kMaxSecretBytes = 16384;
+
 bool is_safe_segment(std::string_view v) noexcept {
     if (v.empty() || v.size() > 128) return false;
     if (v == "." || v == ".." || v.find("..") != std::string_view::npos) return false;
@@ -87,18 +89,20 @@ Status SecretDialogController::open_user_prompt(std::uint64_t tab_id,
                                                 std::string ai_name,
                                                 std::string account,
                                                 std::string key_name) {
-    return open_impl(tab_id, std::move(ai_name), std::move(account), std::move(key_name), {}, false);
+    return open_impl(tab_id, std::move(ai_name), std::move(account), std::move(key_name), {}, false, {});
 }
 
 Status SecretDialogController::open_ai_vault_prompt(std::uint64_t tab_id,
                                                     std::string ai_name,
                                                     std::string account,
                                                     std::string key_name,
-                                                    std::string request_id) {
+                                                    std::string request_id,
+                                                    std::string line) {
     if (request_id.empty() || request_id.size() > 128) {
         return Status::refused("AI vault prompt requires non-empty request_id");
     }
-    return open_impl(tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id), true);
+    return open_impl(tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id), true,
+                     std::move(line));
 }
 
 Status SecretDialogController::open_impl(std::uint64_t tab_id,
@@ -106,8 +110,10 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
                                          std::string account,
                                          std::string key_name,
                                          std::string request_id,
-                                         bool ai_initiated) {
-    if (tab_id == 0) return Status::refused("secret dialog requires non-zero tab_id");
+                                         bool ai_initiated,
+                                         std::string line) {
+    // A request in its own words is the whole window's, whichever tab is in front (v1.0.80 src/view.cpp): tab 0.
+    if (tab_id == 0 && line.empty()) return Status::refused("secret dialog requires non-zero tab_id");
     if (!is_safe_ai_name(ai_name)) return Status::refused("invalid vault AI name");
     if (!is_safe_segment(account)) return Status::refused("invalid vault account name");
     if (!is_safe_segment(key_name)) return Status::refused("invalid vault key name");
@@ -126,6 +132,9 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
     }
 
     secure_wipe_string(card_.pill.secret_bytes);
+    // Room for the longest value from the first: a string that grew as it was typed would free smaller copies of what
+    // was typed so far, unwiped.
+    card_.pill.secret_bytes.reserve(kMaxSecretBytes);
     card_.open = true;
     card_.tab_id = tab_id;
     card_.vault_scope = "vault/" + ai_name + "/" + account;
@@ -133,6 +142,7 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
     card_.account = std::move(account);
     card_.request_id = std::move(request_id);
     card_.ai_initiated = ai_initiated;
+    card_.line = std::move(line);
     card_.pill.key_name = std::move(key_name);
     card_.pill.masked = true;
     card_.pill.text_align = TextAlign::Center;
@@ -147,7 +157,7 @@ Status SecretDialogController::paste(std::string_view text) {
         text.remove_suffix(1);
     }
     if (text.empty()) return Status::refused("pasted secret is empty");
-    if (text.size() > 16384) return Status::refused("pasted secret exceeds 16 KiB");
+    if (text.size() > kMaxSecretBytes) return Status::refused("pasted secret exceeds 16 KiB");
     for (char rc : text) {
         const unsigned char c = static_cast<unsigned char>(rc);
         if (c == '\0' || c == '\r' || c == '\n') {
@@ -162,11 +172,19 @@ Status SecretDialogController::paste(std::string_view text) {
     return Status::ok();
 }
 
+Status SecretDialogController::set_typed(std::string_view text) {
+    if (!card_.open) return Status::refused("secret dialog is not open");
+    if (!text.empty()) return paste(text);
+    secure_wipe_string(card_.pill.secret_bytes);
+    card_.error_message.clear();
+    return Status::ok();
+}
+
 Status SecretDialogController::type_char(char ch) {
     if (!card_.open) return Status::refused("secret dialog is not open");
     const unsigned char u = static_cast<unsigned char>(ch);
     if (u < 0x20 || u == 0x7F) return Status::refused("control character rejected in secret input");
-    if (card_.pill.secret_bytes.size() >= 16384) return Status::refused("secret exceeds 16 KiB");
+    if (card_.pill.secret_bytes.size() >= kMaxSecretBytes) return Status::refused("secret exceeds 16 KiB");
     card_.pill.secret_bytes.push_back(ch);
     card_.pill.text_align = TextAlign::Center;
     card_.error_message.clear();
@@ -246,7 +264,8 @@ void SecretDialogController::append_to_tree(WidgetTree& tree,
     WidgetNode modal;
     modal.kind = WidgetKind::Modal;
     modal.modal_open = true;
-    modal.label = card_.ai_initiated ? ("Enter Secret for " + card_.pill.key_name) : "Enter Secret";
+    modal.label = !card_.line.empty() ? card_.line
+                  : card_.ai_initiated ? ("Enter Secret for " + card_.pill.key_name) : "Enter Secret";
     modal.action_id = "ask_card";
     modal.style.text_align = TextAlign::Center;
     modal.style.radius = 14.0f;
@@ -259,7 +278,8 @@ void SecretDialogController::append_to_tree(WidgetTree& tree,
     WidgetNode scope_lbl;
     scope_lbl.kind = WidgetKind::Text;
     scope_lbl.action_id = "ask_card_scope";
-    scope_lbl.text = card_.vault_scope + " · " + card_.pill.key_name;
+    // A request's own words name who asks; what it is for is the account and the name, not whose seat holds it.
+    scope_lbl.text = (card_.line.empty() ? card_.vault_scope : card_.account) + " · " + card_.pill.key_name;
     scope_lbl.style.text_align = TextAlign::Center;
     scope_lbl.style.fixed_h = 24.0f;
     (void)tree.add_node(std::move(scope_lbl), mid);

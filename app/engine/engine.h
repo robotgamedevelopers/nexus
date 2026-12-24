@@ -61,6 +61,9 @@ namespace nexus::app::store { class Reader; }
 
 namespace nexus::app::engine {
 
+class SecretService;
+class WindowSecrets;
+
 // The server GUID every install shipped with before per-install server ids existed (row 3.2).
 // EngineConfig keeps it as its default value for source compatibility, but the engine treats it
 // as "no id configured": a first start mints a fresh random id and persists it, later starts
@@ -149,6 +152,9 @@ struct EngineConfig {
     // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
     window_audio::UiAudioOpen window_sound_output;
     bool window_sound_thread = true;
+    // Opens an address in the system's browser, for a sign-in's page (app/engine/window_secrets.h); false when it could
+    // not. Unset: no page is opened, and the person is told.
+    std::function<bool(const std::string& url)> open_url;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -384,7 +390,11 @@ public:
     [[nodiscard]] core::platform::Status drain_for_upgrade(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
+    // Secrets and sign-ins (app/engine/secret_service.h); null before open and after close.
+    SecretService* secrets() noexcept { return secrets_.get(); }
+
 private:
+    std::unique_ptr<SecretService> secrets_;
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
@@ -585,6 +595,8 @@ public:
     void set_window_notch(float left, float top, float right, float bottom);
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
+    // Secrets and sign-ins (app/engine/window_secrets.h); null with no sync transport.
+    WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
@@ -692,6 +704,11 @@ private:
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    std::unique_ptr<WindowSecrets> secrets_;
+    // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
+    void open_window_secrets(sync::ChannelTransport& transport);
+    void show_secret_ask();
+    std::string shown_secret_;      // the ask the dialog holds, empty for none
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;

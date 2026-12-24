@@ -15,7 +15,7 @@ std::string window(const WindowStateInput& in) {
     char size[96];
     std::snprintf(size, sizeof size, "{\"width\":%.3f,\"height\":%.3f,\"platform\":\"", static_cast<double>(in.width),
                   static_cast<double>(in.height));
-    std::string out = std::string(size) + platform + "\"";
+    std::string out = std::string(size) + platform + "\",\"version\":\"" NEXUS_WINDOW_VERSION "\"";
     if (in.notch) {
         char notch[160];
         std::snprintf(notch, sizeof notch, ",\"notch\":{\"left\":%.3f,\"top\":%.3f,\"right\":%.3f,\"bottom\":%.3f}",

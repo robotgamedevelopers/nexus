@@ -146,6 +146,42 @@ bool hide_mode(const WindowActionContext& c, const jl::JsonValue&, std::string&)
     return true;
 }
 
+// {"do": "card_accept"}: Return on the card that is open, the secret dialog or the archive question; nothing with none.
+bool card_accept(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    if (c.shell.help_open()) return true;   // nothing to answer
+    if (!c.shell.secret_dialog_covers() && !c.shell.archive_question_open()) return true;
+    window::KeyEvent key;
+    key.key = window::KeyCode::Enter;
+    (void)c.shell.key_press(key, c.now_s);
+    return true;
+}
+
+// {"do": "card_dismiss"}: Escape on it, or a press outside it: the request is cancelled, the question answered no.
+bool card_dismiss(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    if (c.shell.help_open()) {
+        c.shell.set_help(false);
+        return true;
+    }
+    if (!c.shell.secret_dialog_covers() && !c.shell.archive_question_open()) return true;
+    window::KeyEvent key;
+    key.key = window::KeyCode::Escape;
+    (void)c.shell.key_press(key, c.now_s);
+    return true;
+}
+
+// {"do": "show_help"}: /help's sheet over the window.
+bool show_help(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    c.shell.set_help(true);
+    return true;
+}
+
+// {"do": "ask_unlock"}: asks the system for the person's own unlock (Touch ID, the login password). It unlocks nothing:
+// only the system's grant does, and nothing here can stand in for it.
+bool ask_unlock(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    if (c.locked) (void)c.shell.request_unlock(c.now_s);
+    return true;
+}
+
 // {"do": "none"}: the input is the window's and does nothing (a held key's repeat); nothing under it gets it.
 bool none(const WindowActionContext&, const jl::JsonValue&, std::string&) { return true; }
 
@@ -217,6 +253,7 @@ using ActionFn = bool (*)(const WindowActionContext&, const jl::JsonValue&, std:
 struct Action {
     std::string_view name;
     ActionFn run;
+    bool while_locked = false;
 };
 
 // One line an action.
@@ -235,7 +272,11 @@ constexpr Action kActions[] = {
     {"select_session", select_session},
     {"archive_lit", archive_lit},
     {"hide_mode", hide_mode},
-    {"none", none},
+    {"none", none, true},
+    {"show_help", show_help},
+    {"card_accept", card_accept},
+    {"card_dismiss", card_dismiss},
+    {"ask_unlock", ask_unlock, true},
     {"sound", sound},
     {"nudge", nudge},
     {"hold", hold},
@@ -287,6 +328,10 @@ WindowActionResult run_window_actions(const WindowActionContext& context, std::s
         }
         if (action->run == sound && &item != list->data() + last_sound) {
             ++result.done;
+            continue;
+        }
+        if (context.locked && !action->while_locked) {
+            result.refused.push_back("window action " + *name + ": the window is locked");
             continue;
         }
         std::string why;

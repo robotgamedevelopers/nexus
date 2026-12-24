@@ -33,6 +33,8 @@ struct WindowNotch {
     float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
 };
 
+class WindowSecrets;
+
 struct WindowStateInput {
     const window::WindowShell& shell;
     const sync::WindowSync* sync = nullptr;   // null: no server yet
@@ -40,15 +42,16 @@ struct WindowStateInput {
     float height = 0.0f;
     std::optional<WindowCalendar> calendar{};   // none: the window shows no clock
     std::optional<WindowNotch> notch{};         // none: nothing covers the window
+    const WindowSecrets* secrets = nullptr;   // null: no server, or a test without one
 };
 
 // Each returns one JSON object.
 namespace window_sections {
-std::string window(const WindowStateInput& in);     // {"width", "height", "platform": "macos"|"linux"|"windows"}; with a
-                                                    // camera housing over it, "notch": {"left", "top", "right", "bottom"}
+std::string window(const WindowStateInput& in);     // {"width", "height", "platform": "macos"|"linux"|"windows", "version"};
+                                                    // with a camera housing over it, "notch": {"left", "top", "right", "bottom"}
 std::string clock(const WindowStateInput& in);      // {"weekday" (Sunday 0), "day", "month" (from 1), "year", "hour",
                                                     // "minute", "second"}, {} for none
-std::string lock(const WindowStateInput& in);       // {"locked"}
+std::string lock(const WindowStateInput& in);       // {"locked"}, and while it is {"prompting", "reason", "detail"}
 std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "credits":
@@ -59,7 +62,8 @@ std::string cursor(const WindowStateInput& in);
 std::string prompt(const WindowStateInput& in);     // {"empty", "held", "focused", "top"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ..., "sessions": [{"id", "name", "look", "shown"}]}: the selected AI tab's live
                                                     // sessions, newest first; look: "grey" | "pulse" | "red" | "outline"
-std::string modal(const WindowStateInput& in);      // {"open": "" | "secret" | "archive", "covers": it is hand-drawn and covers all}
+std::string modal(const WindowStateInput& in);      // {"open": "" | "help" | "secret" | "archive", "session": the archive question's}
+std::string secrets(const WindowStateInput& in);    // what the server asks for and the sign-ins (window_secrets.h facts_json)
 std::string find(const WindowStateInput& in);       // {"open"}, and while it is: "query", "focus", "current", "total", "capped", "loading"
 std::string transcript(const WindowStateInput& in); // {"serial", "session", "what", "selected"}: the last thing asked of it
 std::string terminal(const WindowStateInput& in);   // {}

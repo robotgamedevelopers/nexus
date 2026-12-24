@@ -17,6 +17,8 @@ PrAppKey key_of_symbol(std::uint32_t sym) {
     case 0x28u: return PrAppKey_Down;
     case 0x24u: return PrAppKey_Home;
     case 0x23u: return PrAppKey_End;
+    case 0x21u: return PrAppKey_PageUp;
+    case 0x22u: return PrAppKey_PageDown;
     case 0x2eu: return PrAppKey_Delete;
 #endif
     case 0xFF51u: case 0xF702u: return PrAppKey_Left;

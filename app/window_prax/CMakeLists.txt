@@ -57,6 +57,9 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/text_field.h elements/text_field.cpp
     elements/text_selection.h elements/text_selection.cpp
     elements/drop_menu.h elements/drop_menu.cpp
+    elements/card.h elements/card.cpp
+    elements/help_plan.h elements/help_plan.cpp
+    elements/help_sheet.h elements/help_sheet.cpp
     elements/legacy.h elements/legacy.cpp
     elements/scanner.h elements/scanner.cpp
     # The strips' state and the lamps' light, pure and with no other part of app/window: compiled in, not linked.
@@ -203,6 +206,14 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_session_menu_test COMMAND app_window_prax_session_menu_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_session_menu_test)
     set_tests_properties(app_window_prax_session_menu_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # The cards: the secret's, the question's and the lock's, by the game's own scripts.
+    add_executable(app_window_prax_card_test tests/card_test.cpp)
+    target_link_libraries(app_window_prax_card_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_compile_options(app_window_prax_card_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_card_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    add_test(NAME app_window_prax_card_test COMMAND app_window_prax_card_test)
+    set_tests_properties(app_window_prax_card_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable
