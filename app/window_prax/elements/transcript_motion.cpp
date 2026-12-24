@@ -188,6 +188,7 @@ public:
     void commit() override {
         set_ = std::move(next_);
         next_ = {};
+        if (!set_.menu) menu_.cancel();   // it does not come back once what covered it goes
         if (!set_.asked) return;
         // The first tree's request was carried out before this element was made (or never was one).
         if (last_asked_ && *last_asked_ != *set_.asked) requests_.push_back({set_.asked_session, set_.what});

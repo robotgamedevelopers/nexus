@@ -296,7 +296,6 @@ bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     if (!w.mono_family.empty()) theme.mono = family(w.mono_family);
     if (!w.default_family.empty() && w.fonts != nullptr) prFontSetSetDefaultFamily(w.fonts, family(w.default_family));
     prKitSetTheme(w.kit, &theme);
-    ++w.frame->theme_serial;
     w.theme_json.assign(theme_json.data(), theme_json.size());
     w.themed = true;
     ++w.frame->theme;

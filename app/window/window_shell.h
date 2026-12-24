@@ -246,7 +246,7 @@ public:
     void set_menus_painted(bool painted) noexcept { menus_painted_ = painted; }
     bool menus_painted() const noexcept { return menus_painted_; }
     // The light of a session's row (v1.0.80 src/frame_host.cpp sessionList): the look its state cursor has, grey for one
-    // that has none, red for one out of credits.
+    // that has none, out of credits too.
     sync::CursorLook session_light(const sync::WindowSync& replica, std::uint64_t session_id) const;
     // An archive asked for by the input being handled is of this session, the one lit in the menu its key closed, and not of
     // the one the tab shows. The engine clears it with each input (engine.cpp route_input).
