@@ -1522,7 +1522,7 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
         if (!got_pong) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     CHECK(got_refused && refused.find("\"id\":4") != std::string::npos && refused.find("-32700") != std::string::npos);
-    CHECK(refused.find("The request is not JSON ('utf-8' codec can't decode byte 0xc3 in position 115: invalid "
+    CHECK(refused.find("The request is not JSON ('utf-8' codec can't decode byte 0xc3 in position 126: invalid "
                        "continuation byte), so it was not run.") != std::string::npos);
     CHECK(got_pong && pong.find("\"id\":5") != std::string::npos);
     ::close(cfd);

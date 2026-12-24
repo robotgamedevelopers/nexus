@@ -17,7 +17,7 @@ v1's `nexus_source` as data, for v2's behaviour test `tests/behaviour/v1-parity/
 ## Files
 
 - `cases.json`: `shared` points at the shared corpus (reused, not copied: one truth for v1 and v2); `tool` is v1's
-  description and input schema; `cases` are 46 more, each with its `cites`. 
+  description and input schema; `cases` are 52 more, each with its `cites`. 
 - `generate.py`: writes `cases.json`. It first checks v1's own implementation (house_tool.py, on the branch) against
   the 27 shared cases, then answers every extra case with it, so no expected answer is typed by hand except the two
   that only house.ts has (marked `"from": "house.ts"`): the grep timeout and "not offered without a source".
@@ -39,7 +39,7 @@ with `arguments`, and must answer:
 - `within_ms`: the answer comes within that long;
 - `offered: false`: `tools/list` leaves `nexus_source` out.
 
-## Coverage, 73 cases (27 shared + 46)
+## Coverage, 79 cases (27 shared + 52)
 
 - about: build/version/commit/changes/files lines and `Start at docs/the-code-that-runs-you.md`; build unknown;
   version from NEXUS-SOURCE when the server names none, the server's version winning; first key wins; unknown fields;
@@ -51,7 +51,7 @@ with `arguments`, and must answer:
   8192 bytes; a later NUL is text), no size cap on read, the 1 MiB output cut, a single line over 1 MiB refused.
 - grep: `path:line: text`, 300-character cut by code points with `…`, 200-match stop, files over 4 MiB and binary
   skipped and counted, links never walked but a link named as the path read by its real name, regex checked before
-  the path, a bad regex, the 2000 ms timeout on catastrophic backtracking.
+  the path, a bad regex, (?i), characters by code, look-around, back-references, a repeat over 1,000, the 2000 ms timeout on catastrophic backtracking.
 - refusals: absolute (`/` or leading `\`), `..` segments (either slash), a link leading outside, not in the source,
   source folder gone, unknown or missing action, non-text path, offset/limit not whole numbers from 1, pattern
   missing, empty or not text.
