@@ -326,7 +326,17 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out, bool stri
             bool revived = false;
             if (q.kind == "msg") {
                 BusMessage m;
-                if (decode_message(q.bytes, m).ok && m.id == q.key && !live_id(out.messages, m.id)) {
+                // One set aside while taken and unconfirmed stays set aside while its session holds another
+                // unconfirmed message, and is tried again at the next load: a session holds one unconfirmed batch at
+                // a time (dispatch_session; AppBus Revive, OneUnconfirmedBatch).
+                const auto behind_unconfirmed = [&](const BusMessage& r) {
+                    if (r.stage != MessageStage::TakenPending) return false;
+                    return std::any_of(out.messages.begin(), out.messages.end(), [&](const BusMessage& x) {
+                        return x.to_session == r.to_session && x.stage == MessageStage::TakenPending;
+                    });
+                };
+                if (decode_message(q.bytes, m).ok && m.id == q.key && !live_id(out.messages, m.id) &&
+                    !behind_unconfirmed(m)) {
                     out.messages.push_back(std::move(m));
                     revived = true;
                 }
@@ -2033,7 +2043,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             // Keep each session's next batch behind its unconfirmed batch. Do this
             // inside the CAS, without holding mu_ across deliver().
             for (const auto& m : st.messages) {
-                if (m.to_session == session_id && m.stage == MessageStage::TakenPending)
+                if (m.to_session == session_id && m.stage == MessageStage::TakenPending &&
+                    fault_ != BusFault::DispatchBehind)
                     return Status::Ok();
             }
 

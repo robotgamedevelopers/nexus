@@ -403,6 +403,9 @@ enum class BusFault : std::uint8_t {
     // A commit moves set-aside records into bus.quarantine and reports none of them, so no one is told
     // (AppBus.tla Mode "skipnotice"; the trace walk's --faulty-skipnotice).
     SkipAsideNotice = 10,
+    // A session's next batch is taken while its last batch is still unconfirmed (AppBus.tla Mode "dispatchbehind";
+    // the trace walk's --faulty-dispatchbehind).
+    DispatchBehind = 11,
     // A prune takes waiting mail of an archived session: the reversed witness of AppBusPrune.tla NeverPruneUndelivered.
     PruneLive = 12,
     // A prune drops the fired mark a wake still waits on: the reversed witness of AppBusPrune.tla FiresOnce.
