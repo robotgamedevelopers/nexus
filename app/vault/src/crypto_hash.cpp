@@ -94,19 +94,11 @@ std::string Status::format() const {
     return oss.str();
 }
 
-const char* owner_name(Owner owner) noexcept {
-    switch (owner) {
-        case Owner::glenn: return "glenn";
-        case Owner::patrick: return "patrick";
-        case Owner::unknown: return "unknown";
-    }
-    return "unknown";
-}
+std::string owner_name(const Owner& owner) { return owner.empty() ? std::string("unknown") : owner; }
 
-Owner parse_owner(std::string_view text) noexcept {
-    if (text == "glenn") return Owner::glenn;
-    if (text == "patrick") return Owner::patrick;
-    return Owner::unknown;
+Owner parse_owner(std::string_view text) {
+    if (text.empty() || text == "unknown") return Owner{};
+    return Owner(text);
 }
 
 SecretBytes::SecretBytes(std::size_t size) : data_(size, 0) {}

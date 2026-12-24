@@ -36,7 +36,7 @@ private:
 
 struct SshKeySelection {
     std::string ai_name;
-    Owner owner = Owner::unknown;
+    Owner owner;
     std::vector<std::string> key_names; // e.g. {"ID_EMMA", "ID_EMMA_MAS"} or {"ID_ALICE"}
     AuditEvent audit;
 };
@@ -55,9 +55,14 @@ struct PendingSecret {
 
 class VaultStore {
 public:
-    explicit VaultStore(std::string root_dir);
+    // mas_owner: the owner who holds the mas-bandwidth domain (config key "mas_owner"). Empty: no owner does, so no
+    // ID_<NAME>_MAS key is minted, selected, used or accepted from a registry.
+    explicit VaultStore(std::string root_dir, std::string mas_owner = {});
 
     const std::string& root_dir() const noexcept { return root_dir_; }
+    const std::string& mas_owner() const noexcept { return mas_owner_; }
+    // True only for a non-empty owner equal to the configured mas_owner.
+    bool holds_mas(const Owner& owner) const noexcept { return !mas_owner_.empty() && owner == mas_owner_; }
 
     // Initializes or loads registry from <root_dir> safely.
     Status load();
@@ -116,7 +121,7 @@ public:
                       const PqIdentity* new_identity = nullptr);
 
     // Mints per-AI PQ hybrid (ML-DSA-65 + Ed25519) SSH & package-signing keypairs into the seat's encrypted
-    // vault (`ID_<NAME>`, plus `ID_<NAME>_MAS` iff owner == Owner::glenn). Refuses classical-only algorithms.
+    // vault (`ID_<NAME>`, plus `ID_<NAME>_MAS` iff holds_mas(owner)). Refuses classical-only algorithms.
     Status mint_identity_keys(std::string_view seat, const PqIdentity& identity,
                               std::string_view algorithm = "ml-dsa-65+ed25519");
 
@@ -165,6 +170,7 @@ private:
     void record_audit(AuditEvent ev);
 
     std::string root_dir_;
+    std::string mas_owner_;
     std::string recovery_recipient_;
     std::map<std::string, SeatRecord, std::less<>> seats_;
     SecretObserver secret_observer_;

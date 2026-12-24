@@ -161,7 +161,7 @@ void test_all_seats_and_live_observer() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
         CHECK(pre.accept_secret("emma", "EMMA_TOKEN", to_secret(non_server_secret), emma_id).ok());
     }
 
@@ -221,8 +221,8 @@ void test_corrupt_seat_marks_unusable_without_bricking_open() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
-        CHECK(pre.create_seat_identity("rowan", "rowan", vault::Owner::glenn, rowan_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("rowan", "rowan", vault::Owner{"made-up-owner"}, rowan_id, true, true).ok());
     }
     // Corrupt emma's local key file so open() cannot load emma's secrets.
     {
@@ -373,7 +373,7 @@ void test_rpc_and_mcp_exit_redaction() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
         CHECK(pre.accept_secret("emma", "RPC_TOKEN", to_secret(rpc_secret), emma_id).ok());
         CHECK(pre.accept_secret("emma", "QUOTE_SLASH_TOKEN", to_secret(quote_slash_secret), emma_id).ok());
     }
@@ -513,7 +513,7 @@ void test_bus_engine_exit_redaction() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
         CHECK(pre.accept_secret("emma", "BUS_OPEN_SECRET", to_secret(open_secret), emma_id).ok());
     }
 
@@ -602,7 +602,7 @@ void test_driver_turn_stream_redaction() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
         CHECK(pre.accept_secret("emma", "DRV_REG", to_secret(reg_secret), emma_id).ok());
     }
 
@@ -732,7 +732,7 @@ void test_driver_env_allow_list_from_engine() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
     }
     const std::string planted = "ghp_plantedEngineToken0123456789abcdef";
     const std::map<std::string, std::string> engine_env = {
@@ -823,7 +823,7 @@ void test_driver_env_from_real_process_env() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
     }
     auto saved = [](const char* name) -> std::optional<std::string> {
         const char* v = std::getenv(name);
@@ -894,7 +894,7 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
         CHECK(pre.accept_secret("emma", "P_REG", to_secret(reg_secret), emma_id).ok());
     }
 
@@ -1009,7 +1009,7 @@ void test_audit_starlark_and_forge_redaction() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
         CHECK(pre.accept_secret("emma", "AUDIT_FORGE_SEC", to_secret(reg_secret), emma_id).ok());
     }
 
