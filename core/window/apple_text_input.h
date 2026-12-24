@@ -12,6 +12,8 @@
 // their order. fillPlace gives the event, or nothing in its place when `event` is null.
 - (std::uint64_t)holdPlace;
 - (void)fillPlace:(std::uint64_t)place with:(const nexus::core::window::WindowEvent*)event;
+// Whether the next input is one still being made.
+- (bool)holding;
 - (void)queueInput:(const nexus::core::window::WindowEvent&)event;
 // Normalized top-left coordinates within the current presented surface.
 - (void)setTextCaretFraction:(NSRect)caret;
