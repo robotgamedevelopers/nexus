@@ -3239,6 +3239,8 @@ def enc_bigint():
                 compile_bundle_impl(&[("small.star", "def f():\n    return 1\n")], lim, cbs, None, None).is_ok()
             })
         };
+        // The process's first compile makes Starlark's own statics, whose leftovers it counts: not this test's.
+        compile_bundle_impl(&[("small.star", "def f():\n    return 1\n")], wide, cbs, None, None).expect("compile");
         let first = least().expect("a small module compiles in 4 MiB");
         let table: String = (0..4000).map(|n| format!("T{n} = [\"{n}\", {n}]\n")).collect();
         let mut kept = Vec::new();

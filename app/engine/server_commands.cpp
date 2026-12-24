@@ -95,7 +95,7 @@ drivers::Status UnifiedServerEngine::answer_command(const std::string& sid, std:
                                         [&](const auto& a) { return a.name == account; });
         // A session held for its sign-in has no login, though this run of the server saw no refusal of it yet.
         auto login = ai_facts_ ? ai_facts_->login(account) : AiFacts::Login::Unknown;
-        if (login == AiFacts::Login::SignedIn && snap->sign_in_held) login = AiFacts::Login::SignedOut;
+        if (login == AiFacts::Login::SignedIn && snap->sign_in_held && account == snap->config.account) login = AiFacts::Login::SignedOut;
         const auto pronouns = pronouns_.find(snap->config.ai_name);
         state += member("ai", snap->config.ai_name) + member("model", snap->shown_model()) + member("effort", snap->shown_effort()) +
                  member("account_email", known == roster_account_records_.end() ? std::string() : known->email) +

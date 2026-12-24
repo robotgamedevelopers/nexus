@@ -248,9 +248,14 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
     const auto notice = text("notice");
     const auto known = std::find_if(roster_account_records_.begin(), roster_account_records_.end(),
                                     [&](const auto& a) { return a.name == account; });
-    const std::string email = known == roster_account_records_.end() ? std::string() : known->email;
-    const auto at = email.empty() ? std::string::npos : notice.find(email);
-    const std::size_t email_end = at == std::string::npos ? 0 : at + email.size();
+    // Where the email ends in the notice; with none, where the account's label starts: the window knows a switch by it (v1
+    // Hub::switchNotice).
+    std::size_t email_end = 0;
+    if (known != roster_account_records_.end()) {
+        const std::string& email = known->email;
+        const auto at = notice.find(!email.empty() ? email : known->label.empty() ? known->name : known->label);
+        if (at != std::string::npos) email_end = at + email.size();
+    }
     return drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end}, now_ms);
 }
 
