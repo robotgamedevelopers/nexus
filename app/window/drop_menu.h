@@ -61,7 +61,7 @@ public:
         }
         return Notice::None;
     }
-    // The window believed one open under the offered tab before this menu was made (it was locked since).
+    // The window has one open under the offered tab, though none is: what it was told was lost.
     void believed_open() { told_ = offer_.tab; }
 
     void set_wrap(bool wrap) { gesture_.set_wrap(wrap); }

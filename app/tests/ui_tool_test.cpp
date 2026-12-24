@@ -8,6 +8,7 @@
 #include "app/broker/ui_tool.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -509,6 +510,17 @@ void test_theme_star_is_the_validator() {
     t = text_of(call_tool(srv, emma(), 183,
         R"({"action":"set","key":"transcript_style.scanner_motion","value":"wobbly","who":"Glenn"})"), err);
     CHECK(err && has(t, "transcript_style.scanner_motion must be"));
+    CHECK(mem.saves == 0 && !mem.layer_exists);
+
+    // The session menu's settings apply, each with v1's range; a bad one is refused, so it never costs the window the
+    // rest of the person's layer.
+    for (const auto& [key, value, why] : {std::array<const char*, 3>{"account_menu.fill", "blue", "account_menu.fill must be a #rrggbb colour"},
+                                          std::array<const char*, 3>{"account_menu.row_height", "12", "account_menu.row_height must be a number from 44 to 128"},
+                                          std::array<const char*, 3>{"session_menu_passes", "5", "session_menu_passes must be a list"}}) {
+        t = text_of(call_tool(srv, emma(), 184, std::string(R"({"action":"set","who":"Glenn","key":")") + key +
+                                                     R"(","value":")" + value + "\"}"), err);
+        CHECK(err && has(t, why));
+    }
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
     // A good change: v1's answer, number printed as 0.8, layer and log kept as v1 kept them.

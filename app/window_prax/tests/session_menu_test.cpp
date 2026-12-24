@@ -389,6 +389,20 @@ void what_the_window_believes() {
     rig.show();
     rig.run();
     check(rig.said().empty() && !rig.menu(), "and nothing more is said");
+    // The game failed on the event that said it closed: the next tree that still has it open is answered.
+    (void)rig.key(kDown, kCommand);
+    rig.open = "session";
+    rig.show();
+    (void)rig.key(kEscape);
+    check(has(rig.said(), R"("by":"escape")"), "Escape closes it");
+    for (int i = 0; i < 5; ++i) rig.run();
+    check(rig.said().empty(), "with no new tree nothing is said again");
+    rig.show();
+    rig.run();
+    check(has(rig.said(), R"("by":"gone")") && !rig.menu(), "a new tree that still has it open is told again");
+    rig.open = "";
+    rig.show();
+    rig.run();
     (void)rig.key(kDown, kCommand);
     rig.sessions = "[]";
     (void)rig.said();

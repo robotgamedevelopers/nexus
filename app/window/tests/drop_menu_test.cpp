@@ -218,8 +218,14 @@ void notices() {
 // A menu held by a press goes with its tab, whatever key took the tab away.
 void a_held_menu_is_not_carried() {
     DropMenu m;
+    (void)m.offered(offer("c", {"4", "3"}, 1));
+    (void)m.command(true);
+    m.tab_key();
     (void)m.offered(offer("a", {"2", "1"}, 1));
+    (void)m.key(Key::Escape);
+    check(m.gesture().following(), "Command still held");
     (void)m.press(140, 20, true, under_tab(2));
+    check(!m.carries(), "a held menu is not carried");
     m.tab_key();
     check(m.offered(offer("b", {"9", "8"}, 1)).closed && !m.open(), "it closes");
 }

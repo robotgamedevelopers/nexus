@@ -120,7 +120,9 @@ public:
             offer.rows.push_back(spec_.rows[i].id);
         }
         const bool opened = menu_.offered(std::move(offer)).opened;
-        if (std::exchange(fresh_, false) && spec_.believed_open) menu_.believed_open();
+        // The window still has it open in a tree made since it closed: this menu is new (the window was locked), or the
+        // game failed on the event that said so. It is told again, once a tree.
+        if (spec_.believed_open && !menu_.open()) menu_.believed_open();
         if (opened) {
             rows_ = spec_.rows;
             place_ = true;   // a tab key brought it here: declare() finds the tab
@@ -517,7 +519,6 @@ private:
     MenuBox anchor_box_;             // the tab, as the event that opened it found it
     float text_inset_ = -1;
     bool place_ = false;             // a tab key brought it here: its tab's place is still to be found
-    bool fresh_ = true;              // no tree yet
 };
 
 }  // namespace

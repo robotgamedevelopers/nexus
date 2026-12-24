@@ -259,6 +259,45 @@ def _merge_dict(base, overlay):
             out[k] = v
     return out
 
+# The menu that drops from a tab: each number's range and each colour, as v1.0.80 reads them (src/window_app.cpp).
+_ACCOUNT_MENU_RANGES = {
+    "row_height": (44, 128), "gap": (0, 64), "padding_x": (0, 64), "radius": (0, 64), "max_width_em": (4, 80),
+    "tab_move_bias": (0.25, 4), "tab_move_threshold": (4, 128), "dialog_text_em": (4, 80), "hover_opacity": (0, 1),
+    "join_radius": (0, 64),
+}
+_ACCOUNT_MENU_COLORS = ["fill", "ink", "hover_fill", "mark_ink"]
+
+# The window actions that take no argument (src/window_app.cpp plainCommand), and the tab keys: what may pass an open
+# session menu.
+_WINDOW_ACTIONS = [
+    "open_terminal", "reopen_terminal", "close_terminal", "close_tab", "invoke_service", "clear_composer", "stop",
+    "copy_message", "hide_mode", "reload_dashboard", "help", "new_session", "archive_session", "archived_sessions",
+    "select_tab",
+]
+
+def _menu_problem(merged):
+    """What is wrong with the layer's account_menu or session_menu_passes; "" for nothing."""
+    menu = merged.get("account_menu", {})
+    if type(menu) != "dict":
+        return "account_menu must be an object"
+    for name, (low, high) in _ACCOUNT_MENU_RANGES.items():
+        if name in menu and (not _is_num(menu[name]) or menu[name] < low or menu[name] > high):
+            return "account_menu.{} must be a number from {} to {}".format(name, low, high)
+    for name in _ACCOUNT_MENU_COLORS:
+        if name in menu and not (is_hex_color(menu[name]) and len(menu[name]) == 7):
+            return "account_menu." + name + " must be a #rrggbb colour"
+    if type(menu.get("join", True)) != "bool":
+        return "account_menu.join must be true or false"
+    if type(menu.get("mark", "")) != "string" or len(menu.get("mark", "")) > 16:
+        return "account_menu.mark must be text of at most 16 bytes"
+    passes = merged.get("session_menu_passes", [])
+    if type(passes) != "list" or len(passes) > 32:
+        return "session_menu_passes must be a list of at most 32 window actions"
+    for i, action in enumerate(passes):
+        if action not in _WINDOW_ACTIONS:
+            return "session_menu_passes entry {} is not a window action (such as \"new_session\")".format(i)
+    return ""
+
 def _validate_merged(merged):
     mode = merged["theme_mode"]
     for key in ["tab_style", "ui_palette", "ui_colors", "transcript_style"]:
@@ -312,6 +351,9 @@ def _validate_merged(merged):
     for k in kinds:
         if k not in ["tool", "bus", "notice"]:
             return {"ok": False, "error": "transcript_style.hide_mode.kinds cannot hide " + str(k)}
+    problem = _menu_problem(merged)
+    if problem:
+        return {"ok": False, "error": problem}
     return {"ok": True, "palette": pal}
 
 # Defaults for the client settings origin/main's table has and this validator did not.
@@ -807,6 +849,24 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         entry = {"ts_ms": now_ms, "actor": actor, "op": "unset", "key": key, "had_old": prev["found"], "old_value": prev["value"], "new_value": None, "reason": reason}
         return {"ok": True, "layer": next_layer, "history": hist + [entry], "theme": rt["theme"]}
     return {"ok": False, "error": "unknown nexus_ui op: " + str(op)}
+
+def test_menu_settings():
+    good = {"account_menu": {"fill": "#104020", "row_height": 60, "join": False, "mark": "*"}, "session_menu_passes": ["help", "select_tab"]}
+    if not resolve_theme(good)["ok"]:
+        fail("the menu's settings are taken: " + resolve_theme(good)["error"])
+    for layer, name in [
+        ({"account_menu": 5}, "account_menu"),
+        ({"account_menu": {"fill": "blue"}}, "account_menu.fill"),
+        ({"account_menu": {"row_height": 43}}, "account_menu.row_height"),
+        ({"account_menu": {"tab_move_bias": "2"}}, "account_menu.tab_move_bias"),
+        ({"account_menu": {"join": 1}}, "account_menu.join"),
+        ({"account_menu": {"mark": "a mark that is too long"}}, "account_menu.mark"),
+        ({"session_menu_passes": 5}, "session_menu_passes"),
+        ({"session_menu_passes": ["new_session", "fly"]}, "session_menu_passes entry 1"),
+    ]:
+        got = resolve_theme(layer)
+        if got["ok"] or not got["error"].startswith(name + " "):
+            fail(name + " is refused by name: " + str(got.get("error")))
 
 def test_theme_tokens_and_locked_refusals():
     rt = resolve_theme()
