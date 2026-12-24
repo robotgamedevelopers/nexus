@@ -69,6 +69,7 @@ inline std::shared_ptr<platform::Handle> file_of_bytes(NSData* data) {
         if (put <= 0) return nullptr;
         done += static_cast<std::size_t>(put);
     }
+    if (::lseek(fd, 0, SEEK_SET) != 0) return nullptr;  // read from its start, by read or pread
     return file;
 }
 
@@ -78,8 +79,20 @@ inline WindowEvent make_clipboard_event(interface::InputKind kind, const MacClip
     WindowEvent event{};
     event.kind = kind;
     event.read_failed = held.failed;
+    // Half of what a frame of the interface holds, so that a paste of very many files is said to have failed, not lost.
+    constexpr std::size_t max_path_bytes = interface::kMaxFrameBytes / 2;
+    std::size_t path_bytes = 0;
     for (NSString* path in held.files) {
-        if (const char* utf8 = path.UTF8String) event.files.emplace_back(utf8);
+        const char* utf8 = path.UTF8String;
+        if (utf8 == nullptr) continue;
+        event.files.emplace_back(utf8);
+        path_bytes += event.files.back().size() + 16;  // and what the frame adds to each
+        if (path_bytes > max_path_bytes) {
+            NSLog(@"nexus: paste refused. Too many files at once.");
+            event.files.clear();
+            event.read_failed = true;
+            break;
+        }
     }
     // Leave room for the interface envelope and bound retained input queue memory.
     constexpr std::size_t max_paste_bytes = 1u << 20;

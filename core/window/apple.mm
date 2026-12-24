@@ -129,23 +129,27 @@
     return YES;
 }
 
-// Text and files go in at once, in their place among the keys. An image is written to its file (and made a PNG, if it is
-// not one) off the window's thread, so a large one never holds up a frame, and goes in when it is ready.
+// Goes in at once, in its place among the keys: text, files, and an image that is a PNG already, which nearly every
+// program gives. One that must be made a PNG first is made off the window's thread, so that a large one never holds up a
+// frame, and the input after it waits for it: Return straight after a paste sends the prompt with the picture in it.
 - (void)queueClipboard:(const nexus::core::window::MacClipboard&)held as:(nexus::core::interface::InputKind)kind
                    atX:(float)x y:(float)y {
-    if (held.png.length == 0 && held.other_image.length == 0) {
+    if (held.png.length != 0 || held.other_image.length == 0) {
         auto event = nexus::core::window::make_clipboard_event(kind, held);
         event.x = x; event.y = y;
         if (nexus::core::window::clipboard_event_holds_anything(event)) [self queueInput:event];
         return;
     }
     const nexus::core::window::MacClipboard kept = held;
+    const std::uint64_t place = [self holdPlace];
     __weak NexusSurfaceView* weak = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         auto event = std::make_shared<nexus::core::window::WindowEvent>(
             nexus::core::window::make_clipboard_event(kind, kept));
         event->x = x; event->y = y;
-        dispatch_async(dispatch_get_main_queue(), ^{ [weak queueInput:*event]; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weak fillPlace:place with:nexus::core::window::clipboard_event_holds_anything(*event) ? event.get() : nullptr];
+        });
     });
 }
 
@@ -502,7 +506,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                         [input_view queueInput:we];
                     }
                 } else if (t == NSEventTypeScrollWheel && ev.window == window_) {
-                    if (translate_mac_scroll(window_.contentView, ev.locationInWindow, ev.scrollingDeltaX,
+                    if (translate_mac_scroll(window_.contentView, scroll_began_inside_, ev.locationInWindow, ev.scrollingDeltaX,
                                              ev.scrollingDeltaY, ev.hasPreciseScrollingDeltas,
                                              mac_scroll_phase(ev.phase, ev.momentumPhase), we)) {
                         we.modifiers = map_ns_modifiers(ev.modifierFlags);
@@ -641,6 +645,7 @@ private: bool native_display_ = false, has_presented_ = false;
     NSRunningApplication* focus_owner_ = nil;
     std::array<std::pair<std::uint64_t, IOSurfaceRef>, 6> imported_{}; std::size_t import_cursor_ = 0;
     MacButtons buttons_{};
+    bool scroll_began_inside_ = false;
     NSWindow* window_ = nil;
     NexusDockReopenDelegate* dock_delegate_ = nil;
     NexusWindowCloseDelegate* close_delegate_ = nil;
