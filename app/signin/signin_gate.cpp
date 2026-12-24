@@ -104,6 +104,15 @@ Socket listenOn(int family, std::uint16_t port, std::string* why, int* error) {
         setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
     }
 #endif
+#if !defined(_WIN32)
+    {
+        // The last sign-in's connections, closed by this side, hold the port for a minute after it (TIME_WAIT); a provider
+        // whose redirect has one fixed port could not sign in again until then. A program that listens there now still
+        // refuses the bind. Windows has no such wait, and there the option would mean another thing.
+        int on = 1;
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    }
+#endif
     int rc = 0;
     if (family == AF_INET6) {
         int on = 1;

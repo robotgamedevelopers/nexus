@@ -288,7 +288,7 @@ struct Walk {
             ++cbs[id];
             const std::string state = signin::queryValue(query.bytes(), "state");
             const bool code = !signin::queryValue(query.bytes(), "code").empty();
-            if (state != stateOf(id) || target.state != stateOf(id)) {
+            if (state != stateOf(id) || target.state.bytes() != stateOf(id)) {
                 badcb.insert(id);
                 if (faulty == "stray-replay") {
                     ++faults;
@@ -705,7 +705,7 @@ int main(int argc, char** argv) {
             c.browser.erase(i);
             const signin::SignInTarget& page = c.pages.at(i);
             const std::string target = page.path + "?" + (ok ? "code=" + codeOf(i) : std::string("error=access_denied")) +
-                "&state=" + page.state;
+                "&state=" + page.state.bytes();
             if (c.remote) {
                 // The browser on the window's machine: to the gate, when it listens on this page's port.
                 if (c.gate && c.gateFlow == i) {
@@ -729,7 +729,7 @@ int main(int argc, char** argv) {
                 // The browser on the server's machine: to the listener of the process serving this page, if any.
                 for (const std::string& acct : kAccts) {
                     Proc& lp = w.proc[acct];
-                    if (lp.id == i && lp.st == "url" && page.state == stateOf(i)) {
+                    if (lp.id == i && lp.st == "url" && page.state.bytes() == stateOf(i)) {
                         lp.st = ok ? "got-code" : "got-denied";
                     }
                 }

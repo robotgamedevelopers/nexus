@@ -107,9 +107,9 @@ void urls() {
         CHECK(signin::claudeChooseAccountUrl(same, first ? "" : "pat@example.com") == same);
     }
     CHECK(signin::parseSignInUrl("claude", kUrl, &t));
-    CHECK(t.port == 54545 && t.path == "/callback" && t.state == kState);
+    CHECK(t.port == 54545 && t.path == "/callback" && t.state.bytes() == kState);
     CHECK(signin::parseSignInUrl("claude", "https://claude.ai/a?redirect_uri=http://127.0.0.1:9/cb/x&state=s", &t));
-    CHECK(t.port == 9 && t.path == "/cb/x" && t.state == "s");
+    CHECK(t.port == 9 && t.path == "/cb/x" && t.state.bytes() == "s");
     CHECK(signin::parseSignInUrl("claude", "https://platform.claude.com/a?redirect_uri=http%3A%2F%2Flocalhost%3A80&state=s",
                                &t) && t.path == "/");
     // Refused: not https, no state, a redirect elsewhere or with no port, port 0 or past 65535, a space, a redirect
@@ -342,7 +342,7 @@ void opener() {
     w.received({a, b});
     s = w.next(sameNever, nullptr);
     CHECK(s.kind == signin::SignInOpener::Step::Kind::Open && s.id == 1 && s.url.bytes() == kUrl && s.gate &&
-          s.target.port == 54545 && s.target.state == kState && w.gate() == 1);
+          s.target.port == 54545 && s.target.state.bytes() == kState && w.gate() == 1);
     CHECK(w.next(sameNever, nullptr).kind == signin::SignInOpener::Step::Kind::None);
     // The flow leaves the state: the gate closes. Reconnected, nothing is claimed or opened twice.
     w.received({b});
@@ -395,7 +395,7 @@ void opener() {
     queued.gateClosed();
     s = queued.next(sameNever, nullptr);
     CHECK(s.kind == signin::SignInOpener::Step::Kind::Open && s.id == 7 && s.gate && s.target.port == 54546 &&
-          s.target.state == kOtherState && queued.gate() == 7);
+          s.target.state.bytes() == kOtherState && queued.gate() == 7);
     // The first flow leaving the state closes its gate too, and the second opens.
     signin::SignInOpener left("w5");
     left.received({f1, f2});
@@ -740,7 +740,7 @@ void paste_desk() {
     CHECK(e.start.size() == 1);
     // A code before the URL, or before the process asked: refused, not consumed, in no effect.
     e = d.code(1, "w1", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "not waiting for a code yet") && !e.changed);
+    CHECK(e.codes.empty() && why == signin::code_refusal::kNotYet && !e.changed);
     e = d.url("g1", 1, secret(kGoogle));
     CHECK(d.stateOf(1) == signin::SignInState::UrlSent);
     // The window holding it sees the URL, with no code wanted yet; another sees neither.
@@ -754,17 +754,17 @@ void paste_desk() {
     // Another window's code: refused, said so; a code for no flow: refused.
     why.clear();
     e = d.code(1, "w2", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "another nexus window"));
+    CHECK(e.codes.empty() && why == signin::code_refusal::kOtherWindow);
     why.clear();
     e = d.code(1, "", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "another nexus window"));
+    CHECK(e.codes.empty() && why == signin::code_refusal::kOtherWindow);
     why.clear();
     e = d.code(9, "w1", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "No sign-in is waiting"));
+    CHECK(e.codes.empty() && why == signin::code_refusal::kNoneWaiting);
     // Not a code's shape: refused, and the flow still takes the right one.
     why.clear();
     e = d.code(1, "w1", secret("two words"), &why);
-    CHECK(e.codes.empty() && holds(why, "not a sign-in code") && d.offersFor("w1")[0].codeWanted);
+    CHECK(e.codes.empty() && why == signin::code_refusal::kNotACode && d.offersFor("w1")[0].codeWanted);
     // The holder's code: handed to the process, once.
     why.clear();
     e = d.code(1, "w1", secret(kPasted), &why);
@@ -776,13 +776,13 @@ void paste_desk() {
     // A second code, from the holder or anyone: refused.
     why.clear();
     e = d.code(1, "w1", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "already sent"));
+    CHECK(e.codes.empty() && why == signin::code_refusal::kSentAlready);
     CHECK(!d.codeWanted("g1", 1).changed);      // asked again after a code: the flow takes no second
     // The process ends; a code for an ended flow is refused.
     e = d.exited("g1", 1, "it exited 1");
     why.clear();
     e = d.code(1, "w1", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "No sign-in is waiting"));
+    CHECK(e.codes.empty() && why == signin::code_refusal::kNoneWaiting);
     // A claude flow never takes a code.
     signin::SignInDesk c;
     c.need(5, "a1", "claude");
@@ -790,7 +790,7 @@ void paste_desk() {
     c.url("a1", 5, secret(kUrl));
     CHECK(!c.codeWanted("a1", 5).changed);
     why.clear();
-    CHECK(c.code(5, "w1", secret(kPasted), &why).codes.empty() && holds(why, "No sign-in is waiting"));
+    CHECK(c.code(5, "w1", secret(kPasted), &why).codes.empty() && why == signin::code_refusal::kNoneWaiting);
     // A window whose link ends lets go: its code is refused; the window that takes the flow over may paste.
     signin::SignInDesk t;
     t.need(2, "g1", "antigravity");
@@ -799,7 +799,7 @@ void paste_desk() {
     t.codeWanted("g1", 2);
     t.windowGone("w1");
     why.clear();
-    CHECK(t.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "another nexus window"));
+    CHECK(t.code(2, "w1", secret(kPasted), &why).codes.empty() && why == signin::code_refusal::kOtherWindow);
     t.claim(2, "w2", 0);
     CHECK(t.offersFor("w2")[0].codeWanted);
     why.clear();
@@ -971,7 +971,7 @@ void claude_paste_desk() {
     CHECK(d.offersFor("w2")[0].pasteUrl.empty() && !d.offersFor("w2")[0].codeWanted && d.offers()[0].pasteUrl.bytes() == kClaudePaste);
     CHECK(!d.pastePage("a1", 1, secret(kClaudePaste)).changed);
     // Another window's code: refused. The holder's: to the process, once.
-    CHECK(d.code(1, "w2", secret(kPasted), &why).codes.empty() && holds(why, "another nexus window"));
+    CHECK(d.code(1, "w2", secret(kPasted), &why).codes.empty() && why == signin::code_refusal::kOtherWindow);
     why.clear();
     e = d.code(1, "w1", secret(kPasted), &why);
     CHECK(why.empty() && e.codes.size() == 1 && e.codes[0].code.bytes() == kPasted && !d.offersFor("w1")[0].codeWanted);
@@ -987,7 +987,7 @@ void claude_paste_desk() {
     r.opened(2, "w1");
     CHECK(r.callback(2, "w1", secret(kCallback)).replays.size() == 1 && !r.offersFor("w1")[0].codeWanted);
     why.clear();
-    CHECK(r.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "No sign-in is waiting"));
+    CHECK(r.code(2, "w1", secret(kPasted), &why).codes.empty() && why == signin::code_refusal::kNoneWaiting);
     // An ended flow's page is gone from every offer.
     r.exited("a1", 2, "it exited 1");
     CHECK(r.offers().empty());
