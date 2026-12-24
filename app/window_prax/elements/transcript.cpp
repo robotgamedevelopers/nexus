@@ -265,8 +265,9 @@ private:
         TranscriptItems all, hidden;             // hide mode off, and on
         std::vector<window::EntrySign> signs;    // the entries as they were grouped
         // `below`: past every item, in what is drawn under them (a reply still growing, a bubble being sent): `seq` is the
-        // number the next entry has, `into` how far under the items.
-        struct At { std::uint64_t seq; float into; bool below = false, at_end = false; };
+        // number the next entry has, `into` how far under the items. `growing`: the reply that still grew under a view at its
+        // end, 0 for none.
+        struct At { std::uint64_t seq; float into; bool below = false; std::uint64_t growing = 0; };
         std::optional<At> at;                    // where the view stood at the last layout: the entry at its top, and how far in
         bool flush = false;                      // it was taller than its page at the last layout
         bool stood_again = false;                // it was moved there since the last round
@@ -320,6 +321,11 @@ private:
     }
     bool take(Held& held, const Entries& now);
     void stand_again(std::uint64_t session, Held& held, const Entries& now);
+    // Whether the reply that grew under a view at its end is whole now. Its height is a guess until it is laid out, so a
+    // scroll that leaves the end in this very frame goes on from the end, which is exact.
+    static bool closed_under_end(const Held& held) {
+        return held.at && held.at->growing != 0 && !held.signs.empty() && held.signs.back().seq >= held.at->growing;
+    }
     void refresh(Frame& f);
     // A width for the mode that was never laid out: the other's, or the prompt's share of the window (v1: measure()).
     void assume_width(const Frame& f, Held& held) const {
@@ -603,12 +609,10 @@ void Transcript::stand_again(std::uint64_t session, Held& held, const Entries& n
     const ItemSource source = source_of(now, spec_.hide);
     auto& items = held.shown(spec_.hide);
     items.group(source, &held.shown(!spec_.hide));
-    if (held.at->below && found == held.signs.end() && !held.signs.empty()) {
-        motion_->stand(session, items.end(source, kept_->inset) + held.at->into);
-    } else if (held.at->below && held.at->at_end) {
-        // The reply that was growing there closed too, and its pieces are guesses until they are laid out: the view goes on
-        // from its end, which is exact.
+    if (closed_under_end(held)) {
         motion_->follow_end(session);
+    } else if (held.at->below && found == held.signs.end() && !held.signs.empty()) {
+        motion_->stand(session, items.end(source, kept_->inset) + held.at->into);
     } else {
         motion_->stand(session, items.offset_of(source, anchor, kept_->inset));
     }
@@ -657,7 +661,7 @@ void Transcript::refresh(Frame& f) {
     held_ = &kept_->sessions[spec_.session];
     assume_width(f, *held_);
     now_ = entries_of(f, spec_.session);
-    if (take(*held_, now_)) stand_again(spec_.session, *held_, now_);
+    if (take(*held_, now_) || closed_under_end(*held_)) stand_again(spec_.session, *held_, now_);
     entries_ = now_.all;
     whole_ = now_.whole;
     growing_ = now_.growing;
@@ -690,9 +694,9 @@ void Transcript::laid_out(Frame& f) {
         } else if (growing_ != nullptr || !held_->signs.empty()) {
             const std::uint64_t next = held_->signs.empty() ? 1 : held_->signs.back().seq + 1;
             held_->at = Held::At{growing_ != nullptr ? std::max(growing_->entry_seq, next) : next,
-                                 *offset - items().end(source(), kept_->inset), true,
-                                 !motion_->scrolled(spec_.session)};
+                                 *offset - items().end(source(), kept_->inset), true};
         }
+        if (held_->at && growing_ != nullptr && !motion_->scrolled(spec_.session)) held_->at->growing = growing_->entry_seq;
     }
 }
 

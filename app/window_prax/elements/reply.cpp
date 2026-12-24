@@ -1036,8 +1036,8 @@ std::string ReplyDrawer::link_at(Frame& f, PrVec2 point) const {
 void ReplyDrawer::event(Frame& f, const PrAppEvent& e, bool selected, float slop) {
     if (e.kind == PrAppEventKind_PointerCancel) pressed_link_.clear();
     if (e.kind == PrAppEventKind_PointerDown) {
-        // The second press of a double-click quotes: it opens nothing.
-        pressed_link_ = e.pointer.button == 0 && e.pointer.clicks < 2 ? link_at(f, e.pointer.position) : std::string();
+        // The second press of a double-click quotes: it opens nothing. A third is a press again (v1: chat_selection.cpp).
+        pressed_link_ = e.pointer.button == 0 && e.pointer.clicks != 2 ? link_at(f, e.pointer.position) : std::string();
         pressed_at_ = e.pointer.position;
         return;
     }

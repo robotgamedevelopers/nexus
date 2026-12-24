@@ -16,6 +16,7 @@
 #include "elements/scanner.h"
 #include "elements/text_field.h"
 #include "elements/transcript.h"
+#include "app/engine/window_clip.h"
 #include "json_lite.h"
 #include "prax_window.h"
 #include "session_cursor.h"
@@ -529,19 +530,52 @@ void history_as_a_scroll_leaves_the_end_moves_nothing() {
             entries.insert(entries.begin(), page.begin(), page.end());
             ++r.facts.revision;
         }
+        if (!wheel) {   // a trackpad's next movement comes a frame later, and adds to the first
+            r.frames(1);
+            r.window.push(up);
+        }
         r.frames(60);
         return need(mark).at.top - from;
     };
     for (const bool wheel : {false, true}) {
         for (const Last last : {Last::Short, Last::Long, Last::Growing, Last::Closing}) {
             const float alone = top_after(wheel, last, false), with = top_after(wheel, last, true);
-            check(near(alone, with, 1.5f) && alone > 50,
+            check(near(alone, with, 1.5f) && alone > (wheel ? 50 : 170),
                   std::string(wheel ? "a wheel" : "a trackpad") + " over " +
                       (last == Last::Short ? "short replies" : last == Last::Long ? "a long reply"
                                                                         : last == Last::Growing ? "a growing reply" : "a closing reply") +
                       " moves the view " + std::to_string(with) + ", without history " + std::to_string(alone));
         }
     }
+}
+
+// A quoted code block is its source: a Makefile's tab stays one, and no line feed ends it.
+void a_quoted_code_block_keeps_its_tabs() {
+    struct Edits final : engine::WindowEdits {
+        std::string quoted;
+        bool hand_over(const std::string&, engine::WindowClip clip) override {
+            quoted = std::move(clip.text);
+            return true;
+        }
+    } edits;
+    Rig r;
+    r.window.set_edits(&edits);
+    r.add(Kind::Ai, "```make\nall:\n\techo hi\n```");
+    r.look();
+    const Drawn* line = nullptr;
+    for (const auto& d : drawn) {
+        if (d.text.find("echo hi") != std::string::npos) line = &d;
+    }
+    check(line != nullptr, "the code is drawn");
+    if (line == nullptr) return;
+    core::interface::Input press;
+    press.kind = core::interface::InputKind::pointer_down;
+    press.x = line->at.left + 5;
+    press.y = (line->at.top + line->at.bottom) / 2;
+    press.clicks = 2;
+    if (!r.window.offer(press)) r.window.push(press);
+    r.frames();
+    check(edits.quoted == "all:\n\techo hi", "a double-click quotes it: " + edits.quoted);
 }
 
 // ---- Tool lines ----
@@ -937,6 +971,7 @@ int main() {
     run(hide_mode_hides_chatter, "hide_mode_hides_chatter");
     run(hide_mode_keeps_the_place, "hide_mode_keeps_the_place");
     run(entries_that_come_between_move_nothing, "entries_that_come_between_move_nothing");
+    run(a_quoted_code_block_keeps_its_tabs, "a_quoted_code_block_keeps_its_tabs");
     run(history_as_a_scroll_leaves_the_end_moves_nothing, "history_as_a_scroll_leaves_the_end_moves_nothing");
     run(tool_lines, "tool_lines");
     run(details_open_and_close, "details_open_and_close");
