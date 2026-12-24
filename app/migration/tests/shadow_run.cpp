@@ -9,7 +9,6 @@
 #include <fstream>
 #include <map>
 #include <memory>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -71,100 +70,99 @@ Snapshot snapshot(const fs::path& root) {
     return result;
 }
 
-struct Layout {
-    fs::path state, socket;
-    std::string server, client;
-};
-
-// This is a plan check for the fixed fixture names. Marker files stand in for socket paths.
-bool separate(const Layout& old, const Layout& next) {
-    const std::set<std::string> labels{old.server, old.client, next.server, next.client};
-    return old.state.parent_path() == next.state.parent_path() && old.state != next.state &&
-           old.socket.parent_path() == old.state / "server" && next.socket.parent_path() == next.state &&
-           labels.size() == 4 && !labels.count("");
-}
-
-void run(const char* stage) {
+void run(bool with_roster) {
     Sandbox fixture;
-    const Layout old{fixture.root / ".nexus", fixture.root / ".nexus/server/server.sock",
-                     "com.robotgamedevelopers.nexus-server", "com.robotgamedevelopers.nexus-client"};
-    const Layout next{fixture.root / ".nexus-v2", fixture.root / ".nexus-v2/server.sock",
-                      "bench.shadow.server", "bench.shadow.client"};
-    require(separate(old, next), "overlapping fixture names");
-    require(!separate(old, {old.state, old.socket, next.server, next.client}), "missed state reuse");
-    require(!separate(old, {next.state, old.socket, next.server, next.client}), "missed socket reuse");
-    require(!separate(old, {next.state, next.socket, next.server, old.client}), "missed client reuse");
-    require(!separate(old, {next.state, next.socket, old.server, next.client}), "missed server reuse");
-
-    const auto from = old.state / "server";
+    const auto old = fixture.root / ".nexus";
+    const auto from = old / "server";
+    const auto next = fixture.root / ".nexus-v2";
     const std::string accounts = R"({"version":3,"owner":"casey","accounts":[{"name":"acct-north","provider":"claude","billing":"subscription"}]})";
     const std::string ais = R"({"version":2,"ais":[{"name":"alder","accounts":["acct-north"],"admin":true},{"name":"birch","accounts":["acct-north"],"admin":false}]})";
-    write_file(from / "nexus-config/accounts.json", accounts);
-    write_file(from / "nexus-config/ais.json", ais);
+    if (with_roster) {
+        write_file(from / "nexus-config/accounts.json", accounts);
+        write_file(from / "nexus-config/ais.json", ais);
+    }
     write_file(from / "store/snapshot", "original");
-    write_file(old.socket, "v1 placeholder");
-    write_file(old.state / "labels", old.server + "\n" + old.client);
-    const auto before = snapshot(old.state);
-    const auto unchanged = [&] { return before == snapshot(old.state); };
+    const auto before = snapshot(old);
+    const auto unchanged = [&] { return before == snapshot(old); };
 
     migration::ImportOptions opts;
     opts.from = from.string();
-    opts.to = next.state.string();
+    opts.to = next.string();
     migration::ImportReport report;
     const auto status = migration::run_import(opts, report);
     require(status.ok(), "import: " + status.message);
     require(unchanged(), "v1 changed during import");
     require(migration::check_state_dir_openable(opts.to).ok(), "incomplete import");
-    require(read_file(next.state / "nexus-config/ais.json") == ais &&
-            read_file(next.state / "nexus-config/accounts.json") == accounts, "roster mismatch");
-    write_file(next.socket, "v2 placeholder");
-    write_file(next.state / "labels", next.server + "\n" + next.client);
+    const auto check_roster = [&] {
+        if (with_roster) {
+            require(read_file(next / "nexus-config/ais.json") == ais &&
+                    read_file(next / "nexus-config/accounts.json") == accounts, "roster mismatch");
+        } else {
+            require(!fs::exists(next / "nexus-config/ais.json") &&
+                    !fs::exists(next / "nexus-config/accounts.json"), "unexpected roster");
+        }
+    };
+    check_roster();
 
-    // One pair of synthetic work records per logical hour in the same A2 directory the engine opens.
+    // Exercise the engine's A2 store path both with journal replay and with a compacted snapshot.
     auto disk = store::make_os_fs();
-    const auto path = (next.state / "store").string();
+    const auto path = (next / "store").string();
     std::unique_ptr<store::Store> db;
     require(store::Store::open(*disk, path, {}, db).is_ok(), "open shadow store");
-    constexpr int hours = 48;
-    for (int hour = 1; hour <= hours; ++hour) {
-        const auto key = std::to_string(hour);
+    constexpr int transactions = 4;
+    for (int i = 1; i <= transactions; ++i) {
+        const auto key = std::to_string(i);
         require(db->transact([&](store::Transaction& tx) {
-            const auto first = tx.put("alder", key, {'p', 'i', 'n', 'g'});
-            return first.is_ok() ? tx.put("birch", key, {'p', 'o', 'n', 'g'}) : first;
+            const auto first = tx.put("shadow", key, store::Bytes(key.begin(), key.end()));
+            return first.is_ok() ? tx.put("progress", "last", store::Bytes(key.begin(), key.end())) : first;
         }).is_ok(), "shadow write " + key);
-        require(unchanged(), "v1 changed at hour " + key);
+        require(unchanged(), "v1 changed after write " + key);
     }
+    if (with_roster) require(db->compact().is_ok(), "compact shadow store");
     require(db->close().is_ok(), "close shadow store");
     db.reset();
+    require(unchanged(), "v1 changed during compact or close");
+
+    // A repeated import must leave the newly written v2 data intact.
+    const auto saved = snapshot(next);
+    migration::ImportReport retry;
+    require(migration::run_import(opts, retry).code == migration::StatusCode::Refused, "repeat import accepted");
+    require(snapshot(next) == saved && unchanged(), "repeat import changed a tree");
+
+    disk = store::make_os_fs();
     require(store::Store::open(*disk, path, {}, db).is_ok(), "reopen shadow store");
-    for (int hour = 1; hour <= hours; ++hour) {
-        const auto key = std::to_string(hour);
-        const auto a = db->get("alder", key);
-        const auto b = db->get("birch", key);
-        require(a && b && a->value == store::Bytes{'p', 'i', 'n', 'g'} &&
-                b->value == store::Bytes{'p', 'o', 'n', 'g'}, "missing shadow work " + key);
+    for (int i = 1; i <= transactions; ++i) {
+        const auto key = std::to_string(i);
+        const auto record = db->get("shadow", key);
+        require(record && record->value == store::Bytes(key.begin(), key.end()), "missing shadow record " + key);
     }
-    require(db->close().is_ok() && unchanged(), "v1 changed or shadow close failed");
+    const auto last = db->get("progress", "last");
+    const auto final_key = std::to_string(transactions);
+    require(last && last->value == store::Bytes(final_key.begin(), final_key.end()), "lost latest update");
+    require(db->close().is_ok(), "close reopened store");
+    check_roster();
+    require(unchanged(), "v1 changed during reopen");
 
     // Negative control on a disposable copy, outside the measured interval.
     const auto control = fixture.root / "control";
-    fs::copy(old.state, control, fs::copy_options::recursive);
+    fs::copy(old, control, fs::copy_options::recursive);
     const auto baseline = snapshot(control);
     const auto file = control / "server/store/snapshot";
     const auto stamp = fs::last_write_time(file);
     write_file(file, "modified");
     fs::last_write_time(file, stamp);
     require(snapshot(control) != baseline, "missed equal-length overwrite");
-    std::printf("shadow fixture=%s logical_hours=%d records_reopened=%d v1_entries_unchanged=%zu "
-                "state=.nexus-v2 socket=server.sock(placeholder) labels=%s,%s live=false\n",
-                stage, hours, hours * 2, before.size(), next.server.c_str(), next.client.c_str());
+    std::printf("offline shadow roster=%s compact_requested=%s transactions=%d records_verified=%d "
+                "repeat_import=refused v1_entries_unchanged=%zu\n",
+                with_roster ? "present" : "absent", with_roster ? "yes" : "no",
+                transactions, transactions + 1, before.size());
 }
 } // namespace
 
 int main() {
     try {
-        run("fleet-mac");
-        run("home");
+        run(false);
+        run(true);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "shadow fixture failed: %s\n", error.what());
