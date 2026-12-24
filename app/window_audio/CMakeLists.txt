@@ -40,11 +40,12 @@ function(app_window_audio_program name source)
 endfunction()
 
 if(NEXUS_APP_TESTS)
-    # No test opens a device: a silent output stands in for it, and only output_test names the device's sources.
+    # No test opens a device: a silent output stands in for it, and the system's is off for every test
+    # (cmake/v2_silent_tests.cmake), which output_test checks.
     foreach(part choices cue output pcm session thread voice)
         app_window_audio_program(app_window_audio_${part}_test tests/${part}_test.cpp)
         target_compile_definitions(app_window_audio_${part}_test PRIVATE
-            NEXUS_WINDOW_AUDIO_SOURCES="${CMAKE_CURRENT_SOURCE_DIR}"
+            NEXUS_APP_SOURCES="${CMAKE_CURRENT_SOURCE_DIR}/.."
             NEXUS_WINDOW_SOUNDS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/window-sounds")
         add_test(NAME app_window_audio_${part}_test COMMAND app_window_audio_${part}_test)
         set_tests_properties(app_window_audio_${part}_test PROPERTIES LABELS "unit" TIMEOUT 30)
@@ -86,8 +87,10 @@ if(APP_WINDOW_MODELS)
     app_window_audio_tlc(app_window_audio_tlc_session_nowatchdog UiAudio witnesses/WUiAudioNoWatchdog.cfg temporal
                          PROPERTY LostLetGo)
     app_window_audio_tlc(app_window_audio_tlc_slots UiAudioSlots UiAudioSlots.cfg pass)
-    app_window_audio_tlc(app_window_audio_tlc_slots_noguard UiAudioSlots witnesses/WUiAudioSlotsNoGuard.cfg invariant
-                         PROPERTY OwnCue)
+    foreach(fault NoLook OneLook NoZero)
+        app_window_audio_tlc(app_window_audio_tlc_slots_${fault} UiAudioSlots witnesses/WUiAudioSlots${fault}.cfg invariant
+                             PROPERTY OwnCue)
+    endforeach()
     foreach(seed 1 2 3)
         app_window_audio_tlc(app_window_audio_tlc_session_trace_${seed} UiAudioTrace UiAudioTrace.cfg pass
                              WALK app_ui_audio_walk DATA UiAudioTraceData SEED ${seed} STEPS 600)

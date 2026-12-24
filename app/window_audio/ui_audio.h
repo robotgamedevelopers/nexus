@@ -34,6 +34,10 @@ public:
 private:
     friend struct UiAudioSteps;     // tests/ui_audio_steps.h
     static void render(void* context, float* samples, std::uint32_t frames);
+    // Where a test may step in, half way through the two places that share a slot: play writing one, a render reading one
+    // (tests/ui_audio_walk.cpp). Null otherwise.
+    void (*half_way_)(void* context, bool writing) = nullptr;
+    void* half_way_context_ = nullptr;
     // Starts the cue of ticket `next`; false, and nothing changes, if its slot has been taken by a newer cue.
     bool start(std::uint64_t next);
     void run();

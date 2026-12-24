@@ -121,16 +121,16 @@ void set_layer(engine::UnifiedServerEngine& server, Desktop& desktop, const std:
             }), "the window holds the layer");
 }
 
-// The event-to-cue map of docs/ui-spec/09-sound.md 9.5, as v1.0.80 plays it. "" is silent as shipped.
+// The event-to-cue map of docs/ui-spec/09-sound.md 9.5, as v1.0.80 plays it.
 void the_map(Desktop& desktop, Ear& ear) {
-    struct Row { const char* event; const char* cue; bool overlay; };
+    struct Row { const char* event; const char* slot; bool overlay = false; bool silent = false; };
     namespace on = window::sound_event;
     const Row rows[] = {
         {on::kLaunched, "startup", true},
         {on::kOverlayShown, "open", true},
         {on::kOverlayHidden, "close", true},
         {on::kNudged, "nudge", false},
-        {on::kPromptHeld, "", false},           // sounds.hold has no gain
+        {on::kPromptHeld, "hold", false, true},     // it has no gain
         {on::kPromptSent, "send", false},
         {on::kPromptShown, "send", false},
         {on::kPromptCleared, "discard", false},
@@ -149,14 +149,18 @@ void the_map(Desktop& desktop, Ear& ear) {
         {on::kSessionMenuOpened, "session_menu_open", false},
         {on::kSessionMenuMoved, "step", false},
         {on::kSessionPicked, "confirm", false},
-        {on::kSessionMenuDismissed, "", false}, // sounds.menu_close has no entry
-        {on::kAccountMenuOpened, "", false},    // nor sounds.menu_open
+        {on::kSessionMenuDismissed, "menu_close", false, true},     // it has no entry
+        {on::kAccountMenuOpened, "menu_open", false, true},         // nor has it
         {on::kAccountMenuMoved, "step", false},
         {on::kAccountPicked, "confirm", false},
     };
     for (const auto& row : rows) {
+        // The cue by its name first: some of the shipped ones are the same sound.
+        const auto said = desktop.window().call_view(engine::kWindowSoundsModule, "event", "[\"" + std::string(row.event) + "\",{}]");
+        need(said.ok && said.result_json.find("\"cue\":\"" + std::string(row.slot) + "\"") != std::string::npos,
+             std::string(row.event) + " plays sounds." + row.slot + ": " + said.result_json);
         desktop.window().sounds().raise(row.event, row.overlay);
-        ear.hears(row.cue, row.event);
+        ear.hears(row.silent ? "" : row.slot, row.event);
     }
     // A cue a part of the window asks for as an action ({"do": "sound"}); one with no shape says so, and nothing plays.
     engine::WindowActionContext context{desktop.shell(), 0, nullptr, &desktop.window()};
@@ -186,6 +190,12 @@ void by_hand(Desktop& desktop, Ear& ear, const window::TabState& alpha, const wi
     ear.hears("send", "Enter on text");
     for (int round = 0; round < 8 && !shell.draft_for_session(alpha.session_id).text.empty(); ++round) desktop.pump(1);
     require(shell.draft_for_session(alpha.session_id).text.empty(), "the prompt was taken");
+    ear.hears("", "the prompt showing in the transcript: its press had the sound");
+    // One this window did not type: another device's, as far as its sounds know.
+    require(desktop.window().submit_session_prompt(std::to_string(alpha.session_id), "From the phone.").is_ok(), "another device's prompt");
+    ear.hears("", "on its way");
+    desktop.pump();
+    ear.hears("send", "a prompt from another device shows");
     type(desktop, "/usage");
     press(desktop, kEnter);
     ear.hears("", "a command");
@@ -203,7 +213,17 @@ void by_hand(Desktop& desktop, Ear& ear, const window::TabState& alpha, const wi
     (void)shell.click_active_tab(0);
     ear.hears("session_menu_open", "a click on the selected tab");
     press(desktop, kEnter);
-    ear.hears("confirm", "Enter on the session shown");
+    ear.hears("", "Enter with no row lit: nothing is picked");
+    (void)shell.click_active_tab(0);
+    ear.hears("session_menu_open", "the menu again");
+    press(desktop, kDown);
+    ear.hears("step", "the first row lit");
+    press(desktop, kEnter);
+    ear.hears("confirm", "Enter on it");
+    require(shell.step_session(alpha.tab_id, 1, 0).is_ok(), "back to the first session");
+    ear.skip();
+    press(desktop, kEnter);
+    ear.hears("confirm", "a pick by the keys");
     require(shell.set_tab_sessions(alpha.tab_id, {alpha.session_id}).is_ok(), "one session again");
     (void)shell.click_active_tab(0);
     ear.hears("", "a click where there is one session");
@@ -313,10 +333,28 @@ void run(const char* repo_root) {
         desktop.shell().draft_for_session(beta.session_id) = window::DraftState{};
         desktop.select(alpha);
         ear.hears("", "back into a quiet conversation");
-        const auto rows = read_file(choices);
-        need(rows.find("alpha") != std::string::npos && rows.find(" 1\n") != std::string::npos &&
-                 std::count(rows.begin(), rows.end(), '\n') == 1, "session-quiet.txt holds alpha's row: " + rows);
+        // Whether a pick and a close are heard goes by the conversation they are made in, not the one they lead to.
+        auto& shell = desktop.shell();
+        require(shell.set_tab_sessions(alpha.tab_id, {alpha.session_id, alpha.session_id + 1000}).is_ok(), "a loud second session");
+        require(shell.select_session(alpha.tab_id, alpha.session_id + 1000, 0).is_ok(), "pick it");
+        ear.hears("", "a pick made in a quiet conversation");
+        require(shell.select_session(alpha.tab_id, alpha.session_id, 0).is_ok(), "pick the quiet one");
+        ear.hears("confirm", "a pick made in a loud one");
+        window::TabState terminal;
+        terminal.tab_id = 900;
+        terminal.group = window::TabGroup::Terminal;
+        terminal.title = "sh";
+        require(shell.open_tab(terminal).is_ok() && shell.close_tab(beta.tab_id, 0).is_ok(), "a terminal beside the quiet AI");
+        ear.hears("", "a close made in a quiet conversation");
+        require(shell.select_tab(terminal.tab_id, 0).is_ok(), "to the terminal");
+        ear.hears("tab", "the terminal is no quiet conversation");
+        require(shell.close_tab(terminal.tab_id, 0).is_ok() && shell.tab_strip().active_tab_id() == alpha.tab_id,
+                "closed, it leaves the quiet AI selected");
+        ear.hears("session_close", "a close made in a terminal");
     }
+    const auto rows = read_file(choices);
+    need(rows.find("alpha") != std::string::npos && rows.find(" 1\n") != std::string::npos &&
+             std::count(rows.begin(), rows.end(), '\n') == 1, "session-quiet.txt holds alpha's row: " + rows);
     {
         // The next window has the choice, and /loud takes it back.
         Desktop desktop(server, config);
@@ -326,7 +364,7 @@ void run(const char* repo_root) {
         require(desktop.window().sounds().quiet(), "alpha is quiet in the next window");
         type(desktop, "/loud");
         press(desktop, kEnter);
-        require(!desktop.window().sounds().quiet() && read_file(choices).empty(), "/loud took the row away");
+        require(!desktop.window().sounds().quiet(), "/loud");
         ear.hears("", "/loud itself");
         desktop.window().sounds().raise(window::sound_event::kPromptShown);
         ear.hears("send", "a loud conversation");
@@ -366,6 +404,7 @@ void run(const char* repo_root) {
         desktop.window().sounds().raise(window::sound_event::kPromptSent);
         ear.hears("copy", "a broken script leaves the last good map");
     }
+    require(read_file(choices).empty(), "/loud took the row away");
 }
 
 }  // namespace

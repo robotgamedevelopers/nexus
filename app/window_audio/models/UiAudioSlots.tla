@@ -11,102 +11,121 @@
 (*                                                                         *)
 (* The arithmetic is the code's: tickets count up from 1, a slot is         *)
 (* ticket % K, 0 is no ticket. K is 3 here and kSlots (8) in the code's     *)
-(* trace (UiAudioSlotsTrace.tla, tests/ui_audio_walk.cpp).                  *)
+(* trace (UiAudioSlotsTrace.tla, tests/ui_audio_walk.cpp). A cue's words    *)
+(* are two, written and read one after the other: two are enough to tear.   *)
 (*                                                                         *)
-(* Guard = FALSE is the ring without the slot's ticket                      *)
-(* (witnesses/WUiAudioSlotsNoGuard.cfg): an old ticket plays a newer cue,   *)
-(* which its own ticket then plays again.                                   *)
+(* Fault, for the reversed witnesses:                                       *)
+(*   "no-look"    the ring without the slot's ticket: an old ticket plays a *)
+(*                newer cue, which its own ticket then plays again          *)
+(*   "one-look"   no look after the words are read: half of one cue, half   *)
+(*                of another                                                *)
+(*   "no-zero"    a slot keeps its old ticket while it is written over: the *)
+(*                same                                                      *)
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS K, Plays, Guard
+CONSTANTS K, Plays, Fault
 
 VARIABLES
     tickets,    \* the last ticket given (UiAudio::tickets_)
     writing,    \* the ticket whose slot play() is writing, 0 for none
-    wrote,      \* whether its words are written
+    wrote,      \* how many of its two words are written
     ticketOf,   \* each slot's ticket
-    wordsOf,    \* the ticket whose cue each slot's words are
+    first,      \* the ticket whose first word each slot holds
+    second,     \* and its second
     queued,     \* the session's waiting cue
     pending,    \* the ticket in the render's hands (UiAudio::pending_)
     reading,    \* the ticket a render is starting, 0 for none
-    read,       \* whose words it has read, 0 before
+    readFirst,  \* whose first word it has read, 0 before
+    readSecond, \* and second
     played,     \* the last ticket started
-    content     \* whose words that start played
+    content     \* whose two words that start played
 
-vars == <<tickets, writing, wrote, ticketOf, wordsOf, queued, pending, reading, read, played, content>>
+vars == <<tickets, writing, wrote, ticketOf, first, second, queued, pending, reading, readFirst, readSecond, played, content>>
+ring == <<ticketOf, first, second>>
+render == <<reading, readFirst, readSecond, played, content>>
 
 Slot(t) == t % K
+Tickets == 0 .. Plays
 
 TypeOK ==
-    /\ tickets \in 0 .. Plays /\ writing \in 0 .. Plays /\ wrote \in BOOLEAN
-    /\ ticketOf \in [0 .. K - 1 -> 0 .. Plays] /\ wordsOf \in [0 .. K - 1 -> 0 .. Plays]
-    /\ queued \in 0 .. Plays /\ pending \in 0 .. Plays /\ reading \in 0 .. Plays /\ read \in 0 .. Plays
-    /\ played \in 0 .. Plays /\ content \in 0 .. Plays
+    /\ tickets \in Tickets /\ writing \in Tickets /\ wrote \in 0 .. 2
+    /\ ticketOf \in [0 .. K - 1 -> Tickets] /\ first \in [0 .. K - 1 -> Tickets] /\ second \in [0 .. K - 1 -> Tickets]
+    /\ queued \in Tickets /\ pending \in Tickets /\ reading \in Tickets /\ readFirst \in Tickets /\ readSecond \in Tickets
+    /\ played \in Tickets /\ content \in Tickets \X Tickets
 
 Init ==
-    /\ tickets = 0 /\ writing = 0 /\ wrote = FALSE
-    /\ ticketOf = [s \in 0 .. K - 1 |-> 0] /\ wordsOf = [s \in 0 .. K - 1 |-> 0]
-    /\ queued = 0 /\ pending = 0 /\ reading = 0 /\ read = 0 /\ played = 0 /\ content = 0
+    /\ tickets = 0 /\ writing = 0 /\ wrote = 0
+    /\ ticketOf = [s \in 0 .. K - 1 |-> 0] /\ first = [s \in 0 .. K - 1 |-> 0] /\ second = [s \in 0 .. K - 1 |-> 0]
+    /\ queued = 0 /\ pending = 0 /\ reading = 0 /\ readFirst = 0 /\ readSecond = 0 /\ played = 0 /\ content = <<0, 0>>
 
-\* play(), three writes: the slot is nobody's, its words, its ticket (and the ticket is asked for). The worker's turns
-\* wait for play()'s lock; the render does not.
+\* play(): the slot is nobody's, its words, its ticket (and the ticket is asked for). The worker's turns wait for play()'s
+\* lock; the render does not.
 PlayBegin ==
     /\ writing = 0 /\ tickets < Plays
-    /\ tickets' = tickets + 1 /\ writing' = tickets + 1 /\ wrote' = FALSE
-    /\ ticketOf' = [ticketOf EXCEPT ![Slot(tickets + 1)] = 0]
-    /\ UNCHANGED <<wordsOf, queued, pending, reading, read, played, content>>
-PlayWords ==
-    /\ writing # 0 /\ ~wrote
-    /\ wrote' = TRUE /\ wordsOf' = [wordsOf EXCEPT ![Slot(writing)] = writing]
-    /\ UNCHANGED <<tickets, writing, ticketOf, queued, pending, reading, read, played, content>>
+    /\ tickets' = tickets + 1 /\ writing' = tickets + 1 /\ wrote' = 0
+    /\ ticketOf' = IF Fault = "no-zero" THEN ticketOf ELSE [ticketOf EXCEPT ![Slot(tickets + 1)] = 0]
+    /\ UNCHANGED <<first, second, queued, pending>> /\ UNCHANGED render
+PlayFirst ==
+    /\ writing # 0 /\ wrote = 0
+    /\ wrote' = 1 /\ first' = [first EXCEPT ![Slot(writing)] = writing]
+    /\ UNCHANGED <<tickets, writing, ticketOf, second, queued, pending>> /\ UNCHANGED render
+PlaySecond ==
+    /\ writing # 0 /\ wrote = 1
+    /\ wrote' = 2 /\ second' = [second EXCEPT ![Slot(writing)] = writing]
+    /\ UNCHANGED <<tickets, writing, ticketOf, first, queued, pending>> /\ UNCHANGED render
 PlayEnd ==
-    /\ writing # 0 /\ wrote
+    /\ writing # 0 /\ wrote = 2
     /\ ticketOf' = [ticketOf EXCEPT ![Slot(writing)] = writing]
-    /\ queued' = writing /\ writing' = 0 /\ wrote' = FALSE
-    /\ UNCHANGED <<tickets, wordsOf, pending, reading, read, played, content>>
+    /\ queued' = writing /\ writing' = 0 /\ wrote' = 0
+    /\ UNCHANGED <<tickets, first, second, pending>> /\ UNCHANGED render
 
 \* The worker hands the waiting ticket to the render (handOver): it replaces one not yet taken.
 HandOver ==
     /\ writing = 0 /\ queued # 0
     /\ pending' = queued /\ queued' = 0
-    /\ UNCHANGED <<tickets, writing, wrote, ticketOf, wordsOf, reading, read, played, content>>
+    /\ UNCHANGED <<tickets, writing, wrote>> /\ UNCHANGED ring /\ UNCHANGED render
 
 \* The worker takes back what a lost output never took (takeBack, closed): the newest goes to the next output.
 TakeBack ==
     /\ writing = 0 /\ pending # 0 /\ reading = 0
     /\ queued' = (IF queued # 0 THEN queued ELSE pending) /\ pending' = 0
-    /\ UNCHANGED <<tickets, writing, wrote, ticketOf, wordsOf, reading, read, played, content>>
+    /\ UNCHANGED <<tickets, writing, wrote>> /\ UNCHANGED ring /\ UNCHANGED render
 
 \* A render takes the ticket in hand, looks at its slot, reads the words, looks again, and starts what it read.
 RenderTake ==
     /\ reading = 0 /\ pending # 0
-    /\ reading' = pending /\ pending' = 0 /\ read' = 0
-    /\ UNCHANGED <<tickets, writing, wrote, ticketOf, wordsOf, queued, played, content>>
-Mine == ~Guard \/ ticketOf[Slot(reading)] = reading
-RenderRead ==
-    /\ reading # 0 /\ read = 0 /\ Mine /\ wordsOf[Slot(reading)] # 0
-    /\ read' = wordsOf[Slot(reading)]
-    /\ UNCHANGED <<tickets, writing, wrote, ticketOf, wordsOf, queued, pending, reading, played, content>>
+    /\ reading' = pending /\ pending' = 0 /\ readFirst' = 0 /\ readSecond' = 0
+    /\ UNCHANGED <<tickets, writing, wrote, queued, played, content>> /\ UNCHANGED ring
+Mine == ticketOf[Slot(reading)] = reading
+RenderFirst ==
+    /\ reading # 0 /\ readFirst = 0 /\ (Mine \/ Fault = "no-look")
+    /\ readFirst' = first[Slot(reading)]
+    /\ UNCHANGED <<tickets, writing, wrote, queued, pending, reading, readSecond, played, content>> /\ UNCHANGED ring
+RenderSecond ==
+    /\ readFirst # 0 /\ readSecond = 0
+    /\ readSecond' = second[Slot(reading)]
+    /\ UNCHANGED <<tickets, writing, wrote, queued, pending, reading, readFirst, played, content>> /\ UNCHANGED ring
 RenderStart ==
-    /\ reading # 0 /\ read # 0 /\ Mine
-    /\ played' = reading /\ content' = read /\ reading' = 0 /\ read' = 0
-    /\ UNCHANGED <<tickets, writing, wrote, ticketOf, wordsOf, queued, pending>>
+    /\ readSecond # 0 /\ (Mine \/ Fault \in {"no-look", "one-look"})
+    /\ played' = reading /\ content' = <<readFirst, readSecond>> /\ reading' = 0 /\ readFirst' = 0 /\ readSecond' = 0
+    /\ UNCHANGED <<tickets, writing, wrote, queued, pending>> /\ UNCHANGED ring
 RenderSkip ==
-    /\ reading # 0 /\ ~Mine
-    /\ reading' = 0 /\ read' = 0
-    /\ UNCHANGED <<tickets, writing, wrote, ticketOf, wordsOf, queued, pending, played, content>>
+    /\ reading # 0 /\ ~Mine /\ Fault # "no-look"
+    /\ readFirst = 0 \/ (readSecond # 0 /\ Fault # "one-look")
+    /\ reading' = 0 /\ readFirst' = 0 /\ readSecond' = 0
+    /\ UNCHANGED <<tickets, writing, wrote, queued, pending, played, content>> /\ UNCHANGED ring
 
 Rest == tickets = Plays /\ writing = 0 /\ queued = 0 /\ pending = 0 /\ reading = 0 /\ UNCHANGED vars
 
-Next == PlayBegin \/ PlayWords \/ PlayEnd \/ HandOver \/ TakeBack \/ RenderTake \/ RenderRead \/ RenderStart
-        \/ RenderSkip \/ Rest
+Next == PlayBegin \/ PlayFirst \/ PlaySecond \/ PlayEnd \/ HandOver \/ TakeBack
+        \/ RenderTake \/ RenderFirst \/ RenderSecond \/ RenderStart \/ RenderSkip \/ Rest
 
 Spec == Init /\ [][Next]_vars
 
 ---------------------------------------------------------------------------
-\* A started ticket plays its own cue.
-OwnCue == played = content
+\* A started ticket plays its own cue, whole.
+OwnCue == content = <<played, played>>
 \* The newest cue is never lost: once nothing is on its way, the last cue asked for is the last that played.
 NewestPlays == (writing = 0 /\ queued = 0 /\ pending = 0 /\ reading = 0) => played = tickets
 \* No cue starts after a newer one, and none twice.

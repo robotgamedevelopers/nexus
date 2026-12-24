@@ -17,14 +17,14 @@
 //   quiet, lost      the look lets the output go; the worker takes back the cue it never took and destroys it
 //   closed           the worker says the output is closed
 //
-// app_ui_audio_slots_walk writes UiAudioSlotsTraceData.tla (models/UiAudioSlotsTrace.tla): presses, hand-overs, renders and lost outputs
-// in any order, more presses between two hand-overs than the ring has slots, and whose cue each render starts (a cue's
-// pitch is its ticket's).
+// app_ui_audio_slots_walk writes UiAudioSlotsTraceData.tla (models/UiAudioSlotsTrace.tla): presses, hand-overs, renders
+// and lost outputs in any order; renders in the middle of a press's writing of its slot, and presses, up to more than the
+// ring has slots, in the middle of a render's reading of one; and whose cue, word by word, each render starts.
 //
 // The faults, for the tests that show the checks can fail:
 //   --faulty-untaken  the worker forgets the cue a lost output never took: it is not replayed
-//   --faulty-claim    a slot a newer cue took says it is still the older ticket's, as a ring with no ticket would have
-//                     it: the render plays the newer cue for the older ticket
+//   --faulty-claim    a slot a newer cue took while a render read it says it is still the older ticket's: the render
+//                     starts half of each
 #include "ui_audio_steps.h"
 
 #include <cstdio>
@@ -237,7 +237,7 @@ private:
 
 class SlotsWalk : Rig {
 public:
-    SlotsWalk(std::uint64_t seed, bool faulty) : Rig(seed), faulty_(faulty) {}
+    SlotsWalk(std::uint64_t seed, bool faulty) : Rig(seed), faulty_(faulty) { steps.halfWay(half_way, this); }
 
     void run(std::size_t want) {
         play();
@@ -259,8 +259,9 @@ public:
         }
     }
 
-    // The ring wrapped, and a render met a slot a newer cue had taken, and one that was its own.
-    bool fired() const { return faulty_ ? faultFired_ : skipped_ && started_ && back_; }
+    // A render met a slot a newer cue had taken, before it read and while it read; one met a slot half written; one
+    // started its own; and an output was lost.
+    bool fired() const { return faulty_ ? faultFired_ : skipped_ && torn_ && met_ && started_ && back_; }
 
     void write(const std::string& path, std::uint64_t seed) const {
         std::ostringstream head;
@@ -273,24 +274,53 @@ public:
 private:
     static constexpr float kBaseHz = 40;
 
+    // A cue whose two words both name its ticket: its pitch, and its fall.
     void play() {
-        voice.play(Chirp{kBaseHz + static_cast<float>(steps.tickets() + 1), 440, 50, 0.1f});
+        Chirp cue{kBaseHz + static_cast<float>(steps.tickets() + 1), 440, 50, 0.1f};
+        cue.decayMs = static_cast<float>(steps.tickets() + 1);
+        voice.play(cue);
         record("play");
+    }
+
+    // The other thread's turn, half way through play's writing of a slot or a render's reading of one.
+    static void half_way(void* context, bool writing) {
+        auto& self = *static_cast<SlotsWalk*>(context);
+        self.record(writing ? "half-written" : "half-read");
+        if (self.nested_) return;
+        self.nested_ = true;
+        if (writing && self.random.below(3) == 0) {
+            self.met_ = self.met_ || self.steps.pending() != 0;
+            self.render();
+        } else if (!writing && self.random.below(2) == 0) {
+            const auto slot = self.hand_ % UiAudioSteps::slots();
+            for (auto more = self.random.below(UiAudioSteps::slots() + 2); more > 0; --more) self.play();
+            const auto holds = self.steps.slotTicket(slot);
+            if (holds != self.hand_) {
+                self.torn_ = true;
+                if (self.faulty_) {
+                    self.steps.claimSlot(slot, self.hand_);
+                    self.claimed_ = holds;
+                    self.faultFired_ = true;
+                }
+            }
+        }
+        self.nested_ = false;
     }
 
     void render() {
         const auto hand = steps.pending();
         if (hand == 0) return;
-        const auto slot = hand % UiAudioSteps::slots(), holds = steps.slotTicket(slot);
-        const bool own = holds == hand;
-        if (faulty_ && !own) {
-            steps.claimSlot(slot, hand);
-            faultFired_ = true;
-        }
+        const auto slot = hand % UiAudioSteps::slots();
+        const bool own = steps.slotTicket(slot) == hand;
+        const auto outer = hand_;
+        hand_ = hand;
+        claimed_ = 0;
         (void)tape->frames(48);
-        steps.claimSlot(slot, holds);
-        (own ? started_ : skipped_) = true;
-        record("render");
+        if (claimed_ != 0) steps.claimSlot(slot, claimed_);
+        hand_ = outer;
+        skipped_ = skipped_ || !own;
+        started_ = started_ || (own && steps.started().startHz == kBaseHz + static_cast<double>(hand));
+        record(own ? "render" : "skip");
     }
 
     // The output dies with a cue in hand: the worker finds it lost and opens another, which renders (so the replays
@@ -313,17 +343,21 @@ private:
     }
 
     void record(const char* op) {
+        const auto& cue = steps.started();
+        const auto first = cue.startHz > 0 ? static_cast<std::uint64_t>(cue.startHz - kBaseHz) : 0;
         std::ostringstream st;
         st << "[op |-> \"" << op << "\", tickets |-> " << steps.tickets() << ", waiting |-> "
-           << tla(steps.session().waiting()) << ", pending |-> " << steps.pending() << ", content |-> "
-           << (steps.startHz() > 0 ? static_cast<std::uint64_t>(steps.startHz() - kBaseHz) : 0) << ", slots |-> <<";
+           << tla(steps.session().waiting()) << ", pending |-> " << steps.pending() << ", content |-> <<" << first << ", "
+           << cue.decay / 48 << ">>, slots |-> <<";
         for (std::uint64_t i = 0; i < UiAudioSteps::slots(); ++i) st << (i ? ", " : "") << steps.slotTicket(i);
         st << ">>]";
         trace.push_back(st.str());
     }
 
     bool faulty_;
-    bool started_ = false, skipped_ = false, back_ = false, faultFired_ = false;
+    bool nested_ = false;
+    std::uint64_t hand_ = 0, claimed_ = 0;      // the ticket the render under way reads; what a claimed slot truly holds
+    bool started_ = false, skipped_ = false, torn_ = false, met_ = false, back_ = false, faultFired_ = false;
 };
 
 #endif

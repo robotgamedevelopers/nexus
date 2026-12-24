@@ -1,6 +1,7 @@
 // The window never touches audio input, and only its one gate reaches a device (ui_audio_output.h; v1.0.80
-// tests/window/test_ui_audio_output.cpp). Unit test: it reads the layer's own sources. No device, no thread, no time.
+// tests/window/test_ui_audio_output.cpp). Unit test: it reads the application's own sources. No device, no thread, no time.
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -40,24 +41,37 @@ const std::vector<std::string> kInputSurface = {
 
 int main() {
     namespace fs = std::filesystem;
-    const fs::path root = NEXUS_WINDOW_AUDIO_SOURCES;
-    int files = 0;
-    for (const auto& entry : fs::directory_iterator(root)) {
-        const auto name = entry.path().filename().string();
-        if (entry.path().extension() != ".h" && entry.path().extension() != ".cpp") continue;
-        ++files;
+    const fs::path app = NEXUS_APP_SOURCES;
+    int layer = 0, others = 0;
+    for (const auto& entry : fs::recursive_directory_iterator(app)) {
+        const auto extension = entry.path().extension();
+        if (extension != ".h" && extension != ".cpp" && extension != ".mm") continue;
+        const auto name = entry.path().lexically_relative(app).generic_string();
         const auto text = code(entry.path());
-        check(!text.empty(), name + " is empty");
-        for (const auto& word : kInputSurface)
-            check(text.find(word) == std::string::npos, name + " touches audio input: " + word);
-        // The device's own opener is named by the outputs that are it and by the gate, never by the voice.
-        if (name.rfind("ui_audio_", 0) != 0 || name.rfind("ui_audio_cue", 0) == 0 || name.rfind("ui_audio_session", 0) == 0)
+        const bool test = name.find("tests/") != std::string::npos;
+        if (name.rfind("window_audio/", 0) == 0 && !test) {
+            ++layer;
+            for (const auto& word : kInputSurface)
+                check(text.find(word) == std::string::npos, name + " touches audio input: " + word);
+            // The device's opener is named by the outputs that are it, and by the gate.
+            const auto file = entry.path().filename().string();
+            const bool output = file == "ui_audio_output.h" || file == "ui_audio_linux.cpp" || file == "ui_audio_queue.cpp" ||
+                                file == "ui_audio_none.cpp";
+            check(output || text.find("openUiAudioOutput") == std::string::npos, name + " opens a device past systemUiAudio");
+        } else if (name != "window_audio/tests/output_test.cpp" && name != "window_audio/tests/voice_test.cpp") {
+            ++others;
             check(text.find("openUiAudioOutput") == std::string::npos, name + " opens a device past systemUiAudio");
+            check(name == "engine/engine_entry.cpp" || text.find("systemUiAudio") == std::string::npos,
+                  name + " takes the system's output: only the window role's entry does");
+        }
     }
-    check(files >= 12, "the layer's sources were not found");
-    const auto queue = code(root / "ui_audio_queue.cpp");
+    check(layer >= 12 && others > 100, "the sources were not found");
+    const auto queue = code(app / "window_audio" / "ui_audio_queue.cpp");
     check(queue.find("\"AudioQueueNewOutput\"") != std::string::npos, "the macOS output is not an AudioQueue made for output");
+    // Every test of the build runs silent, so a window one starts has no device (cmake/v2_silent_tests.cmake).
+    const char* silent = std::getenv("NEXUS_SILENT");
+    check(silent != nullptr && std::string(silent) == "1", "this test does not run under NEXUS_SILENT=1");
     if (failures) return 1;
-    std::puts("ui audio output: playback only, one gate");
+    std::puts("ui audio output: playback only, one gate, silent under test");
     return 0;
 }

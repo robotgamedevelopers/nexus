@@ -2751,6 +2751,7 @@ void UnifiedWindowEngine::submit_active_draft() {
     // A send that goes, once the window has not refused it. A command is no send, but for a goal's text, which goes to
     // the AI (v1.0.80 src/view.cpp, the send blip; goalSetText).
     if (!slash_position || !goal_set_text(draft.text).empty()) sounds_->raise(window::sound_event::kPromptSent);
+    if (!slash_position) shell_.own_prompt_sent(sid);
     draft_submissions_.emplace(sid, DraftSubmission{seq, draft.text, slash_position, std::nullopt});
     checkpoint_composers();
 }
@@ -2790,6 +2791,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 draft = window::DraftState{};
             }
         } else {
+            if (!it->second.slash_position) shell_.own_prompt_refused(sid);
             const std::string reason(result->payload.begin(), result->payload.end());
             shell_.append_session_command_notice(
                 sid, reason.empty() ? "The server declined the prompt." : "Could not send prompt: " + reason);
@@ -4854,7 +4856,8 @@ std::string UnifiedWindowEngine::sound_scope() const {
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab == nullptr || tab->group != window::TabGroup::Ai || tab->session_id == 0 || !win_sync_) return {};
     const auto info = sync::read_replicated_session_info(*win_sync_, tab->session_id);
-    return std::to_string(tab->session_id) + " " + tab->title + " " + (info ? info->account : std::string{});
+    if (!info) return {};       // not heard yet: a choice kept without its account would never be found again
+    return std::to_string(tab->session_id) + " " + tab->title + " " + info->account;
 }
 
 WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {

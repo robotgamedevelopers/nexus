@@ -13,6 +13,7 @@
 #include "app/window_audio/ui_audio.h"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -32,6 +33,7 @@ public:
     };
     // `open` empty: no voice, and the game is never asked. `threaded` false: a test takes the voice's turns.
     WindowSounds(window_audio::UiAudioOpen open, bool threaded, Host host);
+    ~WindowSounds();    // what was chosen last is on disk
 
     // The person's quiet choices for `server`, kept in `home` (quiet.txt, session-quiet.txt). Without a call every
     // conversation is loud and /quiet is refused.
@@ -61,7 +63,8 @@ private:
     window_audio::UiAudio voice_;
     window_audio::SoundChoices choices_;
     std::string server_;
-    std::string choices_path_;      // empty: no home
+    class Keeper;                   // writes the choices, off the window's loop (v1's StoreWriter)
+    std::unique_ptr<Keeper> keeper_;    // null: no home
     std::string reported_;          // the last error said, so a broken script says its line once
 };
 

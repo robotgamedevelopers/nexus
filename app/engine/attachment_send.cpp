@@ -200,6 +200,7 @@ void UnifiedWindowEngine::send_composed_draft(std::uint64_t sid, const std::stri
             sid, attachment_words("attachment_prompt_failed_text", "[" + jl::json_escape(result.message) + "]"));
         return;
     }
+    shell_.own_prompt_sent(sid);
     draft_submissions_.emplace(sid, DraftSubmission{seq, text, std::nullopt, typed});
     checkpoint_composers();
 }

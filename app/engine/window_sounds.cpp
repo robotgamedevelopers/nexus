@@ -4,7 +4,10 @@
 #include "core/platform/platform.h"
 
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
+#include <thread>
 #include <utility>
 
 namespace nexus::app::engine {
@@ -71,17 +74,63 @@ bool read_cue(const broker::JsonValue& cue, wa::Chirp& out, std::string& error) 
     return true;
 }
 
+// Writes the newest text it was given to its file, on a thread of its own, started by the first. The last is written
+// before it ends.
+class WindowSounds::Keeper {
+public:
+    explicit Keeper(std::string path) : path_(std::move(path)) {}
+    ~Keeper() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ending_ = true;
+        }
+        wake_.notify_one();
+        if (thread_.joinable()) thread_.join();
+    }
+    void write(std::string text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        next_ = std::move(text);
+        if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+        wake_.notify_one();
+    }
+
+private:
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            wake_.wait(lock, [this] { return ending_ || next_.has_value(); });
+            if (!next_) return;
+            const std::string text = std::move(*next_);
+            next_.reset();
+            lock.unlock();
+            const auto status = core::platform::durable_replace(path_, text.data(), text.size());
+            if (!status.ok()) std::fprintf(stderr, "nexus window: sound: %s: %s\n", path_.c_str(), status.what.c_str());
+            lock.lock();
+        }
+    }
+
+    const std::string path_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::thread thread_;
+    std::optional<std::string> next_;
+    bool ending_ = false;
+};
+
+WindowSounds::~WindowSounds() = default;
+
 WindowSounds::WindowSounds(wa::UiAudioOpen open, bool threaded, Host host)
     : sounding_(static_cast<bool>(open)), host_(std::move(host)), voice_(std::move(open), threaded) {}
 
 void WindowSounds::keep(const std::string& home, const std::string& server) {
     namespace cp = core::platform;
     server_ = server;
-    choices_path_ = home + "/session-quiet.txt";
+    const std::string path = home + "/session-quiet.txt";
+    keeper_ = std::make_unique<Keeper>(path);
     std::string defaults, sessions;
     if (!cp::read_file(home + "/quiet.txt", 4096, defaults).ok()) defaults.clear();
     // v1 read these with no bound of its own; a file past 4 MB is not one it wrote.
-    if (!cp::read_file(choices_path_, 4u * 1024u * 1024u, sessions).ok()) sessions.clear();
+    if (!cp::read_file(path, 4u * 1024u * 1024u, sessions).ok()) sessions.clear();
     choices_.load(defaults, sessions);
 }
 
@@ -115,13 +164,14 @@ void WindowSounds::raise(const std::string& event, bool overlay) {
         return;
     }
     if (!actions.is_array()) return report(std::string(kWindowSoundsModule) + " event: not a list of actions");
-    for (const auto& action : actions.array_val) {
-        std::string what, cue;
-        if (!action.is_object() || !action.get_string("do", what) || what != "sound" || !action.get_string("cue", cue)) {
-            report(std::string(kWindowSoundsModule) + " event: not a sound: " + broker::dump_json(action));
-        } else if (!play(cue, error, overlay)) {
-            report(error);
-        }
+    if (actions.array_val.empty()) return;
+    // The last alone: of the cues asked for at once the voice plays the newest.
+    const auto& action = actions.array_val.back();
+    std::string what, cue;
+    if (!action.is_object() || !action.get_string("do", what) || what != "sound" || !action.get_string("cue", cue)) {
+        report(std::string(kWindowSoundsModule) + " event: not a sound: " + broker::dump_json(action));
+    } else if (!play(cue, error, overlay)) {
+        report(error);
     }
 }
 
@@ -158,17 +208,13 @@ std::optional<std::string> WindowSounds::command(const std::string& text) {
     bool wanted = false;
     const auto conversation = key();
     if (!answer.get_bool("quiet", wanted)) return std::nullopt;
-    if (choices_path_.empty() || conversation.empty()) {
+    if (!keeper_ || conversation.empty()) {
         answer.get_string("no_conversation", refused);
         return refused;
     }
-    const auto rows = choices_.choose(conversation, wanted);
+    auto rows = choices_.choose(conversation, wanted);
     voice_.setQuiet(wanted);
-    // Written here, on the window's loop, as the roster's selection is (app/engine/roster_selection.h): one small file
-    // on a command the person types.
-    if (const auto status = core::platform::durable_replace(choices_path_, rows.data(), rows.size()); !status.ok()) {
-        return status.what;
-    }
+    keeper_->write(std::move(rows));
     return std::string{};
 }
 

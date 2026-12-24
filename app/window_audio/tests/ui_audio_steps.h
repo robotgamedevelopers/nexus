@@ -77,7 +77,11 @@ struct UiAudioSteps {
     std::uint64_t tickets() const { return voice.tickets_; }
     static constexpr std::uint64_t slots() { return UiAudio::kSlots; }
     std::uint64_t slotTicket(std::uint64_t i) const { return voice.slots_[i].ticket.load(); }
-    double startHz() const { return voice.parts_[0].startHz; }
+    const CueTone& started() const { return voice.parts_[0]; }     // the last cue a render started
+    void halfWay(void (*step)(void* context, bool writing), void* context) {
+        voice.half_way_ = step;
+        voice.half_way_context_ = context;
+    }
     // The faults of the walk that must be refused.
     void forgetUntaken() { voice.untaken_ = 0; }
     void claimSlot(std::uint64_t i, std::uint64_t ticket) { voice.slots_[i].ticket.store(ticket); }

@@ -829,13 +829,14 @@ Status WindowShell::select_session(std::uint64_t tab_id, std::uint64_t session_i
         std::find(sessions->begin(), sessions->end(), session_id) == sessions->end()) {
         return Status::not_found("session is not in this AI tab's live roster");
     }
+    // Before the pick is carried out: whether a cue is heard goes by the conversation it was made in (/quiet).
+    (void)sounds_.raise(sound_event::kSessionPicked, lock_.draws_content());
     if (tab_menu_for(tab_id) == TabMenuKind::SessionMenu) close_tab_menu(tab_id);
     if (tab->session_id != session_id) {
         tab->session_id = session_id;
         tab->working_agents = 0;
         tab->unread_count = 0;
     }
-    (void)sounds_.raise(sound_event::kSessionPicked, lock_.draws_content());
     return Status::ok();
 }
 
@@ -866,7 +867,7 @@ Status WindowShell::step_session(std::uint64_t tab_id, int direction, double /*n
     pending_sessions_[tab_id] = next;
     if (menu == TabMenuKind::None) {
         (void)sounds_.raise(sound_event::kSessionMenuOpened, lock_.draws_content());
-    } else if (next != (pending == 0 ? tab->session_id : pending)) {
+    } else if (next != pending) {   // a menu a click opened has no row lit until now
         (void)sounds_.raise(sound_event::kSessionMenuMoved, lock_.draws_content());
     }
     return Status::ok();
@@ -883,14 +884,17 @@ Status WindowShell::commit_session_selection(std::uint64_t tab_id, double now_se
     }
     const auto pending = pending_session(tab_id);
     if (pending == 0) {
-        close_tab_menu(tab_id);
-        (void)sounds_.raise(sound_event::kSessionPicked, lock_.draws_content());   // the session already shown
+        close_tab_menu(tab_id);     // opened by a click, and no row lit: nothing is picked, and nothing plays
         return Status::ok();
     }
     return select_session(tab_id, pending, now_sec);
 }
 
 Status WindowShell::close_tab(std::uint64_t tab_id, double /*now_sec*/) {
+    // Before the close, which selects another tab: whether it is heard goes by the one selected on the press (/quiet).
+    if (const TabState* tab = tabs_.find_tab(tab_id); tab != nullptr && tab->closable) {
+        (void)sounds_.raise(sound_event::kTabClosed, lock_.draws_content());
+    }
     Status s = tabs_.close_tab(tab_id);
     if (!s.is_ok()) return s;
     end_prompt_history();
@@ -898,7 +902,6 @@ Status WindowShell::close_tab(std::uint64_t tab_id, double /*now_sec*/) {
     close_tab_menu(tab_id);
     tab_sessions_.erase(tab_id);
     if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
-    (void)sounds_.raise(sound_event::kTabClosed, lock_.draws_content());
     return Status::ok();
 }
 
@@ -923,6 +926,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             ++it;
         }
     }
+    ++sync_pass_;
     const ResponsiveMetrics metrics = responsive_metrics();
     session_menu_link_phase_ = link_phase;
     session_menu_heard_ms_ago_ = heard_ms_ago;
@@ -969,6 +973,12 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             } else {
                 prompt_queues_.erase(t.session_id);
             }
+            // A prompt that shows has the send's sound, unless this window sent it: its press had it (v1.0.80
+            // src/frame_host.cpp pollLink). Only one that comes while the session shows and the link holds: what is there
+            // when a tab turns to a session, or the link comes back, is no news.
+            auto& shown = shown_prompts_[t.session_id];
+            const bool news = shown.heard + 1 == sync_pass_;
+            if (link_phase == sync::LinkPhase::Connected) shown.heard = sync_pass_;
             if (auto tx_rec = win.get(sync::kKindSessionTranscript, sid)) {
                 auto prev = last_synced_transcript_raw_.find(t.session_id);
                 if (prev == last_synced_transcript_raw_.end() || prev->second != tx_rec->value) {
@@ -978,7 +988,9 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                     if (sync::decode_synced_transcript(tx_rec->value, parsed_sid, open_turn, entries) &&
                         parsed_sid == t.session_id) {
                         SessionTranscript dst;
+                        std::size_t prompts = 0;
                         for (const auto& e : entries) {
+                            if (e.kind == sync::SyncedTranscriptKind::Person && !e.peer) ++prompts;
                             switch (e.kind) {
                                 case sync::SyncedTranscriptKind::Person:
                                     dst.append_person_message(e.text);
@@ -1000,6 +1012,11 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                     break;
                             }
                         }
+                        for (; shown.count < prompts; ++shown.count) {
+                            if (shown.own != 0) --shown.own;
+                            else if (news) (void)sounds_.raise(sound_event::kPromptShown, lock_.draws_content());
+                        }
+                        shown.count = prompts;      // fewer: the conversation was cleared
                         if (open_turn != 0 && !dst.has_open_turn()) {
                             dst.begin_ai_turn(open_turn);
                         }
@@ -1011,6 +1028,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             } else if (auto prev = last_synced_transcript_raw_.find(t.session_id);
                        prev != last_synced_transcript_raw_.end()) {
                 last_synced_transcript_raw_.erase(prev);
+                shown.count = 0;
                 if (auto it = transcripts_.find(t.session_id); it != transcripts_.end()) {
                     it->second.clear();
                 }
@@ -1245,9 +1263,7 @@ void WindowShell::move_session_menu_pointer(float px, float py, bool press) {
         const auto active = tabs_.active_tab_id();
         const auto* ids = tab_sessions(active);
         if (ids && std::find(ids->begin(), ids->end(), row->session_id) != ids->end()) {
-            const auto* tab = tabs_.active_tab();
-            const auto lit = pending_session(active);
-            const bool moved = row->session_id != (lit != 0 ? lit : tab != nullptr ? tab->session_id : 0);
+            const bool moved = row->session_id != pending_session(active);
             pending_sessions_[active] = row->session_id;
             // A press lights its row in silence: its lift is the pick, which has the cue.
             if (moved && !press) (void)sounds_.raise(sound_event::kSessionMenuMoved, lock_.draws_content());
@@ -1477,7 +1493,6 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
     if (act.kind == UiActionKind::SendDiagnosticToAi && act.diag_index < diagnostics_.size()) {
         const DiagnosticBannerState& d = diagnostics_[act.diag_index];
         ai_diagnostics_.push_back("Panel '" + d.panel_name + "' Starlark error: " + d.summary + "\n" + d.error_detail);
-        (void)sounds_.raise(sound_event::kPromptSent, lock_.draws_content());
     }
     if (act.kind == UiActionKind::ActivateWidget && !is_prompt_suppressed() &&
         rendered_tab_id_ == tabs_.active_tab_id() && act.widget_id < live_tree_.nodes().size()) {

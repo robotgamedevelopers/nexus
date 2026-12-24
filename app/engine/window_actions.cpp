@@ -166,11 +166,21 @@ WindowActionResult run_window_actions(const WindowActionContext& context, std::s
         return result;
     }
     result.asked = list->size();
+    // Of the cues asked for at once the voice plays the newest: the others are let go before they cost anything.
+    std::size_t last_sound = list->size();
+    for (std::size_t i = 0; i < list->size(); ++i) {
+        const auto* name = text_field((*list)[i], "do");
+        if (name != nullptr && *name == "sound") last_sound = i;
+    }
     for (const auto& item : *list) {
         const auto* name = text_field(item, "do");
         const auto* action = name != nullptr ? find_action(*name) : nullptr;
         if (action == nullptr) {
             result.refused.push_back("no window action is named '" + (name != nullptr ? *name : std::string()) + "'");
+            continue;
+        }
+        if (action->run == sound && &item != list->data() + last_sound) {
+            ++result.done;
             continue;
         }
         std::string why;

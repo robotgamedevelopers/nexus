@@ -8,7 +8,11 @@
 
 namespace nexus::app::window {
 
-// The names EVENT_CUES maps, each raised once, on the press, before the work it starts; never on a key's repeat.
+// The names EVENT_CUES maps, each raised once, on the press, before the work it starts; never on a key's repeat. Raised
+// today: a prompt sent and shown, a tab selected and closed, a session closed, picked, and its menu, a copy, the archive
+// question. The others are here for the part of the window that has what they name, and are raised with it: the overlay's
+// three by the overlay, the nudge, the held bubble and the clearing by the composer, Command-N by its key, the dialogs
+// and the account menu by theirs, and an account signed in by the accounts' facts.
 namespace sound_event {
 inline constexpr char kLaunched[] = "launched";                 // the overlay window was made and its hotkey registered
 inline constexpr char kOverlayShown[] = "overlay_shown";

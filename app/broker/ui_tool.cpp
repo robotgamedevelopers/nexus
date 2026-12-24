@@ -699,14 +699,23 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
     if (!star("resolve_theme", args, checked)) return refused_json(why);
     bool taken = false;
     checked.get_bool("ok", taken);
-    if (taken && verb == "set") {
-        // What the setting itself allows (theme.star check_setting). Not asked of an unset or an undo: a person can
-        // always take back a value the window does not use.
-        JsonValue fit = JsonValue::make_array();
-        fit.array_val.push_back(JsonValue::make_string(path[0]));
-        fit.array_val.push_back(candidate);
-        if (!star("check_setting", fit, checked)) return refused_json(why);
-        checked.get_bool("ok", taken);
+    if (taken) {
+        // What the setting itself allows (theme.star check_setting). A layer that did not fit before the change is never
+        // kept from being taken back, by an unset or an undo.
+        const auto fits = [&](const JsonValue& layer, bool& ok) {
+            JsonValue fit = JsonValue::make_array();
+            fit.array_val.push_back(JsonValue::make_string(path[0]));
+            fit.array_val.push_back(layer);
+            if (!star("check_setting", fit, checked)) return false;
+            checked.get_bool("ok", ok);
+            return true;
+        };
+        bool fitted = true;
+        if (verb != "set" && !fits(settings, fitted)) return refused_json(why);
+        if (fitted) {
+            taken = false;
+            if (!fits(candidate, taken)) return refused_json(why);
+        }
     }
     if (!taken) {
         std::string err;

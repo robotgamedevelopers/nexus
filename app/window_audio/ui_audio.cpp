@@ -33,7 +33,10 @@ void UiAudio::play(const Chirp& cue) {
     const std::uint64_t ticket = ++tickets_;
     Slot& slot = slots_[ticket % kSlots];
     slot.ticket.store(0);
-    for (std::size_t i = 0; i < 2 * static_cast<std::size_t>(words.count); ++i) slot.words[i].store(words.words[i]);
+    for (std::size_t i = 0; i < 2 * static_cast<std::size_t>(words.count); ++i) {
+        slot.words[i].store(words.words[i]);
+        if (i == 0 && half_way_ != nullptr) half_way_(half_way_context_, true);
+    }
     slot.count.store(words.count);
     slot.ticket.store(ticket);
     session_.request(ticket);
@@ -142,7 +145,10 @@ bool UiAudio::start(std::uint64_t next) {
     if (slot.ticket.load() != next) return false;
     const auto count = static_cast<std::size_t>(std::clamp(slot.count.load(), 1, kChirpMostParts));
     std::array<std::uint64_t, 2 * kChirpMostParts> words{};
-    for (std::size_t i = 0; i < 2 * count; ++i) words[i] = slot.words[i].load();
+    for (std::size_t i = 0; i < 2 * count; ++i) {
+        words[i] = slot.words[i].load();
+        if (i == 0 && half_way_ != nullptr) half_way_(half_way_context_, false);
+    }
     if (slot.ticket.load() != next) return false;
     const bool sounding = position_ < length_;
     if (sounding) {
