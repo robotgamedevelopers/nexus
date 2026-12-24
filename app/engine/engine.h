@@ -573,21 +573,31 @@ private:
     sync::CommandCheckpointRange checkpoint_commands_;
     bool checkpoint_blocked_ = false;
     bool awaiting_window_handover_ = false;
+    // What Enter took from a draft with quotes: its typed text and the quotes it held then. What the person quotes
+    // after Enter is not in it, and stays.
+    struct TakenDraft {
+        std::string typed;
+        std::vector<std::pair<std::string, std::string>> images;  // each image's path and blob id
+        std::vector<std::string> text_blocks;
+        // Takes these out of `draft`: each quote once, and the text if it is still what was typed.
+        void leave(window::DraftState& draft) const;
+    };
     struct DraftSubmission {
         std::uint64_t command_seq;
         std::string text;
         std::optional<std::size_t> slash_position;
-        // A draft with quotes sends other text than it holds: what it held (its typed text) clears it on accept.
-        std::optional<std::string> took_draft;
+        // A draft with quotes sends other text than it holds: what it took from the draft leaves it on accept.
+        std::optional<TakenDraft> took_draft;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    std::string window_paint_error_;   // the window painter's last failure, said on stderr when it changes
     struct DraftUploadFile {
         std::string marker;
         std::string name;
         std::vector<std::uint8_t> bytes;
     };
     struct DraftUpload {
-        std::string typed;   // the draft's own text, as it was on Enter
+        TakenDraft taken;    // what the draft held on Enter
         std::string text;    // the prompt to send, its markers made paths as each upload lands
         std::vector<DraftUploadFile> files;
         std::size_t next = 0;
@@ -598,7 +608,7 @@ private:
     // attachment_send.cpp
     bool begin_draft_send_with_quotes(std::uint64_t session_id);
     void advance_draft_uploads();
-    void send_composed_draft(std::uint64_t session_id, const std::string& typed, const std::string& text);
+    void send_composed_draft(std::uint64_t session_id, TakenDraft taken, const std::string& text);
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
