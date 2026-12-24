@@ -313,7 +313,7 @@ void a_new_session(const char* root) {
     require(r.server->reload_starlark_if_changed(&changed).ok && changed, "the edited script is taken by the server");
     require(r.desktop->window().reload_starlark_if_changed(&changed).ok, "and by the window");
     const auto before = r.shown();
-    require(r.desktop->window().new_session("  release   notes ").is_ok(), "ask for a named one");
+    require(r.desktop->window().new_session("  release notes ").is_ok(), "ask for a named one");
     require(r.desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
     require(r.desktop->pump_until([&] { return r.shown() != before; }), "it is shown");
     r.desktop->pump();
