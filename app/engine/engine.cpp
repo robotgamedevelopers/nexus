@@ -3480,8 +3480,8 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 dstate.active_children = snap->child_count;
                 if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
                     dstate.last_turn_at_ms = now_ms;
-                    if (job_sweeps_) job_sweeps_->turn_edge(snap->config.ai_name);
                 }
+                if (job_sweeps_) job_sweeps_->turn_seen(snap->config.ai_name, sid_str, snap->open_turn, snap->next_turn);
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
                 bus_->on_driver_poll(bus_sid, dstate);
                 if (!dstate.driver_running) {

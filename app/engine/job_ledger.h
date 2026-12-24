@@ -26,6 +26,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::engine {
@@ -93,6 +94,14 @@ public:
 
     // A turn of `ai` began or ended: its sweep starts at the next tick (never inside the caller).
     void turn_edge(const std::string& ai) { kicked_.insert(ai); }
+    // Where a session of `ai`'s stands, at each poll: a turn_edge when it is not where it was, whatever moved it (a
+    // prompt or a message opens a turn outside the poll). A session first seen is one only with a turn open.
+    void turn_seen(const std::string& ai, const std::string& session, std::uint64_t open_turn, std::uint64_t next_turn) {
+        const std::pair<std::uint64_t, std::uint64_t> now{open_turn, next_turn};
+        const auto [it, first] = turns_.try_emplace(session, now);
+        if (first ? open_turn != 0 : it->second != now) turn_edge(ai);
+        it->second = now;
+    }
     void tick();
     // No sweep until the next turn edge; answers still on their way are dropped.
     void close();
@@ -109,6 +118,7 @@ private:
     std::int64_t started_;
     std::int64_t believed_after_;
     std::set<std::string> kicked_;
+    std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> turns_;  // per session: its open turn, its next
     // Shared so that an answer that comes after close() or a removal finds nothing.
     std::map<std::string, std::shared_ptr<broker::ssh_job::JobSweeper>> sweepers_;
 };

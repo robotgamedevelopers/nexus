@@ -213,6 +213,29 @@ void test_a_job_whose_call_is_open_is_not_asked() {
     CHECK(r.held() == 0);
 }
 
+void test_every_turn_edge_is_seen() {
+    jobs::ManualClock clock;
+    Store store;
+    Rig r(clock, store);
+    CHECK(r.declare());
+    const auto asks = [&r](std::uint64_t open, std::uint64_t next) {
+        r.sweeps.turn_seen("bo", "7", open, next);
+        r.sweeps.tick();
+        const bool asked = !r.asked.empty();
+        if (asked) r.say(MachineSays::running);
+        return asked;
+    };
+    CHECK(!asks(0, 1));  // first seen, no turn
+    CHECK(asks(1, 1));   // opened between two polls
+    CHECK(!asks(1, 1));
+    CHECK(asks(0, 2));   // ended
+    CHECK(asks(0, 3));   // began and ended between two polls
+    CHECK(!asks(0, 3));
+    r.sweeps.turn_seen("bo", "8", 4, 4);  // another session, first seen in a turn
+    r.sweeps.tick();
+    CHECK(r.asked.size() == 1);
+}
+
 void test_an_answer_after_the_sweeps_ended_does_nothing() {
     jobs::ManualClock clock;
     Store store;
@@ -238,6 +261,7 @@ int main() {
     test_a_restart_keeps_the_job_and_a_wait_settles_it();
     test_a_sweep_settles_what_ended_and_doubts_an_early_no_record();
     test_a_job_whose_call_is_open_is_not_asked();
+    test_every_turn_edge_is_seen();
     test_an_answer_after_the_sweeps_ended_does_nothing();
     return check::finish("app_job_ledger_test");
 }
