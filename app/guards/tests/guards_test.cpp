@@ -521,6 +521,10 @@ void test_landing_reader_cases() {
     CHECK(judge("pkill -f '[[:alpha:]]+'").kind != Kind::unchecked);
     CHECK(judge("pkill -f '[[:alpha:][:digit:]_]{2,8}x'").kind != Kind::unchecked);
     CHECK(judge("sudo -nu root pkill -f codex").kind == Kind::kill);
+    CHECK(judge("pgrep -f codex | xargs -iP kill P").kind == Kind::kill);
+    CHECK(judge("pgrep -f codex | xargs -JP kill P").kind == Kind::kill);
+    CHECK(judge("pgrep -f codex | xargs -J % kill %").kind == Kind::kill);
+    CHECK(judge("pgrep -f codex | xargs -0n 1 kill").kind == Kind::kill);
     CHECK(judge("sudo -nuroot pkill -f codex").kind == Kind::kill);
     CHECK(judge("sudo -R / pkill -f codex").kind == Kind::kill);
     CHECK(judge("sudo -n --chroot / pkill -f codex").kind == Kind::kill);
