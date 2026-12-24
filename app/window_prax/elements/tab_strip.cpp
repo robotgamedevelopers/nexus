@@ -459,7 +459,7 @@ private:
             f.restyle_decoration(button, [&](PrLayoutDecorationStyle& d) { d.background = prColor16FromColor(*spec.fill); });
         }
         f.remember(name, button, spec.label.text);
-        (void)spec.label.declare(f, button, name + ":label");
+        (void)spec.label.declare(f, button, key_of("label"), name + ":label");
         const float icon = spec.icon_size.value_or(0.0f);
         if (icon > 0.0f) {
             prKitIcon(f.kit, button, PrKitIcon{.key = 0, .icon = PrStudioIconKind_ChevronDown},
