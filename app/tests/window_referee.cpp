@@ -3,16 +3,18 @@
 // and each picture set against v1.0.80's. It finds every difference it can and says where: whose piece that is, a person
 // reads from the rectangle.
 //
-//   window_referee <repository> <states> <v1's pictures> <out> [<scene> ...] [--witness]
-//
-// --witness is the reversed one: v2 with another tab selected is not v1.0.80's, and it fails.
+//   window_referee <repository> <states> <v1's pictures> <out> [<scene> ...] [--1x | --2x] [--witness | --witness-stale]
 //
 // A line a scene and scale: the pixels that differ at all, those further than 8 of 255, the furthest, and each separate
 // place as left,top,right,bottom in logical px with its count. v2's picture goes to <out>/<scene>/<scale>x.png.
 //
 // It fails when a picture is not v1.0.80's outside the places tools/window-reference/not-yet.txt names for its scene (a
-// pixel further than 8, or more than one in a thousand that differs at all), and when a place named there is v1.0.80's by
-// now: the line is then to be taken away.
+// pixel further than 1 of 255, the rounding of another processor), and when a place named there is v1.0.80's by now, by
+// the same rule at 1x: the line is then to be taken away. It fails too when it could not judge: a record refused, a step
+// not done, a window that drew nothing, a line of not-yet.txt it cannot read.
+//
+// The reversed runs, which must fail: --witness, v2 with another tab selected; --witness-stale, a place named that is
+// v1.0.80's.
 #include "app/engine/engine.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/starlark/json_lite.h"
@@ -39,8 +41,6 @@
 #include <string>
 #include <vector>
 
-#include <unistd.h>
-
 namespace {
 
 namespace fs = std::filesystem;
@@ -50,6 +50,7 @@ using namespace nexus::app;
 using nexus::app::test::Picture;
 
 constexpr std::uint32_t kWidth = 1000, kHeight = 780;
+constexpr int kRounding = 1;   // of 255: what another processor may round otherwise
 constexpr int kTile = 20;   // places nearer than this are one
 
 double g_time = 1000.0;
@@ -85,11 +86,14 @@ const jl::JsonArray& list(const jl::JsonValue& v, const char* name) {
 }
 
 // v1's facts as the records v2's server shows a window.
-void put_facts(store::Store& st, const jl::JsonValue& facts) {
+bool put_facts(store::Store& st, const jl::JsonValue& facts) {
+    bool stored = true;
     const auto status = st.transact([&](store::Transaction& tx) {
         const auto put = [&](const char* kind, const std::string& key, const store::Bytes& value) {
             const auto done = tx.put(kind, key, value);
-            if (!done.is_ok()) std::fprintf(stderr, "referee: %s %s: %s\n", kind, key.c_str(), done.message().c_str());
+            if (done.is_ok()) return;
+            stored = false;
+            std::fprintf(stderr, "referee: %s %s: %s\n", kind, key.c_str(), done.message().c_str());
         };
         const auto words = [](const std::string& s) { return store::Bytes(s.begin(), s.end()); };
         std::set<std::string> primary;
@@ -164,6 +168,7 @@ void put_facts(store::Store& st, const jl::JsonValue& facts) {
         return store::Status::ok();
     });
     if (!status.is_ok()) std::fprintf(stderr, "referee: the facts were not stored: %s\n", status.message().c_str());
+    return stored && status.is_ok();
 }
 
 // v2's window, driven as tools/window-reference/shot.cpp drives v1's: the same steps, and as many frames for each.
@@ -176,12 +181,14 @@ struct Window {
     Picture picture;
     float scale = 1.0f;
     int drawn = 0;
+    fs::path files;       // where a step puts what it pastes
+    bool broken = false;  // a frame failed, or Prax drew nothing and the hand-drawn window stood in
 
     bool open(const std::string& repo, const jl::JsonValue& facts, float at_scale, bool as_opened) {
         scale = at_scale;
         g_time = 1000.0;
         if (!store::Store::open(disk, "referee", store::OpenOptions{}, held).is_ok()) return false;
-        put_facts(*held, facts);
+        if (!put_facts(*held, facts)) return false;
         sync::ServerOptions options;
         options.expose_kind = engine::local_window_record_kind;
         server = std::make_unique<sync::ServerSync>(*held, link.server_side(), std::move(options));
@@ -225,6 +232,7 @@ struct Window {
         const auto status = engine->render_surface_rgba("", "", "", static_cast<std::uint64_t>(drawn) + 1, picture.w, picture.h,
                                                         picture.rgba, scale, nullptr, true);
         if (!status.ok()) std::fprintf(stderr, "referee: a frame failed: %s\n", status.what.c_str());
+        broken = !status.ok() || !engine->window_host()->painted();
     }
     void frames(int n) {
         for (int i = 0; i < n; ++i) {
@@ -272,7 +280,9 @@ struct Window {
         const auto is = [&](const char* name) { return s.rfind(name, 0) == 0; };
         const std::string rest = s.find(':') == std::string::npos ? std::string() : s.substr(s.find(':') + 1);
         float x = 0, y = 0, dy = 0;
-        (void)std::sscanf(rest.c_str(), "%f,%f,%f", &x, &y, &dy);
+        const int numbers = std::sscanf(rest.c_str(), "%f,%f,%f", &x, &y, &dy);
+        const bool pointed = is("click:") || is("double:") || is("down:") || is("move:") || is("up:");
+        if ((pointed && numbers != 2) || (is("scroll:") && numbers != 3)) return false;
         if (is("frames:")) {
             frames(std::atoi(rest.c_str()));
             return true;
@@ -317,7 +327,7 @@ struct Window {
             }
         } else if (is("attach:")) {
             const auto comma = rest.find(',');
-            const fs::path file = fs::temp_directory_path() / ("window-referee-" + std::to_string(::getpid())) / rest.substr(0, comma);
+            const fs::path file = files / rest.substr(0, comma);
             fs::create_directories(file.parent_path());
             std::ofstream(file, std::ios::binary) << std::string(std::strtoul(rest.c_str() + comma + 1, nullptr, 10), 'x');
             ci::Input e;
@@ -400,27 +410,36 @@ std::vector<Place> places(const std::vector<std::uint8_t>& wrong, std::uint32_t 
 struct NotYet {
     float left = 0, top = 0, right = 0, bottom = 0;
     std::string why;
-    std::size_t far = 0;   // the pixels in it further than 8, at either scale
+    std::size_t differing = 0;   // the pixels in it that are not v1.0.80's, at 1x
     bool holds(float x, float y) const { return x >= left && x < right && y >= top && y < bottom; }
 };
 
-std::vector<NotYet> not_yet(const fs::path& file, const std::string& scene) {
-    std::vector<NotYet> out;
+// The places of `scene`; false when a line of the file cannot be read or names no scene, whichever it is.
+bool not_yet(const fs::path& file, const std::string& scene, const std::set<std::string>& scenes, std::vector<NotYet>& out) {
     std::ifstream in(file);
     std::string line;
     while (std::getline(in, line)) {
         const auto a = line.find(" | "), b = a == std::string::npos ? a : line.find(" | ", a + 3);
-        if (line.empty() || line[0] == '#' || b == std::string::npos) continue;
+        if (line.empty() || line[0] == '#') continue;
+        const auto bad = [&](const std::string& why) {
+            std::printf("FAIL: not-yet.txt: %s: %s\n", why.c_str(), line.c_str());
+            return false;
+        };
+        if (b == std::string::npos) return bad("not scene | place | why");
         std::istringstream names(line.substr(0, a));
         bool named = false;
-        for (std::string name; names >> name;) named = named || name == scene;
-        if (!named) continue;
+        for (std::string name; names >> name;) {
+            if (scenes.count(name) == 0) return bad("no scene " + name);
+            named = named || name == scene;
+        }
         NotYet place;
-        if (std::sscanf(line.c_str() + a + 3, "%f,%f,%f,%f", &place.left, &place.top, &place.right, &place.bottom) != 4) continue;
+        if (std::sscanf(line.c_str() + a + 3, "%f,%f,%f,%f", &place.left, &place.top, &place.right, &place.bottom) != 4 ||
+            place.right <= place.left || place.bottom <= place.top) return bad("no place");
+        if (!named) continue;
         place.why = line.substr(b + 3);
         out.push_back(place);
     }
-    return out;
+    return in.eof();
 }
 
 std::string trimmed(std::string s) {
@@ -435,9 +454,19 @@ int main(int argc, char** argv) {
     const std::string repo = argv[1];
     const fs::path states = argv[2], v1 = argv[3], out = argv[4];
     std::set<std::string> only(argv + 5, argv + argc);
-    const bool witness = only.erase("--witness") != 0;
-    std::ifstream scenes(fs::path(repo) / "tools/window-reference/scenes.txt");
+    const bool witness = only.erase("--witness") != 0, stale = only.erase("--witness-stale") != 0;
+    std::vector<int> scales{1, 2};
+    if (only.erase("--1x") != 0) scales = {1};
+    if (only.erase("--2x") != 0) scales = {2};
     std::string line;
+    std::set<std::string> known;
+    {
+        std::ifstream names(fs::path(repo) / "tools/window-reference/scenes.txt");
+        while (std::getline(names, line)) {
+            if (!line.empty() && line[0] != '#') known.insert(line.substr(0, line.find_first_of(" |")));
+        }
+    }
+    std::ifstream scenes(fs::path(repo) / "tools/window-reference/scenes.txt");
     int drawn = 0, same = 0, failed = 0;
     while (std::getline(scenes, line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -452,17 +481,20 @@ int main(int argc, char** argv) {
         jl::JsonValue facts;
         std::string error;
         if (!jl::parse_json(read_file(states / (parts[1] + ".json")), facts, error)) {
-            std::printf("%s\tno facts: %s\n", parts[0].c_str(), error.c_str());
+            std::printf("FAIL: %s: no facts: %s\n", parts[0].c_str(), error.c_str());
             ++failed;
             continue;
         }
-        auto excepted = not_yet(fs::path(repo) / "tools/window-reference/not-yet.txt", parts[0]);
-        for (const int scale : {1, 2}) {
+        std::vector<NotYet> excepted;
+        if (!not_yet(fs::path(repo) / "tools/window-reference/not-yet.txt", parts[0], known, excepted)) ++failed;
+        if (stale) excepted.push_back(NotYet{0, 0, 1000, 55, "the witness", 0});
+        for (const int scale : scales) {
             ++drawn;
             const std::string what = parts[0] + "\t" + std::to_string(scale) + "x\t";
             Window w;
+            w.files = out / parts[0] / "pasted";
             if (!w.open(repo, facts, static_cast<float>(scale), std::count(parts.begin(), parts.end(), "as-opened") != 0)) {
-                std::printf("%sthe window did not open\n", what.c_str());
+                std::printf("FAIL: %sthe window did not open\n", what.c_str());
                 ++failed;
                 continue;
             }
@@ -470,20 +502,26 @@ int main(int argc, char** argv) {
             w.frames(4);
             bool stepped = true;
             for (std::size_t i = 2; i < parts.size() && stepped; ++i) stepped = w.step(parts[i]);
+            std::error_code gone;
+            fs::remove_all(w.files, gone);
+            if (w.broken) {
+                ++failed;
+                std::printf("FAIL: %s at %dx: v2's window was not drawn by Prax, so nothing of it can be judged\n", parts[0].c_str(), scale);
+            }
             Picture want;
             if (!stepped || !test::read_png(read_file(v1 / parts[0] / (std::to_string(scale) + "x.png")), want) ||
                 want.rgba.size() != w.picture.rgba.size()) {
-                std::printf("%s%s\n", what.c_str(), stepped ? "v1's picture is not there, or of another size" : "a step could not be done");
+                std::printf("FAIL: %s%s\n", what.c_str(), stepped ? "v1's picture is not there, or of another size" : "a step could not be done");
                 ++failed;
                 continue;
             }
             test::write_png(w.picture, (out / parts[0] / (std::to_string(scale) + "x.png")).string());
-            std::size_t differing = 0, far = 0, held = 0, held_differing = 0, held_far = 0;
+            std::size_t differing = 0, far = 0, held = 0, held_differing = 0;
             int worst = 0;
-            std::vector<std::uint8_t> wrong(static_cast<std::size_t>(want.w) * want.h);
+            std::vector<std::uint8_t> wrong(static_cast<std::size_t>(want.w) * want.h), unnamed(wrong.size());
             for (std::size_t i = 0; i < wrong.size(); ++i) {
                 int d = 0;
-                for (std::size_t c = 0; c < 3; ++c) d = std::max(d, std::abs(int(want.rgba[i * 4 + c]) - int(w.picture.rgba[i * 4 + c])));
+                for (std::size_t c = 0; c < 4; ++c) d = std::max(d, std::abs(int(want.rgba[i * 4 + c]) - int(w.picture.rgba[i * 4 + c])));
                 worst = std::max(worst, d);
                 differing += d > 0 ? 1 : 0;
                 far += d > 8 ? 1 : 0;
@@ -494,30 +532,37 @@ int main(int argc, char** argv) {
                 for (auto& place : excepted) {
                     if (!place.holds(x, y)) continue;
                     not_held = true;
-                    place.far += d > 8 ? 1 : 0;
+                    place.differing += scale == 1 && d > kRounding ? 1 : 0;
                 }
                 if (not_held) continue;
                 ++held;
-                held_differing += d > 0 ? 1 : 0;
-                held_far += d > 8 ? 1 : 0;
+                held_differing += d > kRounding ? 1 : 0;
+                unnamed[i] = d > kRounding ? 1 : 0;
             }
-            if (held_far != 0 || held_differing * 1000 > held) {
+            const auto say_places = [](const std::vector<Place>& found, std::size_t most) {
+                for (std::size_t i = 0; i < found.size() && i < most; ++i) {
+                    std::printf("%s%d,%d,%d,%d(%zu)", i == 0 ? "" : " ", found[i].left, found[i].top, found[i].right,
+                                found[i].bottom, found[i].pixels);
+                }
+                if (found.size() > most) std::printf(" and %zu more", found.size() - most);
+            };
+            if (held_differing != 0) {
                 ++failed;
-                std::printf("FAIL: %s at %dx is not v1.0.80's: %zu pixels of the %zu held to it differ, %zu by more than 8 of 255\n",
-                            parts[0].c_str(), scale, held_differing, held, held_far);
+                std::printf("FAIL: %s at %dx is not v1.0.80's: %zu pixels of the %zu held to it differ, at ", parts[0].c_str(),
+                            scale, held_differing, held);
+                say_places(places(unnamed, want.w, want.h, scale), 20);
+                std::printf("\n");
             }
             if (differing == 0) ++same;
             std::printf("%s%zu\t%zu\t%d\t", what.c_str(), differing, far, worst);
             const auto found = places(wrong, want.w, want.h, scale);
-            for (std::size_t i = 0; i < found.size() && i < 8; ++i) {
-                std::printf("%s%d,%d,%d,%d(%zu)", i == 0 ? "" : " ", found[i].left, found[i].top, found[i].right, found[i].bottom,
-                            found[i].pixels);
-            }
-            std::printf("%s\n", found.size() > 8 ? " ..." : differing == 0 ? "the same" : "");
+            say_places(found, 8);
+            // Nothing held: a pass says nothing of it.
+            std::printf("%s\n", differing == 0 ? "the same" : held == 0 ? "\tnothing is held" : "");
             std::fflush(stdout);
         }
         for (const auto& place : excepted) {
-            if (place.far != 0) continue;
+            if (place.differing != 0 || scales.front() != 1) continue;
             ++failed;
             std::printf("FAIL: %s: %g,%g,%g,%g is v1.0.80's by now, so take it from not-yet.txt: %s\n", parts[0].c_str(),
                         place.left, place.top, place.right, place.bottom, place.why.c_str());

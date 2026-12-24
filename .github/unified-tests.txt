@@ -11,6 +11,7 @@ floor 347
 # runners, each held by a count in its pull-request test instead (app_window_frame_work_test, a13_starlark_unit,
 # game_starlark_tests, game_fleet_star_tests, game_views_reload_work; game_sprint_starlark_tests self-tests the
 # sprint reload's modules):
+nightly app_window_referee_at_2x
 nightly v2_full_stack_e2e_test
 nightly core_fs_torture_test
 nightly core_chaos_process_test

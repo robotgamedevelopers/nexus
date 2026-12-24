@@ -1,6 +1,10 @@
 # The driven scenes: a name, the state it begins from (scene_states.cpp), and what the person does (shot.cpp lists the
 # steps), split by " | ". v1.0.80 and v2 are given the same (record.sh; the referee).
 #
+# Scenes that look alike in v1.0.80 are named here, or scenes.sh refuses them: a scene that shows nothing of its own
+# tests nothing.
+#= bar-busy bar-working-1
+#
 # The bar and the page
 blank                | blank
 no-sessions          | no-sessions
@@ -9,6 +13,7 @@ bar-busy             | busy-1
 bar-working-1        | working-1
 bar-working-9        | working-9
 bar-working-40       | working-40
+bar-working-40-later | working-40 | frames:240
 bar-down             | down
 compacting           | compacting
 goal                 | goal
@@ -21,7 +26,6 @@ bar-busy-later       | busy-1 | frames:15
 bar-busy-half        | busy-1 | frames:45
 bar-working-later    | working-9 | frames:30
 empty                | no-ais
-not-ready            | not-ready
 signed-out           | signed-out
 hide-mode            | talk | hide
 dashboard            | dashboard
@@ -95,9 +99,7 @@ account              | talk | text:/account | key:Enter
 account-unknown      | talk | text:/account nobody@example.com | key:Enter
 logout               | talk | text:/logout | key:Enter
 close-all            | sessions | text:/close all | key:Enter
-sign-in              | sign-in
 secret-typed         | secret | text:abcdefgh
-model-error          | talk | text:/model nothing | key:Enter
 stop                 | busy-1 | key:Command+Escape
 help                 | talk | text:/help | key:Enter
 close-ask            | sessions | key:Command+W

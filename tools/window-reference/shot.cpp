@@ -17,7 +17,6 @@
 //   attach:NAME,N   a file of N bytes held for the prompt
 //   double:X,Y      a double click
 //   as-opened       nothing: v2's referee leaves its strip as the engine opened it
-//   say:PATH        the state becomes the file's
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -58,6 +57,7 @@ struct Window {
         view.model = &model;
         view.look = &look;
         view.pictureLoads.runner = [](std::function<void()> job) { job(); };
+        host.attachmentLoader = [](std::function<void()> job) { job(); };
         host.model = &model;
         host.view = &view;
         host.connect(&link, "server.test");
@@ -173,8 +173,6 @@ struct Window {
         } else if (s == "lost") {
             link.state.heardMsAgo = 60000;
             link.changed = true;
-        } else if (is("say:")) {
-            if (!say(rest, why)) return false;
         } else {
             *why = "no such step: " + s;
             return false;

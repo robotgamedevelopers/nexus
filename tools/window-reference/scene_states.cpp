@@ -260,13 +260,6 @@ int main(int argc, char** argv) {
         ais[0].accounts[0].needsSignIn = true;
         s.setAIs(std::move(ais));
     });
-    write("not-ready", one([](SessionView& s) { s.entries.clear(); }), [](Sessions& s) {
-        auto ais = s.ais();
-        ais[0].readiness = Readiness::NotReady;
-        ais[0].readyReason = "claude is not installed on this machine.";
-        ais[0].readyFix = "Install it.";
-        s.setAIs(std::move(ais));
-    });
     write("no-ais", {}, [](Sessions& s) { s.setAIs({}); });
     write("many-ais", one(), [](Sessions& s) {
         std::vector<ServerAI> ais;
@@ -277,14 +270,6 @@ int main(int argc, char** argv) {
             ais.push_back(ai);
         }
         s.setAIs(std::move(ais));
-    });
-    write("sign-in", one(), [](Sessions& s) {
-        SignInOffer offer;
-        offer.id = 9;
-        offer.account = "spare";
-        offer.provider = "claude";
-        offer.host = "server.test";
-        s.setOffers({offer});
     });
     write("two-dashboards", one(), [](Sessions& s) {
         s.setDashboards({Dashboard{"Sprint", "http://127.0.0.1:9/board"}, Dashboard{"Builds", "http://127.0.0.1:9/builds"}});

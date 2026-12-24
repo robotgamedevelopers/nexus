@@ -6,15 +6,15 @@
 
 # On purpose
 no-sessions | 25,580,60,625 | on purpose: v2 makes each AI's first session as it starts, so an AI always has one, and its light
-strip-as-opened | 0,0,1000,55 | W8/W9: the engine opens a tab "Dashboard" of its own; v1.0.80 has a dashboard's tab only for one the server names
 bar-working-40 | 25,570,82,622 | on purpose: v1.0.80's first round is laid out before its settings come, so its first sweep crosses fewer lamps
 help | 345,45,430,66 | on purpose: the version
 dashboard two-dashboards | 285,80,715,425 | the rig: v1.0.80's driven window has no page view ("this build has no dashboard"), so only the header is held
 
-# Facts the window does not have yet
+# Facts the window does not have yet, or has too many of
+strip-as-opened | 0,0,1000,55 | W8/W9: the engine opens a tab "Dashboard" of its own; v1.0.80 has a dashboard's tab only for one the server names
 compacting | 30,250,970,565 | D2: compacting is not in the session's facts, so its bubble does not show
 goal | 340,95,660,230 | D2: the goal is not in the facts the referee can give
-credits | 30,210,970,565 | W1b/D2: WindowShell never reads the session_credits record, so the account and the reset time do not show
+credits | 30,210,970,565 | W1/D2: WindowShell never reads the session_credits record, so the account and the reset time do not show
 many-ais | 360,0,1000,55 | D2/W8: the AIs stand in the order of their names, not of ais.json (ai_info has the order)
 limit | 0,0,1000,780 | D2/W7: the limit's offer is not in the facts, so its card does not show
 signed-out | 0,0,1000,780 | D2/W6: an AI's readiness and accounts are not in the facts, so the sign-in's card does not show

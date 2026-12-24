@@ -561,3 +561,15 @@ def test_strip_events():
         fail("an arrow the person bound to nothing steps nowhere")
     if event(state, {"kind": "key", "chord": "A", "repeat": False}) != []:
         fail("another view's event is not the strip's")
+
+def test_a_slot_v1_does_not_set_stays_the_kits():
+    palette = kit_theme({})["palette"]
+    for slot in ["line3", "accent", "accentWeak", "bg3"]:
+        if slot in palette:
+            fail(slot + " is Prax's own in v1.0.80 (src/view.cpp windowTheme): " + str(palette[slot]))
+    if palette["line2"] == None or palette["text1"] == None:
+        fail("what windowTheme sets is set")
+    if kit_theme({"ui_palette": {"line3": "#123456"}})["palette"].get("line3") != "#123456":
+        fail("the person's own slot is last")
+    if "line3" not in kit_theme({"theme_mode": "high_contrast"})["palette"]:
+        fail("a mode v1.0.80 has not draws from the theme's palette")
