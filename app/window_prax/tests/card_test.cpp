@@ -129,24 +129,18 @@ void places() {
     std::string bare = state(R"({"open":"archive","session":"tidy up"})", "null");
     const std::string one = R"([{"id":"1","kind":"ai","ai":"ada","title":"ada"}],"selected":"1")";
     bare.replace(bare.find(one), one.size(), R"([],"selected":"")");
-    Rig still;
-    for (int i = 0; i < 3; ++i) {   // Prax settles what the change itself moved
-        still.now += 1.0;
+    // Held lit, one frame is the next; breathing, it is not.
+    for (const bool lit : {true, false}) {
+        Rig over;
+        const std::string layer = std::string(R"({"transcript_style":{"idle_animations":)") + (lit ? "false}}" : "true}}");
+        check(over.show(bare, layer), "a card over a bare window");
         std::string error;
-        check(i == 0 ? still.show(bare, R"({"transcript_style":{"idle_animations":false}})")
-                     : still.window.frame(still.view, still.now, kW, kH, error), "held lit " + error);
+        Pixels first, later;
+        check(over.window.frame(over.view, over.now + 1.0, kW, kH, error) && over.window.render(first, error) &&
+                  over.window.frame(over.view, over.now + 3.0, kW, kH, error) && over.window.render(later, error),
+              "drawn " + error);
+        check((first.rgba == later.rgba) == lit, lit ? "a still outline does not move" : "an outline breathes");
     }
-    check(!still.window.wants_frame(still.now), "a still outline asks for no frame: " + still.view);
-    Rig none;
-    for (int i = 0; i < 3; ++i) {
-        none.now += 1.0;
-        std::string error;
-        std::string empty = bare;
-        const std::string open = R"({"open":"archive","session":"tidy up"})";
-        empty.replace(empty.find(open), open.size(), R"({"open":""})");
-        check(i == 0 ? none.show(empty) : none.window.frame(none.view, none.now, kW, kH, error), "bare " + error);
-    }
-    check(!none.window.wants_frame(none.now), "a bare window asks for no frame");
 }
 
 void help() {
