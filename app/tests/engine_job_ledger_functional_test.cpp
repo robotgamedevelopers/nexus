@@ -174,12 +174,18 @@ void run_suite(const char* repo_root) {
     Desktop desktop(server, config);
     const auto bo = desktop.tab("bo");
     desktop.type_and_submit(bo, kPrompt);
-    require(desktop.pump_until([&] {
-                (void)server.async_jobs().run_next_manual_work();
-                (void)server.drain_async_completions();
-                return machine->looked.size() >= 3;
-            }),
-            "bo's turn asks about each of bo's jobs");
+    const bool asked = desktop.pump_until([&] {
+        (void)server.async_jobs().run_next_manual_work();
+        (void)server.drain_async_completions();
+        return machine->looked.size() >= 3;
+    });
+    if (!asked) {
+        const auto* sweeper = server.job_sweeps() ? server.job_sweeps()->sweeper("bo") : nullptr;
+        std::cerr << "looked " << machine->looked.size() << ", sweeper "
+                  << (sweeper ? broker::ssh_job::sweep_phase_name(sweeper->phase()) : "none") << ", unreached "
+                  << (sweeper ? sweeper->unreached().size() : 0) << ", in flight: " << server.async_drain_refusal() << '\n';
+    }
+    require(asked, "bo's turn asks about each of bo's jobs");
     (void)server.drain_async_completions();
     for (const std::string& job : machine->looked) require(job != machine->ran[2], "ada's job is not asked about");
     const std::string after = own_list(server, "bo");
