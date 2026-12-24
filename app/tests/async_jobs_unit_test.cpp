@@ -595,6 +595,7 @@ void test_no_ai_waits_for_another() {
     for (const char* ai : {"rowan", "Rowan", "stella"})
         CHECK(coord.snapshot_job(submit(ai))->state == engine::AsyncJobState::running);
     CHECK(coord.queued_job_count() == engine::kMaxAsyncWorkers);
+}
 
 // Of three slots one AI takes two: the last is another AI's, whose first call starts at once. When a slot comes back it is
 // not given to the AI that holds the rest. Catches one AI's long calls keeping every other AI waiting.
