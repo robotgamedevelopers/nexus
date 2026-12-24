@@ -1148,6 +1148,28 @@ core::platform::Status load_configured_roster(const std::string& state_dir, Conf
 
 // ---------------------------------------------------------------------------
 
+A2StoreBusBackend::A2StoreBusBackend(store::Store& store)
+    : store_(store), outside_writes_(std::make_shared<std::atomic<std::uint64_t>>(0)) {
+    // Every bus commit writes bus.meta, so its version moves; a batch that writes another bus record without it
+    // is not the bus's own, and the bus's kept state may no longer be the store's.
+    watch_id_ = store_.watch(store::WatchFilter{}, [count = outside_writes_](const store::WatchBatch& batch) {
+        bool bus_record = false;
+        bool meta = false;
+        for (const auto& e : batch.events) {
+            if (e.kind == "bus.meta") {
+                meta = true;
+            } else if (e.kind.rfind("bus.", 0) == 0 || e.kind == "bus_state") {
+                bus_record = true;
+            }
+        }
+        if (bus_record && !meta) count->fetch_add(1, std::memory_order_acq_rel);
+    });
+}
+
+A2StoreBusBackend::~A2StoreBusBackend() {
+    store_.unwatch(watch_id_);
+}
+
 bus::Status A2StoreBusBackend::load(bus::StoredState& out) {
     store::Record rec;
     if (!store_.get_into("bus_state", "primary", rec)) {
@@ -1232,9 +1254,29 @@ bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version,
     return commit_keyed(expected_meta_version, delta, {});
 }
 
+bool A2StoreBusBackend::peek_keyed_version(std::uint64_t& out_version) const {
+    store::Record meta;
+    if (!store_.get_into("bus.meta", "state", meta)) return false;
+    out_version = meta.version;
+    return true;
+}
+
+std::uint64_t A2StoreBusBackend::outside_generation() const {
+    return outside_writes_->load(std::memory_order_acquire);
+}
+
+// A record's version is the sequence of the batch that wrote it (store.cpp apply_batch_bytes), so the batch's
+// committed sequence is the meta record's new version.
+bus::Status A2StoreBusBackend::commit_keyed_versioned(std::uint64_t expected_meta_version,
+                                                      const bus::KeyedDelta& delta, std::uint64_t& new_meta_version) {
+    new_meta_version = 0;
+    return commit_keyed(expected_meta_version, delta, {}, &new_meta_version);
+}
+
 bus::Status A2StoreBusBackend::commit_keyed(
     std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-    const std::function<store::Status(store::Transaction&)>& stage) {
+    const std::function<store::Status(store::Transaction&)>& stage, std::uint64_t* committed_version) {
+    std::uint64_t committed_seq = 0;
     const store::Status st = store_.transact([&](store::Transaction& tx) {
         if (const auto s = tx.put_if_version(
                 "bus.meta", "state", str_to_bytes(delta.meta_bytes), expected_meta_version);
@@ -1275,13 +1317,14 @@ bus::Status A2StoreBusBackend::commit_keyed(
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
         }
         return stage ? stage(tx) : store::Status::ok();
-    });
+    }, &committed_seq);
     if (!st.is_ok()) {
         if (st.code() == store::Status::Code::Conflict) {
             return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
         }
         return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
     }
+    if (committed_version != nullptr) *committed_version = committed_seq;
     return bus::Status::Ok();
 }
 
