@@ -145,7 +145,7 @@ struct World {
     bool shows(const std::string& words) const {
         const auto* t = window->shell().find_transcript_for_session(session());
         if (t == nullptr) return false;
-        for (const auto& entry : t->entries_) {
+        for (const auto& entry : t->rendered_entries()) {
             if (entry.text.find(words) != std::string::npos) return true;
         }
         return false;
