@@ -1,13 +1,14 @@
 // The order the person last left the AI tabs in, kept across launches in the window's own home (v1.0.80:
 // src/tab_order.h, tab-order.txt, whose text this is). The AIs the file names stand in its order as they arrive, and
-// those it does not follow in the server's. It is written when the tabs stand otherwise than it already says: an AI
-// that went or came changes nothing, so one that returns has its place again until the person next moves a tab.
+// those it does not follow in the server's. It is written when a tab was moved: an AI that went or came changes nothing,
+// so one that returns has its place again until the person next moves a tab.
 #pragma once
 
 #include "app/window/chrome.h"
 #include "core/platform/platform.h"
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -38,26 +39,22 @@ public:
         });
     }
 
+    // The strip as the server's AIs left it: only a tab moved from here is the person's order.
+    void seen(const window::TabStrip& strip) {
+        if (!unsaved_) seen_ = ais(strip);   // a move that could not be written yet is still to be
+    }
+
     [[nodiscard]] core::platform::Status save(const window::TabStrip& strip) {
-        std::vector<window::TabState> now;
-        for (const auto& tab : strip.tabs()) {
-            if (tab.group == window::TabGroup::Ai && !tab.ai_opened_secondary) now.push_back(tab);
-        }
-        auto kept = now;
-        arrange(kept);
-        if (std::equal(now.begin(), now.end(), kept.begin(),
-                       [](const auto& a, const auto& b) { return a.tab_id == b.tab_id; })) {
-            return {};
-        }
+        auto now = ais(strip);
+        if (both(seen_, now) == both(now, seen_)) return {};
         std::string text(kHeader);
-        std::vector<std::string> names;
-        for (const auto& tab : now) {
-            if (tab.title.find('\n') != std::string::npos) continue;   // no AI's name; a line of the file cannot hold it
-            text += tab.title + "\n";
-            names.push_back(tab.title);
-        }
+        for (const auto& name : now) text += name + "\n";
         const auto status = core::platform::durable_replace(path_, text.data(), text.size());
-        if (status.ok()) names_ = std::move(names);
+        unsaved_ = !status.ok();
+        if (status.ok()) {
+            names_ = now;
+            seen_ = std::move(now);
+        }
         return status;
     }
 
@@ -77,13 +74,35 @@ private:
         return true;
     }
 
+    // The names of the AIs' tabs, in the order they stand.
+    static std::vector<std::string> ais(const window::TabStrip& strip) {
+        std::vector<std::string> names;
+        for (const auto& tab : strip.tabs()) {
+            if (tab.group != window::TabGroup::Ai || tab.ai_opened_secondary) continue;
+            if (tab.title.find('\n') != std::string::npos) continue;   // no AI's name; a line of the file cannot hold it
+            names.push_back(tab.title);
+        }
+        return names;
+    }
+
+    // Those of `names` that `others` has too, in `names`'s order.
+    static std::vector<std::string> both(const std::vector<std::string>& names, const std::vector<std::string>& others) {
+        std::vector<std::string> out;
+        std::copy_if(names.begin(), names.end(), std::back_inserter(out), [&](const std::string& name) {
+            return std::find(others.begin(), others.end(), name) != others.end();
+        });
+        return out;
+    }
+
     // A name's first place in the file; past its end for one it does not name.
     std::size_t place(const std::string& name) const {
         return static_cast<std::size_t>(std::find(names_.begin(), names_.end(), name) - names_.begin());
     }
 
     std::string path_;
-    std::vector<std::string> names_;
+    std::vector<std::string> names_;   // the file's
+    std::vector<std::string> seen_;    // the strip's, when it was last filled or saved
+    bool unsaved_ = false;
 };
 
 }  // namespace nexus::app::engine

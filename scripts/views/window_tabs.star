@@ -304,9 +304,10 @@ def _notch_lanes(notch, width, row_height, ui):
     return {"lane": left, "gap": right - left}
 
 def header(state, layer = {}):
-    """The window's header (v1: src/view.cpp strips): its tabs (`state` is the window's, its tabs in_groups), the clock at
-    the end, and the line under them. A tab shows no dot for work or unread messages: v1's strip has none; work shows in
+    """The window's header (v1: src/view.cpp strips): its tabs (`state` is the window's), the clock at the
+    end, and the line under them. A tab shows no dot for work or unread messages: v1's strip has none; work shows in
     the knight rider bar. None for a window with no tab, no clock and no camera housing over it."""
+    state = in_groups(state, layer)
     theme = _theme(layer)
     config = client_config(layer)
     ui = config["ui_style"]
@@ -384,7 +385,7 @@ def view(state, layer = {}):
 
 def tab_view(state, layer = {}):
     """A window of the header alone."""
-    return window_panel(view(in_groups(state, layer), layer))
+    return window_panel(view(state, layer))
 
 # Left on a strip's first tab and Right on its last step on across the strips as the window's own key for that arrow does
 # (tab_navigation), round the ends unless tab_navigation_wrap is false (v1.0.80: src/view.cpp strip, "the key steps as its
@@ -475,7 +476,7 @@ _TEST_LAYER = {
 _TEST_TABS = {"tabs": [{"id": "2", "kind": "ai", "ai": "ada", "account": {"label": "work", "auto": False}}], "selected": "2"}
 
 def _test_header(state, change = {}):
-    node = header(in_groups(state, dict(_TEST_LAYER, **change)), dict(_TEST_LAYER, **change))
+    node = header(state, dict(_TEST_LAYER, **change))
     return {n["key"]: n for n in node["children"]} if node != None else None
 
 def test_clock_and_notch():
@@ -490,12 +491,12 @@ def test_clock_and_notch():
         fail("the clock alone has the header")
     if _test_header({"window": window, "tabs": _TEST_TABS, "clock": clock}, {"show_tabs": False}) != None:
         fail("show_tabs false has none")
-    over = dict(window, notch = {"left": 400, "top": 0, "right": 600, "bottom": 70})
+    over = dict(window, notch = {"left": 400, "top": 0, "right": 600, "bottom": 300})   # taller than any header
     row = _test_header({"window": over, "tabs": _TEST_TABS, "clock": clock})["header_row"]
-    if [row["lane_width"], row["gap"], row["height"]] != [390, 220, 70]:
+    if [row["lane_width"], row["gap"], row["height"]] != [390, 220, 300]:
         fail("the row is split round the housing")
     under = _test_header({"window": dict(over, width = 700), "tabs": _TEST_TABS, "clock": clock})
-    if under["header_band"]["height"] != 70 or "lane_width" in under["header_row"]:
+    if under["header_band"]["height"] != 300 or "lane_width" in under["header_row"]:
         fail("with no room beside the housing the header stands under it")
     if "lane_width" in _test_header({"window": over, "tabs": _TEST_TABS, "clock": clock}, {"ui_flags": {"notch_aware": False}})["header_row"]:
         fail("notch_aware false leaves the row whole")
