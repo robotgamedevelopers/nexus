@@ -246,7 +246,8 @@ void run(const std::string& repo_root) {
     require(shell.select_tab(1, g_now).is_ok(), "the dashboard");
     desktop.pump();
     require(page() == Page::None && secrets.vault_value().empty() && !shell.vault_card_open(), "closed and wiped");
-    desktop.select(alpha);
+    require(shell.select_tab(alpha.tab_id, g_now).is_ok(), "alpha again");
+    desktop.pump();
     require(shell.secret_dialog().is_open(), "and the ask that waited is shown");
     key(kEscape);
     desktop.pump();
