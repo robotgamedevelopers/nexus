@@ -13,7 +13,7 @@ bool say_muse_stuck_line(drivers::DriverSessionManager& drivers, const starlark:
     const drivers::SessionSnapshot* snap = drivers.session(session_id);
     const drivers::HarnessAdapter* adapter = drivers.adapter(session_id);
     if (snap == nullptr || adapter == nullptr || snap->config.harness != drivers::Harness::Muse) return false;
-    if (!adapter->muse_stuck_owed() || snap->open_turn == 0) return false;
+    if (!adapter->muse_stuck_ready() || snap->open_turn == 0) return false;
     if (starlark == nullptr) {
         std::fprintf(stderr, "nexus engine: session %s owes the Muse stuck line, and no Starlark host gives its words\n",
                      session_id.c_str());

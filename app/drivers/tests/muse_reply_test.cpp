@@ -154,6 +154,21 @@ void other_turns_never_shown() {
           s, "the turn's agentMessage after its turn/completed");
 }
 
+// A reply read before the turn/start answer is shown once the answer says it is this turn's (v1's Rpc.call queues what it
+// reads while it waits, and muse_turn then reads it with the id known); another turn's is not.
+void reply_before_the_answer() {
+    const char* s = "reply-before-the-answer";
+    Rig r;
+    check(r.open("ses-a"), s, "session answer");
+    r.adapter.begin_turn_context(2, "prompt", false, false, r.now);
+    check(r.feed(item_completed("ses-a", "turn-old", "agentMessage", "replayed-old"), 42) && shown(r.events).empty(),
+          s, "a replayed reply waits");
+    check(r.feed(item_completed("ses-a", "turn-a", "agentMessage", "early"), 42) && shown(r.events).empty(),
+          s, "the turn's own waits for the answer");
+    check(r.feed(R"({"jsonrpc":"2.0","id":2,"result":{"status":"accepted","turnId":"turn-a"}})", 42) &&
+          shown(r.events) == "42:early|42:end|", s, "the answer shows this turn's alone");
+}
+
 // Until the session answer binds a session id, the turn id alone decides: the reply still shows (the session
 // answer's id is row 2.3's, PR #2321), and an old turn's agentMessage still does not.
 void unbound_session_id() {
@@ -172,7 +187,8 @@ int main() {
     current_turn_reply();
     other_turns_never_shown();
     unbound_session_id();
+    reply_before_the_answer();
     if (failures) return 1;
-    std::puts("MUSE-REPLY 3 scenarios passed");
+    std::puts("MUSE-REPLY 4 scenarios passed");
     return 0;
 }

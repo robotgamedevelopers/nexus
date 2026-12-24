@@ -155,8 +155,16 @@ void MuseSpawns::turn_ended() {
     named_.clear();
 }
 
+void MuseSpawns::stuck_sent() {
+    if (stuck_ == Stuck::Owed) stuck_ = faults_.said_when_written ? Stuck::Said : Stuck::Sent;
+}
+
 void MuseSpawns::stuck_said() {
-    if (stuck_ == Stuck::Owed) stuck_ = Stuck::Said;
+    if (stuck_ == Stuck::Sent) stuck_ = Stuck::Said;
+}
+
+void MuseSpawns::stuck_refused() {
+    if (stuck_ == Stuck::Sent) stuck_ = Stuck::Owed;
 }
 
 } // namespace nexus::app::drivers

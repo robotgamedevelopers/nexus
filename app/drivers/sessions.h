@@ -283,7 +283,7 @@ public:
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0);
 
     // A Muse session's stuck line (muse_spawns.h, muse_stuck_line.cpp): when its host owes the line and a turn is open,
-    // steers `text` into that turn as no person's and marks it said on this host. Returns whether it was said; a line
+    // steers `text` into that turn as no person's; Muse's answer marks it said on this host. Returns whether it was written; a line
     // owed with no turn open, or one the turn refused, stays owed for the next turn on the same host.
     bool say_muse_stuck_line(const std::string& session_id, std::string text, std::uint64_t now_ms = 0);
 

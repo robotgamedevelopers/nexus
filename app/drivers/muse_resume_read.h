@@ -30,8 +30,8 @@ struct MuseResumeRead {
     std::vector<std::string> dangling;
 };
 
-// Reads a session.jsonl's whole text. A line that is not a JSON object reads as nothing at all (an empty result), as
-// v1's read does.
+// Reads a session.jsonl's whole text. A line that is not JSON makes the whole read empty, and one that is JSON and no
+// object is passed over, as in v1's read.
 MuseResumeRead read_muse_session_log(std::string_view content);
 
 // The driver's log lines for what the read saw, one each, none when it saw nothing.

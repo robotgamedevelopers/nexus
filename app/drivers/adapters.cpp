@@ -1703,6 +1703,9 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
     p0_req_id_ = p0_req_id;
     muse_turn_id_.clear();
     muse_reply_turn_id_.clear();
+    muse_early_replies_.clear();
+    muse_stuck_tried_ = false;
+    muse_clock_ms_ = now_ms;
     muse_retry_status_.reset();
     muse_open_items_.clear();
     ahead_ = (harness_ == Harness::Antigravity);
@@ -1870,12 +1873,16 @@ std::string HarnessAdapter::active_mcp_title() const {
     return active_mcp_calls_.begin()->second;
 }
 
-proto::ChildAgents HarnessAdapter::make_child_agents_msg(bool wake_required) const {
-    proto::ChildAgents msg;
+std::size_t HarnessAdapter::live_children() const {
     // A child a failed Muse spawn plainly made is stalled: still known here, and no running child (muse_spawns.h).
     std::size_t live = active_children_.size();
     for (const auto& id : muse_spawns_.stalled()) live -= active_children_.count(id);
-    msg.count = static_cast<std::uint32_t>(live);
+    return live;
+}
+
+proto::ChildAgents HarnessAdapter::make_child_agents_msg(bool wake_required) const {
+    proto::ChildAgents msg;
+    msg.count = static_cast<std::uint32_t>(live_children());
     msg.labels = active_child_labels();
     msg.wake_required = wake_required;
     const auto runs = active_child_runs();
@@ -2079,6 +2086,13 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
             p["input"] = JsonValue(std::move(parts));
             if (harness_ == Harness::Codex && turn == reply_turn_ && !codex_turn_id_.empty())
                 p["expectedTurnId"] = codex_turn_id_;
+            if (harness_ == Harness::Muse) {
+                // v1's turn/steer (backends.py muse_say, muse_turn): a commandId of its own, and the turn it is for, so
+                // Muse refuses it when that turn has ended. The top bit keeps it apart from the decides' numbers.
+                p["commandId"] = agent_requests::muse_command_id(muse_clock_ms_, (std::uint64_t{1} << 61) | req_id);
+                if (!muse_reply_turn_id_.empty()) p["expectedTurnId"] = muse_reply_turn_id_;
+                muse_last_steer_req_ = req_id;
+            }
             return build_jsonrpc_req(req_id, "turn/steer", JsonValue(std::move(p)));
         }
         case Harness::Grok: {
@@ -2256,6 +2270,27 @@ bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t no
     return taken;
 }
 
+void HarnessAdapter::muse_stuck_sent() {
+    muse_spawns_.stuck_sent();
+    muse_stuck_req_ = muse_last_steer_req_;
+    muse_stuck_tried_ = true;
+}
+
+bool HarnessAdapter::muse_stuck_answer(const JsonValue& doc) {
+    if (harness_ != Harness::Muse || !muse_stuck_req_ || doc.get("method") || doc.get_u64("id") != muse_stuck_req_) {
+        return false;
+    }
+    muse_stuck_req_.reset();
+    if (const JsonValue* error = doc.get("error"); error && !error->is_null()) {
+        muse_spawns_.stuck_refused();
+        agent_request_log_.push_back("muse: the turn did not take the driver's line (code " +
+                                     std::to_string(error->get_i64("code").value_or(0)) + "); it is owed to the next");
+    } else {
+        muse_spawns_.stuck_said();
+    }
+    return true;
+}
+
 void HarnessAdapter::tick_agent_requests(std::uint64_t now_ms) {
     if (harness_ != Harness::Muse) return;
     const agent_requests::Context ctx = agent_request_context(now_ms);
@@ -2279,7 +2314,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     JsonValue doc;
-    Status ps = parse_json(line, doc, proto::kMaxVendorLineBytes, kDefaultMaxJsonDepth, proto::kMaxVendorLineValues);
+    Status ps = parse_vendor_json(line, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues);
     if (!ps.is_ok()) {
         last_line_fault_ = ps.message() == kJsonValueLimitRefusal ? VendorLineFault::TooManyValues
                                                                   : VendorLineFault::NotJson;
@@ -2289,6 +2324,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         last_line_fault_ = VendorLineFault::NotObject;
         return Status::refused("vendor stream line must be a JSON object");
     }
+    if (muse_stuck_answer(doc)) return Status::ok();
     // A request the harness waits on is answered at once and is no event of the turn (swap row 2.4).
     if (answer_agent_request(doc, now_ms)) return Status::ok();
 
@@ -2857,6 +2893,13 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_) {
                 muse_turn_id_ = *id;
                 muse_reply_turn_id_ = *id;
+                // Replies of this turn that came before its answer (v1's Rpc.call queues what it reads meanwhile).
+                for (const auto& [turn_id, text] : std::exchange(muse_early_replies_, {})) {
+                    if (turn_id != muse_reply_turn_id_) continue;
+                    events_out.push_back(proto::Text{active_turn, text});
+                    in_text_block_ = true;
+                    (void)seal_text_block(active_turn, events_out);
+                }
             }
         }
         if (auto sid = result->get_str("sessionId"); !codex_thread_bound_ && sid && !sid->empty()) {
@@ -3543,13 +3586,17 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (method == "item/completed" && ikind == "agentMessage") {
                 // v1 backends.py muse_turn 2962-2965: a completed agentMessage of this turn (the id its turn/start
                 // answer gave) in this session (2935) is one reply block, Turn.block (driver.py:1569-1571). An
-                // older turn's, a replayed one's, or one seen before the answer never is. item/delta is not reply
-                // text in v1, so it is not here.
+                // older turn's or a replayed one's never is; one seen before the answer is kept until the answer says
+                // whose it is. item/delta is not reply text in v1, so it is not here. Not here yet: the turn Muse
+                // starts by itself to give a sub-agent's results, which v1 adopts.
                 const auto session = params->get_str("sessionId");
                 const auto text = item->get_str("text");
-                if (active_turn != 0 && session && (vendor_sid_.empty() || *session == vendor_sid_) &&
-                    !muse_reply_turn_id_.empty() && item->get_str("turnId") == muse_reply_turn_id_ && text &&
-                    !text->empty()) {
+                const bool ours = active_turn != 0 && session && (vendor_sid_.empty() || *session == vendor_sid_) &&
+                                  text && !text->empty();
+                if (ours && muse_reply_turn_id_.empty()) {
+                    if (const auto id = item->get_str("turnId"); id && !id->empty())
+                        muse_early_replies_.emplace_back(*id, *text);
+                } else if (ours && item->get_str("turnId") == muse_reply_turn_id_) {
                     events_out.push_back(proto::Text{active_turn, *text});
                     in_text_block_ = true;
                     (void)seal_text_block(active_turn, events_out);
@@ -3591,7 +3638,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         (void)muse_spawns_.child_gone(key);
                         if (record_child_end(key)) {
                             events_out.push_back(
-                                make_child_agents_msg(active_children_.empty() && active_turn == 0));
+                                make_child_agents_msg(live_children() == 0 && active_turn == 0));
                         }
                     }
                 }

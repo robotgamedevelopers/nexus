@@ -6637,6 +6637,18 @@ void test_vendor_reader_edges() {
         CHECK(parse_json(R"({"a":{"b":[true,null]}})", doc, kDefaultMaxJsonBytes, kDefaultMaxJsonDepth, 5).is_ok());
         CHECK(!parse_json(R"({"a":{"b":[true,null]}})", doc, kDefaultMaxJsonBytes, kDefaultMaxJsonDepth, 4).is_ok());
         CHECK(parse_json("[1,2,3]", doc).is_ok());  // no limit unless one is named
+        // What v1's readers take and strict JSON does not is read, never a line that ends the turn (parse_vendor_json).
+        auto vendor = [&](std::string_view text) {
+            return parse_vendor_json(text, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues);
+        };
+        CHECK(vendor(R"({"a":"cut \ud83d","b":"\ude00\ud83dx","c":"\ud83d\ude00","d":"\ud83d\u0041"})").is_ok());
+        CHECK(doc.get_str("a") == "cut \xEF\xBF\xBD" && doc.get_str("b") == "\xEF\xBF\xBD\xEF\xBF\xBDx");
+        CHECK(doc.get_str("c") == "\xF0\x9F\x98\x80" && doc.get_str("d") == "\xEF\xBF\xBD" "A");
+        CHECK(vendor(R"({"a":1,"a":2,"n":NaN,"i":-Infinity,"h":1e400})").is_ok());
+        CHECK(doc.get_u64("a") == 2u && !doc.get_i64("n") && !doc.get_u64("i") && !doc.get_u64("h"));
+        CHECK(vendor(std::string(900, '[') + std::string(900, ']')).is_ok());
+        for (const char* bad : {"{\"a\":", "[1,]", "nope", "-In", "\"\\ud83", "{\"a\" 1}", "[1] x"}) CHECK(!vendor(bad).is_ok());
+        CHECK(!parse_json(R"({"a":1,"a":2})", doc).is_ok() && !parse_json(R"("\ud83d")", doc).is_ok());  // strict stays strict
         // A vendor line: the object, the string "noise" and the array are three values (keys are not values); the
         // rest are the array's zeros.
         auto line_of = [](std::size_t zeros) {

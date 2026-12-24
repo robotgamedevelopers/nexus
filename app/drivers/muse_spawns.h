@@ -30,8 +30,9 @@
 // another row's, stands for it), and its name stays tied until it comes.
 //
 // The stuck line: the first spawn on this host that fails with the conflict owes the AI one line (stop spawning, ask
-// the person for a fresh session), which the session manager says into a turn it has open (stuck_said). Nothing else
-// owes it. A new host has a new adapter, and so a new tracker: a line still owed is lost with its host.
+// the person for a fresh session), which the session manager steers into a turn it has open (stuck_sent). It is said
+// when Muse takes the steer (stuck_said); a turn that refuses it, having ended, leaves it owed to the next
+// (stuck_refused), as v1's muse_say. Nothing else owes it. A new host has a new adapter, and so a new tracker: a line still owed is lost with its host.
 //
 // Nothing here does I/O, keeps time or writes a word the person or the AI sees.
 
@@ -60,13 +61,14 @@ public:
     // Which calls are tied: Count is this driver; the others are the drivers before it, for the walk's faults
     // (models/MuseSpawns.tla Ties): Turn, v1's at #2149; Open, #2149's third round; None, its second.
     enum class Ties { Count, Turn, Open, None };
-    enum class Stuck { No, Owed, Said };
+    enum class Stuck { No, Owed, Sent, Said };
 
     // The walk's faults (models/witnesses/WMuseSpawns*.cfg). Production uses the defaults.
     struct Faults {
         Ties ties = Ties::Count;
         bool every_conflict = false;  // owe the stuck line again at every such failure (WMuseSpawnsTwice)
         bool owed_at_start = false;   // owe it at the host's start, with no failure seen (WMuseSpawnsUnseen)
+        bool said_when_written = false;  // said once written, whatever Muse answers (WMuseSpawnsUntaken)
     };
 
     // An open spawn call: its task name ("" when it gave none the driver can use: then it ties and stalls nothing),
@@ -95,8 +97,11 @@ public:
     bool is_stalled(const std::string& id) const { return stalled_.count(id) != 0; }
 
     Stuck stuck() const { return stuck_; }
-    // The session manager said the owed line into a turn: it is not said again on this host.
+    // The session manager wrote the owed line into a turn; then Muse's answer: taken (not said again on this host), or
+    // refused (owed again).
+    void stuck_sent();
     void stuck_said();
+    void stuck_refused();
 
     const std::set<std::string>& waiting() const { return waiting_; }
     const std::set<std::string>& stalled() const { return stalled_; }

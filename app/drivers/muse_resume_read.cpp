@@ -41,7 +41,8 @@ MuseResumeRead read_muse_session_log(std::string_view content) {
         pos = nl == std::string_view::npos ? content.size() : nl + 1;
         if (line.empty()) continue;
         JsonValue obj;
-        if (!parse_json(line, obj).is_ok() || !obj.is_object()) return {};
+        if (!parse_json(line, obj).is_ok()) return {};
+        if (!obj.is_object()) continue;
         const std::string pt = obj.get_str("payload_type").value_or("");
         const JsonValue* payload = obj.get("payload");
         if (pt == "session.resumed" && payload != nullptr && payload->is_object()) {

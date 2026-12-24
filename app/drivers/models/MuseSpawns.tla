@@ -45,8 +45,10 @@
 \*
 \* The stuck session (stuck, the code's; seen and lines, the model's own). The AI is told to stop spawning and ask the
 \* person for a fresh session when, and only when, a spawn of its own failed with the admission conflict on this host
-\* (ReadCallEnd with the conflict), and once a host: the line is owed, and said in a turn the session manager has open
-\* (Tell). A new host knows nothing of the last: a line still owed is lost with its host, and the next such failure
+\* (ReadCallEnd with the conflict), and once a host: the line is owed, and steered into a turn the session manager has
+\* open, once a turn (Tell, tried). Muse's answer says whether the turn took it (Took), or refused it, having ended
+\* (Refused): then it is owed to the next turn. Taken FALSE is the driver that calls it said once written, whatever
+\* Muse answers (WMuseSpawnsUntaken: StuckKnown). A new host knows nothing of the last: a line still owed is lost with its host, and the next such failure
 \* says it again. Nothing else owes the line: what a read of the session's log before a resume finds is no failure
 \* seen on this host. Once FALSE is the driver that says the line at every such failure (WMuseSpawnsTwice: SaidOnce);
 \* Seen FALSE the one that owes it at a host's start from that read (WMuseSpawnsUnseen: SaidOnSight).
@@ -68,9 +70,11 @@ CONSTANTS
     MaxSteps,   \* bounds the state space: Run and Same in all
     Ties,       \* "count" (this driver), "noopen", "turn", "open" or "none" (the faulty drivers)
     Once,       \* TRUE: the stuck line once a host (this driver); FALSE: at every such failure
-    Seen        \* TRUE: owed only on a failure seen (this driver); FALSE: also at a host's start from the log
+    Seen,       \* TRUE: owed only on a failure seen (this driver); FALSE: also at a host's start from the log
+    Taken       \* TRUE: said when Muse takes the steer (this driver); FALSE: when it is written
 
 ASSUME Ties \in {"count", "noopen", "turn", "open", "none"} /\ Once \in BOOLEAN /\ Seen \in BOOLEAN
+       /\ Taken \in BOOLEAN
 
 \* maker: a child no call made yet on this host, and one made by a sub-agent of the AI's (no call of the AI's).
 NoCall == ""
@@ -94,13 +98,14 @@ VARIABLES
     owing,      \* each task name: its calls answered or dropped on this host less its items seen (MuseSpawns.owing)
     named,      \* the task names of this turn's calls, open or answered (MuseSpawns.named)
     reported,   \* the count the driver last wrote (ChildAgents.count)
-    stuck,      \* the stuck line on this host: "no", "owed" or "said" (MuseSpawns.stuck)
+    stuck,      \* the stuck line on this host: "no", "owed", "sent" or "said" (MuseSpawns.stuck)
+    tried,      \* this turn was asked to take the stuck line (HarnessAdapter.muse_stuck_tried)
     blamed,     \* history: the failed call whose answer stalled each child on this host (NoCall: none)
     seen,       \* history: a spawn failed with the admission conflict on this host
-    lines       \* history: how often the stuck line was said on this host
+    lines       \* history: how often a turn took the stuck line on this host
 
 harness == <<turns, inTurn, hosts, steps, calls, maker, life, hq>>
-code == <<open, known, waiting, stalled, spawns, tied, owing, named, reported, stuck>>
+code == <<open, known, waiting, stalled, spawns, tied, owing, named, reported, stuck, tried>>
 history == <<blamed, seen, lines>>
 vars == <<harness, code, history>>
 
@@ -117,6 +122,7 @@ Init ==
     /\ hq = <<>>
     /\ open = FALSE /\ known = {} /\ waiting = {} /\ stalled = {} /\ spawns = {} /\ tied = {}
     /\ owing = [t \in Tasks |-> 0] /\ named = {} /\ reported = 0 /\ stuck = "no"
+    /\ tried = FALSE
     /\ blamed = [a \in Agents |-> NoCall] /\ seen = FALSE /\ lines = 0
 
 TypeOK ==
@@ -129,7 +135,8 @@ TypeOK ==
     /\ \A s \in spawns : s.call \in Calls /\ s.task \in Tasks /\ s.items \subseteq Agents
     /\ tied \subseteq {s.call : s \in spawns} /\ DOMAIN owing = Tasks /\ \A t \in Tasks : owing[t] \in Int
     /\ named \subseteq Tasks
-    /\ reported \in 0..Cardinality(Agents) /\ stuck \in {"no", "owed", "said"}
+    /\ reported \in 0..Cardinality(Agents) /\ stuck \in {"no", "owed", "sent", "said"}
+    /\ tried \in BOOLEAN
     /\ seen \in BOOLEAN /\ lines \in Nat
 
 \* ---------------------------------------------------------------- the harness
@@ -137,7 +144,7 @@ TypeOK ==
 \* A turn is sent: the session manager opens it, and Muse's turn starts.
 Send ==
     /\ ~open /\ ~inTurn /\ turns < MaxTurn
-    /\ turns' = turns + 1 /\ inTurn' = TRUE /\ open' = TRUE
+    /\ turns' = turns + 1 /\ inTurn' = TRUE /\ open' = TRUE /\ tried' = FALSE
     /\ UNCHANGED <<hosts, steps, calls, maker, life, hq>>
     /\ UNCHANGED <<known, waiting, stalled, spawns, tied, owing, named, reported, stuck>> /\ UNCHANGED history
 
@@ -213,7 +220,7 @@ Live(k, st) == Cardinality(k \ st)
 ReadDone ==
     /\ open' = FALSE /\ spawns' = {} /\ tied' = {} /\ named' = {}
     /\ owing' = [t \in Tasks |-> owing[t] + Cardinality({s \in spawns : s.task = t})]
-    /\ UNCHANGED <<known, waiting, stalled, reported, stuck>> /\ UNCHANGED history
+    /\ UNCHANGED <<known, waiting, stalled, reported, stuck, tried>> /\ UNCHANGED history
 
 \* A call starts (MuseSpawns.call_seen, item/started): it opens, tied or not by the rule.
 ReadCallStart(m) ==
@@ -228,7 +235,7 @@ ReadCallStart(m) ==
     IN /\ spawns' = spawns \cup {[call |-> c, task |-> t, items |-> {}]}
        /\ tied' = IF tie THEN tied \cup same \cup {c} ELSE tied
        /\ named' = named \cup {t}
-       /\ UNCHANGED <<open, known, waiting, stalled, owing, reported, stuck>> /\ UNCHANGED history
+       /\ UNCHANGED <<open, known, waiting, stalled, owing, reported, stuck, tried>> /\ UNCHANGED history
 
 \* A call is answered (MuseSpawns.call_seen, item/completed): it closes, one more answered call of its name. A failure
 \* of a call that is not tied stalls the one item of its window, when it still waits. A failure with the admission
@@ -248,7 +255,7 @@ ReadCallEnd(m) ==
        /\ reported' = Live(known, st)
        /\ stuck' = IF conflict /\ (stuck = "no" \/ ~Once) THEN "owed" ELSE stuck
        /\ seen' = (seen \/ conflict)
-       /\ UNCHANGED <<open, known, waiting, named, lines>>
+       /\ UNCHANGED <<open, known, waiting, named, lines, tried>>
 
 \* A child's item (the Muse adapter, then MuseSpawns.child_seen or child_gone). Its first report that carries a task
 \* name (a spawn's item/started) joins every open call of that name, and is one more item of that name seen. A report
@@ -266,7 +273,7 @@ ReadAgent(m) ==
                     ELSE spawns
        /\ owing' = IF begins /\ first /\ m.task # "" THEN [owing EXCEPT ![m.task] = @ - 1] ELSE owing
        /\ reported' = Live(k, st \cap k)
-       /\ UNCHANGED <<open, tied, named, stuck>> /\ UNCHANGED history
+       /\ UNCHANGED <<open, tied, named, stuck, tried>> /\ UNCHANGED history
 
 \* The driver reads the next notification.
 Read ==
@@ -279,12 +286,21 @@ Read ==
     /\ hq' = Tail(hq)
     /\ UNCHANGED <<turns, inTurn, hosts, steps, calls, maker, life>>
 
-\* The session manager says the owed stuck line into a turn it has open (MuseSpawns.stuck_said).
+\* The session manager writes the owed stuck line into a turn it has open, once a turn (MuseSpawns.stuck_sent).
 Tell ==
-    /\ open /\ stuck = "owed"
-    /\ stuck' = "said" /\ lines' = lines + 1
+    /\ open /\ stuck = "owed" /\ ~tried
+    /\ stuck' = (IF Taken THEN "sent" ELSE "said") /\ tried' = TRUE
     /\ UNCHANGED harness /\ UNCHANGED <<open, known, waiting, stalled, spawns, tied, owing, named, reported>>
+    /\ UNCHANGED history
+
+\* Muse's answer to that steer, at any later point, in that turn, after it or in the next: the turn took the line
+\* (MuseSpawns.stuck_said), or refused it (stuck_refused).
+Answered(to) ==
+    /\ stuck = "sent" /\ stuck' = to
+    /\ UNCHANGED harness /\ UNCHANGED <<open, known, waiting, stalled, spawns, tied, owing, named, reported, tried>>
     /\ UNCHANGED <<blamed, seen>>
+Took == Answered("said") /\ lines' = lines + 1
+Refused == Answered("owed") /\ UNCHANGED lines
 
 \* The host ends, at any point, and the next starts with a new adapter: what the last saw ends with it. Seen FALSE
 \* owes the stuck line at once (the driver that owed it from a read of the session's log).
@@ -294,12 +310,12 @@ Restart ==
     /\ calls' = [c \in Calls |-> NewCall] /\ maker' = [a \in Agents |-> NoCall] /\ life' = [a \in Agents |-> "none"]
     /\ open' = FALSE /\ known' = {} /\ waiting' = {} /\ stalled' = {} /\ spawns' = {} /\ tied' = {}
     /\ owing' = [t \in Tasks |-> 0] /\ named' = {} /\ reported' = 0
-    /\ stuck' = IF Seen THEN "no" ELSE "owed"
+    /\ stuck' = (IF Seen THEN "no" ELSE "owed") /\ tried' = FALSE
     /\ blamed' = [a \in Agents |-> NoCall] /\ seen' = FALSE /\ lines' = 0
     /\ UNCHANGED <<turns, steps>>
 
 Next ==
-    \/ Send \/ ParentDone \/ Read \/ Tell \/ Restart
+    \/ Send \/ ParentDone \/ Read \/ Tell \/ Took \/ Refused \/ Restart
     \/ \E c \in Calls : \E t \in Tasks : CallStart(c, t)
     \/ \E a \in Agents : \E c \in Calls \cup {NoRoot} : \E w \in BOOLEAN : StartAs(a, c, w)
     \/ \E c \in Calls : \E ok, conflict \in BOOLEAN : CallEnd(c, ok, conflict)
