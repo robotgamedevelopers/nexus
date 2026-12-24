@@ -15,7 +15,7 @@
    quiet, with the hello in, so AppSync's NoCmdWedge and its srvLastCmd <= winNextCmd are checked
    on the real state at every step. The walk's unreported-ack bound is about two acks: heldPeak (the
    most acks the server held at any tick since the last record) is checked against it, as
-   AppSync's AcksBounded, and "ackdrop" (three commands at once) must drop the link at it. *)
+   AppSync's AcksBounded, and "ackdrop" (four commands at once) must drop the link at it. *)
 EXTENDS Sequences, Integers, TLC, AppSyncTraceData
 
 VARIABLES cursor, srvSeq, winApplied, execCmds, dedupCmds, snapshots, deltas, ooRefused, verRefused,
@@ -90,8 +90,8 @@ Step(r) ==
                [] r.op = "failcmd"  -> r.failedCmds = failedCmds + 1 /\ r.execCmds = execCmds
                [] r.op = "lostcmd"  -> r.execCmds = execCmds + 1
                [] r.op = "takeover" -> r.execCmds = execCmds + 2
-               \* three commands at once cross the bound: the link drops, and each runs once
-               [] r.op = "ackdrop"  -> r.ackDrops > ackDrops /\ r.execCmds = execCmds + 3
+               \* four commands at once cross the bound: the link drops, each runs once and is answered
+               [] r.op = "ackdrop"  -> r.ackDrops > ackDrops /\ r.execCmds = execCmds + 4 /\ r.pending = 0
                [] OTHER             -> FALSE )
 
 TraceNext ==

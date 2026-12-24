@@ -624,6 +624,9 @@ private:
     std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
     std::uint16_t server_minor_ = 0;  // its wire minor, with that major
     bool refused_ = false;            // the server is incompatible: nothing is sent until a new link
+    // A new link with commands pending from before it: only the lowest goes out until an ack comes
+    // (flush_pending_commands).
+    bool resend_probe_ = false;
     bool resync_due_ = false;         // a ResyncRequest the link refused, sent again on the next tick
     std::uint64_t next_watcher_id_ = 1;
     std::map<store::RecordKey, store::Record> records_;
