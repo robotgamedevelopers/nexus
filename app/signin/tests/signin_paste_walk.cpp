@@ -153,7 +153,7 @@ struct Offer {
     bool url = false;
     bool ask = false;
     bool operator<(const Offer& o) const { return std::tie(id, opener, url, ask) < std::tie(o.id, o.opener, o.url, o.ask); }
-    bool operator==(const Offer& o) const = default;
+    bool operator==(const Offer& o) const { return !(*this < o) && !(o < *this); }
     std::string tla() const {
         return "[id |-> " + std::to_string(id) + ", opener |-> " + q(opener) + ", url |-> " + b(url) + ", ask |-> " +
                b(ask) + "]";

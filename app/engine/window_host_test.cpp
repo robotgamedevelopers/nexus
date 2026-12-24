@@ -391,7 +391,9 @@ void locked() {
     auto r = engine::run_window_actions(shut, R"([{"do":"select_tab","id":"2"},{"do":"card_accept"},{"do":"hide_mode"}])");
     check(r.done == 0 && r.refused.size() == 3, "every action but the lock's own is refused");
     r = engine::run_window_actions(shut, R"([{"do":"ask_unlock"}])");
-    check(r.done == 1 && rig.shell.client_lock().state() == window::LockState::Prompting &&
+    // This shell has no way to ask (no hook of the system's): the ask is made, and answered "unavailable".
+    check(r.done == 1 && rig.shell.client_lock().attempt() == 1 &&
+              rig.shell.client_lock().reason() == window::LockReason::Unavailable &&
               !rig.shell.client_lock().draws_content(),
           "asking to unlock asks the system, and unlocks nothing");
     // A game that fails while locked: never the last window, which names a tab.

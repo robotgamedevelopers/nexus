@@ -125,7 +125,9 @@ void places() {
     check(rig.show(state(R"({"open":"secret"})", kAsk), R"({"message_card":{"ask_width_em":20}})"), "a narrower one");
     const auto narrow = rig.window.box("secret");
     check(narrow && std::fabs(narrow->w - 20 * 28) < 0.5f, "as wide as the layer says");
-    check(rig.show(state(R"({"open":"secret"})", kAsk), R"({"transcript_style":{"idle_animations":false}})"), "held lit");
+    // The question's, which has no field: a field's caret blinks for itself.
+    check(rig.show(state(R"({"open":"archive","session":"tidy up"})", "null"), R"({"transcript_style":{"idle_animations":false}})"),
+          "held lit");
     check(!rig.window.wants_frame(rig.now), "a still outline asks for no frame");
 }
 
