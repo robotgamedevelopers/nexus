@@ -150,9 +150,15 @@ int main(int argc, char** argv) {
 
     // Every line written to a driver is counted: a step whose commit fails must have written none (row 3.8).
     std::uint64_t lines_written = 0;
-    MockProcessHost host([&lines_written](std::string_view) {
+    // A harness that boots with calls of its own (row 2.3) gets its session open answered, as the CLI answers it.
+    MockProcessHost host([&lines_written](std::string_view line) {
         ++lines_written;
-        return std::vector<std::string>{};
+        JsonValue call;
+        if (!parse_json(std::string(line), call).is_ok() || call.get("id") == nullptr) return std::vector<std::string>{};
+        const std::string method = call.get_str("method").value_or("");
+        if (method != "session/new" && method != "session/load") return std::vector<std::string>{};
+        return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + call.get("id")->dump() +
+                                        R"(,"result":{"sessionId":"walk-session"}})"};
     });
     // Row 1.15: the walk's drivers cut stdout bytes with a small line limit, so a line over it (the
     // "crash" step through the reader below) costs a few KiB, not the 64 MiB of the vendor limit; the rule is the same.
@@ -249,6 +255,14 @@ int main(int argc, char** argv) {
         return ts;
     };
 
+    // A turn waits for the boot of its driver: what a step opened behind a boot opens at the poll that reads the
+    // session open's answer, and is recorded as the one step it is.
+    auto settle = [&]() {
+        const SessionSnapshot* now = mgr->session("s1");
+        if (!now->driver_alive || now->open_turn != 0) return true;
+        return mgr->poll_session("s1", 0, clock * 1000ULL).is_ok();
+    };
+
     std::vector<TraceStep> trace;
     std::size_t reader_cuts = 0;
     trace.push_back(emit_state("init"));
@@ -304,12 +318,14 @@ int main(int argc, char** argv) {
                 if (drain_and_switch(false, Harness::Mock)) continue;
                 if (snap->driver_down && (!snap->credits.out() || has_fallback) && !snap->credits.out()) {
                     if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
+                        if (!settle()) return 1;
                         trace.push_back(emit_state("admin_start"));
                         continue;
                     }
                 }
                 if (!snap->credits.out() && snap->open_turn == 0 && !snap->driver_down) {
                     if (mgr->submit_prompt("s1", "pre-limit", nullptr, false).is_ok()) {
+                        if (!settle()) return 1;
                                                                         trace.push_back(emit_state("open"));
                         continue;
                     }
@@ -322,6 +338,7 @@ int main(int argc, char** argv) {
                 }
                 if (is_held && snap->wake_pending && snap->open_turn == 0) {
                     if (mgr->send_automated_wake("s1", "illegal-early-wake", clock * 1000ULL).is_ok()) {
+                        if (!settle()) return 1;
                                                 fault_fired = true;
                         trace.push_back(emit_state("wake"));
                         break;
@@ -331,12 +348,14 @@ int main(int argc, char** argv) {
                 if (drain_and_switch(false, Harness::Mock)) continue;
                 if (snap->driver_down && !snap->credits.out() && !snap->credits.out()) {
                     if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
+                        if (!settle()) return 1;
                         trace.push_back(emit_state("admin_start"));
                         continue;
                     }
                 }
                 if (!snap->driver_down && snap->open_turn == 0) {
                     if (mgr->submit_prompt("s1", "pre-zero", nullptr, false).is_ok()) {
+                        if (!settle()) return 1;
                                                                         trace.push_back(emit_state("open"));
                         continue;
                     }
@@ -349,6 +368,7 @@ int main(int argc, char** argv) {
                 }
                 if (snap->driver_down && snap->credits.out() && !has_fallback) {
                     if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
+                        if (!settle()) return 1;
                         fault_fired = true;
                         trace.push_back(emit_state("admin_start"));
                         break;
@@ -391,6 +411,7 @@ int main(int argc, char** argv) {
             } else if (faulty == "lostturnreturn") {
                 if (snap->open_turn == 0 && !snap->driver_down) {
                     if (mgr->submit_prompt("s1", "before-crash", nullptr, false).is_ok()) {
+                        if (!settle()) return 1;
                                                                         trace.push_back(emit_state("open"));
                         continue;
                     }
@@ -407,6 +428,7 @@ int main(int argc, char** argv) {
                 {
                     if (snap->open_turn == 0 && !snap->driver_down) {
                         if (mgr->submit_prompt("s1", "peer-turn", nullptr, true).is_ok()) {
+                            if (!settle()) return 1;
                                                                                     trace.push_back(emit_state("open"));
                             continue;
                         }
@@ -438,6 +460,7 @@ int main(int argc, char** argv) {
                 if (drain_and_switch(true, Harness::Antigravity)) continue;
                 if (snap->open_turn == 0 && !snap->driver_down) {
                     if (mgr->submit_prompt("s1", "spawn-worker", nullptr, false).is_ok()) {
+                        if (!settle()) return 1;
                                                                         trace.push_back(emit_state("open"));
                         continue;
                     }
@@ -461,6 +484,7 @@ int main(int argc, char** argv) {
                 if (drain_and_switch(true, Harness::Antigravity)) continue;
                 if (snap->open_turn == 0 && !snap->driver_down) {
                     if (mgr->submit_prompt("s1", "p0-active", nullptr, false).is_ok()) {
+                        if (!settle()) return 1;
                                                                         trace.push_back(emit_state("open"));
                         continue;
                     }
@@ -482,6 +506,7 @@ int main(int argc, char** argv) {
             bool reset = false;
             if (!mgr->check_session_credit_reset("s1", clock * 1000ULL, reset).is_ok()) return 1;
             if (reset) {
+                if (!settle()) return 1;
                 trace.push_back(emit_state("credit_reset"));
                 continue;
             }
@@ -554,6 +579,7 @@ int main(int argc, char** argv) {
         if ((c < 18 || want_person_wake) && snap->open_turn == 0 && can_human_open) {
             const bool was_down = snap->driver_down;
             if (mgr->submit_prompt("s1", "work-" + std::to_string(trace.size()), nullptr, false).is_ok()) {
+                if (!settle()) return 1;
                 if (was_down) person_woke_down = true;
                 trace.push_back(emit_state("open"));
             }
@@ -575,10 +601,12 @@ int main(int argc, char** argv) {
                                     trace.push_back(emit_state("quota_limit"));
         } else if (c < 58 && snap->wake_pending && snap->open_turn == 0 && !is_held) {
             if (mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
+                if (!settle()) return 1;
                                                 trace.push_back(emit_state("wake"));
             }
         } else if (c < 66 && snap->driver_down && (!snap->credits.out() || has_fallback) && !snap->credits.out()) {
             if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
+                if (!settle()) return 1;
                 trace.push_back(emit_state("admin_start"));
             }
         } else if (c < 71 && snap->driver_alive && children_shadow < 2) {

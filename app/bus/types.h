@@ -375,6 +375,9 @@ struct BusState {
     // (0: not known, as for one imported from v1, whose store does not say).
     // Durable, so a server that starts again finds the AI stopped; only the person's prompt takes it out.
     std::map<std::string, std::uint64_t> stopped;
+    /* After a ready restart the stop flag is clear and mail stays held until the person prompts.
+       Not a stop flag. Lowercased AI names. Omitted from the durable log when empty. */
+    std::set<std::string> await_person;
 };
 
 // What the bus half of the person's blank slate did (BusEngine::stop_by_person; v1 Hub::blankSlate).
@@ -392,6 +395,7 @@ struct DriverSessionState {
     std::uint64_t last_turn_at_ms = 0;
     bool restarted_since_last_turn = false;
     bool is_human_turn = false;
+    bool not_ready = false;  // the driver is starting or ending: what waits is not taken until it takes a prompt
 };
 
 enum class BusFault : std::uint8_t {

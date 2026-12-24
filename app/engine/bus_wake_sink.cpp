@@ -16,7 +16,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     const drivers::SessionSnapshot* snap = drivers_.session(sid);
     // A waiting person goes first at the next turn boundary. A peer can still steer a
     // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
-    if (snap && (snap->stopped_by_person ||
+    if (snap && (snap->stopped_by_person || snap->await_person ||
                  (snap->open_turn == 0 && !snap->queue.empty() &&
                   !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
@@ -52,11 +52,18 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         out.detail = "driver session held for credits: " + sid;
         return out;
     }
+    if (drivers_.driver_not_ready(sid)) {
+        // Its driver is starting or ending: the message stays in the bus, where the person's stop finds it and its
+        // receipt is true, and is given once the driver takes a prompt.
+        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+        out.detail = "the driver is not ready yet: " + sid;
+        return out;
+    }
     std::uint64_t turn_id = 0;
     const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk);
     if (st.is_ok()) {
-        // Turn 0: it joined the driver's queue (its boot, a close, an earlier prompt still waiting), which is stored
-        // and which the driver sends itself. The driver has it, so the bus must not give it again.
+        // Turn 0: it joined the session's queue (an earlier prompt still waiting), which is stored and which the driver
+        // sends itself. The driver has it, so the bus must not give it again (AppRestart.tla QueuedIsBusy).
         out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
         out.vendor_turn_id = "turn-" + sid + "-" + (turn_id != 0 ? std::to_string(turn_id) : std::string("queued"));
         out.detail = (turn_id != 0 ? "delivered to driver session " : "in the queue of driver session ") + sid;

@@ -2115,6 +2115,19 @@ Status UnifiedServerEngine::open_components(
     // One damaged record must not stop nexus opening: it is set aside (and the person told), not refused.
     bus_opts.strict_quarantine = false;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
+    drivers_->set_live_session([this](const std::string& sid) {
+        if (!bus_) return true;
+        if (sid.empty() || sid.front() == '0') return true;
+        std::uint64_t id = 0;
+        const char* end = sid.data() + sid.size();
+        const auto parsed = std::from_chars(sid.data(), end, id);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || id == 0) return true;
+        const bus::BusState st = bus_->snapshot();
+        for (const auto& se : st.sessions) {
+            if (se.id == id) return !se.archived;
+        }
+        return true;
+    });
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
     {
         auto scrub_str = [&](std::string_view sv) -> std::string {
@@ -3223,16 +3236,18 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
         if (op == "info" && args.empty()) return drivers.submit_user_command(sid, "/info");
         if (op == "usage" && args.empty()) return drivers.submit_user_command(sid, "/usage");
         if ((op == "stop" || op == "restart") && args.empty()) {
+            if (drivers.session(sid) == nullptr) return drivers::Status::not_found("unknown session: " + sid);
             const auto ai = bus::ascii_lower(drivers.session(sid)->config.ai_name);
+            // A bus that cannot record the stop is said, and the drivers are stopped all the same.
             const auto stopped = message_bus.stop_by_person(ai);
-            if (!stopped.ok) return drivers::Status::failed(stopped.message);
+            auto result = stopped.ok ? drivers::Status::ok() : drivers::Status::failed(stopped.message);
             if (op == "restart") {
                 std::string answer;
-                const auto restarted = drivers.restart_driver(sid, true, now_ms, &answer);
+                const auto restarted = drivers.restart_driver(sid, now_ms, &answer);
                 if (!restarted.is_ok()) return restarted;
-                return drivers.append_mid_turn_notice(sid, answer);
+                const auto told = drivers.append_mid_turn_notice(sid, answer);
+                return result.is_ok() ? told : result;
             }
-            auto result = drivers::Status::ok();
             for (const auto& id : drivers.session_ids()) {
                 if (bus::ascii_lower(drivers.session(id)->config.ai_name) != ai) continue;
                 const auto status = drivers.blank_slate(id);
@@ -3655,7 +3670,14 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
             const auto* pre_sess = drivers_->session(row.session_id);
-            const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
+            const std::string seat_name = pre_sess ? pre_sess->config.ai_name : std::string{};
+            const std::string seat_ai = bus::ascii_lower(seat_name);
+            const bool stop_or_restart = route && route->args.empty() && (route->op == "stop" || route->op == "restart");
+            // The cursor's half of the stop first. A failure is said, and the stop goes on: it is never refused.
+            const bool cursor_cleared = !stop_or_restart || !cursor_ || seat_name.empty() ||
+                                        cursor_->blank_slate(seat_name).is_ok();
+            if (!cursor_cleared)
+                std::fprintf(stderr, "nexus engine: could not clear the cursor of %s\n", seat_name.c_str());
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
@@ -3665,52 +3687,49 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                         result.turn_id = post_sess->open_turn;
                     }
                 }
-                if (!seat_ai.empty()) {
-                    if ((route && (route->op == "stop" || route->op == "restart")) ||
-                        (bus_ && bus_->stopped(seat_ai))) {
-                        stop_ai_async_jobs(seat_ai);
-                    }
-                    if (route && route->op == "restart" && submitted.is_ok() &&
-                        (!bus_ || !bus_->stopped(seat_ai))) {
-                        resume_ai_async_jobs(seat_ai);
-                    }
+                // Stopped by /stop, or by a /restart until the person's next prompt.
+                if (!seat_ai.empty() && (stop_or_restart || (bus_ && bus_->stopped(seat_ai)))) {
+                    stop_ai_async_jobs(seat_ai);
                 }
             }
-            if (route && (route->op == "stop" || route->op == "restart") && !submitted.is_ok()) {
+            if (stop_or_restart && !submitted.is_ok()) {
                 std::fprintf(stderr, "nexus engine: could not %s session %s: %s\n",
                              route->op.c_str(), row.session_id.c_str(), submitted.message().c_str());
             }
-            result.ok = submitted.is_ok();
+            result.ok = submitted.is_ok() && cursor_cleared;
             // A failed write or persistence error may follow an actual send.
             if (submitted.code() == drivers::Status::Code::Failed ||
-                submitted.code() == drivers::Status::Code::Uncertain) {
+                submitted.code() == drivers::Status::Code::Uncertain || !cursor_cleared) {
                 result.error_code = "dispatch_uncertain";
             }
             if (is_prompt && submitted.is_ok()) {
-                const auto ai = bus::ascii_lower(drivers_->session(row.session_id)->config.ai_name);
                 // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
-                resume_ai_async_jobs(ai);
-                if (bus_->stopped(ai)) {
-                    for (const auto& id : drivers_->session_ids()) {
-                        if (id == row.session_id || bus::ascii_lower(drivers_->session(id)->config.ai_name) != ai)
-                            continue;
-                        const auto released = drivers_->end_stop_by_person(id, now_ms);
-                        if (!released.is_ok()) {
-                            std::fprintf(stderr, "nexus engine: could not release stopped session %s: %s\n",
-                                         id.c_str(), released.message().c_str());
-                            result.ok = false;
-                            result.error_code = "dispatch_uncertain";
-                        }
+                resume_ai_async_jobs(seat_ai);
+                // The person prompted this tab: the stop, or the wait for the person after a /restart, ends in every
+                // tab of the AI. What another tab held and could not be written stays in its queue, tried again at its
+                // next poll; it keeps no hold on the AI.
+                for (const auto& id : drivers_->session_ids()) {
+                    if (id == row.session_id || bus::ascii_lower(drivers_->session(id)->config.ai_name) != seat_ai)
+                        continue;
+                    const auto released = drivers_->end_stop_by_person(id, now_ms);
+                    if (!released.is_ok()) {
+                        std::fprintf(stderr, "nexus engine: could not release stopped session %s: %s\n",
+                                     id.c_str(), released.message().c_str());
                     }
-                    if (result.ok) {
-                        const auto released = bus_->prompted_by_person(ai);
-                        if (!released.ok) {
-                            std::fprintf(stderr, "nexus engine: could not release held mail for %s: %s\n",
-                                         ai.c_str(), released.message.c_str());
-                            result.ok = false;
-                            result.error_code = "dispatch_uncertain";
-                        }
+                }
+                if (bus_->stopped(seat_ai) || bus_->awaiting_person(seat_ai)) {
+                    const auto released = bus_->prompted_by_person(seat_ai);
+                    if (!released.ok) {
+                        std::fprintf(stderr, "nexus engine: could not release held mail for %s: %s\n",
+                                     seat_ai.c_str(), released.message.c_str());
+                        result.ok = false;
+                        result.error_code = "dispatch_uncertain";
                     }
+                }
+                if (cursor_ && !cursor_->prompted_by_person(seat_name).is_ok()) {
+                    std::fprintf(stderr, "nexus engine: could not end the cursor stop for %s\n", seat_name.c_str());
+                    result.ok = false;
+                    result.error_code = "dispatch_uncertain";
                 }
             }
         }
@@ -3929,11 +3948,18 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 bus::DriverSessionState dstate;
                 dstate.driver_running = snap->driver_alive && !snap->driver_down;
                 dstate.turn_open = snap->open_turn != 0;
+                dstate.not_ready = drivers_->driver_not_ready(sid_str);
                 dstate.active_children = snap->child_count;
                 if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
                     dstate.last_turn_at_ms = now_ms;
                 }
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
+                // A restart that has become ready: the bus's stop becomes its hold for the person (AppRestart.tla TickHold).
+                if (snap->await_person && !snap->stopped_by_person &&
+                    bus_->stopped(bus::ascii_lower(snap->config.ai_name))) {
+                    const auto held = bus_->hold_for_person(bus::ascii_lower(snap->config.ai_name));
+                    if (held.ok && cursor_) (void)cursor_->prompted_by_person(snap->config.ai_name);
+                }
                 bus_->on_driver_poll(bus_sid, dstate);
                 if (!dstate.driver_running) {
                     (void)bus_->on_driver_exit(bus_sid);

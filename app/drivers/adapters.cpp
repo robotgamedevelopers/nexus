@@ -1995,11 +1995,19 @@ std::string HarnessAdapter::encode_initialized() const {
     return R"({"jsonrpc":"2.0","method":"initialized","params":{}})";
 }
 
+bool HarnessAdapter::is_load_replay(Harness h, std::string_view method) {
+    if (method.empty() || (h != Harness::Grok && h != Harness::Antigravity)) return false;
+    return !(h == Harness::Grok && method == "_x.ai/models/update");
+}
+
 std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                                 std::string_view resume_id, bool include_mcp,
                                                 std::string_view model, std::string_view effort,
                                                 const grok_batch::McpCommand* project_tools) const {
     if (harness_ == Harness::Antigravity || harness_ == Harness::Grok) {
+        open_req_id_ = req_id;
+        open_loaded_id_ = std::string(resume_id);
+        open_recorded_ = true;
         auto params = grok_batch::acp_session_params(cwd, include_mcp ? project_tools : nullptr);
         if (!resume_id.empty()) {
             (*params.as_object_mut())["sessionId"] = std::string(resume_id);
@@ -2014,11 +2022,17 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         if (!effort.empty()) p["effort"] = std::string(effort);
         if (!resume_id.empty()) {
             p["threadId"] = std::string(resume_id);
+            // v1 backends.py:1766-1769: nothing of the thread's history is read, and Codex otherwise sends all of it
+            // in this one answer line.
+            p["excludeTurns"] = true;
             return build_jsonrpc_req(req_id, "thread/resume", JsonValue(std::move(p)));
         }
         return build_jsonrpc_req(req_id, "thread/start", JsonValue(std::move(p)));
     }
     if (harness_ == Harness::Muse) {
+        open_req_id_ = req_id;
+        open_loaded_id_ = std::string(resume_id);
+        open_recorded_ = true;
         auto make_muse_mcp_config = [&]() -> JsonValue {
             JsonValue::Array args_arr;
             for (const auto& a : project_tools->args) args_arr.emplace_back(a);
@@ -2815,6 +2829,34 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* result = doc.get("result");
     const JsonValue* error_obj = doc.get("error");
 
+    // Row 2.3: the session-open's answer binds the session id; until it comes, an ACP load's notifications are its
+    // replay of the conversation and are dropped, all but Grok's model list (v1 backends.py capture_replay, 2197-2202).
+    bool open_answered = false;
+    if (open_req_id_ != 0 && method.empty() && doc.get_u64("id") == open_req_id_) {
+        open_req_id_ = 0;
+        const std::string loaded = std::move(open_loaded_id_);
+        open_loaded_id_.clear();
+        if (result && result->is_object() && !codex_thread_bound_) {
+            std::string id = result->get_str("sessionId").value_or("");
+            if (id.empty() && harness_ == Harness::Muse) {
+                // Muse names it session.sessionId (v1 backends.py:2888; fixtures/muse-1.4.25-steer-wait.json).
+                if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
+                    id = ses->get_str("sessionId").value_or(ses->get_str("id").value_or(""));
+                }
+            }
+            if (id.empty()) id = loaded;  // an ACP load answers with no id: the one loaded (v1 backends.py:2256)
+            if (!id.empty()) {
+                vendor_sid_ = id;
+                events_out.push_back(proto::Session{id});
+                open_answered = true;
+            }
+        }
+    } else if (open_req_id_ != 0 && !open_loaded_id_.empty() && !doc.get("id") && is_load_replay(harness_, method)) {
+        // Only notifications are replay. A request (id and method) is the agent waiting on an answer, during a load
+        // as at any time (v1 driver.py Rpc.read 393-414); answer_agent_request above answers it.
+        return Status::ok();
+    }
+
     if (error_obj && error_obj->is_object()) {
         const auto cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
         if (cause.rfind("The driver failed the turn: ", 0) == 0) {
@@ -2917,7 +2959,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_)
                 muse_turn_id_ = *id;
         }
-        if (auto sid = result->get_str("sessionId"); !codex_thread_bound_ && sid && !sid->empty()) {
+        if (auto sid = result->get_str("sessionId");
+            !open_answered && !open_recorded_ && !codex_thread_bound_ && sid && !sid->empty()) {
             vendor_sid_ = *sid;
             events_out.push_back(proto::Session{*sid});
         } else if (const JsonValue* thr = result->get("thread")) {
@@ -2930,7 +2973,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
                 auto msid = ses->get_str("sessionId");
                 if (!msid || msid->empty()) msid = ses->get_str("id");
-                if (msid && !msid->empty()) {
+                if (!open_answered && !open_recorded_ && msid && !msid->empty()) {
                     vendor_sid_ = *msid;
                     events_out.push_back(proto::Session{*msid});
                 }

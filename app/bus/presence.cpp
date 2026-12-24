@@ -214,7 +214,8 @@ std::string compute_hold_reason(const BusState& state, const SessionEndpoint& se
     // Stopped by the person (app/common/stop_rule.h opensByItself; v1 Hub::holdReason, Glenn, 2026-12-09: "I don't
     // want other AIs to wake up that AI on messaging"): held, never lost, until the person prompts it, its sender told
     // so. First of every reason: no other lifts it.
-    if (state.stopped.count(ai_low) != 0) return stopped_hold_reason(sess.ai_name);
+    if (state.stopped.count(ai_low) != 0 || state.await_person.count(ai_low) != 0)
+        return stopped_hold_reason(sess.ai_name);
     if (const auto pit = state.presences.find(ai_low); pit != state.presences.end() && pit->second.duty == Duty::Off) {
         return sess.ai_name + " is " + presence_line(pit->second, now_ms) + "; nexus gives it to " +
                sess.ai_name + " when " + sess.ai_name + " is back on duty.";

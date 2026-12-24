@@ -477,9 +477,18 @@ void acp_model() {
     write_roster(s, true_binary(), 7);
     RecordingHost host;
     std::vector<std::string> written;
+    // Each session's open is answered with a session id, so its first prompt goes (row 2.3).
     host.inner.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
         written.emplace_back(line);
-        return {};
+        if (line.find("\"method\":\"session/new\"") == std::string_view::npos &&
+            line.find("\"method\":\"session/start\"") == std::string_view::npos)
+            return {};
+        const auto at = line.find("\"id\":");
+        if (at == std::string_view::npos) return {};
+        const auto end = line.find_first_not_of("0123456789", at + 5);
+        const std::string id(line.substr(at + 5, end - at - 5));
+        return {"{\"jsonrpc\":\"2.0\",\"id\":" + id +
+                ",\"result\":{\"sessionId\":\"root\",\"session\":{\"sessionId\":\"root\"}}}"};
     });
     bus::ManualClock clock;
     const auto config = config_for(s, clock, &host, fake_wall_exec(s));
@@ -497,6 +506,8 @@ void acp_model() {
         const std::size_t before = host.launches.size();
         if (!eng.drivers().start_driver(id).is_ok() || host.launches.size() != before + 1) return std::nullopt;
         if (!eng.drivers().submit_prompt(id, "hello").is_ok()) return std::nullopt;
+        if (!eng.drivers().poll_session(id, 0, clock.now_ms()).is_ok()) return std::nullopt;
+        if (eng.drivers().session(id)->open_turn == 0) return std::nullopt;
         bool told = any_arg_contains(host.launches.back().spec.argv, chosen.model);
         for (const auto& line : written) told = told || line.find(chosen.model) != std::string::npos;
         return told;

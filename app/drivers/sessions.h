@@ -77,7 +77,12 @@ struct SessionSnapshot {
     std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
+    // The hold came from a session open refused for want of a login: the person's next prompt tries that open again (v2
+    // has no other word yet that the sign-in was done).
+    bool sign_in_at_open = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
+    // A ready /restart cleared the stop. Mail from other AIs stays held until the person's next prompt.
+    bool await_person = false;
     bool wake_pending = false;
     std::string goal;               // what the harness says its goal for the session is (session_goal.cpp); empty: none
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
@@ -205,8 +210,13 @@ public:
     static inline constexpr std::uint32_t kEofReapMaxPolls = 1000;
     // How long a handover waits for a driver's stderr redactor to stop holding input (a key block, a certificate-style
     // block that holds all after it) before it stops that driver instead, as a restart stops one: v1's stop time
-    // (src/server/supervisor.h Timing::stop, restart.cpp kRestartStopDeadlineMs). Never handed over mid-block.
+    // (src/server/supervisor.h Timing::stop). Never handed over mid-block.
     static inline constexpr std::uint64_t kStderrHoldHandoverMs = 10'000;
+    // Each step of a harness's boot (initialize, then the session's open) may take as long as v1 let each of its calls
+    // take: 45 s (drivers/rpc/nexus_rpc/driver.py:518, Rpc._call timeout=45). Row 2.3.
+    static inline constexpr std::uint64_t kCodexBootStepTimeoutMs = 45'000;
+    // TERM, then this long (in the caller's now_ms) before KILL. The loop polls; it does not sleep.
+    static inline constexpr std::uint64_t kTermGraceMs = 200;
 
     struct SeatMcpBinding {
         std::string credential;
@@ -280,6 +290,11 @@ public:
     // stderr. A test sets one to read them.
     using DriverLog = std::function<void(std::string_view line)>;
     void set_driver_log(DriverLog fn) { driver_log_ = std::move(fn); }
+
+    // Live tabs only (v1 liveSessionsOf). Unset means every session record is live, which driver unit tests use.
+    // The engine answers from the bus: an archived session is a closed tab and /restart skips it.
+    using LiveSession = std::function<bool(const std::string& session_id)>;
+    void set_live_session(LiveSession fn) { live_session_ = std::move(fn); }
 
     ~DriverSessionManager();
     // Release owned processes while the redactor and host are still valid.
@@ -370,6 +385,10 @@ public:
     Status send_automated_wake(const std::string& session_id, std::string prompt, std::uint64_t now_ms,
                                std::uint64_t* turn_out = nullptr);
 
+    // Whether a prompt given now would only wait in the session's queue for its driver: it is starting, or ending. The
+    // bus keeps another AI's message meanwhile (EngineBusWakeSink), so a stop still finds it there.
+    bool driver_not_ready(const std::string& session_id) const;
+
     // Processes stdout lines and exit status for `session_id` in one non-blocking poll step.
     Status poll_session(const std::string& session_id, int timeout_ms, std::uint64_t now_ms);
 
@@ -381,14 +400,15 @@ public:
 
     Status check_session_credit_reset(const std::string& session_id, std::uint64_t now_ms, bool& woke);
 
-    // /restart of the AI whose session this is (v1 #2018, rowan/restart-on-1903; app/drivers/restart.cpp): every
-    // session of that AI, never another AI's. Each gets the person's stop, the very blank_slate /stop runs, then its
-    // driver ends (at once if no turn is open; else at the stopped turn's end, its driver's exit, or the stop's 10 s
-    // deadline, cut with the restart named) and a fresh one starts on the same vendor session: the context is the one
-    // thing kept. Never refused and never asks: the answer (v1's words) says what it did, a failed start included,
-    // and is the only thing returned besides not_found. The person's own restart lifts a sign-in hold; another's
-    // (person == false, nexus-server restart-ai) keeps it. answer_out gets the one-line answer.
-    Status restart_driver(const std::string& session_id, bool person = true, std::uint64_t now_ms = 0,
+    // /restart of the AI whose session this is (app/drivers/restart.cpp): every live session of that AI, never
+    // another AI's, and never a closed tab. Each gets the person's stop, the very blank_slate /stop runs, then its
+    // driver ends now with its child agents (an open turn is stopped, not waited on) and a fresh one starts on the
+    // same vendor session: the context is the one thing kept. Never refused and never asks. A sign-in hold is lifted.
+    // Mail from other AIs stays held until the person's next prompt; /restart does not give it to the fresh driver.
+    // The stop ends only once every fresh driver has been seen alive, and the session then says it is ready. A start
+    // that fails, or a fresh driver that exits or says nothing first, leaves every session stopped, and the session
+    // names that failure. There is no admin restart verb yet. answer_out gets the one line of the moment.
+    Status restart_driver(const std::string& session_id, std::uint64_t now_ms = 0,
                           std::string* answer_out = nullptr);
 
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
@@ -458,6 +478,20 @@ private:
         std::uint64_t codex_boot_req_id = 0;
         std::optional<std::uint64_t> codex_boot_started_ms;
         bool codex_boot_reaping = false;
+        // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
+        // Not persisted: a server that ends meanwhile keeps the stop.
+        struct PendingRestart {
+            bool seen = false;                      // this session's fresh driver was seen alive
+            std::optional<std::uint64_t> since_ms;  // the first poll of it
+            std::string ready_line;                 // in the session /restart was typed in: what it is told
+            std::string failed_head;
+        };
+        std::optional<PendingRestart> restart;
+        // A /restart ended this session's driver and owes it a fresh one, started by the poll that sees the old one gone;
+        // since when. Apart from the pending restart: the person's prompt in another tab ends that, not what this tab
+        // is owed. A /stop cancels both.
+        bool start_owed = false;
+        std::optional<std::uint64_t> start_owed_since_ms;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
         std::uint64_t discard_steers_for_turn = 0;
@@ -470,15 +504,9 @@ private:
         bool stopped_for_oversized_line = false;
         // The launch decision the running driver was started (or adopted) under; empty with no driver.
         std::string started_key;
-        // The restart's stop is out and the stopped turn has not ended yet (restart.cpp restart_step); since is the
-        // first poll after it, from which the stop's deadline runs.
-        bool restart_pending = false;
-        bool restart_requested_by_person = false;
-        std::optional<std::uint64_t> restart_since_ms;
         std::optional<SeatMcpBinding> seat_mcp;
         std::optional<SeatMcpBinding> child_seat_mcp;
         bool antigravity_mcp_written = false;
-        std::uint64_t antigravity_open_req_id = 0;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
         std::unique_ptr<StderrTail> stderr_tail;
@@ -518,6 +546,8 @@ private:
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
+    // The harness has lost the session it was asked to resume: a new one is opened (v1 backends.py:578-590).
+    Status reopen_lost_session(Runtime& rt, std::uint64_t now_ms);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
@@ -569,12 +599,38 @@ private:
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
-    // restart.cpp: one poll of a session whose restart waits for its stopped turn; and the old driver's end and the
-    // fresh one's start (cut_line, when not empty, goes in the transcript first). why_out: a failed start's reason.
-    Status restart_step(Runtime& rt, const std::string& session_id, std::uint64_t now_ms, const ProcessExit& ex,
-                        bool eof);
-    void restart_end_and_start(Runtime& rt, const std::string& session_id, std::uint64_t now_ms,
-                               const std::string& cut_line, std::string* why_out);
+    // Row 2.3: the harnesses whose first prompt waits for the session id their open answers (Runtime::codex_boot is
+    // every such harness's boot; the name is kept while the restart walk binds the same state). Claude opens no session
+    // before its first prompt, as v1's Claude driver does not (drivers/claude/src/main.ts:184-196).
+    static bool boots_before_prompt(Harness h);
+    // restart.cpp. Ends the session's driver at the person's word, with its children: cut_line, when not empty, goes in
+    // the transcript, and the AI is told at its next prompt what of its background work ended.
+    void end_driver_by_person(Runtime& rt, std::uint64_t now_ms, const std::string& cut_line);
+    bool session_is_live(const std::string& session_id) const;
+    void park_stopped_driver(Runtime& rt, std::uint64_t now_ms);
+    void poll_reaps(std::uint64_t now_ms);
+    bool old_driver_ending(const std::string& session_id) const;
+    // A start that cannot wait for the old driver's grace: it is KILLed now, so two never run on one conversation.
+    void kill_old_drivers(const std::string& session_id);
+    Status start_fresh_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
+    // The poll's part of a restart whose old driver was still ending: true when the poll is over.
+    bool start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
+    // Whether a line of a fresh driver shows it up: a line of its protocol, and for Claude no refused initialize.
+    static bool line_says_up(Harness harness, std::string_view line);
+    // A pending restart of the AI: taken back (the person did something else), failed (every session stays stopped),
+    // or looked at in one poll of a session of it. True: the poll is over (it still waits, or it failed).
+    void clear_pending_restart(const std::string& ai_name);
+    void fail_pending_restart(const std::string& ai_name, const std::string& why);
+    bool observe_pending_restart(Runtime& rt, const std::string& session_id, std::uint64_t now_ms, bool saw_output,
+                                 const ProcessExit& ex);
+    Status submit_prompt_internal(const std::string& session_id, std::string prompt, std::uint64_t* turn_out,
+                                  bool is_peer, std::uint64_t now_ms);
+
+    struct ReapingDriver {
+        std::string session_id;
+        std::unique_ptr<ProcessHandle> proc;
+        std::uint64_t term_ms = 0;
+    };
 
     store::Store& store_;
     ProcessHost& host_;
@@ -593,6 +649,8 @@ private:
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
+    LiveSession live_session_;
+    std::vector<ReapingDriver> reaping_;
     TurnRedactorFactory redactor_factory_;
     DriverLog driver_log_;
     HarnessUpdaterEngine updater_;
