@@ -337,8 +337,8 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_async_jobs_walk app_walled_runner_walk
           n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_(async_|walled_runner)' | sed -n 's/^Total Tests: //p')
-          if [ -z "$n" ] || [ "$n" -lt 14 ]; then
-            echo "::error::expected >= 14 EngineAsyncJobs + WalledRunner TLC checks, ctest lists ${n:-none}"
+          if [ -z "$n" ] || [ "$n" -lt 20 ]; then
+            echo "::error::expected >= 20 EngineAsyncJobs + WalledRunner TLC checks, ctest lists ${n:-none}"
             exit 1
           fi
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -V -R '^(app_engine_tlc_(async_|walled_runner)|app_engine_no_loop_spawn_or_sleep)' -j 2 --output-on-failure
@@ -346,6 +346,7 @@ jobs:
           echo "=== Verified cancel_req & conn_closed trace steps in EngineAsyncJobsTraceData.tla ==="
           grep -n 'op |-> "cancel_req"' "$trace_data"
           grep -n '"conn_closed"' "$trace_data"
+          grep -n '"queued"' "$trace_data"
           wrun_trace="$NEXUS_BUILD/app/models/work/app_engine_tlc_walled_runner_trace/WalledRunnerTraceData.tla"
           echo "=== Verified spawn-window cancel, group sweep before reap, and close_conn in WalledRunnerTraceData.tla ==="
           grep -n 'op |-> "sweep_group"' "$wrun_trace"
