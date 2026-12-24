@@ -601,7 +601,14 @@ void ApplicationPair::leave_now() {
 }
 
 void ApplicationPair::open_window() {
-    if (keeper_.goal() == AppKeeper::Goal::run) return display_.presenter().show_overlay();
+    if (keeper_.goal() == AppKeeper::Goal::run) {
+        // A quit of the window that still waits for held keys is taken back.
+        if (leave_ == AppKeeper::Goal::no_window) {
+            leave_ = AppKeeper::Goal::run;
+            if (native_window) native_window(true);
+        }
+        return display_.presenter().show_overlay();
+    }
     if (keeper_.goal() == AppKeeper::Goal::quit) return;
     if (native_window) native_window(true);
     keeper_.open_window(AwakeClock::seconds());

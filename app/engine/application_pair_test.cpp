@@ -225,6 +225,10 @@ void run(const std::string& self, const std::string& root) {
     nexus.type(" more");
     for (int i = 0; i < 400; ++i) nexus.move(static_cast<float>(i % 300), 200);
     nexus.pair().quit_window();
+    nexus.pair().open_window();     // taken back, and asked again
+    for (int i = 0; i < 20; ++i) nexus.turn();
+    require(nexus.pair().keeper().goal() == ae::AppKeeper::Goal::run, "a quit that was taken back does not come");
+    nexus.pair().quit_window();
     nexus.until([&] { return nexus.life(Child::window) == Life::none && nexus.life(Child::old) == Life::none; }, "the window ends");
     require(nexus.draft() == "kept words more", "typed between two windows, and kept");
     nexus.pair().open_window();
