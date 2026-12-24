@@ -565,7 +565,7 @@ void test_landing_reader_cases() {
     (void)judge(deep);
     std::string wide;
     for (int i = 0; i < 3000; ++i) wide += "eval x;";
-    CHECK(judge(wide + "ssh -V").kind == Kind::ssh_identity);  // too many to read: refused, and said so
+    CHECK(judge(wide + "ls ssh").kind != Kind::allow);  // too many to read: refused, never let through unread
     // The supervisor above the server is nexus's; the shell above that is not.
     CHECK(judge("kill 90").kind == Kind::kill);
     CHECK(judge("kill 50").kind == Kind::allow);
