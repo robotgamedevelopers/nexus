@@ -1828,6 +1828,8 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
                                         bool is_wake, bool is_peer, std::uint64_t now_ms) {
     turn_active_ = true;
     p0_req_id_ = p0_req_id;
+    grok_stop_said_ = false;
+    grok_waits_since_ms_.reset();
     if (harness_ == Harness::Claude || harness_ == Harness::Grok) {
         // Each finished task's result goes once: the turn that opens takes it (v1 driver.ts:1677-1678).
         claude_had_turn_ = true;
@@ -1907,6 +1909,7 @@ void HarnessAdapter::advance_clock(std::uint64_t now_ms) {
 
 void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
                                                 std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ == Harness::Grok) release_grok_prompt(now_ms);
     if (harness_ != Harness::Claude || active_turn == 0 || !claude_awaiting_steer_ack_ || claude_steers_.empty()) {
         return;
     }
@@ -2362,6 +2365,7 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
         }
         case Harness::Antigravity:
         case Harness::Grok: {
+            if (turn != 0) grok_stop_said_ = true;
             JsonValue::Object p;
             p["sessionId"] = std::string(vendor_sid);
             // ACP's cancel is a notification, with no id (v1 driver.py:2061-2063, backends.py:2649).
@@ -2475,7 +2479,15 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                         std::vector<proto::DriverMessage>& events_out,
                                         std::uint64_t now_ms) {
     Status read = read_vendor_line(line, active_turn, events_out, now_ms);
-    if (harness_ == Harness::Grok && read.is_ok()) grok_wake_after_turn(active_turn, events_out);
+    if (harness_ == Harness::Grok && read.is_ok()) {
+        JsonValue doc;
+        const bool may_fail = std::any_of(events_out.begin(), events_out.end(), [](const proto::DriverMessage& m) {
+            return std::holds_alternative<proto::Error>(m);
+        });
+        const bool answers = may_fail && parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() &&
+                             doc.is_object() && doc.get_u64("id") == p0_req_id_ && p0_req_id_ != 0;
+        grok_after_line(answers, active_turn, events_out);
+    }
     return read;
 }
 

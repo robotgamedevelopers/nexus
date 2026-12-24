@@ -2,7 +2,7 @@
 // models/GrokOwnTurnTrace.tla. Every record is the code's own state after the step.
 // Usage: walk <seed> <steps> <out.tla> [--faulty-<fault>]. Faults, both in what the code is given to read: unread, Grok's word
 // that it begins a turn of its own never comes (what the code did with that line before it read it); neverends, that
-// turn's end never comes.
+// turn's end never comes; latestart, the word that nexus's prompt begins never comes, so a stop does not reach it.
 #include "grok_rig.h"
 
 #include <cstdio>
@@ -18,7 +18,7 @@ using grok_rig::Rig;
 
 struct Record {
     std::string op, open;
-    bool unsent = false, stopped = false, mine_in = false, own_runs = false;
+    bool unsent = false, stopped = false, mine_in = false, own_runs = false, told = false;
     std::size_t queued = 0;
     std::set<int> held, shown;
 };
@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
     std::uint64_t rng = std::strtoull(argv[1], nullptr, 10) * 0x9e3779b97f4a7c15ULL + 1;
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     const std::string faulty = argc > 4 ? std::string(argv[4]).substr(sizeof("--faulty-") - 1) : "";
-    if (!faulty.empty() && faulty != "unread" && faulty != "neverends") return 2;
+    if (!faulty.empty() && faulty != "unread" && faulty != "neverends" && faulty != "latestart") return 2;
     const auto roll = [&rng](std::uint64_t n) {
         rng ^= rng << 13;
         rng ^= rng >> 7;
@@ -56,9 +56,11 @@ int main(int argc, char** argv) {
     enum class Run { None, Mine, Own };
     Run run = Run::None;
     bool answer_waits = false;
-    int results = 0, own = 0, children = 0, prompts = 0;
+    int results = 0, own = 0, children = 0, prompts = 0, mine = 0;
     std::size_t begun = 0;  // of r.prompts, those Grok has begun or ended
     std::vector<Record> trace;
+    std::size_t cancels = 0;  // when what runs now began
+    const auto cancelled = [&] { return r.wrote("session/cancel"); };
     const auto own_id = [&] { return "subagent-completed-child-" + std::to_string(own); };
     const auto record = [&](const char* op) {
         const SessionSnapshot& s = r.snap();
@@ -71,6 +73,7 @@ int main(int argc, char** argv) {
         rec.mine_in = r.prompts.size() > begun;
         rec.own_runs = a.own_turn_running();
         rec.queued = s.queue.size();
+        rec.told = run == Run::Mine && cancelled() > cancels;
         std::string held;
         for (const auto& l : a.held_own_turn_lines()) held += l;
         rec.held = owns_in(held);
@@ -87,9 +90,9 @@ int main(int argc, char** argv) {
     for (std::size_t tries = 0; trace.size() < steps && tries < steps * 40; ++tries) {
         const char* op = nullptr;
         bool good = true;
-        switch (roll(8)) {
+        switch (roll(9)) {
             case 0: {
-                if (results >= 2) break;
+                if (results >= 2 || !r.snap().driver_alive) break;  // no Grok runs until the next prompt
                 const std::string child = "child-" + std::to_string(++children);
                 good = r.say(grok_rig::spawned(child)) && r.say(grok_rig::finished(child, "done"));
                 ++results;
@@ -126,22 +129,36 @@ int main(int argc, char** argv) {
                 if (run != Run::None || r.prompts.size() <= begun) break;
                 run = Run::Mine;
                 ++begun;
-                good = r.say(grok_rig::runs("mine")) && r.say(grok_rig::text(grok_rig::kSid, "MINE."));
+                cancels = cancelled();
+                if (faulty != "latestart") r.host.enqueue_stdout_all(grok_rig::runs("mine-" + std::to_string(++mine)));
+                good = r.say(grok_rig::text(grok_rig::kSid, "MINE."));
                 op = "minebegins";
                 break;
             case 6:
                 if (run != Run::Mine) break;
                 run = Run::None;
                 answer_waits = true;
-                good = r.say(grok_rig::turn_completed("mine"));
+                good = r.say(grok_rig::turn_completed("mine-" + std::to_string(mine)));
                 op = "mineends";
                 break;
             case 7:
                 if (!answer_waits) break;
                 answer_waits = false;
                 --begun;
-                good = r.answer(R"({"stopReason":"end_turn"})") && r.poll();
+                good = roll(3) == 0 ? r.refuse(R"({"code":429,"message":"slow down"})") && r.poll()
+                                    : r.answer(R"({"stopReason":"end_turn"})") && r.poll();
                 op = "answerread";
+                break;
+            case 8:
+                if (r.snap().open_turn == 0 || r.mgr->adapter("s")->prompt_waits() || roll(4) != 0) break;
+                r.prompts.clear();
+                good = r.say(R"({"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"lost"}})");
+                for (int i = 0; i < 4 && good; ++i) good = r.poll();
+                run = Run::None;
+                answer_waits = false;
+                results = 0;
+                begun = 0;
+                op = "hostends";
                 break;
         }
         if (!good) {
@@ -163,7 +180,7 @@ int main(int argc, char** argv) {
         f << "    [op |-> \"" << t.op << "\", open |-> \"" << t.open << "\", unsent |-> " << b(t.unsent)
           << ", queued |-> " << t.queued << ", stopped |-> " << b(t.stopped) << ", held |-> " << set_tla(t.held)
           << ", shown |-> " << set_tla(t.shown) << ", mineIn |-> " << b(t.mine_in) << ", ownRuns |-> "
-          << b(t.own_runs) << "]" << (i + 1 < trace.size() ? ",\n" : "\n");
+          << b(t.own_runs) << ", told |-> " << b(t.told) << "]" << (i + 1 < trace.size() ? ",\n" : "\n");
         ++kinds[t.op + (t.held.empty() ? "" : "+held") + (t.unsent ? "+waits" : "")];
     }
     f << ">>\n=============================================================================\n";

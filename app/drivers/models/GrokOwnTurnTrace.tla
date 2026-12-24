@@ -10,7 +10,7 @@
 EXTENDS Naturals, Sequences, TLC, GrokOwnTurnTraceData
 
 VARIABLES run, mineIn, ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
-          prompts, folded, i
+          prompts, turnStopped, told, folded, i
 
 M == INSTANCE GrokOwnTurn WITH MaxOwn <- TraceMaxOwn, MaxPrompts <- TraceMaxPrompts, Fault <- "none"
 
@@ -25,6 +25,7 @@ Step(r) ==
       [] r.op = "minebegins" -> M!MineBegins
       [] r.op = "mineends"   -> M!MineEnds
       [] r.op = "answerread" -> M!AnswerRead
+      [] r.op = "hostends"   -> M!HostEnds
       [] OTHER               -> FALSE
 
 \* The code's state after record i - 1. ownRuns is HarnessAdapter::own_turn_running; mineIn is what reached Grok.
@@ -32,10 +33,11 @@ TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ open = r.open /\ unsent = r.unsent /\ queued = r.queued /\ stopped = r.stopped
              /\ held = r.held /\ shown = r.shown /\ mineIn = r.mineIn
+             /\ (run = "mine" => told = r.told)
              /\ (quelled \/ ends > 0 \/ heldRuns) = r.ownRuns
 
 traceVars == <<run, mineIn, ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown,
-               dropped, prompts, folded, i>>
+               dropped, prompts, turnStopped, told, folded, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
@@ -47,4 +49,5 @@ ShownOnce == M!ShownOnce
 PromptNotFolded == M!PromptNotFolded
 WakeCloses == M!WakeCloses
 PromptOnTheWay == M!PromptOnTheWay
+StopReaches == M!StopReaches
 =============================================================================

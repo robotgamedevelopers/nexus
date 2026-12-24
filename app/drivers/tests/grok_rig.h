@@ -1,4 +1,4 @@
-// A stand-in for Grok behind the real session manager: it runs one prompt at a time and says what the recorded
+// A stand-in for Grok, or Antigravity, behind the real session manager: it runs one prompt at a time and says what the recorded
 // grok 1.0.88 says around it (drivers/rpc/fixtures/grok-1.0.88-subagent-after-turn.json). No process, socket or time.
 #pragma once
 
@@ -53,10 +53,11 @@ struct Rig {
     std::unique_ptr<DriverSessionManager> mgr;
     std::vector<std::string> written;
     std::deque<std::string> prompts;  // the ids of the session/prompt requests Grok was given and has not answered
+    std::string billing;              // the result `_x.ai/billing` is answered with; "" answers nothing
     std::uint64_t now = 1000;
     bool ok = false;
 
-    Rig() {
+    explicit Rig(Harness harness = Harness::Grok, std::string billed = {}) : billing(std::move(billed)) {
         host.set_reply_handler([this](std::string_view line) {
             written.emplace_back(line);
             JsonValue v;
@@ -67,6 +68,9 @@ struct Rig {
             if (method == "session/prompt") prompts.push_back(id);
             else if (method == "session/new")
                 out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":")" + kSid + R"("}})");
+            else if (method == "session/load") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})");
+            else if (method == "_x.ai/billing" && !billing.empty())
+                out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":)" + billing + "}");
             else if (method == "initialize") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})");
             return out;
         });
@@ -76,7 +80,8 @@ struct Rig {
         SessionConfig cfg;
         cfg.session_id = "s";
         cfg.ai_name = "ada";
-        cfg.harness = Harness::Grok;
+        cfg.harness = harness;
+        cfg.account = "acct";
         cfg.binary = "/bin/driver";
         cfg.account_home = "/srv/fixture-account";
         cfg.include_project_tools = false;
@@ -92,6 +97,16 @@ struct Rig {
         const std::string id = prompts.front();
         prompts.pop_front();
         return say(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":)" + std::string(result) + "}");
+    }
+    bool refuse(std::string_view error) {
+        const std::string id = prompts.front();
+        prompts.pop_front();
+        return say(R"({"jsonrpc":"2.0","id":)" + id + R"(,"error":)" + std::string(error) + "}");
+    }
+    std::size_t wrote(std::string_view needle) const {
+        std::size_t n = 0;
+        for (const auto& w : written) n += w.find(needle) != std::string::npos ? 1 : 0;
+        return n;
     }
     bool submit(std::string words) {
         const bool sent = mgr->submit_prompt("s", std::move(words), nullptr, false, now += 10).is_ok();

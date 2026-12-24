@@ -156,7 +156,7 @@ app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeD
 
 # The turns Grok begins itself (app/drivers/grok_own_turn.cpp): adopted as the wake's, none of their words lost.
 app_drivers_tlc(app_drivers_tlc_grok_own_turn GrokOwnTurn GrokOwnTurn.cfg pass NODEADLOCK)
-foreach(w Unread:NothingLost Folds:PromptNotFolded NeverEnds:WakeCloses)
+foreach(w Unread:NothingLost Folds:PromptNotFolded NeverEnds:WakeCloses QueueDrops:NothingLost OneCancel:StopReaches)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
@@ -169,7 +169,7 @@ foreach(seed 1 2 3 4 5 6)
                     WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData SEED ${seed} STEPS 160)
 endforeach()
 # Faulty walks: the code does not get the line it must read, and the model refuses what it then does.
-foreach(fault unread neverends)
+foreach(fault unread neverends latestart)
     app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_faulty_${fault} GrokOwnTurnTrace GrokOwnTurnTrace.cfg invariant
                     PROPERTY TraceMatches
                     WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData SEED 1 STEPS 160 FAULTY ${fault})

@@ -18,12 +18,25 @@ constexpr std::string_view kQueueChanged = "_x.ai/queue/changed";
 constexpr std::string_view kNotification = "_x.ai/session_notification";
 constexpr std::string_view kPromptComplete = "_x.ai/session/prompt_complete";
 constexpr std::string_view kResultPrompt = "subagent-completed-";
+constexpr std::size_t kMaxHeldLines = 4096;                  // v1 driver.py MAX_PENDING_EVENTS
+constexpr std::uint64_t kDroppedTurnWaitMs = 15'000;
 
 std::string finished_text(const JsonValue& update) {
     for (const char* key : {"output", "error", "status"}) {
         if (auto said = update.get_str(key); said && !said->empty()) return *said;
     }
     return "no result text";
+}
+
+std::string first_characters(std::string s, std::size_t limit) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if ((static_cast<unsigned char>(s[i]) & 0xc0) != 0x80 && n++ == limit) {
+            s.resize(i);
+            break;
+        }
+    }
+    return s;
 }
 
 } // namespace
@@ -35,7 +48,10 @@ void HarnessAdapter::note_grok_finished(const JsonValue& update, const std::stri
     if (!(will_wake == true || (idle && !update.get("will_wake")))) return;
     if (!grok_woken_children_.insert(child).second) return;
     ++grok_wake_count_;
-    if (grok_wake_results_.size() < kWakeMaxLines) grok_wake_results_.push_back(child + ": " + finished_text(update));
+    if (grok_wake_results_.size() < kWakeMaxLines) {
+        // Its start alone is kept, one character more than the wake shows, so that the wake says it was cut.
+        grok_wake_results_.push_back(first_characters(child + ": " + finished_text(update), kWakeMaxChars + 1));
+    }
     claude_hand_over_ms_ = claude_fed_ms_;
 }
 
@@ -75,11 +91,22 @@ bool HarnessAdapter::grok_own_line(std::string_view line, std::string_view metho
     const std::string running = method == kQueueChanged ? params.get_str("runningPromptId").value_or("") : std::string();
     // Between turns any prompt Grok runs is its own (v1 grok_idle); inside one, only a result's: the open turn's prompt
     // is announced the same way, and one of Grok's own can begin before that prompt is reached or its answer is read.
-    const bool begins = !running.empty() && grok_own_ids_.count(running) == 0 &&
+    const bool begins = !running.empty() && grok_seen_ids_.count(running) == 0 &&
                         (active_turn == 0 || running.rfind(kResultPrompt, 0) == 0);
+    const bool new_prompt = !running.empty() && grok_seen_ids_.insert(running).second;
     if (begins || holding) {
         // The end of another prompt than the held one is the open turn's own.
         if (!begins && !prompt.empty() && grok_own_ids_.count(prompt) == 0) return false;
+        if (claude_own_turn_lines_.size() >= kMaxHeldLines) {
+            quell_own_turn();
+            if (active_turn == 0) return true;
+            proto::Error error;
+            error.turn = active_turn;
+            error.code = proto::ErrorCode::Harness;
+            error.cause = "The harness sent too many pending notifications.";
+            events_out.push_back(std::move(error));
+            return true;
+        }
         const bool first = claude_own_turn_lines_.empty();
         if (begins) grok_own_ids_.insert(running);
         claude_own_turn_lines_.emplace_back(line);
@@ -92,7 +119,13 @@ bool HarnessAdapter::grok_own_line(std::string_view line, std::string_view metho
         return true;
     }
 
-    if (method == kQueueChanged) return true;  // the held turn's first line, replayed, or the queue's news
+    if (method == kQueueChanged) {
+        // The held turn's first line, replayed; or the open turn's prompt begins. A cancel ends only what runs when it
+        // comes (drivers/rpc/fixtures/grok-1.0.92-goal-pause.json), so one that began after the stop is told again.
+        if (new_prompt && active_turn != 0 && grok_stop_said_)
+            agent_replies_.push_back(encode_stop(0, active_turn, vendor_sid_));
+        return true;
+    }
     if (own_end) {
         grok_own_ids_.erase(prompt);
         (void)seal_text_block(active_turn, events_out);
@@ -100,6 +133,13 @@ bool HarnessAdapter::grok_own_line(std::string_view line, std::string_view metho
         if (claude_own_ends_ > 0) {
             // It ended inside the turn that crossed it: after the last, Grok is given that turn's prompt.
             if (--claude_own_ends_ == 0) claude_prompt_waits_ = false;
+            proto::Usage used;
+            if (const JsonValue* usage = update->get("usage"); usage && acp_prompt_usage(*usage, used)) {
+                proto::MeterUpdate meter;
+                meter.usage = used;
+                meter.prompt_ended = true;
+                events_out.push_back(std::move(meter));
+            }
             return true;
         }
         end_grok_own_turn(*update, active_turn, events_out);
@@ -123,18 +163,36 @@ void HarnessAdapter::end_grok_own_turn(const JsonValue& update, std::uint64_t ac
     events_out.push_back(std::move(done));
 }
 
-void HarnessAdapter::grok_wake_after_turn(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out) {
+void HarnessAdapter::grok_after_line(bool answers_prompt, std::uint64_t active_turn,
+                                     std::vector<proto::DriverMessage>& events_out) {
+    bool over = active_turn == 0;
+    for (const auto& m : events_out) {
+        if (const auto* done = std::get_if<proto::Done>(&m)) over = over || done->turn == active_turn;
+        if (const auto* error = std::get_if<proto::Error>(&m); error && active_turn != 0 && error->turn == active_turn) {
+            over = true;
+            // Failed by something other than its prompt's answer: Grok still runs that prompt, or the turn of its own.
+            if (!answers_prompt) host_spent_ = true;
+        }
+    }
     // Grok began its own turn before the open one's answer was read: it is the wake's as soon as that one is over.
-    if (claude_own_turn_lines_.empty() || grok_wake_said_) return;
-    const bool over = active_turn == 0 ||
-                      std::any_of(events_out.begin(), events_out.end(), [&](const proto::DriverMessage& m) {
-                          if (const auto* done = std::get_if<proto::Done>(&m)) return done->turn == active_turn;
-                          const auto* error = std::get_if<proto::Error>(&m);
-                          return error && error->turn == active_turn;
-                      });
-    if (!over) return;
+    if (!over || host_spent_ || claude_own_turn_lines_.empty() || grok_wake_said_) return;
     grok_wake_said_ = true;
     events_out.push_back(proto::Wake{take_grok_wake()});
+}
+
+void HarnessAdapter::release_grok_prompt(std::uint64_t now_ms) {
+    // A prompt waits only so long for the end of an own turn that was dropped and told to stop: Grok queues prompts
+    // itself, so the worst of writing it is that it is answered after that turn.
+    if (!claude_prompt_waits_ || !claude_own_turn_quelled_) {
+        grok_waits_since_ms_.reset();
+        return;
+    }
+    if (!grok_waits_since_ms_ || now_ms < *grok_waits_since_ms_) grok_waits_since_ms_ = now_ms;
+    if (now_ms - *grok_waits_since_ms_ < kDroppedTurnWaitMs) return;
+    grok_waits_since_ms_.reset();
+    claude_own_turn_quelled_ = false;
+    claude_prompt_waits_ = false;
+    grok_own_ids_.clear();
 }
 
 } // namespace nexus::app::drivers

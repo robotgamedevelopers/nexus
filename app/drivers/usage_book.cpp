@@ -641,6 +641,12 @@ void feed_usage(UsageBook& book, Harness harness, const std::string& session, co
         proto::Usage u = mu->usage.value_or(proto::Usage{});
         if (mu->context_used) u.context_used = mu->context_used;
         if (mu->context_window) u.context_window = mu->context_window;
+        if (mu->prompt_ended && mu->usage) {
+            // The summary of a prompt Grok ran inside another turn (v1 acp_usage, replace_live, backends.py:2659): it
+            // takes the place of that prompt's live counts.
+            (void)book.turn_done(session, account, u, mu->cost_usd);
+            return;
+        }
         if (mu->usage || mu->context_used || mu->context_window || mu->cost_usd) {
             if (acp_or_muse) {
                 (void)book.session_context(session, account, u, mu->cost_usd);

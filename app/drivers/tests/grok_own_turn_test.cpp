@@ -146,6 +146,69 @@ void a_stopped_ai_runs_none() {
     std::printf("  PASS a_stopped_ai_runs_none\n");
 }
 
+// A prompt already in Grok's queue when the person stops begins after the own turn the cancel ended: it is told again.
+void a_stop_reaches_the_prompt_behind_it() {
+    Rig r;
+    CHECK(r.ok && r.submit("work") && r.say(spawned("c")) && r.say(finished("c", "all well")) && r.answer(kEnd));
+    CHECK(r.submit("crossed") && r.say(runs("subagent-completed-c")) && r.say(text(kSid, "OWN.")));
+    CHECK(r.prompts.size() == 1 && r.mgr->blank_slate("s").is_ok() && r.wrote("session/cancel") == 1);
+    CHECK(r.say(turn_completed("subagent-completed-c", "cancelled")) && r.wrote("session/cancel") == 1);
+    CHECK(r.say(runs("mine")) && r.wrote("session/cancel") == 2);
+    CHECK(r.answer(R"({"stopReason":"cancelled"})") && r.snap().open_turn == 0);
+    std::printf("  PASS a_stop_reaches_the_prompt_behind_it\n");
+}
+
+// The turn before failed on a rate limit with a prompt waiting: the held words go into the turn that opens next.
+void a_waiting_prompt_takes_what_is_held() {
+    Rig r;
+    CHECK(r.ok && r.submit("work") && r.submit("next") && r.say(spawned("c")) && r.say(finished("c", "all well")));
+    CHECK(r.say(runs("subagent-completed-c")) && r.say(text(kSid, "OWN.")));
+    CHECK(r.refuse(R"({"code":429,"message":"slow down"})") && r.poll());
+    CHECK(r.snap().open_turn != 0 && r.ai_text().find("OWN.") != std::string::npos && r.prompts.empty());
+    CHECK(r.say(turn_completed("subagent-completed-c")) && r.poll() && r.prompts.size() == 1);
+    // What it used counts, beside the next turn's own (backends.py:2659).
+    CHECK(r.answer(R"({"stopReason":"end_turn","_meta":{"usage":{"inputTokens":7,"outputTokens":1}}})"));
+    const auto used = r.mgr->usage_book().session(r.snap().global_id);
+    CHECK(used && used->input_tokens == 27 && used->output_tokens == 6);
+    std::printf("  PASS a_waiting_prompt_takes_what_is_held\n");
+}
+
+// driver.py 1860-1965: a failed turn whose prompt has no answer ends the host; what waits goes to a fresh one.
+void a_wake_that_fails_ends_the_host() {
+    Rig r;
+    CHECK(r.ok && r.submit("work") && r.say(spawned("c")) && r.say(finished("c", "all well")) && r.answer(kEnd));
+    CHECK(r.say(runs("subagent-completed-c")) && r.say(text(kSid, "OWN.")) && r.snap().open_turn_is_wake);
+    CHECK(r.say(R"({"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"lost"}})"));
+    CHECK(r.snap().open_turn == 0 && r.submit("the person's"));
+    for (int i = 0; i < 4; ++i) CHECK(r.poll());
+    CHECK(r.wrote("session/load") == 1 && r.prompts.size() == 1);
+    CHECK(r.say(text(kSid, "ANSWER.")) && r.answer(kEnd) && r.snap().open_turn == 0);
+    CHECK(r.ai_text().find("ANSWER.") != std::string::npos);
+    std::printf("  PASS a_wake_that_fails_ends_the_host\n");
+}
+
+// A stop while the prompt still waits never sends it; and one that waits for a dropped turn whose end never comes goes
+// in the end.
+void a_prompt_never_waits_for_good() {
+    for (const bool stop : {true, false}) {
+        Rig r;
+        CHECK(r.ok && r.submit("work") && r.say(spawned("c")) && r.answer(kEnd) && r.mgr->blank_slate("s").is_ok());
+        CHECK(r.say(finished("c", "all well")) && r.say(runs("subagent-completed-c")) && r.submit("go on"));
+        CHECK(r.prompts.empty() && r.snap().open_turn != 0);
+        if (stop) {
+            CHECK(r.mgr->blank_slate("s").is_ok() && r.say(turn_completed("subagent-completed-c", "cancelled")));
+            CHECK(r.poll() && r.snap().open_turn == 0 && r.wrote("go on") == 0);
+        } else {
+            CHECK(r.poll() && r.prompts.empty());
+            r.now += 15'000;
+            CHECK(r.poll() && r.poll() && r.prompts.size() == 1);
+            CHECK(r.say(turn_completed("subagent-completed-c", "cancelled")) && r.snap().open_turn != 0);
+            CHECK(r.answer(kEnd) && r.snap().open_turn == 0);
+        }
+    }
+    std::printf("  PASS a_prompt_never_waits_for_good\n");
+}
+
 // GrokAgents 1117-1151 and woke 3107-3117: what the wake says.
 void the_wakes_words() {
     CHECK(wake_summary({}, 0) == "Sub-agents finished.");
@@ -176,6 +239,10 @@ int main() {
     one_that_begins_before_the_answer_is_the_next_turn();
     a_queued_prompt_waits_for_it();
     a_stopped_ai_runs_none();
+    a_stop_reaches_the_prompt_behind_it();
+    a_waiting_prompt_takes_what_is_held();
+    a_wake_that_fails_ends_the_host();
+    a_prompt_never_waits_for_good();
     std::printf("grok own turn: all passed\n");
     return 0;
 }

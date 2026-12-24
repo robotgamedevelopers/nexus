@@ -2643,6 +2643,12 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
     // its driver is going, or a turn is open or prompts wait (the driver gives that turn what it held).
     const bool adopts = rt.adapter && rt.adapter->adopts_own_turn();
     const bool stopped = !stop_rule::opensByItself(rt.snap.stopped_by_person) || rt.snap.await_person;
+    // Prompts wait and none could go yet (a rate limit just ended the turn before): the turn that opens for the first of
+    // them takes what is held (take_crossed_lines).
+    if (adopts && !stopped && !rt.snap.sign_in_held && !rt.closing_since_ms && rt.snap.open_turn == 0 &&
+        !rt.snap.queue.empty()) {
+        return Status::ok();
+    }
     if (stopped || rt.snap.sign_in_held || rt.closing_since_ms || rt.snap.open_turn != 0 || !rt.snap.queue.empty()) {
         if (adopts) rt.adapter->quell_own_turn();
         // The person stopped the AI: a turn its harness begins itself is stopped too (v1 driver.ts stopOwn).
@@ -3217,6 +3223,13 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             undo.restore(rt.snap, *rt.adapter);
             return ps;
         }
+        if (rt.adapter->take_host_spent() && rt.proc && !rt.closing_since_ms) {
+            // The harness still runs something for the failed turn: it is ended, as v1 ends its host after a failed turn,
+            // and what waits goes to a fresh one (or to none, while the account is out).
+            (void)rt.proc->terminate(true);
+            rt.closing_since_ms = now_ms;
+            rt.stopped_for_oversized_line = true;
+        }
         if (er->code != proto::ErrorCode::NoCredential && (er->code != proto::ErrorCode::RateLimit || stopped_turn)) {
             return drain_queue_internal(rt, now_ms);
         }
@@ -3341,6 +3354,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
 
     bool says_up = false;
     for (const auto& ln : lines) {
+        if (rt.stopped_for_oversized_line) break;  // ended by a line of this read: nothing after it is applied
         if (rt.restart && !says_up) says_up = line_says_up(rt.snap.config.harness, ln);
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, ln, now_ms);

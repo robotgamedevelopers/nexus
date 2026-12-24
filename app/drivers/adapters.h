@@ -167,6 +167,9 @@ public:
         bool person = true;
     };
     std::vector<UntakenSteer> take_untaken_steers();
+    // The turn just failed while the harness still runs something for it (its prompt's answer never came): this process
+    // is done, as v1 ends its host after a failed turn, and what waits goes to a fresh one.
+    bool take_host_spent() { return std::exchange(host_spent_, false); }
     // Every steer written into the turn and not yet taken in is untaken from now on (the turn failed or the driver is
     // going): it joins what take_untaken_steers gives back.
     void withdraw_untaken_steers();
@@ -257,7 +260,8 @@ private:
                        std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
     void end_grok_own_turn(const JsonValue& update, std::uint64_t active_turn,
                            std::vector<proto::DriverMessage>& events_out);
-    void grok_wake_after_turn(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    void grok_after_line(bool answers_prompt, std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    void release_grok_prompt(std::uint64_t now_ms);
     void note_grok_finished(const JsonValue& update, const std::string& child, bool idle);
     std::string take_grok_wake();
     // The token counts of an ACP prompt (v1 acp_usage): the cached input is taken out of the input.
@@ -318,6 +322,10 @@ private:
     std::vector<std::string> grok_wake_results_;             // "<child>: <result>" for the wake to come, kWakeMaxLines
     std::size_t grok_wake_count_ = 0;                        // and how many there were
     std::set<std::string> grok_own_ids_;                     // Grok's own prompts begun, until each one's end is read
+    std::set<std::string> grok_seen_ids_;                    // every prompt it has announced: one begins once
+    std::optional<std::uint64_t> grok_waits_since_ms_;       // since when a prompt waits for a dropped own turn's end
+    mutable bool grok_stop_said_ = false;                    // the open turn was told to stop (encode_stop)
+    bool host_spent_ = false;
     bool grok_wake_said_ = false;                            // the held own turn's wake went to the manager
     std::map<std::string, std::string> claude_task_run_id_;  // active Claude task_id -> run_id
     std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id

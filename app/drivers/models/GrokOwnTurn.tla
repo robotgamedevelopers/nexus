@@ -14,8 +14,14 @@
 (* stopped the AI); a prompt of nexus's is not written into an own turn;   *)
 (* and the wake's turn is open exactly while Grok runs what it adopted.    *)
 (*                                                                         *)
-(* Kept out: a second own turn's id reused, credits holds (AppDrivers.tla),*)
-(* and a stop of a turn whose prompt still waits (crossings_test.cpp).     *)
+(* And a stop reaches the prompt it stopped, also one Grok begins later: a *)
+(* cancel ends only what runs when it comes. A turn that fails while Grok  *)
+(* still runs something for it ends the host, and what waits goes to a     *)
+(* fresh one.                                                              *)
+(*                                                                         *)
+(* Kept out: an own turn announced twice, credits and sign-in holds        *)
+(* (AppDrivers.tla), a stop of a turn whose prompt still waits, and an own *)
+(* turn whose end never comes (both in grok_own_turn_test.cpp).            *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -36,25 +42,28 @@ VARIABLES
     quelled,    \* the running own turn was dropped: its lines go nowhere up to its end
     stopped,    \* the person has the AI stopped
     shown,      \* own turns whose words are in the conversation
-    dropped,    \* history: own turns dropped because the AI was stopped
+    dropped,    \* history: own turns dropped because the AI was stopped, or gone with a host that was ended
     prompts,    \* history: prompts submitted
+    turnStopped, \* the person stopped the open turn
+    told,       \* Grok was told to cancel what it runs now
     folded      \* history: a prompt was written while an own turn ran
 
 vars == <<run, mineIn, ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
-          prompts, folded>>
+          prompts, turnStopped, told, folded>>
 
 Init ==
     /\ run = "none" /\ mineIn = FALSE /\ ans = FALSE /\ results = 0 /\ n = 0
     /\ open = "none" /\ unsent = FALSE /\ queued = 0 /\ held = {} /\ heldRuns = FALSE /\ ends = 0
     /\ quelled = FALSE /\ stopped = FALSE /\ shown = {} /\ dropped = {} /\ prompts = 0 /\ folded = FALSE
+    /\ turnStopped = FALSE /\ told = FALSE
 
 \* A prompt's turn opens. What is held goes into it first; while an own turn runs the prompt is not written.
 \* rq: the queue as it is after this prompt has left it.
 OpenPrompt(rq) ==
     LET runs == quelled \/ heldRuns
         waits == runs /\ Fault # "folds" IN
-    /\ open' = "prompt" /\ queued' = rq
-    /\ shown' = shown \cup held
+    /\ open' = "prompt" /\ queued' = rq /\ turnStopped' = FALSE
+    /\ shown' = (IF Fault = "queuedrops" THEN shown ELSE shown \cup held)
     /\ ends' = (IF heldRuns THEN 1 ELSE 0)
     \* those that have ended end again as their lines are given to it, at once
     /\ held' = {} /\ heldRuns' = FALSE
@@ -77,35 +86,37 @@ TakeHeld ==
 Close ==
     IF queued > 0 /\ ~stopped
     THEN OpenPrompt(queued - 1)
-    ELSE /\ UNCHANGED <<queued, unsent, mineIn, folded>>
+    ELSE /\ UNCHANGED <<queued, unsent, mineIn, folded>> /\ turnStopped' = FALSE
          /\ IF held # {} THEN TakeHeld
             ELSE open' = "none" /\ ends' = 0 /\ UNCHANGED <<held, heldRuns, shown, dropped, quelled>>
 
 ChildEnds ==
     /\ n + results < MaxOwn /\ results' = results + 1
     /\ UNCHANGED <<run, mineIn, ans, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
-                   prompts, folded>>
+                   prompts, turnStopped, told, folded>>
 
 \* The person's prompt: it ends a stop, and waits while a turn is open.
 Submit ==
     /\ prompts < MaxPrompts /\ prompts' = prompts + 1
     /\ stopped' = FALSE
-    /\ UNCHANGED <<run, ans, results, n>>
+    /\ UNCHANGED <<run, ans, results, n, told>>
     /\ IF open = "none" THEN OpenPrompt(queued)
        ELSE /\ queued' = queued + 1
-            /\ UNCHANGED <<open, unsent, mineIn, held, heldRuns, ends, quelled, shown, dropped, folded>>
+            /\ UNCHANGED <<open, unsent, mineIn, held, heldRuns, ends, quelled, shown, dropped, folded, turnStopped>>
 
 \* The person's /stop. The harness is told; when it ends what runs is its own affair.
 Stop ==
     /\ ~stopped /\ ~unsent
     /\ stopped' = TRUE /\ queued' = 0
+    /\ turnStopped' = (open # "none") /\ told' = (told \/ (open # "none" /\ run # "none"))
     /\ UNCHANGED <<run, mineIn, ans, results, n, open, unsent, held, heldRuns, ends, quelled, shown, dropped, prompts,
                    folded>>
 
 OwnBegins ==
     /\ run = "none" /\ results > 0
     /\ run' = "own" /\ results' = results - 1 /\ n' = n + 1
-    /\ UNCHANGED <<mineIn, ans, unsent, queued, ends, stopped, prompts, folded>>
+    /\ UNCHANGED <<mineIn, ans, unsent, queued, ends, stopped, prompts, folded, turnStopped>>
+    /\ told' = (stopped /\ open = "none")
     /\ IF Fault = "unread" THEN UNCHANGED <<open, held, heldRuns, quelled, shown, dropped>>
        ELSE IF open # "none"
        THEN held' = held \cup {n + 1} /\ heldRuns' = TRUE /\ UNCHANGED <<open, quelled, shown, dropped>>
@@ -114,36 +125,49 @@ OwnBegins ==
                ELSE open' = "wake" /\ shown' = shown \cup {n + 1} /\ UNCHANGED <<quelled, dropped>>
 
 OwnEnds ==
-    /\ run = "own" /\ run' = "none"
+    /\ run = "own" /\ run' = "none" /\ told' = FALSE
     /\ UNCHANGED <<ans, results, n, stopped, prompts>>
     /\ IF quelled
        THEN /\ quelled' = FALSE /\ unsent' = FALSE /\ mineIn' = (mineIn \/ unsent)
-            /\ UNCHANGED <<open, queued, held, heldRuns, ends, shown, dropped, folded>>
+            /\ UNCHANGED <<open, queued, held, heldRuns, ends, shown, dropped, folded, turnStopped>>
        ELSE IF n \in held
        THEN /\ heldRuns' = FALSE
-            /\ UNCHANGED <<mineIn, open, unsent, queued, held, ends, quelled, shown, dropped, folded>>
+            /\ UNCHANGED <<mineIn, open, unsent, queued, held, ends, quelled, shown, dropped, folded, turnStopped>>
        ELSE IF ends > 0
        THEN /\ ends' = 0 /\ unsent' = FALSE /\ mineIn' = (mineIn \/ unsent)
-            /\ UNCHANGED <<open, queued, held, heldRuns, quelled, shown, dropped, folded>>
+            /\ UNCHANGED <<open, queued, held, heldRuns, quelled, shown, dropped, folded, turnStopped>>
        ELSE IF open = "wake" /\ Fault # "neverends" THEN Close
-       ELSE UNCHANGED <<mineIn, open, unsent, queued, held, heldRuns, ends, quelled, shown, dropped, folded>>
+       ELSE UNCHANGED <<mineIn, open, unsent, queued, held, heldRuns, ends, quelled, shown, dropped, folded, turnStopped>>
 
 MineBegins ==
     /\ run = "none" /\ mineIn /\ run' = "mine" /\ mineIn' = FALSE
+    /\ told' = (turnStopped /\ Fault # "onecancel")
     /\ UNCHANGED <<ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped, prompts,
-                   folded>>
+                   folded, turnStopped>>
 
 MineEnds ==
-    /\ run = "mine" /\ run' = "none" /\ ans' = TRUE
+    /\ run = "mine" /\ run' = "none" /\ ans' = TRUE /\ told' = FALSE
     /\ UNCHANGED <<mineIn, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
-                   prompts, folded>>
+                   prompts, folded, turnStopped>>
 
+\* The answer to nexus's prompt, a refusal of it too (a rate limit: the queue goes at the next poll, with what is held).
 AnswerRead ==
     /\ ans /\ ans' = FALSE
-    /\ UNCHANGED <<run, results, n, stopped, prompts>>
+    /\ UNCHANGED <<run, results, n, stopped, prompts, told>>
     /\ Close
 
-Next == ChildEnds \/ Submit \/ Stop \/ OwnBegins \/ OwnEnds \/ MineBegins \/ MineEnds \/ AnswerRead
+\* The open turn fails by something else than its prompt's answer: Grok is ended, with what it ran and what was held.
+HostEnds ==
+    /\ open # "none" /\ ~unsent
+    /\ run' = "none" /\ ans' = FALSE /\ results' = 0 /\ told' = FALSE /\ turnStopped' = FALSE
+    /\ held' = {} /\ heldRuns' = FALSE /\ ends' = 0 /\ quelled' = FALSE /\ unsent' = FALSE
+    /\ dropped' = dropped \cup held
+    /\ IF queued > 0 /\ ~stopped
+       THEN open' = "prompt" /\ queued' = queued - 1 /\ mineIn' = TRUE
+       ELSE open' = "none" /\ mineIn' = FALSE /\ UNCHANGED queued
+    /\ UNCHANGED <<n, stopped, shown, prompts, folded>>
+
+Next == HostEnds \/ ChildEnds \/ Submit \/ Stop \/ OwnBegins \/ OwnEnds \/ MineBegins \/ MineEnds \/ AnswerRead
 
 Spec == Init /\ [][Next]_vars
 
@@ -159,5 +183,6 @@ PromptNotFolded == ~folded
 WakeCloses == open = "wake" => run = "own"
 \* A prompt's turn always has its prompt on the way: waiting, with Grok, or answered.
 PromptOnTheWay == open = "prompt" => unsent \/ mineIn \/ run = "mine" \/ ans
+StopReaches == (run = "mine" /\ turnStopped) => told
 WaitsOnlyForOwn == unsent => run = "own"
 =============================================================================

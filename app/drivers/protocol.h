@@ -241,6 +241,8 @@ struct MeterUpdate {
     std::optional<Usage> usage;
     std::optional<double> cost_usd;
     std::vector<Quota> quota;
+    // The usage is the whole of a prompt the harness ran to its end inside the open turn (Grok's own), not a reading.
+    bool prompt_ended = false;
 };
 
 struct Ready {};
