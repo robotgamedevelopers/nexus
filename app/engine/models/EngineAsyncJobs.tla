@@ -7,11 +7,13 @@
 \* any job is running, queued, unwinding, or awaiting reply flush, and clean shutdown.
 \*
 \* Queueing (row 3.9: the only limit in nexus is 1,024 children). The coordinator
-\* keeps at most Workers worker threads (1,024 in the code; a resource bound, not a
-\* refusal). A job with work that is submitted while every worker is busy is never
-\* refused: it is "queued" in `waiting`, in submission order, and the worker that
-\* frees next takes the head in the same step (the code starts it under the same
-\* lock). A queued job has no worker and no process group; it can be cancelled, its
+\* keeps at most Workers worker threads for each AI (1,024 in the code; a resource
+\* bound, not a refusal), in a room of that AI's own, so no AI's job waits for
+\* another's worker. A job with work that is submitted while its AI's workers are
+\* all busy is never refused: it is "queued" in `waiting`, in submission order, and
+\* the worker of its AI's that frees next takes that AI's oldest in the same step
+\* (the code starts it under the same lock). `waiting` is every room's queue
+\* together, by age. A queued job has no worker and no process group; it can be cancelled, its
 \* AI stopped or its connection closed exactly as a running one, with the same one
 \* reply (or none). Its deadline counts from its start, as v1.0.80's helper
 \* timeout starts at spawn: DeadlineExpire is enabled only for a running job.
@@ -26,6 +28,7 @@ CONSTANTS Ais, ConnSlots, MaxGen, MaxJobs, Workers, Fault
 \*   start_cancelled_queued  a queued job that ends stays in `waiting`, and a
 \*                           freed worker still starts it
 \*   no_start_on_free        a freed worker never takes a queued job
+\*   one_room                all AIs share the same Workers workers and one queue
 
 JobStates == {"unused", "running", "queued", "refused", "finished", "failed",
               "timed_out", "cancelled", "conn_closed", "ai_stopped", "engine_closed"}
@@ -71,7 +74,9 @@ ConnActive(c, g) ==
 
 AnyLive == \E j \in 1..MaxJobs : jobState[j] \in LiveStates
 AnyWorkerActive == \E j \in 1..MaxJobs : workerActive[j]
-Busy == Cardinality({j \in 1..MaxJobs : workerActive[j]})
+\* Whether two AIs' jobs share a room.
+SameRoom(a, b) == Fault = "one_room" \/ a = b
+Busy(ai) == Cardinality({j \in 1..MaxJobs : workerActive[j] /\ SameRoom(jobAi[j], ai)})
 Range(s) == {s[i] : i \in DOMAIN s}
 RemoveAt(s, i) == SubSeq(s, 1, i - 1) \o SubSeq(s, i + 1, Len(s))
 
@@ -80,11 +85,12 @@ Unqueue(ended) ==
     IF Fault = "start_cancelled_queued" THEN waiting
     ELSE SelectSeq(waiting, LAMBDA x : x \notin ended)
 
-\* The index into `waiting` a worker freed by job j takes (0: none).
+\* The index into `waiting` a worker freed by job j takes (0: none): of its own room's.
 StartChoices(j) ==
-    IF ~workerActive[j] \/ waiting = <<>> \/ Fault = "no_start_on_free" THEN {0}
-    ELSE IF Fault = "start_out_of_order" THEN 1..Len(waiting)
-    ELSE {1}
+    LET own == {i \in DOMAIN waiting : SameRoom(jobAi[waiting[i]], jobAi[j])} IN
+    IF ~workerActive[j] \/ own = {} \/ Fault = "no_start_on_free" THEN {0}
+    ELSE IF Fault = "start_out_of_order" THEN own
+    ELSE {CHOOSE i \in own : \A k \in own : i <= k}
 
 \* The job at index i of `waiting` (0: none).
 StartedJob(i) == IF i = 0 THEN 0 ELSE waiting[i]
@@ -116,15 +122,16 @@ OpenConnection(c) ==
                    jobConn, jobGen, groupAlive, workerActive, replyClaimed,
                    queued, deliveredLog, drainAllowed, waiting, everStarted>>
 
-\* A job with work: it runs now if a worker is free and none waits, else it is queued
-\* behind the others (never refused for capacity).
+\* A job with work: it runs now if a worker of its AI's is free and none of its AI's
+\* waits, else it is queued behind them (never refused for capacity).
 Submit(ai, c) ==
     /\ engineOpen
     /\ connOpen[c]
     /\ ~aiStopped[ai]
     /\ nextJob < MaxJobs
     /\ LET j == nextJob + 1
-           free == Busy < Workers /\ waiting = <<>>
+           free == /\ Busy(ai) < Workers
+                   /\ \A i \in DOMAIN waiting : ~SameRoom(jobAi[waiting[i]], ai)
            st == IF free THEN "running"
                  ELSE IF Fault = "refuse_at_capacity" THEN "refused"
                  ELSE "queued"
@@ -145,7 +152,7 @@ Submit(ai, c) ==
 
 \* Worker finishes normal execution (if running) or finishes unwinding after
 \* timeout / cancel / stop / connection close (clearing workerActive[j]); the worker
-\* it frees takes the head of `waiting`. For a workerless wait it is complete().
+\* it frees takes its AI's oldest in `waiting`. For a workerless wait it is complete().
 WorkerFinish(j) ==
     /\ engineOpen
     /\ \/ workerActive[j]
@@ -391,13 +398,15 @@ CloseTerminatesCleanly ==
 NoCapacityRefusal ==
     \A j \in 1..MaxJobs : jobState[j] # "refused"
 
-\* At most Workers workers are busy (the code's bound on threads).
+\* At most Workers workers of an AI's are busy (the code's bound on threads).
+OwnBusy(ai) == Cardinality({j \in 1..MaxJobs : workerActive[j] /\ jobAi[j] = ai})
 WorkerBound ==
-    Busy <= Workers
+    \A ai \in Ais : OwnBusy(ai) <= Workers
 
-\* No worker idles while a job waits: a queued job means every worker is busy.
+\* A job waits only behind its own AI's: a queued job means all of that AI's workers are busy with its own jobs,
+\* whatever every other AI does.
 WorkConserving ==
-    waiting # <<>> => Busy = Workers
+    \A i \in DOMAIN waiting : OwnBusy(jobAi[waiting[i]]) = Workers
 
 \* `waiting` holds exactly the queued jobs, each once, oldest first; none has a worker or a group.
 WaitingIsTheQueuedJobs ==
@@ -406,9 +415,9 @@ WaitingIsTheQueuedJobs ==
     /\ \A i, k \in DOMAIN waiting : i < k => waiting[i] < waiting[k]
     /\ \A j \in 1..MaxJobs : jobState[j] = "queued" => (~workerActive[j] /\ ~groupAlive[j] /\ ~everStarted[j])
 
-\* Queued jobs start in submission order: none starts while an older one still waits.
+\* An AI's queued jobs start in submission order: none starts while an older one of its still waits.
 StartsInSubmissionOrder ==
-    \A j, k \in 1..MaxJobs : (j < k /\ jobState[j] = "queued") => ~everStarted[k]
+    \A j, k \in 1..MaxJobs : (j < k /\ jobAi[j] = jobAi[k] /\ jobState[j] = "queued") => ~everStarted[k]
 
 \* Under fairness a queued job leaves the queue: it starts when a worker frees, or ends.
 QueuedEventuallyLeaves ==

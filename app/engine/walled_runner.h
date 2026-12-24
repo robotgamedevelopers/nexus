@@ -21,8 +21,8 @@
 //     matching v1's per-tool byte limits (`project_shell` 12288+4096, `nexus_fleet`/`nexus_sandbox`/
 //     `nexus_go_cache_clean` 0+131072, default/helper tools 131072+0).
 //  5. Worker Thread Bound: `WalledProcessRunner` spawns zero threads of its own. Every job executes
-//     inside `AsyncJobCoordinator`'s shared worker pool of at most 1,024 threads (`kMaxAsyncWorkers`, a
-//     bound on threads, never a refusal): a run submitted while every worker is busy is queued in
+//     inside `AsyncJobCoordinator`, on its AI's workers, at most 1,024 (`kMaxAsyncWorkers`, a
+//     bound on threads, never a refusal): a run submitted while all of them are busy is queued in
 //     submission order and starts when one frees (row 3.9). A queued run holds no wall plan, no
 //     descriptor and no secret: the plan is built, the secrets fetched and the deadline taken
 //     (`clock_ms() + timeout_ms`) inside its work, when it starts. The seat itself (its roots, denies and

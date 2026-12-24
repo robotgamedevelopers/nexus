@@ -1463,6 +1463,9 @@ if(NEXUS_UNIFIED_ENGINE)
             # Queueing (row 3.9): 2 workers and 3 jobs, safety and the liveness of a queued job, and four reversed
             # witnesses: refusing at capacity, starting out of order, starting a cancelled queued job, never starting.
             engine_tlc(app_engine_tlc_async_queue EngineAsyncJobs EngineAsyncJobsQueue.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_rooms EngineAsyncJobs EngineAsyncJobsRooms.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_one_room EngineAsyncJobs witnesses/WEngineAsyncOneRoom.cfg
+                       invariant PROPERTY WorkConserving NODEADLOCK)
             engine_tlc(app_engine_tlc_async_refuse_at_capacity EngineAsyncJobs witnesses/WEngineAsyncRefuseAtCapacity.cfg
                        invariant PROPERTY NoCapacityRefusal NODEADLOCK)
             engine_tlc(app_engine_tlc_async_out_of_order EngineAsyncJobs witnesses/WEngineAsyncStartOutOfOrder.cfg
