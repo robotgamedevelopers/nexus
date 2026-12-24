@@ -611,9 +611,6 @@ public:
     // Where the screen's camera housing lies over the window, logical px from its top left, y down; all 0 for none. For
     // each frame tick, before its frame is drawn (core's FrameTick, once it carries it).
     void set_window_notch(float left, float top, float right, float bottom);
-    // The person's text scale: `steps` from 1, as the game counts them, and what everything is multiplied by. For every
-    // tab at once, until the window closes (v1: src/view.h askedTextSteps). False for a scale no window can be drawn at.
-    bool set_text_zoom(int steps, double scale);
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
     // Secrets and sign-ins (app/engine/window_secrets.h); null with no sync transport.
@@ -673,10 +670,6 @@ private:
     void sync_dashboard_tabs();
     std::optional<std::uint64_t> dashboards_version_;   // the list the strip's dashboard tabs were made from
     std::optional<WindowNotch> window_notch_;
-    struct TextZoom {
-        int steps = 0;
-        float scale = 1.0f;
-    } text_zoom_;
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,

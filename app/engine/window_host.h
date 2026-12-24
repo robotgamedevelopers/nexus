@@ -65,7 +65,6 @@ public:
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
         double time_s = 0.0;                       // the window's clock, in real seconds
         std::optional<WindowCalendar> calendar;    // the person's date and time, none for a window that shows no clock
-        int text_steps = 0;                        // the text scale, in the game's steps from 1
         std::optional<WindowNotch> notch;          // the camera housing over the window
     };
 

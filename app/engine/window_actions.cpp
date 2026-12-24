@@ -151,28 +151,6 @@ bool hide_mode(const WindowActionContext& c, const jl::JsonValue&, std::string&)
     return true;
 }
 
-// {"do": "zoom", "steps", "scale"}: the text scale, `steps` from 1 as the game counts them, and what it multiplies by.
-bool zoom(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
-    const auto steps = number_field(action, "steps");
-    std::optional<double> scale;
-    if (const auto whole = number_field(action, "scale")) {
-        scale = static_cast<double>(*whole);
-    } else if (const auto* object = action.as_object()) {
-        const auto found = object->find("scale");
-        const double* part = found != object->end() ? std::get_if<double>(&found->second.data) : nullptr;
-        if (part != nullptr) scale = *part;
-    }
-    if (!steps || *steps < -1000 || *steps > 1000 || !scale) {
-        why = "zoom needs steps and scale";
-        return false;
-    }
-    if (c.engine != nullptr && !c.engine->set_text_zoom(static_cast<int>(*steps), *scale)) {
-        why = "zoom.scale is not one a window is drawn at";
-        return false;
-    }
-    return true;
-}
-
 // {"do": "card_accept"}: Return on the card that is open, the secret dialog or the archive question; nothing with none.
 bool card_accept(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
     if (c.shell.help_open()) return true;   // nothing to answer
@@ -360,7 +338,6 @@ constexpr Action kActions[] = {
     {"reload_dashboard", reload_dashboard},
     {"open_link", open_link},
     {"hide_mode", hide_mode},
-    {"zoom", zoom},
     {"hide_window", hide_window},
     {"none", none, true},
     {"show_help", show_help},

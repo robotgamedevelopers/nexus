@@ -133,71 +133,8 @@ void test_prax_header(const char* repo_root) {
         require(rgba == clear, "with none the header is where it was");
     }
 
-    namespace ci = nexus::core::interface;
-    // Command and = or -: everything is a step larger or smaller, and a press lands on what is drawn under it.
-    {
-        const auto draw = [&](std::uint64_t frame) {
-            require(desktop.window()
-                        .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", frame, kW, kH,
-                                             rgba, 1.0f, nullptr, true)
-                        .ok(),
-                    "render a zoomed frame");
-        };
-        const auto press = [&](char key) {
-            ci::Input down;
-            down.kind = ci::InputKind::key_down;
-            down.key_sym = static_cast<std::uint32_t>(key);
-#if defined(__APPLE__)
-            down.modifiers = ci::mod::super;
-#else
-            down.modifiers = ci::mod::alt;
-#endif
-            desktop.window().route_input(down);
-        };
-        // The lowest row of the pill's fill.
-        const auto pill_end = [&] {
-            std::uint32_t end = 0;
-            for (std::uint32_t row = 1; row <= band * 2 && row <= kH; ++row) {
-                if (count_near(rgba, kW, row, 99, 145, 188, 8) > count_near(rgba, kW, row - 1, 99, 145, 188, 8)) end = row;
-            }
-            return end;
-        };
-        draw(2300);
-        const std::vector<std::uint8_t> plain = rgba;
-        const auto end_1 = pill_end();
-        press('=');
-        press('=');
-        press('-');
-        draw(2301);
-        const auto end_11 = pill_end();
-        require(end_1 > 0 && end_11 > end_1 && end_11 <= end_1 * 12 / 10, "110% after two steps up and one down");
-        press('-');
-        draw(2302);
-        require(rgba == plain, "and 100% is the window as it was");
-        press('=');
-        press('=');
-        press('=');
-        press('=');
-        press('=');
-        draw(2303);
-        const float at_y = static_cast<float>(end_1) * 1.5f - 6.0f;   // in the pill as it is drawn now, under it at 100%
-        require(at_y > static_cast<float>(end_1), "the pill reaches further down at 150%");
-        for (float x = 4.0f; x < static_cast<float>(kW) && desktop.shell().tab_strip().active_tab_id() != beta.tab_id; x += 12.0f) {
-            ci::Input down;
-            down.kind = ci::InputKind::pointer_down;
-            down.x = x;
-            down.y = at_y;
-            desktop.window().route_input(down);
-            down.kind = ci::InputKind::pointer_up;
-            desktop.window().route_input(down);
-        }
-        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "a click at 150% is where it looks to be");
-        for (int i = 0; i < 5; ++i) press('-');
-        desktop.select(alpha);
-        draw(2304);
-    }
-
     // A click in the strip: across its middle, left to right, until the window's selected tab is beta.
+    namespace ci = nexus::core::interface;
     const float y = static_cast<float>(band) / 2.0f;
     bool chose_beta = false;
     float beta_x = 0.0f;

@@ -708,7 +708,7 @@ def key_action(state, key, config):
 
 # The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
-_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard", "zoom"]
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard"]
 
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
@@ -782,18 +782,7 @@ def event(state, event, layer = {}):
         if to < 0 or to >= len(group):
             return [{"do": "none"}]
         return [{"do": "move_tab", "id": front["id"], "to": to, "strip": group}]
-    if action["do"] == "zoom":
-        return [_zoom(state["window"].get("text_steps", 0) + action["by"], config["ui_style"])]
     return actions
-
-def _zoom(steps, ui):
-    """The text scale `steps` from 1, held between the layer's zoom_min and zoom_max (v1: src/ui_settings.h scale, and
-    src/view.cpp Zoom for the ends)."""
-    step = ui["zoom_step"]
-    down = -int((1 - ui["zoom_min"]) / step + 0.0001)
-    up = int((ui["zoom_max"] - 1) / step + 0.0001)
-    steps = max(down, min(up, steps))
-    return {"do": "zoom", "steps": steps, "scale": max(ui["zoom_min"], min(ui["zoom_max"], 1 + steps * step))}
 
 # ---- The session menu's keys, as its element takes them -----------------------------------------------------------------
 
@@ -984,12 +973,6 @@ def test_event():
     ]:
         if event(dict(state, **open), escape, layer) != []:
             fail("Escape is " + what + "'s, and hides nothing")
-    for chord, at, steps, scale in [("Command+=", 0, 1, 1.1), ("Command+Shift++", 1, 2, 1.2), ("Command+-", 2, 1, 1.1),
-                                    ("Command+=", 10, 10, 2.0), ("Command+-", -5, -5, 0.5)]:
-        there = dict(state, window = dict(state["window"], text_steps = at))
-        got = event(there, {"kind": "key", "chord": chord, "repeat": False}, {})
-        if len(got) != 1 or got[0]["do"] != "zoom" or got[0]["steps"] != steps or max(got[0]["scale"] - scale, scale - got[0]["scale"]) > 0.001:
-            fail(chord + " at " + str(at) + ": " + str(got))
     if "Escape" not in key_chords(layer, "linux")["window"]:
         fail("the engine asks about Escape")
     if event(state, {"kind": "key", "chord": "Command+H", "repeat": False}, dict(layer, hide_mode_keys = [])) != [{"do": "none"}]:

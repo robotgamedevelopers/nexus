@@ -5282,10 +5282,6 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
     context.notch = window_notch_;
-    if (context.notch) {
-        for (float* edge : {&context.notch->left, &context.notch->top, &context.notch->right, &context.notch->bottom}) *edge /= text_zoom_.scale;
-    }
-    context.text_steps = text_zoom_.steps;
     if (cfg_.window_date_override) {
         context.calendar = local_calendar(cfg_.window_date_override());
     } else if (!cfg_.frame_time_override) {
@@ -5648,9 +5644,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     float frame_scale,
     core::window::TextCaret* text_caret,
     bool follow_active_tab) {
-    // The person's text scale enlarges everything the window draws, as every size of v1's (src/ui_settings.h scale): the
-    // window is laid out in that much less room, at that many more pixels a point.
-    const float scale = (frame_scale > 0.0f ? frame_scale : cfg_.scale) * text_zoom_.scale;
+    const float scale = frame_scale > 0.0f ? frame_scale : cfg_.scale;
     const float width_points = static_cast<float>(width_px) / scale;
     const float height_points = static_cast<float>(height_px) / scale;
     shell_.set_viewport(
@@ -5919,23 +5913,8 @@ void UnifiedWindowEngine::refresh_overlay(bool reload) {
     overlay_.refresh(*starlark_, win_sync_.get());
 }
 
-bool UnifiedWindowEngine::set_text_zoom(int steps, double scale) {
-    if (!(scale >= 0.1 && scale <= 10.0)) return false;
-    text_zoom_ = {steps, static_cast<float>(scale)};
-    return true;
-}
-
-void UnifiedWindowEngine::route_input(const core::interface::Input& given) {
+void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
-    core::interface::Input input = given;
-    if (text_zoom_.scale != 1.0f) {   // to the points the window is laid out in; a wheel's lines are lines still
-        input.x /= text_zoom_.scale;
-        input.y /= text_zoom_.scale;
-        if (!input.scroll_lines) {
-            input.dx /= text_zoom_.scale;
-            input.dy /= text_zoom_.scale;
-        }
-    }
     // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
     // (frame_time_override), so a desktop test holds one time for paint and input alike.
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)

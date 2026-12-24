@@ -44,13 +44,11 @@ struct WindowStateInput {
     std::optional<WindowNotch> notch{};         // none: nothing covers the window
     const WindowSecrets* secrets = nullptr;   // null: no server, or a test without one
     std::string version{};                      // this nexus's own
-    int text_steps = 0;                         // the person's text scale, in steps from 1
 };
 
 // Each returns one JSON object.
 namespace window_sections {
-std::string window(const WindowStateInput& in);     // {"width", "height", "platform": "macos"|"linux"|"windows", "version",
-                                                    // "text_steps": the text scale, in steps from 1};
+std::string window(const WindowStateInput& in);     // {"width", "height", "platform": "macos"|"linux"|"windows", "version"};
                                                     // with a camera housing over it, "notch": {"left", "top", "right", "bottom"}
 std::string clock(const WindowStateInput& in);      // {"weekday" (Sunday 0), "day", "month" (from 1), "year", "hour",
                                                     // "minute", "second"}, {} for none
