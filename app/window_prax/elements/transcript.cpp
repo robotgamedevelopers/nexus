@@ -625,7 +625,7 @@ std::string Transcript::text_of(std::size_t item) const {
 bool Transcript::entry_shown(std::size_t index) const {
     const Entry& e = (*entries_)[index];
     if (spec_.hide && spec_.rules.folds_peer_talk && e.peer) {
-        return window::peer_talk(*entries_, whole_, index, spec_.busy, growing_ != nullptr && growing_->peer) ==
+        return window::peer_talk(*entries_, whole_, index, now_.busy, growing_ != nullptr && growing_->peer) ==
                window::PeerTalk::Ask;
     }
     return !window::entry_hidden(e, spec_.rules, spec_.hide);
@@ -1112,7 +1112,7 @@ void Transcript::declare_tool_line(Frame& f, PrLayoutNode tools, std::string_vie
         if (ink) f.set_ink(node, *ink);
     } else {
         // Each link in the link's ink, opening its whole address, cut or not.
-        node = prKitText(f.kit, tools, PrKitBox{}, style);
+        node = prKitText(f.kit, tools, PrKitText{}, style);
         if (ink) f.set_ink(node, *ink);
         const std::string_view all = shown;
         std::size_t at = 0;
@@ -1120,7 +1120,7 @@ void Transcript::declare_tool_line(Frame& f, PrLayoutNode tools, std::string_vie
             if (link.start >= shown.size()) break;
             if (link.start > at) prLayoutTreeFrameText(f.tree, node, 0, view_of(all.substr(at, link.start - at)));
             const auto end = std::min(link.end, shown.size());
-            const auto span = prKitText(f.kit, node, PrKitBox{}, style);
+            const auto span = prKitText(f.kit, node, PrKitText{}, style);
             f.restyle(span, [&](PrLayoutStyle& record) {
                 record.groups[PrLayoutGroup_Box] = prLayoutStyleDefault().groups[PrLayoutGroup_Box];
             });

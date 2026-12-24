@@ -127,7 +127,7 @@ ChatMarkdown cost_report_blocks(std::string_view source, const CardLook::Cost& w
             runs.push_back({models || cache ? "\n" : words.value_gap, PrKitTextRole_Body, {}});
         }
         if (!value.empty()) {
-            const auto role = models || cache ? PrKitTextRole_BodySmall : PrKitTextRole_Body;
+            const auto role = static_cast<PrKitTextRole>(models || cache ? PrKitTextRole_BodySmall : PrKitTextRole_Body);
             runs.push_back({std::string(value), role, {}});
         }
         fresh = false;
