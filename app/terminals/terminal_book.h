@@ -3,7 +3,7 @@
 // that the decisions are unit-tested and the model's trace check drives this very code (models/AppTerminals.tla,
 // tests/terminals_walk.cpp). terminal_shells.h runs the processes and the screens, and does only what an effect says.
 //
-// The lifecycle: a create makes a terminal, Running; its shell's end makes it Ended, with one line saying how; a close
+// The lifecycle: a create makes a terminal, Running; its shell's end makes it Ended, with how it ended; a close
 // removes it, ending its shell if it runs. Input goes only to a Running terminal. A link that comes or goes changes
 // nothing here: a terminal no window shows keeps running. A server that starts again starts a book of a new epoch,
 // which holds none of the old run's terminals and never mints their ids.
@@ -32,7 +32,7 @@ struct TerminalAction {
     std::uint32_t rows = 0;
     std::string opener;             // Create: the window's token for it, by which its tab finds the terminal
     std::string directory;          // Create: where its shell starts (empty: the home directory)
-    std::string input;              // Input: wiped once written
+    InputBytes input;               // Input
 };
 
 // What the host is to do for an action the book took.
@@ -44,11 +44,20 @@ struct TerminalEffect {
     std::uint32_t rows = 0;
     std::string opener;             // Spawn
     std::string directory;          // Spawn
-    std::string input;              // Write, taken out of the action
+    InputBytes input;               // Write, taken out of the action
 };
 
+// Why an action was refused: codes, which the window words.
+inline constexpr const char* kNotOwner = "not-owner";       // the link was not made by the server's owner
+inline constexpr const char* kNoTerminal = "no-terminal";   // closed, or never made
+inline constexpr const char* kRestarted = "restarted";      // it ended with an earlier run of the server
+inline constexpr const char* kShellEnded = "ended";
+inline constexpr const char* kInputTooLong = "too-long";
+inline constexpr const char* kRunFull = "run-full";         // 2^32 terminals made in one run
+inline constexpr const char* kNoHost = "no-host";           // the server could not start what runs its shells
+
 struct TerminalOutcome {
-    std::string refused;            // empty: taken
+    std::string refused;            // empty: taken; else why, one of the codes below
     TerminalEffect effect;
 };
 
@@ -63,7 +72,7 @@ public:
         State state = State::Running;
         std::uint32_t columns = 0;
         std::uint32_t rows = 0;
-        std::string ended;          // with Ended: how its shell ended, one line, never empty
+        std::string ended;          // with Ended: how its shell ended (TerminalView::ended), never empty
     };
 
     // `epoch`: this run of the server's, nonzero (new_epoch).
@@ -87,8 +96,8 @@ private:
     std::map<TerminalId, Entry> terminals_;
 };
 
-// The line a terminal's end shows: "exited with code N" or "ended by signal N".
-[[nodiscard]] std::string ended_line(bool signaled, int code);
+// How a shell ended, as TerminalView::ended says it: "exit N" or "signal N".
+[[nodiscard]] std::string ended_code(bool signaled, int code);
 
 // An epoch for a run of the server: nonzero, from the system's random source.
 [[nodiscard]] std::uint32_t new_epoch();

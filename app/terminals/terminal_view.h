@@ -39,7 +39,8 @@ struct TerminalView {
     std::uint32_t cursor_row = 0;
     bool cursor_hidden = false;
     std::string modes;              // the input modes set, as DEC private mode numbers in ascending order: "1,2004"
-    std::string ended;              // empty while its shell runs; else one line saying how it ended
+    std::string ended;              // empty while its shell runs; else how it ended, a code the window words:
+                                    // "exit 3", "signal 9", or "failed <why>" for a shell that never started
     std::vector<LineRef> lines;     // `rows` of them, each painted text, shared between states
 
     bool operator==(const TerminalView& o) const;
@@ -77,7 +78,11 @@ enum class TerminalFate : std::uint8_t { Running, Ended, Restarted, Closed };
 [[nodiscard]] std::string paint_terminal(const TerminalView* held, const TerminalView& now, std::uint32_t columns,
                                          std::uint32_t rows);
 
-// Overwrites the bytes of `s`, then empties it: what is typed into a terminal does not stay in memory once it is sent.
-void wipe(std::string& s) noexcept;
+// What is typed: bytes whose moves leave no copy behind, as a short std::string's would.
+using InputBytes = std::vector<std::uint8_t>;
+
+// Overwrites `b`, then empties it. The terminals' own queues wipe what is typed as it goes on; the transport's buffers,
+// which carry everything else too, are not theirs to wipe.
+void wipe(InputBytes& b) noexcept;
 
 }  // namespace nexus::app::terminals

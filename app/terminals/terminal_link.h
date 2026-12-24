@@ -10,11 +10,13 @@
 // window's it applied: it takes the next one and no other, so an action a window sends again on a new link is not done
 // twice. When the server starts again its terminals are gone with their shells, and so is that count; the epoch tells
 // both ends. An action sent to the earlier run is never sent to the new one: whether it was done or not, what it was
-// for is gone, and the window is told so (kTerminalRestarted). v1 kept its count in the store across a restart, to the
+// for is gone, and the window is told so (kRestarted). v1 kept its count in the store across a restart, to the
 // same end.
 //
 // The screens: after a window's hello the server sends every terminal whole, then only the rows that changed, one state
 // at a time, the next when the window has the last: a slow link is sent the newest screen and never a backlog.
+//
+// A link that is not the owner's is answered so, and nothing it says is read further or kept.
 //
 // No frame is larger than one message of the transport between core's children (64 KiB), so a window or a server that
 // goes away never leaves half a frame behind. A frame that cannot be read ends the link's state, and the window says
@@ -41,9 +43,9 @@ namespace nexus::app::terminals {
 inline constexpr const char* kChannelTerminals = "sync.term";
 inline constexpr std::size_t kMaxTerminalFrame = 64u * 1024u;
 
-// What a window is told of an action whose terminal, or whose server's run, is gone with a restart (v1's words are
-// scripts/views/window_words.star's; this is a code the window words).
-inline constexpr const char* kTerminalRestarted = "restarted";
+// Why the window itself gives up an action, beside the book's codes: its server's run is gone (kRestarted), or the
+// server runs no terminals for this link.
+inline constexpr const char* kNotServed = "not-served";
 
 // Every terminal of this run of the server, whoever is linked: the book, the host and each window's count.
 class TerminalCentre {
@@ -93,7 +95,9 @@ public:
 private:
     void take(std::uint8_t type, store::ByteSpan body);
     void queue(std::uint8_t type, const store::Bytes& body);
+    [[nodiscard]] store::Writer for_window() const;     // a body that names the window it is for
     void queue_state();
+    void flush();                   // sends what waits, as far as the link takes it
 
     TerminalCentre& centre_;
     sync::ChannelTransport& transport_;
@@ -114,7 +118,7 @@ struct TerminalRefusal {
     ActionKind kind = ActionKind::Create;
     TerminalId terminal = 0;        // for Input, Resize and Close
     std::string opener;             // for Create
-    std::string why;                // a line of the server's, or kTerminalRestarted
+    std::string why;                // a code the window words
 };
 
 // The window's end.
@@ -173,6 +177,7 @@ private:
     bool mute_ = false;             // and again after a new hello: nothing more until a new link
     std::uint64_t next_ = 1;
     std::uint64_t acked_ = 0;
+    bool ack_due_ = false;          // the server is to be told that its refusals came
     std::deque<Out> outbox_;
     std::vector<TerminalRefusal> refusals_;
     std::vector<std::uint8_t> rx_;

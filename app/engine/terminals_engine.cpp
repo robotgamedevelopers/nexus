@@ -1,5 +1,5 @@
 // The server's terminals and a window's end of them in the engines (roadmap row 4.19; app/terminals): one centre for
-// the life of the server engine, so a terminal outlives any window's link, and one link beside each sync channel.
+// the life of the server engine, whatever links come and go, and one link beside each sync channel.
 #include "app/engine/engine.h"
 
 #include "app/terminals/terminal_runner.h"
@@ -21,7 +21,7 @@ void UnifiedServerEngine::open_terminals(sync::ChannelTransport& transport) {
                 terminals::ScreenFactory screens = cfg_.terminal_screens;
                 if (!screens) {
                     screens = [](std::uint32_t, std::uint32_t, std::string& why) {
-                        why = "this build has no terminal emulator";
+                        why = "no-emulator";
                         return std::unique_ptr<terminals::TerminalScreen>();
                     };
                 }
@@ -39,12 +39,11 @@ void UnifiedServerEngine::tick_terminals() {
 
 int UnifiedServerEngine::terminals_ready_fd() const { return terminals_ ? terminals_->ready_fd() : -1; }
 
-bool message_before_shells(const core::platform::Handle& connection, int shells) {
+bool message_before_shells(const core::platform::Handle& connection, int shells, int timeout_ms) {
     pollfd fds[] = {{static_cast<int>(connection.get()), POLLIN, 0}, {shells, POLLIN, 0}};
-    while (::poll(fds, 2, -1) < 0) {
-        if (errno != EINTR) return true;    // the read says what is wrong
-    }
-    return fds[0].revents != 0;
+    const int ready = ::poll(fds, 2, timeout_ms);
+    // Nothing in time, or a wait that failed: the read has the limit of its own, and says what is wrong.
+    return ready == 0 || (ready < 0 && errno != EINTR) || fds[0].revents != 0;
 }
 
 }  // namespace nexus::app::engine

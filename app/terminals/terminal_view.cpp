@@ -150,10 +150,10 @@ std::string paint_terminal(const TerminalView* held, const TerminalView& now, st
     return out;
 }
 
-void wipe(std::string& s) noexcept {
-    volatile char* p = s.data();
-    for (std::size_t i = 0; i < s.size(); ++i) p[i] = 0;
-    s.clear();
+void wipe(InputBytes& b) noexcept {
+    volatile std::uint8_t* p = b.data();
+    for (std::size_t i = 0; i < b.size(); ++i) p[i] = 0;
+    b.clear();
 }
 
 }  // namespace nexus::app::terminals

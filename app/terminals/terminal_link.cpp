@@ -3,6 +3,9 @@
 #include "codec.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <exception>
+#include <map>
 #include <random>
 #include <utility>
 
@@ -20,11 +23,11 @@ constexpr std::uint16_t kVersion = 1;
 // Frame types.
 constexpr std::uint8_t kGreeting = 1;   // server: epoch. A server's link begins: the window says hello.
 constexpr std::uint8_t kHello = 2;      // window: token, epoch it knows (0: none), acked
-constexpr std::uint8_t kWelcome = 3;    // server: epoch, applied, served
+constexpr std::uint8_t kWelcome = 3;    // server: token, epoch, applied, served
 constexpr std::uint8_t kAction = 4;     // window: epoch, number, acked, the action
-constexpr std::uint8_t kAck = 5;        // server: applied, then each refusal not yet acked: number, why
-constexpr std::uint8_t kState = 6;      // server: number, flags, items
-constexpr std::uint8_t kStateAck = 7;   // window: number, acked
+constexpr std::uint8_t kAck = 5;        // server: token, applied, then each refusal not yet acked: number, why
+constexpr std::uint8_t kState = 6;      // server: token, number, flags, items
+constexpr std::uint8_t kStateAck = 7;   // window: number (0: no state, the refusals alone), acked
 
 constexpr std::uint8_t kFirst = 1, kLast = 2, kWhole = 4;       // of kState
 constexpr std::uint8_t kItemKeep = 1, kItemTerminal = 2, kItemRow = 3, kItemEnd = 0;
@@ -67,7 +70,8 @@ Popped next_frame(const std::vector<std::uint8_t>& rx, std::size_t at, std::uint
     size = kHeader + length + 4;
     if (left < size) return Popped::None;
     if (store::crc32c(ByteSpan(p + kHeader, length)) != store::get_u32(p + kHeader + length)) return Popped::Bad;
-    type = p[kHeader + 2];
+    // A frame of a version this end does not know is passed over, as one of a type it does not know.
+    type = store::get_u16(p + kHeader) == kVersion ? p[kHeader + 2] : std::uint8_t{0};
     body = ByteSpan(p + kHeader + 3, length - 3);
     return Popped::Frame;
 }
@@ -130,7 +134,20 @@ bool TerminalCentre::apply(const std::string& token, std::uint64_t number, Termi
         return true;
     }
     if (out.effect.kind == TerminalEffect::Kind::None) return true;
-    if (!host_ && make_host_) host_ = make_host_();
+    if (!host_ && make_host_) {
+        try {
+            host_ = make_host_();
+        } catch (const std::exception& e) {
+            // No descriptor or thread to be had: this terminal is refused, and the next create tries again.
+            std::fprintf(stderr, "nexus engine: the terminals cannot run: %s\n", e.what());
+            TerminalAction undo;
+            undo.kind = ActionKind::Close;
+            undo.terminal = out.effect.id;
+            (void)book_.apply(undo, true);
+            c.refusals.emplace(number, kNoHost);
+            return true;
+        }
+    }
     const bool closed = out.effect.kind == TerminalEffect::Kind::Close;
     if (host_) host_->post(std::move(out.effect));
     if (closed) refresh();
@@ -161,6 +178,12 @@ TerminalServerLink::TerminalServerLink(TerminalCentre& centre, sync::ChannelTran
 
 void TerminalServerLink::queue(std::uint8_t type, const Bytes& body) { out_.push_back(frame(type, body)); }
 
+Writer TerminalServerLink::for_window() const {
+    Writer w;
+    w.str(token_);
+    return w;
+}
+
 void TerminalServerLink::tick(std::size_t max_frames) {
     if (!greeted_) {
         Writer w;
@@ -189,17 +212,19 @@ void TerminalServerLink::tick(std::size_t max_frames) {
     if (at != 0) erase_front(rx_, at);
 
     centre_.pull();
-    if (!token_.empty()) {
-        if (ack_due_) {
+    flush();
+    if (!token_.empty() && owner_) {
+        // One at a time: what waits for the link is not made longer by the same words again.
+        if (ack_due_ && out_.empty()) {
             const TerminalCentre::Client& c = centre_.client(token_);
-            Writer w;
+            Writer w = for_window();
+            const std::size_t applied_at = w.out().size();
             w.u64(c.applied);
             ack_due_ = false;
             for (const auto& [number, why] : c.refusals) {
                 if (w.out().size() + 8 + 4 + kMaxWhy > kMaxBody) {
-                    // The rest go once the window has these: until then it is not told those actions were applied.
-                    store::put_u64(w.out().data(), number - 1);
-                    ack_due_ = true;
+                    // The rest go once the window says it has these; until then it is not told those were applied.
+                    store::put_u64(w.out().data() + applied_at, number - 1);
                     break;
                 }
                 w.u64(number);
@@ -207,8 +232,12 @@ void TerminalServerLink::tick(std::size_t max_frames) {
             }
             queue(kAck, w.out());
         }
-        if (owner_ && !state_in_flight_ && (whole_ || sent_revision_ != centre_.revision())) queue_state();
+        if (!state_in_flight_ && (whole_ || sent_revision_ != centre_.revision())) queue_state();
     }
+    flush();
+}
+
+void TerminalServerLink::flush() {
     while (!out_.empty()) {
         if (!transport_.send(kChannelTerminals, out_.front().data(), out_.front().size()).is_ok()) break;
         out_.pop_front();
@@ -225,27 +254,34 @@ void TerminalServerLink::take(std::uint8_t type, ByteSpan body) {
         // The states and answers queued for what was said before are not this hello's.
         out_.clear();
         token_ = std::move(token);
+        Writer w = for_window();
+        w.u32(centre_.epoch());
+        if (!owner_) {
+            w.u64(0);
+            w.u8(0);
+            queue(kWelcome, w.out());
+            return;
+        }
         TerminalCentre::Client& c = centre_.client(token_);
         if (knows == centre_.epoch()) c.refusals.erase(c.refusals.begin(), c.refusals.upper_bound(acked));
         sent_.clear();
         whole_ = true;
         state_in_flight_ = false;
         ack_due_ = true;
-        Writer w;
-        w.u32(centre_.epoch());
         w.u64(c.applied);
-        w.u8(owner_ ? 1 : 0);
+        w.u8(1);
         queue(kWelcome, w.out());
         return;
     }
-    if (token_.empty()) return;     // before this link's hello
+    if (token_.empty() || !owner_) return;      // before this link's hello, or not the owner's
     if (type == kStateAck) {
         const std::uint64_t number = r.u64();
         const std::uint64_t acked = r.u64();
         if (!r.ok()) return;
-        if (number == state_number_) state_in_flight_ = false;
+        if (number != 0 && number == state_number_) state_in_flight_ = false;
         TerminalCentre::Client& c = centre_.client(token_);
         c.refusals.erase(c.refusals.begin(), c.refusals.upper_bound(acked));
+        if (!c.refusals.empty()) ack_due_ = true;       // those one frame could not hold
         return;
     }
     if (type != kAction) return;    // a newer window's
@@ -259,7 +295,7 @@ void TerminalServerLink::take(std::uint8_t type, ByteSpan body) {
     a.rows = r.u32();
     a.opener = r.str_at_most(kMaxToken);
     a.directory = r.str_at_most(kMaxText);
-    a.input = r.str_at_most(kMaxTerminalInput);
+    a.input = r.bytes_at_most(kMaxTerminalInput);
     if (!r.ok() || epoch != centre_.epoch() || kind < 1 || kind > 4) {
         wipe(a.input);
         return;                     // another run's: the window learns of this run from its welcome
@@ -277,15 +313,17 @@ void TerminalServerLink::queue_state() {
     ++state_number_;
     Writer w;
     std::uint8_t first = static_cast<std::uint8_t>(kFirst | (whole_ ? kWhole : 0));
+    std::size_t flags_at = 0;
     const auto begin = [&] {
-        w = Writer();
+        w = for_window();
         w.u64(state_number_);
+        flags_at = w.out().size();
         w.u8(first);
         first = 0;
     };
     const auto finish = [&](std::uint8_t flags) {
         w.u8(kItemEnd);
-        w.out()[8] = static_cast<std::uint8_t>(w.out()[8] | flags);
+        w.out()[flags_at] = static_cast<std::uint8_t>(w.out()[flags_at] | flags);
         queue(kState, w.out());
     };
     const auto room = [&](std::size_t need) {
@@ -377,10 +415,6 @@ void TerminalWindowLink::say_hello() {
 
 void TerminalWindowLink::tick() {
     receive_all(transport_, rx_);
-    if (mute_) {
-        rx_.clear();
-        return;
-    }
     std::size_t at = 0;
     for (;;) {
         std::uint8_t type = 0;
@@ -388,6 +422,16 @@ void TerminalWindowLink::tick() {
         std::size_t size = 0;
         const Popped got = next_frame(rx_, at, type, body, size);
         if (got == Popped::None) break;
+        if (mute_) {
+            // Nothing more of this server's is read, until a server's link begins anew.
+            if (got == Popped::Bad) {
+                rx_.clear();
+                return;
+            }
+            at += size;
+            if (type == kGreeting) broken_ = mute_ = false;
+            continue;
+        }
         if (got == Popped::Bad || !take(type, body)) {
             const bool again = broken_;
             link_up();
@@ -402,11 +446,23 @@ void TerminalWindowLink::tick() {
     if (mute_) return;
     if (hello_due_) say_hello();
     if (!linked_) return;
-    if (state_ack_due_ != 0) {
+    if (!served_) {
+        for (Out& o : outbox_) {
+            wipe(o.action.input);
+            refusals_.push_back({o.action.kind, o.action.terminal, o.action.opener, kNotServed});
+        }
+        outbox_.clear();
+        next_ = 1;
+        return;
+    }
+    if (state_ack_due_ != 0 || ack_due_) {
         Writer w;
         w.u64(state_ack_due_);
         w.u64(acked_);
-        if (send(kStateAck, w.out())) state_ack_due_ = 0;
+        if (send(kStateAck, w.out())) {
+            state_ack_due_ = 0;
+            ack_due_ = false;
+        }
     }
     for (Out& o : outbox_) {
         if (o.sent) continue;
@@ -420,7 +476,7 @@ void TerminalWindowLink::tick() {
         w.u32(o.action.rows);
         w.str(o.action.opener);
         w.str(o.action.directory);
-        w.str(o.action.input);
+        w.bytes(o.action.input);
         const bool ok = send(kAction, w.out());
         wipe_bytes(w.out());
         if (!ok) break;             // the link is full: the rest goes later, in order
@@ -451,7 +507,8 @@ void TerminalWindowLink::input(TerminalId id, std::string_view bytes) {
         TerminalAction a;
         a.kind = ActionKind::Input;
         a.terminal = id;
-        a.input = std::string(bytes.substr(at, kInputPiece));
+        const std::string_view piece = bytes.substr(at, kInputPiece);
+        a.input.assign(piece.begin(), piece.end());
         add(std::move(a));
     }
 }
@@ -487,7 +544,7 @@ void TerminalWindowLink::welcome(std::uint32_t epoch, std::uint64_t applied, boo
                 continue;
             }
             wipe(o.action.input);
-            refusals_.push_back({o.action.kind, o.action.terminal, o.action.opener, kTerminalRestarted});
+            refusals_.push_back({o.action.kind, o.action.terminal, o.action.opener, kRestarted});
         }
         outbox_ = std::move(kept);
         acked_ = 0;
@@ -504,6 +561,11 @@ void TerminalWindowLink::welcome(std::uint32_t epoch, std::uint64_t applied, boo
 
 bool TerminalWindowLink::take(std::uint8_t type, ByteSpan body) {
     Reader r(body);
+    if (type == kWelcome || type == kAck || type == kState) {
+        // Meant for a window that was here before: not this one's.
+        if (r.str_at_most(kMaxToken) != token_) return r.ok();
+        body = body.subspan(body.size() - r.remaining(), r.remaining());
+    }
     switch (type) {
         case kGreeting:
             // A server's link begins here, whatever this window thought it was linked to.
@@ -527,6 +589,7 @@ bool TerminalWindowLink::take(std::uint8_t type, ByteSpan body) {
                 why[number] = r.str_at_most(kMaxWhy);
             }
             if (!r.ok()) return false;
+            ack_due_ = ack_due_ || !why.empty();
             while (!outbox_.empty() && outbox_.front().number <= applied) {
                 Out& o = outbox_.front();
                 if (const auto it = why.find(o.number); it != why.end()) {

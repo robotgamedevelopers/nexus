@@ -63,10 +63,11 @@ public:
             s_->spawned = slot;
             if (slot <= kSlots) s_->given[slot].clear();
         } else if (e.kind == TerminalEffect::Kind::Write && slot <= kSlots) {
-            const std::size_t colon = e.input.find(':');
-            const std::size_t second = e.input.find(':', colon + 1);
-            s_->given[slot].push_back({std::atoi(e.input.c_str()), std::atoi(e.input.c_str() + colon + 1),
-                                       static_cast<std::uint32_t>(std::atoi(e.input.c_str() + second + 1))});
+            const std::string text(e.input.begin(), e.input.end());
+            const std::size_t colon = text.find(':');
+            const std::size_t second = text.find(':', colon + 1);
+            s_->given[slot].push_back({std::atoi(text.c_str()), std::atoi(text.c_str() + colon + 1),
+                                       static_cast<std::uint32_t>(std::atoi(text.c_str() + second + 1))});
         } else if (e.kind == TerminalEffect::Kind::Resize) {
             auto v = std::make_shared<TerminalView>(*s_->views[e.id]);
             v->columns = e.columns;
@@ -102,7 +103,8 @@ struct Window {
     bool linked = true;
     int sends = 0;
     std::uint32_t knows = 0;            // the run it last linked to
-    int creates = 0;                    // of this run, not yet applied
+    int creates = 0;                    // not yet applied
+    int unsent = 0;                     // of them, made with no link since
     Tab tabs[kSlots + 1];
 };
 
@@ -136,8 +138,9 @@ public:
                 case 'c': {
                     int waiting = 0;
                     for (const Window& o : windows_) waiting += o.creates;
-                    if (!room || !w.linked || made_ + waiting >= static_cast<int>(kSlots)) break;
-                    ack(c);
+                    if (!room || made_ + waiting >= static_cast<int>(kSlots)) break;
+                    if (w.linked) ack(c);
+                    else ++w.unsent;
                     w.window->create("o", "", 1, 1);
                     ++w.creates;
                     return did(c, "create", 0, 0);
@@ -180,7 +183,7 @@ public:
                     if (run_ < kRestarts && below(8) == 0) {
                         for (Window& o : windows_) {
                             unlink(o);
-                            o.creates = 0;
+                            o.creates = o.unsent;       // the others were sent to this run, and go with it
                         }
                         ++run_;
                         start_run();
@@ -334,7 +337,7 @@ private:
         if (running.empty()) return false;
         const TerminalId id = running[below(running.size())];
         auto v = std::make_shared<TerminalView>(*shells_->views[id]);
-        v->ended = ended_line(false, 0);
+        v->ended = ended_code(false, 0);
         shells_->ended.emplace_back(id, v->ended);
         shells_->views[id] = v;
         shells_->changed = true;
@@ -350,7 +353,9 @@ private:
         if (fault_ == "count") centre_->client(w.token).applied = 0;
         w.window->link_up();
         w.linked = true;
-        if (w.knows != run_) held_[c] = 0;      // what was sent to the earlier run is dropped at the welcome
+        // What was sent to an earlier run, or is for a terminal of one, is dropped at the welcome.
+        if (w.knows != run_) held_[c] = static_cast<std::size_t>(w.unsent);
+        w.unsent = 0;
         w.knows = run_;
         record("attach", c);
         // Hello and welcome, with no action read by the server yet.
