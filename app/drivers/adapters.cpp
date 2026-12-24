@@ -871,12 +871,52 @@ std::pair<std::string, std::string> split_antigravity_model_id(
 }
 
 std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_run(
-    const std::string& brain_dir, const std::string& cid, const std::vector<std::string>& offered) {
+    const std::string& brain_dir, const std::string& account_home, const std::string& cid,
+    const std::vector<std::string>& offered) {
     if (brain_dir.empty() || !is_valid_subagent_cid(cid)) return std::nullopt;
     static constexpr std::size_t kMaxTranscriptScan = 32768;
+
+    std::string walk_root = brain_dir;
+    std::vector<std::string> walk_segs;
+    auto split_clean_rel = [](std::string_view rel, std::vector<std::string>& out) -> bool {
+        out.clear();
+        std::size_t pos = 0;
+        while (pos < rel.size()) {
+            const std::size_t sl = rel.find('/', pos);
+            const std::string_view part = (sl == std::string_view::npos) ? rel.substr(pos) : rel.substr(pos, sl - pos);
+            if (part.empty() || part == "." || part == ".." || part.find('\0') != std::string_view::npos) {
+                return false;
+            }
+            out.emplace_back(part);
+            if (sl == std::string_view::npos) break;
+            pos = sl + 1;
+        }
+        return !out.empty();
+    };
+    static constexpr std::string_view kBrainSuffix = "/.gemini/antigravity-cli/brain";
+    if (!account_home.empty() && brain_dir.size() > account_home.size() + 1 &&
+        brain_dir.compare(0, account_home.size(), account_home) == 0 &&
+        brain_dir[account_home.size()] == '/') {
+        if (!split_clean_rel(std::string_view(brain_dir).substr(account_home.size() + 1), walk_segs)) {
+            return std::nullopt;
+        }
+        walk_root = account_home;
+    } else if (brain_dir.size() > kBrainSuffix.size() &&
+               std::string_view(brain_dir).substr(brain_dir.size() - kBrainSuffix.size()) == kBrainSuffix) {
+        walk_root = brain_dir.substr(0, brain_dir.size() - kBrainSuffix.size());
+        walk_segs = {".gemini", "antigravity-cli", "brain"};
+    }
+    walk_segs.push_back(cid);
+    walk_segs.push_back(".system_generated");
+    walk_segs.push_back("logs");
+
     std::string raw;
 #if !defined(_WIN32)
-    int fd = ::open(brain_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    struct stat rst{};
+    if (::lstat(walk_root.c_str(), &rst) != 0 || S_ISLNK(rst.st_mode) || !S_ISDIR(rst.st_mode)) {
+        return std::nullopt;
+    }
+    int fd = ::open(walk_root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return std::nullopt;
     const auto check_dir = [](int dfd) -> bool {
         struct stat st{};
@@ -886,8 +926,8 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
         ::close(fd);
         return std::nullopt;
     }
-    for (const char* seg : {cid.c_str(), ".system_generated", "logs"}) {
-        const int nxt = ::openat(fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    for (const std::string& seg : walk_segs) {
+        const int nxt = ::openat(fd, seg.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ::close(fd);
         fd = nxt;
         if (fd < 0 || !check_dir(fd)) {
@@ -895,11 +935,12 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
             return std::nullopt;
         }
     }
-    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     ::close(fd);
     if (file_fd < 0) return std::nullopt;
     struct stat fst{};
-    if (::fstat(file_fd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_uid != ::getuid() || fst.st_size <= 0) {
+    if (::fstat(file_fd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_nlink != 1 ||
+        fst.st_uid != ::getuid() || fst.st_size <= 0) {
         ::close(file_fd);
         return std::nullopt;
     }
@@ -917,13 +958,17 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
 #else
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path bpath(brain_dir);
-    for (const fs::path& p : {bpath, bpath / cid, bpath / cid / ".system_generated",
-                              bpath / cid / ".system_generated" / "logs"}) {
-        const fs::file_status st = fs::symlink_status(p, ec);
+    fs::path cur_p(walk_root);
+    {
+        const fs::file_status st = fs::symlink_status(cur_p, ec);
         if (ec || !fs::is_directory(st) || fs::is_symlink(st)) return std::nullopt;
     }
-    const fs::path tp = bpath / cid / ".system_generated" / "logs" / "transcript.jsonl";
+    for (const std::string& seg : walk_segs) {
+        cur_p /= seg;
+        const fs::file_status st = fs::symlink_status(cur_p, ec);
+        if (ec || !fs::is_directory(st) || fs::is_symlink(st)) return std::nullopt;
+    }
+    const fs::path tp = cur_p / "transcript.jsonl";
     const fs::file_status tst = fs::symlink_status(tp, ec);
     if (ec || !fs::is_regular_file(tst) || fs::is_symlink(tst)) return std::nullopt;
     {
@@ -961,7 +1006,7 @@ std::optional<std::pair<std::string_view, std::string_view>> muse_role_defaults(
         return std::pair<std::string_view, std::string_view>{"muse-spark-1.3", "medium"};
     }
     if (role == "wonder") {
-        return std::pair<std::string_view, std::string_view>{"muse-wonder-1.0", "high"};
+        return std::pair<std::string_view, std::string_view>{"muse-wonder-1.0", "medium"};
     }
     return std::nullopt;
 }
@@ -1349,6 +1394,7 @@ void HarnessAdapter::set_agent_parent_context(AgentParentContext ctx) {
     if (!ctx.offered_models.empty()) offered_models_ = std::move(ctx.offered_models);
     if (!ctx.model_efforts.empty()) model_efforts_ = std::move(ctx.model_efforts);
     if (!ctx.default_efforts.empty()) default_efforts_ = std::move(ctx.default_efforts);
+    if (!ctx.account_home.empty()) account_home_ = std::move(ctx.account_home);
     if (!ctx.brain_dir.empty()) brain_dir_ = std::move(ctx.brain_dir);
 }
 
@@ -1512,7 +1558,7 @@ std::pair<std::string, std::string> HarnessAdapter::resolve_agy_spawn(
 
 bool HarnessAdapter::refresh_agy_transcript_run(const std::string& cid) {
     if (brain_dir_.empty() || agy_verified_.count(cid) > 0) return false;
-    auto parsed = read_antigravity_transcript_run(brain_dir_, cid, offered_models_);
+    auto parsed = read_antigravity_transcript_run(brain_dir_, account_home_, cid, offered_models_);
     if (!parsed.has_value()) return false;
     const std::string& t_model = parsed->first;
     const std::string& t_effort = parsed->second;
@@ -1694,6 +1740,16 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
     agy_managing_.clear();
     agy_messaged_.clear();
     killed_conv_ids_.clear();
+}
+
+void HarnessAdapter::undo_turn_end(const TurnContextSnapshot& snap) {
+    turn_active_ = snap.turn_active;
+    ahead_ = snap.ahead;
+    prompt_generating_ = snap.prompt_generating;
+    saw_prompt_reply_ = snap.saw_prompt_reply;
+    in_flight_steers_ = snap.in_flight_steers;
+    has_pending_steers_ = snap.has_pending_steers;
+    claude_untaken_steers_ = snap.claude_untaken_steers;
 }
 
 void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,
@@ -1906,8 +1962,11 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
             JsonValue::Object ci;
             ci["name"] = "nexus";
             ci["version"] = "2";
+            JsonValue::Array req_caps;
+            req_caps.emplace_back("sessionMcp");
             JsonValue::Object caps;
             caps["experimentalApi"] = true;
+            caps["requestedCapabilities"] = JsonValue(std::move(req_caps));
             JsonValue::Object p;
             p["clientInfo"] = JsonValue(std::move(ci));
             p["capabilities"] = JsonValue(std::move(caps));
@@ -1953,10 +2012,37 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         return build_jsonrpc_req(req_id, "thread/start", JsonValue(std::move(p)));
     }
     if (harness_ == Harness::Muse) {
+        auto make_muse_mcp_config = [&]() -> JsonValue {
+            JsonValue::Array args_arr;
+            for (const auto& a : project_tools->args) args_arr.emplace_back(a);
+            JsonValue::Object srv;
+            srv["transport"] = "stdio";
+            srv["command"] = project_tools->command;
+            srv["args"] = JsonValue(std::move(args_arr));
+            srv["framing"] = "lineDelimitedJson";
+            JsonValue::Object servers;
+            servers["nexus"] = JsonValue(std::move(srv));
+            JsonValue::Object cfg_obj;
+            cfg_obj["mcpServers"] = JsonValue(std::move(servers));
+            return JsonValue(std::move(cfg_obj));
+        };
+        if (!resume_id.empty()) {
+            JsonValue::Object p;
+            p["sessionId"] = std::string(resume_id);
+            p["excludeItems"] = true;
+            p["missingInputAssets"] = "report";
+            if (include_mcp && project_tools != nullptr) {
+                p["config"] = make_muse_mcp_config();
+            }
+            return build_jsonrpc_req(req_id, "session/resume", JsonValue(std::move(p)));
+        }
         JsonValue::Object p;
         p["workspaceRoot"] = std::string(cwd);
-        p["approvalMode"] = "denyUnmatched";
-        if (!resume_id.empty()) p["sessionId"] = std::string(resume_id);
+        p["approvalMode"] = (include_mcp && project_tools != nullptr) ? "promptUnmatched" : "denyUnmatched";
+        if (!model.empty()) p["modelId"] = std::string(model);
+        if (include_mcp && project_tools != nullptr) {
+            p["config"] = make_muse_mcp_config();
+        }
         return build_jsonrpc_req(req_id, "session/start", JsonValue(std::move(p)));
     }
     return {};
@@ -2784,7 +2870,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         } else if (harness_ == Harness::Muse) {
             if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
-                if (auto msid = ses->get_str("id"); msid && !msid->empty()) {
+                auto msid = ses->get_str("sessionId");
+                if (!msid || msid->empty()) msid = ses->get_str("id");
+                if (msid && !msid->empty()) {
                     vendor_sid_ = *msid;
                     events_out.push_back(proto::Session{*msid});
                 }

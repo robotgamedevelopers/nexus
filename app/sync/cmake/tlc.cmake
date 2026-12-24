@@ -4,11 +4,11 @@
 #   MODELS    core/models (its *.tla and *.cfg, and witnesses/*.cfg, are copied)
 #   MODULE    the module TLC checks
 #   CFG       the configuration, relative to MODELS
-#   EXPECT    pass | invariant | action | liveness | deadlock: pass needs TLC's "No error has been found"; invariant needs PROPERTY
-#             named as the invariant TLC found violated; liveness needs TLC's "Temporal properties were violated" on a
-#             configuration whose one PROPERTY is PROPERTY; deadlock needs TLC's "Deadlock reached"; action needs PROPERTY named as the
-#             action property ([][A]_v) TLC found violated
-#   PROPERTY  with invariant: the invariant whose violation is expected
+#   EXPECT    pass | invariant | action | liveness | deadlock: pass needs TLC's "No error has been found"; invariant
+#             needs PROPERTY named as the invariant TLC found violated; action needs PROPERTY named as the action
+#             property ([][A]_v) TLC found violated; liveness needs TLC's "Temporal properties were violated" on a
+#             configuration whose one PROPERTY is PROPERTY; deadlock needs TLC's "Deadlock reached"
+#   PROPERTY  with invariant or action: the invariant or action property whose violation is expected
 #   WALK      optional: a walk program, run first as `WALK SEED STEPS WORK/DATA.tla [--faulty-FAULTY]`; it writes the
 #             trace module DATA (the module name, e.g. CoreLockTraceData) and must write at least STEPS records
 #   DATA, SEED, STEPS, FAULTY   with WALK
@@ -80,6 +80,8 @@ endif()
 list(APPEND args ${MODULE})
 execute_process(COMMAND "${java}" ${args} WORKING_DIRECTORY "${WORK}"
                 RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE out)
+# TLC's states can be tens of gigabytes, and nothing reads them once it has ended, whatever it found.
+file(REMOVE_RECURSE "${WORK}/states")
 message("${out}")
 
 if(EXPECT STREQUAL "pass")
@@ -91,7 +93,7 @@ elseif(EXPECT STREQUAL "invariant")
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected invariant ${PROPERTY} violated; it was not")
     endif()
 elseif(EXPECT STREQUAL "action")
-    if(NOT out MATCHES "Action property ${PROPERTY} is violated")
+    if(NOT out MATCHES "Action property ${PROPERTY} [^\n]*is violated")
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected action property ${PROPERTY} violated; it was not")
     endif()
 elseif(EXPECT STREQUAL "liveness")

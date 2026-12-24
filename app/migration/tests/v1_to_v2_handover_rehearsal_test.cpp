@@ -5,6 +5,9 @@
 #include "../handover.h"
 #include "../v1_json.h"
 #include "../v1_parsers.h"
+#include "../../vault/include/nexus/vault/vault.h"
+#include "../../vault/include/nexus/vault/wrap.h"
+#include "../../../core/record/record.h"
 
 #include <atomic>
 #include <chrono>
@@ -43,6 +46,38 @@ using namespace nexus::app::migration;
     } while (0)
 
 namespace {
+
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+// Used only by the functional rehearsal, which only the test-seam build carries.
+// t-sp-later-vault: the handover stages the vault with every seat key wrapped under the server's wrapping key, kept
+// in wrap_dir (never inside v2_root), and a vault opened without that key reads none of them. Used only by the
+// test-seam rehearsals: a build without NEXUS_MIGRATION_TEST_SEAM (the --refused case) compiles it unused.
+[[maybe_unused]] void check_vault_keys_wrapped(const std::string& v2_root, const std::string& wrap_dir) {
+    namespace fs = std::filesystem;
+    std::size_t keys = 0;
+    for (const auto& entry : fs::directory_iterator(v2_root + "/vault/keys")) {
+        if (entry.path().extension() != ".nxkey") continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(bytes.rfind("NXKWRAP1", 0) == 0);
+        CHECK(bytes.find("pq_recipient") == std::string::npos);
+        ++keys;
+    }
+    CHECK(keys > 0);
+    CHECK(fs::exists(v2_root + "/vault/wrap.nvmeta"));
+    std::size_t wrap_keys = 0;
+    for (const auto& entry : fs::directory_iterator(wrap_dir)) wrap_keys += entry.path().extension() == ".key" ? 1 : 0;
+    CHECK(wrap_keys >= 1);
+    nexus::app::vault::VaultStore bare(v2_root + "/vault");
+    CHECK(bare.load().ok());
+    nexus::app::vault::PqIdentity id;
+    CHECK(!bare.load_local_identity("server", id).ok());
+    // Every migrated seat records the owner the cutover was given (HandoverOptions::owner).
+    const auto* server_seat = bare.find_seat("server");
+    CHECK(server_seat != nullptr && server_seat->owner == "quill");
+}
+#endif  // NEXUS_MIGRATION_TEST_SEAM
+
 
 struct ScopedTempDir {
     fs::path path;
@@ -145,7 +180,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     write_file_mode(srv + "/nexus-config/accounts.json", R"({
   "version": 3,
   "accounts": [
-    { "name": "glenn-claude", "provider": "claude", "billing": "subscription", "label": "Glenn Max", "email": "glenn@mas-bandwidth.com" },
+    { "name": "person-claude", "provider": "claude", "billing": "subscription", "label": "Person Max", "email": "person@example.com" },
     { "name": "emma-agy", "provider": "antigravity", "billing": "subscription", "sign_in_on_use": true },
     { "name": "johnny-codex", "provider": "codex", "billing": "subscription" },
     { "name": "stella-api", "provider": "claude", "billing": "api" }
@@ -165,15 +200,15 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
         "      \"name\": \"rowan\",\n"
         "      \"admin\": true,\n"
         "      \"limit\": false,\n"
-        "      \"accounts\": [\"glenn-claude\"],\n"
-        "      \"default\": \"glenn-claude\",\n"
+        "      \"accounts\": [\"person-claude\"],\n"
+        "      \"default\": \"person-claude\",\n"
         "      \"cairns\": \"" + ai_root + "/rowan/cairns\",\n"
         "      \"instances\": [{ \"name\": \"studio\", \"machine\": \"studio\", \"dir\": \"" + ai_root + "/rowan\" }]\n"
         "    },\n"
         "    {\n"
         "      \"name\": \"emma\",\n"
         "      \"limit\": true,\n"
-        "      \"accounts\": [\"emma-agy\", \"glenn-claude\"],\n"
+        "      \"accounts\": [\"emma-agy\", \"person-claude\"],\n"
         "      \"default\": \"emma-agy\",\n"
         "      \"max_subagents\": 3,\n"
         "      \"old_homes\": [\"" + home + "/emma-old-1\", \"" + home + "/emma-old-2\"],\n"
@@ -208,8 +243,8 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
                     "claude /usr/local/bin/claude\n"
                     "bus-names bare\n"
                     "asked-every 7\n"
-                    "dashboard https://sprint.mas-bandwidth.com Sprint\n"
-                    "dashboard https://fleet.mas-bandwidth.com Fleet\n", 0600);
+                    "dashboard https://sprint.example.com Sprint\n"
+                    "dashboard https://fleet.example.com Fleet\n", 0600);
 
     write_file_mode(srv + "/drivers",
                     "driver claude /usr/local/bin/nexus-claude-driver --wall\n"
@@ -228,10 +263,10 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
 
     // 3. Legacy 0600 account secrets (accounts/<acct>/<what>)
     set_dir_0700(srv + "/accounts");
-    set_dir_0700(srv + "/accounts/glenn-claude");
+    set_dir_0700(srv + "/accounts/person-claude");
     set_dir_0700(srv + "/accounts/emma-agy");
     set_dir_0700(srv + "/accounts/stella-api");
-    write_file_mode(srv + "/accounts/glenn-claude/oauth_token", "sk-ant-oat01-rehearsal-claude-secret-998877\n", 0600);
+    write_file_mode(srv + "/accounts/person-claude/oauth_token", "sk-ant-oat01-rehearsal-claude-secret-998877\n", 0600);
     write_file_mode(srv + "/accounts/emma-agy/refresh_token", "ya29.rehearsal-antigravity-secret-112233\n", 0600);
     write_file_mode(srv + "/accounts/stella-api/api_key", "sk-ant-api03-rehearsal-stella-445566\n", 0600);
 
@@ -305,7 +340,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     s2.id = 2;
     s2.info.ai_name = "rowan";
     s2.info.harness = "claude";
-    s2.info.account = "glenn-claude";
+    s2.info.account = "person-claude";
     s2.info.model = "claude-opus";
     s2.info.effort = "high";
     s2.info.closed = true;
@@ -421,7 +456,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     // 8. macOS Client (~/.nexus/client: config, kept-drafts.txt + lock, composers.txt + lock, ui-layer.json, prefs)
     write_file_mode(cli + "/config",
                     "server studio.local\n"
-                    "nova-config /Users/glenn/.local/bin/nova-config\n", 0600);
+                    "nova-config /Users/person/.local/bin/nova-config\n", 0600);
     write_file_mode(cli + "/kept-drafts.lock", "", 0600);
     write_file_mode(cli + "/kept-drafts.txt", encode_v1_kept_drafts({
         {"studio.local", "retired-ai", "Unsent draft kept for an AI without an active tab\nLine 2"}
@@ -437,7 +472,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
 }
 )", 0600);
     write_file_mode(cli + "/ui-layer-history.jsonl",
-                    "{\"who\":\"glenn\",\"ai\":\"emma\",\"key\":\"transcript_style.scanner_motion\",\"to\":\"linear\"}\n",
+                    "{\"who\":\"person\",\"ai\":\"emma\",\"key\":\"transcript_style.scanner_motion\",\"to\":\"linear\"}\n",
                     0600);
     write_file_mode(cli + "/tab-order.txt", "nexus tab order 1\nrowan\nemma\njohnny\nstella\n", 0600);
     write_file_mode(cli + "/tab-layout.json", R"({
@@ -502,6 +537,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     fx.opts.v1.v1_client_dir = cli;
     fx.opts.v1.clock = &rehearsal_clock();
     fx.opts.v2_root_dir = root + "/v2-root";
+    fx.opts.owner = "quill";
 #if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
     fx.opts.test_faults.allow_dry_run_controller = true;
     fx.opts.test_faults.skip_v2_boot_target_check = true;  // The synthetic service controller has no installed boot tree.
@@ -730,6 +766,195 @@ void check_rollback_staged_and_retry_h4(const std::string& root) {
     }
 }
 
+#if !defined(_WIN32)
+// Row 3.8 (JOBS-1): after the L3 commit the cutover removes v2.fenced and writes cutover.marker "committed\n", and is
+// reported Ok only when both landed. A double activates v2 and plants a non-empty directory where the next of those
+// writes goes (the marker's temporary path, or the fence itself), which core::platform::durable_replace and
+// fs::remove refuse. The cutover then fails stop; the boot's recover_interrupted rolls back. With clear_on_restore the
+// fault is one-shot: restore_v1, which that rollback calls before it writes rolled_back, takes the blocker away (and
+// puts the fence file back).
+class CommitBlockingController final : public ServiceController {
+public:
+    CommitBlockingController(bool fence, bool clear_on_restore) : fence_(fence), clear_(clear_on_restore) {}
+    Status activate_v2(const HandoverOptions& opts, std::vector<std::string>&) override {
+        std::error_code ec;
+        if (fence_) fs::remove(opts.v2_root_dir + "/v2.fenced", ec);
+        fs::create_directories(blocker(opts) + "/keep", ec);
+        planted = !ec;
+        return Status::Ok();
+    }
+    Status restore_v1(const HandoverOptions& opts, std::vector<std::string>&) override {
+        ++restore_calls;
+        if (clear_) {
+            std::error_code ec;
+            fs::remove_all(blocker(opts), ec);
+            if (fence_) write_file_mode(opts.v2_root_dir + "/v2.fenced", "restored by the test double\n");
+        }
+        return Status::Ok();
+    }
+    bool planted = false;
+    int restore_calls = 0;
+
+private:
+    std::string blocker(const HandoverOptions& opts) const {
+        return opts.v2_root_dir + (fence_ ? "/v2.fenced" : "/cutover.marker.tmp");
+    }
+    bool fence_;
+    bool clear_;
+};
+
+void check_commit_reported_only_with_committed_marker(const std::string& root) {
+    auto read_all = [](const std::string& path) -> std::string {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return "(absent)";
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const auto healthy = [](const std::string&, std::string&) { return true; };
+
+    // 1. The "committed" marker write fails: the failure is reported by name and the cutover fails stop, never
+    //    committed: the marker on disk still says "probation", nothing is rolled back in place, and neither v1 nor v2
+    //    takes a live write. The boot after it (a fresh engine) rolls back to v1.
+    {
+        auto fx = build_realistic_v1039_tree(root + "_marker_once", HostKind::Linux);
+        CommitBlockingController ctrl(/*fence=*/false, /*clear_on_restore=*/true);
+        fx.opts.service_controller = &ctrl;
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(ctrl.planted);
+        CHECK(!rep.status.ok());
+        CHECK(rep.status.message.find("cutover.marker") != std::string::npos);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation && rep.marker == CutoverMarker::Probation);
+        CHECK(ctrl.restore_calls == 0);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "probation\n");
+        CHECK(!eng.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+        CHECK(!eng.accept_v1_live_write().ok());
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.phase == HandoverPhase::RolledBackToV1 && rec.v2_fenced);
+        CHECK(ctrl.restore_calls == 1);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
+        CHECK(fs::exists(fx.opts.v2_root_dir + "/v2.fenced"));
+        // L3 was committed to v2 before the stop: the rollback steps last_good back to v1 and shuns v2 (never a
+        // shunned v2 left as last_good).
+        nexus::core::record::CoreRecord l3;
+        CHECK(nexus::core::record::load(fx.opts.v2_root_dir + "/core", l3).ok());
+        CHECK(l3.last_good.id == fx.opts.v1_build_id);
+        CHECK(nexus::core::record::is_shunned(l3, fx.opts.v2_build_id));
+        CHECK(booted.l3_last_good() == "v1");
+    }
+
+    // 2. The marker stays unwritable through the first boot too: that boot cannot write rolled_back and ends in L9
+    //    Rescue with "probation" still on disk; the boot after the blocker is gone rolls back to v1. Never committed.
+    {
+        auto fx = build_realistic_v1039_tree(root + "_marker_stuck", HostKind::Linux);
+        CommitBlockingController ctrl(/*fence=*/false, /*clear_on_restore=*/false);
+        fx.opts.service_controller = &ctrl;
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(ctrl.planted);
+        CHECK(!rep.status.ok());
+        CHECK(rep.status.message.find("cutover.marker") != std::string::npos);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation);
+        HandoverEngine first_boot;
+        const HandoverReport rec1 = first_boot.recover_interrupted(fx.opts);
+        CHECK(rec1.phase != HandoverPhase::V2Committed && rec1.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "probation\n");
+        std::error_code ec;
+        fs::remove_all(fx.opts.v2_root_dir + "/cutover.marker.tmp", ec);
+        HandoverEngine second_boot;
+        const HandoverReport rec2 = second_boot.recover_interrupted(fx.opts);
+        CHECK(rec2.phase == HandoverPhase::RolledBackToV1 && rec2.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
+    }
+
+    // 3. v2.fenced cannot be removed: reported by name, failed stop before any marker says committed (a cutover told
+    //    Ok with the fence still on disk would refuse every v2 write); the boot rolls back.
+    {
+        auto fx = build_realistic_v1039_tree(root + "_fence", HostKind::Linux);
+        CommitBlockingController ctrl(/*fence=*/true, /*clear_on_restore=*/true);
+        fx.opts.service_controller = &ctrl;
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(ctrl.planted);
+        CHECK(!rep.status.ok());
+        CHECK(rep.status.message.find("v2.fenced") != std::string::npos);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation && rep.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "probation\n");
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.phase == HandoverPhase::RolledBackToV1 && rec.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
+    }
+
+    // 6. The marker's rename lands but its directory sync fails (the v2 root made writable but unreadable after the
+    //    fence comes off, so the sync's open of the directory fails): "committed" is on disk, not known durable.
+    //    Reported uncertain, never "not written" and never Ok; the engine stops in probation, and the boot reads
+    //    "committed" and keeps v2.
+    //    Root ignores the mode: this check needs an unprivileged user, as CI and the benches run it.
+    {
+        CHECK(::geteuid() != 0);
+        auto fx = build_realistic_v1039_tree(root + "_uncertain", HostKind::Linux);
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        // Planted at the "unfence" step, after the L3 commit (whose own saves sync the v2 root) and before the marker.
+        class UnreadableAtUnfence final : public HandoverObserver {
+        public:
+            explicit UnreadableAtUnfence(std::string dir) : dir_(std::move(dir)) {}
+            void on_step(std::string_view op, std::string_view) override {
+                if (op != "unfence") return;
+                std::error_code ec;
+                fs::permissions(dir_, fs::perms::owner_write | fs::perms::owner_exec, fs::perm_options::replace, ec);
+                planted = !ec;
+            }
+            bool planted = false;
+
+        private:
+            std::string dir_;
+        } plant(fx.opts.v2_root_dir);
+        HandoverEngine eng(&plant);
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(plant.planted);
+        std::error_code ec;
+        fs::permissions(fx.opts.v2_root_dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+        CHECK(rep.status.code == StatusCode::Uncertain);
+        CHECK(rep.status.message.find("cutover.marker") != std::string::npos);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation && rep.marker == CutoverMarker::Committed);
+        CHECK(!eng.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "committed\n");
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.phase == HandoverPhase::V2Committed && !rec.v2_fenced);
+        CHECK(booted.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+    }
+
+    // 4. A committed cutover: the marker says so, the fence is gone, and a boot (a fresh engine) keeps v2 and takes
+    //    its writes. 5. A fence put back on disk later (a rollback that could not finish) keeps v2 fenced on boot.
+    {
+        auto fx = build_realistic_v1039_tree(root + "_committed", HostKind::Linux);
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(rep.status.ok() && rep.phase == HandoverPhase::V2Committed && !rep.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "committed\n");
+        CHECK(!fs::exists(fx.opts.v2_root_dir + "/v2.fenced"));
+        CHECK(eng.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.status.ok() && rec.phase == HandoverPhase::V2Committed && !rec.v2_fenced);
+        CHECK(booted.l3_last_good() == "v2" && booted.l3_probation() == "none");
+        CHECK(booted.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+
+        write_file_mode(fx.opts.v2_root_dir + "/v2.fenced", "a rollback that did not finish\n");
+        HandoverEngine fenced;
+        const HandoverReport rec2 = fenced.recover_interrupted(fx.opts);
+        CHECK(rec2.phase == HandoverPhase::V2Committed && rec2.v2_fenced);
+        CHECK(!fenced.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+    }
+    std::printf("[PASS] cutover is reported Ok only with cutover.marker \"committed\" and v2.fenced gone (row 3.8)\n");
+}
+#endif  // The planted blockers rely on POSIX durable_replace refusing a non-empty directory at its temporary path.
+
 // recover_interrupted refuses a DryRunServiceController unless the test seam allows one, as execute_cutover and
 // rollback_to_v1 do: before any marker, record or unit is touched (#2254 cold read).
 void check_recover_refuses_dry_run_controller(const std::string& root) {
@@ -761,6 +986,10 @@ void check_recover_refuses_dry_run_controller(const std::string& root) {
 }
 
 void run_unit_tests() {
+#if !defined(_WIN32)
+    ScopedTempDir commit_dir("unit_commit_marker");
+    check_commit_reported_only_with_committed_marker(commit_dir.str());
+#endif
     {
         ScopedTempDir recover_dir("unit_recover_dry_ctrl");
         check_recover_refuses_dry_run_controller(recover_dir.str());
@@ -874,6 +1103,87 @@ void run_unit_tests() {
         CHECK(is_v1_name("con"));
     }
     {
+        // Account collisions under case / '.' / '-' / '_' folding (matching canonical_vault_secret_name
+        // and case-insensitive filesystems) are refused, naming both accounts.
+        for (const auto& [first_acc, second_acc] :
+             std::initializer_list<std::pair<const char*, const char*>>{{"Main", "main"},
+                                                                        {"work.1", "work-1"},
+                                                                        {"work-1", "work_1"},
+                                                                        {"work_1", "WORK.1"}}) {
+            V1Registry reg;
+            const std::string acc_json = std::string(R"({"version":2,"accounts":[{"name":")") + first_acc +
+                                         R"(","provider":"claude"},{"name":")" + second_acc +
+                                         R"(","provider":"claude"}]})";
+            const std::string ais_json =
+                std::string(R"({"version":2,"ais":[{"name":"emma","accounts":[")") + first_acc + R"("]}]})";
+            CHECK(parse_v1_accounts_json(acc_json, reg).ok());
+            CHECK(parse_v1_ais_json(ais_json, reg).ok());
+            const Status st = validate_v1_registry(reg, "/Users/test");
+            CHECK(st.code == StatusCode::Refused);
+            CHECK(st.message.find(first_acc) != std::string::npos);
+            CHECK(st.message.find(second_acc) != std::string::npos);
+            CHECK(st.message.find("collides with") != std::string::npos);
+        }
+        V1Registry distinct_reg;
+        CHECK(parse_v1_accounts_json(
+                  R"({"version":2,"accounts":[{"name":"work.1","provider":"claude"},{"name":"work-2","provider":"claude"}]})",
+                  distinct_reg)
+                  .ok());
+        CHECK(parse_v1_ais_json(R"({"version":2,"ais":[{"name":"emma","accounts":["work.1","work-2"]}]})", distinct_reg)
+                  .ok());
+        CHECK(validate_v1_registry(distinct_reg, "/Users/test").ok());
+        CHECK(canonical_vault_secret_name("work.1", "verified-claude.json") ==
+              canonical_vault_secret_name("WORK-1", "verified_claude.json"));
+        const std::string long_acc(90, 'a');
+        const std::string long_what(60, 'b');
+        const std::string trunc_key = canonical_vault_secret_name(long_acc, long_what);
+        CHECK(trunc_key.size() == 120);
+        CHECK(trunc_key == canonical_vault_secret_name(long_acc, long_what + "extra"));
+
+        // Pairwise (account, what) vault key collisions:
+        // - Cross-boundary split ("a", "b-token") vs ("a-b", "token") -> ACCT_A_B_TOKEN
+        // - Same-account file fold ("acct", "oauth-token") vs ("acct", "oauth_token") -> ACCT_ACCT_OAUTH_TOKEN
+        // - 120-char truncation clash -> refused naming both paths without leaking secret values!
+        {
+            const auto make_sec = [](std::string acc, std::string what, std::string path, std::string_view val) {
+                V1SecretFile sf;
+                sf.account = std::move(acc);
+                sf.what = std::move(what);
+                sf.full_path = std::move(path);
+                sf.value.assign(val.begin(), val.end());
+                return sf;
+            };
+
+            std::vector<V1SecretFile> cross_pair;
+            cross_pair.push_back(make_sec("a", "b-token", "/v1/accounts/a/b-token", "SEC1"));
+            cross_pair.push_back(make_sec("a-b", "token", "/v1/accounts/a-b/token", "SEC2"));
+            const Status cs1 = check_vault_secret_names_distinct(cross_pair);
+            CHECK(cs1.code == StatusCode::Refused);
+            CHECK(cs1.message.find("accounts/a/b-token") != std::string::npos);
+            CHECK(cs1.message.find("accounts/a-b/token") != std::string::npos);
+            CHECK(cs1.message.find("SEC1") == std::string::npos && cs1.message.find("SEC2") == std::string::npos);
+
+            std::vector<V1SecretFile> same_acct_pair;
+            same_acct_pair.push_back(make_sec("acct", "oauth-token", "/v1/accounts/acct/oauth-token", "A"));
+            same_acct_pair.push_back(make_sec("acct", "oauth_token", "/v1/accounts/acct/oauth_token", "B"));
+            const Status cs2 = check_vault_secret_names_distinct(same_acct_pair);
+            CHECK(cs2.code == StatusCode::Refused);
+            CHECK(cs2.message.find("accounts/acct/oauth-token") != std::string::npos);
+            CHECK(cs2.message.find("accounts/acct/oauth_token") != std::string::npos);
+
+            std::vector<V1SecretFile> trunc_pair;
+            trunc_pair.push_back(make_sec(long_acc, long_what + "1", "/v1/1", "X"));
+            trunc_pair.push_back(make_sec(long_acc, long_what + "2", "/v1/2", "Y"));
+            const Status cs3 = check_vault_secret_names_distinct(trunc_pair);
+            CHECK(cs3.code == StatusCode::Refused);
+
+            std::vector<V1SecretFile> ok_pair;
+            ok_pair.push_back(make_sec("acct-1", "oauth-token", "/v1/accounts/acct-1/oauth-token", "A"));
+            ok_pair.push_back(make_sec("acct-2", "oauth-token", "/v1/accounts/acct-2/oauth-token", "B"));
+            CHECK(check_vault_secret_names_distinct(ok_pair).ok());
+        }
+    }
+    {
         // Non-40-hex SHA in sprint card -> corrupt
         V1SprintState sp;
         CHECK(parse_v1_sprint_bundle_json(
@@ -893,7 +1203,7 @@ void run_unit_tests() {
     }
     {
         // Symlink inside accounts/ -> Refused!
-        const std::string sym = fx.opts.v1.v1_server_dir + "/accounts/glenn-claude/evil_link";
+        const std::string sym = fx.opts.v1.v1_server_dir + "/accounts/person-claude/evil_link";
         CHECK(::symlink("/etc/passwd", sym.c_str()) == 0);
         V1World sym_world;
         CHECK(load_v1_world(fx.opts.v1, sym_world).code == StatusCode::Refused);
@@ -1076,6 +1386,18 @@ void run_functional_rehearsal_for_host(HostKind host) {
         std::fprintf(stderr, "verify_v2_parity failed (%s): %s\n", host_label, parity.message.c_str());
     }
     CHECK(parity.ok());
+    check_vault_keys_wrapped(fx.opts.v2_root_dir, fx.opts.v2_root_dir + "-vault-wrap");
+    // The vault is verified even when v1 had no secret: a seat key gone from the staged vault fails parity.
+    {
+        V1World no_secrets = expected_commit_world;
+        no_secrets.secrets.clear();
+        CHECK(HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        const std::string key = fx.opts.v2_root_dir + "/vault/keys/server.nxkey";
+        fs::rename(key, key + ".aside");
+        CHECK(!HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        fs::rename(key + ".aside", key);
+        CHECK(HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+    }
 
     // Verify staged v2 service unit contents
     {
@@ -1190,10 +1512,15 @@ void run_functional_rehearsal_for_host(HostKind host) {
             out.write(patched_unit.data(), static_cast<std::streamsize>(patched_unit.size()));
             CHECK(static_cast<bool>(out));
         }
+        // The re-run meets a vault the first run wrapped; it is given its wrapping-key store explicitly this time.
+        CHECK(fs::exists(fx.opts.v2_root_dir + "/vault/wrap.nvmeta"));
+        fx.opts.vault_wrap_store =
+            std::make_shared<nexus::app::vault::FileWrapKeyStore>(root + "/custom-vault-wrap");
         HandoverEngine post_rb_eng;
         const HandoverReport post_rb = post_rb_eng.execute_cutover(
             fx.opts, [](const std::string&, std::string&) { return true; });
         CHECK(post_rb.status.ok() && post_rb.phase == HandoverPhase::V2Committed);
+        check_vault_keys_wrapped(fx.opts.v2_root_dir, root + "/custom-vault-wrap");
         std::string srv_bak_after, cli_bak_after;
         CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_after));
         CHECK(srv_bak_after == srv_bak_orig);

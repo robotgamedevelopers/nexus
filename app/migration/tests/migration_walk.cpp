@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -65,9 +66,13 @@ public:
         r.v1_epoch_writes = eng_->v1_epoch_writes();
         r.v2_live_writes = eng_->v2_live_writes();
         records.push_back(std::move(r));
+        if (after_step) after_step(op);
     }
 
     std::vector<TraceRecord> records;
+    // Runs after a step is recorded: the uncertain marker fault (row 3.8) is planted at "unfence", after the L3
+    // commit and before the committed marker's write.
+    std::function<void(std::string_view)> after_step;
 
 private:
     const HandoverEngine* eng_ = nullptr;
@@ -84,6 +89,45 @@ public:
         actions_out.push_back("systemctl --user start nexus-server.service");
         return Status::Ok();
     }
+};
+
+// One failed durable write in the commit after activation (row 3.8, JOBS-1), planted the way the after-commit check
+// plants it: activate_v2 succeeds and on the way blocks the next write of cutover.marker (a non-empty directory at
+// its temporary path, which core::platform::durable_replace refuses) or the removal of v2.fenced (the fence turned
+// into a non-empty directory). The fault is one-shot: restore_v1, which the boot's rollback calls before it writes
+// the rolled_back marker, takes the blocker away again (and puts the fence file back for the fence fault).
+enum class CommitFault { Marker, Fence };
+
+class CommitFaultController final : public ServiceController {
+public:
+    explicit CommitFaultController(CommitFault fault) : fault_(fault) {}
+    Status activate_v2(const HandoverOptions& opts, std::vector<std::string>& actions_out) override {
+        actions_out.push_back("walk: activate_v2, planting a " + std::string(name()) + " fault");
+        std::error_code ec;
+        if (fault_ == CommitFault::Fence) fs::remove(fence(opts), ec);
+        fs::create_directories(blocker(opts) / "keep", ec);
+        planted = !ec;
+        return Status::Ok();
+    }
+    Status restore_v1(const HandoverOptions& opts, std::vector<std::string>& actions_out) override {
+        actions_out.push_back("walk: restore_v1, clearing the fault");
+        std::error_code ec;
+        fs::remove_all(blocker(opts), ec);
+        if (fault_ == CommitFault::Fence) {
+            std::ofstream f(fence(opts), std::ios::binary | std::ios::trunc);
+            f << "walk: the fence the planted fault blocked\n";
+        }
+        return Status::Ok();
+    }
+    const char* name() const { return fault_ == CommitFault::Marker ? "cutover.marker" : "v2.fenced"; }
+    bool planted = false;
+
+private:
+    static fs::path fence(const HandoverOptions& opts) { return fs::path(opts.v2_root_dir) / "v2.fenced"; }
+    fs::path blocker(const HandoverOptions& opts) const {
+        return fault_ == CommitFault::Marker ? fs::path(opts.v2_root_dir) / "cutover.marker.tmp" : fence(opts);
+    }
+    CommitFault fault_;
 };
 
 void seed_minimal_v1(const std::string& root, HandoverOptions& opts) {
@@ -257,6 +301,50 @@ int main(int argc, char** argv) {
         while (obs.records.size() + 45 < target_steps) {
             (void)eng.dry_run(opts);
         }
+        // The commit faults (row 3.8, JOBS-1) come before a seeded attempt (slot 0 to 4, before attempts 1 to 5):
+        // the cutover must report the failure by name and fail stop, never committed; the boot after it
+        // (recover_interrupted) rolls back to v1.
+        const unsigned marker_slot = static_cast<unsigned>(rng() % 5);
+        const unsigned fence_slot = static_cast<unsigned>(rng() % 5);
+        auto commit_fault = [&](CommitFault fault) -> bool {
+            CommitFaultController ctrl(fault);
+            opts.service_controller = &ctrl;
+            fault_from = obs.records.size();
+            const HandoverReport rep =
+                eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
+            opts.service_controller = nullptr;
+            const bool marker = fault == CommitFault::Marker;
+            if (!fault_reached(marker ? "marker" : "fence", marker
+                    ? +[](const TraceRecord& r) { return r.op == "marker_write_failed"; }
+                    : +[](const TraceRecord& r) { return r.op == "fence_remove_failed"; })) {
+                return false;
+            }
+            if (rep.status.ok() || rep.status.message.find(ctrl.name()) == std::string::npos ||
+                eng.phase() != HandoverPhase::CutoverProbation) {
+                std::fprintf(stderr,
+                             "app_migration_walk: seed %lu: the %s fault was reported as %s (%s), phase %s; want a "
+                             "failure naming %s and a stop in probation\n",
+                             seed, ctrl.name(), status_code_name(rep.status.code), rep.status.message.c_str(),
+                             phase_tla_name(eng.phase()), ctrl.name());
+                return false;
+            }
+            opts.service_controller = &ctrl;
+            (void)eng.recover_interrupted(opts);
+            opts.service_controller = nullptr;
+            if (eng.phase() != HandoverPhase::RolledBackToV1) {
+                std::fprintf(stderr, "app_migration_walk: seed %lu: the boot after the %s fault left phase %s\n",
+                             seed, ctrl.name(), phase_tla_name(eng.phase()));
+                return false;
+            }
+            (void)eng.accept_v1_live_write();
+            return true;
+        };
+        auto commit_faults_at = [&](unsigned slot) -> bool {
+            if (slot == marker_slot && !commit_fault(CommitFault::Marker)) return false;
+            if (slot == fence_slot && !commit_fault(CommitFault::Fence)) return false;
+            return true;
+        };
+        if (!commit_faults_at(0)) return 1;
         // Attempt 1: fail health probe -> automatic rollback with live unit untouched
         (void)eng.execute_cutover(opts, [](const std::string&, std::string& why) {
             why = "simulated probe timeout";
@@ -264,6 +352,7 @@ int main(int argc, char** argv) {
         });
         const std::size_t w1 = 1 + (rng() % 2);
         for (std::size_t i = 0; i < w1; ++i) (void)eng.accept_v1_live_write();
+        if (!commit_faults_at(1)) return 1;
 
         // Attempt 2: real concurrent v1 draft write during health probe -> fail-closed ConcurrentV1Mutation!
         (void)eng.execute_cutover(opts, [&](const std::string&, std::string&) {
@@ -273,6 +362,7 @@ int main(int argc, char** argv) {
         });
         fs::remove(opts.v1.v1_client_dir + "/kept-drafts.txt", ec);
         (void)eng.accept_v1_live_write();
+        if (!commit_faults_at(2)) return 1;
 
         // Attempt 3: ServiceController activation failure -> rolls back unit bytes + restore_v1!
         {
@@ -282,12 +372,14 @@ int main(int argc, char** argv) {
             opts.service_controller = nullptr;
         }
         (void)eng.accept_v1_live_write();
+        if (!commit_faults_at(3)) return 1;
 
         // Attempt 4: crash mid-import (after the third domain the staging code staged) -> automatic rollback to v1
         opts.test_faults.crash_at = CrashPoint::MidImport;
         (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
         opts.test_faults.crash_at = CrashPoint::None;
         (void)eng.accept_v1_live_write();
+        if (!commit_faults_at(4)) return 1;
 
         // Attempt 5, by seed: L9 Rescue from a failed probe with v1 unbootable (seed % 3 == 0); L9 Rescue from an
         // abort BEFORE probation with v1 unbootable (seed % 3 == 1: the model allowed no such step until row 5.5);
@@ -298,6 +390,8 @@ int main(int argc, char** argv) {
                 why = "probe failed and v1 unbootable";
                 return false;
             });
+            // A boot in L9 Rescue: the marker is not "committed", so recovery rolls back again (and stays in rescue).
+            (void)eng.recover_interrupted(opts);
         } else if (seed % 3 == 1) {
             opts.test_faults.v1_unbootable = true;
             opts.test_faults.crash_at = CrashPoint::AfterSnapshot;
@@ -309,12 +403,72 @@ int main(int argc, char** argv) {
                 })) {
                 return 1;
             }
-            // L9 Rescue is where this walk ends (the model has no step out of it); the dry runs above padded it.
+            // L9 Rescue is where this walk ends (seed % 3 == 0 walks the boot out of it); the dry runs above padded it.
         } else {
-            (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
+            // On seed 2 (seed % 3 == 2 and seed / 3 even) the committed marker's write is uncertain (renamed,
+            // directory sync failed): the cutover fails stop, reported uncertain, and the boot reads "committed" and
+            // keeps v2 (POSIX only: the fault is a directory mode). Seed 5 commits cleanly.
+#if defined(_WIN32)
+            const bool uncertain = false;
+#else
+            const bool uncertain = seed % 3 == 2 && (seed / 3) % 2 == 0;
+            if (uncertain && ::geteuid() == 0) {
+                std::fprintf(stderr, "app_migration_walk: seed %lu: the uncertain marker fault is a directory mode, "
+                                     "which root ignores: run the walk as an unprivileged user\n", seed);
+                return 1;
+            }
+#endif
+            if (uncertain) {
+                // Once the fence is off, the v2 root is left writable and searchable but not readable (0300): the
+                // marker's rename lands and durable_replace's final directory sync (an open of the directory for
+                // reading) fails. Root ignores the mode, hence the check above. The mode is put back after.
+                obs.after_step = [&](std::string_view op) {
+                    if (op != "unfence") return;
+                    std::error_code pec;
+                    fs::permissions(opts.v2_root_dir, fs::perms::owner_write | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                };
+                fault_from = obs.records.size();
+                const HandoverReport rep =
+                    eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
+                obs.after_step = nullptr;
+                fs::permissions(opts.v2_root_dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+                if (!fault_reached("marker_uncertain",
+                                   [](const TraceRecord& r) { return r.op == "marker_write_uncertain"; })) {
+                    return 1;
+                }
+                if (rep.status.code != StatusCode::Uncertain || eng.phase() != HandoverPhase::CutoverProbation) {
+                    std::fprintf(stderr,
+                                 "app_migration_walk: seed %lu: the uncertain marker write was reported as %s (%s), "
+                                 "phase %s; want uncertain and a stop in probation\n",
+                                 seed, status_code_name(rep.status.code), rep.status.message.c_str(),
+                                 phase_tla_name(eng.phase()));
+                    return 1;
+                }
+            } else {
+                (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
+            }
+            // A boot after a seeded number of v2 writes (at once after the uncertain write): "committed" on disk
+            // keeps v2 and every write it took.
+            const std::size_t drawn = static_cast<std::size_t>(rng() % 3);
+            const std::size_t boot_after = uncertain ? 0 : drawn;
+            bool booted = false;
             // A live write v2 refuses records no step: stop by name, never ask again for ever (a cutover that did
             // not commit left this loop spinning, and the model check with no time limit never ended).
-            while (obs.records.size() < target_steps) {
+            while (obs.records.size() < target_steps || !booted) {
+                if (!booted && eng.v2_live_writes() >= boot_after) {
+                    booted = true;
+                    const HandoverReport rec = eng.recover_interrupted(opts);
+                    if (!rec.status.ok() || eng.phase() != HandoverPhase::V2Committed || eng.v2_fenced()) {
+                        std::fprintf(stderr,
+                                     "app_migration_walk: seed %lu: the boot after a committed cutover left phase %s, "
+                                     "marker %s, v2 %s (%s)\n",
+                                     seed, phase_tla_name(eng.phase()), marker_tla_name(eng.cutover_marker()),
+                                     eng.v2_fenced() ? "fenced" : "unfenced", rec.status.message.c_str());
+                        return 1;
+                    }
+                    continue;
+                }
                 const Status wst = eng.accept_v2_live_write(opts.v2_root_dir);
                 if (!wst.ok()) {
                     std::fprintf(stderr,

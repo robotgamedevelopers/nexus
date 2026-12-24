@@ -367,7 +367,6 @@ void test_stop() {
     CHECK(gone(pid));       // one that ignores the hang-up is killed, and reaped behind the runner
 }
 
-// A program that asks and asks, and never reads the answers: they are not kept without end, and keys still reach it.
 // A shell's end is in the report that waits, though the loop has not taken it: a reopen read next must know.
 void test_late() {
     TerminalRunner runner([] {
@@ -396,6 +395,7 @@ void test_late() {
     CHECK(runner.pull(report) && report.ended.size() == 1 && report.ended[0].second == "exit 3");
 }
 
+// A program that asks and asks, and never reads the answers: they are not kept without end, and keys still reach it.
 void test_asks() {
 #if defined(NEXUS_TERMINAL_VTERM)
     Rig r;

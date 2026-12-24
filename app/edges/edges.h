@@ -102,9 +102,13 @@ struct CommandResult {
     bool timed_out = false;
     bool truncated = false;
     std::string output;
+    // The command ran to this end, but an audit record of it was not written (jobs/audit_gate.h): the log's cause.
+    std::string audit_failure;
 };
 
 // Runs a pinned executable via A6 JobManager, drains lent handles without sleep, and enforces deadline.
+// Not ok only when the command did not run or its end is not known. One that ended and whose outcome record alone was
+// not written keeps its outcome: ok, with out.audit_failure beside it, so no caller takes it for not done and repeats it.
 [[nodiscard]] Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& principal, const std::string& name,
                           const std::string& session_id, const std::vector<std::string>& argv,
                           const std::string& directory, const WallSpec& wall,
@@ -114,10 +118,15 @@ struct CommandResult {
 // ---- Domain-Scoped Walled Git Engine ----
 
 enum class AccessDomain { robot = 1, mas = 2 };
-enum class AiOwner { patrick = 1, glenn = 2 };
+// A caller's owner, as the edges see it: the configured mas-bandwidth owner (config key "mas_owner"), or any other
+// owner. Never a built-in name: ai_owner_role maps the configured names to it.
+enum class AiOwner { other = 1, mas_owner = 2 };
 
 const char* access_domain_name(AccessDomain d);
 const char* ai_owner_name(AiOwner owner);
+// mas_owner only when owner is non-empty and equals the configured mas_owner; other otherwise (an empty mas_owner:
+// no owner holds the mas-bandwidth domain).
+AiOwner ai_owner_role(std::string_view owner, std::string_view mas_owner);
 
 struct RepoRef {
     std::string org;
@@ -140,7 +149,7 @@ struct MirrorDomainConfig {
 struct CallerIdentity {
     std::string principal;
     std::string ssh_key_prefix;
-    AiOwner owner = AiOwner::patrick;
+    AiOwner owner = AiOwner::other;
     std::string session_id;
     std::string workspace_org;
 };

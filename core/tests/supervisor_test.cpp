@@ -746,6 +746,52 @@ void test_power_loss_and_rescue() {
     CHECK(!empty_sup.snapshot().rescue_reason.empty());
 }
 
+// Row 3.8 (ENG-4, BUS-9): the server fails stop when its store fails, and core restarts it. When the fault persists
+// (the reopened store fails again, or its open does), every start exits: core must step the good ring back and then
+// enter rescue, within a bounded number of starts, never restart for ever.
+void test_persistent_store_fault_steps_back_then_rescues() {
+    std::printf("-- a server that fails stop on every start (its store fault persists): ring step-back, then rescue, bounded\n");
+    Env e("t_store_fault");
+    std::string b1;
+    CHECK_OK(e.sup.place(make_pkg("store_fault_v1"), b1));
+    CHECK_OK(e.sup.swap(b1));
+    const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+    e.peer.pass_check(cid, 300);
+    CHECK_OK(e.sup.step());
+    e.sup.on_frame_tick();
+    for (int t = 0; t <= 120000; t += 2000) {
+        e.clock.now += 2000;
+        e.peer.send_heartbeats(cid);
+        CHECK_OK(e.sup.step());
+        e.sup.on_frame_tick();
+    }
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running && e.sup.snapshot().last_good == b1);
+    CHECK(e.sup.snapshot().good_ring == std::vector<std::string>({b1, e.base_id}));
+
+    // Every start from here exits as a failed-stop server does (nexus-engine exits 1 after run_unified_l6_side's
+    // Code::os), whether it got as far as running or not. Each build is allowed crash_loop_limit exits, so two builds
+    // reach rescue within 2 * crash_loop_limit exits.
+    const int bound = 2 * e.opts.crash_loop_limit;
+    int exits = 0;
+    bool stepped_back = false;
+    while (e.sup.snapshot().phase != supervisor::Phase::rescue && exits < bound + 2) {
+        const supervisor::PairId lg = e.sup.snapshot().last_good_pair;
+        CHECK(lg != 0);
+        if (lg == 0) break;
+        e.peer.push(lg, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited, {1, 0}, 0, "store_uncertain");
+        e.clock.now += 1000;
+        CHECK_OK(e.sup.step());
+        ++exits;
+        if (e.sup.snapshot().last_good == e.base_id) stepped_back = true;
+    }
+    CHECK(stepped_back);
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::rescue);
+    CHECK(exits <= bound);
+    CHECK(!e.sup.snapshot().rescue_reason.empty());
+    CHECK(e.sup.is_shunned(b1) && e.sup.is_shunned(e.base_id));
+    CHECK(e.peer.presented_surface == 0);
+}
+
 void test_unreadable_record_not_clobbered() {
     std::printf("-- unreadable record enters rescue in memory only without clobbering disk\n");
     const std::string root = fs::absolute("t_noclobber_rescue").string();
@@ -1135,6 +1181,7 @@ int main() {
     test_failed_drain_blocks_swap();
     test_promotion_and_handover();
     test_power_loss_and_rescue();
+    test_persistent_store_fault_steps_back_then_rescues();
     test_unreadable_record_not_clobbered();
     test_large_handover_round_trip();
     test_headless_and_asleep_frame_fallback();
