@@ -35,6 +35,7 @@ add_library(nexus_app_bus STATIC
     addressing.h
     presence.h
     scheduler.h
+    prune.h
     bus.h
     bridge.h
     codec.cpp
@@ -42,6 +43,7 @@ add_library(nexus_app_bus STATIC
     addressing.cpp
     presence.cpp
     scheduler.cpp
+    prune.cpp
     bus.cpp
     bridge.cpp
 )

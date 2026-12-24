@@ -1,4 +1,5 @@
 #include "bus.h"
+#include "prune.h"
 
 #include "common/stop_rule.h"
 
@@ -429,24 +430,23 @@ KeyedDelta build_keyed_delta(const KeyedSnapshot& before, const BusState& after,
             if (still_aside.count(kv.first)) continue;
             const auto slash = kv.first.find('/');
             if (slash == std::string::npos) continue;
-            const std::string kind = kv.first.substr(0, slash), key = kv.first.substr(slash + 1);
-            const bool live = kind == "msg"    ? seen_msgs.count(key) != 0
-                              : kind == "wake" ? seen_wakes.count(key) != 0
-                                               : seen_board.count(key) != 0;
-            if (live) {
-                d.quarantine_dels.push_back(kv.first);
-                // Revived before the person was told: nothing is aside to tell of (AppBus Revive).
-                if (before.aside_owed.count(kv.first)) d.aside_owed_dels.push_back(kv.first);
-            }
+            // Not aside any more: this load revived it. Whether it is live again or this very operation then took
+            // it (the prune forgets a revived record that was already finished, prune.h), its copy goes: kept, the
+            // next load would revive it again, and the prune take it again, on every load.
+            d.quarantine_dels.push_back(kv.first);
+            // Revived before the person was told: nothing is aside to tell of (AppBus Revive).
+            if (before.aside_owed.count(kv.first)) d.aside_owed_dels.push_back(kv.first);
         }
     }
     return d;
 }
 
 // True when committing the delta would leave every bus record exactly as the snapshot holds it.
+// Quarantine copies and owed notices count: a commit that only moves, revives or drops one of them is a change.
 bool keyed_delta_unchanged(const KeyedSnapshot& before, const KeyedDelta& d) {
     return !d.delete_legacy && d.msg_puts.empty() && d.msg_dels.empty() && d.wake_puts.empty() &&
-           d.wake_dels.empty() && d.board_puts.empty() && d.board_dels.empty() &&
+           d.wake_dels.empty() && d.board_puts.empty() && d.board_dels.empty() && d.quarantine_puts.empty() &&
+           d.quarantine_dels.empty() && d.aside_owed_puts.empty() && d.aside_owed_dels.empty() &&
            d.meta_bytes == before.meta_bytes;
 }
 
@@ -2384,6 +2384,8 @@ std::size_t BusEngine::tick() {
             // One-time wakes stay pending until their occurrence is given to a turn (v1: the notes keep a wake
             // until its turn takes it), so scheduled lists them and cancel or a key takes them back meanwhile.
             (void)sweep_spent_wakes(st);
+            // Forget finished mail of archived conversations and fired marks that can never recur (prune.h).
+            (void)prune_bus(st, fault_);
             const auto due = collect_due_wakes(st, now_ms);
             // Keep the original due times and stable firing order in the snapshot.
             // Consume all occurrences in one compaction within this transaction.
