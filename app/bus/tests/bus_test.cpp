@@ -1575,6 +1575,54 @@ void test_repeated_outages_are_one_line() {
           "one outage is said as it came");
 }
 
+// Mail for an AI whose driver is down (WakeSink::refuses_now): marked once, with the time and why, and written no more
+// while it stays down, however many passes; its sender reads when it failed; it goes when the driver is up.
+void test_mail_for_a_down_ai_is_marked_once() {
+    struct DownSink final : WakeSink {
+        bool down = true;
+        std::size_t delivers = 0;
+        WakeDeliveryOutcome deliver(const WakeDeliveryRequest&) override {
+            ++delivers;
+            return {WakeDeliveryOutcome::Kind::AcceptedInTurn, "vt", {}};
+        }
+        std::optional<WakeDeliveryOutcome> refuses_now(std::uint64_t, const std::string&, bool) override {
+            if (!down) return std::nullopt;
+            return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::FailedStart, {}, "driver session offline"};
+        }
+        ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+            return ReconcileProbe::ConfirmedNotAccepted;
+        }
+    } sink;
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && bus.add_ai("ada").ok && bus.add_ai("bo").ok, "down: home");
+    std::uint64_t ada = 0, bo = 0;
+    check(bus.open_session("ada", ada, {}, "local", true).ok && bus.open_session("bo", bo, {}, "local", true).ok, "down: open");
+    const auto sent = bus.send(SendRequest{bo, {}, "ada", "Lunch", "Noon", {}, {}});
+    check(sent.status.ok, "down: sent");
+    clock.advance(60'000);
+    const std::uint64_t failed_at = clock.now_ms();
+    (void)bus.tick();
+    (void)bus.dispatch_all();
+    const auto commits = store.commit_count();
+    for (int i = 0; i < 50; ++i) {
+        clock.advance(60'000);
+        (void)bus.tick();
+        (void)bus.dispatch_all();
+    }
+    check(store.commit_count() == commits && sink.delivers == 0, "down: fifty passes write nothing and take nothing");
+    check(bus.delivery_status("bo", sent.message_id) ==
+              "WAKE FAILED " + utc_time(failed_at) + ": driver session offline. nexus keeps the message and tries again; "
+                                                     "there is no need to send it again.",
+          "down: its sender reads when it failed and that it is kept");
+    sink.down = false;
+    (void)bus.dispatch_all();
+    check(sink.delivers == 1 && bus.delivery_status("bo", sent.message_id).rfind("DELIVERED", 0) == 0,
+          "down: it goes once the driver is up");
+}
+
 void test_newest_open_notes() {
     for (const bool legacy : {false, true}) {
         MemoryStoreBackend store;
@@ -2457,6 +2505,7 @@ int main() {
     test_lone_overdue_wake();
     test_scheduled_and_repeating();
     test_repeated_outages_are_one_line();
+    test_mail_for_a_down_ai_is_marked_once();
     test_newest_open_notes();
     test_board_cas_and_concurrency(false);
     test_board_cas_and_concurrency(true);

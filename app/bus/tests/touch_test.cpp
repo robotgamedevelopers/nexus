@@ -289,7 +289,7 @@ void test_kept_state_is_a_fresh_load() {
     std::vector<std::string> notes;
     std::size_t mismatches = 0;
     for (int step = 0; step < 400; ++step) {
-        const unsigned op = rng() % 10;
+        const unsigned op = rng() % 11;
         const std::uint64_t s = sessions[rng() % sessions.size()];
         const std::string ai = s <= sessions[1] ? "a" : "b";
         if (op < 3) {
@@ -329,6 +329,14 @@ void test_kept_state_is_a_fresh_load() {
         } else if (op == 8) {
             clock.advance(5 * 60000);
             (void)bus.tick();
+        } else if (op == 9) {
+            BridgeReceiveRequest req;
+            req.stream_name = "nexus/" + ai;
+            req.upstream_id = std::to_string(rng() % 60) + "-0";
+            req.sender_name = "outside";
+            req.subject = "s";
+            req.body = "b";
+            (void)bus.receive_bridge(req);
         } else {
             (void)bus.set_duty(ai, rng() % 3 == 0 ? Duty::Off : Duty::On, {}, {}, s);
         }
@@ -336,6 +344,7 @@ void test_kept_state_is_a_fresh_load() {
         if (!same_state(bus.snapshot(), fresh.snapshot())) ++mismatches;
     }
     check(mismatches == 0, "kept: the kept state is a fresh load after every step");
+    check(bus.snapshot().seen_upstream_ids->size() > 5, "kept: the walk took messages from the outside bus");
 }
 
 // Flipping any byte of a record's encoding that still decodes to a different encoding must make the record differ.

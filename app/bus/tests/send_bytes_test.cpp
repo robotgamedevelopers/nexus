@@ -207,6 +207,18 @@ void ids_in_an_older_meta_are_kept() {
     check(!duplicate(bus, "4-0") && duplicate(bus, "2-0") && duplicate(bus, "3-0"), "older meta: known after two commits");
     BusEngine again(store, clock, scanner, sink);
     check(duplicate(again, "2-0") && duplicate(again, "4-0") && !duplicate(again, "5-0"), "older meta: known after a restart");
+    // A commit that conflicts is made again from the store, and the id is recorded once.
+    store.inner.inject_conflict_once();
+    check(!duplicate(again, "6-0") && duplicate(again, "6-0"), "conflict: the id is recorded by the commit that lands");
+
+    // A bus still in one record: its ids move with it.
+    BusState legacy = again.snapshot();
+    MemoryStoreBackend single;
+    single.seed_legacy_blob(encode_state(legacy));
+    BusEngine moved(single, clock, scanner, sink);
+    check(moved.migrate_legacy().ok && single.load_keyed(snap).ok && snap.seen.count("1-0") == 1 && snap.seen.size() == 6,
+          "one record: every id has its own after the move");
+    check(duplicate(moved, "1-0") && duplicate(moved, "6-0") && !duplicate(moved, "7-0"), "one record: known after the move");
 }
 
 }  // namespace

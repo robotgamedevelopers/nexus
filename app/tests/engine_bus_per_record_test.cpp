@@ -595,8 +595,43 @@ void test_set_aside_notice_recipients() {
     eng.close();
 }
 
+// The ids of outside-bus messages in the real store: one record each, written with the message, known after a restart.
+void test_outside_ids_have_their_own_records() {
+    store::MemFs mem;
+    std::unique_ptr<store::Store> st;
+    CHECK(store::Store::open(mem, "bus_seen", store::OpenOptions{}, st).is_ok());
+    engine::A2StoreBusBackend backend(*st);
+    bus::ManualClock clock(1796000000000ULL);
+    bus::BuiltinSecretScanner scanner;
+    bus::NullWakeSink sink;
+    bus::BridgeReceiveRequest req;
+    req.stream_name = "nexus/emma";
+    req.sender_name = "outside";
+    req.subject = "Subject";
+    req.body = "Words.";
+    {
+        bus::BusEngine eng(backend, clock, scanner, sink);
+        CHECK(eng.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && eng.add_ai("emma").ok);
+        std::uint64_t e1 = 0;
+        CHECK(eng.open_session("emma", e1).ok);
+        for (const char* id : {"1-0", "2-0"}) {
+            req.upstream_id = id;
+            CHECK(eng.receive_bridge(req).status.ok);
+        }
+    }
+    CHECK(st->list("bus.seen").size() == 2 && st->list("bus.msg").size() == 2);
+    store::Record meta;
+    CHECK(st->get_into("bus.meta", "state", meta));
+    CHECK(std::string(meta.value.begin(), meta.value.end()).find("SEEN") == std::string::npos);
+    bus::BusEngine again(backend, clock, scanner, sink);
+    const auto rc = again.receive_bridge(req);
+    CHECK(rc.status.ok && rc.status_line.rfind("DUPLICATE", 0) == 0);
+    CHECK(st->list("bus.msg").size() == 2);
+}
+
 int main() {
     test_o1_per_record_writes_in_a2_store();
+    test_outside_ids_have_their_own_records();
     test_legacy_single_blob_atomic_migration();
     test_unified_engine_open_migrates_writable_and_readonly_legacy_stores();
     test_quarantine_survives_engine_reopen();

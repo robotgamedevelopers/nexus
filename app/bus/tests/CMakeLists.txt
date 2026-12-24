@@ -26,6 +26,14 @@ if(MSVC)
     target_compile_definitions(app_bus_prune_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
+# Swap row 3.1: the records in memory walked for app/bus/models/AppBusKept.tla (through AppBusKeptTrace.tla).
+add_executable(app_bus_kept_walk kept_walk.cpp)
+target_link_libraries(app_bus_kept_walk PRIVATE nexus_app_bus)
+target_compile_options(app_bus_kept_walk PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_kept_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 # Swap row 3.1: an idle bus writes nothing (store writes counted across 1,000 idle ticks, time an argument).
 add_executable(app_bus_idle_writes_test idle_writes_test.cpp)
 target_link_libraries(app_bus_idle_writes_test PRIVATE nexus_app_bus)

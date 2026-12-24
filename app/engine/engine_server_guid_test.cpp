@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 
 #if defined(_WIN32)
@@ -262,6 +263,17 @@ int main() {
     check(!e1.empty(), "home with an empty stored id opens");
     const std::string e2 = open_and_read_guid(dir_e, "", err);
     check(e2 == e1 && !e1.empty(), "minted id on an existing home is persisted and kept");
+
+    // The same home with ids of outside-bus messages in its meta, as written before bus.seen: each has its record after
+    // the open that rewrites the meta.
+    const std::string dir_s = (tmp / "s").string();
+    {
+        nexus::app::bus::BusState old;
+        old.seen_upstream_ids = std::set<std::string>{"1-0", "2-0"};
+        write_meta(dir_s, nexus::app::bus::encode_state(old));
+    }
+    check(!open_and_read_guid(dir_s, "", err).empty(), "home with outside ids in its meta opens");
+    check(open_raw_store(dir_s)->list("bus.seen").size() == 2, "each outside id in the old meta has its own record");
 
     // An unreadable bus meta (corrupt, then written by a newer build) is refused, never
     // minted over: driver sessions stay put, nothing is quarantined, the store's bytes are

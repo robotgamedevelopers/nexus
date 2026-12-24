@@ -194,13 +194,12 @@ void timers_through_mcp_arrive_as_turns() {
     rig.pump();
     CHECK(rig.driver.turns.size() == 3);
     if (rig.driver.turns.size() == 3) {
-        // One timer delivery for the missed times; bo's note in the turn after it.
+        // bo's note, overdue by now, first; then one timer delivery for the missed times.
+        CHECK(has(rig.driver.turns[1].prompt, "Note from bo") && !has(rig.driver.turns[1].prompt, "Timer from ada"));
         std::size_t timers = 0;
-        for (auto at = rig.driver.turns[1].prompt.find("Timer from ada"); at != std::string::npos;
-             at = rig.driver.turns[1].prompt.find("Timer from ada", at + 1)) ++timers;
+        for (auto at = rig.driver.turns[2].prompt.find("Timer from ada"); at != std::string::npos;
+             at = rig.driver.turns[2].prompt.find("Timer from ada", at + 1)) ++timers;
         CHECK(timers == 1);
-        CHECK(!has(rig.driver.turns[1].prompt, "Note from bo"));
-        CHECK(has(rig.driver.turns[2].prompt, "Note from bo"));
     }
 
     // Cancel by id stops the timer for good; a second cancel says it is not pending.
