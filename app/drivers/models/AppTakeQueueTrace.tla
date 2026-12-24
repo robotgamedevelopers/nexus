@@ -26,6 +26,9 @@ Step(r) ==
       [] r.op = "agent+" -> M!AgentStarts
       [] r.op = "agent-" -> M!AgentEnds
       [] r.op = "done"   -> M!Done
+      [] r.op = "error"  -> M!Error
+      [] r.op = "nologin" -> M!NoLogin
+      [] r.op = "signedin" -> M!SignedIn
       [] r.op = "exit"   -> M!Exit
       [] OTHER           -> FALSE
 

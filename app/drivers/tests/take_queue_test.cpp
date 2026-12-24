@@ -148,6 +148,45 @@ void test_joined_next_turn() {
     CHECK(!g.mgr->joins_next_take("1"));
 }
 
+// A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once.
+void test_a_failed_turn_gives_it_back() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    r.send("three");
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
+    CHECK(r.shown() == "P:one|P:two\n\nthree|");
+}
+
+// The driver goes with the turn: what may not have been read is said, in v1's words, and not sent again.
+void test_a_cut_turn_says_so() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    r.host.exit_all(1);
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().queue.empty());
+    CHECK(r.shown().find("N:1 message written into the turn may not have reached ada; send again what you still want "
+                         "it to have.|") != std::string::npos);
+    CHECK(r.count("two") == 1);
+}
+
+// The record that takes the prompts off the queue is the one that shows them: nothing between can lose them.
+void test_one_write_moves_them() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    r.mgr.reset();
+    CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
+    CHECK(r.snap().queue.empty());
+    CHECK(r.shown().find("P:two|") != std::string::npos);
+}
+
 // What one line cannot hold goes joined after it: nothing is lost, nothing refused.
 void test_a_join_past_the_line_limit() {
     Rig r;
@@ -180,9 +219,32 @@ void test_settings_say_nothing() {
     CHECK(r.snap().config.model == "sonnet" && r.snap().config.effort == "high");
 }
 
+// v1's driver tells a running Claude its model before the next turn's prompt (drivers/claude/src/driver.ts apply).
+// Expected to fail: v2's learns it only at its next start. Prints its line only at that one point.
+int running_claude_is_told() {
+    Rig r;
+    r.send("one");
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.mgr->set_model_or_effort("1", true, "opus").is_ok());
+    r.send("two");
+    CHECK(r.count("two") == 1 && r.host.spawned_specs().size() == 1);
+    if (r.count("\"set_model\"") == 0) {
+        std::printf("SESSION-SETTINGS running-claude V1-NOT-MET\n");
+        return 1;
+    }
+    std::printf("a running Claude is told its model: take this case's expected failure off\n");
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--running-claude") return running_claude_is_told();
+    if (argc != 1) return 2;
+    test_a_failed_turn_gives_it_back();
+    test_a_cut_turn_says_so();
+    test_one_write_moves_them();
     test_written_into_the_turn();
     test_given_back_is_shown_once();
     test_joined_next_turn();

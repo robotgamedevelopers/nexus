@@ -11,6 +11,10 @@
 //
 // It stops nothing by a way of its own: the stop is stop_open_turn. The join flag is in memory only, as in v1: a crash
 // leaves the prompts queued, one a turn.
+//
+// What was written into a turn and not taken in is the next turn's when that one ends or fails (give_back_failed_turn),
+// and is cut with it, and said, when the driver goes (say_cut_with_turn): it may have been read, so it is never sent
+// again by itself.
 #include "sessions.h"
 
 #include <algorithm>
@@ -99,25 +103,19 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
 
 Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join,
                                              std::uint64_t now_ms, bool& written) {
-    written = false;
     std::string text;
     const std::size_t parts = join_persons_prompts(rt, join, text);
-    auto previous = rt.snap.queue;
-    // Out of the queue first, so that steer_open_turn's one write of the record holds it nowhere twice.
-    rt.snap.queue.erase(rt.snap.queue.begin(), rt.snap.queue.begin() + static_cast<std::ptrdiff_t>(parts));
     const std::uint64_t steer_id = rt.next_steer_id;
     const std::uint64_t turn = rt.snap.open_turn;
     const bool was_peer = rt.snap.open_turn_is_peer;
-    Status ss = steer_open_turn(session_id, text, /*person=*/true, nullptr, now_ms);
+    const Status ss = steer_open_turn(session_id, text, /*person=*/true, nullptr, now_ms);
     // A failure after the line went out (the record would not store) has still given the prompts to the harness.
     written = rt.adapter->in_flight_steers().count(steer_id) != 0;
-    if (!written) {
-        rt.snap.queue = std::move(previous);
-        const Status ps = persist_session(rt.snap);
-        return ps.is_ok() ? ss : ps;
-    }
-    // The person's entry goes after every word of the reply so far. A turn another AI's message opened was cut there
-    // already, as the steer went out (push_pending_steers).
+    if (!written) return ss;
+    // They leave the queue and get their entry in one write of the record: a crash before it leaves them queued, never
+    // in neither place. The entry goes after every word of the reply so far; a turn another AI's message opened was cut
+    // there already, as the steer went out (push_pending_steers).
+    rt.snap.queue.erase(rt.snap.queue.begin(), rt.snap.queue.begin() + static_cast<std::ptrdiff_t>(parts));
     if (!was_peer) {
         const auto before = rt.snap.transcript.size();
         seal_growing_internal(rt, true);
@@ -128,8 +126,42 @@ Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& ses
     rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn,
                                                                  scrub_text(text), false});
     rt.take.steered.push_back({steer_id, std::move(text)});
-    const Status ps = persist_session(rt.snap);
-    return ss.is_ok() ? ps : ss;
+    return persist_session(rt.snap);
+}
+
+std::vector<std::string> DriverSessionManager::untaken_of_turn(Runtime& rt) const {
+    std::vector<std::string> out;
+    const auto& delivered = rt.adapter->delivered_steers();
+    for (auto& s : rt.take.steered) {
+        if (std::find(delivered.begin(), delivered.end(), s.steer_id) == delivered.end()) out.push_back(std::move(s.text));
+    }
+    rt.take.steered.clear();
+    return out;
+}
+
+void DriverSessionManager::give_back_failed_turn(Runtime& rt) {
+    auto texts = untaken_of_turn(rt);
+    for (auto it = texts.rbegin(); it != texts.rend(); ++it) {
+        rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{*it, false, false});
+    }
+    for (auto& text : texts) rt.take.returned.push_back(std::move(text));
+}
+
+void DriverSessionManager::say_cut_with_turn(Runtime& rt) {
+    if (rt.snap.open_turn == 0) return;
+    const std::size_t lost = untaken_of_turn(rt).size();
+    if (lost == 0) return;
+    // v1's words (src/server/supervisor.cpp cutWritten).
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+        SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn,
+        std::to_string(lost) + (lost == 1 ? " message" : " messages") + " written into the turn may not have reached " +
+            rt.snap.config.ai_name + "; send again what you still want it to have."});
+}
+
+void DriverSessionManager::settle_take(Runtime& rt) {
+    if (std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), is_persons)) return;
+    rt.take.join_next = false;
+    rt.take.returned.clear();
 }
 
 void DriverSessionManager::before_queued_open(Runtime& rt) {
@@ -168,9 +200,7 @@ void DriverSessionManager::before_queued_open(Runtime& rt) {
 void DriverSessionManager::after_queued_open(Runtime& rt, bool opened) {
     if (rt.take.entry_shown && opened && !rt.take.returned.empty()) rt.take.returned.pop_front();
     rt.take.entry_shown = false;
-    if (opened && rt.take.join_next) {
-        rt.take.join_next = std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), is_persons);
-    }
+    if (opened) settle_take(rt);
 }
 
 } // namespace nexus::app::drivers

@@ -553,7 +553,11 @@ private:
     // session_actions.cpp
     void apply_session_action_results();
     bool take_queue_on_empty_enter(bool command_key);
-    std::set<std::uint64_t> session_action_commands_;   // sent, their results not read yet
+    struct SentAction {
+        std::uint64_t session_id;
+        std::string command;
+    };
+    std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
     bool dispatch_view_capability(
         const std::string& cap,

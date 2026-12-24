@@ -13,7 +13,7 @@
        stops nothing;
      - otherwise the person's next turn is all of theirs joined (join), and the
        turn is stopped, once, only when no child agent runs.
-   At the turn's end what was written into it was taken in, or is first in the
+   At the turn's end or failure what was written into it was taken in, or is first in the
    queue again (back), and then opens a turn of its own before the joined one.
    The person's stop (Slate) drops theirs and the join, and holds the peers'
    until the person prompts.
@@ -25,11 +25,12 @@
      drop        the empty Enter discards the queue
      single      the turn after it takes one prompt, not all of them
      stopagents  it stops the turn whatever runs (v1's code of 2026-11-30)
-     keepjoin    the person's stop leaves the join set *)
+     keepjoin    the person's stop leaves the join set
+     lose        what a failed turn did not take in is not given back *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Prompts, MaxExits, MaxAgents, Fault
-ASSUME Fault \in {"none", "drop", "single", "stopagents", "keepjoin"}
+ASSUME Fault \in {"none", "drop", "single", "stopagents", "keepjoin", "lose"}
 
 VARIABLES s,        \* phase, turn (ids), q (entries), join, held, slated, agents, steers, into, exits
           ids,      \* ids handed out
@@ -83,7 +84,7 @@ Open(x, i) == /\ s' = Opened([x EXCEPT !.held = FALSE], <<i>>, x.q)
 
 \* The person's prompt: a turn now if none is open and nothing waits, or if it ends a stop; else behind the queue (or,
 \* ending a stop whose turn has not ended, first of all).
-Send == /\ ids < Prompts /\ ids' = ids + 1 /\ mine' = mine \cup {ids + 1}
+Send == /\ ids < Prompts /\ s.phase # "signin" /\ ids' = ids + 1 /\ mine' = mine \cup {ids + 1}
         /\ LET i == ids + 1
                up == IF s.phase = "down" THEN [s EXCEPT !.phase = "idle"] ELSE s
            IN CASE up.phase = "idle" /\ (up.held \/ up.q = <<>>) -> Open(up, i)
@@ -94,7 +95,7 @@ Send == /\ ids < Prompts /\ ids' = ids + 1 /\ mine' = mine \cup {ids + 1}
         /\ UNCHANGED <<dropped, killed>>
 
 \* Another AI's prompt (never to a down driver with nothing queued: the bus holds that).
-Peer == /\ ids < Prompts /\ (s.phase # "down" \/ s.q # <<>>)
+Peer == /\ ids < Prompts /\ (s.phase \notin {"down", "signin"} \/ s.q # <<>>)
         /\ ids' = ids + 1
         /\ LET i == ids + 1 IN
            IF s.phase = "idle" /\ ~s.held /\ s.q = <<>>
@@ -153,12 +154,29 @@ Exit == /\ s.phase \in {"working", "stopping"} /\ s.exits < MaxExits
                           !.exits = @ + 1]
         /\ UNCHANGED <<ids, mine, dropped, written, killed, asked, split>>
 
-Next == Send \/ Peer \/ Take \/ Slate \/ AgentStarts \/ AgentEnds \/ Done \/ Exit
+\* The turn fails: what was written into it and not known taken in goes back, unless the person stopped it. With no
+\* login (`next` "signin") nothing opens until the person has signed in.
+Fail(next) ==
+    /\ s.phase \in {"working", "stopping"}
+    /\ LET gone == Range(Flat(s.into))
+           back == [i \in 1..Len(s.into) |-> [ids |-> s.into[i], peer |-> FALSE, back |-> TRUE]]
+           kept == IF s.slated \/ Fault = "lose" THEN <<>> ELSE back
+       IN /\ dropped' = IF s.slated THEN dropped \cup gone ELSE dropped
+          /\ Drain([s EXCEPT !.phase = next, !.turn = <<>>, !.into = <<>>, !.slated = FALSE, !.q = kept \o @],
+                   SelectSeq(written, LAMBDA i : i \notin gone), asked)
+    /\ UNCHANGED <<ids, mine, killed>>
+Error == Fail("idle")
+NoLogin == Fail("signin")
+SignedIn == /\ s.phase = "signin"
+            /\ Drain([s EXCEPT !.phase = "idle"], written, asked)
+            /\ UNCHANGED <<ids, mine, dropped, killed>>
+
+Next == Send \/ Peer \/ Take \/ Slate \/ AgentStarts \/ AgentEnds \/ Done \/ Error \/ NoLogin \/ SignedIn \/ Exit
 
 Spec == Init /\ [][Next]_vars
 
 ----------------------------------------------------------------------------
-TypeOK == /\ s.phase \in {"idle", "working", "stopping", "down"}
+TypeOK == /\ s.phase \in {"idle", "working", "stopping", "down", "signin"}
           /\ s.join \in BOOLEAN /\ s.held \in BOOLEAN /\ s.agents \in 0..MaxAgents /\ s.exits \in 0..MaxExits
           /\ ids \in 0..Prompts /\ mine \subseteq 1..Prompts
 

@@ -290,8 +290,8 @@ public:
     // Whether the person's queued prompts open their next turn joined, as one.
     bool joins_next_take(const std::string& session_id) const;
 
-    // The session's model (or its effort) becomes `text` from its next turn on, said nowhere; empty is the harness's
-    // default (session_settings.cpp).
+    // The session's model (or its effort) becomes `text`, said nowhere; empty is the harness's default
+    // (session_settings.cpp, which says what of it a running driver learns today).
     Status set_model_or_effort(const std::string& session_id, bool model, std::string_view text);
 
     // Requests an automated wake (`resetAt` recovery or background subagent wake); blocked while held!
@@ -437,6 +437,11 @@ private:
     std::size_t join_persons_prompts(const Runtime& rt, std::string_view join, std::string& out) const;
     Status queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join, std::uint64_t now_ms,
                            bool& written);
+    // What the open turn was given by an empty Enter and the harness did not say it took in; forgotten here.
+    std::vector<std::string> untaken_of_turn(Runtime& rt) const;
+    void give_back_failed_turn(Runtime& rt);    // before the turn's steers are cleared
+    void say_cut_with_turn(Runtime& rt);        // before a dead driver's adapter is replaced
+    void settle_take(Runtime& rt);              // with nothing of the person's queued, nothing is joined later
     void before_queued_open(Runtime& rt);
     void after_queued_open(Runtime& rt, bool opened);
     bool reap_failed_codex_boot(Runtime& rt);
