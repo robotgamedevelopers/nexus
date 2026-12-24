@@ -250,7 +250,8 @@ struct Rehearsal {
                    R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
         write_file(state / "nexus-config" / "ais.json", R"({"version":2,"ais":[{"name":")" + me +
                                                             R"(","accounts":["fixture"],"admin":false},)"
-                                                            R"({"name":"bo-rehearses","accounts":["fixture"],"admin":false}]})");
+                                                            R"({"name":"bo-rehearses","accounts":["fixture"],"admin":false},)"
+                                                            R"({"name":"ada-rehearses","accounts":["fixture"],"admin":true}]})");
         const fs::path keys = base / "home" / ".ssh";
         machine.make_key(keys / "nexus-ai-login" / (me + "-pq"));
         machine.make_key(keys / "nexus-ai-login" / "bo-rehearses-pq");
