@@ -3833,7 +3833,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
             CHECK(words != std::string::npos && image != std::string::npos && words < image);
             CHECK(line.find(R"("media_type":"image/png","type":"base64"},"type":"image"}])") != std::string::npos);
         }
-        for (const std::string plain : {std::string("hello"), "see incoming/" + hex24 + "/gone.png"}) {
+        for (const std::string& plain : {std::string("hello"), "see incoming/" + hex24 + "/gone.png"}) {
             CHECK(claude.encode_turn_start(3, 2, "sid", plain, "", "").find("\"content\":\"" + plain + "\"") != std::string::npos);
         }
     }
