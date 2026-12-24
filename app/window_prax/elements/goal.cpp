@@ -263,6 +263,7 @@ void GoalBox::declare(Frame& f, PrLayoutNode parent, PrLayoutNode area, bool flu
         record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(f.tree, &face);
     });
     if (s.ink) f.set_ink(text, *s.ink);
+    untouched(text);   // a kit label takes the pointer unless told not to, whatever holds it
     f.remember("active-goal", hugged, fitted.shown);
 }
 

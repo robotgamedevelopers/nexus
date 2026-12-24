@@ -179,11 +179,6 @@ void run(const char* repo_root) {
                 require(draft().text.empty(), "all selected and deleted");
             };
             p.type("abc");
-            p.press('z', kCommand);
-            require(draft().text.empty(), "undone");
-            p.press('z', kForce);
-            is("abc", "and done again");
-            p.type("abc");
             p.press(kEnter, ci::mod::shift);
             p.type("def");
             p.press(kUp);
@@ -209,6 +204,11 @@ void run(const char* repo_root) {
             p.press(kLeft);
             p.press(kEnter, kOption);
             is("ab\ncd", "Option-Return breaks the line");
+            p.type("/help");
+            p.press(kEnter);
+            require(desk.shell().help_open() && draft().text.empty(), "/help opens its sheet and leaves the prompt");
+            desk.shell().set_help(false);
+            desk.render_once();
         }
 #endif
 

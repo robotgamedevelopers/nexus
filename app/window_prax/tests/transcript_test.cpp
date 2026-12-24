@@ -838,20 +838,34 @@ void a_goal_stands_over_the_conversation() {
     check(near(goal.at.top, top, 1.0f), "it stands where it did over a conversation taller than its page: " +
                                             std::to_string(top) + " then " + std::to_string(goal.at.top));
     // It takes no pointer: a wheel turned over it scrolls the conversation under it.
-    core::interface::Input wheel;
-    wheel.kind = core::interface::InputKind::scroll;
-    wheel.x = 500;
-    wheel.y = (goal.at.top + goal.at.bottom) / 2;
-    wheel.dy = 120;
-    const float last = need("entry 59").at.top;
-    if (!r.window.offer(wheel)) r.window.push(wheel);
-    r.frames(60);
-    check(need("entry 59").at.top > last + 60, "a wheel over the goal scrolls the conversation");
+    const auto turned = [&](float x, float y, float dy) {
+        core::interface::Input wheel;
+        wheel.kind = core::interface::InputKind::scroll;
+        wheel.x = x;
+        wheel.y = y;
+        wheel.dy = dy;
+        const float was = need("entry 57").at.top;
+        if (!r.window.offer(wheel)) r.window.push(wheel);
+        r.frames(60);
+        return need("entry 57").at.top - was;
+    };
+    const float middle = (goal.at.top + goal.at.bottom) / 2, beside = turned(200, 400, 60), over = turned(500, middle, 60),
+                edge = turned(goal.at.left + 6, middle, 60);
+    check(beside > 30 && near(over, beside, 1.0f) && near(edge, beside, 1.0f),
+          "a wheel over the goal scrolls the conversation as one beside it: " + std::to_string(beside) + ", on its words " +
+              std::to_string(over) + ", on its edge " + std::to_string(edge));
     // Its light moves while the AI rests, and stands still where the settings hold it.
-    check(r.window.wants_frame(r.time), "the outline breathes");
+    // Prax's compositor asks for a frame until its last tree has been drawn.
+    const auto asks = [&] {
+        Pixels pixels;
+        std::string error;
+        r.frames(120);
+        check(r.window.render(pixels, error), "drawn: " + error);
+        return r.window.wants_frame(r.time);
+    };
+    check(asks(), "the outline breathes");
     r.set_layer(R"({"transcript_style":{"idle_animations":false}})");
-    r.frames(60);
-    check(!r.window.wants_frame(r.time), "and asks for no frame when nothing may move");
+    check(!asks(), "and asks for no frame when nothing may move");
     // As bold as ui_style says, whatever a card's strong words are.
     r.set_layer(R"({"ui_style":{"bold_weight":500},"message_card":{"email_weight":400}})");
     check(need("Keep the build green").weight == 500, "its weight is ui_style.bold_weight");

@@ -149,8 +149,10 @@ void test_desktop_slash_command_suite(const char* repo_root) {
             input.key_sym = 13;
             desktop.window().route_input(input);
         }
-        require(desktop.shell().help_open() && desktop.shell().draft_for_session(alpha_id).text.empty(),
-                "/help opens its sheet and leaves the prompt");
+        // The sheet itself is the Prax window's (engine_desktop_composer_test.cpp).
+        require(desktop.shell().draft_for_session(alpha_id).text.empty() &&
+                    desktop.window_sync()->pending_command_count() == 0,
+                "/help runs in the window: it leaves the prompt, and nothing is sent");
         desktop.shell().set_help(false);
 
         const auto* after_slash = server.drivers().session(alpha_sid);

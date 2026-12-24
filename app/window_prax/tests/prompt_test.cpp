@@ -11,6 +11,7 @@
 #include "prax_window.h"
 #include "prompt_quotes.h"
 #include "quote_text.h"
+#include "scanner_glow.h"
 #include "starlark.h"
 
 #include "core/interface/interface.h"
@@ -298,13 +299,13 @@ void the_selection_and_the_caret() {
     check(r.drafts.held[8].caret == 3 && r.drafts.held[8].anchor == 3, "the window has the caret that is drawn: " + std::to_string(r.drafts.held[8].caret));
 }
 
-void undo_and_redo() {
+// v1.0.80 gave its prompt no history to undo from: Command-Z leaves the draft as it is.
+void there_is_no_undo() {
     Rig r;
     r.type("abc");
     r.key('z', ci::mod::super);
-    check(r.draft().text.empty(), "undone: " + r.draft().text);
     r.key('z', ci::mod::super | ci::mod::shift);
-    check(r.draft().text == "abc", "and done again: " + r.draft().text);
+    check(r.draft().text == "abc", "Command-Z changes nothing: " + r.draft().text);
 }
 
 // The keys the text has no use for are the window's: a session closed, a new one, a page up.
@@ -393,6 +394,42 @@ void markdown_takes_its_faces() {
           std::to_string(inside) + " " + std::to_string(plain.box("prompt.caret").x));
     r.key(kEnd);
     check(r.near(r.box("prompt.caret").x, hidden), "out again, hidden again");
+}
+
+// The caret's light is the working light's of the same session, half a cycle off: it goes by the time since the AI began,
+// not by the window's own. The caret is white with no whiter core, so its colour says its light.
+void the_caret_goes_by_the_lights_clock() {
+    constexpr double kDim = 0.09, kFloor = 0.12, kCycle = 1.5;
+    const auto cursor = [](const char* look) {
+        return std::string(",\"cursor\":{\"session\":\"7\",\"look\":\"") + look + "\",\"agents\":1,\"nudges\":0,\"others\":[]}";
+    };
+    Rig r;
+    r.layer = R"({"prompt_style":{"caret_ink":"#ffffff"},"ui_style":{"scanner_core":0,"scanner_dim_gain":0.09}})";
+    r.extra = cursor("grey");
+    r.look();
+    r.frames(40);
+    const double began = r.time + 1.0 / 60;   // the first frame that has it at work
+    r.extra = cursor("pulse");
+    r.look();
+    const window::MotionCurve curve{{0, 0}, {0.5, 1}, {1, 0}};
+    const window::PipPulse pulse{&curve, kCycle, kFloor, window::Motion::Ease};
+    double apart = 0;
+    for (const int frames : {7, 20, 20, 20, 90}) {
+        r.frames(frames);
+        Pixels pixels;
+        std::string error;
+        check(r.window.render(pixels, error), "drawn: " + error);
+        const auto caret = r.box("prompt.caret");
+        const auto x = static_cast<std::size_t>(caret.x + caret.w / 2), y = static_cast<std::size_t>(caret.y + caret.h / 2);
+        const double coded = pixels.rgba[4 * (y * pixels.width_px + x)] / 255.0;
+        const double linear = coded <= 0.04045 ? coded / 12.92 : std::pow((coded + 0.055) / 1.055, 2.4);
+        const double light = std::sqrt(std::max(0.0, (linear - kDim) / (1 - kDim)));
+        const double want = pulse.opposite(r.time - began);
+        check(std::abs(light - want) < 0.03, "the caret's light " + std::to_string(light) + ", half a cycle from the working light's " +
+                                                 std::to_string(want));
+        apart = std::max(apart, std::abs(want - pulse.opposite(r.time)));
+    }
+    check(apart > 0.2, "the window's own clock would have shown another: " + std::to_string(apart));
 }
 
 void the_margins_place_the_caret() {
@@ -513,8 +550,9 @@ int main(int argc, char** argv) {
         a_long_paste_is_cut();
         a_paste_is_cut_and_not_the_draft();
         the_selection_and_the_caret();
-        undo_and_redo();
+        there_is_no_undo();
         the_windows_keys_pass();
+        the_caret_goes_by_the_lights_clock();
         the_pointer_selects();
         a_quote_is_one_unit();
         markdown_takes_its_faces();
