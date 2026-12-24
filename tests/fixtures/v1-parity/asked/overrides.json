@@ -7,7 +7,6 @@
       "answers": [
         {
           "index": 3,
-          "isError": true,
           "text": "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session"
         }
       ]
