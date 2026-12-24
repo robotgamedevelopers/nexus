@@ -1126,6 +1126,88 @@ void test_concurrent_queued_fifo() {
           "FIFO same timestamp ordered by committed sequence");
 }
 
+// Negative control for "FIFO newer batch waits behind pending delivery" (AppBus.tla Mode "dispatchbehind"): with
+// the guard off, the same steps take a second batch while the first is unconfirmed, so the FIFO check above is not
+// vacuous.
+void test_fifo_dispatch_behind_fault() {
+    std::printf("-- fifo_dispatch_behind_fault\n");
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    bus.set_fault_for_test(BusFault::DispatchBehind);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "FIFO fault init");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "FIFO fault roster");
+    std::uint64_t from = 0, to = 0;
+    check(bus.open_session("emma", from).ok && bus.open_session("rowan", to).ok, "FIFO fault sessions");
+    const auto send = [&](const char* body) {
+        return bus.send(SendRequest{from, {}, "rowan." + std::to_string(to), "fifo", body, {}, {}});
+    };
+    check(send("first").status.ok, "FIFO fault first queued");
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    check(bus.dispatch_session(to).attempted_messages == 1, "FIFO fault first awaiting confirmation");
+    check(send("second").status.ok, "FIFO fault second queued");
+    check(bus.dispatch_session(to).attempted_messages == 1 && sink.delivered.size() == 2,
+          "fault witness: without the guard, a second batch is taken behind the unconfirmed one");
+}
+
+// A message set aside while taken and unconfirmed comes back pending: it stays set aside while its session holds an
+// unconfirmed batch, and rejoins at a load after that batch is confirmed (AppBus Revive, OneUnconfirmedBatch; Mode
+// "revivebehind" is the model's reversed witness). The hazard: a rollback build sets aside a taken batch and
+// dispatches new mail, and the newer build then revives the old batch beside the new one.
+void test_revive_waits_behind_unconfirmed() {
+    std::printf("-- revive_waits_behind_unconfirmed\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusOptions lax_opts;
+    lax_opts.strict_quarantine = false;
+    BusEngine bus(store, clock, scanner, sink, lax_opts);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "revive wait: init home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "revive wait: roster");
+    std::uint64_t from = 0, to = 0;
+    check(bus.open_session("emma", from).ok && bus.open_session("rowan", to).ok, "revive wait: sessions");
+    check(bus.send(SendRequest{from, {}, "rowan." + std::to_string(to), "fifo", "new mail", {}, {}}).status.ok,
+          "revive wait: new mail queued");
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    check(bus.dispatch_session(to).attempted_messages == 1 && !sink.delivered.empty(),
+          "revive wait: new mail taken, awaiting confirmation");
+    if (sink.delivered.empty()) return;
+    const std::uint64_t attempt = sink.delivered.front().expected_attempt;
+
+    // The old batch's record, set aside while it was taken and unconfirmed, readable again by this build.
+    BusMessage old;
+    old.seq = 50;
+    old.id = "old-batch";
+    old.from_ai = "emma";
+    old.to_ai = "rowan";
+    old.subject = "old";
+    old.body = "taken before the rollback";
+    old.to_session = to;
+    old.origin_session = to;
+    old.stage = MessageStage::TakenPending;
+    old.attempt = attempt + 100;
+    plant_record(store, "quarantine", "msg/old-batch", encode_message(old));
+    const auto has = [](const BusState& st, const char* id) {
+        return std::any_of(st.messages.begin(), st.messages.end(), [&](const BusMessage& m) { return m.id == id; });
+    };
+    {
+        BusEngine reload(store, clock, scanner, sink, lax_opts);
+        const BusState st = reload.snapshot();
+        check(!has(st, "old-batch") && st.quarantined.size() == 1 && st.quarantined.front().key == "old-batch",
+              "revive wait: the old taken batch stays set aside behind the session's unconfirmed batch");
+    }
+    check(bus.confirm_vendor_turn(to, attempt, "vt-new").ok, "revive wait: new mail confirmed");
+    {
+        BusEngine reload(store, clock, scanner, sink, lax_opts);
+        const BusState st = reload.snapshot();
+        check(has(st, "old-batch") && st.quarantined.empty(),
+              "revive wait: once the session's batch is confirmed, the old batch rejoins");
+    }
+}
+
 void test_reconcile_and_wake_failures() {
     std::printf("-- reconcile_and_wake_failures\n");
     MemoryStoreBackend store;
@@ -1708,6 +1790,74 @@ void test_board_cas_and_concurrency(bool legacy) {
     check(bus.board("emma", true).find("[taken by ") != std::string::npos, "taken note visible in board all");
 }
 
+
+// The return summary names at most 20 waiting and 20 sent messages, and says how many more there are (v1:
+// src/sync/ledger.cpp:258-259 "- and N more"); it never cuts a list silently.
+void test_return_summary_says_how_many_more() {
+    std::printf("-- return_summary_says_how_many_more\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "more: init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "more: add AIs");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok && bus.open_session("rowan", r1, {}, "local", true).ok,
+          "more: open sessions");
+    // rowan replies once, so its later return summary is not suppressed as a fresh session's.
+    check(bus.send(SendRequest{e1, {}, "rowan", "hello", "hi", {}, {}}).status.ok, "more: first mail");
+    check(bus.dispatch_session(r1).delivered_messages == 1, "more: first mail delivered");
+
+    check(bus.set_duty("rowan", Duty::Off, "+2h", "away", r1).ok, "more: rowan off duty");
+    check(bus.set_duty("emma", Duty::Off, "+2h", "away", e1).ok, "more: emma off duty");
+    for (int i = 0; i < 25; ++i) {
+        clock.advance(1000);
+        check(bus.send(SendRequest{e1, {}, "rowan", "to-rowan-" + std::to_string(i), "body", {}, {}}).status.ok,
+              "more: emma's mail held");
+        check(bus.send(SendRequest{r1, {}, "emma", "to-emma-" + std::to_string(i), "body", {}, {}}).status.ok,
+              "more: rowan's mail held");
+    }
+    std::string summary;
+    check(bus.set_duty("rowan", Duty::Available, {}, {}, r1, &summary).ok, "more: rowan back");
+    const auto count = [&](const std::string& needle) {
+        std::size_t n = 0;
+        for (std::size_t at = summary.find(needle); at != std::string::npos; at = summary.find(needle, at + 1)) ++n;
+        return n;
+    };
+    check(count("- and 5 more") == 1, "more: the waiting list says 5 more");
+    check(count("- 5 older, not named here") == 1, "more: the sent list counts its 5 oldest");
+    check(count(": to-rowan-") == 20 && count(": to-emma-") == 20, "more: 20 named in each list");
+    check(summary.find(": to-emma-24") != std::string::npos && summary.find(": to-emma-4\n") == std::string::npos &&
+              summary.find(": to-emma-5") != std::string::npos,
+          "more: the sent list names the newest 20, as v1 names the newest");
+}
+
+// A message is bounded as v1.0.80 bounds it (drivers/rpc/nexus_rpc/bus_tool.py:253): subject at most 4096
+// characters (not bytes), body at most 1 MiB of UTF-8, and an empty body is a message.
+void test_send_bounds_are_v1s() {
+    std::printf("-- send_bounds_are_v1s\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "bounds: init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "bounds: add AIs");
+    std::uint64_t e1 = 0;
+    check(bus.open_session("emma", e1).ok, "bounds: open session");
+    std::string e4096;
+    for (int i = 0; i < 4096; ++i) e4096 += "\xc3\xa9";  // 4096 characters, 8192 bytes
+    check(bus.send(SendRequest{e1, {}, "rowan", e4096, "b", {}, {}}).status.ok, "bounds: 4096-character subject sent");
+    check(bus.send(SendRequest{e1, {}, "rowan", e4096 + "a", "b", {}, {}}).status.code == "bad_subject",
+          "bounds: 4097-character subject refused");
+    check(bus.send(SendRequest{e1, {}, "rowan", "s", std::string(1048576, 'b'), {}, {}}).status.ok,
+          "bounds: 1 MiB body sent");
+    check(bus.send(SendRequest{e1, {}, "rowan", "s", std::string(1048575, 'b') + "\xc3\xa9", {}, {}}).status.code ==
+              "body_too_long",
+          "bounds: 1 MiB plus one byte refused, counted in bytes");
+    check(bus.send(SendRequest{e1, {}, "rowan", "s", "", {}, {}}).status.ok, "bounds: empty body sent");
+}
 
 // Row 3.9: the only count limit in nexus is 1,024 child agents. One AI keeps any number of open board notes and
 // pending one-shot wakes; v1.0.80 refused the 51st of each (src/sync/notes.cpp kMaxOpenPerAuthor), v1 main removed it.
@@ -2445,6 +2595,8 @@ int main() {
     test_archive_during_delivery();
     test_copied_bus_restart();
     test_concurrent_queued_fifo();
+    test_fifo_dispatch_behind_fault();
+    test_revive_waits_behind_unconfirmed();
     test_reconcile_and_wake_failures();
     test_scheduled_list_by_due_time();
     test_wake_schedule_bounds();
@@ -2455,6 +2607,8 @@ int main() {
     test_newest_open_notes();
     test_board_cas_and_concurrency(false);
     test_board_cas_and_concurrency(true);
+    test_return_summary_says_how_many_more();
+    test_send_bounds_are_v1s();
     test_no_per_ai_note_or_wake_cap();
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();

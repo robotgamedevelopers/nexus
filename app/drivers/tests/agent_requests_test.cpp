@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <set>
 #include <string>
@@ -648,7 +649,11 @@ void enqueue_lines(MockProcessHost& host, std::string_view text) {
 void test_session_grok_and_antigravity() {
     for (const Harness h : {Harness::Grok, Harness::Antigravity}) {
         Rig r;
-        r.add("acp", h, h == Harness::Grok ? "/srv/fixture-grok" : "/srv/fixture-agy");
+        // A directory of its own: a Grok or Antigravity start writes its profiles or room there (row 1.16, rooms.h).
+        const auto home = std::filesystem::absolute(h == Harness::Grok ? "agent-requests-grok" : "agent-requests-agy");
+        std::error_code ec;
+        std::filesystem::remove_all(home, ec);
+        r.add("acp", h, home.string().c_str());
         CHECK(r.mgr->submit_prompt("acp", "hello").is_ok());
         CHECK(r.mgr->poll_session("acp", 0, 1000).is_ok());
         const JsonValue open_id = r.id_of("session/new");
@@ -773,11 +778,21 @@ void test_session_claude() {
     CHECK(r.mgr->feed_raw_chunk("cl", reader, chunk, 1000).is_ok());
     CHECK(r.mgr->session("cl")->open_turn == 1);
     std::vector<JsonValue> answers;
+    std::vector<std::string> guard_answers;
     for (const auto& w : r.written) {
         JsonValue v;
-        if (parse_json(w, v).is_ok() && v.get_str("type") == std::string("control_response")) answers.push_back(v);
+        if (!parse_json(w, v).is_ok() || v.get_str("type") != std::string("control_response")) continue;
+        if (v.get("response")->get_str("request_id") == std::string("h1")) {
+            guard_answers.push_back(w);
+        } else {
+            answers.push_back(v);
+        }
     }
-    CHECK(answers.size() == 3);  // r1, r2, r3; the hook_callback is the guards' to answer
+    // r1, r2, r3 are this handler's; the hook_callback is the guards' (hook_calls.h), which with no judge here refuse it
+    // at once, fail closed: one answer, theirs, never this handler's.
+    CHECK(answers.size() == 3);
+    CHECK(guard_answers.size() == 1 && guard_answers[0] == claude_hook_answer_line("h1", std::string("unjudged")));
+    if (answers.size() != 3) return;
     CHECK(answers[0].get("response")->get_str("request_id") == std::string("r1"));
     // A walled Claude has its permission bypass (claude_turn_flags engine_wall): v1's allow, with the input as it came.
     CHECK(*answers[0].get("response")->get("response") ==

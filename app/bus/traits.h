@@ -138,6 +138,11 @@ public:
     // Optional keyed per-record transactional interface (bus.meta, bus.msg, bus.wake, bus.board).
     virtual bool supports_keyed() const { return false; }
     virtual bool peek_keyed_version(std::uint64_t& /*out_version*/) const { return false; }
+    // A count that moves whenever something other than a bus commit writes a bus record without bus.meta (an
+    // import, a repair, a test planting a record): the meta version alone cannot show such a write, so a kept
+    // decoded state is the store's only while this count is also unchanged. Read it before a load. A backend
+    // whose every bus write goes through commit_keyed (which moves the meta version) keeps 0.
+    virtual std::uint64_t outside_generation() const { return 0; }
     virtual Status load_keyed(KeyedSnapshot& /*out*/) {
         return Status::Refused("unsupported", "keyed store backend not supported", "use legacy blob backend");
     }
@@ -150,6 +155,13 @@ public:
     // "unsupported", and the caller reads the whole snapshot instead.
     virtual Status load_keyed_message(const std::string& /*message_id*/, KeyedSnapshot& /*out*/) {
         return Status::Refused("unsupported", "keyed point reads not supported", "load the whole snapshot");
+    }
+    // commit_keyed that also says the meta version the commit made, so the bus can keep what it wrote decoded
+    // (swap row 3.1). 0 means not known: the bus then reads the store again next time.
+    virtual Status commit_keyed_versioned(std::uint64_t expected_meta_version, const KeyedDelta& delta,
+                                          std::uint64_t& new_meta_version) {
+        new_meta_version = 0;
+        return commit_keyed(expected_meta_version, delta);
     }
 };
 
@@ -224,6 +236,24 @@ public:
 
     Status commit_keyed(std::uint64_t expected_meta_version, const KeyedDelta& delta) override {
         std::lock_guard<std::mutex> lock(mu_);
+        return commit_keyed_locked(expected_meta_version, delta);
+    }
+
+    Status commit_keyed_versioned(std::uint64_t expected_meta_version, const KeyedDelta& delta,
+                                  std::uint64_t& new_meta_version) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        const Status s = commit_keyed_locked(expected_meta_version, delta);
+        new_meta_version = s.ok ? meta_version_ : 0;
+        return s;
+    }
+
+    void inject_conflict_once() {
+        std::lock_guard<std::mutex> lock(mu_);
+        conflict_once_ = true;
+    }
+
+private:
+    Status commit_keyed_locked(std::uint64_t expected_meta_version, const KeyedDelta& delta) {
         if (conflict_once_) {
             conflict_once_ = false;
             return Status::Refused("cas_conflict", "store version conflicted during commit", "reload and retry");
@@ -255,11 +285,7 @@ public:
         return Status::Ok();
     }
 
-    void inject_conflict_once() {
-        std::lock_guard<std::mutex> lock(mu_);
-        conflict_once_ = true;
-    }
-
+public:
     void set_legacy_mode(bool on) {
         std::lock_guard<std::mutex> lock(mu_);
         legacy_mode_ = on;

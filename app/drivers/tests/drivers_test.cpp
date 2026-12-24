@@ -662,7 +662,9 @@ void test_session_manager_ignores_unowned_text_and_preserves_background_activity
         cfg.ai_name = "test-ai";
         cfg.harness = harness;
         cfg.binary = "/bin/fixture";
-        cfg.account_home = "/srv/fixture-account";
+        // A real directory: a Grok or Antigravity start writes its profiles or room there (row 1.16, rooms.h).
+        TempDir fixture_home("idle-text-home");
+        cfg.account_home = (fixture_home.path / "account").string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         open_vendor_session(*mgr, host, "idle", "root");
@@ -911,33 +913,34 @@ void test_pq_hybrid_ed25519_and_mldsa65() {
     std::printf("  PASS test_pq_hybrid_ed25519_and_mldsa65\n");
 }
 
-void test_antigravity_settings_and_worker_eager_fix() {
+void test_antigravity_settings_and_worker_agent() {
     TempDir tmp("agy");
     const fs::path home = tmp.path / "agy-acct";
     fs::create_directories(home);
 
     AntigravityRoomConfig room;
     room.home_dir = home.string();
-    room.project_dir = "/Users/glenn/NexusWorkspaces/emma";
+    room.project_dir = "/Users/person/NexusWorkspaces/emma";
     room.instructions = "Standing rule: choose kindness.";
     room.dial_fd = 7;
     room.include_project_tools = true;
     CHECK(write_antigravity_room(room).is_ok());
 
-    // Verify settings.json sets "useG1Credits": true + permission denials.
+    // settings.json is v1.0.80's: useG1Credits, agy's own five tools denied, and every MCP call an ask, never a deny
+    // (v1 #1773; the whole text is checked byte for byte in rooms_test.cpp).
     const std::string settings_txt = read_text_file(home / ".gemini/antigravity-cli/settings.json");
     JsonValue sj;
     CHECK(parse_json(settings_txt, sj).is_ok());
     CHECK(sj.get_bool("useG1Credits") == true);
-    CHECK(sj.get("permissions")->get("deny")->as_array()->size() == 6);
+    CHECK(sj.get("permissions")->get("deny")->as_array()->size() == 5);
+    CHECK(*sj.get("permissions")->get("ask") == JsonValue(JsonValue::Array{JsonValue("mcp(*)")}));
 
-    // Verify re-fc59146b fix: nexus-worker has eagerTools: true, object-typed MCP tool defs, and standing instructions.
+    // nexus-worker is v1.0.80's: the parent's served tools through inheritMcp and send_message, nothing of agy's own,
+    // and the standing instructions and the project in its body.
     const std::string worker_md = read_text_file(home / "room/.agents/agents/nexus-worker/agent.md");
     CHECK(worker_md.find("name: nexus-worker") != std::string::npos);
-    CHECK(worker_md.find("eagerTools: true") != std::string::npos);
-    CHECK(worker_md.find("type: mcp") != std::string::npos);
-    CHECK(worker_md.find("eager: true") != std::string::npos);
-    CHECK(worker_md.find("project_shell") != std::string::npos);
+    CHECK(worker_md.find("inheritMcp: true\n") != std::string::npos);
+    CHECK(worker_md.find("tools:\n  - send_message\n---\n") != std::string::npos);
     CHECK(worker_md.find("Standing rule: choose kindness.") != std::string::npos);
     CHECK(worker_md.find(room.project_dir) != std::string::npos);
 
@@ -988,7 +991,7 @@ void test_antigravity_settings_and_worker_eager_fix() {
     CHECK(mspec.argv.front() == "/usr/bin/sandbox-exec");
     CHECK(has_arg(mspec.argv, "--cli_dir_name=."));
 
-    std::printf("  PASS test_antigravity_settings_and_worker_eager_fix\n");
+    std::printf("  PASS test_antigravity_settings_and_worker_agent\n");
 }
 
 void test_all_five_harness_wall_and_launch_specs() {
@@ -1009,6 +1012,14 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(non_admin_env.find("SSH_AUTH_SOCK") == non_admin_env.end());
     CHECK(non_admin_env.at("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR") == "3");
     CHECK(non_admin_env.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
+    CHECK(non_admin_env.at("CLAUDE_CODE_TMPDIR") == "/srv/acct/tmp");
+    {
+        const auto empty_home_claude =
+            build_process_env(Harness::Claude, "", {{"CLAUDE_CODE_TMPDIR", "/tmp/planted"}}, false, std::nullopt, "/wall/tmp/ada");
+        CHECK(empty_home_claude.at("CLAUDE_CODE_TMPDIR") == "/wall/tmp/ada");
+        const auto codex_env_chk = build_process_env(Harness::Codex, "/srv/acct", dirty_env, false);
+        CHECK(codex_env_chk.find("CLAUDE_CODE_TMPDIR") == codex_env_chk.end());
+    }
 
     // Codex wall & config overrides.
     HarnessLaunchOptions codex_opts;
@@ -2493,7 +2504,8 @@ void test_codex_failed_turn_keeps_driver_and_child() {
     CHECK(recovered->transcript.back().text == "Recovered");
     CHECK(mgr->driver_pid(cfg.session_id) == pid);
     CHECK(host.spawned_specs().size() == 1);
-    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "thread/start", "turn/start", "turn/start"}));
+    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "thread/start", "thread/goal/get", "turn/start",
+                                                "turn/start"}));
 }
 
 void test_codex_boot_waits_for_thread_before_first_prompt() {
@@ -2553,9 +2565,10 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*start_id) + ",\"result\":{\"thread\":{\"id\":\"th-42\"}}}");
     host.enqueue_stdout_all(R"({"id":999,"result":{"thread":{"id":"stale"}}})");
     pump(13);
-    CHECK(writes.size() == 4);
-    CHECK(writes[3].get_str("method") == "turn/start");
-    const auto* params = writes[3].get("params");
+    CHECK(writes.size() == 5);
+    CHECK(writes[3].get_str("method") == "thread/goal/get");
+    CHECK(writes[4].get_str("method") == "turn/start");
+    const auto* params = writes[4].get("params");
     CHECK(params && params->get_str("threadId") == "th-42");
     CHECK(mgr->session("42")->vendor_session_id == "th-42");
     CHECK(mgr->session("42")->open_turn != 0);
@@ -2567,26 +2580,26 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     host.enqueue_stdout_all(
         R"({"method":"turn/completed","params":{"threadId":"stale","turn":{"id":"wrong","status":"completed"}}})");
     pump(13);
-    CHECK(writes.size() == 4);
+    CHECK(writes.size() == 5);
     CHECK(mgr->session("42")->open_turn != 0);
     CHECK(mgr->handle_driver_crash("42", "fixture stopped").is_ok());
     CHECK(mgr->admin_start("42", true, 14).is_ok());
-    CHECK(writes.size() == 5);
+    CHECK(writes.size() == 6);
     CHECK(writes.back().get_str("method") == "initialize");
     const auto retry_init = writes.back().get_u64("id");
     CHECK(retry_init && retry_init != init_id);
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*retry_init) + ",\"result\":{}}");
     pump(15);
-    CHECK(writes.size() == 7);
-    CHECK(writes[5].get_str("method") == "initialized");
-    CHECK(writes[6].get_str("method") == "thread/resume");
-    CHECK(writes[6].get("params")->get_str("threadId") == "th-42");
-    const auto resume_id = writes[6].get_u64("id");
+    CHECK(writes.size() == 8);
+    CHECK(writes[6].get_str("method") == "initialized");
+    CHECK(writes[7].get_str("method") == "thread/resume");
+    CHECK(writes[7].get("params")->get_str("threadId") == "th-42");
+    const auto resume_id = writes[7].get_u64("id");
     CHECK(resume_id);
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*resume_id) +
                             R"(,"error":{"code":-1,"message":"synthetic failure"}})");
     CHECK(!mgr->poll_session("42", 0, 16).is_ok());
-    CHECK(writes.size() == 7);
+    CHECK(writes.size() == 8);
     CHECK(mgr->session("42")->driver_down);
     CHECK(mgr->session("42")->open_turn == 0);
     CHECK(mgr->session("42")->last_error_code == "codex_startup");
@@ -2926,6 +2939,51 @@ void test_codex_generated_image_staging_and_adapter() {
         CHECK(!handler.handle_item(item_obj("sy3", "completed", "", png_1x1_b64),
                                    CodexImageScope{sym_cwd.string(), home.string(), {}}).has_value());
         CHECK(!fs::exists(outside_inc / "generated"));
+
+        const fs::path outside_sec_dir = tmp.path / "outside-secrets";
+        fs::create_directories(outside_sec_dir);
+        const fs::path outside_sec_img = outside_sec_dir / "secret.png";
+        write_bytes_file(outside_sec_img, png_1x1);
+
+        // Directory symlink at <account_home>/generated_images -> outside_sec_dir must be refused
+        // whether saved_path names the symlinked path or the resolved target path directly.
+        const fs::path bad_home1 = tmp.path / "acct-sym-gen";
+        fs::create_directories(bad_home1);
+        fs::create_symlink(outside_sec_dir, bad_home1 / "generated_images");
+        const CodexImageScope bad_scope1{cwd.string(), bad_home1.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy4", "completed", (bad_home1 / "generated_images/secret.png").string(), ""),
+                                   bad_scope1).has_value());
+        CHECK(!handler.handle_item(item_obj("sy5", "completed", outside_sec_img.string(), ""),
+                                   bad_scope1).has_value());
+
+        // Directory symlink at <account_home>/.codex/generated_images -> outside_sec_dir must be refused.
+        const fs::path bad_home2 = tmp.path / "acct-sym-codex-gen";
+        fs::create_directories(bad_home2 / ".codex");
+        fs::create_symlink(outside_sec_dir, bad_home2 / ".codex" / "generated_images");
+        const CodexImageScope bad_scope2{cwd.string(), bad_home2.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy6", "completed",
+                                            (bad_home2 / ".codex/generated_images/secret.png").string(), ""),
+                                   bad_scope2).has_value());
+        CHECK(!handler.handle_item(item_obj("sy7", "completed", outside_sec_img.string(), ""),
+                                   bad_scope2).has_value());
+
+        // Directory symlink at <account_home>/.codex -> outside_dir_with_gen must be refused.
+        const fs::path outside_codex_tree = tmp.path / "outside-codex-tree";
+        fs::create_directories(outside_codex_tree / "generated_images");
+        write_bytes_file(outside_codex_tree / "generated_images" / "secret2.png", png_1x1);
+        const fs::path bad_home3 = tmp.path / "acct-sym-dotcodex";
+        fs::create_directories(bad_home3);
+        fs::create_symlink(outside_codex_tree, bad_home3 / ".codex");
+        const CodexImageScope bad_scope3{cwd.string(), bad_home3.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy8", "completed",
+                                            (bad_home3 / ".codex/generated_images/secret2.png").string(), ""),
+                                   bad_scope3).has_value());
+
+        // Symlinked account_home leaf itself must be refused.
+        const fs::path sym_acct_leaf = tmp.path / "acct-leaf-link";
+        fs::create_symlink(home, sym_acct_leaf);
+        const CodexImageScope bad_scope4{cwd.string(), sym_acct_leaf.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy9", "completed", gen_file.string(), ""), bad_scope4).has_value());
     }
 #endif
 
@@ -3102,7 +3160,7 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     // Live user steer (person == true) MUST preempt immediately with fast yield notice, ZERO session/cancel, preserving child!
     written.clear();
     std::string yield_notice;
-    CHECK(mgr->steer_open_turn("agy-1", "glenn live steer!", /*person=*/true, &yield_notice).is_ok());
+    CHECK(mgr->steer_open_turn("agy-1", "person live steer!", /*person=*/true, &yield_notice).is_ok());
     CHECK(!yield_notice.empty());
     CHECK(yield_notice.find("PREEMPTED") != std::string::npos);
     CHECK(yield_notice.find("peer") != std::string::npos);
@@ -3153,7 +3211,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     cfg.session_id = "agy-u1";
     cfg.ai_name = "emma";
     cfg.harness = Harness::Antigravity;
-    cfg.account = "glenn-google";
+    cfg.account = "person-google";
     cfg.binary = "/bin/agy";
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
@@ -3260,7 +3318,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     cfg.session_id = "agy-silent";
     cfg.ai_name = "emma";
     cfg.harness = Harness::Antigravity;
-    cfg.account = "glenn-google";
+    cfg.account = "person-google";
     cfg.account_has_fallback = true;
     cfg.binary = "/bin/agy";
     cfg.account_home = tmp.path.string();
@@ -3402,7 +3460,7 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     agy_mid_generation = false;
     CHECK(mgr->poll_session("agy-fifo", 0, 1300).is_ok());
 
-    // 2. Glenn presses Enter on S1 ("Please give Stella your hydrogen WIP") then S2 ("So she can update the RESULTS.md")
+    // 2. the person presses Enter on S1 ("Please give Stella your hydrogen WIP") then S2 ("So she can update the RESULTS.md")
     //    and S3 ("And ping Rowan") back-to-back while subagent is still running!
     CHECK(mgr->steer_open_turn("agy-fifo", "Please give Stella your hydrogen WIP", true, nullptr, 1310).is_ok());
     CHECK(mgr->steer_open_turn("agy-fifo", "So she can update the RESULTS.md", true, nullptr, 1320).is_ok());
@@ -3718,6 +3776,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(!cfg_closed.native_bus_sender);
         CHECK(mgr->create_or_update_session(cfg_closed).is_ok());
         CHECK(mgr->load_instructions_and_room("s-closed", ireq).is_ok());
+        CHECK(mgr->start_driver("s-closed").is_ok());  // the start writes the room, from the text it composes
         const std::string worker_closed = read_text_file(room_default / "room/.agents/agents/nexus-worker/agent.md");
         CHECK(worker_closed.find("Use nexus_bus_send") == std::string::npos);
 
@@ -3731,8 +3790,12 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         cfg_open.native_bus_sender = true;
         CHECK(mgr->create_or_update_session(cfg_open).is_ok());
         CHECK(mgr->load_instructions_and_room("s-open", ireq).is_ok());
+        CHECK(mgr->start_driver("s-open").is_ok());
         const std::string worker_open = read_text_file(room_enabled / "room/.agents/agents/nexus-worker/agent.md");
         CHECK(worker_open.find("Use nexus_bus_send") != std::string::npos);
+        // The committed definition and its home line reach the worker; the AI's own sub-agent line does not.
+        CHECK(worker_open.find("Committed README.") != std::string::npos);
+        CHECK(worker_open.find("invoke_subagent") == std::string::npos);
     }
 
     // 2. Inline #2 + #3 + v1.0.38 (5f22e58f): mid-turn progress clears OutOfCredits immediately,
@@ -3914,6 +3977,9 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(muse_subagent_instructions().find("muse-spark-1.3, medium effort") != std::string::npos);
         // Chat-only mode removes staged agent files:
         CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
+        CHECK(write_grok_room((mtmp.path / "grok_home").string(), true).is_ok());
+        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "nexus-bus-agent.md"));
+        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / ".grok" / "agents" / "nexus-worker.md"));
         CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
     }
 
@@ -3962,6 +4028,21 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
             jf << R"({"sequence":1,"recorded_at":100,"payload_type":"subagent.control.spawn_accepted","payload":{"record":{"subagent_id":"sub-done"}}})" << "\n";
             jf << R"({"sequence":2,"recorded_at":101,"payload_type":"subagent.control.result_ready","payload":{"record":{"subagent_id":"sub-done"}}})" << "\n";
             jf << R"({"sequence":3,"recorded_at":102,"payload_type":"subagent.control.recovery_available","payload":{"record":{"subagent_id":"sub-ghost"}}})" << "\n";
+        }
+        // Told to give up at any step (the tree and the log are the AI's to grow): nothing closed, nothing written.
+        {
+            const auto log_size = fs::file_size(sdir / "session.jsonl");
+            unsigned steps = 0;
+            (void)settle_muse_session_subagents(mhome.path.string(), "11111111-89ab-4cde-8f01-23456789abcd",
+                                                [&steps] { ++steps; return false; });
+            CHECK(steps > 3);  // asked while it walks, not once
+            for (unsigned at = 0; at < 12; ++at) {
+                unsigned asked = 0;
+                const auto none = settle_muse_session_subagents(mhome.path.string(), msid,
+                                                                [&asked, at] { return asked++ >= at; });
+                CHECK(none.empty());
+                CHECK(fs::file_size(sdir / "session.jsonl") == log_size);
+            }
         }
         const auto settled = settle_muse_session_subagents(mhome.path.string(), msid);
         CHECK(settled.size() == 1 && settled[0] == "sub-ghost");
@@ -4314,6 +4395,69 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
             R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"usage_update","used":100,"size":1000}}})",
             1, evs).is_ok());
         CHECK(agy.active_child_runs()[2] == std::make_pair(std::string("gemini-4-hydrogen"), std::string("medium")));
+
+#if !defined(_WIN32)
+        // Intermediate symlink at <account_home>/.gemini/antigravity-cli (even when brain/ itself is a real directory)
+        // must be refused by O_NOFOLLOW component walk!
+        {
+            const fs::path sym_home = btmp.path / "agy-acct-home";
+            const fs::path outside_cli = btmp.path / "outside-cli";
+            const fs::path outside_logs = outside_cli / "brain" / "cid-sym" / ".system_generated" / "logs";
+            fs::create_directories(sym_home / ".gemini");
+            fs::create_directories(outside_logs);
+            write_text_file(outside_logs / "transcript.jsonl",
+                            R"({"stepIndex":1,"type":"model","model":"gemini-4-neon-tiered-low"})" "\n");
+            fs::create_symlink(outside_cli, sym_home / ".gemini" / "antigravity-cli");
+
+            HarnessAdapter agy_sym(Harness::Antigravity);
+            AgentParentContext sctx;
+            sctx.model = "gemini-4-carbon";
+            sctx.effort = "high";
+            sctx.offered_models = {"gemini-4-neon", "gemini-4-carbon"};
+            sctx.account_home = sym_home.string();
+            sctx.brain_dir = (sym_home / ".gemini" / "antigravity-cli" / "brain").string();
+            agy_sym.set_agent_parent_context(std::move(sctx));
+            std::vector<proto::DriverMessage> sevs;
+            CHECK(agy_sym.feed_vendor_line(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"root"}})", 1, sevs).is_ok());
+
+            JsonValue::Object raw_in;
+            raw_in["Role"] = "SymProbe";
+            raw_in["TypeName"] = "nexus-worker";
+            JsonValue::Object u1, p1, r1;
+            u1["sessionUpdate"] = "tool_call";
+            u1["toolCallId"] = "sc1";
+            u1["name"] = "invoke_subagent";
+            u1["rawInput"] = JsonValue(raw_in);
+            u1["status"] = "in_progress";
+            p1["sessionId"] = "root";
+            p1["update"] = JsonValue(u1);
+            r1["jsonrpc"] = "2.0";
+            r1["method"] = "session/update";
+            r1["params"] = JsonValue(p1);
+            CHECK(agy_sym.feed_vendor_line(JsonValue(r1).dump(), 1, sevs).is_ok());
+
+            JsonValue::Object out_o;
+            out_o["conversationId"] = "cid-sym";
+            JsonValue::Object u2, p2, r2;
+            u2["sessionUpdate"] = "tool_call_update";
+            u2["toolCallId"] = "sc1";
+            u2["status"] = "completed";
+            u2["rawOutput"] = JsonValue(out_o).dump();
+            p2["sessionId"] = "root";
+            p2["update"] = JsonValue(u2);
+            r2["jsonrpc"] = "2.0";
+            r2["method"] = "session/update";
+            r2["params"] = JsonValue(p2);
+            CHECK(agy_sym.feed_vendor_line(JsonValue(r2).dump(), 1, sevs).is_ok());
+
+            CHECK(agy_sym.feed_vendor_line(
+                R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"usage_update","used":10,"size":100}}})",
+                1, sevs).is_ok());
+            // Transcript under symlinked antigravity-cli was NOT read; run keeps inherited carbon/high!
+            CHECK(agy_sym.active_child_runs().size() == 1);
+            CHECK(agy_sym.active_child_runs()[0] == std::make_pair(std::string("gemini-4-carbon"), std::string("high")));
+        }
+#endif
 
         // manage_subagents(list) marks cid-flash idle & adopts cid-adopted while preserving cid-flash's bound model/effort across parent switch.
         agy.set_parent_model_effort("gemini-4-neon", "low");
@@ -4708,7 +4852,9 @@ void test_adapter_exception_closes_only_its_turn() {
     cfg.ai_name = "fixture";
     cfg.harness = Harness::Grok;
     cfg.binary = "/bin/mock";
-    cfg.account_home = "/srv/fixture-account";
+    // A real directory: a Grok start writes its profiles there (row 1.16, rooms.h).
+    TempDir fixture_home("driver-exception-home");
+    cfg.account_home = (fixture_home.path / "account").string();
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     open_vendor_session(*mgr, host, cfg.session_id, "grok-root");
     CHECK(mgr->submit_prompt(cfg.session_id, "first prompt").is_ok());
@@ -7553,7 +7699,8 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
     // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
     const std::set<std::string> common = {
-        "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
+        "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
+        "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
         "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
     };
@@ -7564,7 +7711,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     };
     const std::vector<Case> cases = {
         {Harness::Claude, "claude",
-         {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "LOGNAME", "SHELL", "TERM", "USER"}},
+         {"CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "LOGNAME", "SHELL", "TERM", "USER"}},
         {Harness::Codex, "codex", {"CODEX_HOME"}},
         {Harness::Antigravity, "antigravity", {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE"}},
         {Harness::Grok, "grok", {"GROK_AGENT", "GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS", "GROK_MAX_MCP_OUTPUT_BYTES"}},
@@ -7627,6 +7774,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(env.at("LOGNAME") == "person");
                 CHECK(env.at("SHELL") == "/bin/zsh");
                 CHECK(env.at("TERM") == "xterm-256color");
+                CHECK(env.at("CLAUDE_CODE_TMPDIR") == account_home + "/tmp");
             } else {
                 // v1's rpc harnesses: a fixed PATH, and the engine not asked at all.
                 CHECK(asked.empty());
@@ -7695,6 +7843,57 @@ void test_no_keychain_git_env_rules() {
     const auto mock = build_process_env(Harness::Mock, "/srv/acct", {}, true);
     CHECK(mock.count("GIT_TERMINAL_PROMPT") == 0 && mock.count("GIT_CONFIG_COUNT") == 0);
     std::printf("  PASS test_no_keychain_git_env_rules\n");
+}
+
+// Row 1.19 (v1 a6a3c4b83, drivers/rpc/test_no_keychain_cases.py and test_codex_account.py): Codex's shell drops an
+// inherited GIT_CONFIG_KEY_0 and keeps the count, so its git would stop on every command; the no-keychain names go
+// again, whole, through shell_environment_policy.set, walled and admin. The setting is exact, given once, and names
+// the same pairs and count as the harness's own environment, so the harness and its shell agree.
+void test_codex_shell_gets_no_keychain_names() {
+    std::printf("  [drivers] test_codex_shell_gets_no_keychain_names\n");
+    const std::string want =
+        "shell_environment_policy.set={GIT_ASKPASS=\"/usr/bin/false\", GIT_CONFIG_COUNT=\"1\", "
+        "GIT_CONFIG_KEY_0=\"credential.helper\", GIT_CONFIG_VALUE_0=\"\", GIT_TERMINAL_PROMPT=\"0\", "
+        "SSH_ASKPASS=\"/usr/bin/false\"}";
+    CHECK(codex_shell_no_keychain_setting() == want);
+    auto given_once = [&](const std::vector<std::string>& argv) {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            if (argv[i].rfind("shell_environment_policy", 0) != 0) continue;
+            ++n;
+            CHECK(i > 0 && argv[i - 1] == "-c");
+            CHECK(argv[i] == want);
+        }
+        return n == 1;
+    };
+    WallOptions admin;
+    admin.admin = true;
+    CHECK(given_once(codex_config_overrides(admin, "", "", true)));
+    WallOptions walled;
+    walled.limited = true;
+    walled.cwd = "/srv/work/ai";
+    CHECK(given_once(codex_config_overrides(walled, "", "", false)));
+    WallOptions plain;  // neither admin nor limited
+    plain.limited = false;
+    CHECK(given_once(codex_config_overrides(plain, "", "", false)));
+
+    HarnessLaunchOptions opts;
+    opts.harness = Harness::Codex;
+    opts.binary = "/usr/bin/codex";
+    opts.account_home = "/srv/codex";
+    opts.wall.admin = true;
+    HarnessLaunchSpec spec;
+    CHECK(build_launch_spec(opts, spec).is_ok());
+    CHECK(given_once(spec.argv));
+    // The harness's own environment, as build_process_env gives Codex, carries the same pairs and count.
+    const auto env = build_process_env(Harness::Codex, "/srv/codex", {}, true);
+    CHECK(env.at("GIT_CONFIG_COUNT") == "1");
+    CHECK(env.at("GIT_CONFIG_KEY_0") == "credential.helper" && env.at("GIT_CONFIG_VALUE_0").empty());
+    // Signing in runs no shell: the login command line is left as it was.
+    opts.login = true;
+    CHECK(build_launch_spec(opts, spec).is_ok());
+    for (const auto& a : spec.argv) CHECK(a.rfind("shell_environment_policy", 0) != 0);
+    std::printf("  PASS test_codex_shell_gets_no_keychain_names\n");
 }
 
 // Row 1.13: Claude's permission bypass is given only behind the guard. claude_turn_flags' two lists exactly; the
@@ -9270,7 +9469,7 @@ int main(int argc, char** argv) {
         test_session_manager_ignores_unowned_text_and_preserves_background_activity();
         test_codex_idless_and_partial();
         test_pq_hybrid_ed25519_and_mldsa65();
-        test_antigravity_settings_and_worker_eager_fix();
+        test_antigravity_settings_and_worker_agent();
         test_all_five_harness_wall_and_launch_specs();
         test_harness_adapters_and_catalog_sweep();
         test_session_meter_and_nexus_health();
@@ -9332,8 +9531,41 @@ int main(int argc, char** argv) {
         test_driver_base_env_rules();
         test_driver_env_allow_list_per_harness_and_seat();
         test_no_keychain_git_env_rules();
+        test_codex_shell_gets_no_keychain_names();
         test_claude_bypass_only_behind_the_wall();
         test_claude_partial_messages_stream_through_session();
+        {
+            // Walled non-admin TMPDIR contract across all 5 harnesses:
+            // - With account_home set: TMPDIR is <account_home>/tmp (<account_home>/.grok/tmp for Grok).
+            // - With account_home empty and wall_tmp_dir set: TMPDIR is wall_tmp_dir (never /tmp).
+            // - With account_home empty, wall_tmp_dir empty, and admin=false: TMPDIR is never /tmp.
+            const std::map<std::string, std::string> base = {{"PATH", "/usr/bin:/bin"}};
+            for (const Harness h : {Harness::Claude, Harness::Codex, Harness::Antigravity, Harness::Grok, Harness::Muse}) {
+                const auto env_acct = build_process_env(h, "/srv/accounts/seat1", base, false, std::nullopt, "/srv/state/tmp/seat1");
+                CHECK(env_acct.at("HOME") == "/srv/accounts/seat1");
+                const std::string want_acct_tmp = (h == Harness::Grok) ? "/srv/accounts/seat1/.grok/tmp" : "/srv/accounts/seat1/tmp";
+                CHECK(env_acct.at("TMPDIR") == want_acct_tmp);
+                CHECK(env_acct.at("TMPPREFIX") == want_acct_tmp + "/zsh");
+                CHECK(env_acct.at("PYTHONPYCACHEPREFIX") == want_acct_tmp + "/pycache");
+                CHECK(env_acct.at("GOCACHE") == "/srv/accounts/seat1/.cache/go-build");
+                CHECK(env_acct.at("GOPATH") == "/srv/accounts/seat1/.cache/go");
+                CHECK(env_acct.at("GOMODCACHE") == "/srv/accounts/seat1/.cache/go/pkg/mod");
+                CHECK(env_acct.at("GOENV") == "/srv/accounts/seat1/.cache/go/env");
+                CHECK(env_acct.at("CARGO_HOME") == "/srv/accounts/seat1/.cache/cargo");
+                CHECK(env_acct.at("PIP_CACHE_DIR") == "/srv/accounts/seat1/.cache/pip");
+                CHECK(env_acct.at("npm_config_cache") == "/srv/accounts/seat1/.cache/npm");
+
+                const auto env_wall_tmp = build_process_env(h, "", base, false, std::nullopt, "/srv/state/tmp/seat1");
+                CHECK(env_wall_tmp.at("TMPDIR") == "/srv/state/tmp/seat1");
+                CHECK(env_wall_tmp.at("TMPDIR") != "/tmp");
+
+                const auto env_no_home = build_process_env(h, "", base, false);
+                CHECK(env_no_home.find("TMPDIR") == env_no_home.end());
+            }
+            const auto env_admin = build_process_env(Harness::Claude, "", base, true);
+            CHECK(env_admin.at("TMPDIR") == "/tmp");
+            std::printf("  PASS test_walled_driver_tmpdir_contract\n");
+        }
         test_h5_claude_background_agents_shells_and_monitors();
         test_claude_own_turn_is_the_wake();
         test_claude_uncounted_bash_does_not_keep_a_tool_task();

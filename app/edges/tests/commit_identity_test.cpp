@@ -488,7 +488,7 @@ void commit(const std::string& git, const std::string& repo, const std::vector<s
     CHECK(run_sync(git, a) == 0);
 }
 
-const char* const kGuarded = "glenn@masbandwidth.com";
+const char* const kGuarded = "person@example.com";
 
 void real_git_witnesses(const std::string& git) {
     phase("real_git_witnesses");
@@ -503,7 +503,7 @@ void real_git_witnesses(const std::string& git) {
         const std::string store = make_repo(git, repo);
         commit(git, repo, {}, "", "one");
         commit(git, repo, {}, "", "two");
-        commit(git, repo, {}, "", "three\n\nCo-authored-by: Glenn <glenn@masbandwidth.com>");
+        commit(git, repo, {}, "", "three\n\nCo-authored-by: Person <person@example.com>");
         const std::string tip = git_out(git, repo, {"rev-parse", "HEAD"});
         std::vector<CommitIdentity> ids;
         CHECK_OK(list_commit_identities(fx.runner, store, {tip}, ids));
@@ -525,16 +525,16 @@ void real_git_witnesses(const std::string& git) {
     }
 
     // Witness: folded Co-authored-by lines, made by plain git commit and accepted by fsck --strict. git's trailer
-    // parser joins the continuation; at f4067016 the module returned only the first line ("Glenn", "", "Glenn <glenn@"),
+    // parser joins the continuation; at f4067016 the module returned only the first line ("Person", "", "Person <person@"),
     // so a contains-match on raw missed the address. Now raw is exactly git's unfolded value.
     {
         const std::string repo = base + "/folded";
         const std::string store = make_repo(git, repo);
-        const std::vector<std::string> shapes = {"Co-authored-by:\n\rGlenn <glenn@masbandwidth.com>",
-                                                 "Co-authored-by: Glenn\n\r <glenn@masbandwidth.com>",
-                                                 "Co-authored-by: Glenn\n <glenn@masbandwidth.com>",
-                                                 "Co-authored-by:\n\tglenn@masbandwidth.com",
-                                                 "Co-authored-by: Glenn <glenn@\n masbandwidth.com>"};
+        const std::vector<std::string> shapes = {"Co-authored-by:\n\rPerson <person@example.com>",
+                                                 "Co-authored-by: Person\n\r <person@example.com>",
+                                                 "Co-authored-by: Person\n <person@example.com>",
+                                                 "Co-authored-by:\n\tperson@example.com",
+                                                 "Co-authored-by: Person <person@\n example.com>"};
         for (const std::string& shape : shapes) {
             commit(git, repo, {}, "", "looks clean\n\n" + shape);
             CHECK(run_sync(git, {"-C", repo, "fsck", "--strict", "--no-dangling"}) == 0);
@@ -547,10 +547,10 @@ void real_git_witnesses(const std::string& git) {
             if (ids.size() != 1 || ids[0].co_authors.size() != 1) continue;
             CHECK(ids[0].co_authors[0].raw == git_value);
             std::string g, role;
-            CHECK(names_guarded_address(ids[0], {"Glenn@MasBandwidth.com "}, g, role) && role == "co-author" &&
+            CHECK(names_guarded_address(ids[0], {"Person@Example.com "}, g, role) && role == "co-author" &&
                   g == kGuarded);
         }
-        // The third shape unfolds to "Glenn <glenn@ masbandwidth.com>": not well formed, still the guarded address.
+        // The third shape unfolds to "Person <person@ example.com>": not well formed, still the guarded address.
         std::vector<CommitIdentity> ids;
         CHECK_OK(read_commit_identities(fx.runner, store, {git_out(git, repo, {"rev-parse", "HEAD"})}, ids));
         CHECK(!ids.empty() && !ids[0].co_authors.empty() && !ids[0].co_authors[0].well_formed &&
@@ -577,12 +577,12 @@ void real_git_witnesses(const std::string& git) {
     }
 
     // Witness: IBM037. git re-encodes the whole buffer before formatting, so the old reader's %ae and %ce are empty;
-    // the raw header still says glenn@masbandwidth.com. The module refuses the encoding.
+    // the raw header still says person@example.com. The module refuses the encoding.
     {
         const std::string repo = base + "/ibm037";
         const std::string store = make_repo(git, repo);
         commit(git, repo, {std::string("user.email=") + kGuarded, "i18n.commitEncoding=IBM037"},
-               "Glenn <glenn@masbandwidth.com>", "looks clean");
+               "Person <person@example.com>", "looks clean");
         const std::string tip = git_out(git, repo, {"rev-parse", "HEAD"});
         const std::vector<OldRecord> old = old_guard_read(fx, store, {tip});
         CHECK(old.size() == 1 && old[0].ae != kGuarded && old[0].ce != kGuarded);  // the old reader missed it
@@ -628,7 +628,7 @@ void real_git_witnesses(const std::string& git) {
                 const std::string msg = "c" + std::to_string(i) + "\n";
                 fi << "commit refs/heads/main\n";
                 fi << "mark :" << i << "\n";
-                fi << "committer " << (guarded ? "Glenn <glenn@masbandwidth.com>" : "Emma <emma@example.com>") << " "
+                fi << "committer " << (guarded ? "Person <person@example.com>" : "Emma <emma@example.com>") << " "
                    << (1700000000 + i) << " +0000\n";
                 fi << "data " << msg.size() << "\n" << msg;
                 fi << "\n";
@@ -675,7 +675,7 @@ void real_git_witnesses(const std::string& git) {
         const std::string store = make_repo(git, repo);
         const std::string tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         CHECK(run_sync(git, {"-C", repo, "hash-object", "-w", "-t", "tree", "/dev/null"}) == 0);
-        const std::string body = "tree " + tree + "\nauthor Glenn <glenn@masbandwidth.com> 1 +0000\n"
+        const std::string body = "tree " + tree + "\nauthor Person <person@example.com> 1 +0000\n"
                                  "author Emma <emma@example.com> 1 +0000\n"
                                  "committer Emma <emma@example.com> 1 +0000\n\ndup\n";
         const std::string path = base + "/dup.commit";

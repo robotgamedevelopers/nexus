@@ -1,0 +1,276 @@
+// The import's acceptance (roadmap row 5.8): what an import holds, counted from the v2 state directory with v2's own
+// readers, and whether a reply and a timer resolve in it. A tool of the tests, never shipped.
+//
+//   app_engine_import_accept counts <v2 state dir>    prints the lines engine_import_accept.py prints for the v1 directory
+//                                                     the import was made from (it shares no code with the importer):
+//                                                     the two outputs are compared with diff. Reads only; run it on the
+//                                                     import before any engine opened it and before the release.
+//   app_engine_import_accept resolve <v2 state dir>   on a SCRATCH COPY of a released import, which it writes to: every
+//                                                     message an AI of the roster gave an open session is answered by that
+//                                                     session with reply_to, and must reach the sender; then the clock (an
+//                                                     argument of the bus, never the machine's) goes to the last wake's
+//                                                     time, and every wake due by then must have been sent. No driver
+//                                                     starts, and nothing is given to one.
+//   app_engine_import_accept fixture <dir>            makes the tests' made-up v1 (engine_import_accept_test.cmake)
+//
+// Counts and checksums only: no name, text or address is printed.
+#include "app/broker/board_bus_host.h"
+#include "app/bus/bus.h"
+#include "app/bus/traits.h"
+#include "app/drivers/sessions.h"
+#include "app/engine/engine.h"
+#include "app/migration/importer.h"
+#include "app/migration/importer_v1_state.h"
+#include "app/migration/tests/importer_v1_fixture.h"
+#include "app/store/schema.h"
+#include "app/store/store.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace mig = nexus::app::migration;
+namespace bus = nexus::app::bus;
+namespace drivers = nexus::app::drivers;
+namespace store = nexus::app::store;
+
+unsigned long long ull(std::uint64_t v) { return static_cast<unsigned long long>(v); }
+
+int fail(const std::string& why) {
+    std::fprintf(stderr, "app_engine_import_accept: %s\n", why.c_str());
+    return 1;
+}
+
+std::string text_of(const store::Bytes& b) { return std::string(b.begin(), b.end()); }
+
+std::string sorted_sha(std::vector<std::string> lines) {
+    std::sort(lines.begin(), lines.end());
+    std::string all;
+    for (const auto& l : lines) all += l;
+    return mig::sha256_hex_str(all);
+}
+
+std::string slurp(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+int counts(const std::string& dir) {
+    const auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> st;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    opts.read_only = true;
+    if (const auto s = store::Store::open(*os, dir + "/store", opts, st); !s.is_ok()) {
+        return fail("the v2 store does not open: " + s.message());
+    }
+    bus::BusState meta;
+    store::Record rec;
+    if (!st->get_into("bus.meta", "state", rec) || !bus::decode_meta(text_of(rec.value), meta).ok) {
+        return fail("the bus registry does not read");
+    }
+
+    std::map<std::uint64_t, drivers::SessionSnapshot> sessions;
+    for (const auto& r : st->list(std::string(drivers::DriverSessionManager::kSessionKind))) {
+        drivers::SessionSnapshot s;
+        if (!drivers::decode_session_record(store::ByteSpan(r.value), s).is_ok()) return fail("a session does not decode");
+        sessions[std::stoull(r.key)] = std::move(s);
+    }
+    std::printf("sessions %zu next %llu\n", sessions.size(), ull(meta.next_session_id));
+    std::size_t person = 0, peer = 0, ai = 0, other = 0;
+    for (const auto& [id, s] : sessions) {
+        std::string all;
+        std::size_t timed = 0;
+        for (const auto& it : s.transcript) {
+            using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
+            char k = 'N';
+            if (it.kind == Kind::UserPrompt) k = it.peer ? 'B' : 'P';
+            if (it.kind == Kind::AiText) k = 'A';
+            ++(k == 'P' ? person : k == 'B' ? peer : k == 'A' ? ai : other);
+            if (it.at_ms != 0) ++timed;
+            all += std::string(1, k) + " " + std::to_string(it.at_ms) + " " + std::to_string(it.text.size()) + "\n" + it.text;
+        }
+        std::printf("session %llu entries %zu timed %zu sha256 %s\n", ull(id), s.transcript.size(), timed,
+                    mig::sha256_hex_str(all).c_str());
+    }
+    std::printf("entries person %zu bus %zu ai %zu other %zu\n", person, peer, ai, other);
+
+    std::vector<std::string> lines;
+    std::size_t delivered = 0, returned = 0, held = 0;
+    for (const char* kind : {"bus.msg", mig::kV1GatedMailKind}) {
+        for (const auto& r : st->list(kind)) {
+            bus::BusMessage m;
+            if (!bus::decode_message(text_of(r.value), m).ok) return fail("a message does not decode");
+            const bool gated = kind == std::string(mig::kV1GatedMailKind);
+            ++(gated ? held : m.stage == bus::MessageStage::Returned ? returned : delivered);
+            // Another tab's copy has an id of its own: the message's is in its prompt.
+            const std::string id = !m.upstream_id.empty() ? m.upstream_id : mig::v1_native_id(m.prompt);
+            lines.push_back(id + " " + std::to_string(m.to_session) + (gated ? " held\n" : "\n"));
+        }
+    }
+    std::printf("messages %zu delivered %zu returned %zu held %zu sha256 %s\n", lines.size(), delivered, returned, held,
+                sorted_sha(lines).c_str());
+
+    lines.clear();
+    std::size_t notes = 0, taken = 0, files = 0;
+    std::uint64_t size = 0;
+    for (const auto& r : st->list("bus.board")) {
+        bus::BoardNote n;
+        if (!bus::decode_board_note(text_of(r.value), n).ok) return fail("a note does not decode");
+        ++notes;
+        if (!n.taken_by.empty()) ++taken;
+        lines.push_back(n.id + (n.taken_by.empty() ? " 0 " : " 1 ") + mig::sha256_hex_str(n.text) + "\n");
+    }
+    for (const auto& r : st->list("bus.board_attachment")) {
+        store::SchemaVersion v;
+        store::AdditiveRecordView view;
+        if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value), v, view).is_ok()) return fail("a file does not read");
+        const auto bytes = view.bytes(4);
+        if (!bytes) return fail("a file has no bytes");
+        ++files;
+        size += bytes->size();
+        lines.push_back(r.key + " " + std::to_string(bytes->size()) + " " +
+                        mig::sha256_hex_str(std::string(bytes->begin(), bytes->end())) + "\n");
+    }
+    std::printf("notes %zu taken %zu files %zu bytes %llu sha256 %s\n", notes, taken, files, ull(size),
+                sorted_sha(lines).c_str());
+
+    lines.clear();
+    std::size_t repeating = 0;
+    for (const auto& r : st->list(mig::kV1GatedWakeKind)) {
+        bus::ScheduledWake w;
+        if (!bus::decode_wake(text_of(r.value), w).ok) return fail("a wake does not decode");
+        if (w.every_ms != 0) ++repeating;
+        lines.push_back(w.id + " " + std::to_string(w.due_at_ms) + " " + std::to_string(w.every_ms) + "\n");
+    }
+    std::printf("wakes %zu repeating %zu sha256 %s\n", lines.size(), repeating, sorted_sha(lines).c_str());
+
+    std::uint64_t owing = 0, open = 0, waiting = 0, queued = 0, working = 0;
+    for (const auto& r : st->list(mig::kV1PendingKind)) {
+        store::SchemaVersion v;
+        store::AdditiveRecordView view;
+        if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value), v, view).is_ok()) return fail("what v1 owed does not read");
+        const std::uint64_t n = view.u64(2).value_or(0);
+        ++owing;
+        if (view.u64(0).value_or(0) != 0) ++open;
+        waiting += n;
+        const std::uint64_t q = view.u64(3 + static_cast<std::size_t>(n)).value_or(0);
+        queued += q;
+        working += view.u64(4 + static_cast<std::size_t>(n + q)).value_or(0);
+    }
+    std::printf("owed sessions %llu open %llu waiting %llu queued %llu working %llu\n", ull(owing), ull(open),
+                ull(waiting), ull(queued), ull(working));
+    std::printf("stopped %zu\n", meta.stopped.size());
+    std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
+                                                   slurp(dir + "/nexus-config/ais.json")).c_str());
+    return 0;
+}
+
+int resolve(const std::string& dir) {
+    const auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> st;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    if (const auto s = store::Store::open(*os, dir + "/store", opts, st); !s.is_ok()) {
+        return fail("the v2 store does not open: " + s.message());
+    }
+    if (!st->list(mig::kV1GatedWakeKind).empty()) return fail("the import is not released (import --release-v1)");
+    nexus::app::engine::A2StoreBusBackend backend(*st);
+    bus::ManualClock clock(1);
+    bus::BuiltinSecretScanner scanner;
+    bus::NullWakeSink sink;
+    bus::BusEngine engine(backend, clock, scanner, sink);
+    bus::BusState before;
+    if (const auto s = engine.snapshot_checked(before); !s.ok) return fail("the bus does not load: " + s.message);
+    std::uint64_t last = 1;
+    for (const auto& m : before.messages) last = std::max({last, m.sent_at_ms, m.delivered_at_ms});
+    clock.set(last + 1);  // the bus's time: just after the last thing v1 did
+
+    std::set<std::string> roster;
+    for (const auto& a : before.ais) {
+        if (!a.removed) roster.insert(bus::ascii_lower(a.name));
+    }
+    std::map<std::uint64_t, const bus::SessionEndpoint*> open;
+    for (const auto& s : before.sessions) {
+        if (!s.archived) open[s.id] = &s;
+    }
+    std::size_t asked = 0, reached = 0;
+    std::set<std::string> pairs;  // one reply for each pair of AIs is enough
+    for (auto it = before.messages.rbegin(); it != before.messages.rend(); ++it) {
+        const bus::BusMessage& m = *it;
+        const std::string from = bus::ascii_lower(m.from_ai);
+        if (!m.upstream_id.empty() || m.from_session == 0 || m.stage != bus::MessageStage::Delivered ||
+            open.count(m.to_session) == 0 || roster.count(from) == 0 ||
+            !pairs.insert(from + "\n" + bus::ascii_lower(m.to_ai)).second) {
+            continue;
+        }
+        bus::SendRequest reply;
+        reply.from_session = m.to_session;
+        reply.to = m.from_ai;
+        reply.reply_to = m.id;
+        reply.subject = "Acceptance";
+        reply.body = "A reply to an imported message.";
+        const auto got = engine.send(reply);
+        ++asked;
+        const bus::BusState now = engine.snapshot();
+        const auto target = std::find_if(now.sessions.begin(), now.sessions.end(),
+                                         [&](const bus::SessionEndpoint& s) { return s.id == got.target_session; });
+        if (got.status.ok && target != now.sessions.end() && bus::ascii_lower(target->ai_name) == from) {
+            ++reached;
+        } else {
+            std::fprintf(stderr, "a reply to an imported message did not reach its sender: %s\n", got.status.message.c_str());
+        }
+    }
+    std::printf("replies %zu reached %zu\n", asked, reached);
+
+    std::uint64_t until = 0;
+    std::set<std::string> due;
+    std::size_t gone = 0;
+    for (const auto& w : before.wakes) {
+        if (roster.count(bus::ascii_lower(w.target_ai)) == 0) {
+            ++gone;  // to an AI no longer in the roster: the bus drops it when it is due, as v1 does
+            continue;
+        }
+        until = std::max(until, w.due_at_ms);
+        due.insert(w.id);
+    }
+    std::set<std::string> known;
+    for (const auto& m : engine.snapshot().messages) known.insert(m.id);
+    if (until != 0) clock.set(std::max(until, last + 1));
+    (void)engine.tick();
+    const bus::BusState after = engine.snapshot();
+    std::size_t timers = 0;
+    for (const std::string& wake : due) {
+        // The occurrence sent is a message named by its wake's id (a timer's with its time after it).
+        if (std::any_of(after.messages.begin(), after.messages.end(), [&](const bus::BusMessage& m) {
+                return known.count(m.id) == 0 && (m.id == wake || m.id.rfind(wake + "@", 0) == 0);
+            })) {
+            ++timers;
+        }
+    }
+    std::printf("wakes %zu sent %zu to_no_ai %zu\n", due.size(), timers, gone);
+    if (asked == 0) return fail("no imported message could be answered: nothing was checked");
+    return reached == asked && timers == due.size() ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string mode = argc == 3 ? argv[1] : "";
+    if (mode == "counts") return counts(argv[2]);
+    if (mode == "resolve") return resolve(argv[2]);
+    if (mode == "fixture") {
+        mig::testing::make_v1_for_gate(argv[2]);
+        return 0;
+    }
+    std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture <directory>\n");
+    return 2;
+}

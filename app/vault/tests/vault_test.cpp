@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -72,6 +73,11 @@ using namespace nexus::app::vault;
 
 namespace {
 
+// Made-up owners: nothing in the vault may depend on a built-in owner name. kOwner is the configured mas_owner of
+// the stores below; kOtherOwner shares the machine and never holds the mas-bandwidth domain.
+const Owner kOwner = "owner-one";
+const Owner kOtherOwner = "owner-two";
+
 void phase(const char* name) {
     std::printf("-- %s\n", name);
     std::fflush(stdout);
@@ -79,6 +85,118 @@ void phase(const char* name) {
 
 bool contains(std::string_view hay, std::string_view needle) {
     return hay.find(needle) != std::string_view::npos;
+}
+
+// The vault's hashes over core/crypto give what its own copies gave: published vectors, and digests of long inputs
+// that this same test pinned on the vault's own SHA-2, SHA-3 and SHAKE before the switch (branch
+// rowan/v2-lows-security-vault-hash-pin on v2).
+void test_crypto_hash_pins() {
+    phase("crypto_hash_pins");
+    std::vector<std::uint8_t> m(1000);
+    for (std::size_t i = 0; i < m.size(); ++i) m[i] = static_cast<std::uint8_t>((i * 7) % 256);
+    auto h256 = crypto::sha256(m.data(), m.size());
+    CHECK(crypto::hex_encode(h256.data(), h256.size()) ==
+          "89f4ff56a25dd1db06a4ce6033603775d705fb96f30f8693733fef602a1ca532");
+    auto h512 = crypto::sha512(m.data(), m.size());
+    CHECK(crypto::hex_encode(h512.data(), h512.size()) ==
+          "5c3d2be85b82f8ace3dbd4cf34e814cf68201a9f3e5730253ee42fd46fbe6db2"
+          "e68ab158e76a103df431f3ad279d8fa3ff6b148e21ced56feb321a6d28d101f1");
+    auto s3 = crypto::sha3_512("abc", 3);  // FIPS 202
+    CHECK(crypto::hex_encode(s3.data(), s3.size()) ==
+          "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e"
+          "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0");
+    auto s3m = crypto::sha3_512(m.data(), m.size());
+    CHECK(crypto::hex_encode(s3m.data(), s3m.size()) ==
+          "fc789f726d84fa28ae1b295d75e5c7f4c6120fd47c2d655b1ce95d1a98d0408d"
+          "eb8d2ebbc2fc41daf4da7488d16f8becf1a2e4040e9527f476bc344185b385c6");
+    const std::string k131(131, static_cast<char>(0xaa));  // RFC 4231 test case 6: the key is hashed first
+    const std::string d6 = "Test Using Larger Than Block-Size Key - Hash Key First";
+    auto mac = crypto::hmac_sha256(k131.data(), k131.size(), d6.data(), d6.size());
+    CHECK(crypto::hex_encode(mac.data(), mac.size()) ==
+          "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    // ShakeState in pieces that straddle the rate, squeezed in two parts, as ML-DSA and ML-KEM use it.
+    std::vector<std::uint8_t> msg(600);
+    for (std::size_t i = 0; i < msg.size(); ++i) msg[i] = static_cast<std::uint8_t>(i % 200);
+    for (const std::size_t rate : {std::size_t{168}, std::size_t{136}}) {
+        crypto::ShakeState st(rate, 0x1F);
+        st.absorb(msg.data(), 1);
+        st.absorb(msg.data() + 1, 170);
+        st.absorb(msg.data() + 171, msg.size() - 171);
+        std::vector<std::uint8_t> out(300);
+        st.squeeze(out.data(), 100);
+        st.squeeze(out.data() + 100, 200);
+        auto d = crypto::sha256(out.data(), out.size());
+        CHECK(crypto::hex_encode(d.data(), d.size()) ==
+              (rate == 168 ? "a7418decdeb14669922f8819c2c2fb0ae17429c150d913add40e995c6a10c599"
+                           : "5a41a57dbda73c3c934a2c5d5ef044b3a019247fbde7ea07cf4541d7349e06a2"));
+    }
+}
+
+// The vault's X25519 and Ed25519 over core/crypto give what its own curve code gave: keys and a signature over a long
+// message, pinned on the vault's own code before the switch (branch rowan/v2-lows-security-vault-curve-pin on v2).
+// Printed so a pin can be re-taken from the old code.
+void test_crypto_curve_pins() {
+    phase("crypto_curve_pins");
+    std::uint8_t seed[32]{};
+    for (int i = 0; i < 32; ++i) seed[i] = static_cast<std::uint8_t>(i * 3 + 1);
+    std::vector<std::uint8_t> m(1000);
+    for (std::size_t i = 0; i < m.size(); ++i) m[i] = static_cast<std::uint8_t>((i * 11) % 256);
+    std::uint8_t ed_pk[32]{}, sig[64]{}, x_pk[32]{}, peer_pk[32]{}, ss[32]{};
+    crypto::ed25519_public_key(seed, ed_pk);
+    crypto::ed25519_sign(seed, ed_pk, m.data(), m.size(), sig);
+    CHECK(crypto::ed25519_verify(ed_pk, m.data(), m.size(), sig));
+    CHECK(crypto::x25519_public_key(seed, x_pk));
+    std::uint8_t peer[32]{};
+    for (int i = 0; i < 32; ++i) peer[i] = static_cast<std::uint8_t>(255 - i);
+    CHECK(crypto::x25519_public_key(peer, peer_pk));
+    CHECK(crypto::x25519(seed, peer_pk, ss));
+    const std::string ed_pk_hex = crypto::hex_encode(ed_pk, 32);
+    const std::string sig_hex = crypto::hex_encode(sig, 64);
+    const std::string x_pk_hex = crypto::hex_encode(x_pk, 32);
+    const std::string ss_hex = crypto::hex_encode(ss, 32);
+    std::printf("PIN curve ed_pk=%s sig=%s x_pk=%s ss=%s\n", ed_pk_hex.c_str(), sig_hex.c_str(), x_pk_hex.c_str(),
+                ss_hex.c_str());
+    CHECK(ed_pk_hex == "5c8ee580f7c1d08f801e472165889625f16d98f237b3abdfa858c50893148e1e");
+    CHECK(sig_hex == "2ca71cd94f57c8416cb656fbd43219e8c795f212da68be92"
+                     "15d87bc02ddbe3bd032e7753cd5415caa448f5ca5c47147158ce4d7af08f708673c3982d53a20809");
+    CHECK(x_pk_hex == "c37077fb432d19c51d6a8c6fdf9dbf06f8471cf12edb1cadab76aeac29917a1e");
+    CHECK(ss_hex == "68d0d11d3a7b37ddef3a421a4440d3f98e8c64bfb7d46452b5c9fabba3c53956");
+}
+
+// The vault's ML-DSA-65 over core/crypto gives what its own lattice code gave: keys from a seed and a hedged signature
+// with a fixed rnd, pinned (as SHA-256 digests) on the vault's own code before the switch (branch
+// rowan/v2-lows-security-vault-mldsa-pin on v2). Printed so a pin can be re-taken from the old code.
+void test_crypto_mldsa_pins() {
+    phase("crypto_mldsa_pins");
+    std::uint8_t xi[32]{}, rnd[32]{};
+    for (int i = 0; i < 32; ++i) {
+        xi[i] = static_cast<std::uint8_t>(i * 5 + 2);
+        rnd[i] = static_cast<std::uint8_t>(0xc0 ^ i);
+    }
+    std::vector<std::uint8_t> m(777);
+    for (std::size_t i = 0; i < m.size(); ++i) m[i] = static_cast<std::uint8_t>((i * 13) % 256);
+    std::vector<std::uint8_t> pk, sig;
+    SecretBytes sk;
+    CHECK(crypto::mldsa65_keygen_from_seed(xi, pk, sk));
+    CHECK(crypto::mldsa65_sign_internal(sk.data(), sk.size(), m.data(), m.size(), rnd, sig));
+    CHECK(crypto::mldsa65_verify(pk.data(), pk.size(), m.data(), m.size(), sig.data(), sig.size()));
+    // mldsa65_sign stays hedged after the switch: two signatures of one message differ and both verify.
+    std::vector<std::uint8_t> h1, h2;
+    CHECK(crypto::mldsa65_sign(sk.data(), sk.size(), m.data(), m.size(), h1));
+    CHECK(crypto::mldsa65_sign(sk.data(), sk.size(), m.data(), m.size(), h2));
+    CHECK(h1.size() == crypto::kMlDsa65SigBytes && h1 != h2 && h1 != sig);
+    CHECK(crypto::mldsa65_verify(pk.data(), pk.size(), m.data(), m.size(), h1.data(), h1.size()));
+    CHECK(crypto::mldsa65_verify(pk.data(), pk.size(), m.data(), m.size(), h2.data(), h2.size()));
+    auto hpk = crypto::sha256(pk.data(), pk.size());
+    auto hsk = crypto::sha256(sk.data(), sk.size());
+    auto hsig = crypto::sha256(sig.data(), sig.size());
+    const std::string pk_hex = crypto::hex_encode(hpk.data(), 32);
+    const std::string sk_hex = crypto::hex_encode(hsk.data(), 32);
+    const std::string sig_hex = crypto::hex_encode(hsig.data(), 32);
+    std::printf("PIN mldsa pk=%s sk=%s sig=%s\n", pk_hex.c_str(), sk_hex.c_str(), sig_hex.c_str());
+    CHECK(pk_hex == "1a82136591ee5efd366157eb4baff78a5ea98faa79cd690af7888bf7ff585a18");
+    CHECK(sk_hex == "f966cd6e6f2cbf865a53129c051029e68c4fa6ad8327d0e219bd559d4eda12fa");
+    CHECK(sig_hex == "353a5b4ff0530709b32601d380115948eea08690a9a692d30346d49fa7fa6799");
 }
 
 void test_crypto_kats() {
@@ -231,7 +349,7 @@ void test_crypto_kats() {
         CHECK(!crypto::ct_equal(ss1.data(), ss_bad1.data(), 32));
         CHECK(crypto::ct_equal(ss_bad1.data(), ss_bad2.data(), 32));
 
-        // Invalid encapsulation key with coefficient >= q = 3329 MUST be rejected
+        // Invalid encapsulation key with a coefficient at or above ML-KEM's modulus q MUST be rejected
         std::vector<std::uint8_t> bad_ek = ek;
         bad_ek[0] = 0xFF;
         bad_ek[1] = 0xFF;
@@ -336,27 +454,27 @@ void test_seats_durability_minting_broker_and_exec() {
     std::error_code ec;
     fs_std::remove_all(root, ec);
 
-    VaultStore store(root.string());
+    VaultStore store(root.string(), kOwner);
     CHECK_OK(store.load());
 
     PqIdentity id_rec, id_admin, id_emma, id_alice, id_stranger;
     CHECK_OK(generate_pq_identity(id_rec));
     CHECK_OK(generate_pq_identity(id_stranger));
     CHECK_OK(store.set_recovery_recipient(id_rec.pub.bech32));
-    CHECK_OK(store.create_seat_identity("admin", "rowan", Owner::glenn, id_admin, true, false));
-    CHECK_OK(store.create_seat_identity("emma", "emma", Owner::glenn, id_emma, false, false));
-    CHECK_OK(store.create_seat_identity("alice", "alice", Owner::patrick, id_alice, false, false));
+    CHECK_OK(store.create_seat_identity("admin", "rowan", kOwner, id_admin, true, false));
+    CHECK_OK(store.create_seat_identity("emma", "emma", kOwner, id_emma, false, false));
+    CHECK_OK(store.create_seat_identity("alice", "alice", kOtherOwner, id_alice, false, false));
 
     // One seat per AI & unique recipient checks
-    CHECK_REFUSED(store.register_seat("emma2", "emma", Owner::glenn, id_stranger.pub.bech32),
+    CHECK_REFUSED(store.register_seat("emma2", "emma", kOwner, id_stranger.pub.bech32),
                   ErrorCode::duplicate_seat);
-    CHECK_REFUSED(store.register_seat("bob", "bob", Owner::patrick, id_emma.pub.bech32),
+    CHECK_REFUSED(store.register_seat("bob", "bob", kOtherOwner, id_emma.pub.bech32),
                   ErrorCode::duplicate_recipient);
-    CHECK_REFUSED(store.register_seat("recovery", "rec", Owner::glenn, id_stranger.pub.bech32),
+    CHECK_REFUSED(store.register_seat("recovery", "rec", kOwner, id_stranger.pub.bech32),
                   ErrorCode::invalid_argument);
-    CHECK_REFUSED(store.register_seat("bob", "bob", Owner::glenn, "age1invalidclassic"),
+    CHECK_REFUSED(store.register_seat("bob", "bob", kOwner, "age1invalidclassic"),
                   ErrorCode::classical_recipient_refused);
-    CHECK_REFUSED(store.register_seat("bob", "bob", Owner::glenn, "nxpq1invalidchecksum"),
+    CHECK_REFUSED(store.register_seat("bob", "bob", kOwner, "nxpq1invalidchecksum"),
                   ErrorCode::invalid_argument);
 
     // Permissions check on POSIX
@@ -390,7 +508,7 @@ void test_seats_durability_minting_broker_and_exec() {
     CHECK_OK(store.flush_pending({{"emma", id_emma}}, &flushed));
     CHECK(flushed == 1 && store.pending_count() == 0);
 
-    VaultStore reloaded(root.string());
+    VaultStore reloaded(root.string(), kOwner);
     CHECK_OK(reloaded.load());
     PqIdentity reloaded_emma;
     CHECK_OK(reloaded.load_local_identity("emma", reloaded_emma));
@@ -416,11 +534,11 @@ void test_seats_durability_minting_broker_and_exec() {
 
     SshKeySelection sel_emma, sel_alice;
     CHECK_OK(reloaded.select_ssh_keys("emma", sel_emma));
-    CHECK(sel_emma.owner == Owner::glenn);
+    CHECK(sel_emma.owner == kOwner);
     CHECK(sel_emma.key_names == (std::vector<std::string>{"ID_EMMA", "ID_EMMA_MAS"}));
 
     CHECK_OK(reloaded.select_ssh_keys("alice", sel_alice));
-    CHECK(sel_alice.owner == Owner::patrick);
+    CHECK(sel_alice.owner == kOtherOwner);
     CHECK(sel_alice.key_names == (std::vector<std::string>{"ID_ALICE"}));
 
     // Public key exposure check (contains PQ algorithm + SHA256 fingerprint, zero private key bytes)
@@ -480,10 +598,10 @@ void test_compat_import_and_redactor() {
     std::error_code ec;
     fs_std::remove_all(root, ec);
 
-    VaultStore store(root.string());
+    VaultStore store(root.string(), kOwner);
     CHECK_OK(store.load());
     PqIdentity id_emma;
-    CHECK_OK(store.create_seat_identity("emma", "emma", Owner::glenn, id_emma));
+    CHECK_OK(store.create_seat_identity("emma", "emma", kOwner, id_emma));
 
     // 1. Legacy v1 accounts/<slot>/<what>
     const fs_std::path acct_file = root / "oauth-token";
@@ -1005,10 +1123,10 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
     std::error_code ec;
     fs_std::remove_all(root, ec);
 
-    VaultStore store(root.string());
+    VaultStore store(root.string(), kOwner);
     CHECK_OK(store.load());
     PqIdentity id1, id2;
-    CHECK_OK(store.create_seat_identity("emma", "emma", Owner::glenn, id1, true, false));
+    CHECK_OK(store.create_seat_identity("emma", "emma", kOwner, id1, true, false));
     CHECK_OK(store.accept_secret("emma", "API_TOKEN", SecretBytes("super-secret-value-a3"), id1, 256));
 
     // 2. Exclusive registry.lock in save_registry(): busy lock refuses concurrent registry mutation.
@@ -1017,7 +1135,7 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
         CHECK_OK(fs::SlotLock::acquire((root / "registry.lock").string(), held_reg));
         PqIdentity bob_id;
         CHECK_OK(generate_pq_identity(bob_id));
-        CHECK_REFUSED(store.register_seat("bob", "bob", Owner::patrick, bob_id.pub.bech32), ErrorCode::lock_busy);
+        CHECK_REFUSED(store.register_seat("bob", "bob", kOtherOwner, bob_id.pub.bech32), ErrorCode::lock_busy);
     }
 
     // 3. acquire_broker_lease enforces exact minted generation!
@@ -1048,7 +1166,7 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
     CHECK_REFUSED(store.rekey_seat("emma", id1, id2.pub.bech32, /*update_local_key=*/true, &id2), ErrorCode::io_error);
     fs::set_fault_hook_for_test({});
     {
-        VaultStore after_abort(root.string());
+        VaultStore after_abort(root.string(), kOwner);
         CHECK_OK(after_abort.load());
         PqIdentity disk_key;
         CHECK_OK(after_abort.load_local_identity("emma", disk_key));
@@ -1077,7 +1195,7 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
         CHECK(pre_rec_key.pub.bech32 == id1.pub.bech32);
 
         // Now load() replays the committed intent to completion!
-        VaultStore recovered(root.string());
+        VaultStore recovered(root.string(), kOwner);
         CHECK_OK(recovered.load());
         PqIdentity post_rec_key;
         CHECK_OK(recovered.load_local_identity("emma", post_rec_key));
@@ -1089,7 +1207,7 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
 
     // (c) Crash-atomic mint_identity_keys: fault on registry.nvmeta AFTER intent -> load() rolls forward minted keys!
     {
-        VaultStore mstore(root.string());
+        VaultStore mstore(root.string(), kOwner);
         CHECK_OK(mstore.load());
         fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
             if (op == fs::FsOp::rename_temp && path.find("registry.nvmeta") != std::string::npos) {
@@ -1100,7 +1218,7 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
         CHECK_REFUSED(mstore.mint_identity_keys("emma", id2), ErrorCode::io_error);
         fs::set_fault_hook_for_test({});
 
-        VaultStore mrec(root.string());
+        VaultStore mrec(root.string(), kOwner);
         CHECK_OK(mrec.load());
         CHECK(mrec.public_keys("emma").size() == 2);
         std::vector<std::uint8_t> sig;
@@ -1132,7 +1250,7 @@ void test_c13_first_boot_seat_crash_recovery() {
 
     // (a) Crash before keys/server.nxkey is written: registry.nvmeta MUST NOT exist yet on disk!
     {
-        VaultStore store(root.string());
+        VaultStore store(root.string(), kOwner);
         CHECK_OK(store.load());
         bool registry_existed_before_key = false;
         fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string& path) -> Status {
@@ -1143,7 +1261,7 @@ void test_c13_first_boot_seat_crash_recovery() {
             return Status::success();
         });
         PqIdentity id;
-        CHECK_REFUSED(store.create_seat_identity("server", "server", Owner::glenn, id, true, true), ErrorCode::io_error);
+        CHECK_REFUSED(store.create_seat_identity("server", "server", kOwner, id, true, true), ErrorCode::io_error);
         fs::set_fault_hook_for_test({});
         // C13 invariant: registry must never be committed before the seat's key file is durable!
         CHECK(!registry_existed_before_key);
@@ -1153,7 +1271,7 @@ void test_c13_first_boot_seat_crash_recovery() {
     //     next boot must find server unregistered and cleanly recreate & open it!
     fs_std::remove_all(root, ec);
     {
-        VaultStore boot1(root.string());
+        VaultStore boot1(root.string(), kOwner);
         CHECK_OK(boot1.load());
         fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
             if (op == fs::FsOp::rename_temp && path.find("registry.nvmeta") != std::string::npos) {
@@ -1162,17 +1280,17 @@ void test_c13_first_boot_seat_crash_recovery() {
             return Status::success();
         });
         PqIdentity id1;
-        CHECK_REFUSED(boot1.create_seat_identity("server", "server", Owner::glenn, id1, true, true), ErrorCode::io_error);
+        CHECK_REFUSED(boot1.create_seat_identity("server", "server", kOwner, id1, true, true), ErrorCode::io_error);
         fs::set_fault_hook_for_test({});
     }
     {
-        VaultStore boot2(root.string());
+        VaultStore boot2(root.string(), kOwner);
         CHECK_OK(boot2.load());
         CHECK(boot2.find_seat("server") == nullptr);
         PqIdentity id2;
-        CHECK_OK(boot2.create_seat_identity("server", "server", Owner::glenn, id2, true, true));
+        CHECK_OK(boot2.create_seat_identity("server", "server", kOwner, id2, true, true));
 
-        VaultStore boot3(root.string());
+        VaultStore boot3(root.string(), kOwner);
         CHECK_OK(boot3.load());
         CHECK(boot3.find_seat("server") != nullptr);
         PqIdentity id3;
@@ -1193,9 +1311,9 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     PqIdentity id, new_id;
     CHECK_OK(generate_pq_identity(new_id));
     {
-        VaultStore vs(root.string());
+        VaultStore vs(root.string(), kOwner);
         CHECK_OK(vs.load());
-        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, id, true, true));
+        CHECK_OK(vs.create_seat_identity("emma", "emma", kOwner, id, true, true));
         CHECK_OK(vs.accept_secret("emma", "SECRET_A", SecretBytes("alpha"), id, 256));
 
         // 1. Fail rekey at live emma.nv2 replace (after .staged + intent are durable).
@@ -1213,7 +1331,7 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
         CHECK_OK(vs.accept_secret("emma", "SECRET_B", SecretBytes("beta"), id, 256));
     }
     {
-        VaultStore vs2(root.string());
+        VaultStore vs2(root.string(), kOwner);
         CHECK_OK(vs2.load());
         PqIdentity id2;
         CHECK_OK(vs2.load_local_identity("emma", id2));
@@ -1237,7 +1355,7 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
         CHECK_OK(vs2.accept_secret("emma", "SECRET_C", SecretBytes("gamma"), id2, 256));
     }
     {
-        VaultStore vs3(root.string());
+        VaultStore vs3(root.string(), kOwner);
         CHECK_OK(vs3.load());
         PqIdentity id3;
         CHECK_OK(vs3.load_local_identity("emma", id3));
@@ -1268,7 +1386,7 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
         const std::string garbage = "CORRUPT_STAGED_DATA";
         CHECK_OK(fs::durable_replace((root / "seats" / "emma.nv2.staged").string(), garbage.data(), garbage.size()));
 
-        VaultStore vs4(root.string());
+        VaultStore vs4(root.string(), kOwner);
         CHECK_OK(vs4.load());
         const SeatRecord* rec4 = vs4.find_seat("emma");
         CHECK(rec4 != nullptr && rec4->pq_recipient == id.pub.bech32);
@@ -1287,7 +1405,7 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
         CHECK(!fs_std::exists(root / "intents" / "emma.intent", ec));
     }
     {
-        VaultStore vs5(root.string());
+        VaultStore vs5(root.string(), kOwner);
         CHECK_OK(vs5.load());
         PqIdentity id5;
         CHECK_OK(vs5.load_local_identity("emma", id5));
@@ -1301,8 +1419,87 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
 
 } // namespace
 
+// The mas-bandwidth owner comes from config only. A store with another configured mas_owner (here made-up names
+// for the owner and the AIs) mints, selects and signs _MAS keys for that owner's seats only; a store with none
+// configured gives no seat a _MAS key, whatever its owner is called, and the names the vault once hard-coded hold
+// nothing; a registry carrying a _MAS key for an owner the configuration does not name is refused on load.
+void test_mas_owner_comes_from_config() {
+    phase("mas_owner_comes_from_config");
+    ScopedUniqueTempDir tmp("vault-mas-owner");
+    const fs_std::path root = tmp.path / "vault";
+    const Owner mas = "quill";
+    const Owner other = "harbor";
+    {
+        VaultStore store(root.string(), mas);
+        CHECK_OK(store.load());
+        CHECK(store.mas_owner() == mas);
+        CHECK(store.holds_mas(mas) && !store.holds_mas(other) && !store.holds_mas(Owner{}));
+        CHECK(!store.holds_mas("glenn") && !store.holds_mas("patrick"));
+        PqIdentity id_lark, id_wren, id_old;
+        CHECK_OK(store.create_seat_identity("lark", "lark", mas, id_lark));
+        CHECK_OK(store.create_seat_identity("wren", "wren", other, id_wren));
+        CHECK_OK(store.create_seat_identity("old", "old", "glenn", id_old));
+        CHECK_REFUSED(store.create_seat_identity("bad", "bad", "unknown", id_old), ErrorCode::invalid_argument);
+        CHECK_REFUSED(store.create_seat_identity("bad", "bad", "a\tb", id_old), ErrorCode::invalid_argument);
+        CHECK_OK(store.mint_identity_keys("lark", id_lark));
+        CHECK_OK(store.mint_identity_keys("wren", id_wren));
+        CHECK_OK(store.mint_identity_keys("old", id_old));
+        SshKeySelection sel;
+        CHECK_OK(store.select_ssh_keys("lark", sel));
+        CHECK(sel.owner == mas && sel.key_names == (std::vector<std::string>{"ID_LARK", "ID_LARK_MAS"}));
+        CHECK_OK(store.select_ssh_keys("wren", sel));
+        CHECK(sel.owner == other && sel.key_names == (std::vector<std::string>{"ID_WREN"}));
+        CHECK_OK(store.select_ssh_keys("old", sel));
+        CHECK(sel.key_names == (std::vector<std::string>{"ID_OLD"}));
+        std::vector<std::uint8_t> sig;
+        const std::string msg = "made-up-session";
+        CHECK_OK(store.sign_with_minted_key("lark", "lark", "ID_LARK_MAS", id_lark, msg.data(), msg.size(), "ssh", sig));
+        CHECK(store.verify_with_minted_key("lark", "ID_LARK_MAS", msg.data(), msg.size(), "ssh", sig));
+        CHECK_REFUSED(store.sign_with_minted_key("wren", "wren", "ID_WREN_MAS", id_wren, msg.data(), msg.size(), "ssh",
+                                                 sig),
+                      ErrorCode::owner_scope_denied);
+    }
+    {
+        // The owner text round-trips through the registry unchanged.
+        VaultStore same(root.string(), mas);
+        CHECK_OK(same.load());
+        CHECK(same.find_seat("lark") != nullptr && same.find_seat("lark")->owner == mas);
+        CHECK(same.find_seat("wren") != nullptr && same.find_seat("wren")->owner == other);
+    }
+    {
+        // A configuration that no longer names quill refuses the registry that holds quill's _MAS key.
+        VaultStore moved(root.string(), other);
+        CHECK_REFUSED(moved.load(), ErrorCode::owner_scope_denied);
+        VaultStore none(root.string());
+        CHECK_REFUSED(none.load(), ErrorCode::owner_scope_denied);
+    }
+    {
+        // No mas_owner configured: no seat gets a _MAS key, whatever its owner is called.
+        const fs_std::path root2 = tmp.path / "vault-none";
+        VaultStore store(root2.string());
+        CHECK_OK(store.load());
+        CHECK(store.mas_owner().empty() && !store.holds_mas(mas) && !store.holds_mas(Owner{}));
+        PqIdentity id_lark;
+        CHECK_OK(store.create_seat_identity("lark", "lark", mas, id_lark));
+        CHECK_OK(store.mint_identity_keys("lark", id_lark));
+        SshKeySelection sel;
+        CHECK_OK(store.select_ssh_keys("lark", sel));
+        CHECK(sel.key_names == (std::vector<std::string>{"ID_LARK"}));
+        // An empty owner is written as "unknown" and read back empty.
+        PqIdentity id_anon;
+        CHECK_OK(store.create_seat_identity("anon", "anon", Owner{}, id_anon));
+        VaultStore again(root2.string());
+        CHECK_OK(again.load());
+        CHECK(again.find_seat("anon") != nullptr && again.find_seat("anon")->owner.empty());
+        CHECK(owner_name(Owner{}) == "unknown" && parse_owner("unknown").empty() && parse_owner("quill") == "quill");
+    }
+}
+
 int main() {
     test_crypto_kats();
+    test_crypto_hash_pins();
+    test_crypto_curve_pins();
+    test_crypto_mldsa_pins();
     test_pq_envelope_and_refusals();
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
@@ -1312,5 +1509,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_mas_owner_comes_from_config();
     return check::finish("vault_unit_test");
 }

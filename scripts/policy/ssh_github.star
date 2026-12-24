@@ -1,6 +1,6 @@
 """Scripting Layer S2: fleet SSH host/login policy + GitHub verb, org, SEC-02, and protected-branch guards."""
 
-load("policy/credentials.star", "classify_domain")
+load("policy/credentials.star", "classify_domain", "holds_mas")
 
 GH_ALLOWED = {
     "pr": ["checks", "close", "comment", "create", "diff", "edit", "list", "lock", "merge", "ready", "reopen", "review", "status", "view"],
@@ -26,6 +26,24 @@ def normalize_fleet_host(raw):
             return parts[0]
     return name
 
+# v1.0.80 policy/ai_login.py: the fleet machines a non-admin AI has no shell login on (row 1.12). AI_LOGINS_NEVER is
+# nova-fleet ai-logins' default (crash, uptime) plus the managed hosts with no non-admin AI shell; crash is the
+# crash-report store, service-only. On a WSL guest (AI_LOGINS_SUDO_ONLY) a login is root-equivalent, so only the admin
+# AI has one. A Darwin machine's post-quantum login is not provisioned yet, and the person's key is not a fallback.
+AI_LOGINS_NEVER = ["crash", "uptime", "git-mas", "git-robot", "web", "mail"]
+AI_LOGINS_SUDO_ONLY = ["captain", "captain-ci"]
+
+def ai_shell_login_refusal(name, os_name):
+    """Why a non-admin AI has no shell login on the fleet machine `name` (its registry os `os_name`), or ""."""
+    n = name.lower().rstrip(".")
+    if n in AI_LOGINS_NEVER:
+        return name + " has no AI shell login."
+    if n in AI_LOGINS_SUDO_ONLY:
+        return name + " takes only the admin AI's login."
+    if os_name.lower() == "darwin":
+        return name + " is not on a post-quantum login yet."
+    return ""
+
 def decide_ssh_call(context, fleet):
     ai = context.get("ai", "")
     owner = context.get("owner", "").lower()
@@ -45,8 +63,8 @@ def decide_ssh_call(context, fleet):
 
     m = machines[host]
     m_dom = m.get("domain", "robotgamedevelopers")
-    if m_dom == "mas-bandwidth" and (owner != "glenn" or domain != "mas-bandwidth"):
-        return {"allowed": False, "reason": "SSH REFUSED: host '" + host + "' requires owner glenn in mas-bandwidth domain"}
+    if m_dom == "mas-bandwidth" and not holds_mas(owner, context.get("mas_owner", ""), domain):
+        return {"allowed": False, "reason": "SSH REFUSED: host '" + host + "' requires the mas-bandwidth owner in mas-bandwidth domain"}
 
     if is_child and bool(m.get("admin_only", False)):
         return {"allowed": False, "reason": "SSH REFUSED: child subagent cannot reach admin_only host '" + host + "'"}
@@ -91,8 +109,8 @@ def decide_github_call(context):
         elif al.startswith("--repo="):
             repo = a[7:]
 
-    if repo.lower().startswith("mas-bandwidth/") and (owner != "glenn" or domain != "mas-bandwidth"):
-        return {"allowed": False, "reason": "SEC-02 REFUSED: repo '" + repo + "' requires owner glenn in mas-bandwidth domain"}
+    if repo.lower().startswith("mas-bandwidth/") and not holds_mas(owner, context.get("mas_owner", ""), domain):
+        return {"allowed": False, "reason": "SEC-02 REFUSED: repo '" + repo + "' requires the mas-bandwidth owner in mas-bandwidth domain"}
 
     if cmd == "pr" and sub == "merge" and is_child:
         return {"allowed": False, "reason": "GH REFUSED: child subagent cannot merge PRs directly"}
@@ -119,20 +137,41 @@ def decide_git_push(context):
     return {"allowed": True, "branch": branch}
 
 def test_ssh_github_policy():
+    if ai_shell_login_refusal("crash", "") != "crash has no AI shell login.":
+        fail("crash has no AI login")
+    if ai_shell_login_refusal("Git-Robot.", "linux") != "Git-Robot. has no AI shell login.":
+        fail("a service machine is matched without case and trailing dot")
+    for m in ["uptime", "git-mas", "web", "mail"]:
+        if ai_shell_login_refusal(m, "") == "":
+            fail(m + " has no AI login")
+    if ai_shell_login_refusal("captain-ci", "linux") != "captain-ci takes only the admin AI's login.":
+        fail("captain-ci is admin only")
+    if ai_shell_login_refusal("captain", "") != "captain takes only the admin AI's login.":
+        fail("captain is admin only")
+    if ai_shell_login_refusal("macmini", "DARWIN") != "macmini is not on a post-quantum login yet.":
+        fail("a Darwin machine has no PQ login yet")
+    if ai_shell_login_refusal("bench1", "linux") != "":
+        fail("a Linux machine takes the AI's login")
+    if ai_shell_login_refusal("crashy", "") != "":
+        fail("only the named machines are refused")
     fleet = {"self_host": "studio", "machines": {"vision": {"address": "10.0.0.2", "domain": "robotgamedevelopers"}, "space": {"address": "10.0.0.3", "domain": "mas-bandwidth"}}}
-    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "studio.tail.ts.net"}, fleet)["allowed"]:
+    if decide_ssh_call({"ai": "emma", "owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "host": "studio.tail.ts.net"}, fleet)["allowed"]:
         fail("self ssh must be refused")
-    if not decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "Space."}, fleet)["allowed"]:
-        fail("glenn+mas should reach space")
-    if decide_ssh_call({"ai": "emma", "owner": "patrick", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
+    if not decide_ssh_call({"ai": "emma", "owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "host": "Space."}, fleet)["allowed"]:
+        fail("the mas owner in mas should reach space")
+    if decide_ssh_call({"ai": "emma", "owner": "harbor", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
         fail("non-owner must be refused mas host")
+    if decide_ssh_call({"ai": "emma", "owner": "quill", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
+        fail("no mas_owner configured: nobody reaches a mas host")
+    if decide_github_call({"owner": "quill", "workspace_org": "mas-bandwidth", "args": ["pr", "view", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
+        fail("no mas_owner configured: nobody reaches a mas repo")
 
-    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["auth", "token"]})["allowed"]:
+    if decide_github_call({"owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "args": ["auth", "token"]})["allowed"]:
         fail("gh auth must fail SEC-02")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
+    if decide_github_call({"owner": "quill", "mas_owner": "quill", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
         fail("robot domain cannot reach mas-bandwidth repo")
-    if not decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["pr", "checks", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
-        fail("glenn+mas pr checks should succeed")
+    if not decide_github_call({"owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "args": ["pr", "checks", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
+        fail("the mas owner in mas pr checks should succeed")
     if decide_git_push({"branch": "main", "force": False, "is_admin": False, "is_child": False, "has_author_trailer": True, "tests_green": True})["allowed"]:
         fail("non-admin direct push to main must refuse")
     if decide_git_push({"branch": "emma/feat", "force": True, "is_admin": True, "is_child": False, "has_author_trailer": True, "tests_green": True})["allowed"]:

@@ -6,6 +6,7 @@
 #include "meter.h"
 #include "protocol.h"
 #include "codex_images.h"
+#include "hook_calls.h"
 #include "status.h"
 
 #include <cstdint>
@@ -71,6 +72,9 @@ struct CodexGoalTracker {
     Status on_notification(std::string_view method, const JsonValue& params, bool* changed = nullptr);
     Status on_answer(std::string_view method, const JsonValue& result, std::uint64_t at_revision,
                      bool* changed = nullptr);
+
+private:
+    Status read(const JsonValue& goal, bool* changed);
 };
 
 // Formats a permission refusal log line when Grok/MCP rejects an unserved tool (never leaking args).
@@ -83,6 +87,7 @@ struct AgentParentContext {
     std::vector<std::string> offered_models;
     std::map<std::string, std::vector<std::string>> model_efforts;
     std::map<std::string, std::string> default_efforts;
+    std::string account_home;
     std::string brain_dir;
 };
 
@@ -97,6 +102,15 @@ public:
     // Encodes control / turn JSON lines sent to the child CLI's stdin.
     std::string encode_initialize(std::uint64_t req_id, std::string_view startup_context = {}) const;
     std::string encode_initialized() const;
+
+    // The admin AI's shell guards (hook_calls.h): with set_guard_hooks, Claude's initialize registers nexus's
+    // PreToolUse callback. feed_vendor_line takes each hook_callback naming it, whatever was registered, before any
+    // other reading of the line; the session manager takes them to be judged.
+    void set_guard_hooks(bool on) { guard_hooks_ = on; }
+    bool guard_hooks() const { return guard_hooks_; }
+    std::vector<HookCall> take_hook_calls() { return std::exchange(hook_calls_, {}); }
+    // Claude's init message's claude_code_version: nothing before the message, "" when it did not say.
+    const std::optional<std::string>& claude_init_version() const { return claude_init_version_; }
     std::string encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                     std::string_view resume_id, bool include_mcp,
                                     std::string_view model = {}, std::string_view effort = {},
@@ -108,6 +122,9 @@ public:
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
     std::string encode_catalog_query(std::uint64_t req_id) const;
+    // Codex: asks the goal its thread holds. The id carries the goal's revision, so an answer that a later notification
+    // has overtaken is known for old.
+    std::string encode_goal_query() const;
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
@@ -234,6 +251,8 @@ public:
     void apply_catalog_for_agents(const HarnessCatalog& cat);
     void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
 
+    // Grok: the session a driver loads, whose answer to session/load does not name it (v1 backends.py:2256).
+    void bind_loaded_session(const std::string& id);
     void bind_codex_thread(const std::string& id);
     std::string vendor_session_id() const { return vendor_sid_; }
     std::string effective_parent_model() const;
@@ -344,6 +363,7 @@ private:
     std::vector<std::string> offered_models_;
     std::map<std::string, std::vector<std::string>> model_efforts_;
     std::map<std::string, std::string> default_efforts_;
+    std::string account_home_;
     std::string brain_dir_;
     std::map<std::string, std::string> active_mcp_calls_;
     std::uint64_t reply_turn_ = 0;
@@ -409,10 +429,16 @@ private:
     bool unbounded_queue_steers_ = false;
     bool concurrent_steer_sent_ = false;
 
+    bool take_codex_goal_answer(const JsonValue& doc, std::vector<proto::DriverMessage>& events_out);
+    void report_codex_goal(std::vector<proto::DriverMessage>& events_out) const;
     CodexGoalTracker goal_;
     CodexImageScope image_scope_;
     CodexTurnImages codex_images_;
 
+    // The admin AI's shell guards (hook_calls.h).
+    bool guard_hooks_ = false;
+    std::optional<std::string> claude_init_version_;
+    std::vector<HookCall> hook_calls_;
     // Requests from the harness (swap row 2.4).
     std::set<std::string> served_tools_;
     bool claude_permission_bypass_ = false;

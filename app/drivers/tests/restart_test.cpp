@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <set>
 #include <string>
@@ -134,8 +135,13 @@ struct Rig {
         cfg.harness = h;
         cfg.binary = "/bin/driver";
         if (project && project[0]) cfg.project_dir = project;
-        if (h == Harness::Grok) cfg.account_home = "/srv/fixture-grok";
-        if (h == Harness::Antigravity) cfg.account_home = "/srv/fixture-agy";
+        if (h == Harness::Grok || h == Harness::Antigravity) {
+            // Its room is written there at each start (rooms.h), inside the test's own directory.
+            const auto home = std::filesystem::current_path() / "restart-test-homes" / std::string(harness_name(h));
+            std::filesystem::create_directories(home);
+            std::filesystem::permissions(home, std::filesystem::perms::owner_all);
+            cfg.account_home = home.string();
+        }
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
 
@@ -722,14 +728,14 @@ void test_restart_of_the_harnesses_that_open_a_session() {
         r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"walk/noise","params":{}})");
         CHECK(r.mgr->poll_session("ai", 0, 1001).is_ok());
         CHECK(r.mgr->session("ai")->stopped_by_person);
-        const char* reopen = h == Harness::Muse ? "session/start" : "session/load";
-        if (h != Harness::Muse) {
-            r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + open_id(r, reopen) +
-                                      R"(,"error":{"code":-32602,"message":"Session not found: s-1"}})");
-            CHECK(r.mgr->poll_session("ai", 0, 1002).is_ok());
-            CHECK(r.mgr->session("ai")->driver_alive);
-            CHECK(r.last_notice("ai").find("could not find the saved conversation") != std::string::npos);
-        }
+        const char* reopen = h == Harness::Muse ? "session/resume" : "session/load";
+        r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + open_id(r, reopen) +
+                                  R"(,"error":{"code":-32602,"message":"Session not found: s-1"}})");
+        CHECK(r.mgr->poll_session("ai", 0, 1002).is_ok());
+        CHECK(r.mgr->session("ai")->driver_alive);
+        CHECK(r.last_notice("ai").find("could not find the saved conversation") != std::string::npos);
+        // The new conversation has none of the standing instructions: Grok's and Muse's are owed to its first prompt.
+        CHECK(r.mgr->session("ai")->instructions_owed == (h != Harness::Antigravity));
         answer(r, open_id(r, fresh));
         CHECK(r.mgr->poll_session("ai", 0, 1003).is_ok());
         CHECK(r.last_notice("ai").find("It is ready for your next prompt.") != std::string::npos);

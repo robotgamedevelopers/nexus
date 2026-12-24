@@ -15,7 +15,11 @@
 #include <cerrno>
 #include <csignal>
 #include <pwd.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <thread>
 #include <unistd.h>
 #endif
@@ -100,6 +104,9 @@ bool l6_step_failed(int line) {
 bool check_l6_handover(const fs::path& state) {
     ae::EngineConfig cfg;
     cfg.state_dir = state.string();
+    // The servers and the probe open one vault, so they share its seat keys' wrapping key (as the server's own
+    // entry point would make it: beside the state dir, here inside this test's directory).
+    cfg.vault_wrap_store = std::make_shared<nexus::app::vault::FileWrapKeyStore>(state.string() + "-vault-wrap");
     L6Server original, replacement;
     ci::Message reply{};
     if (!original.start(cfg, false) || !original.receive(ci::MessageKind::ready, reply) ||
@@ -325,6 +332,16 @@ int main() {
     ::chmod(fake_tool.c_str(), 0755);
 
     CHECK(check_l6_handover(state_dir / "l6-swap"));
+#if !defined(_WIN32)
+    // The L6 server side turned core files off for this process (app/engine/no_core_dumps.h; t-sp-later-vault).
+    {
+        struct rlimit core {};
+        CHECK(::getrlimit(RLIMIT_CORE, &core) == 0 && core.rlim_cur == 0 && core.rlim_max == 0);
+#if defined(__linux__)
+        CHECK(::prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) == 0);
+#endif
+    }
+#endif
 
     // Failure after acquiring the store lock must release it on return.
     {

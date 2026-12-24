@@ -129,6 +129,7 @@ void Presenter::close() {
 
 BackendKind Presenter::backend() const noexcept { return host_ ? host_->kind() : BackendKind::headless; }
 bool Presenter::has_native_display() const noexcept { return host_ && host_->has_native_display(); }
+bool Presenter::wants_frames() const noexcept { return host_ && host_->wants_frames(); }
 bool Presenter::native_close_requested() const noexcept { return host_ && host_->native_close_requested(); }
 
 PresenterSnapshot Presenter::snapshot() const noexcept {
@@ -271,6 +272,8 @@ Status Presenter::commit_stream_slot(OwnerStream& stream, bool& out_stretched) {
     presented_frame_ = next_slot.desc.frame_number; presented_w_ = next_slot.desc.width_px;
     presented_h_ = next_slot.desc.height_px; presented_kind_ = next_slot.desc.kind;
     out_stretched = (stream.owner != kRescueOwner) && want_stretch;
+    // A frame of another size is one from before the window was given its place on the screen.
+    if (!out_stretched) host_->frame_shown(stream.owner == kRescueOwner ? Overlay::kAnyTick : next_slot.desc.answers_tick);
     return Status{};
 }
 
@@ -416,6 +419,7 @@ Status Presenter::exit_rescue(OwnerId recovered_owner) { return exit_rescue_impl
 Status Presenter::tick_frame(interface::FrameTick& out_tick) {
     if (!open_) return Status{Code::closed, 0, "tick_frame: window not open"};
     ++frame_counter_;
+    host_->tick_begins(frame_counter_);
 
     std::array<WindowEvent, 64> polled{};
     std::size_t n_polled = 0;
