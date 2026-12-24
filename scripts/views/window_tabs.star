@@ -125,7 +125,7 @@ def kit_theme(layer = {}):
     shipped = client_config(layer)["ui_style"]
     palette = {}
     for slot in KIT_PALETTE_SLOTS:
-        value = theme["palette"].get(slot)
+        value = theme["palette"].get(slot) if theme["theme_mode"] != "dark" else None
         if value != None:
             palette[slot] = value
 
