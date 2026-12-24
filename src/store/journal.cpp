@@ -59,7 +59,7 @@ void whole_after(const Bytes& log, std::uint64_t from, std::uint64_t last, std::
             continue;
         ++whole;
         upto = std::max(upto, seq);
-        at += Journal::kRecordHeader + n - 1;
+        at += static_cast<std::uint64_t>(Journal::kRecordHeader) + n - 1;
     }
 }
 
@@ -198,7 +198,7 @@ Status Journal::open(Recovery& out) {
         spans.emplace_back(at, seq);
         prev = seq;
         last_at = at;
-        at += kRecordHeader + n;
+        at += static_cast<std::uint64_t>(kRecordHeader) + n;
         ++count;
     }
     std::uint64_t cut = at;

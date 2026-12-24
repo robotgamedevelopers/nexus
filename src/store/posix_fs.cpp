@@ -9,6 +9,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <limits>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <thread>
@@ -50,6 +51,14 @@ public:
     }
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
+    Fd(Fd&& other) noexcept : fd_(other.release()) {}
+    Fd& operator=(Fd&& other) noexcept {
+        if (this != &other) {
+            if (fd_ >= 0) ::close(fd_);
+            fd_ = other.release();
+        }
+        return *this;
+    }
     int get() const { return fd_; }
     int release() {
         const int fd = fd_;
@@ -80,12 +89,16 @@ Status full_sync(int fd, const std::string& path) {
 Status write_all(int fd, std::span<const std::uint8_t> data, const std::string& path) {
     std::size_t done = 0;
     while (done < data.size()) {
-        ssize_t w = ::write(fd, data.data() + done, data.size() - done);
+        const std::size_t chunk = std::min<std::size_t>(data.size() - done, 1u << 30);
+        ssize_t w = ::write(fd, data.data() + done, chunk);
         if (w < 0 && errno == EINTR) {
             continue;
         }
         if (w < 0) {
             return os_error("write", path);
+        }
+        if (w == 0) {
+            return Status::failed("write " + path + ": zero-byte write");
         }
         done += std::size_t(w);
     }
@@ -420,12 +433,12 @@ public:
 
     Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out) override {
         out.reset();
-        const At at = where(path);
-        int fd = ::openat(at.fd, at.name.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC);
-        if (fd < 0) {
-            return os_error("open", path);
+        Fd fd(-1);
+        Status s = open_regular(path, O_WRONLY | O_APPEND, fd);
+        if (!s.is_ok()) {
+            return s;
         }
-        out = std::make_unique<PosixAppendFile>(fd, path);
+        out = std::make_unique<PosixAppendFile>(fd.release(), path);
         return Status::ok();
     }
 
@@ -511,33 +524,19 @@ public:
 
     Status read(const std::string& path, std::uint64_t off, std::uint64_t n, Bytes& out) override {
         out.clear();
-        const At at = where(path);
-        Fd fd(::openat(at.fd, at.name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
-        if (fd.get() < 0) {
-            if (errno == ELOOP
-#ifdef EMLINK
-                || errno == EMLINK
-#endif
-#ifdef EFTYPE
-                || errno == EFTYPE
-#endif
-            ) {
-                return Status::failed(path + " is a symbolic link; it must be a regular file (remove the link)");
-            }
-            return os_error("open", path);
+        Fd fd(-1);
+        struct stat st{};
+        Status s = open_regular(path, O_RDONLY, fd, &st);
+        if (!s.is_ok()) {
+            return s;
         }
-        struct stat st;
-        if (::fstat(fd.get(), &st) != 0) {
-            return os_error("fstat", path);
-        }
-        if (!S_ISREG(st.st_mode)) {
-            return Status::failed(path + " is not a regular file");
-        }
-        std::uint64_t total = std::uint64_t(st.st_size);
-        if (off >= total) {
+        const std::uint64_t total = std::uint64_t(st.st_size);
+        if (n == 0 || off >= total) {
             return Status::ok();
         }
-        out.resize(std::size_t(std::min(n, total - off)));
+        const std::uint64_t want = std::min<std::uint64_t>(
+            std::min<std::uint64_t>(n, total - off), std::numeric_limits<std::size_t>::max());
+        out.resize(static_cast<std::size_t>(want));
         std::size_t got = 0;
         while (got < out.size()) {
             ssize_t r = ::pread(fd.get(), out.data() + got, out.size() - got, off_t(off + got));
@@ -558,7 +557,10 @@ public:
 
     Status create(const std::string& path) override {
         const At at = where(path);
-        Fd fd(::openat(at.fd, at.name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+        int raw = -1;
+        while ((raw = ::openat(at.fd, at.name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0 &&
+               errno == EINTR) {}
+        Fd fd(raw);
         if (fd.get() < 0) {
             return os_error("create", path);
         }
@@ -566,31 +568,36 @@ public:
     }
 
     Status append(const std::string& path, std::span<const std::uint8_t> data) override {
-        const At at = where(path);
-        Fd fd(::openat(at.fd, at.name.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC));
-        if (fd.get() < 0) {
-            return os_error("open", path);
+        Fd fd(-1);
+        Status s = open_regular(path, O_WRONLY | O_APPEND, fd);
+        if (!s.is_ok()) {
+            return s;
         }
         return write_all(fd.get(), data, path);
     }
 
     Status truncate(const std::string& path, std::uint64_t size) override {
-        const At at = where(path);
-        Fd fd(::openat(at.fd, at.name.c_str(), O_WRONLY | O_CLOEXEC));
-        if (fd.get() < 0) {
-            return os_error("open", path);
+        if (size > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) {
+            return Status::refused("truncate " + path + ": size past off_t max");
         }
-        if (::ftruncate(fd.get(), off_t(size)) != 0) {
+        Fd fd(-1);
+        Status s = open_regular(path, O_WRONLY, fd);
+        if (!s.is_ok()) {
+            return s;
+        }
+        int rc = 0;
+        while ((rc = ::ftruncate(fd.get(), static_cast<off_t>(size))) != 0 && errno == EINTR) {}
+        if (rc != 0) {
             return os_error("truncate", path);
         }
         return Status::ok();
     }
 
     Status sync(const std::string& path) override {
-        const At at = where(path);
-        Fd fd(::openat(at.fd, at.name.c_str(), O_RDWR | O_CLOEXEC));
-        if (fd.get() < 0) {
-            return os_error("open", path);
+        Fd fd(-1);
+        Status s = open_regular(path, O_RDWR, fd);
+        if (!s.is_ok()) {
+            return s;
         }
         return full_sync(fd.get(), path);
     }
@@ -600,7 +607,7 @@ public:
         if (root >= 0) {
             return full_sync(root, dir);
         }
-        Fd fd(::open(dir.c_str(), O_RDONLY | O_CLOEXEC));
+        Fd fd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (fd.get() < 0) {
             return os_error("open", dir);
         }
@@ -682,6 +689,42 @@ private:
     int held(const std::string& dir) const {
         auto it = roots_->find(dir);
         return it == roots_->end() ? -1 : it->second;
+    }
+    Status open_regular(const std::string& path, int flags, Fd& out, struct stat* st_out = nullptr) const {
+        out = Fd(-1);
+        const At at = where(path);
+        int raw = -1;
+        while ((raw = ::openat(at.fd, at.name.c_str(), flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)) < 0 &&
+               errno == EINTR) {}
+        Fd fd(raw);
+        if (fd.get() < 0) {
+            if (errno == ELOOP
+#ifdef EMLINK
+                || errno == EMLINK
+#endif
+#ifdef EFTYPE
+                || errno == EFTYPE
+#endif
+            ) {
+                return Status::failed(path + " is a symbolic link; it must be a regular file (remove the link)");
+            }
+            if (errno == ENXIO) {
+                return Status::failed(path + " is not a regular file");
+            }
+            return os_error("open", path);
+        }
+        struct stat st{};
+        if (::fstat(fd.get(), &st) != 0) {
+            return os_error("fstat", path);
+        }
+        if (!S_ISREG(st.st_mode)) {
+            return Status::failed(path + " is not a regular file");
+        }
+        if (st_out != nullptr) {
+            *st_out = st;
+        }
+        out = std::move(fd);
+        return Status::ok();
     }
     At where(const std::string& path) const {
         const int root = held(dir_of(path));
