@@ -6804,13 +6804,15 @@ public:
         if (id == 0) return sync::Status::make(sync::Code::Failed, "L6 sync: unknown channel " + channel);
         if (!up_) return sync::Status::make(sync::Code::Busy, "L6 sync: the link is down");
         if (!has_room()) return sync::Status::make(sync::Code::Busy, "L6 sync: the window has much to read already");
+        // A server that takes over is not ready yet, and core is there: the sync keeps its frames, and the window opens the
+        // exchange for secrets itself (app/signin/private_link.h).
+        if (host_.phase() == runtime::AppPhase::adopting) return sync::Status::make(sync::Code::Busy, "L6 sync: not ready yet");
         const auto* bytes = static_cast<const std::uint8_t*>(data);
         while (size != 0) {
             const auto n = std::min(size, kChunkBytes);
             core::interface::Channel ch{core::interface::ChannelOp::data, id, name, {}, {bytes, bytes + n}};
-            if (host_.phase() == runtime::AppPhase::awaiting_hello || host_.phase() == runtime::AppPhase::adopting) {
-                // WindowSync prepares its hello during open(), and a server that takes over greets the window on the channel
-                // for secrets, before AppHost may write channels: said once this side is ready.
+            if (host_.phase() == runtime::AppPhase::awaiting_hello) {
+                // WindowSync prepares its hello during open(), before AppHost may write channels.
                 before_ready_.push_back(std::move(ch));
             } else if (const Status st = host_.send_channel(conn_, ch); !st.ok()) {
                 core_lost_ = st;
@@ -7476,10 +7478,6 @@ int run_unified_l6_side(
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
-        if (Status s = transport.flush_startup(); !s.ok()) {
-            write_opt_error(options, s.what);
-            return static_cast<int>(s.code);
-        }
         bool idle = true;       // nothing of core's waited at the last look
         while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
@@ -7509,7 +7507,9 @@ int run_unified_l6_side(
                 (server_eng.has_active_async_work() || server_eng.has_open_seat_endpoints()) &&
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
-                const int slice_ms = server_eng.has_active_async_work() ? 2 : server_wait_ms(server_eng.drivers_at_work());
+                // With something still to be sent, soon again: this wait does not see that core has read more.
+                const int slice_ms = server_eng.has_active_async_work() ? 2
+                    : server_wait_ms(server_eng.drivers_at_work() || host.session().unsent() != 0);
                 if (server_eng.wait_for_seat_or_async_wakeup(slice_ms, borrowed.handle.get())) {
                     if (Status wfs = handler.flush_deferred_replies(); !wfs.ok()) {
                         if (wfs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;

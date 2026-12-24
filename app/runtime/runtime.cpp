@@ -259,7 +259,7 @@ Status AppHost::submit_unchanged(const Handle& connection, std::uint64_t frame_n
     msg.kind = MessageKind::surface;
     msg.surface.frame_number = frame_number;
     msg.surface.unchanged = true;
-    if (Status s = session_.send(connection, msg); !s.ok()) return refuse(s.code, s.what);
+    if (Status s = session_.post(connection, std::move(msg)); !s.ok()) return refuse_send(s);
     return Status{};
 }
 
