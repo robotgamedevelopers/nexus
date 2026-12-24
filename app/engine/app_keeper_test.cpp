@@ -84,6 +84,15 @@ void restart_and_refusal() {
     check(got.size() == 2 && got[0].act == Act::kill && got[1].act == Act::refused, "ended, and the person told why");
     check(k.life(Child::window) == Life::up, "the window goes on");
 
+    check(k.restart_window(35), "it can be asked again");
+    (void)orders(k);
+    k.hello(Child::next, 36);
+    (void)orders(k);
+    k.handover_refused(36.5);
+    got = orders(k);
+    check(got.size() == 2 && got[0].act == Act::kill && got[1].act == Act::refused && k.life(Child::window) == Life::up,
+          "a window that cannot save goes on");
+
     check(k.restart_window(40), "it can be asked again");
     (void)orders(k);
     k.hello(Child::next, 41);

@@ -138,6 +138,7 @@ void Presenter::hide_overlay(bool hand_off) { if (host_) host_->hide_overlay(han
 void Presenter::show_overlay() { if (host_) host_->show_overlay(); }
 void Presenter::set_there(bool there) { if (host_) host_->set_there(there); }
 bool Presenter::take_reopened() { return host_ && host_->take_reopened(); }
+bool Presenter::take_quit_asked() { return host_ && host_->take_quit_asked(); }
 void Presenter::on_terminate(std::function<void()> prepare) { if (host_) host_->on_terminate(std::move(prepare)); }
 bool Presenter::take_overlay_notice(OverlayNotice& out) { return host_ && host_->take_overlay_notice(out); }
 bool Presenter::native_close_requested() const noexcept { return host_ && host_->native_close_requested(); }

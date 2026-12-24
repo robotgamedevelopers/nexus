@@ -257,6 +257,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/awake_clock.h
         engine/app_keeper.h
         engine/client_channel.h
+        engine/window_link.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -633,6 +634,9 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_app_keeper_walk engine/app_keeper_walk.cpp)
         target_include_directories(app_engine_app_keeper_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_app_keeper_walk PRIVATE ${app_warnings})
+        add_executable(app_engine_window_link_walk engine/window_link_walk.cpp)
+        target_include_directories(app_engine_window_link_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_window_link_walk PRIVATE ${app_warnings})
         add_executable(app_engine_app_keeper_test engine/app_keeper_test.cpp)
         target_include_directories(app_engine_app_keeper_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_app_keeper_test PRIVATE ${app_warnings})
@@ -1082,6 +1086,17 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY LockedNamesNothing NODEADLOCK)
             engine_tlc(app_engine_tlc_window_host_silent EngineWindowHost witnesses/WEngineWindowHostSilent.cfg
                        invariant PROPERTY SaysWhenItIsOld NODEADLOCK)
+            # One window after another on the server's connection (app/engine/window_link.h).
+            engine_tlc(app_engine_tlc_window_link EngineWindowLink EngineWindowLink.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_link_flag EngineWindowLink witnesses/WEngineWindowLinkFlag.cfg
+                       invariant PROPERTY OnlyItsOwn NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_window_link_trace_${seed} EngineWindowLinkTrace EngineWindowLinkTrace.cfg pass
+                           WALK app_engine_window_link_walk DATA EngineWindowLinkTraceData SEED ${seed} STEPS 1000)
+            endforeach()
+            engine_tlc(app_engine_tlc_window_link_trace_bad EngineWindowLinkTrace EngineWindowLinkTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_window_link_walk DATA EngineWindowLinkTraceData SEED 1 STEPS 1000 FAULTY flag)
             # Which of the application's processes run (app/engine/app_keeper.h).
             engine_tlc(app_engine_tlc_app_keeper EngineAppKeeper EngineAppKeeper.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_app_keeper_server_first EngineAppKeeper witnesses/WEngineAppKeeperServerFirst.cfg
@@ -1092,7 +1107,7 @@ if(NEXUS_UNIFIED_ENGINE)
                        action PROPERTY RefusalKeepsWindow NODEADLOCK)
             foreach(seed 1 2 3 4)
                 engine_tlc(app_engine_tlc_app_keeper_trace_${seed} EngineAppKeeperTrace EngineAppKeeperTrace.cfg pass
-                           WALK app_engine_app_keeper_walk DATA EngineAppKeeperTraceData SEED ${seed} STEPS 1500)
+                           WALK app_engine_app_keeper_walk DATA EngineAppKeeperTraceData SEED ${seed} STEPS 5000)
             endforeach()
             engine_tlc(app_engine_tlc_app_keeper_trace_bad EngineAppKeeperTrace EngineAppKeeperTrace.cfg
                        invariant PROPERTY Matches

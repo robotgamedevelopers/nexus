@@ -59,6 +59,13 @@ HandedOver ==
             /\ linked' = TRUE /\ did' = Unlinks \o <<"give_handover window">>
     /\ UNCHANGED <<server, goal>>
 
+\* It could not save, and did not end.
+HandoverRefused ==
+    /\ (window = "up" /\ asked) \/ window = "leaving"
+    /\ IF window = "up" THEN next' = "none" /\ asked' = FALSE /\ did' = Kills \o <<"refused next">>
+       ELSE did' = <<"let_go window">> /\ UNCHANGED <<next, asked>>
+    /\ UNCHANGED <<server, window, old, goal, linked>>
+
 \* The rest of a loss: `first` is what was done to the child before.
 ServerGone(first) ==
     /\ server' = "none" /\ linked' = FALSE
@@ -134,7 +141,7 @@ Quit ==
     /\ IF Bug = "server_first" /\ server \in {"starting", "up"} THEN server' = "leaving" ELSE UNCHANGED server
 
 Next ==
-    \/ Hello \/ ReadyServer \/ ReadyWindow \/ HandedOver
+    \/ Hello \/ ReadyServer \/ ReadyWindow \/ HandedOver \/ HandoverRefused
     \/ LostServer \/ LostWindow \/ LostNext \/ LostOld
     \/ ServerLate \/ WindowLate \/ NextLate \/ OldLate \/ ServerStarts \/ WindowStarts \/ ServerLetGo
     \/ Restart \/ QuitWindow \/ OpenWindow \/ Quit

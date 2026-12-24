@@ -114,6 +114,14 @@ public:
         require(presenter().inject_event(e).ok(), "type");
         turn();
     }
+    void move(float x, float y) {
+        cw::WindowEvent e;
+        e.kind = ci::InputKind::pointer_move;
+        e.x = x;
+        e.y = y;
+        require(presenter().inject_event(e).ok(), "move the pointer");
+        turn();
+    }
     void click(float x, float y) {
         for (const auto kind : {ci::InputKind::pointer_down, ci::InputKind::pointer_up}) {
             cw::WindowEvent e;
@@ -124,6 +132,12 @@ public:
             require(presenter().inject_event(e).ok(), "click");
         }
         turn();
+    }
+    std::vector<std::uint8_t> pixels() {
+        std::uint32_t w = 0, h = 0;
+        std::vector<std::uint8_t> out;
+        require(presenter().readback_presented(w, h, out).ok(), "read the frame that shows");
+        return out;
     }
     // What the window keeps of the prompts, on the disk.
     std::string draft() {
@@ -194,9 +208,30 @@ void run(const std::string& self, const std::string& root) {
     nexus.type("words");
     nexus.settled("the new window shows");
     nexus.drafts("kept words", "after the restart");
+    // What shows is the new window's own: it changes as it is typed in.
+    const auto before = nexus.pixels();
+    nexus.type("~");
+    nexus.until([&] { return nexus.pixels() != before; }, "the new window's frames show");
+    nexus.key(kBackspace);
+    nexus.drafts("kept words", "after a key and its undoing");
     nexus.until([&] { return nexus.life(Child::old) == Life::none; }, "the old window ends");
     require(nexus.pid(Child::server) == server, "the server is the same");
     must(nexus.pair().last_failure().empty(), "nothing failed on the way: " + nexus.pair().last_failure());
+    window = nexus.pid(Child::window);
+
+    // A restart asked for just before the pointer goes wild and nexus is told to quit the window keeps every key.
+    nexus.pair().restart_window();
+    nexus.until([&] { return nexus.pid(Child::window) != window; }, "a third window");
+    nexus.type(" more");
+    for (int i = 0; i < 400; ++i) nexus.move(static_cast<float>(i % 300), 200);
+    nexus.pair().quit_window();
+    nexus.until([&] { return nexus.life(Child::window) == Life::none && nexus.life(Child::old) == Life::none; }, "the window ends");
+    require(nexus.draft() == "kept words more", "typed between two windows, and kept");
+    nexus.pair().open_window();
+    nexus.settled("opened again");
+    for (int i = 0; i < 5; ++i) nexus.key(kBackspace);
+    nexus.drafts("kept words", "after five more keys");
+    require(nexus.pid(Child::server) == server, "the server is still the same");
     window = nexus.pid(Child::window);
 
     // 3.
