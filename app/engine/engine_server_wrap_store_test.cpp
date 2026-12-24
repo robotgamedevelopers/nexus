@@ -1,5 +1,5 @@
 // t-sp-later-vault: every engine that opens a real state directory (the server, nexus-engine self-check and
-// ssp-server, the cutover's probe engine) is given the server's wrapping-key store by give_server_wrap_store, and
+// ssp-server) is given the server's wrapping-key store by give_server_wrap_store, and
 // its vault then holds the server's seat key only wrapped. An engine given no store (tests) writes it in
 // plaintext: that is why each of those entry points calls give_server_wrap_store before opening.
 #include "app/engine/engine.h"

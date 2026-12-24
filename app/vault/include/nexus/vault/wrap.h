@@ -83,11 +83,13 @@ struct WrapLocation {
 // migration, and leave the person's own session refused for good. Against the threat here (reading the state
 // directory) the file beside it protects as much; the keychain adds only a guard against unwalled programs of the
 // same user.
-// Refused: a relative path, an unknown mode, or a file store directory inside the state directory or holding it.
+// Refused: a relative path, an unknown mode, a file store directory inside the state directory or holding it, or one
+// under a system root that every walled program on Linux may read.
 Status resolve_wrap_location(std::string_view state_dir, std::string_view env_wrap_dir,
                              std::string_view env_wrap_mode, bool apple, WrapLocation& out);
 
-// resolve_wrap_location with this process's NEXUS_VAULT_WRAP_DIR and NEXUS_VAULT_WRAP.
+// resolve_wrap_location with this process's NEXUS_VAULT_WRAP_DIR and NEXUS_VAULT_WRAP, its refusals checked again on
+// the paths with their links resolved.
 Status server_wrap_location(std::string_view state_dir, WrapLocation& out);
 
 // The server's store when it is a file store (the default), for code that links no platform key store (the v1

@@ -530,7 +530,40 @@ void test_resolve_wrap_location() {
     CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "wrap", "", false, loc), ErrorCode::invalid_argument);
     CHECK_REFUSED(resolve_wrap_location("relative/state", "", "", false, loc), ErrorCode::invalid_argument);
     CHECK_REFUSED(resolve_wrap_location("/", "", "", false, loc), ErrorCode::invalid_argument);
+    // Never where every walled program may read; a name that only begins like a system root is not under it.
+    for (const char* open_dir : {"/etc/nexus/wrap", "/usr/local/nexus", "/lib64/x", "/dev/shm/nexus", "/etc"}) {
+        CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", open_dir, "", false, loc), ErrorCode::invalid_argument);
+    }
+    CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "/etcetera/keys", "", false, loc));
 }
+
+#if !defined(_WIN32)
+// A wrap directory left by a try that stopped before its name was durable: the next add syncs the parent again, and
+// no key is made while that fails.
+void test_file_store_syncs_its_directory_name() {
+    const fs_std::path dir = fresh_dir("dir-sync");
+    FileWrapKeyStore store((dir / "keys").string());
+    CHECK_OK(fs::ensure_private_dir(store.dir()));
+    std::string id, why;
+    SecretBytes key, got;
+    CHECK_OK(new_wrap_id(id));
+    CHECK_OK(new_wrap_key(key));
+    int faults = 0;
+    fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string& path) {
+        if (op == fs::FsOp::sync_dir && path == dir.string()) {
+            ++faults;
+            return Status::fail(ErrorCode::io_error, "injected: parent sync");
+        }
+        return Status::success();
+    });
+    CHECK(!store.add(id, key, why));
+    fs::set_fault_hook_for_test({});
+    CHECK(faults == 1 && contains(why, "injected: parent sync"));
+    CHECK(store.read(id, got, why) == WrapRead::missing);
+    CHECK(store.add(id, key, why));
+    CHECK(store.read(id, got, why) == WrapRead::found);
+}
+#endif
 
 // One seat key file that cannot be read costs only that seat: the vault opens, the seat is unusable, and the
 // other seats' keys are wrapped and read as before.
@@ -578,6 +611,12 @@ void test_server_store_follows_env() {
     }
     std::shared_ptr<WrapKeyStore> made;
     CHECK(::setenv("NEXUS_VAULT_WRAP_DIR", (dir / "state" / "inside").string().c_str(), 1) == 0);
+    CHECK_REFUSED(make_server_wrap_key_store((dir / "state").string(), made), ErrorCode::invalid_argument);
+    CHECK(made == nullptr);
+    // A link that leads into the state dir is inside it, whatever its own name.
+    fs_std::create_directories(dir / "state");
+    fs_std::create_directory_symlink(dir / "state", dir / "looks-outside");
+    CHECK(::setenv("NEXUS_VAULT_WRAP_DIR", (dir / "looks-outside" / "keys").string().c_str(), 1) == 0);
     CHECK_REFUSED(make_server_wrap_key_store((dir / "state").string(), made), ErrorCode::invalid_argument);
     CHECK(made == nullptr);
     CHECK(::unsetenv("NEXUS_VAULT_WRAP_DIR") == 0);
@@ -640,6 +679,7 @@ int main() {
     test_wrapped_vault_keeps_the_mas_owner_rule();
 #if !defined(_WIN32)
     test_server_store_follows_env();
+    test_file_store_syncs_its_directory_name();
 #endif
     return check::finish("vault_wrap_test");
 }

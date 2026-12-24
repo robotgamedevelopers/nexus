@@ -172,6 +172,21 @@ Status ensure_private_dir(const std::string& path) {
 #endif
 }
 
+Status sync_parent_of(const std::string& path) {
+    std::string dir = path;
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    const std::string parent = parent_dir(dir);
+    if (Status f = maybe_fault(FsOp::sync_dir, parent); !f.ok()) return f;
+#if !defined(_WIN32)
+    ScopedFd pfd(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (pfd.fd < 0 || sync_fd(pfd.fd) != 0) {
+        return Status::fail(ErrorCode::io_error, "directory sync failed for " + parent, {}, {}, {},
+                            "the directory " + dir + " is not yet durable; retry", errno);
+    }
+#endif
+    return Status::success();
+}
+
 Status durable_replace(const std::string& path, const void* data, std::size_t len) {
     if (path.empty() || (!data && len > 0)) {
         return Status::fail(ErrorCode::invalid_argument, "invalid path or buffer for durable write");

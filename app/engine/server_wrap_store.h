@@ -1,6 +1,7 @@
 // The server's vault wrapping-key store for an engine about to open (t-sp-later-vault). Every engine that opens a
-// real state directory goes through this: the server (run_unified_l6_side), nexus-engine self-check and ssp-server,
-// and the cutover's probe engine; only tests build an EngineConfig with no store, and their vaults stay as they are.
+// real state directory goes through this: the server (run_unified_l6_side), nexus-engine self-check and ssp-server.
+// The cutover's probe engine makes a file store of its own, removed with its state directory. Only tests build an
+// EngineConfig with no store, and their vaults stay as they are.
 #pragma once
 
 #include "app/engine/engine.h"

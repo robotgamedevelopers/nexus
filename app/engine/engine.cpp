@@ -6931,11 +6931,10 @@ core::platform::Status run_unified_cutover(
             pcfg.state_dir = v2_root_dir + "/cutover_probe_engine";
             pcfg.repo_root = cfg.repo_root;
             pcfg.day1_bridge_nova_clis = true;
-            // The probe's vault holds a server seat key too: wrapped, as the server's would be.
-            if (const vault::Status ws = give_server_wrap_store(pcfg); !ws.ok()) {
-                failure_reason = "cutover probe engine: " + ws.format();
-                return false;
-            }
+            // The probe's vault holds a server seat key too: wrapped, under a key of its own that goes with it, never
+            // the server's store or the keychain.
+            const std::string probe_wrap_dir = pcfg.state_dir + "-vault-wrap";
+            pcfg.vault_wrap_store = std::make_shared<vault::FileWrapKeyStore>(probe_wrap_dir);
             UnifiedServerEngine peng(pcfg);
             if (const auto st = peng.open(false); !st.ok()) {
                 failure_reason = st.what;
@@ -6946,6 +6945,7 @@ core::platform::Status run_unified_cutover(
             peng.close();
             std::error_code ec_rm;
             std::filesystem::remove_all(pcfg.state_dir, ec_rm);
+            std::filesystem::remove_all(probe_wrap_dir, ec_rm);
             if (!modules_ok) {
                 failure_reason = "unified Starlark S1-S9 self-test gate did not reach 35/45";
                 return false;

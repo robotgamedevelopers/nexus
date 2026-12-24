@@ -53,6 +53,11 @@ bool under_or_equal(const std::filesystem::path& inner, const std::filesystem::p
     return true;
 }
 
+// Every walled program on Linux may read these (app/wall/policy.cpp, linux_system_roots, and /dev/shm), and a Landlock
+// grant cannot be narrowed under them: a wrapping key there would be readable from inside the wall.
+constexpr std::string_view kReadableInEveryWall[] = {"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc",
+                                                     "/run/systemd/resolve", "/dev", "/proc"};
+
 std::filesystem::path clean(std::string_view p) {
     std::string s(p);
     while (s.size() > 1 && (s.back() == '/' || s.back() == '\\')) s.pop_back();
@@ -109,6 +114,12 @@ bool FileWrapKeyStore::add(std::string_view id, const SecretBytes& key, std::str
     }
     if (const Status ds = fs::ensure_private_dir(dir_); !ds.ok()) {
         why = ds.format();
+        return false;
+    }
+    // The directory may be an earlier try's, stopped before its own name was synced: a key in a directory that a power
+    // loss can take away loses every seat key wrapped under it.
+    if (const Status ps = fs::sync_parent_of(dir_); !ps.ok()) {
+        why = ps.format();
         return false;
     }
     // Never written over, by the file system itself: the key is linked into place, which fails if a file is there.
@@ -171,6 +182,14 @@ Status resolve_wrap_location(std::string_view state_dir, std::string_view env_wr
                                 " must be outside the state directory " + state.string(),
                             {}, {}, {}, "set NEXUS_VAULT_WRAP_DIR to a directory outside " + state.string());
     }
+    for (const std::string_view root : kReadableInEveryWall) {
+        if (under_or_equal(dir, std::filesystem::path(root))) {
+            return Status::fail(ErrorCode::invalid_argument,
+                                "the vault's wrapping key directory " + dir.string() + " is under " + std::string(root) +
+                                    ", which every walled program may read",
+                                {}, {}, {}, "set NEXUS_VAULT_WRAP_DIR to a directory outside the system's own");
+        }
+    }
     out.kind = WrapLocation::Kind::file;
     out.dir = dir.string();
     return Status::success();
@@ -182,8 +201,29 @@ Status server_wrap_location(std::string_view state_dir, WrapLocation& out) {
 #else
     constexpr bool apple = false;
 #endif
-    return resolve_wrap_location(state_dir, env_value("NEXUS_VAULT_WRAP_DIR"), env_value("NEXUS_VAULT_WRAP"), apple,
-                                 out);
+    const std::string mode = env_value("NEXUS_VAULT_WRAP");
+    WrapLocation loc;
+    out = WrapLocation{};
+    if (Status rs = resolve_wrap_location(state_dir, env_value("NEXUS_VAULT_WRAP_DIR"), mode, apple, loc); !rs.ok()) {
+        return rs;
+    }
+    if (loc.kind == WrapLocation::Kind::file) {
+        // The same rules hold where the two really are: a link on the way must not put the key inside the state
+        // directory or under a system root.
+        std::error_code state_ec, dir_ec;
+        const auto real_state = std::filesystem::weakly_canonical(clean(state_dir), state_ec);
+        const auto real_dir = std::filesystem::weakly_canonical(std::filesystem::path(loc.dir), dir_ec);
+        if (state_ec || dir_ec) {
+            return Status::fail(ErrorCode::io_error, "cannot resolve the vault's wrapping key directory " + loc.dir +
+                                                         " against the state directory " + std::string(state_dir));
+        }
+        WrapLocation real;
+        if (Status rs = resolve_wrap_location(real_state.string(), real_dir.string(), mode, apple, real); !rs.ok()) {
+            return rs;
+        }
+    }
+    out = loc;
+    return Status::success();
 }
 
 Status make_file_server_wrap_key_store(std::string_view state_dir, std::shared_ptr<WrapKeyStore>& out) {

@@ -27,6 +27,8 @@ using FaultHook = std::function<Status(FsOp op, const std::string& path)>;
 void set_fault_hook_for_test(FaultHook hook);
 
 Status ensure_private_dir(const std::string& path);
+// Makes the name of the directory `path` durable by syncing its parent (nothing to do on Windows).
+Status sync_parent_of(const std::string& path);
 Status durable_replace(const std::string& path, const void* data, std::size_t len);
 // Like durable_replace, but never over an existing file: the bytes are written to a temporary file which is then
 // linked to `path` (POSIX link(2), which fails if `path` exists; Windows: a move that does not replace). When `path`
