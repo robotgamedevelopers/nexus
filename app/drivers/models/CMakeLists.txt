@@ -174,3 +174,20 @@ foreach(fault unread neverends latestart)
                     PROPERTY TraceMatches
                     WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData SEED 1 STEPS 160 FAULTY ${fault})
 endforeach()
+
+# A prompt Grok refuses, which waits for its billing (app/drivers/grok_billing.cpp).
+app_drivers_tlc(app_drivers_tlc_grok_refusal GrokRefusal GrokRefusal.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_grok_refusal_forever GrokRefusal witnesses/WGrokRefusalForever.cfg invariant
+                PROPERTY Bounded NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_grok_refusal_late GrokRefusal witnesses/WGrokRefusalLate.cfg invariant
+                PROPERTY QuestionForWaiting NODEADLOCK)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_grok_refusal_trace_${seed} GrokRefusalTrace GrokRefusalTrace.cfg pass
+                    WALK app_drivers_grok_refusal_walk DATA GrokRefusalTraceData SEED ${seed} STEPS 120)
+endforeach()
+# Faulty walks: a late answer is given the id of the question now out; an answer that says out is never given.
+foreach(fault late mute)
+    app_drivers_tlc(app_drivers_tlc_grok_refusal_trace_faulty_${fault} GrokRefusalTrace GrokRefusalTrace.cfg invariant
+                    PROPERTY TraceMatches
+                    WALK app_drivers_grok_refusal_walk DATA GrokRefusalTraceData SEED 1 STEPS 120 FAULTY ${fault})
+endforeach()

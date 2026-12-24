@@ -445,6 +445,7 @@ const char* terminal_error_code(proto::ErrorCode code) {
         case proto::ErrorCode::ModelLimit: return "model_limit";
         case proto::ErrorCode::RateLimit: return "rate-limit";
         case proto::ErrorCode::Unreachable: return "unreachable";
+        case proto::ErrorCode::AccountVerification: return "account-verification";
         case proto::ErrorCode::Other: return "other";
     }
     return "other";
@@ -3406,6 +3407,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         rt.adapter->advance_clock(now_ms);
         std::vector<proto::DriverMessage> timeout_evs;
         rt.adapter->check_claude_steer_timeout(rt.snap.open_turn, now_ms, timeout_evs);
+        rt.adapter->check_grok_refusal(now_ms, timeout_evs);
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
         for (const auto& ev : timeout_evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;

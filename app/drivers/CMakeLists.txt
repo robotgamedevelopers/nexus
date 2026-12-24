@@ -65,6 +65,11 @@ add_library(nexus_app_drivers_base STATIC
     adapters.h
     adapters.cpp
     grok_own_turn.cpp
+    grok_billing.cpp
+    agy_reply.h
+    agy_reply.cpp
+    provider_refusal.h
+    provider_refusal.cpp
     harness_wake.h
     harness_wake.cpp
     agent_requests.h

@@ -2,6 +2,7 @@
 
 #include "../store/store.h"
 #include "claude_child_runs.h"
+#include "agy_reply.h"
 #include "json.h"
 #include "meter.h"
 #include "protocol.h"
@@ -21,6 +22,9 @@
 namespace nexus::app::drivers {
 
 namespace grok_batch { struct McpCommand; }
+
+// An RFC 3339 time as Unix seconds.
+std::optional<std::uint64_t> utc_seconds(std::string_view s);
 
 inline constexpr std::uint64_t kCatalogSweepIntervalMs = 24ULL * 60ULL * 60ULL * 1000ULL;
 
@@ -167,6 +171,11 @@ public:
         bool person = true;
     };
     std::vector<UntakenSteer> take_untaken_steers();
+    // Each poll with a turn open: a refusal kept back for Grok's billing (grok_billing.cpp) is told at the latest now.
+    static constexpr std::uint64_t kGrokBillingWaitMs = 5000;  // v1 RESET_QUERY_SECONDS
+    bool grok_refusal_waits() const { return grok_refusal_.has_value(); }
+    bool grok_billing_asked() const { return !grok_billing_id_.empty(); }
+    void check_grok_refusal(std::uint64_t now_ms, std::vector<proto::DriverMessage>& events_out);
     // The turn just failed while the harness still runs something for it (its prompt's answer never came): this process
     // is done, as v1 ends its host after a failed turn, and what waits goes to a fresh one.
     bool take_host_spent() { return std::exchange(host_spent_, false); }
@@ -265,6 +274,24 @@ private:
                                std::vector<proto::DriverMessage>& events_out);
     void note_grok_finished(const JsonValue& update, const std::string& child, bool idle);
     std::string take_grok_wake();
+    // grok_billing.cpp. The billing's answer settles the refusal that waited for it: that is the prompt's answer.
+    static bool is_grok_billing_id(const JsonValue& doc);
+    void ask_grok_billing();
+    bool grok_billing_answered(const JsonValue& doc, std::vector<proto::DriverMessage>& events_out);
+    // The included credits are used up: when they come back, and whether the account is out with them.
+    struct GrokUsedUp {
+        std::optional<std::uint64_t> resets_at;
+        bool account_out = false;
+    };
+    static std::optional<GrokUsedUp> read_grok_billing(const JsonValue& billing,
+                                                       std::vector<proto::DriverMessage>& events_out);
+    // True: the refusal waits for the billing's answer. False: it is told now.
+    bool hold_grok_refusal(const proto::Error& refusal, std::uint64_t now_ms);
+    void settle_grok_refusal(const std::optional<GrokUsedUp>& up, std::vector<proto::DriverMessage>& events_out);
+    // Shows what Antigravity said, or fails the turn on it (agy_reply.h); true when it failed.
+    bool take_agy_said(AgyReply::Said said, std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    // A step or the prompt ends: what is kept back is shown or fails the turn, and the text block ends.
+    bool end_agy_step(std::uint64_t active_turn, std::uint64_t now_ms, std::vector<proto::DriverMessage>& events_out);
     // The token counts of an ACP prompt (v1 acp_usage): the cached input is taken out of the input.
     static bool acp_prompt_usage(const JsonValue& usage, proto::Usage& out);
     struct AgyManageOp {
@@ -319,6 +346,12 @@ private:
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
     std::map<std::string, std::string> grok_child_parents_; // active child -> reporting session
+    std::string grok_billing_id_;                            // the billing question not answered yet
+    std::uint64_t grok_billing_seq_ = 0;
+    std::optional<proto::Error> grok_refusal_;               // the refusal that waits for the answer
+    std::uint64_t grok_refused_ms_ = 0;
+    std::optional<proto::Error> grok_completion_refusal_;    // a limit prompt_complete told, for the prompt's answer
+    AgyReply agy_reply_;
     std::set<std::string> grok_woken_children_;              // children whose result a wake has told, once a host
     std::vector<std::string> grok_wake_results_;             // "<child>: <result>" for the wake to come, kWakeMaxLines
     std::size_t grok_wake_count_ = 0;                        // and how many there were

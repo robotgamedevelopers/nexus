@@ -27,6 +27,11 @@ add_executable(app_drivers_grok_own_turn_walk grok_own_turn_walk.cpp)
 target_link_libraries(app_drivers_grok_own_turn_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_grok_own_turn_walk PRIVATE ${app_drivers_test_warnings})
 
+# The walk over a prompt Grok refuses (models/GrokRefusalTrace.tla).
+add_executable(app_drivers_grok_refusal_walk grok_refusal_walk.cpp)
+target_link_libraries(app_drivers_grok_refusal_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_grok_refusal_walk PRIVATE ${app_drivers_test_warnings})
+
 # The usage book's trace walk (models/UsageBookTrace.tla).
 add_executable(app_drivers_usage_book_walk usage_book_walk.cpp)
 target_link_libraries(app_drivers_usage_book_walk PRIVATE nexus_app_drivers)
@@ -109,6 +114,15 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_child_agents_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_child_agents COMMAND app_drivers_child_agents_test)
     set_tests_properties(app_drivers_child_agents PROPERTIES LABELS unit TIMEOUT 60)
+
+    # What Grok and Antigravity say when an account is out, throttled or unverified, and what is only a failed turn.
+    add_executable(app_drivers_acp_refusals_test acp_refusals_test.cpp)
+    target_link_libraries(app_drivers_acp_refusals_test PRIVATE nexus_app_drivers)
+    target_compile_definitions(app_drivers_acp_refusals_test PRIVATE
+                               NEXUS_RPC_FIXTURES="${PROJECT_SOURCE_DIR}/../../drivers/rpc/fixtures")
+    target_compile_options(app_drivers_acp_refusals_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_acp_refusals COMMAND app_drivers_acp_refusals_test)
+    set_tests_properties(app_drivers_acp_refusals PROPERTIES LABELS unit TIMEOUT 60)
 
     # The turns Grok begins itself, on its recorded traffic (grok_own_turn.cpp).
     add_executable(app_drivers_grok_own_turn_test grok_own_turn_test.cpp)
