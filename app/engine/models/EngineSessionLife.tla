@@ -83,9 +83,15 @@ Make ==
     /\ s' = Fresh(s)
     /\ UNCHANGED <<job, typed, mail, fresh, lasts, crashes>>
 
-\* The person's prompt goes behind what waits; the oldest opens a turn when none is open. It ends the AI's stop, and
-\* what a crash or that stop held in this session goes.
-Sent(x, i) == Drains([x EXCEPT !.q[i] = Append(@, "p"), !.stopped = FALSE, !.down = @ \ {i}], i)
+\* The person's prompt goes behind what waits, or, when it ends the AI's stop, ahead of it; the oldest opens a turn when
+\* none is open. What a crash held in this session goes, and what the stop held goes in every session.
+All(x) == LET d == {k \in x.open : Drains(x, k) # x}
+              n(e) == Cardinality({k \in d : Head(x.q[k]) = e})
+          IN [x EXCEPT !.turn = @ \cup d, !.q = [k \in Ids |-> IF k \in d THEN Tail(x.q[k]) ELSE x.q[k]],
+                       !.sent = [p |-> @.p + n("p"), m |-> @.m + n("m")]]
+Sent(x, i) ==
+    LET y == [x EXCEPT !.q[i] = IF x.stopped THEN <<"p">> \o @ ELSE Append(@, "p"), !.stopped = FALSE, !.down = @ \ {i}]
+    IN IF x.stopped THEN All(y) ELSE Drains(y, i)
 Send(i) ==
     /\ Idle /\ i \in s.open /\ Len(s.q[i]) < MaxQueue /\ typed < MaxTyped
     /\ s' = Sent(s, i) /\ typed' = typed + 1
