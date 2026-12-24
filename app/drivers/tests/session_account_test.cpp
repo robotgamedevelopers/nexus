@@ -218,7 +218,7 @@ void test_set_aside() {
     const auto started = r.host->spawned_specs().size();
     CHECK(!r.mgr->submit_prompt("1", "x", nullptr, false, ++r.now).is_ok());
     std::string said;
-    CHECK(r.mgr->restart_driver("2", true, ++r.now, &said).is_ok());
+    CHECK(r.mgr->restart_driver("2", ++r.now, &said).is_ok());
     CHECK(said.find("2 drivers") == std::string::npos && !r.snap().driver_alive);    // a restart is the open ones'
     CHECK(r.host->spawned_specs().size() == started + 1);
     r.mgr->shutdown();
