@@ -469,10 +469,24 @@ SessionAccount session_account(const V1Registry* roster, const V1SessionInfo& in
     return {info.account, provider_of(info.account)};
 }
 
-std::map<std::string, std::uint64_t> continuing_sessions(const V1StoreState& store) {
+const V1Instance* other_instance(const V1Registry* roster, const V1SessionInfo& info) {
+    if (roster == nullptr) return nullptr;
+    for (const V1Ai& a : roster->ais) {
+        if (a.name != info.ai_name) continue;
+        for (std::size_t i = 1; i < a.instances.size(); ++i) {
+            if (a.instances[i].name == info.instance) return &a.instances[i];
+        }
+    }
+    return nullptr;
+}
+
+std::map<std::string, std::uint64_t> continuing_sessions(const V1StoreState& store, const V1Registry* roster) {
     std::map<std::string, std::uint64_t> out;
     for (const auto& [id, s] : store.sessions) {
-        if (s.info.closed || s.info.archived || v2_instance(s.info.instance) != "local") continue;
+        if (s.info.closed || s.info.archived || other_instance(roster, s.info) != nullptr ||
+            (roster == nullptr && v2_instance(s.info.instance) != "local")) {
+            continue;
+        }
         out.emplace(s.info.ai_name, id);
     }
     return out;
@@ -489,7 +503,7 @@ Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Regist
         // A line v1 would refuse is the dashboards kind's to say; the host's own name is then the machine's.
         if (exists && parse_v1_server_config(text, settings).ok()) configured = settings.machine;
     }
-    const auto first = continuing_sessions(store);
+    const auto first = continuing_sessions(store, roster);
     using Home = std::pair<std::string, std::string>;  // provider, account
     std::map<Home, std::vector<Planner::Wanted>> wanted;
     std::map<std::pair<std::string, std::string>, std::string> account_of;  // AI, provider: whose settings it gets
@@ -513,10 +527,7 @@ Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Regist
                                          [&, n = s.info.ai_name](const V1Ai& a) { return a.name == n; });
             if (ai != roster->ais.end()) {
                 if (!on.provider.empty()) account_of.try_emplace({ai->name, on.provider}, on.account);
-                for (const V1Instance& i : ai->instances) {
-                    if (in == nullptr && (s.info.instance.empty() || i.name == s.info.instance)) in = &i;
-                }
-                // One that is gone from ais.json: the AI's first, where the engine starts the session.
+                in = other_instance(roster, s.info);
                 if (in == nullptr && !ai->instances.empty()) in = &ai->instances.front();
             }
         }

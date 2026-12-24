@@ -22,6 +22,7 @@
 #include "app/engine/wall_enforcer.h"
 #include "app/engine/server_wrap_store.h"
 #include "app/engine/no_core_dumps.h"
+#include "app/engine/open_files.h"
 #include "app/window/prompt_clipboard.h"
 
 #include "app/migration/v1_json.h"
@@ -813,72 +814,22 @@ std::string local_host_name() {
 
 // What provision_primary_drivers may change in a stored session: unchanged, the session is not written again.
 bool same_launch_settings(const drivers::SessionConfig& a, const drivers::SessionConfig& b) {
-    return a.binary == b.binary && a.account_home == b.account_home && a.project_dir == b.project_dir &&
+    return a.binary == b.binary && a.account_home == b.account_home && a.project_dir == b.project_dir && a.instance == b.instance && a.account == b.account &&
            a.limited == b.limited && a.max_subagents == b.max_subagents && a.memory_dir == b.memory_dir &&
            a.memory_off == b.memory_off && a.read_dirs == b.read_dirs && a.keep_out == b.keep_out;
 }
 
-// The continuing session of each AI on this machine's bus, by AI: the one its primary driver is.
-std::map<std::string, std::uint64_t> primary_sessions(const bus::BusState& bus_state) {
-    std::map<std::string, std::uint64_t> primary;
-    for (const auto& endpoint : bus_state.sessions) {
-        if (endpoint.archived || endpoint.instance != "local") continue;
-        const auto continuing = bus_state.continuing_sessions.find(endpoint.ai_uid);
-        if (continuing != bus_state.continuing_sessions.end() && continuing->second == endpoint.id)
-            primary.emplace(endpoint.ai_name, endpoint.id);
-    }
-    return primary;
-}
-
-// The provider of `account` when it is one of the AI's accounts (ais.json), else empty.
-std::string own_account_provider(const ConfiguredRoster& roster, std::size_t ai, const std::string& account) {
-    if (ai >= roster.account_lists.size() || account.empty()) return {};
-    const auto& list = roster.account_lists[ai];
-    if (std::find(list.begin(), list.end(), account) == list.end()) return {};
-    for (const auto& known : roster.registry.accounts) {
-        if (known.name == account) return known.provider;
-    }
-    return {};
-}
-
-// A session stays on the account it was set to; the one ais.json gives an AI is a new session's (v1.0.80 src/server/
-// drivers.cpp:726-752: the driver is started for info.account). So an AI whose continuing session is on another of its own
-// accounts runs on that one, and its settings are that account's.
-void follow_session_accounts(ConfiguredRoster& roster, const bus::BusState& bus_state,
-                             const drivers::DriverSessionManager& manager) {
-    const auto primary = primary_sessions(bus_state);
-    for (std::size_t i = 0; i < roster.ais.size() && i < roster.accounts.size(); ++i) {
-        const auto session = primary.find(roster.ais[i]);
-        const auto* stored = session == primary.end() ? nullptr : manager.session(std::to_string(session->second));
-        if (stored == nullptr || stored->config.account == roster.accounts[i]) continue;
-        const std::string provider = own_account_provider(roster, i, stored->config.account);
-        if (provider.empty() || provider != drivers::harness_name(stored->config.harness)) continue;
-        roster.accounts[i] = stored->config.account;
-        roster.account_providers[i] = provider;
-        if (i < roster.settings.size()) {
-            roster.settings[i] = roster_ai_settings(roster.registry, i, stored->config.account);
-        }
-    }
-}
-
-// A driver handed over is started again when its settings changed. That start may be refused, for what the AI itself put in
-// its home: the settings are stored, the AI stays down with the reason in the log, and every other AI's server opens. Not
-// when it is the store that failed.
-bool kept_settings(const drivers::DriverSessionManager& manager, const drivers::SessionConfig& config,
-                   const drivers::Status& status) {
-    const auto* now = manager.session(config.session_id);
-    if (manager.store_failed() || now == nullptr || !same_launch_settings(now->config, config)) {
-        return false;
-    }
-    std::fprintf(stderr, "nexus-server: %s's session %s has its new settings and did not start: %s\n",
-                 config.ai_name.c_str(), config.session_id.c_str(), status.message().c_str());
-    return true;
-}
-
+// Each AI's main session is made when there is none, and every open session of every AI takes what the drivers file and
+// ais.json say now (v1 resolves each session from them, src/server/drivers.cpp:687-812): the program, the home, the
+// directory of its instance, the limit of the account it is on, sub-agents, memory, keep-outs and old homes. A session
+// keeps its own account, harness, model and effort; one on an account its AI no longer has goes to the AI's own, when
+// that is of the same provider (hub.cpp settleOne). One that may not start is refused at its start, in words
+// (tab_start_refusal): nothing of one AI keeps the server from opening for the others.
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
                                  const std::string& state_dir, const std::string& login_home,
                                  const std::string& machine_name, const bus::BusState& bus_state,
-                                 bool cold_start, drivers::DriverSessionManager& manager) {
+                                 const std::map<std::string, std::string>& home_account, bool cold_start,
+                                 drivers::DriverSessionManager& manager) {
     if (binaries.empty() || roster.ais.empty()) return Status{};
     if (bus_state.server_guid.empty()) return Status{Code::os, 0, "driver launch could not read the bus registry"};
 
@@ -954,6 +905,9 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         if (i < settings.size()) {
             const std::string memory = roster_memory_dir(settings[i], roster.ais[i], login_home);
             if (!memory.empty()) roster_ctx.writers.push_back(memory);
+            for (const auto& in : roster.settings[i].instances) {
+                if (same_machine(in.machine, roster_ctx.machine, roster_ctx.host_name)) roster_ctx.writers.push_back(in.dir);
+            }
         }
     }
     for (const std::string& id : manager.session_ids()) {
@@ -964,102 +918,97 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     }
     roster_ctx.writers.push_back((root / "tmp").string());
     for (std::string& t : login_temp_dirs(std::getenv("TMPDIR"))) roster_ctx.writers.push_back(std::move(t));
-    const std::map<std::string, std::uint64_t> primary = primary_sessions(bus_state);
+    std::map<std::string, std::uint64_t> primary;
+    std::map<std::string, std::vector<std::string>> open_sessions;  // by AI: its stored sessions that are not archived
+    for (const auto& endpoint : bus_state.sessions) {
+        if (endpoint.archived || endpoint.instance != "local") continue;
+        const auto continuing = bus_state.continuing_sessions.find(endpoint.ai_uid);
+        if (continuing != bus_state.continuing_sessions.end() && continuing->second == endpoint.id)
+            primary.emplace(endpoint.ai_name, endpoint.id);
+        const auto* stored = manager.session(std::to_string(endpoint.id));
+        if (stored == nullptr) continue;
+        if (stored->config.ai_name != endpoint.ai_name) {
+            std::fprintf(stderr, "nexus-server: session %llu is %s's on the bus and %s's in the driver's record; it is left as it is\n",
+                         static_cast<unsigned long long>(endpoint.id), endpoint.ai_name.c_str(),
+                         stored->config.ai_name.c_str());
+            continue;
+        }
+        open_sessions[endpoint.ai_name].push_back(std::to_string(endpoint.id));
+    }
     for (std::size_t i = 0; i < roster.ais.size(); ++i) {
         const std::string& ai = roster.ais[i];
-        const auto binary = binaries.find(roster.account_providers[i]);
-        const auto session = primary.find(ai);
-        if (binary == binaries.end() || session == primary.end()) continue;
-        const auto harness = drivers::parse_harness(binary->first);
-        if (!harness) return Status{Code::invalid, 0, "driver launch provider no longer has a harness"};
-
-        drivers::SessionConfig config;
-        config.session_id = std::to_string(session->second);
-        config.ai_name = ai;
-        config.harness = *harness;
-        config.account = roster.accounts[i];
-        config.binary = binary->second;
-        const std::string legacy_account_home = (root / "accounts" / config.account).string();
-        config.account_home =
-            (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
-        config.project_dir = (root / "work" / ai).string();
-        const auto* existing = manager.session(config.session_id);
-        if (existing != nullptr) {
-            if (existing->config.ai_name != ai || existing->config.account != config.account ||
-                existing->config.harness != config.harness) {
-                return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
+        std::vector<drivers::SessionConfig> configs;
+        for (const std::string& id : open_sessions[ai]) configs.push_back(manager.session(id)->config);
+        if (const auto session = primary.find(ai);
+            session != primary.end() && manager.session(std::to_string(session->second)) == nullptr) {
+            const auto harness = drivers::parse_harness(roster.account_providers[i]);
+            if (harness && binaries.count(roster.account_providers[i]) != 0) {
+                drivers::SessionConfig made;
+                made.session_id = std::to_string(session->second);
+                made.ai_name = ai;
+                made.harness = *harness;
+                made.account = roster.accounts[i];
+                configs.push_back(std::move(made));
             }
-            // Keep what the session holds (its model, effort and history); complete the launch settings it lacks
-            // (or upgrade a retired shared accounts/<acct> default to per-AI harness/<drv>/<ai>).
-            const bool upgrade_legacy_home = (existing->config.account_home == legacy_account_home);
-            auto completed = existing->config;
-            if (completed.binary.empty()) completed.binary = std::move(config.binary);
-            if (completed.account_home.empty() || upgrade_legacy_home) {
-                completed.account_home = std::move(config.account_home);
+        }
+        bool seeded = false;
+        std::set<std::string> said;  // one line for the AI, not one for each of its tabs
+        for (drivers::SessionConfig& config : configs) {
+            if (config.harness == drivers::Harness::Mock) continue;
+            const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
+            if (!config.account.empty() && linked != nullptr &&
+                std::find(linked->begin(), linked->end(), config.account) == linked->end() &&
+                roster.account_providers[i] == drivers::harness_name(config.harness)) {
+                std::fprintf(stderr, "nexus-server: session %s (%s): account %s -> %s\n", config.session_id.c_str(),
+                             ai.c_str(), config.account.c_str(), roster.accounts[i].c_str());
+                config.account = roster.accounts[i];
             }
-            if (completed.project_dir.empty()) completed.project_dir = std::move(config.project_dir);
-            config = std::move(completed);
-        }
-        // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
-        std::vector<std::string> notes;
-        if (i < settings.size()) {
-            apply_roster_settings(settings[i], ai, roster_ctx, config, &notes);
-        }
-        for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
-        const std::string seed_winner =
-            migration::designated_login_seed_recipient(config.account, roster.ais, roster.accounts);
-        if (!seed_winner.empty() && seed_winner == ai) {
-            PlatformWallEnforcer::seed_harness_login_once(
-                state_dir, login_home, config.harness, config.account, ai, config.account_home, roster.ais);
-        }
-        if (existing != nullptr && same_launch_settings(existing->config, config)) continue;
-        if (const auto created = manager.create_or_update_session(config); !created.is_ok()) {
-            if (created.code() == drivers::Status::Code::Conflict) {
-                // A driver handed over with a turn open keeps its settings until that turn ends; the open goes on.
-                std::fprintf(stderr, "nexus-server: %s's new roster settings wait for its open turn: %s\n",
-                             ai.c_str(), created.message().c_str());
-                continue;
+            // No program named: the settings still apply, and the start is refused.
+            const auto binary = binaries.find(std::string(drivers::harness_name(config.harness)));
+            config.binary = binary == binaries.end() ? std::string() : binary->second;
+            // The AI's own harness home; one on the retired shared accounts/<account> default is moved to it.
+            if (config.account_home.empty() || config.account_home == (root / "accounts" / config.account).string()) {
+                config.account_home =
+                    (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
             }
-            if (kept_settings(manager, config, created)) continue;
-            return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
-        }
-    }
-    // The AI's other sessions. One an import brought has no launch settings yet: it gets its own, on its own account and
-    // in its own instance's directory, as v1 starts it. Any other keeps its own but for the memory: one for each AI.
-    std::map<std::string, std::string> instance_of;
-    for (const auto& endpoint : bus_state.sessions) instance_of[std::to_string(endpoint.id)] = endpoint.instance;
-    for (const std::string& id : manager.session_ids()) {
-        const auto* stored = manager.session(id);
-        if (stored == nullptr) continue;
-        const auto at = std::find(roster.ais.begin(), roster.ais.end(), stored->config.ai_name);
-        const auto i = static_cast<std::size_t>(at - roster.ais.begin());
-        if (at == roster.ais.end() || i >= settings.size()) continue;
-        drivers::SessionConfig config = stored->config;
-        if (config.binary.empty() && config.harness != drivers::Harness::Mock) {
-            const std::string provider(drivers::harness_name(config.harness));
-            const auto binary = binaries.find(provider);
-            if (binary == binaries.end() || own_account_provider(roster, i, config.account) != provider) continue;
-            RosterAiSettings own = roster_ai_settings(roster.registry, i, config.account);
-            own.memory_dir = settings[i].memory_dir;
-            const auto named = std::find_if(own.instances.begin(), own.instances.end(), [&](const auto& in) {
-                const auto at_bus = instance_of.find(id);
-                return at_bus != instance_of.end() && in.name == at_bus->second;
-            });
-            if (named != own.instances.end()) std::rotate(own.instances.begin(), named, named + 1);
-            config.binary = binary->second;
-            config.account_home = (root / "harness" / provider / config.ai_name).string();
-            config.project_dir = (root / "work" / config.ai_name).string();
-            apply_roster_settings(own, config.ai_name, roster_ctx, config);
-        } else if (!config.project_dir.empty()) {
-            drivers::SessionConfig with = config;
-            apply_roster_settings(settings[i], with.ai_name, roster_ctx, with);
-            config.memory_dir = with.memory_dir;
-            config.memory_off = with.memory_off;
-        }
-        if (same_launch_settings(stored->config, config)) continue;
-        if (const auto given = manager.create_or_update_session(config);
-            !given.is_ok() && given.code() != drivers::Status::Code::Conflict && !kept_settings(manager, config, given)) {
-            return Status{Code::os, 0, "could not give session " + id + " its launch settings: " + given.message()};
+            if (config.project_dir.empty()) config.project_dir = (root / "work" / ai).string();
+            // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
+            std::vector<std::string> notes;
+            if (i < settings.size()) {
+                apply_roster_settings(settings[i], ai, roster_ctx, config, &notes);
+                config.limited = roster_limited(settings[i], roster.subscriptions, config.account);
+                const migration::V1Instance* in = instance_of(settings[i], config.instance);
+                if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
+                if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
+                    std::error_code ec;  // by its real path, as ready_home names the default one
+                    config.project_dir = std::filesystem::weakly_canonical(in->dir, ec).string();
+                    if (ec) config.project_dir = in->dir;
+                }
+            }
+            for (const std::string& line : notes) {
+                if (said.insert(line).second) std::fprintf(stderr, "%s\n", line.c_str());
+            }
+            const auto home = home_account.find(home_key(config.harness, ai));
+            if (!seeded && config.account == roster.accounts[i] &&
+                (home == home_account.end() || home->second == config.account) &&
+                migration::designated_login_seed_recipient(config.account, roster.ais, roster.accounts) == ai) {
+                seeded = true;
+                PlatformWallEnforcer::seed_harness_login_once(state_dir, login_home, config.harness, config.account, ai,
+                                                              config.account_home, roster.ais);
+            }
+            const auto* existing = manager.session(config.session_id);
+            if (existing != nullptr && same_launch_settings(existing->config, config)) continue;
+            const auto updated = manager.create_or_update_session(config);
+            if (updated.is_ok()) continue;
+            if (updated.code() == drivers::Status::Code::Conflict) {
+                std::fprintf(stderr, "nexus-server: session %s of %s keeps its old settings: its driver has a turn open. "
+                                     "They apply when the server next starts.\n",
+                             config.session_id.c_str(), ai.c_str());
+            } else {
+                std::fprintf(stderr, "nexus-server: session %s of %s: its settings were not taken, or its driver did not "
+                                     "start again on them and is down: %s\n",
+                             config.session_id.c_str(), ai.c_str(), updated.message().c_str());
+            }
         }
     }
     return Status{};
@@ -1208,8 +1157,11 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         out.account_lists.push_back(reg.ais[i].accounts);
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
-    for (const auto& entry : reg.accounts) out.account_names.push_back(entry.name);
-    out.registry = reg;
+    for (const auto& entry : reg.accounts) {
+        out.account_names.push_back(entry.name);
+        out.provider_of[entry.name] = entry.provider;
+        if (entry.billing != migration::V1Billing::Api) out.subscriptions.push_back(entry.name);
+    }
     if (out.ais.empty()) {
         return Status{Code::invalid, 0, "roster: empty roster"};
     }
@@ -1799,6 +1751,13 @@ Status UnifiedServerEngine::open_components(
         const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
             if (auto ps = tx.put("roster", "owner", str_to_bytes(roster_owner_)); !ps.is_ok()) return ps;
             if (auto ps = tx.put("roster", "workspace_org", str_to_bytes(roster_org_)); !ps.is_ok()) return ps;
+            for (const auto& existing : tx.list("roster", "ai:")) {
+                if (existing.key.rfind("ai:", 0) != 0) continue;
+                const std::string name = existing.key.substr(3);
+                if (std::find(roster_ais_.begin(), roster_ais_.end(), name) == roster_ais_.end()) {
+                    if (auto es = tx.erase("roster", existing.key); !es.is_ok()) return es;
+                }
+            }
             for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
                 const std::string flag = (i < roster_is_admin_.size() && roster_is_admin_[i]) ? "admin" : "member";
                 if (auto ps = tx.put("roster", "ai:" + roster_ais_[i], str_to_bytes(flag)); !ps.is_ok()) return ps;
@@ -2018,6 +1977,10 @@ Status UnifiedServerEngine::open_components(
     platform_wall_ptr->set_written_dirs_provider([this](std::string_view seat_name) {
         return drivers_ ? drivers_->written_dirs(seat_name) : std::vector<std::string>{};
     });
+    const bool synthetic_seat_endpoints =
+        (cfg_.driver_process_host_override != nullptr) && !cfg_.seat_endpoints_live_transport;
+    seat_endpoints_ = std::make_unique<SeatEndpointManager>(
+        *this, cfg_.state_dir, platform_wall_ptr, synthetic_seat_endpoints, cfg_.seat_endpoints_synthetic_dial_fd);
     platform_wall_ptr->set_sibling_homes_provider(
         [this](std::string_view seat_name) -> std::vector<std::string> {
             std::vector<std::string> out;
@@ -2123,6 +2086,14 @@ Status UnifiedServerEngine::open_components(
         [this](std::string_view name, std::string_view token) {
             if (shared_redactor_) shared_redactor_->add_secret_view(name, token);
         }));
+    drivers_->set_seat_mcp_provider({
+        [se = seat_endpoints_.get()](const drivers::SessionConfig& scfg, bool admin, bool is_child,
+                                     drivers::DriverSessionManager::SeatMcpBinding& out) {
+            return se->acquire(scfg, admin, is_child, out);
+        },
+        [se = seat_endpoints_.get()](const std::string& sid, bool is_child) {
+            se->release(sid, is_child);
+        }});
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
             const auto it = env.find(std::string(name));
@@ -2220,10 +2191,11 @@ Status UnifiedServerEngine::open_components(
     }
 
     if (!binaries.empty()) {
-        follow_session_accounts(loaded, bus_->snapshot(), *drivers_);
-        roster_accounts_ = loaded.accounts;
+        if (Status rs = fill_launch_roster(loaded, binaries); !rs.ok()) return rs;
+        drivers_->set_start_refusal([this](const drivers::SessionConfig& tab) { return tab_start_refusal(launch_roster_, tab); });
         if (const auto provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
-                                                                 bus_->snapshot(), live_drivers == nullptr, *drivers_);
+                                                                 bus_->snapshot(), launch_roster_.home_account,
+                                                                 live_drivers == nullptr, *drivers_);
             !provisioned.ok()) return provisioned;
     }
     legacy_account_homes_left_ = !move_legacy_account_homes();
@@ -2368,6 +2340,7 @@ Status UnifiedServerEngine::open_components(
     if (!cfg_.async_jobs_manual_executor) {
         if (Status ws = created_jobs->open_wakeup(); !ws.ok()) return ws;
     }
+    created_jobs->set_descriptor_slots(outbound_descriptor_slots(open_file_soft_limit()));
     {
         std::lock_guard<std::mutex> lock(async_jobs_ptr_mu_);
         async_jobs_ = created_jobs;
@@ -2625,6 +2598,7 @@ Status UnifiedServerEngine::open_components(
             *slot = work(cancel_req);
             return "ok";
         };
+        spec.holds_descriptor = plan->holds_descriptor;
         spec.on_cancel = std::move(plan->on_cancel);
         spec.on_reply = [answer, slot, tool_name, domain](std::string kind) {
             if (kind == "ok") {
@@ -2641,6 +2615,10 @@ Status UnifiedServerEngine::open_components(
         };
         spec.make_timeout_reply = [tool_name]() {
             return "TIMEOUT: async tool '" + tool_name + "' exceeded deadline";
+        };
+        spec.make_never_started_reply = [tool_name]() {
+            return "TIMEOUT: async tool '" + tool_name + "' waited its whole deadline for a free connection and never "
+                   "started: nothing was sent, so it is safe to call it again";
         };
         spec.make_cancel_reply = [tool_name]() {
             return "CANCELLED: async tool '" + tool_name + "' was cancelled";
@@ -2753,6 +2731,52 @@ std::map<std::string, std::string> UnifiedServerEngine::ai_homes() const {
         if (!ec) out[endpoint.ai_name] = real.string();
     }
     return out;
+}
+
+// What tab_start_refusal judges by, and for each AI's home of a harness that reads its login there, the account that home
+// is for: kept from the first open that had the AI (its main session's account, else its default), so a default changed
+// in ais.json later never puts another account's name on the login that is there.
+Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, const DriverBinaries& programs) {
+    LaunchRoster next;
+    next.provider_of = loaded.provider_of;
+    next.programs = programs;
+    next.host_name = local_host_name();
+    next.machine = server_machine(cfg_.machine_name, next.host_name);
+    const bus::BusState state = bus_->snapshot();
+    std::map<std::string, std::string> first;
+    for (std::size_t i = 0; i < loaded.ais.size(); ++i) {
+        const std::string& ai = loaded.ais[i];
+        next.ais[ai] = {loaded.settings[i], loaded.account_lists[i], loaded.accounts[i]};
+        const auto note = [&](drivers::Harness harness, const std::string& account) {
+            if (!login_in_home(harness) || account.empty()) return;
+            const std::string key = home_key(harness, ai);
+            if (const auto kept = store_->get("roster", "home:" + key)) {
+                next.home_account[key] = std::string(kept->value.begin(), kept->value.end());
+            } else if (next.home_account.emplace(key, account).second) {
+                first[key] = account;
+            }
+        };
+        for (const auto& [uid, sid] : state.continuing_sessions) {
+            const auto* main = drivers_->session(std::to_string(sid));
+            if (main != nullptr && main->config.ai_name == ai) note(main->config.harness, main->config.account);
+        }
+        if (const auto harness = drivers::parse_harness(loaded.account_providers[i])) note(*harness, loaded.accounts[i]);
+        for (const std::string& id : drivers_->session_ids()) {
+            const auto* tab = drivers_->session(id);
+            if (tab != nullptr && tab->config.ai_name == ai) note(tab->config.harness, tab->config.account);
+        }
+    }
+    if (!first.empty()) {
+        const auto kept = store_->transact([&](store::Transaction& tx) {
+            for (const auto& [key, account] : first) {
+                if (auto st = tx.put("roster", "home:" + key, str_to_bytes(account)); !st.is_ok()) return st;
+            }
+            return store::Status::ok();
+        });
+        if (!kept.is_ok()) return Status{Code::os, 0, "could not keep whose login each home holds: " + kept.message()};
+    }
+    launch_roster_ = std::move(next);
+    return Status{};
 }
 
 // Every stored session still on the retired shared default, <state>/accounts/<account>, goes to its AI's own harness
@@ -2988,6 +3012,7 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
+    if (seat_endpoints_) seat_endpoints_->shutdown();
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     committed_loader_.reset();
     committed_conns_.clear();
@@ -3018,6 +3043,15 @@ void UnifiedServerEngine::close() {
     // Reap owned children, leaving the manager available to refuse late starts.
     // Detached drivers belong to the handover.
     if (drivers_) drivers_->shutdown();
+    seat_endpoints_.reset();
+    {
+        std::lock_guard<std::mutex> lock(driver_cred_mu_);
+        driver_credentials_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(async_conn_child_mu_);
+        async_conn_child_.clear();
+    }
     driver_proc_host_ = nullptr;
     bus_clock_ = nullptr;
     owned_clock_.reset();
@@ -3304,7 +3338,7 @@ const drivers::SessionConfig* UnifiedServerEngine::roster_session_template(
         return nullptr;
     const auto* snap = drivers_->session(sid);
     if (!snap || snap->config.ai_name != ai || snap->config.binary.empty() ||
-        snap->config.account != seat_account(ai)) return nullptr;
+        !tab_start_refusal(launch_roster_, snap->config).empty()) return nullptr;
     return &snap->config;
 }
 
@@ -3377,6 +3411,13 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             continue;
         }
         drivers::SessionConfig config = *source;
+        config.instance.clear();
+        // v1's new session is on its AI's default account. A harness whose login is in the home stays on that login's.
+        if (config.harness == drivers::Harness::Claude) {
+            const std::string account = seat_account(row.ai);
+            const auto provider = launch_roster_.provider_of.find(account);
+            if (provider != launch_roster_.provider_of.end() && provider->second == "claude") config.account = account;
+        }
         if (!row.allocated_id) {
             std::uint64_t sid = 0;
             bool occupied = false;
@@ -3794,7 +3835,8 @@ std::size_t UnifiedServerEngine::tick_bus() {
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
-    std::size_t progressed = bus_->tick();
+    std::size_t progressed = pump_seat_endpoints();
+    progressed += bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;
 }
@@ -3832,14 +3874,104 @@ Status UnifiedServerEngine::revoke_capability(const std::string& actor, const st
     return Status{};
 }
 
+std::uint64_t UnifiedServerEngine::engine_now_ms() const noexcept {
+    return bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+}
+
+Status UnifiedServerEngine::reload_configured_roster() {
+    if (!open_ || !store_) return Status{Code::closed, 0, "reload_configured_roster: engine not open"};
+    ConfiguredRoster loaded;
+    if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return rs;
+    if (!loaded.files_present) {
+        return Status{Code::invalid, 0, "reload_configured_roster: accounts.json and ais.json not present"};
+    }
+    roster_owner_ = std::move(loaded.owner);
+    roster_org_ = std::move(loaded.workspace_org);
+    roster_admin_ = std::move(loaded.admin_name);
+    roster_ais_ = std::move(loaded.ais);
+    roster_is_admin_ = std::move(loaded.is_admin);
+    roster_accounts_ = std::move(loaded.accounts);
+
+    std::error_code ec;
+    for (const std::string& ai_name : roster_ais_) {
+        std::filesystem::create_directories(cfg_.state_dir + "/work/" + ai_name, ec);
+    }
+
+    const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
+        if (auto ps = tx.put("roster", "owner", str_to_bytes(roster_owner_)); !ps.is_ok()) return ps;
+        if (auto ps = tx.put("roster", "workspace_org", str_to_bytes(roster_org_)); !ps.is_ok()) return ps;
+        for (const auto& existing : tx.list("roster", "ai:")) {
+            if (existing.key.rfind("ai:", 0) != 0) continue;
+            const std::string name = existing.key.substr(3);
+            if (std::find(roster_ais_.begin(), roster_ais_.end(), name) == roster_ais_.end()) {
+                if (auto es = tx.erase("roster", existing.key); !es.is_ok()) return es;
+            }
+        }
+        for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+            const std::string flag = (i < roster_is_admin_.size() && roster_is_admin_[i]) ? "admin" : "member";
+            if (auto ps = tx.put("roster", "ai:" + roster_ais_[i], str_to_bytes(flag)); !ps.is_ok()) return ps;
+        }
+        return store::Status::ok();
+    });
+    if (!roster_put.is_ok()) {
+        return Status{Code::os, 0, "reload_configured_roster: store update failed: " + roster_put.message()};
+    }
+
+    if (vault_) {
+        for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+            const std::string& ai_name = roster_ais_[i];
+            const bool is_admin = i < roster_is_admin_.size() && roster_is_admin_[i];
+            if (const auto* existing = vault_->find_seat(ai_name); existing != nullptr) {
+                if (existing->is_admin != is_admin) {
+                    if (const auto sa = vault_->set_seat_admin(ai_name, is_admin); !sa.ok()) {
+                        return Status{Code::os, 0, "reload_configured_roster: set_seat_admin failed: " + sa.message};
+                    }
+                }
+                continue;
+            }
+            vault::PqIdentity ai_id;
+            if (const auto cs = vault_->create_seat_identity(
+                    ai_name, ai_name, vault::parse_owner(roster_owner_), ai_id, is_admin, false);
+                !cs.ok()) {
+                return Status{Code::os, 0, "reload_configured_roster: create_seat_identity failed: " + cs.message};
+            }
+        }
+        for (const auto& seat_rec : vault_->list_seats()) {
+            if (seat_rec.is_server || !seat_rec.is_admin) continue;
+            const bool in_roster =
+                std::find(roster_ais_.begin(), roster_ais_.end(), seat_rec.seat) != roster_ais_.end();
+            if (!in_roster) {
+                if (const auto sa = vault_->set_seat_admin(seat_rec.seat, false); !sa.ok()) {
+                    return Status{Code::os, 0, "reload_configured_roster: demote removed seat failed: " + sa.message};
+                }
+            }
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(driver_cred_mu_);
+        for (auto it = driver_credentials_.begin(); it != driver_credentials_.end();) {
+            if (std::find(roster_ais_.begin(), roster_ais_.end(), it->second.ai_name) == roster_ais_.end()) {
+                it = driver_credentials_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    return Status{};
+}
+
 bool UnifiedServerEngine::seat_is_admin(const std::string& ai_name) const {
     if (ai_name.empty()) return false;
+    if (!roster_ais_.empty()) {
+        for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+            if (roster_ais_[i] == ai_name) return i < roster_is_admin_.size() && roster_is_admin_[i];
+        }
+        return false;
+    }
     if (vault_) {
         const auto* rec = vault_->find_seat(ai_name);
         if (rec != nullptr && !rec->is_server) return rec->is_admin;
-    }
-    for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
-        if (roster_ais_[i] == ai_name) return i < roster_is_admin_.size() && roster_is_admin_[i];
     }
     return false;
 }
@@ -3895,7 +4027,9 @@ bool UnifiedServerEngine::authorize_starlark_rpc(const std::string& caller_ai, c
     auto refuse = [&](std::string reason) {
         if (jobs_audit_ != nullptr) {
             (void)jobs_audit_->record(jobs::AuditKind::capability_refused, caller_ai.empty() ? "-" : caller_ai,
-                                      "starlark.call", "refused", mod + ":" + fn + ": " + reason);
+                                      "starlark.call", "refused",
+                                      // The caller chose the names, up to a whole request long; the record is kept.
+                                      mod.substr(0, 256) + ":" + fn.substr(0, 256) + ": " + reason.substr(0, 512));
         }
         why = "REFUSED: forbidden: " + std::move(reason);
         return false;
@@ -4023,9 +4157,20 @@ bool UnifiedServerEngine::authorize_starlark_rpc(const std::string& caller_ai, c
 }
 
 Status UnifiedServerEngine::issue_driver_credential(const std::string& seat, std::string& out_credential) {
+    return issue_seat_credential(seat, "0", /*is_child=*/false, out_credential);
+}
+
+Status UnifiedServerEngine::issue_seat_credential(const std::string& seat,
+                                                  std::string_view session_id,
+                                                  bool is_child,
+                                                  std::string& out_credential) {
     out_credential.clear();
-    if (!open_ || roster_name_unsafe(seat)) {
+    const bool ready = open_ || seat_endpoints_ != nullptr;
+    if (!ready || roster_name_unsafe(seat)) {
         return Status{Code::invalid, 0, "issue_driver_credential: invalid seat"};
+    }
+    if (session_id.empty()) {
+        return Status{Code::invalid, 0, "issue_seat_credential: missing session_id"};
     }
     if (!roster_owner_.empty() && bus::ascii_lower(seat) == bus::ascii_lower(roster_owner_)) {
         return Status{Code::invalid, 0, "issue_driver_credential: owner principal cannot hold a driver credential"};
@@ -4047,40 +4192,156 @@ Status UnifiedServerEngine::issue_driver_credential(const std::string& seat, std
     if (token.empty()) {
         return Status{Code::os, 0, "issue_driver_credential: could not mint a credential"};
     }
+    const std::string sid_str(session_id);
     std::lock_guard<std::mutex> lock(driver_cred_mu_);
-    for (auto it = driver_credentials_.begin(); it != driver_credentials_.end(); ) {
-        if (it->second == seat) it = driver_credentials_.erase(it);
-        else ++it;
+    // Replace only this seat, session, and child flag. A parent endpoint and a child
+    // endpoint for the same seat keep their own credentials.
+    for (auto it = driver_credentials_.begin(); it != driver_credentials_.end();) {
+        if (it->second.ai_name == seat && it->second.session_id == sid_str && it->second.is_child == is_child) {
+            it = driver_credentials_.erase(it);
+        } else {
+            ++it;
+        }
     }
-    driver_credentials_.emplace(token, seat);
+    driver_credentials_.emplace(token, DriverSeatIdentity{seat, sid_str, is_child});
     out_credential = token;
     return Status{};
 }
 
-std::string UnifiedServerEngine::principal_for_driver_credential(std::string_view credential) const {
-    if (credential.empty()) return {};
+void UnifiedServerEngine::revoke_seat_credential(std::string_view credential) {
+    if (credential.empty()) return;
+    std::lock_guard<std::mutex> lock(driver_cred_mu_);
+    driver_credentials_.erase(std::string(credential));
+}
+
+std::optional<DriverSeatIdentity> UnifiedServerEngine::identity_for_driver_credential(std::string_view credential) const {
+    if (credential.empty()) return std::nullopt;
     std::lock_guard<std::mutex> lock(driver_cred_mu_);
     const auto it = driver_credentials_.find(std::string(credential));
-    if (it == driver_credentials_.end()) return {};
+    if (it == driver_credentials_.end()) return std::nullopt;
     return it->second;
 }
 
+std::string UnifiedServerEngine::principal_for_driver_credential(std::string_view credential) const {
+    const auto id = identity_for_driver_credential(credential);
+    return id.has_value() ? id->ai_name : std::string{};
+}
+
+namespace {
+
+std::string attach_starlark_error(std::string reply, const std::string& err) {
+    if (err.empty()) return reply;
+    namespace jl = nexus::starlark::detail;
+    std::size_t end = reply.size();
+    while (end > 0 && (reply[end - 1] == ' ' || reply[end - 1] == '\n' ||
+                       reply[end - 1] == '\r' || reply[end - 1] == '\t')) {
+        --end;
+    }
+    if (end == 0 || reply[end - 1] != '}') return reply;
+    std::size_t prev = end - 1;
+    while (prev > 0 && (reply[prev - 1] == ' ' || reply[prev - 1] == '\n' ||
+                        reply[prev - 1] == '\r' || reply[prev - 1] == '\t')) {
+        --prev;
+    }
+    const bool empty_obj = (prev > 0 && reply[prev - 1] == '{');
+    std::string field = (empty_obj ? "\"starlark_error\":" : ",\"starlark_error\":") + jl::json_escape(err);
+    reply.insert(end - 1, field);
+    return reply;
+}
+
+}  // namespace
+
 std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, std::string_view request_json) {
-    const std::string seat = principal_for_driver_credential(credential);
-    if (seat.empty()) {
+    if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
+    const auto id = identity_for_driver_credential(credential);
+    if (!id.has_value() || id->ai_name.empty()) {
         return std::string(R"({"ok":false,"error":"REFUSED: unknown driver credential"})");
     }
-    return handle_rpc(seat, request_json);
+    std::string reply = handle_rpc_inner(id->ai_name, request_json, default_async_conn_, {},
+                                         id->session_id, id->is_child);
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
+    reply = attach_starlark_error(std::move(reply), starlark_last_error());
+    if (shared_redactor_ && !reply.empty()) {
+        return shared_redactor_->scrub(reply);
+    }
+    return reply;
 }
 
 std::string UnifiedServerEngine::handle_driver_rpc_async(
     std::string_view credential, std::string_view request_json,
-    AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
-    const std::string seat = principal_for_driver_credential(credential);
-    if (seat.empty()) {
+    AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
+    bool mcp_only) {
+    if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    // Fail stop (row 3.8, ENG-4): once the store has failed no answer is given. A seat's harness is sent nothing; its
+    // connection ends when the server exits.
+    const auto stopped_reply = [mcp_only](const Status& stop) {
+        return mcp_only ? std::string() : fail_stop_reply(stop.what.c_str());
+    };
+    if (const Status stop = fail_stop(); !stop.ok()) return stopped_reply(stop);
+    const auto id = identity_for_driver_credential(credential);
+    if (!id.has_value() || id->ai_name.empty()) {
         return std::string(R"({"ok":false,"error":"REFUSED: unknown driver credential"})");
     }
-    return handle_rpc_async(seat, request_json, conn, std::move(on_reply));
+    const AsyncConnectionTag resolved =
+        (conn.connection_id == 0 && conn.generation == 0) ? default_async_conn_ : conn;
+    broker::McpServer::Reply wrapped;
+    if (on_reply) {
+        wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
+            if (!open_ || !fail_stop().ok()) return;
+            if (shared_redactor_ && !late.empty()) {
+                late = shared_redactor_->scrub(late);
+            }
+            user_reply(std::move(late));
+        };
+    }
+    std::string reply = handle_rpc_inner(id->ai_name, request_json, resolved, std::move(wrapped),
+                                         id->session_id, id->is_child, mcp_only);
+    if (const Status stop = fail_stop(); !stop.ok()) return stopped_reply(stop);
+    if (!reply.empty()) {
+        reply = attach_starlark_error(std::move(reply), starlark_last_error());
+        if (shared_redactor_) {
+            reply = shared_redactor_->scrub(reply);
+        }
+    }
+    return reply;
+}
+
+std::size_t UnifiedServerEngine::pump_seat_endpoints() {
+    // Fail stop (row 3.8, ENG-4): nothing is read from a seat or sent to one once the store has failed.
+    if (!seat_endpoints_ || !fail_stop().ok()) return 0;
+    return seat_endpoints_->pump_nonblocking();
+}
+
+bool UnifiedServerEngine::has_open_seat_endpoints() const noexcept {
+    return seat_endpoints_ != nullptr && seat_endpoints_->has_open_endpoints();
+}
+
+bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms, core::platform::native_handle loop_connection) {
+    if (timeout_ms <= 0) return false;
+    if (has_pending_async_completions()) return true;
+    const bool has_async = has_active_async_work();
+    if (has_open_seat_endpoints()) {
+        // One wait over every source the loop serves, never one source after another: the seat endpoints' sockets,
+        // the loop's own L6 connection, and the async coordinator's wakeup handle while jobs run.
+        std::vector<int> loop_fds;
+        if (loop_connection != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(loop_connection));
+        if (has_async) {
+            if (const auto jobs = shared_async_jobs()) {
+                const core::platform::native_handle wake = jobs->wakeup_read_handle();
+                if (wake != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(wake));
+            }
+        }
+        const int slice = timeout_ms > (has_async ? 2 : 5) ? (has_async ? 2 : 5) : timeout_ms;
+        const bool ready = seat_endpoints_->wait_for_io(slice, loop_fds);
+        return ready || has_pending_async_completions();
+    }
+    if (has_async) {
+        const int slice = timeout_ms > 2 ? 2 : timeout_ms;
+        wait_for_async_wakeup(slice);
+        return has_pending_async_completions();
+    }
+    return false;
 }
 
 void UnifiedServerEngine::set_async_mcp_tool_planner(AsyncMcpToolPlanner planner) {
@@ -4116,18 +4377,40 @@ std::size_t UnifiedServerEngine::pending_batch_wait_count() const {
     return pending_batch_results_.size();
 }
 
-AsyncConnectionTag UnifiedServerEngine::open_async_connection(std::uint64_t connection_id) {
+AsyncConnectionTag UnifiedServerEngine::open_async_connection(std::uint64_t connection_id, bool child) {
     {
         std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
         async_conn_sessions_.erase(connection_id);
     }
     const auto jobs = shared_async_jobs();
-    return jobs ? jobs->open_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
+    const AsyncConnectionTag tag =
+        jobs ? jobs->open_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
+    std::lock_guard<std::mutex> lock(async_conn_child_mu_);
+    async_conn_child_[connection_id] = child;
+    return tag;
 }
 
 AsyncConnectionTag UnifiedServerEngine::ensure_async_connection(std::uint64_t connection_id) {
     const auto jobs = shared_async_jobs();
-    return jobs ? jobs->ensure_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
+    const bool already = jobs && jobs->active_generation(connection_id) != 0;
+    const AsyncConnectionTag tag =
+        jobs ? jobs->ensure_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
+    // A fresh id here is the owner window (L6 or SSP). Those calls run as the owner, and the
+    // owner is not an admin seat, so the secrets gates refuse there anyway. An id already
+    // accepted as a child keeps that flag.
+    if (!already) {
+        std::lock_guard<std::mutex> lock(async_conn_child_mu_);
+        async_conn_child_[connection_id] = false;
+    }
+    return tag;
+}
+
+bool UnifiedServerEngine::async_connection_is_child(std::uint64_t connection_id) const {
+    std::lock_guard<std::mutex> lock(async_conn_child_mu_);
+    const auto it = async_conn_child_.find(connection_id);
+    if (it != async_conn_child_.end()) return it->second;
+    // Fail closed: a seat-range id with no accept record is a child.
+    return connection_id >= SeatEndpointManager::kSeatConnIdBase;
 }
 
 bool UnifiedServerEngine::bind_async_connection_session(AsyncConnectionTag conn,
@@ -4186,12 +4469,27 @@ void UnifiedServerEngine::load_committed_definitions() {
     }
 }
 
+std::optional<std::pair<std::string, std::string>> UnifiedServerEngine::async_connection_session(
+    std::uint64_t connection_id) const {
+    std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+    const auto it = async_conn_sessions_.find(connection_id);
+    if (it == async_conn_sessions_.end()) return std::nullopt;
+    return std::make_pair(it->second.ai_name, it->second.session_id);
+}
+
 void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id) {
     {
         std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
         async_conn_sessions_.erase(connection_id);
     }
+    if (broker_) {
+        const auto jobs = shared_async_jobs();
+        const std::uint64_t generation = jobs ? jobs->active_generation(connection_id) : 0;
+        broker_->forget_connection(std::to_string(connection_id) + "." + std::to_string(generation));
+    }
     if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(connection_id);
+    std::lock_guard<std::mutex> lock(async_conn_child_mu_);
+    async_conn_child_.erase(connection_id);
 }
 
 void UnifiedServerEngine::stop_ai_async_jobs(std::string_view ai_name) {
@@ -4796,26 +5094,6 @@ starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out
 
 namespace {
 
-std::string attach_starlark_error(std::string reply, const std::string& err) {
-    if (err.empty()) return reply;
-    namespace jl = nexus::starlark::detail;
-    std::size_t end = reply.size();
-    while (end > 0 && (reply[end - 1] == ' ' || reply[end - 1] == '\n' ||
-                       reply[end - 1] == '\r' || reply[end - 1] == '\t')) {
-        --end;
-    }
-    if (end == 0 || reply[end - 1] != '}') return reply;
-    std::size_t prev = end - 1;
-    while (prev > 0 && (reply[prev - 1] == ' ' || reply[prev - 1] == '\n' ||
-                        reply[prev - 1] == '\r' || reply[prev - 1] == '\t')) {
-        --prev;
-    }
-    const bool empty_obj = (prev > 0 && reply[prev - 1] == '{');
-    std::string field = (empty_obj ? "\"starlark_error\":" : ",\"starlark_error\":") + jl::json_escape(err);
-    reply.insert(end - 1, field);
-    return reply;
-}
-
 std::string first_error_line(const std::string& err) {
     const std::size_t pos = err.find_first_of("\r\n");
     std::string line = (pos == std::string::npos) ? err : err.substr(0, pos);
@@ -4854,7 +5132,6 @@ std::string UnifiedServerEngine::handle_rpc_async(
     if (on_reply) {
         wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_ || !fail_stop().ok()) return;  // fail stop: a late answer is never sent
-            late = attach_starlark_error(std::move(late), starlark_last_error());
             if (shared_redactor_ && !late.empty()) {
                 late = shared_redactor_->scrub(late);
             }
@@ -4874,13 +5151,31 @@ std::string UnifiedServerEngine::handle_rpc_async(
 
 std::string UnifiedServerEngine::handle_rpc_inner(
     const std::string& caller_ai, std::string_view request_json,
-    AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
+    AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
+    std::string_view bound_session_id, bool bound_is_child,
+    bool mcp_only) {
     namespace jl = nexus::starlark::detail;
     auto scrub_escape = [&](std::string_view raw) -> std::string {
         return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
     };
+    // A refusal before the request is read: on a seat's MCP endpoint a JSON-RPC error with the request's id, or the
+    // harness would wait for its answer until its own timeout.
+    auto mcp_refusal = [&](const std::string& why) {
+        jl::JsonValue doc;
+        std::string err;
+        std::string id = "null";
+        if (jl::parse_json(request_json, doc, err) && doc.is_object() && doc.as_object()->count("id")) {
+            const auto& idv = doc.as_object()->at("id");
+            if (const std::string* str = idv.as_string()) id = scrub_escape(*str);
+            else if (std::holds_alternative<int64_t>(idv.data)) id = dump_jv(idv);
+        }
+        return "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":-32001,\"message\":" + scrub_escape(why) + "}}";
+    };
     if (caller_ai.empty()) {
         return R"({"ok":false,"jsonrpc":"2.0","error":"REFUSED: missing caller identity"})";
+    }
+    if (mcp_only && is_seat_unusable(caller_ai)) {
+        return mcp_refusal("REFUSED: seat '" + caller_ai + "' is unusable (failed vault load at startup)");
     }
     if (is_seat_unusable(caller_ai)) {
         return R"seat({"ok":false,"error":"REFUSED: seat ')seat" + caller_ai +
@@ -4898,22 +5193,31 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             }
         }
         if (!member) {
+            if (mcp_only) return mcp_refusal("REFUSED: caller is not a configured seat");
             return R"({"ok":false,"error":"REFUSED: caller is not a configured seat"})";
         }
     }
     auto seat_is_admin = [&](const std::string& name) {
-        for (std::size_t ai = 0; ai < roster_ais_.size(); ++ai) {
-            if (roster_ais_[ai] == name) return ai < roster_is_admin_.size() && roster_is_admin_[ai];
-        }
-        return false;
+        return this->seat_is_admin(name);
     };
 
     jl::JsonValue req;
     std::string perr;
     if (!jl::parse_json(request_json, req, perr) || !req.is_object()) {
+        if (mcp_only) {
+            return R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error: invalid JSON request"}})";
+        }
         return "{\"ok\":false,\"error\":\"invalid JSON request\"}";
     }
     const auto& obj = *req.as_object();
+
+    if (mcp_only) {
+        const bool is_jsonrpc2 =
+            obj.count("jsonrpc") && obj.at("jsonrpc").as_string() && *obj.at("jsonrpc").as_string() == "2.0";
+        if (!is_jsonrpc2 || obj.count("op")) {
+            return R"({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"REFUSED: seat MCP endpoints accept JSON-RPC 2.0 MCP requests only"}})";
+        }
+    }
 
     // Standard JSON-RPC 2.0 ("jsonrpc": "2.0") -> route to A7 McpServer unless it's a Game Starlark tool!
     if (obj.count("jsonrpc")) {
@@ -4933,6 +5237,10 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                     }
                     return "null";
                 }();
+                if (bound_is_child) {
+                    return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id +
+                           R"(,"error":{"code":-32000,"message":"REFUSED: child subagents cannot invoke direct Starlark RPCs"}})";
+                }
                 const auto& a = *params.at("arguments").as_object();
                 const std::string mod = (a.count("module") && a.at("module").as_string()) ? *a.at("module").as_string() : "";
                 const std::string fn = (a.count("fn") && a.at("fn").as_string()) ? *a.at("fn").as_string() : "";
@@ -4962,7 +5270,13 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         caller.account = seat_account(caller_ai);
         caller.workspace_org = roster_org_;
         caller.is_admin = seat_is_admin(caller_ai);
-        caller.session_id = "0"; // This RPC authenticates the seat without an originating tab.
+        caller.session_id = bound_session_id.empty() ? "0" : std::string(bound_session_id);
+        // The seat that accepted this socket, or the credential that endpoint was provisioned with.
+        // The RPC JSON cannot set or clear the bit.
+        caller.is_child = bound_is_child || async_connection_is_child(conn.connection_id);
+        if (conn.connection_id != 0) {
+            caller.connection = std::to_string(conn.connection_id) + "." + std::to_string(conn.generation);
+        }
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
@@ -4976,6 +5290,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)
+    if (bound_is_child) {
+        return R"({"ok":false,"error":"REFUSED: child subagent endpoints only serve MCP tools"})";
+    }
     const std::string op = (obj.count("op") && obj.at("op").as_string()) ? *obj.at("op").as_string() : "";
     if (op == "nova.cli.bridge") {
         if (!cfg_.day1_bridge_nova_clis) {
@@ -6242,8 +6559,10 @@ public:
     }
 
     Status flush_deferred_replies() {
+        (void)eng_.pump_seat_endpoints();
         (void)eng_.check_async_deadlines();
         (void)eng_.drain_async_completions();
+        (void)eng_.pump_seat_endpoints();
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         while (deferred_replies_ && !deferred_replies_->empty()) {
             core::interface::Channel reply = std::move(deferred_replies_->front());
@@ -6265,7 +6584,8 @@ public:
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
-                (void)eng_.open_async_connection(ch.id);
+                // Runs as the owner. The owner is not an admin seat, so the secrets gates refuse here anyway.
+                (void)eng_.open_async_connection(ch.id, false);
             }
             return Status{};
         }
@@ -6630,6 +6950,7 @@ int run_unified_l6_side(
                 return static_cast<int>(fs.code);
             }
             if (!server_eng.has_active_async_work() &&
+                !server_eng.has_open_seat_endpoints() &&
                 !handler.has_deferred_replies()) {
                 Status s = host.recv_once(borrowed.handle, handler);
                 if (!s.ok()) {
@@ -6651,10 +6972,18 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
-            if (!got_msg && server_eng.has_active_async_work() &&
+            if (!got_msg &&
+                (server_eng.has_active_async_work() || server_eng.has_open_seat_endpoints()) &&
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
-                server_eng.wait_for_async_wakeup(2);
+                const int slice_ms = server_eng.has_active_async_work() ? 2 : 5;
+                if (server_eng.wait_for_seat_or_async_wakeup(slice_ms, borrowed.handle.get())) {
+                    if (Status wfs = handler.flush_deferred_replies(); !wfs.ok()) {
+                        if (wfs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
+                        write_opt_error(options, wfs.what);
+                        return static_cast<int>(wfs.code);
+                    }
+                }
             }
         }
         return 0;
@@ -6990,7 +7319,10 @@ int run_ssp_server_loop(
         if (stopped()) return static_cast<int>(Code::os);
 
         if (!text_session.empty()) {
-            // Dedicated text listeners never serve the test control or MCP channels.
+            // Dedicated text listeners never serve the test control or MCP channels; the seats' own calls go on.
+            (void)engine.check_async_deadlines();
+            (void)engine.drain_async_completions();
+            if (stopped()) return static_cast<int>(Code::os);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
@@ -7008,6 +7340,7 @@ int run_ssp_server_loop(
                     // of this read is handled.
                     bool fail_stopped = false;
                     read_line_channel(session, cid, rx_lines, [&](std::string_view line) {
+                        // Runs as the owner. The owner is not an admin seat, so the secrets gates refuse here anyway.
                         if (fail_stopped) return;
                         const auto tag = engine.ensure_async_connection(cid);
                         std::string resp = engine.handle_rpc_async(
@@ -7046,8 +7379,10 @@ int run_ssp_server_loop(
                 ++it;
             }
         }
+        (void)engine.pump_seat_endpoints();
         (void)engine.check_async_deadlines();
         (void)engine.drain_async_completions();
+        (void)engine.pump_seat_endpoints();
         if (stopped()) return static_cast<int>(Code::os);
         while (!ssp_deferred_outbox->empty()) {
             auto [out_cid, payload] = std::move(ssp_deferred_outbox->front());

@@ -13,10 +13,12 @@
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/committed_definition.h"
+#include "app/engine/seat_endpoints.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/tab_start.h"
 #include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
@@ -66,6 +68,7 @@ struct AsyncMcpToolPlan {
     std::function<broker::BrokerInfraResult(const std::atomic<bool>& cancel_requested)> work;
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
+    bool holds_descriptor = false;  // AsyncJobSpec::holds_descriptor: the work has a socket open while it runs
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
@@ -157,6 +160,10 @@ struct EngineConfig {
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
     AsyncMcpToolPlanner async_mcp_planner;
+    // Forces live Unix socket / Linux dial_fd seat endpoints even when driver_process_host_override is set.
+    bool seat_endpoints_live_transport = false;
+    // Simulates Linux --dial-fd launch specs in pure zero-socket unit tests.
+    bool seat_endpoints_synthetic_dial_fd = false;
     std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
     const SeatWallBuilder* seat_wall_builder_override = nullptr;
     // Row 1.16 part 2b: each AI's startup definition (v1's registry row: its startup home, prefix and files, and its
@@ -192,8 +199,8 @@ struct ConfiguredRoster {
     // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
     std::vector<std::vector<std::string>> account_lists;
     std::vector<std::string> account_names;
-    // Both files as parsed: what a session on another of its AI's accounts starts with.
-    migration::V1Registry registry;
+    std::map<std::string, std::string> provider_of;  // each account's provider
+    std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -345,11 +352,16 @@ public:
     const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
     WalledProcessRunner* walled_runner() noexcept { return walled_runner_.get(); }
     const WalledProcessRunner* walled_runner() const noexcept { return walled_runner_.get(); }
-    AsyncConnectionTag open_async_connection(std::uint64_t connection_id);
+    // child is the acceptor's flag. A seat endpoint passes its own is_child.
+    // Never taken from RPC JSON.
+    AsyncConnectionTag open_async_connection(std::uint64_t connection_id, bool child = false);
     AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
     bool bind_async_connection_session(AsyncConnectionTag conn,
                                        std::string ai_name,
                                        std::string session_id);
+    // The (AI, session) a connection is bound to; nullopt when it is not bound.
+    [[nodiscard]] std::optional<std::pair<std::string, std::string>> async_connection_session(
+        std::uint64_t connection_id) const;
     void on_async_connection_closed(std::uint64_t connection_id);
     void stop_ai_async_jobs(std::string_view ai_name);
     void resume_ai_async_jobs(std::string_view ai_name);
@@ -385,11 +397,30 @@ public:
     // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
     [[nodiscard]] static std::vector<std::pair<std::string, std::string>> rpc_exported_functions();
 
+    [[nodiscard]] bool has_configured_roster() const noexcept { return !roster_ais_.empty(); }
+    [[nodiscard]] core::platform::Status reload_configured_roster();
+    [[nodiscard]] std::uint64_t engine_now_ms() const noexcept;
     [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
+    [[nodiscard]] core::platform::Status issue_seat_credential(const std::string& seat,
+                                                               std::string_view session_id,
+                                                               bool is_child,
+                                                               std::string& out_credential);
+    void revoke_seat_credential(std::string_view credential);
+    [[nodiscard]] std::optional<DriverSeatIdentity> identity_for_driver_credential(std::string_view credential) const;
     [[nodiscard]] std::string principal_for_driver_credential(std::string_view credential) const;
     [[nodiscard]] std::string handle_driver_rpc(std::string_view credential, std::string_view request_json);
     [[nodiscard]] std::string handle_driver_rpc_async(std::string_view credential, std::string_view request_json,
-                                                      AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+                                                      AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
+                                                      bool mcp_only = false);
+
+    SeatEndpointManager* seat_endpoints() noexcept { return seat_endpoints_.get(); }
+    const SeatEndpointManager* seat_endpoints() const noexcept { return seat_endpoints_.get(); }
+    std::size_t pump_seat_endpoints();
+    [[nodiscard]] bool has_open_seat_endpoints() const noexcept;
+    // The loop's idle wait: with seat endpoints open, one poll over them, `loop_connection` and the async wakeup
+    // handle (SeatEndpointManager::wait_for_io); else the async wakeup alone. True when there is work to do.
+    bool wait_for_seat_or_async_wakeup(int timeout_ms,
+                                       core::platform::native_handle loop_connection = core::platform::invalid_handle);
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
@@ -434,7 +465,11 @@ private:
     bool open_ = false;
     std::string server_guid_;
     [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json,
-                                               AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+                                               AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
+                                               std::string_view bound_session_id = "0",
+                                               bool bound_is_child = false,
+                                               bool mcp_only = false);
+    [[nodiscard]] bool async_connection_is_child(std::uint64_t connection_id) const;
     // capability.grant, capability.revoke and capability.list for the caller the connection bound (engine_grants.cpp).
     [[nodiscard]] std::string handle_capability_rpc(const std::string& caller_ai, std::string_view request_json);
     [[nodiscard]] bool may_change_grant(const std::string& caller_ai, const std::string& actor,
@@ -477,6 +512,7 @@ private:
 
     std::unique_ptr<drivers::ProcessHost> owned_driver_proc_host_;
     drivers::ProcessHost* driver_proc_host_ = nullptr;
+    std::unique_ptr<SeatEndpointManager> seat_endpoints_;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
 
@@ -538,12 +574,17 @@ private:
     std::string roster_org_;
     std::string roster_mas_owner_;
     std::string roster_admin_;
-    std::map<std::string, std::string> driver_credentials_;
+    std::map<std::string, DriverSeatIdentity> driver_credentials_;
     mutable std::mutex driver_cred_mu_;
+    // connection_id -> child accept. Set when the socket is accepted, cleared when it closes.
+    std::map<std::uint64_t, bool> async_conn_child_;
+    mutable std::mutex async_conn_child_mu_;
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
+    LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
+    core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs);
     std::vector<std::string> roster_account_names_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,

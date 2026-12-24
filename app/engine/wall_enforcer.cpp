@@ -1159,6 +1159,20 @@ std::string PlatformWallEnforcer::resolve_wall_exec_bin(std::string* refusal_rea
     return {};
 }
 
+// Whether `dir` is exactly one of the seat's own MCP endpoint directories, <state_dir>/mcp/<seat>/ep-<...> (row 1.3),
+// after symlinks are resolved and the case and the macOS firmlink folded. The state allow-list holds no mcp rule:
+// this exact place is the only way into <state_dir>/mcp, for the driver's mcp_config_dir alone.
+static bool is_own_mcp_endpoint_dir(const std::string& c_state, bool fold, const std::string& seat_name,
+                                    const std::string& dir) {
+    if (c_state.empty() || dir.empty() || !is_valid_single_segment(seat_name)) return false;
+    const std::string f_dir = fold_wall_path(canonical_clean(dir), fold);
+    const std::string f_own = fold_wall_path(c_state, fold) + "/mcp/" + (fold ? ascii_lower(seat_name) : seat_name);
+    const std::size_t slash = f_dir.rfind('/');
+    if (slash == std::string::npos || slash != f_own.size() || f_dir.compare(0, slash, f_own) != 0) return false;
+    const std::string leaf = f_dir.substr(slash + 1);
+    return is_valid_single_segment(leaf) && leaf.size() > 3u && leaf.compare(0, 3, "ep-") == 0;
+}
+
 bool has_nested_account_secrets(const std::string& dir) {
 #if !defined(_WIN32)
     if (dir.empty() || dir == "/") return false;
@@ -1178,6 +1192,7 @@ Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_n
                                                        const std::string& own_account,
                                                        bool case_fold,
                                                        bool is_write) const {
+    // <state>/mcp has no rule here: the driver's own endpoint directory is held to its exact place instead (row 1.3).
     const std::string f_state = fold_wall_path(canonical_clean(state_dir_), case_fold);
     if (f_state.empty() || c_path.empty()) return Status{};
 
@@ -1214,8 +1229,7 @@ Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_n
                         is_same_or_under_raw(f_path, f_state + "/tmp/" + f_seat) ||
                         is_same_or_under_raw(f_path, f_state + "/ais/" + f_seat) ||
                         is_same_or_under_raw(f_path, f_state + "/server/ais/" + f_seat + "/memory") ||
-                        (!is_write && (is_same_or_under_raw(f_path, f_state + "/mcp/" + f_seat) ||
-                                       ro_bin_or_build_raw(f_state) ||
+                        (!is_write && (ro_bin_or_build_raw(f_state) ||
                                        ro_bin_or_build_raw(f_state + "/server")));
         if (!ok) {
             return Status{Code::invalid, 0,
@@ -1441,6 +1455,18 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
     for (const std::string& r : pspec.extra_read_dirs) {
         if (Status s = check_path(r, false, true); !s.ok()) return s;
     }
+    // The seat's own MCP configuration directory, <state_dir>/mcp/<seat>/<endpoint>, read only (row 1.3). It is held
+    // to that exact place rather than passed through wall_floor: the floor refuses all of ~/.nexus but a short list
+    // and has no seat to narrow by, so an exception there would open every seat's endpoints to any read grant.
+    if (!pspec.mcp_config_dir.empty()) {
+        const bool fold = state_case_fold_ || detect_path_case_fold(c_state);
+        if (has_sensitive_cred_segment(pspec.mcp_config_dir) ||
+            !is_own_mcp_endpoint_dir(c_state, fold, pspec.seat_name, pspec.mcp_config_dir)) {
+            return Status{Code::invalid, 0,
+                          "wall refused: MCP config directory is not one of the seat's own endpoints under "
+                          "state_dir/mcp/<seat>/ep-*: " + pspec.mcp_config_dir};
+        }
+    }
     for (const std::string& ef : pspec.extra_exec_files) {
         if (Status s = check_path(ef, false, true); !s.ok()) return s;
     }
@@ -1487,7 +1513,14 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
             return sas;
         }
     }
+    const std::string c_state_post = canonical_clean(state_dir_);
+    const bool fold_post = state_case_fold_ || detect_path_case_fold(c_state_post);
     for (const std::string& rd : plan.read_dirs) {
+        // The driver's own MCP endpoint directory, held to its exact place in validate_policy_paths.
+        if (!pspec.mcp_config_dir.empty() && canonical_clean(rd) == canonical_clean(pspec.mcp_config_dir) &&
+            is_own_mcp_endpoint_dir(c_state_post, fold_post, pspec.seat_name, rd)) {
+            continue;
+        }
         if (Status sas = check_policy_state_dir_allowlist(pspec, rd, rd, own_account, false); !sas.ok()) return sas;
         if (Status sas = check_policy_state_dir_allowlist(pspec, canonical_clean(rd), rd, own_account, false); !sas.ok()) {
             return sas;
@@ -2718,6 +2751,11 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     collect_core_homes(pspec.core_root, pspec.login_home, canonical_clean(state_dir_),
                        !scfg.account_home.empty() ? canonical_clean(scfg.account_home) : std::string{},
                        pspec.caller_env, pspec.deny_dirs);
+    // The vault's wrapping key: denied to a driver as to a job (build_job_policy), wherever the person put it.
+    for (const std::string& wd : vault_wrap_dirs_) {
+        pspec.deny_dirs.push_back(wd);
+        pspec.protected_dirs.push_back(wd);
+    }
     // The session's wall spec (lopts.wall, filled by start_driver from SessionConfig) says what the driver may
     // reach: outbound TCP on its net_tcp ports to any host (WallOptions' default is {"443"}, its provider's HTTPS;
     // v1's --net-tcp), its MCP bridge's dial fd, and the directories it may read but never write (macOS only).
@@ -2729,14 +2767,37 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         }
         pspec.net_egress_tcp.push_back(port);
     }
-    if (lopts.wall.dial_fd.has_value()) {
-        const int dfd = *lopts.wall.dial_fd;
+    if (!lopts.mcp_config_dir.empty()) {
+        pspec.mcp_config_dir = lopts.mcp_config_dir;
+    }
+    if (!lopts.wall.mcp_socket.empty()) {
+        pspec.allow_unix_sockets.push_back(lopts.wall.mcp_socket);
+    }
+    if (!lopts.wall.child_mcp_socket.empty() && lopts.wall.child_mcp_socket != lopts.wall.mcp_socket) {
+        pspec.allow_unix_sockets.push_back(lopts.wall.child_mcp_socket);
+    }
+    auto add_checked_dial_fd = [&](std::optional<int> opt_fd) -> drivers::Status {
+        if (!opt_fd.has_value()) return drivers::Status::ok();
+        const int dfd = *opt_fd;
         if (dfd < 3) return drivers::Status::refused("wall refused: dial fd must be >= 3");
         if (std::find(preserve_fds.begin(), preserve_fds.end(), dfd) == preserve_fds.end()) {
             return drivers::Status::refused("wall refused: the MCP bridge dial fd is not among the driver's kept fds");
         }
-        pspec.dial_fds.push_back(dfd);
+        if (std::find(pspec.dial_fds.begin(), pspec.dial_fds.end(), dfd) == pspec.dial_fds.end()) {
+            pspec.dial_fds.push_back(dfd);
+        }
+        return drivers::Status::ok();
+    };
+    if (drivers::Status ds = add_checked_dial_fd(lopts.wall.dial_fd); !ds.is_ok()) return ds;
+    if (drivers::Status ds = add_checked_dial_fd(lopts.wall.child_dial_fd); !ds.is_ok()) return ds;
+#if defined(__linux__)
+    if (!pspec.dial_fds.empty()) {
+        const std::string helper = resolve_wall_exec_bin(nullptr);
+        if (!helper.empty()) {
+            pspec.helper_exec_files.push_back(helper);
+        }
     }
+#endif
 #if defined(__linux__)
     // The Linux wall cannot hold a read-only hole inside a write grant without putting directory entries the AI
     // named into the plan (PR #1270, third read), so a driver whose session sets deny_write does not start.
@@ -2902,6 +2963,8 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     pspec.preflight_command = false;
     pspec.argv = argv;
 
+    // build_driver_policy validated the spec before the seat's MCP endpoint and its harness's own directory were added to
+    // it: the whole spec is validated again, so each is held to its place (validate_policy_paths).
     if (const Status vs = validate_policy_paths(pspec, scfg.account_home, scfg.account); !vs.ok()) {
         return drivers::Status::refused(vs.what);
     }

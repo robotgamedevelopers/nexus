@@ -44,7 +44,8 @@ inline constexpr std::size_t kOldHomesDoneMaxBytes = 64u * 1024u;
 
 // What ais.json and accounts.json say of one AI, before any path is resolved against the login's home.
 struct RosterAiSettings {
-    bool limited = true;
+    bool limited = true;             // on its default account
+    bool ai_limit = true;            // the AI's own "limit": limited on every account
     unsigned max_subagents = drivers::kDefaultMaxSubagents;
     bool memory_on = true;
     std::string memory_dir;          // the AI's own "memory" directory; empty: nexus's own place for it
@@ -84,6 +85,11 @@ inline constexpr std::string_view kOldHomeFloorStores[] = {
 [[nodiscard]] RosterAiSettings roster_ai_settings(const migration::V1Registry& reg, std::size_t index,
                                                   std::string_view account);
 
+// v1's accounts::limitedFor for a session of the AI on `account`, which need not be its default: `subscriptions` are the
+// accounts accounts.json names that are not API-billed.
+[[nodiscard]] bool roster_limited(const RosterAiSettings& s, const std::vector<std::string>& subscriptions,
+                                  std::string_view account);
+
 // v1's home root (home.cpp aiHomeRoot): ais.json's "home_root", else <login home>/nexus; empty with neither.
 [[nodiscard]] std::string ai_home_root(const RosterAiSettings& s, std::string_view login_home);
 
@@ -108,6 +114,10 @@ struct RosterContext {
 // The AI's home from its roster entry: its default instance's "dir" when that instance is on this machine, else
 // empty (the caller's place for it, <state>/work/<AI>).
 [[nodiscard]] std::string roster_home(const RosterAiSettings& s, const RosterContext& ctx);
+
+// The instance a session belongs to (v1 instanceOf, drivers.cpp:768-777, and hub.cpp:3463-3495): the one named, or the
+// AI's default, its first, when none is named or the one named is gone. nullptr when the AI has none.
+[[nodiscard]] const migration::V1Instance* instance_of(const RosterAiSettings& s, std::string_view name);
 
 // The AI's memory directory from its roster entry: the one ais.json names, else nexus's own place under
 // `login_home`; empty with memory off (or no login home and none named).

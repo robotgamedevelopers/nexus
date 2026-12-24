@@ -18,6 +18,8 @@
 //                     word; an archived session is given nothing, and its held mail stays Held
 //   wrong_directory   a copy of the v1 directory that was imported is refused
 //   second_release    a second release changes nothing and counts 0
+//   uncertain_release the release's commit is in place but its last directory sync failed: told as not known, with "do not
+//                     start v1", never as refused (both servers would then do what v1 owed); run again it is Ok
 //   refused_stale     v1 ran on after the import (a record more in its log, its notes rewritten, or its log gone): the
 //                     release is refused, nothing changed, v1's lock let go; a new import of the same v1 is released
 //   v1_untouched      v1's tree is byte for byte as it began, through every step
@@ -26,6 +28,7 @@
 #include "../importer.h"
 #include "../importer_gate.h"
 #include "../importer_v1_state.h"
+#include "importer_test_fs.h"
 #include "importer_v1_fixture.h"
 
 #include "../../bus/types.h"
@@ -405,6 +408,63 @@ void as_v1_starts() {
           "and the mail v1 held for it is Held, never said to be delivered");
 }
 
+// Fails the directory sync after the n-th floor of the store's log is renamed into place: that commit's outcome is not
+// known (store/journal.cpp publish_floor).
+class LostFloorSyncFs final : public testing::ShimFs {
+public:
+    LostFloorSyncFs(store::Fs& inner, int nth) : ShimFs(inner), nth_(nth) {}
+    int floors = 0;
+
+protected:
+    store::Status before(const char* op, const std::string& path, bool) override {
+        const std::string name = op;
+        if (name == "rename_to" && path.size() >= 10 && path.compare(path.size() - 10, 10, "/log.floor") == 0) {
+            armed_ = ++floors == nth_;
+        } else if (name == "sync_dir" && armed_) {
+            armed_ = false;
+            return store::Status::failed("the made-up disk did not sync " + path);
+        }
+        return store::Status::ok();
+    }
+
+private:
+    int nth_;
+    bool armed_ = false;
+};
+
+void uncertain_release() {
+    bool met = false;
+    // The store may publish a floor when it opens, before the release's own commit: the first one that is told as
+    // uncertain is the release's.
+    for (int nth = 1; nth <= 3 && !met; ++nth) {
+        TempDir t;
+        const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+        make_v1_for_gate(v1);
+        check(import(v1, to).ok(), "the import succeeds");
+        const auto os = store::make_os_fs();
+        LostFloorSyncFs lost(*os, nth);
+        GateOptions g;
+        g.from = v1;
+        g.to = to;
+        g.store_fs = &lost;
+        GateReport rep;
+        const Status st = release_v1_gate(g, rep);
+        if (st.code != StatusCode::Uncertain) continue;
+        met = true;
+        check(st.message.find("refused") == std::string::npos && st.fix.find("do not start v1") == 0,
+              "it is told as not known, and v1 is not to be started: " + st.message + " / " + st.fix);
+        GateReport again;
+        const Status s2 = release(v1, to, again);
+        check(s2.ok(), "run again, the release is Ok: " + s2.message);
+        const auto after = records_of(to);
+        check(after.count(std::string(kV1GatedWakeKind) + "\t" + kTimerId) == 0 &&
+                  after.count(std::string("bus.wake\t") + kTimerId) == 1 &&
+                  after.count(std::string(kV1PendingKind) + "\t2") == 0,
+              "and what v1 owed is v2's, once");
+    }
+    check(met, "a release whose last sync failed was met");
+}
+
 void wrong_directory() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
@@ -478,6 +538,7 @@ int main() {
     refused_stale();
     as_v1_starts();
     wrong_directory();
+    uncertain_release();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_gate_test: %d check(s) failed\n", failures);
         return 1;

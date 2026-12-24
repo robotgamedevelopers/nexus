@@ -353,11 +353,38 @@ def stopped(v1):
         os.close(fd)
 
 
+def rosters(v1):
+    config = os.path.join(v1, "nexus-config")
+    return (json.loads(read(os.path.join(config, "ais.json")) or read(os.path.join(config, "friends.json")) or b"{}"),
+            json.loads(read(os.path.join(config, "accounts.json")) or b"{}"))
+
+
+def on_default(ai, session):
+    """v1 onDefaultInstance, once hub.cpp:3463-3495 has settled the session: none named, the first, or one that is gone."""
+    others = [i["name"].encode() for i in (ai or {}).get("instances", [])[1:]]
+    return session.instance not in others
+
+
+def tabs(v1, sessions):
+    """Each AI's tabs, in the roster's order: its sessions the person has not closed (an archived one is closed too:
+    src/store/store.cpp:418-420), and the main one, where v1 puts its mail: the first of them on its default instance
+    (src/sync/hub.cpp:1791-1797)."""
+    counts, mains, names = [], [], b""
+    roster, _accounts = rosters(v1)
+    for ai in roster.get("ais", roster.get("friends", [])):
+        open_ones = [i for i in sorted(sessions) if sessions[i].ai == ai["name"].encode() and not sessions[i].closed]
+        counts.append(len(open_ones))
+        mains.append(next((i for i in open_ones if on_default(ai, sessions[i])), 0))
+        names += ai["name"].encode() + b"\n"
+    if roster:
+        print("tabs", *counts, "main", *mains, "names", sha(names))
+    else:
+        print("tabs none")
+
+
 def homes(v1, sessions):
     """What the import at the switch brings of v1's homes and memories, by v1's own rules for going on."""
-    config = os.path.join(v1, "nexus-config")
-    roster = json.loads(read(os.path.join(config, "ais.json")) or read(os.path.join(config, "friends.json")) or b"{}")
-    accounts = json.loads(read(os.path.join(config, "accounts.json")) or b"{}")
+    roster, accounts = rosters(v1)
     provider = {a["name"]: a.get("provider", "") for a in accounts.get("accounts", [])}
     ais = {a["name"]: a for a in roster.get("ais", roster.get("friends", []))}
     free, first = stopped(v1), {}
@@ -365,7 +392,7 @@ def homes(v1, sessions):
     machines = {host.lower().encode(), host.split(".")[0].lower().encode()}
     machines.update(re.findall(rb"^machine[ \t]+(\S+)", (read(os.path.join(v1, "config")) or b"").lower(), re.M))
     for sid in sorted(sessions):
-        if not sessions[sid].closed and not sessions[sid].instance:
+        if not sessions[sid].closed and on_default(ais.get(sessions[sid].ai.decode()), sessions[sid]):
             first.setdefault(sessions[sid].ai, sid)
     going, owed, files, lines = 0, 0, 0, []
     for sid in sorted(sessions):
@@ -422,6 +449,7 @@ def main():
             timed += at != 0
             h.update(b"%s %d %d\n%s" % (k, at, len(text), text))
         print("session", sid, "entries", len(sessions[sid].entries), "timed", timed, "sha256", h.hexdigest())
+    tabs(v1, sessions)
     print("entries person", kinds[b"P"], "bus", kinds[b"B"], "ai", kinds[b"A"], "other", kinds[b"N"])
 
     # Each session's copy of each message, as v1's next start would find it (src/sync/hub.cpp readHeld, holds).

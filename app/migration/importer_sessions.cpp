@@ -7,8 +7,8 @@
 //   a session's id          kept: v1's ids are the bus's ids, and the bus's next id is v1's next. v2 mints its own
 //                           server id at its first open (engine.cpp resolve_server_guid); v1's sessions stay reachable
 //                           as <v1 server id>.<id> through the predecessor, below v1's next id.
-//   info                    the AI, the harness, the account, the model and the effort; the instance (v1's empty is
-//                           the default, "local"); /name as the bus slug; closed or archived as archived. The AI's
+//   info                    the AI, the harness, the account, the model and the effort; every session is
+//                           this server's ("local"), one on another of its AI's instances under that instance's name; /name as the bus slug; closed or archived as archived. The AI's
 //                           continuing session (its lowest-numbered open one on the default instance, where v1's
 //                           Hub::deliverBus sends its mail) keeps its account while ais.json lists it for the AI, and
 //                           else takes the one ais.json gives it, with its harness: what the engine starts that AI's
@@ -225,13 +225,17 @@ private:
             sep.id = id;
             sep.ai_uid = uid;
             sep.ai_name = s.info.ai_name;
-            sep.instance = v2_instance(s.info.instance);
+            // Every session is this server's ("local"); one on another of its AI's instances keeps its name, and
+            // the engine gives it that instance's directory (provision_primary_drivers).
+            const V1Instance* elsewhere = other_instance(has_roster_ ? &roster_ : nullptr, s.info);
+            sep.instance = has_roster_ ? std::string("local") : v2_instance(s.info.instance);
             sep.slug = s.info.name;
             sep.archived = s.info.closed || s.info.archived;
             sep.authoritative_acceptance = true;
             sep.has_replied = std::any_of(s.transcript.begin(), s.transcript.end(),
                                           [](const V1Entry& e) { return e.kind == 1u; });
-            const bool continuing = !sep.archived && sep.instance == "local" && bs.continuing_sessions.count(uid) == 0;
+            const bool continuing = !sep.archived && sep.instance == "local" && elsewhere == nullptr &&
+                                    bs.continuing_sessions.count(uid) == 0;
             if (continuing) bs.continuing_sessions[uid] = id;
             bs.sessions.push_back(std::move(sep));
 
@@ -242,6 +246,7 @@ private:
             snap.config.account = s.info.account;
             snap.config.model = s.info.model;
             snap.config.effort = s.info.effort;
+            if (elsewhere != nullptr) snap.config.instance = elsewhere->name;
             const SessionAccount on = session_account(has_roster_ ? &roster_ : nullptr, s.info, continuing);
             snap.config.account = on.account;
             if (const auto harness = drivers::parse_harness(on.provider)) snap.config.harness = *harness;

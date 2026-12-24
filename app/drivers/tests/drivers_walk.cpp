@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -177,7 +178,12 @@ int main(int argc, char** argv) {
     cfg.harness = Harness::Mock;
     cfg.account = "acct-main";
     cfg.binary = "/bin/mock-cli";
-    cfg.account_home = "/srv/home";
+    // A real directory of the walk's own: an Antigravity start writes its room there (row 1.16) and is refused where it
+    // cannot.
+    const std::filesystem::path walk_home = std::filesystem::current_path() / "drivers-walk-home";
+    std::error_code home_ec;
+    std::filesystem::remove_all(walk_home, home_ec);
+    cfg.account_home = walk_home.string();
     cfg.project_dir = "/srv/proj";
     if (!mgr->create_or_update_session(cfg).is_ok()) return 1;
 
@@ -734,5 +740,6 @@ int main(int argc, char** argv) {
     std::printf("records %zu\n", trace.size());
     std::printf("reader-limit crash steps %zu\n", reader_cuts);
     if (!commit_fault.empty()) std::printf("failed commit at %s\n", commit_fault.c_str());
+    std::filesystem::remove_all(walk_home, home_ec);
     return 0;
 }

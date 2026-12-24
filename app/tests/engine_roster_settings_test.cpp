@@ -225,7 +225,8 @@ void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max,
         std::error_code ec;
         fs::create_directories(s.state / "accounts" / (std::string(providers[i]) + "-sub"), ec);
     }
-    accounts += "]}";
+    // Another Codex account, one cx1 may also run on.
+    accounts += R"(,{"name":"codex-spare","provider":"codex","billing":"subscription"}]})";
     write_file(s.state / "nexus-config/accounts.json", accounts);
 
     std::string ais = R"({"version":2,"max_subagents":11,"limit_keeps_out":[")" + s.kept.string() + R"("],"ais":[)";
@@ -236,7 +237,9 @@ void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max,
         fs::create_directories(done_home(s, seat.name), ec);
         fs::create_directories(s.home / "nexus" / seat.name, ec);
         write_file(s.home / "nexus" / seat.name / ".old-homes-done", done_home(s, seat.name) + "\n");
-        ais += R"(,{"name":")" + std::string(seat.name) + R"(","accounts":[")" + seat.provider + R"(-sub"])";
+        ais += R"(,{"name":")" + std::string(seat.name) + R"(","accounts":[")" + seat.provider + R"(-sub")";
+        if (std::string(seat.name) == "cx1") ais += R"(,"codex-spare")";
+        ais += "]";
         ais += R"(,"old_homes":[")" + old_home(s, seat.name) + R"(",")" + done_home(s, seat.name) + "\"";
         if (extras && std::string(seat.name) == "ag1") {
             fs::create_directories(s.root / "notes-mu1" / "inner", ec);
@@ -502,7 +505,7 @@ void one_memory() {
     bus::ManualClock clock;
     const auto config = config_for(s, clock, &host, fake_wall_exec(s));
     const std::string moved = (one / "working-memory").string();
-    std::string ivy;
+    std::string ivy, tab_id;
     for (int open = 0; open < 3; ++open) {
         if (open == 2) files(two);
         engine::UnifiedServerEngine eng(config);
@@ -520,12 +523,15 @@ void one_memory() {
         }
         if (first != nullptr && open == 0) {
             // A second tab from before the move, as one opened while the memory was still in the state directory.
+            std::uint64_t sid = 0;
+            CHECK(eng.bus().open_session("ivy", sid, {}, "local", true).ok);
+            tab_id = std::to_string(sid);
             drv::SessionConfig tab = first->config;
-            tab.session_id = "77";
+            tab.session_id = tab_id;
             tab.memory_dir = (s.state / "ais/ivy/memory").string();
             CHECK(eng.drivers().create_or_update_session(tab).is_ok());
         } else {
-            const auto* tab = eng.drivers().session("77");
+            const auto* tab = eng.drivers().session(tab_id);
             CHECK(tab != nullptr && tab->config.memory_dir == moved);
         }
 #if !defined(_WIN32)  // no AI is walled there yet, and no link refused
@@ -552,11 +558,89 @@ void one_memory() {
     files(three);
     engine::UnifiedServerEngine eng(config);
     CHECK(eng.open().ok());
-    for (const std::string& id : {ivy, std::string("77")}) {
+    for (const std::string& id : {ivy, tab_id}) {
         const auto* snap = eng.drivers().session(id);
         CHECK(snap != nullptr && snap->config.memory_dir == (three / "working-memory").string());
     }
     CHECK(read_file(three / "working-memory/MEMORY.md") == "ivy remembers\n");
+    eng.close();
+}
+
+// Every open tab of an AI is settled at the server's start, not only its main one (v1.0.80 src/server/drivers.cpp:687-812
+// resolves each session from the drivers file and ais.json), and none of them can keep the server from opening.
+void every_tab_is_settled() {
+    Scratch s;
+    const std::string binary = true_binary();
+    write_roster(s, binary, 7);
+    RecordingHost host;
+    bus::ManualClock clock;
+    const auto config = config_for(s, clock, &host, fake_wall_exec(s));
+    std::string main_tab, second, other_account;
+    {
+        engine::UnifiedServerEngine eng(config);
+        CHECK(eng.open().ok());
+        main_tab = session_of(eng, "cx1");
+        // Two more tabs as an import leaves them: the bus's session, and a record with no program, home or directory.
+        for (std::string* id : {&second, &other_account}) {
+            std::uint64_t sid = 0;
+            CHECK(eng.bus().open_session("cx1", sid, {}, "local", true).ok);
+            *id = std::to_string(sid);
+            drv::SessionConfig bare;
+            bare.session_id = *id;
+            bare.ai_name = "cx1";
+            bare.harness = drv::Harness::Codex;
+            bare.account = id == &second ? "codex-sub" : "codex-spare";
+            bare.model = "model-of-" + *id;
+            CHECK(eng.drivers().create_or_update_session(bare).is_ok());
+        }
+        // The main tab is on another account of the AI's than its default.
+        auto moved = eng.drivers().session(main_tab)->config;
+        moved.account = "codex-spare";
+        CHECK(eng.drivers().create_or_update_session(moved).is_ok());
+        eng.close();
+    }
+    // The roster changes too: another limit on sub-agents, and another program.
+    const std::string program = (s.root / "bin" / "codex-new").string();
+    write_file(program, "#!/bin/sh\nexit 0\n");
+    std::error_code ec;
+    fs::permissions(program, fs::perms::owner_all, fs::perm_options::replace, ec);
+    write_roster(s, program, 5);
+    RecordingHost host2;
+    engine::UnifiedServerEngine eng(config_for(s, clock, &host2, config.wall_exec_bin));
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+        return;
+    }
+    const auto* main_snap = eng.drivers().session(main_tab);
+    const auto* snap = eng.drivers().session(second);
+    const auto* old = eng.drivers().session(other_account);
+    CHECK(main_snap != nullptr && snap != nullptr && old != nullptr);
+    if (main_snap == nullptr || snap == nullptr || old == nullptr) return;
+    CHECK(main_snap->config.account == "codex-spare" && old->config.account == "codex-spare");  // each keeps its own
+    for (const auto* tab : {main_snap, snap, old}) {
+        const auto& c = tab->config;
+        CHECK(c.binary == program);
+        CHECK(!c.account_home.empty() && c.account_home == main_snap->config.account_home);
+        CHECK(!c.project_dir.empty() && c.project_dir == main_snap->config.project_dir);
+        CHECK(c.max_subagents == 5u);
+        CHECK(c.keep_out == std::vector<std::string>{s.kept.string()});
+        CHECK(!c.memory_dir.empty() && c.memory_dir == main_snap->config.memory_dir);
+        CHECK(c.limited);
+    }
+    CHECK(snap->config.model == "model-of-" + second);
+    // cx1's Codex home is for the account it had when the home was first used, whatever the main tab is on now: a tab on
+    // another one is refused in words, and nothing is started.
+    for (const std::string& id : {main_tab, other_account}) {
+        const auto refused = eng.drivers().start_driver(id);
+        CHECK(!refused.is_ok() && refused.message().find("cx1's codex login is the account codex-sub's") != std::string::npos);
+    }
+    CHECK(host2.launches.empty());
+    const auto started = eng.drivers().start_driver(second);
+    CHECK(started.is_ok());
+    if (!started.is_ok()) std::fprintf(stderr, "second tab: %s\n", started.message().c_str());
+    CHECK(host2.launches.size() == 1);
     eng.close();
 }
 
@@ -1076,6 +1160,8 @@ int main(int argc, char** argv) {
         one_memory();
     } else if (mode == "acp-model") {
         acp_model();
+    } else if (mode == "every-tab") {
+        every_tab_is_settled();
     } else if (mode == "startup-text") {
         startup_text_handed_over();
     } else if (mode == "committed-definition") {

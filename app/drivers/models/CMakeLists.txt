@@ -54,7 +54,7 @@ app_drivers_tlc(app_drivers_tlc_conversation_keep VendorConversation witnesses/W
 foreach(defect Resume Unrecorded)
     string(TOLOWER ${defect} defect_name)
     app_drivers_tlc(app_drivers_tlc_conversation_${defect_name} VendorConversation
-                    witnesses/WVendorConversation${defect}.cfg action PROPERTY NeverRefused NODEADLOCK)
+                    witnesses/WVendorConversation${defect}.cfg invariant PROPERTY NeverRefused NODEADLOCK)
 endforeach()
 foreach(seed 1 2 3 4 5 6 7 8)
     app_drivers_tlc(app_drivers_tlc_conversation_trace_${seed} VendorConversationTrace VendorConversationTrace.cfg pass

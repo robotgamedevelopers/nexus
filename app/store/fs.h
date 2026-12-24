@@ -67,6 +67,10 @@ public:
     virtual Status list(const std::string& dir, std::vector<std::string>& names) = 0;
     virtual Status read_whole(const std::string& path, Bytes& out) = 0;
     virtual Status write_new(const std::string& path, ByteSpan data) = 0;
+    // Asked before a commit writes its first byte: Refused when the descriptors the rest of the commit needs cannot be
+    // had, so that running out is a refusal with nothing written and never a store that failed. PosixFs keeps spare
+    // ones open for this; other filesystems have nothing to keep.
+    virtual Status ready_to_commit() { return Status::ok(); }
     // Flush a newly written staging file and the append file before publication.
     // Both must be durable on success. The staging name must remain unpublished.
     virtual Status sync_with_new_file(AppendFile& append, const std::string& path, ByteSpan data) {

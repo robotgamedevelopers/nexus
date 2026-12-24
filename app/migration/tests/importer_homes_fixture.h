@@ -101,6 +101,7 @@ inline V1StoreState make_v1_with_homes(const std::string& v1, const std::string&
         v.info.ai_name = s.ai;
         v.info.harness = s.provider;
         v.info.account = home_account(s);
+        v.info.instance = "main";  // v1 names the default one in every session of an AI that has instances (hub.cpp:3468)
         v.transcript.push_back(fixture_entry(0, "Plant something.", kT0 + 1000));
         v.transcript.push_back(fixture_entry(1, s.said, kT0 + 2000));
         v.driver.next_turn = 2;

@@ -29,7 +29,7 @@ if(NOT v1_counts STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: the counts differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
 endif()
 # The two agree on something: every kind the made-up v1 holds.
-foreach(line "sessions 3 next 4" "entries person 3 bus 3 ai 4 other 2" "messages 3 delivered 2 returned 0 held 1 "
+foreach(line "sessions 3 next 4" "tabs 1 1 main 1 2 names " "entries person 3 bus 3 ai 4 other 2" "messages 3 delivered 2 returned 0 held 1 "
              "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 1 waiting 4 queued 2 working 0")
     string(FIND "${v1_counts}" "${line}" at)
     if(at EQUAL -1)
@@ -61,7 +61,7 @@ run("the import's homes" v2_counts "${ACCEPT}" counts "${WORK}/h2")
 if(NOT v1_counts STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: the homes differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
 endif()
-foreach(line "conversations 4 files 6 summaries 2 " "memories 1 files 2 bytes 34 ")
+foreach(line "tabs 0 1 1 1 1 1 3 main 0 1 2 3 4 5 8 names " "strangers 0 sign-ins 0" "conversations 4 files 6 summaries 2 " "memories 1 files 2 bytes 34 ")
     string(FIND "${v1_counts}" "${line}" at)
     if(at EQUAL -1)
         message(FATAL_ERROR "engine_import_accept_test: no line \"${line}\" in:\n${v1_counts}")

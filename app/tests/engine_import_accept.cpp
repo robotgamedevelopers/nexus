@@ -22,6 +22,7 @@
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_v1_state.h"
+#include "app/migration/v1_parsers.h"
 #include "app/migration/tests/importer_homes_fixture.h"
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/schema.h"
@@ -168,6 +169,31 @@ void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::
     std::printf("memories %zu files %zu bytes %llu sha256 %s\n", brought, files, ull(size), sorted_sha(lines).c_str());
 }
 
+// Each AI's open tabs, in the roster's order, and its main one: the session its mail goes to.
+void print_tabs(const std::string& dir, const bus::BusState& meta) {
+    mig::V1Registry roster;
+    if (!mig::parse_v1_accounts_json(slurp(dir + "/nexus-config/accounts.json"), roster).ok() ||
+        !mig::parse_v1_ais_json(slurp(dir + "/nexus-config/ais.json"), roster).ok()) {
+        std::printf("tabs none\n");
+        return;
+    }
+    std::string counts, mains, names;
+    for (const auto& ai : roster.ais) {
+        std::size_t open = 0;
+        std::uint64_t main = 0;
+        for (const auto& s : meta.sessions) {
+            if (s.ai_name != ai.name || s.archived || s.instance != "local") continue;
+            ++open;
+            const auto on = meta.continuing_sessions.find(s.ai_uid);
+            if (on != meta.continuing_sessions.end() && on->second == s.id) main = s.id;
+        }
+        counts += " " + std::to_string(open);
+        mains += " " + std::to_string(main);
+        names += ai.name + "\n";
+    }
+    std::printf("tabs%s main%s names %s\n", counts.c_str(), mains.c_str(), mig::sha256_hex_str(names).c_str());
+}
+
 std::string this_host() {
     char name[256] = {};
 #if !defined(_WIN32)
@@ -215,6 +241,7 @@ int counts(const std::string& dir) {
         std::printf("session %llu entries %zu timed %zu sha256 %s\n", ull(id), s.transcript.size(), timed,
                     mig::sha256_hex_str(all).c_str());
     }
+    print_tabs(dir, meta);
     std::printf("entries person %zu bus %zu ai %zu other %zu\n", person, peer, ai, other);
 
     std::vector<std::string> lines;
@@ -389,6 +416,27 @@ int main(int argc, char** argv) {
     if (mode == "fixture-homes") {
         const std::string v1 = std::filesystem::absolute(argv[2]).string(), homes = v1 + "-homes";
         auto st = mig::testing::make_v1_with_homes(v1, homes, this_host());
+        // maple has two instances and four tabs, as v1 writes them: the oldest on the second instance, then two on the
+        // default one, and an archived one on it (src/store/store.cpp:329,418: an archived session is a closed one).
+        const std::string ais = v1 + "/nexus-config/ais.json", dir = homes + "/maple\"}";
+        std::string text = slurp(ais);
+        const std::size_t at = text.find(dir);
+        if (at == std::string::npos) return fail("the fixture's roster has no maple");
+        mig::testing::fixture_put(ais, text.insert(at + dir.size(), ",{\"name\":\"attic\",\"machine\":\"" + this_host() +
+                                                       "\",\"dir\":\"" + homes + "/maple-attic\"}"));
+        std::filesystem::create_directories(homes + "/maple-attic");
+        st.sessions[6].info.instance = "attic";
+        st.sessions[6].driver.session_dir = homes + "/maple-attic";
+        for (const std::uint64_t id : {7u, 8u, 9u}) {
+            mig::V1Session& tab = st.sessions[id] = st.sessions[6];
+            tab.id = id;
+            tab.info.instance = "main";
+            tab.driver = {};
+            tab.transcript.clear();
+        }
+        st.sessions[7].info.closed = st.sessions[7].info.archived = true;
+        st.sessions[7].info.archived_ms = mig::testing::kT0;
+        st.next_session = 10;
         // One held elsewhere, one of another account, and one filed under two directories.
         st.sessions[3].driver.session_dir = homes + "/elsewhere";
         st.sessions[4].driver.session_account = "acct-other";

@@ -1,0 +1,92 @@
+// tab_start_refusal (app/engine/tab_start.h) against v1.0.80's reasons for a session it does not start
+// (src/server/drivers.cpp:687-760), and v2's one of its own: a tab on another account than its AI's home is for.
+// Unit test: nothing but values. Made-up names.
+#include "app/engine/tab_start.h"
+
+#include <cstdio>
+#include <string>
+
+namespace engine = nexus::app::engine;
+namespace drv = nexus::app::drivers;
+
+namespace {
+
+int g_checks = 0;
+int g_fails = 0;
+
+void check(bool ok, const char* expr, int line, const std::string& got = {}) {
+    ++g_checks;
+    if (ok) return;
+    ++g_fails;
+    std::fprintf(stderr, "FAIL line %d: %s\n  got: %s\n", line, expr, got.c_str());
+}
+#define CHECK(x) check(static_cast<bool>(x), #x, __LINE__)
+
+engine::LaunchRoster roster() {
+    engine::LaunchRoster r;
+    r.machine = "studio";
+    r.host_name = "studio.local";
+    r.provider_of = {{"sub", "codex"}, {"spare", "codex"}, {"moon", "claude"}, {"sun", "claude"}, {"gone", "codex"}};
+    r.programs = {{"codex", "/bin/codex"}, {"claude", "/bin/claude"}};
+    auto& ivy = r.ais["ivy"];
+    ivy.accounts = {"sub", "spare", "moon", "sun"};
+    ivy.account = "sub";
+    ivy.settings.instances = {{"main", "Studio", "/w/ivy"}, {"barn", "studio.local", "/w/barn"}, {"far", "tower", "/w/far"}};
+    r.home_account[engine::home_key(drv::Harness::Codex, "ivy")] = "sub";
+    return r;
+}
+
+drv::SessionConfig tab(drv::Harness harness, const std::string& account, const std::string& instance = {}) {
+    drv::SessionConfig c;
+    c.session_id = "7";
+    c.ai_name = "ivy";
+    c.harness = harness;
+    c.account = account;
+    c.instance = instance;
+    return c;
+}
+
+void starts(const engine::LaunchRoster& r, const drv::SessionConfig& c, int line) {
+    const std::string why = engine::tab_start_refusal(r, c);
+    check(why.empty(), "starts", line, why);
+}
+void refuses(const engine::LaunchRoster& r, const drv::SessionConfig& c, const std::string& words, int line) {
+    const std::string why = engine::tab_start_refusal(r, c);
+    check(why.find(words) != std::string::npos, words.c_str(), line, why);
+}
+
+}  // namespace
+
+int main() {
+    using H = drv::Harness;
+    const auto r = roster();
+    starts(r, tab(H::Codex, "sub"), __LINE__);
+    starts(r, tab(H::Codex, "sub", "barn"), __LINE__);        // another instance on this machine
+    starts(r, tab(H::Codex, "sub", "no-more"), __LINE__);     // one that is gone: the default
+    refuses(r, tab(H::Codex, "sub", "far"), "Session 7 belongs to ivy's instance far, on the machine tower, and this server runs on studio", __LINE__);
+    refuses(r, tab(H::Codex, ""), "Session 7 with ivy runs on no account", __LINE__);
+    refuses(r, tab(H::Codex, "gone"), "no longer one of ivy's accounts", __LINE__);
+    refuses(r, tab(H::Codex, "moon"), "whose provider is claude, but the session's driver is codex's", __LINE__);
+
+    // The login in ivy's Codex home is sub's: a tab on spare would work, and be billed, as sub.
+    refuses(r, tab(H::Codex, "spare"), "ivy's codex login is the account sub's", __LINE__);
+    // Claude is given its account's own token at each start.
+    starts(r, tab(H::Claude, "moon"), __LINE__);
+    starts(r, tab(H::Claude, "sun"), __LINE__);
+    CHECK(engine::login_in_home(H::Grok) && engine::login_in_home(H::Antigravity) && engine::login_in_home(H::Muse));
+    CHECK(!engine::login_in_home(H::Claude) && !engine::login_in_home(H::Mock));
+
+    auto elsewhere = r;
+    elsewhere.ais["ivy"].settings.instances = {{"far", "tower", "/w/far"}};
+    refuses(elsewhere, tab(H::Codex, "sub"), "on the machine tower", __LINE__);  // the default itself is elsewhere
+    auto no_program = r;
+    no_program.programs.erase("codex");
+    refuses(no_program, tab(H::Codex, "sub"), "names no program for it", __LINE__);
+    auto stranger = tab(H::Codex, "");
+    stranger.ai_name = "nobody";
+    starts(r, stranger, __LINE__);  // not the roster's to judge
+    starts(r, tab(H::Mock, ""), __LINE__);
+
+    std::printf("app_engine_tab_start_unit_test: %d checks, %d failed\n", g_checks, g_fails);
+    return g_fails == 0 ? 0 : 1;
+}

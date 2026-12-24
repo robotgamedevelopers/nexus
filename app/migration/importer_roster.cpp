@@ -121,7 +121,7 @@ public:
         // login its home gets.
         V1StoreState store;
         if (const Status st = read_v1_session_store(v1, name(), store); !st.ok()) return st;
-        for (const auto& [ai, id] : continuing_sessions(store)) {
+        for (const auto& [ai, id] : continuing_sessions(store, &reg)) {
             const auto at = std::find(roster_ai_names.begin(), roster_ai_names.end(), ai);
             if (at == roster_ai_names.end()) continue;
             const SessionAccount on = session_account(&reg, store.sessions.at(id).info, true);

@@ -72,8 +72,12 @@ struct SessionAccount {
     std::string provider;  // empty when accounts.json does not name the account
 };
 [[nodiscard]] SessionAccount session_account(const V1Registry* roster, const V1SessionInfo& info, bool continuing);
+// The instance a v1 session is on, when it is not its AI's default one: v1 writes the default's name into every session of an
+// AI that has instances (src/sync/hub.cpp:3468-3470), and a session naming one ais.json no longer has is the default's too
+// (hub.cpp:3486-3488).
+[[nodiscard]] const V1Instance* other_instance(const V1Registry* roster, const V1SessionInfo& info);
 // The session each AI goes on in: its lowest-numbered open one on the default instance.
-[[nodiscard]] std::map<std::string, std::uint64_t> continuing_sessions(const V1StoreState& store);
+[[nodiscard]] std::map<std::string, std::uint64_t> continuing_sessions(const V1StoreState& store, const V1Registry* roster);
 
 // Lists what it needs of v1's homes (read() only); reads no file but v1's config.
 [[nodiscard]] Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Registry* roster, HomesPlan& out);
