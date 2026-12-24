@@ -23,14 +23,15 @@
      "sameline"  the window sends on under the lineage the file has (Own);
      "unheard"   it leaves with a command unanswered that the server may have run (Once);
      "infile"    it leaves with a command unsent that the file has (Once);
-     "tellfile"  once it can write again, the file is given a lineage whose commands do not wait for it (Own). *)
+     "tellfile"  once it can write again, the file is given a lineage whose commands do not wait for it (Own);
+     "handsold"  a window hands over under a lineage whose file does not know what was answered (Once). *)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS MaxPress, MaxLines, MaxBreaks, Fault
 
-VARIABLES line, last, pend, kept, broken, file, srv, ran, pressed, lines, breaks, crossed
+VARIABLES line, last, pend, kept, floor, broken, file, srv, ran, pressed, lines, breaks, crossed
 
-vars == <<line, last, pend, kept, broken, file, srv, ran, pressed, lines, breaks, crossed>>
+vars == <<line, last, pend, kept, floor, broken, file, srv, ran, pressed, lines, breaks, crossed>>
 
 Presses == 1..MaxPress
 None == [line |-> 0, last |-> 0, floor |-> 0, pend |-> <<>>]
@@ -39,11 +40,11 @@ NoRecord == [last |-> 0, drained |-> 0, by |-> <<>>]
 TypeOK ==
     /\ line \in 1..MaxLines /\ lines \in 1..MaxLines /\ last \in 0..MaxPress
     /\ pend \in Seq([n: Presses, p: Presses, out: BOOLEAN, ever: BOOLEAN])
-    /\ kept \in BOOLEAN /\ broken \in BOOLEAN /\ crossed \in BOOLEAN
+    /\ kept \in BOOLEAN /\ floor \in 0..MaxPress /\ broken \in BOOLEAN /\ crossed \in BOOLEAN
     /\ ran \in [Presses -> 0..2] /\ pressed \in 0..MaxPress /\ breaks \in 0..MaxBreaks
 
 Init ==
-    /\ line = 1 /\ lines = 1 /\ last = 0 /\ pend = <<>> /\ kept = TRUE /\ broken = FALSE
+    /\ line = 1 /\ lines = 1 /\ last = 0 /\ pend = <<>> /\ kept = TRUE /\ floor = 0 /\ broken = FALSE
     /\ file = None
     /\ srv = [l \in 1..MaxLines |-> NoRecord]
     /\ ran = [p \in Presses |-> 0] /\ pressed = 0 /\ breaks = 0 /\ crossed = FALSE
@@ -54,7 +55,8 @@ Min(a, b) == IF a < b THEN a ELSE b
 (* Every number below the lowest unanswered one has its answer. *)
 Acked == IF pend = <<>> THEN last ELSE pend[1].n - 1
 FileLast == IF file.line = line THEN file.last ELSE 0
-Floor == IF kept THEN Min(Acked, IF file.line = line THEN file.floor ELSE 0) ELSE Acked
+(* What the window tells the server was answered: no more than the file knows, where one is kept. *)
+Floor == IF kept THEN Min(Acked, floor) ELSE Acked
 (* Unanswered commands that must be answered under their own lineage: the server may have run them, or the file has them
    and the next to start from it sends them. *)
 Tied(i) == pend[i].ever \/ pend[i].n <= FileLast
@@ -63,7 +65,7 @@ Press ==
     /\ pressed < MaxPress
     /\ pressed' = pressed + 1 /\ last' = last + 1
     /\ pend' = Append(pend, [n |-> last + 1, p |-> pressed + 1, out |-> FALSE, ever |-> FALSE])
-    /\ UNCHANGED <<line, kept, broken, file, srv, ran, lines, breaks, crossed>>
+    /\ UNCHANGED <<line, kept, floor, broken, file, srv, ran, lines, breaks, crossed>>
 
 (* The lowest command not out goes, after a hello that says what was answered; the server judges it at once. When it runs
    one it writes this lineage's record, and drops any other whose every answer was reported. *)
@@ -85,19 +87,19 @@ Send ==
                             IF l = line THEN rec
                             ELSE IF runs /\ srv[l].drained >= srv[l].last THEN NoRecord ELSE srv[l]]
         /\ pend' = [pend EXCEPT ![i].out = TRUE, ![i].ever = TRUE]
-    /\ UNCHANGED <<line, last, kept, broken, file, pressed, lines, breaks>>
+    /\ UNCHANGED <<line, last, kept, floor, broken, file, pressed, lines, breaks>>
 
 Hear ==
     \E i \in DOMAIN pend :
         /\ pend[i].out
         /\ pend' = SubSeq(pend, 1, i - 1) \o SubSeq(pend, i + 1, Len(pend))
-    /\ UNCHANGED <<line, last, kept, broken, file, srv, ran, pressed, lines, breaks, crossed>>
+    /\ UNCHANGED <<line, last, kept, floor, broken, file, srv, ran, pressed, lines, breaks, crossed>>
 
 (* The link ends with its answers; what is unanswered goes again. *)
 Relink ==
     /\ \E i \in DOMAIN pend : pend[i].out
     /\ pend' = [i \in DOMAIN pend |-> [pend[i] EXCEPT !.out = FALSE]]
-    /\ UNCHANGED <<line, last, kept, broken, file, srv, ran, pressed, lines, breaks, crossed>>
+    /\ UNCHANGED <<line, last, kept, floor, broken, file, srv, ran, pressed, lines, breaks, crossed>>
 
 Snapshot == [line |-> line, last |-> last, floor |-> Acked, pend |-> [i \in DOMAIN pend |-> [n |-> pend[i].n, p |-> pend[i].p]]]
 
@@ -105,21 +107,22 @@ Save ==
     /\ ~broken
     /\ file' = IF kept \/ Fault = "tellfile" THEN Snapshot ELSE None
     /\ file' # file
+    /\ floor' = IF kept THEN Acked ELSE floor
     /\ UNCHANGED <<line, last, pend, kept, broken, srv, ran, pressed, lines, breaks, crossed>>
 
 Break == /\ ~broken /\ breaks < MaxBreaks /\ broken' = TRUE /\ breaks' = breaks + 1
-         /\ UNCHANGED <<line, last, pend, kept, file, srv, ran, pressed, lines, crossed>>
+         /\ UNCHANGED <<line, last, pend, kept, floor, file, srv, ran, pressed, lines, crossed>>
 Mend == /\ broken /\ broken' = FALSE
-        /\ UNCHANGED <<line, last, pend, kept, file, srv, ran, pressed, lines, breaks, crossed>>
+        /\ UNCHANGED <<line, last, pend, kept, floor, file, srv, ran, pressed, lines, breaks, crossed>>
 
 Leave ==
     /\ Fault # "wait"
-    /\ kept /\ broken /\ last > FileLast
+    /\ kept /\ broken
     /\ \A i \in DOMAIN pend : Tied(i) => (Fault = "unheard" /\ pend[i].ever) \/ (Fault = "infile" /\ ~pend[i].ever)
     /\ kept' = FALSE
     /\ IF Fault = "sameline" THEN UNCHANGED <<line, lines>> ELSE lines < MaxLines /\ lines' = lines + 1 /\ line' = lines + 1
     /\ pend' = [i \in DOMAIN pend |-> [pend[i] EXCEPT !.out = FALSE]]
-    /\ UNCHANGED <<last, broken, file, srv, ran, pressed, breaks, crossed>>
+    /\ UNCHANGED <<last, floor, broken, file, srv, ran, pressed, breaks, crossed>>
 
 (* The next window, from the file: a lineage of its own where it has none. *)
 Crash ==
@@ -129,14 +132,14 @@ Crash ==
        ELSE /\ UNCHANGED lines /\ line' = file.line /\ last' = file.last
             /\ pend' = [i \in DOMAIN file.pend |->
                             [n |-> file.pend[i].n, p |-> file.pend[i].p, out |-> FALSE, ever |-> TRUE]]
-    /\ kept' = TRUE
+    /\ kept' = TRUE /\ floor' = file.floor
     /\ UNCHANGED <<broken, file, srv, ran, pressed, breaks, crossed>>
 
-(* Or from this one, which hands on what it has: refused while a command waits that the file has not. *)
+(* Or from this one, which hands on what it has: its file written first, or left. *)
 TakeOver ==
-    /\ kept => last <= FileLast
+    /\ kept => (~broken /\ file = Snapshot) \/ Fault = "handsold"
     /\ pend' = [i \in DOMAIN pend |-> [pend[i] EXCEPT !.out = FALSE, !.ever = TRUE]]
-    /\ kept' = TRUE
+    /\ kept' = TRUE /\ floor' = Acked
     /\ UNCHANGED <<line, last, broken, file, srv, ran, pressed, lines, breaks, crossed>>
 
 Next == Press \/ Send \/ Hear \/ Relink \/ Save \/ Break \/ Mend \/ Leave \/ Crash \/ TakeOver

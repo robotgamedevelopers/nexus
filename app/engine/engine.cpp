@@ -6194,11 +6194,10 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     checkpoint_roster_selection();
     apply_draft_submission_results();
     if (const auto status = flush_composer_checkpoint(); !status.ok() && win_sync_) {
-        // The handover has all the file would. Only a command that waits for the file, behind one the server may have
-        // run, cannot be handed on: the next window could not tell the two apart.
-        gate_commands();
-        if (!commands_unkept_ && win_sync_->command_checkpoint_range().last_sequence >
-                                     composer_checkpoint_->persisted_commands().last_sequence) return status;
+        // The handover has all the file would, but the file does not know what was answered since: the window leaves it
+        // first, and is refused only while a command of its lineage is unanswered (AppUnsentFile.tla TakeOver).
+        commands_unkept_ = commands_unkept_ || win_sync_->leave_checkpoint();
+        if (!commands_unkept_) return status;
     }
     sounds_->settle();      // the next window reads what /quiet was last told
 

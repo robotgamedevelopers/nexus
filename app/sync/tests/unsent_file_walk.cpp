@@ -262,10 +262,10 @@ int main(int argc, char** argv) {
             if (!crash(w)) return 1;
             op = "crash";
         } else {
-            if (w.kept && w.win->command_checkpoint_range().last_sequence > w.persisted.last_sequence) {
-                if (w.broken) continue;   // engine.cpp save_handover refuses it
-                if (!save(w)) return 1;
-            }
+            // engine.cpp save_handover: the file written, or left, or no handover.
+            if (w.kept && !w.broken && !save(w)) return 1;
+            if (w.kept && w.broken && !w.faulty) w.kept = !w.win->leave_checkpoint();
+            if (w.kept && w.broken) continue;
             if (!take_over(w)) return 1;
             op = "takeover";
         }

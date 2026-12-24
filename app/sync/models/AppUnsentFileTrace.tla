@@ -46,7 +46,8 @@ Step(p, r) ==
       [] r.op = "crash" -> /\ r.file = p.file /\ r.broken = p.broken /\ r.pressed = p.pressed
                            /\ IF p.file.line = 0 THEN r.line = p.lines + 1 /\ r.last = 0
                               ELSE r.line = p.file.line /\ r.last = p.file.last
-      [] r.op = "takeover" -> r.last = p.last /\ r.pressed = p.pressed /\ r.lost = p.lost /\ r.broken = p.broken
+      [] r.op = "takeover" -> /\ r.last = p.last /\ r.pressed = p.pressed /\ r.lost = p.lost /\ r.broken = p.broken
+                              /\ (r.line = p.line /\ (p.kept => ~p.broken)) \/ (r.line > p.lines /\ p.broken)
       [] OTHER -> FALSE
 
 Init == cursor = 1 /\ ok = (Trace[1].op = "start" /\ Quiet(Trace[1]))
