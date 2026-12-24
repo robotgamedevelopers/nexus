@@ -271,6 +271,9 @@ Next ==
 
 Fairness == \A c \in Clients : WF_vars(Goes(c)) /\ WF_vars(Bug # "apply_stalls" /\ Deliver(c)) /\ WF_vars(Sync(c))
 
+\* A constraint for the instance with many actions: a window holds at most two at a time (the others hold all of theirs).
+FewHeld == \A c \in Clients : Len(outbox[c]) - acked[c] <= 2
+
 Spec == Init /\ [][Next]_vars /\ Fairness
 SafeSpec == Init /\ [][Next]_vars
 

@@ -403,8 +403,8 @@ private:
         // Hello and welcome, with no action read by the server yet.
         for (int i = 0; i < 6; ++i) {
             w.window->tick();
+            if (w.window->served() && w.window->current()) break;       // what it holds is on the link now
             w.server->tick(1);
-            if (w.window->served() && w.window->current()) break;
         }
         ack(c);
         if (w.window->epoch() != centre_->epoch()) fine_ = false;
