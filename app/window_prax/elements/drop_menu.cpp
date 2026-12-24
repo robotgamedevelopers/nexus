@@ -322,6 +322,7 @@ private:
     }
     static PrLayoutStyleIndex layer_style(Frame& f) {
         auto box = prLayoutBoxStyleDefault();
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;   // a row's width holds its padding
         box.display = PrLayoutDisplay_Flex;
         box.position = PrLayoutPosition_Absolute;
         box.zIndexed = 1;
@@ -401,6 +402,9 @@ private:
             prLayoutTreeFrameReplaced(f.tree, layer, key_of(given_key() + ":shape"), layer_style(f));
         place_fixed(f, node, all, clear(), 0);
         restyle_effect(f, node, kShapeLevel);
+        // Never the pointer's target: a press on the tab under it that becomes the tab's drag is the tab's, wherever on
+        // the tab it began.
+        f.restyle_color(node, [](PrLayoutColorStyle& color) { color.pointerEvents = PrLayoutPointerEvents_None; });
         prLayoutTreeFrameSetNaturalSize(f.tree, node, PrLayoutNaturalSize{prLayoutUnitFromPx(all.width()),
                                                                           prLayoutUnitFromPx(all.height()), 0});
         const PrLayoutPathPart part{path, 0};

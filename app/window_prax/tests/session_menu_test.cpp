@@ -264,7 +264,7 @@ void it_fits() {
 void sideways_is_the_tabs_drag() {
     Rig rig("menu-drag");
     const auto from = rig.box("tab:2"), to = rig.box("tab:3");
-    const float x = from.x + from.w / 2, y = from.y + from.h / 2;
+    const float x = from.x + 4, y = from.y + from.h / 2;
     (void)rig.pointer(ci::InputKind::pointer_down, x, y);
     check(rig.menu(), "the press opens the menu");
     check(rig.pointer(ci::InputKind::pointer_move, x + 20, y + 2) && !rig.menu(), "a drag sideways closes it");

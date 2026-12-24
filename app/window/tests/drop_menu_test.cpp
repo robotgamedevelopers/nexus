@@ -157,7 +157,7 @@ void keys() {
 void opened_rows_stay() {
     DropMenu m;
     (void)m.offered(offer("a", {"2", "1"}, 1));
-    (void)m.command(true);
+    (void)m.command(false);
     check(!m.offered(offer("a", {"3", "2", "1"}, 2)).closed && m.rows().size() == 2,
           "a session made while it shows does not move the rows under the light");
     check(m.key(Key::Enter).picked == std::optional<std::string>("2"), "the row picked is the one that was lit");
