@@ -1481,17 +1481,12 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             }
             dec.allowed = true;
         } else if (query.action == "set") {
-            if (query.caller.is_child) {
-                dec.allowed = false;
-                dec.reason = "refused: child subagents cannot open interactive vault secret prompt";
-                return dec;
-            }
             dec.allowed = true;
         } else if (query.action == "grant" || query.action == "seat add" || query.action == "seat remove" ||
                    query.action == "init") {
-            if (!query.caller.is_admin || query.caller.is_child) {
+            if (!query.caller.is_admin) {
                 dec.allowed = false;
-                dec.reason = "SEC REFUSED: nexus_secrets " + query.action + " requires non-child admin AI";
+                dec.reason = "SEC REFUSED: nexus_secrets " + query.action + " requires the admin AI";
                 return dec;
             }
             dec.allowed = true;
@@ -1534,13 +1529,12 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             return dec;
         }
         if (query.writes) {
-            const bool admin_ok = query.caller.is_admin && !query.caller.is_child;
-            const bool ai_grant = !query.caller.is_child && (dir_.github_write_ais.count(query.caller.ai_name) > 0);
-            const bool repo_grant = !query.caller.is_child &&
-                                    has_github_repo_write_grant(dir_, query.caller.ai_name, query.target);
+            const bool admin_ok = query.caller.is_admin;
+            const bool ai_grant = dir_.github_write_ais.count(query.caller.ai_name) > 0;
+            const bool repo_grant = has_github_repo_write_grant(dir_, query.caller.ai_name, query.target);
             if (!admin_ok && !ai_grant && !repo_grant) {
                 dec.allowed = false;
-                dec.reason = "SEC-02 REFUSED: mutating nexus_github command requires non-child admin seat, "
+                dec.reason = "SEC-02 REFUSED: mutating nexus_github command requires the admin seat, "
                              "github.write grant, or allowed owner/repo write rule";
                 return dec;
             }
@@ -1590,25 +1584,18 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
                ((query.tool == "nexus_bus_send" && query.action == "send") ||
                 (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery")))) {
         dec.capability = "bus.peer." + query.action;
-        dec.allowed = !query.caller.is_child;
-        if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
+        dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
         if (query.tool == "nexus_fleet") {
             const JsonValue* secrets = query.arguments.is_object() ? query.arguments.find("secrets") : nullptr;
             // A non-empty secrets list is nexus_secrets exec (tools.json: "as nexus_secrets exec only").
             const bool hands_secrets = secrets != nullptr && !(secrets->is_array() && secrets->array_val.empty());
-            if (hands_secrets && (!query.caller.is_admin || query.caller.is_child)) {
+            if (hands_secrets && !query.caller.is_admin) {
                 dec.allowed = false;
                 dec.reason = secrets_exec_scope_refusal();
                 return dec;
             }
-        }
-        if (query.tool == "nexus_cairn" && query.caller.is_child &&
-            (query.action == "open" || query.action == "append")) {
-            dec.allowed = false;
-            dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
-            return dec;
         }
         dec.allowed = true;
     } else {

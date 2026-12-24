@@ -1,6 +1,6 @@
 // Engine JSON-RPC binds is_child from the accepted connection or the driver
 // credential. The request body cannot set it. An admin child is refused
-// nexus_secrets exec and nexus_fleet secrets; a non-child admin still reaches the runner.
+// nexus_secrets exec (until #2458), and hands a play secrets as the admin does.
 #include "app/engine/engine.h"
 #include "app/store/fs.h"
 #include "core/platform/platform.h"
@@ -124,7 +124,7 @@ int main() {
     const std::string child_exec = eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), child, {});
     const std::string child_fleet = eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_args), child, {});
     CHECK(scope_refused(child_exec));
-    CHECK(scope_refused(child_fleet));
+    CHECK(child_fleet.find("not in the store") != std::string::npos);  // as the admin's own below
     CHECK(child_exec.find("SECRETS EXEC ERROR") == std::string::npos);
     CHECK(child_fleet.find("NOVA BRIDGE ERROR") == std::string::npos);
 
@@ -176,7 +176,7 @@ int main() {
     std::string child_cred;
     CHECK(eng.issue_seat_credential("quinn", "7", true, child_cred).ok());
     CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args))));
-    CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_fleet", fleet_args))));
+    CHECK(eng.handle_driver_rpc(child_cred, rpc("nexus_fleet", fleet_args)).find("not in the store") != std::string::npos);
     CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args, ",\"is_child\":false"))));
 
     // A parent credential for the same seat and session does not erase the child credential.
@@ -206,7 +206,7 @@ int main() {
     const std::string seat_child_fleet =
         eng.seat_endpoints()->send_virtual_request("9", true, rpc("nexus_fleet", fleet_args));
     CHECK(scope_refused(seat_child_exec));
-    CHECK(scope_refused(seat_child_fleet));
+    CHECK(seat_child_fleet.find("not in the store") != std::string::npos);
     const std::string seat_parent_exec =
         eng.seat_endpoints()->send_virtual_request("9", false, rpc("nexus_secrets", exec_args));
     CHECK(reached_runner(seat_parent_exec));

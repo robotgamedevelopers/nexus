@@ -309,11 +309,11 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         const auto first_child_args = agy_child_mcp->mcp_command.args;
 
         // Calls over the Antigravity child endpoint (is_child=true, as written to room/.agents/mcp_config.json)
-        // enforce child-only refusals even for admin seat rowan!
+        // are answered as rowan's own are.
         const std::string agy_subagent_cairn = eng.seat_endpoints()->send_virtual_request(
             "104", /*is_child=*/true,
             R"({"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"append","args":["note"]}}})");
-        CHECK(agy_subagent_cairn.find("child subagents cannot open or append session cairns") != std::string::npos);
+        CHECK(!agy_subagent_cairn.empty() && agy_subagent_cairn.find("child subagents") == std::string::npos);
 
         // Resume path A (ACP session/load returns {"jsonrpc":"2.0","id":2,"result":{}} WITHOUT sessionId!):
         std::string agy_restart_ans;
@@ -546,19 +546,19 @@ void test_transport_caller_context_child_refusals_and_spoof_resistance() {
         CHECK(seen_callers[3].ai_name == "rowan" && seen_callers[3].session_id == "42" && seen_callers[3].is_child && seen_callers[3].is_admin);
     }
 
-    // 2. Child-only policy refusals (Audit 04 M1) NOW FIRE on is_child=true endpoints!
+    // 2. A sub-agent may do what its AI may (v1: one connection for both), nexus_secrets exec apart until #2458.
     const std::string cairn_child = eng.seat_endpoints()->send_virtual_request(
         "41", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"append","args":["note"]}}})");
-    CHECK(cairn_child.find("child subagents cannot open or append session cairns") != std::string::npos);
+    CHECK(!cairn_child.empty() && cairn_child.find("child subagents") == std::string::npos);
 
     const std::string sec_set_child = eng.seat_endpoints()->send_virtual_request(
         "41", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"set","name":"FOO"}}})");
-    CHECK(sec_set_child.find("child subagents cannot open interactive vault secret prompt") != std::string::npos);
+    CHECK(!sec_set_child.empty() && sec_set_child.find("child subagents") == std::string::npos);
 
-    // Even an ADMIN AI's child subagent (rowan_child) is refused nexus_secrets exec, mutating nexus_github,
-    // direct engine ops, and nexus_game_call!
+    // The admin's sub-agent is still refused nexus_secrets exec, direct engine ops and nexus_game_call (v1 had neither of
+    // the last two), and writes on GitHub as the admin does.
     const std::string admin_child_exec = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","only":["TOK"],"command":["/bin/true"]}}})");
@@ -567,7 +567,7 @@ void test_transport_caller_context_child_refusals_and_spoof_resistance() {
     const std::string admin_child_gh = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"nexus_github","arguments":{"args":["pr","merge","1","--repo","robotgamedevelopers/nexus"]}}})");
-    CHECK(admin_child_gh.find("non-child admin seat") != std::string::npos);
+    CHECK(!admin_child_gh.empty() && admin_child_gh.find("SEC-02 REFUSED") == std::string::npos);
 
     // Follow-up A: Seat endpoints serve JSON-RPC 2.0 MCP ONLY (raw {"op": ...} refused for BOTH child AND parent,
     // including admin seat "42"!). Direct C++ handle_driver_rpc also retains its inner child defense-in-depth check.

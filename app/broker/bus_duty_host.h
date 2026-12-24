@@ -81,7 +81,7 @@ public:
     DutyAnswer peer_send(const CallerContext& caller, const std::string& to,
                          const std::string& subject, const std::string& body, const std::string& reply_to) override {
         const std::uint64_t session = session_of(caller.session_id);
-        if (caller.is_child || !session || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
+        if (!session || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
         bus::SendRequest ask;
         ask.from_session = session;
         ask.from_ai = caller.ai_name;
@@ -95,7 +95,7 @@ public:
     }
 
     DutyAnswer peer_status(const CallerContext& caller, const std::string& action, const std::string& id) override {
-        if (caller.is_child || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
+        if (!configured(caller.ai_name)) return {false, kDutyCallerRefusal};
         if (action == "delivery") {
             const std::string status = bus_.delivery_status(caller.ai_name, id);
             if (status.empty()) return {false, "No message you sent has id '" + id + "'."};
@@ -131,7 +131,6 @@ public:
     }
 
     DutyAnswer peer_ledger(const CallerContext& caller) override {
-        if (caller.is_child) return {false, kDutyCallerRefusal};
         bus::BusState state;
         if (const auto status = bus_.snapshot_checked(state); !status.ok) return {false, status.message};
         if (!configured(caller.ai_name, state)) return {false, kDutyCallerRefusal};

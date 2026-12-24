@@ -707,16 +707,12 @@ void test_r241_nexus_secrets_live_vault_prompt() {
     CHECK(text_fail.find("<REDACTED>") != std::string::npos);
     store.fail_next = false;
 
-    // 4. Rejects inline value arg, spoofing keys, bad secret names, and child callers.
+    // 4. Rejects inline value arg, spoofing keys, and bad secret names.
     (void)extract_text(
         call_tool_json(srv, emma, 103, "nexus_secrets", R"({"action":"set","name":"K","value":"INLINE_LEAK"})"),
         is_err);
     CHECK(is_err);
     (void)extract_text(call_tool_json(srv, emma, 104, "nexus_secrets", R"({"action":"set","name":"../bad"})"), is_err);
-    CHECK(is_err);
-    CallerContext child = emma;
-    child.is_child = true;
-    (void)extract_text(call_tool_json(srv, child, 105, "nexus_secrets", R"({"action":"set","name":"K"})"), is_err);
     CHECK(is_err);
 
     for (const AuditRecord& rec : audit.snapshot()) {
@@ -826,11 +822,11 @@ void test_nexus_duty_served_and_checked() {
                        is_err);
     CHECK(!is_err && host.asks.size() == 5 && host.asks.back().note.size() == 200);
 
-    // A child agent never sets its AI's presence.
+    // A sub-agent sets its AI's presence, as in v1, where the two share one connection.
     CallerContext child = rowan;
     child.is_child = true;
     text = extract_text(call_tool_json(srv, child, ++id, "nexus_duty", R"({"state":"off"})"), is_err);
-    CHECK(is_err && text == "Ask from a configured nexus AI's conversation." && host.asks.size() == 5);
+    CHECK(!is_err && host.asks.size() == 6);
 
     // A broker without a duty host keeps its original tool surface.
     BrokerConfig bare;
@@ -1028,7 +1024,7 @@ void test_f7_github_write_gate_and_unknown_tool_fail_closed() {
     }
     CHECK(runner.specs.size() == 1);
 
-    // Explicit repo write rule allows robotgamedevelopers/docs for non-child emma, but NEVER for child subagent!
+    // Explicit repo write rule allows robotgamedevelopers/docs for emma, and for a sub-agent of hers.
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
                                       R"({"args":["pr","create","--title","ok","--body","b","--repo","robotgamedevelopers/docs"]})"),
                        is_err);
@@ -1038,14 +1034,14 @@ void test_f7_github_write_gate_and_unknown_tool_fail_closed() {
     (void)extract_text(call_tool_json(srv, admin_child, 1, "nexus_github",
                                       R"({"args":["pr","merge","1091","--repo","robotgamedevelopers/docs"]})"),
                        is_err);
-    CHECK(is_err && runner.specs.size() == 2);
+    CHECK(!is_err && runner.specs.size() == 3);
 
-    // Non-child admin succeeds on mutating command.
+    // The admin itself.
     CallerContext admin{"emma", "glenn", "robotgamedevelopers", true, "sess-f7-adm", false, {}, {}, ""};
     (void)extract_text(call_tool_json(srv, admin, 1, "nexus_github",
                                       R"({"args":["pr","merge","1091","--repo","robotgamedevelopers/nexus"]})"),
                        is_err);
-    CHECK(!is_err && runner.specs.size() == 3);
+    CHECK(!is_err && runner.specs.size() == 4);
 
     // F12: PolicyEvaluator fails CLOSED on unknown tool names and unconfigured vault management actions.
     DefaultPolicyEvaluator pol(sample_directory());
@@ -2881,7 +2877,52 @@ static void test_owned_work_ledger_is_bounded_as_v1() {
     CHECK(ledger.list("ada").size() == 32u);
 }
 
+// In v1 an AI's sub-agents share its one connection, so what the AI may do they may. Each call below is answered to a
+// sub-agent as to its AI, starts the same program if any, and the audit says it was a sub-agent's. The two exceptions are
+// not here: nexus_secrets exec (#2458 lifts it) and what needs a credential of the server's (row 1.5).
+void test_a_child_may_do_what_its_ai_may() {
+    const std::pair<const char*, const char*> calls[] = {
+        {"nexus_secrets", R"({"action":"set","name":"K"})"},
+        {"nexus_secrets", R"({"action":"init"})"},
+        {"nexus_secrets", R"({"action":"seat add","seat":"s1","publicKey":"age1x"})"},
+        {"nexus_secrets", R"({"action":"seat remove","seat":"s1"})"},
+        {"nexus_secrets", R"({"action":"grant","name":"K","seat":"s1"})"},
+        {"nexus_fleet", R"({"action":"plays","secrets":["NOT_STORED"]})"},
+        {"nexus_github", R"({"args":["pr","create","--title","t","--body","b","--repo","robotgamedevelopers/docs"]})"},
+        {"nexus_github", R"({"args":["pr","merge","7","--repo","robotgamedevelopers/nexus"]})"},
+        {"nexus_cairn", R"({"action":"open"})"},
+        {"nexus_cairn", R"({"action":"append","args":["note"]})"},
+    };
+    for (const bool admin : {true, false}) {
+        for (const auto& [tool, args] : calls) {
+            std::string said[2];
+            std::vector<std::vector<std::string>> ran[2];
+            for (const bool child : {false, true}) {
+                MemoryAuditSink audit;
+                RecordingProcessRunner runner;
+                BrokerConfig cfg;
+                cfg.directory = sample_directory();
+                cfg.audit_sink = &audit;
+                cfg.process_runner = &runner;
+                McpServer srv(std::move(cfg));
+                const CallerContext who{"emma", "glenn", "robotgamedevelopers", admin, "sess-parity", child, {}, {}, ""};
+                bool is_err = false;
+                said[child] = extract_text(call_tool_json(srv, who, 1, tool, args), is_err) + (is_err ? " [error]" : "");
+                for (const auto& spec : runner.specs) ran[child].push_back(spec.argv);
+                const auto recs = audit.snapshot();
+                CHECK(!recs.empty() && recs.back().is_child == child && recs.back().caller_ai == "emma");
+            }
+            if (said[0] != said[1] || ran[0] != ran[1]) {
+                std::fprintf(stderr, "%s %s, %s: the AI: %s; its sub-agent: %s\n", tool, args, admin ? "admin" : "not admin",
+                             said[0].c_str(), said[1].c_str());
+            }
+            CHECK(said[0] == said[1] && ran[0] == ran[1]);
+        }
+    }
+}
+
 int main() {
+    test_a_child_may_do_what_its_ai_may();
     test_owned_work_ledger_is_bounded_as_v1();
     test_json_and_mcp_stringified_args_re_fc59146b();
     test_caller_spoofing_and_secrets_exec_scope();
