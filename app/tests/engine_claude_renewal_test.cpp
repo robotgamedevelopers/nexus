@@ -229,40 +229,40 @@ void a_start_on_an_ended_token_waits_for_the_renewal() {
 // In use: renewed at half its life, never under a turn, and the driver started before is replaced at its next turn.
 void renewed_while_idle_and_never_under_a_turn() {
     Rig r(true, record_of(1, kStart));
-    CHECK(r.person("one").is_ok());
+    CHECK(r.person("prompt-one").is_ok());
     CHECK(r.look(5 * kHour) == 1);
     CHECK(r.grant() == 1 && r.wire->provider.requests == 0);
     r.answer();
     CHECK(r.look(60000) == 1);
     CHECK(r.grant() == 2);
     CHECK(r.host.tokens.size() == 1);
-    CHECK(r.person("two").is_ok());
+    CHECK(r.person("prompt-two").is_ok());
     CHECK(r.host.tokens.size() == 2 && r.host.tokens.back() == access_of(2));
-    CHECK(r.host.sent("two") == 1);
+    CHECK(r.host.sent("prompt-two") == 1);
 }
 
 // A prompt that comes while the request is out waits: the token it would start on is about to end.
 void a_prompt_during_the_renewal_waits() {
     Rig r(true, record_of(1, kStart));
-    CHECK(r.person("one").is_ok());
+    CHECK(r.person("prompt-one").is_ok());
     r.answer();
     r.clock.now += 5 * kHour;
     bool during = false;
     r.wire->on_answered = [&] {
         during = true;
-        CHECK(r.person("two").is_ok());
+        CHECK(r.person("prompt-two").is_ok());
         CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
     };
     CHECK(r.look() == 1);
     CHECK(during);
-    CHECK(r.host.sent("two") == 1 && r.host.tokens.back() == access_of(2));
+    CHECK(r.host.sent("prompt-two") == 1 && r.host.tokens.back() == access_of(2));
     CHECK(r.snap().queue.empty());
 }
 
 // A refused token is no lost login: it is renewed at once, and the cut turn goes on by itself.
 void a_refused_token_is_renewed_before_anyone_is_asked() {
     Rig r(true, record_of(1, kStart));
-    CHECK(r.person("one").is_ok());
+    CHECK(r.person("prompt-one").is_ok());
     r.refuse();
     CHECK(r.snap().open_turn == 0 && !r.snap().sign_in_held && !r.snap().last_turn_errored);
     CHECK(!r.eng->drivers().account_signed_out("work"));
@@ -307,7 +307,7 @@ void a_revoked_login_asks_and_a_sign_in_releases() {
 // The server ends between the provider's answer and the store; the next server sends once more, and says so.
 void a_server_that_ended_mid_renewal() {
     Rig r(true, record_of(1, kStart));
-    CHECK(r.person("one").is_ok());
+    CHECK(r.person("prompt-one").is_ok());
     r.answer();
     r.wire->provider.mood = Mood::lost;
     CHECK(r.look(5 * kHour) == 1);
@@ -316,7 +316,7 @@ void a_server_that_ended_mid_renewal() {
     r.host.tokens.clear();
     r.wire->provider.mood = Mood::grant;
     r.open();
-    CHECK(r.person("two").is_ok());  // the stored token has life left
+    CHECK(r.person("prompt-two").is_ok());  // the stored token has life left
     r.answer();
     CHECK(r.look(60000) == 1);
     CHECK(r.wire->provider.requests == 2);
