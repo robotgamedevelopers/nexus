@@ -214,6 +214,7 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
 SecretService::~SecretService() {
     detach();
     waiting_.clear();   // the engine is closing: its AIs' calls end with it
+    tool_asks_.clear();
     hub_->drop();
 }
 
@@ -286,6 +287,11 @@ void SecretService::follow_holds() {
 }
 
 void SecretService::tick() {
+    // A turn that ended, was stopped or was followed by another ends its tool's wait.
+    tool_asks_.settle([this](const std::string& session) {
+        const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session) : nullptr;
+        return s != nullptr ? s->open_turn : std::uint64_t{0};
+    }, "refused: cancelled");
     follow_holds();
     if (link_) link_->tick();
     const auto at = hub_->wake_at();
@@ -317,6 +323,23 @@ std::string SecretService::ask_vault(std::uint64_t session, const std::string& n
         asker_of_.erase(n);
     }
     return refused;
+}
+
+void SecretService::ask_for_tool(const std::string& session, const std::string& account, const std::string& what,
+                                 const std::string& why, ToolAsks::Done done) {
+    const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session) : nullptr;
+    const auto id = number_of(session);
+    if (s == nullptr || !id || s->open_turn == 0) return done("refused: cancelled");
+    if (tool_asks_.open(session)) return done("refused: busy");
+    const std::uint64_t n = next_ask_ + 1;      // ask()'s number for it: its answer may come before ask() returns
+    if (!tool_asks_.add(n, session, s->open_turn, std::move(done))) return;
+    const std::string refused = ask(*id, account, what, why, [this, n](const signin::SecretReply& reply) {
+        tool_asks_.answered(n, reply.stored ? std::string("stored") : "refused: " + reply.reason);
+    });
+    // Refused before a request was made: to v1's server such an ask was malformed (docs/secrets.md).
+    if (refused.empty()) return;
+    const bool nobody = refused == signin::refusal::kNoStore || refused == signin::refusal::kNoId;
+    tool_asks_.answered(n, std::string("refused: ") + (nobody ? signin::reason::kNoClient : signin::reason::kMalformed));
 }
 
 void SecretService::forget_asker(std::uint64_t session) {

@@ -228,6 +228,90 @@ int run(const std::string& repo_root) {
     return 0;
 }
 
+// nexus_ask_secret, as an AI's harness calls it on its own connection: the dialog opens in the window, the tool waits, and
+// it hears v1's words. The value is in nothing it is given.
+void tool(const std::string& repo_root) {
+    test::Scratch state("nexus-secrets-tool");
+    (void)test::write_roster_fixtures(state.path, R"({"version":2,"ais":[
+        {"name":"alpha","accounts":["fixture"],"default":"fixture","admin":true},
+        {"name":"beta","accounts":["fixture"],"default":"fixture"}]})");
+    test::PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
+    bus::ManualClock clock(1'700'000'000'000ULL);
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8d9";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    engine::UnifiedServerEngine server(config);
+    require(server.open().ok(), "a server");
+    std::string sid;
+    for (const auto& id : server.drivers().session_ids()) {
+        if (server.drivers().session(id)->config.ai_name == "alpha") sid = id;
+    }
+    std::string credential;
+    require(!sid.empty() && server.issue_seat_credential("alpha", sid, false, credential).ok(), "alpha's connection");
+    int calls = 0;
+    std::vector<std::string> late;
+    const auto call = [&](const std::string& method, const std::string& params) {
+        return server.handle_driver_rpc_async(credential,
+            "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(++calls) + ",\"method\":\"" + method + "\",\"params\":" + params + "}", {},
+            [&](std::string reply) { late.push_back(std::move(reply)); }, true);
+    };
+    const auto ask = [&](const std::string& account = "fixture", const std::string& what = "oauth-token") {
+        late.clear();
+        const std::string now = call("tools/call", "{\"name\":\"nexus_ask_secret\",\"arguments\":{\"account\":\"" + account +
+                                     "\",\"what\":\"" + what + "\",\"why\":\"to sign in\"}}");
+        return now.empty() && !late.empty() ? late.back() : now;
+    };
+    const auto says = [](const std::string& reply, const std::string& text) {
+        return reply.find("\"text\":\"" + text) != std::string::npos && reply.find("\"isError\":true") == std::string::npos;
+    };
+    require(call("tools/list", "{}").find("nexus_ask_secret") != std::string::npos, "the tool is served");
+    require(says(ask(), "refused: cancelled"), "with no turn open");
+    std::uint64_t turn = 0;
+    require(server.drivers().submit_prompt(sid, "hello", &turn, false, clock.now_ms()).is_ok() && turn != 0, "a turn");
+    require(says(ask("-x"), "refused: malformed (account must be"), "a name that is none, in v1's words");
+    require(says(ask("another"), "refused: malformed") && says(ask("fixture", "no-such-file"), "refused: malformed"), "nothing of the AI's");
+    require(says(ask(), "refused: no-client"), "with no window");
+    {
+        Desktop desktop(server, config);
+        auto& dialog = desktop.shell().secret_dialog();
+        require(ask().empty(), "the tool waits");
+        desktop.pump();
+        require(dialog.is_open() && dialog.card().ai_name == "alpha" && late.empty(), "and the dialog is open");
+        require(says(ask(), "refused: busy"), "one at a time");
+        late.clear();
+        typed(desktop.window(), kLogin);
+        key(desktop.window(), 13);
+        desktop.pump();
+        require(late.size() == 1 && says(late[0], "stored") && late[0].find(kLogin) == std::string::npos, "stored, and nothing more");
+        require(vault_value(server, "alpha", migration::canonical_vault_secret_name("fixture", "oauth-token")) == kLogin, "it is");
+        require(ask().empty(), "again");
+        desktop.pump();
+        key(desktop.window(), 27);
+        desktop.pump();
+        require(late.size() == 1 && says(late[0], "refused: cancelled"), "Escape");
+        // Its turn ends: it hears so, once, and the card is still the person's to answer.
+        require(ask().empty(), "and once more");
+        desktop.pump();
+        require(server.drivers().stop_open_turn(sid).is_ok(), "the person stops it");
+        for (int i = 0; i < 50 && late.empty(); ++i) {
+            (void)server.tick_bus();
+            desktop.pump(1);
+        }
+        require(late.size() == 1 && says(late[0], "refused: cancelled") && dialog.is_open(), "the turn's end ends the wait");
+        typed(desktop.window(), kLogin);
+        key(desktop.window(), 13);
+        desktop.pump();
+        require(late.size() == 1 && !dialog.is_open(), "a late answer is stored, and told to nobody");
+    }
+    server.close();
+    nothing_on_disk(state.path, "after the tool");
+}
+
 // A session its provider refused: nexus asks for the login itself, again when a window comes and at the next prompt.
 // Only where a pasted login works: else nobody is asked for one.
 void held(const std::string& repo_root, bool works) {
@@ -304,6 +388,7 @@ void held(const std::string& repo_root, bool works) {
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
     try {
+        tool(argv[1]);
         held(argv[1], true);
         held(argv[1], false);
         return run(argv[1]);

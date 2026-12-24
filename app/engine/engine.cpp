@@ -2798,6 +2798,11 @@ Status UnifiedServerEngine::open_components(
             return sent;
         };
     }
+    bcfg.ask_secret = [this](const broker::CallerContext& caller, const broker::AskSecretRequest& ask,
+                             broker::BrokerConfig::AskSecretDone done) {
+        if (!secrets_) return done("refused: no-client");
+        secrets_->ask_for_tool(caller.session_id, ask.account, ask.what, ask.why, std::move(done));
+    };
     bcfg.async_tool_call = [this](const broker::CallerContext& caller,
                                   const std::string& tool_name,
                                   const broker::JsonValue& args,
