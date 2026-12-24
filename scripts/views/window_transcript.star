@@ -13,6 +13,7 @@ policy/rules/config.json (window_config.star). Lengths are logical px at the tex
 load("scripts/views/window_config.star", "client_config")
 load("scripts/views/window_find.star", "find_bar", "motion", find_event = "event")
 load("scripts/views/window_reply.star", "PROMPT_PADDING_X", "REPLY_WIDTH", "reply_look")
+load("scripts/views/window_scanner.star", "V1_TRANSCRIPT_STYLE", "scanner")
 load("scripts/views/window_words.star", "say", "words")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
@@ -59,6 +60,12 @@ def _caret_room(config, scale):
     prompt = config["prompt_style"]
     room = max(0, (prompt.get("height", PROMPT_HEIGHT) - prompt.get("caret_height", CARET_HEIGHT)) / 2)
     return max(0, room - prompt.get("caret_offset_y", 0)) * scale
+
+def _room_over_caret(config, scale):
+    """The room over the caret in the prompt, which the state's lights keep to the text over them."""
+    prompt = config["prompt_style"]
+    room = max(0, (prompt.get("height", PROMPT_HEIGHT) - prompt.get("caret_height", CARET_HEIGHT)) / 2)
+    return max(0, room + prompt.get("caret_offset_y", 0)) * scale
 
 # ---- The looks ------------------------------------------------------------------------------------------------------
 
@@ -285,16 +292,81 @@ def foot(state, layer = {}, scale = 1):
         nodes.append({"kind": "bubble", "key": "credits", "look": entry_look("credits", {}, layer, scale), "lines": lines})
     return nodes
 
+# ---- The state's lights, and the goal ---------------------------------------------------------------------------------
+
+def bar(state, layer = {}, scale = 1):
+    """The state's lights on the line of the last text, None for no session (v1: the end of transcript())."""
+    config = client_config(layer)
+    style, ui = config["transcript_style"], config["ui_style"]
+    panel = _panel(style)
+    left = _left_edge(config, scale) if panel else 0
+    padding = ui["bubble_padding_x"] * scale
+    width = state["window"]["width"] * config["prompt_style"]["width"] / 100
+    node = scanner(state, layer, max(0, width - left - (padding if panel else 0)))
+    if node == None:
+        return None
+    below = _caret_room(config, scale)
+    above = _room_over_caret(config, scale)
+    gap = ui["entry_gap"] * scale
+    reach = max(ui["scanner_glow_radius"], ui["cursor_glow_radius"]) * scale * 1.5
+    return {
+        "node": node,
+        "margin_top": above - gap,
+        "margin_first": above - (ui["bubble_padding_y"] * scale if panel else 0),
+        "margin_broken": ui["cursor_gap"] * scale - gap,
+        "margin_bottom": 0 if panel else below,
+        # Glows reach past the lamps by at most `glow`, a whole number of px.
+        "beside": {"left": left, "right": padding, "bottom": below, "glow": -int(-reach // 1)},
+    }
+
+def goal(state, layer = {}, scale = 1):
+    """The active goal over the conversation, None for none (v1: goalOverlay). Its outline is the prompt caret's light."""
+    text = state.get("session", {}).get("goal", "")
+    if not text:
+        return None
+    config = client_config(layer)
+    ui = config["ui_style"]
+    style = dict(V1_TRANSCRIPT_STYLE)
+    style.update(config["transcript_style"])
+    panel_fill = style.get("panel_fill", config["tab_style"]["fill"]) if _panel(style) else config["ui_colors"]["background"]
+    top = ui["footer_padding"] * scale
+    return {
+        "text": text,
+        "role": "strong",
+        "ink": style["goal_ink"],
+        "fill": style.get("goal_fill", panel_fill),
+        "radius": config["prompt_style"]["radius"] * scale,
+        "padding": style["goal_padding"] * scale,
+        "outline_width": style["goal_outline_width"] * scale,
+        "max_width_fraction": style["goal_max_width_fraction"],
+        "max_height_fraction": style["goal_max_height_fraction"],
+        "top": top,
+        "rest": ui["output_border_width"] + top,
+        "lamp": {
+            "ink": config["prompt_style"]["caret_ink"],
+            "still": not style["idle_animations"],
+            "curve": style["scanner_curve"],
+            "motion": style["scanner_motion"],
+            "seconds": style["scanner_seconds"],
+            "floor": style["scanner_pulse_floor"],
+            "dim": ui["scanner_dim_gain"],
+            "peak": max(1, style["scanner_peak"]),
+            "glow_radius": ui["scanner_glow_radius"] * scale,
+            "glow_strength": ui["scanner_glow_strength"],
+        },
+    }
+
 # ---- The view -------------------------------------------------------------------------------------------------------
 
 def shows(state):
     """Whether the selected tab is a conversation the transcript draws."""
     return bool(state.get("session", {}).get("id", ""))
 
-def transcript_node(state, layer = {}, scale = 1):
+def transcript_node(state, layer = {}, scale = 1, under = []):
+    """The conversation; `under`, what the person said that is no entry yet, stands under its entries on their side."""
     config = client_config(layer)
     session = state["session"]
-    return {
+    node = {
         "kind": "transcript",
         "key": "transcript",
         "session": session["id"],
@@ -307,11 +379,16 @@ def transcript_node(state, layer = {}, scale = 1):
         "cards": _cards(config, layer, scale),
         "motion": motion(state, layer),
         "children": foot(state, layer, scale),
+        "waiting": under,
     }
+    for name, part in [("bar", bar(state, layer, scale)), ("goal", goal(state, layer, scale))]:
+        if part != None:
+            node[name] = part
+    return node
 
-def view(state, layer = {}):
+def view(state, layer = {}, under = []):
     """The find bar, while it is open, and the conversation under it."""
-    return find_bar(state, layer) + [transcript_node(state, layer)]
+    return find_bar(state, layer) + [transcript_node(state, layer, under = under)]
 
 def event(state, event, layer = {}):
     """The transcript's keys and the find bar's, while it shows."""
@@ -326,6 +403,18 @@ _STATE = {
     "window": {"width": 1000, "height": 780, "platform": "linux"},
     "session": {"id": "7", "ai": "ada", "hide": True},
 }
+
+def test_the_lights_and_the_goal_are_the_states():
+    node = transcript_node(_STATE)
+    if "bar" in node or "goal" in node:
+        fail("no session's state, no lights; no goal, no outline")
+    state = dict(_STATE, cursor = {"session": "7", "look": "grey", "agents": 1, "nudges": 0, "others": []},
+                 session = dict(_STATE["session"], goal = "ship it"))
+    node = transcript_node(state, under = [{"kind": "bubble"}])
+    if node["bar"]["node"]["session"] != "7" or node["goal"]["text"] != "ship it" or len(node["waiting"]) != 1:
+        fail("the lights, the goal and the person's words")
+    if "bar" not in transcript_node(state, {"transcript_style": {"conversation_panel": False}}):
+        fail("lights without a panel")
 
 def test_every_kind_has_a_look():
     node = transcript_node(_STATE)

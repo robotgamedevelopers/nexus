@@ -112,7 +112,7 @@ std::uint32_t glow_shadows(PrLayoutShadow* out, PrColor color, double strength, 
     return 2;
 }
 
-class Scanner final : public Element {
+class Scanner final : public ScannerBar {
 public:
     bool read(Reader& r, const JsonValue& node, const std::string& where) override {
         next_ = {};
@@ -173,10 +173,10 @@ public:
         spec_ = std::move(next_);
     }
 
-    void declare(Frame& f, PrLayoutNode parent) override {
+    Shown take(Frame& f) override {
         const auto& s = spec_;
         auto& strips = f.scanner_strips;
-        const bool still = s.still || prUiUserPreferences(f.ui).reducedMotion;      // v1: src/view.cpp idleAnimation
+        const bool still = is_still(f);
         if (nudged_ && nudged_at_ != f.serial) {
             // Once, on the first round after it came.
             strips.nudge(s.session.key, f.time_s);
@@ -191,8 +191,22 @@ public:
         }
         strips.keep(live);
         w::ScannerRoom room{*s.room, *s.cell_width, *s.gap, [&](unsigned over) { return badge_width(f, over); }};
-        const auto frame = strips.show(s.session.key, s.session.look, s.session.agents, f.time_s, still, s.style, room);
-        animating_ = frame.animating || waiting;
+        frame_ = strips.show(s.session.key, s.session.look, s.session.agents, f.time_s, still, s.style, room);
+        animating_ = frame_->animating || waiting;
+        return {frame_->look, frame_->above};
+    }
+
+    PrLayoutNode row() const override { return row_; }
+
+    double clock(const Frame& f) const override {
+        return f.scanner_strips.clock(spec_.session.key, f.time_s, is_still(f), spec_.style);
+    }
+
+    void declare(Frame& f, PrLayoutNode parent) override {
+        const auto& s = spec_;
+        if (!frame_) (void)take(f);
+        const w::ScannerFrame frame = *std::exchange(frame_, std::nullopt);
+        row_ = kPrLayoutNodeNone;
         if (frame.look == Look::None) return;
 
         PrKitBoxStyle style{};
@@ -200,6 +214,7 @@ public:
         style.align = PrKitAlign_Center;
         style.place = s.place.kit;
         const PrLayoutNode row = prKitBox(f.kit, parent, PrKitBox{.key = ui_key(), .disabled = false}, style);
+        row_ = row;
         f.remember(given_key(), row);
         // The lamps' glow reaches past their boxes: the row is a stacking context of its own, so a lamp's level orders it
         // among its neighbours alone.
@@ -241,6 +256,10 @@ public:
     bool wants_frame(double) const override { return animating_; }
 
 private:
+    bool is_still(const Frame& f) const {   // v1: src/view.cpp idleAnimation
+        return spec_.still || prUiUserPreferences(f.ui).reducedMotion;
+    }
+
     bool read_curve(Reader& r, const JsonValue& node, const std::string& where) {
         const auto* list = Reader::field(node, "curve");
         if (list == nullptr) return true;
@@ -393,6 +412,8 @@ private:
     bool nudged_ = false;
     std::uint64_t nudged_at_ = 0;
     bool animating_ = false;
+    std::optional<w::ScannerFrame> frame_;   // taken in this round and not drawn yet
+    PrLayoutNode row_ = kPrLayoutNodeNone;
 };
 
 }  // namespace

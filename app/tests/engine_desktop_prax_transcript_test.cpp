@@ -138,6 +138,11 @@ void test_conversation(const char* repo_root) {
     desktop.type_and_submit(alpha, "and once more");
     desktop.pump(2);
     draw();
+    // The AI is at work on it: its light stands on the last line, in the ink the settings give, its core near white.
+    require(near(255, 217, 255) == 0, "nothing else has this ink");
+    layer(R"({"transcript_style":{"scanner_ink":"#ff00ff","idle_animations":false}})");
+    require(near(255, 217, 255) > 100, ("the working light is in the page: " + state_now()).c_str());
+    layer("{}");
     const auto file = game.path / "scripts" / "views" / "window_transcript.star";
     std::string source;
     {
