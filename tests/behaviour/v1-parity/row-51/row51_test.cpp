@@ -17,11 +17,10 @@
 
 #include "row51_binding.h"
 
-#include "../common/parity_line.h"
+#include "../common/v1_check.h"
 
 #if defined(_WIN32)
 #include <cstdio>
-#include "../common/parity_line.h"
 int main() {
     std::printf("SKIP row51: POSIX descriptors only\n");
     return 0;
@@ -42,9 +41,6 @@ int main() {
 #include <vector>
 
 namespace {
-
-int gFailed = 0;
-int gPassed = 0;
 
 // \n \t \\ escapes, and {c*N}: N copies of the one character c.
 std::string unescape(const std::string& in) {
@@ -107,15 +103,11 @@ std::vector<std::string> caseOrder(const Rows& rows) {
 }
 
 void verdict(const std::string& group, const std::string& name, const std::string& why) {
+    v1p::Case c(group + "/" + name);
     if (!row51::kPresent) {
-        ++gFailed;
-        std::printf("MISSING %s/%s: %s\n", group.c_str(), name.c_str(), row51::kBinding);
-    } else if (why.empty()) {
-        ++gPassed;
+        CHECK_V1(false, std::string("MISSING: ") + row51::kBinding);
+    } else if (CHECK_V1(why.empty(), why)) {
         std::printf("ok      %s/%s\n", group.c_str(), name.c_str());
-    } else {
-        ++gFailed;
-        std::printf("FAIL    %s/%s: %s\n", group.c_str(), name.c_str(), why.c_str());
     }
 }
 
@@ -253,29 +245,23 @@ void sharedStderr(const Rows& rows, const std::string& scratch) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "usage: row51_test <fixture dir> [scratch dir]\n");
-        return 2;
-    }
+#ifdef ROW51_BIND_V1
+    v1p::card("v1_parity_row51_v1");
+#else
+    v1p::card("v1_parity_row51_v2");
+#endif
+    SETUP(argc >= 2, "usage: row51_test <fixture dir> [scratch dir]");
     const std::string dir = argv[1];
     const std::string scratch = argc > 2 ? argv[2] : (std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
     Rows whole, append, shared;
-    if (!readRows(dir + "/whole_lines.tsv", whole) || !readRows(dir + "/append_lines.tsv", append) ||
-        !readRows(dir + "/shared_stderr.tsv", shared)) {
-        std::fprintf(stderr, "row51: cannot read the fixture in %s\n", dir.c_str());
-        return 2;
-    }
+    SETUP(readRows(dir + "/whole_lines.tsv", whole) && readRows(dir + "/append_lines.tsv", append) &&
+              readRows(dir + "/shared_stderr.tsv", shared),
+          "row51: cannot read the fixture in " + dir);
     std::printf("row51 binding: %s\n", row51::kBinding);
     wholeLines(whole);
     appendLines(append);
     sharedStderr(shared, scratch);
-    std::printf("row51: %d passed, %d failed or missing\n", gPassed, gFailed);
-#ifdef ROW51_BIND_V1
-    parity_line("v1_parity_row51_v1", gPassed, gFailed);
-#else
-    parity_line("v1_parity_row51_v2", gPassed, gFailed);
-#endif
-    return gFailed == 0 ? 0 : 1;
+    return v1p::finish();
 }
 
 #endif

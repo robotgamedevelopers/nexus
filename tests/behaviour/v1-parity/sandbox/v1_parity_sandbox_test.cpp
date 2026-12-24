@@ -14,6 +14,7 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
+#include "../common/v1_check.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -33,13 +34,10 @@ namespace {
 using namespace nexus::app::broker;
 namespace fs = std::filesystem;
 
-int g_failed = 0, g_checks = 0;
-
+// Each fixture case is a case of its own (its name).
 void expect(bool ok, const std::string& name, const std::string& what) {
-    ++g_checks;
-    if (ok) return;
-    ++g_failed;
-    std::fprintf(stderr, "FAIL %s: %s\n", name.c_str(), what.c_str());
+    v1p::Case c(name);
+    CHECK_V1(ok, what);
 }
 
 std::string shown(const std::string& s) {
@@ -211,38 +209,31 @@ void run_case(const JsonValue& defaults, const JsonValue& c, const fs::path& scr
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_sandbox_test");
     const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_SANDBOX_CASES;
-    std::ifstream in(path, std::ios::binary);
-    if (path.empty() || !in) {
-        std::fprintf(stderr, "v1_parity_sandbox_test: cannot read cases.json at %s\n", shown(path).c_str());
-        return 2;
+    int cases = 0;
+    {
+        std::ifstream in(path, std::ios::binary);
+        SETUP(!path.empty() && in, "cannot read cases.json at " + shown(path));
+        std::stringstream buf;
+        buf << in.rdbuf();
+        JsonValue doc;
+        std::string why;
+        SETUP(parse_json(buf.str(), doc, why) && doc.find("cases") && doc.find("defaults"),
+              path + " is not a fixture: " + why);
+        std::error_code ec;
+        const fs::path scratch = fs::temp_directory_path(ec) / ("v1-parity-sandbox-" + std::to_string(static_cast<long long>(
+            std::hash<std::string>{}(path) & 0xffffff)));
+        fs::create_directories(scratch, ec);
+        int id = 1;
+        for (const auto& c : doc.find("cases")->array_val) {
+            run_case(*doc.find("defaults"), c, scratch, id++);
+            ++cases;
+        }
+        fs::remove_all(scratch, ec);
     }
-    std::stringstream buf;
-    buf << in.rdbuf();
-    JsonValue doc;
-    std::string why;
-    if (!parse_json(buf.str(), doc, why) || !doc.find("cases") || !doc.find("defaults")) {
-        std::fprintf(stderr, "v1_parity_sandbox_test: %s is not a fixture: %s\n", path.c_str(), why.c_str());
-        return 2;
-    }
-    std::error_code ec;
-    const fs::path scratch = fs::temp_directory_path(ec) / ("v1-parity-sandbox-" + std::to_string(static_cast<long long>(
-        std::hash<std::string>{}(path) & 0xffffff)));
-    fs::create_directories(scratch, ec);
-    int id = 1, cases = 0;
-    for (const auto& c : doc.find("cases")->array_val) {
-        run_case(*doc.find("defaults"), c, scratch, id++);
-        ++cases;
-    }
-    fs::remove_all(scratch, ec);
-    if (cases == 0 || g_checks == 0) {
-        std::fprintf(stderr, "v1_parity_sandbox_test: no case ran\n");
-        parity_line("v1_parity_sandbox_test", 0, 1);
-        return 1;
-    }
-    std::printf("v1_parity_sandbox_test: %d cases, %d checks, %d failed\n", cases, g_checks, g_failed);
-    parity_line("v1_parity_sandbox_test", g_checks - g_failed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    SETUP(cases > 0, "no case ran");
+    std::printf("v1_parity_sandbox_test: %d cases\n", cases);
+    return v1p::finish();
 }

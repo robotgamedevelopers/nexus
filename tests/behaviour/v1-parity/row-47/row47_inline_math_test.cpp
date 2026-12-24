@@ -3,6 +3,7 @@
 // cases in tests/fixtures/v1-parity/row-47 and compares each case's drawn text, the blocks' rendered_text joined by a
 // line feed, with its .want file. Expected to fail on v2 at 2542e007f (cases 02-06, 12, 13, 17): see the fixture README.
 #include "transcript.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -56,35 +57,30 @@ bool matches(const std::string& check, const std::string& got, const std::string
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main() {
+    v1p::card("v1_parity_row_47");
     const std::string dir = ROW47_FIXTURE_DIR;
     bool ok = false;
     const std::string table = slurp(dir + "/cases.tsv", ok);
-    if (!ok) {
-        std::fprintf(stderr, "row 47: no fixture table at %s/cases.tsv\n", dir.c_str());
-        return 2;
-    }
+    SETUP(ok, "row 47: no fixture table at " + dir + "/cases.tsv");
     int cases = 0, failures = 0, surprises = 0;
     const auto rows = split(table, '\n');
     for (std::size_t i = 1; i < rows.size(); ++i) {    // row 0 is the header
         if (rows[i].empty()) continue;
         const auto f = split(rows[i], '\t');
-        if (f.size() != 5) {
-            std::fprintf(stderr, "row 47: malformed fixture row %zu\n", i);
-            return 2;
-        }
+        SETUP(f.size() == 5, "row 47: malformed fixture row " + std::to_string(i));
         const std::string& id = f[0];
         bool in_ok = false, want_ok = false;
         const std::string input = slurp(dir + "/cases/" + id + ".in", in_ok);
         const std::string want = slurp(dir + "/cases/" + id + ".want", want_ok);
-        if (!in_ok || !want_ok) {
-            std::fprintf(stderr, "row 47: case %s lacks its .in or .want\n", id.c_str());
-            return 2;
-        }
+        SETUP(in_ok && want_ok, "row 47: case " + id + " lacks its .in or .want");
         ++cases;
         const std::string got = drawn(input, f[1] == "1");
         const bool pass = matches(f[3], got, want);
+        {
+            v1p::Case c(id);
+            CHECK_V1(pass, "drawn text differs");
+        }
         if (!pass) ++failures;
         if ((pass ? "pass" : "fail") != f[4]) ++surprises;
         std::printf("%s %s [%s, %s] got \"%s\"%s%s%s\n", pass ? "PASS" : "FAIL", id.c_str(), f[2].c_str(), f[3].c_str(),
@@ -92,6 +88,5 @@ int main() {
     }
     std::printf("row 47 inline math: %d of %d cases pass; %d differ from the fixture's v2_today column\n",
                 cases - failures, cases, surprises);
-    parity_line("v1_parity_row_47", cases - failures, failures);
-    return cases > 0 && failures == 0 ? 0 : 1;
+    return v1p::finish();
 }
