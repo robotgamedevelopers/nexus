@@ -1,11 +1,16 @@
 // nexus application, layer A7: OwnedWorkLedger (nexus_own), PQ nexus_ssh, nexus_github, nexus_secrets, HostNovaBridge.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "app/broker/json.h"
@@ -62,6 +67,140 @@ struct BrokerInfraResult {
 
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger);
 
+// The private staging folder of one nexus_ssh copy and the checked local file it comes from or goes to; removed when
+// the last holder lets go (row 1.12).
+struct ScpStage;
+
+// v1.0.80's own timeoutSeconds (drivers/rpc/nexus_rpc/served.py): any length, no ceiling. A deadline past FOREVER
+// (about 68 years) is the same as none and is never an error. nexus_ssh run and wait give ssh JOB_SLACK more seconds
+// than the call waits (broker_tools.py JOB_SLACK), so timeoutSeconds 0 ("only look") still has a bounded process.
+inline constexpr std::int64_t kBrokerForeverSeconds = 2147483647;
+inline constexpr std::int64_t kSshJobSlackSeconds = 60;
+inline constexpr std::int64_t kSshJobDefaultSeconds = 150;
+inline constexpr std::int64_t kSshCopyDefaultSeconds = 600;
+inline constexpr std::int64_t kGithubDefaultSeconds = 600;
+
+// One nexus_ssh or nexus_github call, checked and planned before anything runs (row 1.12). Not ready: `refusal` is
+// the whole answer. Ready: `spec` is the program the broker runs for the caller (its environment holds no secret),
+// `secret_env` the secrets put in its environment after the plan (environment name, vault name), never in argv,
+// and the rest is what finish_ssh / finish_github need once it has run. The identity is the caller's, which the
+// transport bound; nothing in the arguments chooses it.
+struct BrokerRunPlan {
+    bool ready = false;
+    BrokerInfraResult refusal;
+    std::string tool;
+    CommandSpec spec;
+    std::vector<std::pair<std::string, std::string>> secret_env;
+    // The process's own bound in ms: never 0 for these tools (a value past FOREVER is clamped to it).
+    std::uint64_t timeout_ms = 0;
+    // The seconds the call asked for, or its default: the number its timed-out words name.
+    std::int64_t timeout_seconds = 0;
+    std::string action, target, capability, what, ssh_command, ssh_job;
+    AccessDomain domain = AccessDomain::robotgamedevelopers;
+    std::vector<std::string> key_names;
+    std::shared_ptr<ScpStage> stage;
+    // The broker's own run (the engine's BrokerOwned mode): what its wall grants besides its scratch directory,
+    // the read-only broker directories and the TCP ports the program needs. Never anything of the caller's seat.
+    std::vector<std::string> grant_read_dirs;
+    std::vector<std::string> grant_net_tcp;
+    // A copy planned to stage in the run's scratch directory (its working directory): scp names the relative
+    // kScratchCopyFile, filled by stage_copy_into before the run and read by commit_copy_from after it.
+    bool copy_in_scratch = false;
+    // Part 6: a copy_to's remote path when its run makes a missing folder (copy_to_making_folder); else empty.
+    std::string ssh_remote;
+    // Part 5: the caller's login key, <login_key_root>/<login_key_name>, read off the loop by the runner's worker and
+    // given to ssh as the inherited key file kBrokerKeyFileToken stands for. Empty: no key (IdentityFile=none).
+    std::string login_key_root;
+    std::string login_key_name;
+    // Row 1.19, action login (ssh_login.h): what is checked and put in the run's scratch directory first, off the loop
+    // on the runner's worker (a name lookup, known_hosts, the file for standard input). False: nothing is run, and
+    // `refused_before` holds the words for the AI.
+    std::function<bool(const std::string& scratch_dir, const std::atomic<bool>& cancel)> before_run;
+    std::shared_ptr<std::string> refused_before;
+};
+
+inline constexpr const char* kScratchCopyFile = "payload";
+// A copy_to's staged file keeps its own name (scp gives a remote folder's file the name it is given here) and its mode,
+// in a folder of its own in the scratch directory.
+inline constexpr const char* kScratchCopyDir = "copy";
+
+// Part 5 (row 1.12): v1's own login key for the caller (<ai_login_key_dir>/<ai>-pq, v1 policy/ai_login.py
+// pq_key_path), given to ssh as a key file it inherits: `IdentityFile=<kBrokerKeyFileToken>` in the plan, which the
+// key shell (kBrokerKeyScript) turns into the run's key file (on Linux /proc/<the shell>/fd/<n>, a sealed 0600 memfd;
+// elsewhere a 0600 file in the run's scratch directory) once the runner holds the key, read on its worker.
+// IdentitiesOnly=yes, IdentityAgent=none.
+// (kBrokerKeyFileToken is in policy.h, which verify_pq_ssh_argv checks it with.)
+// The wrapper that puts the key file in place of the token, at every IdentityFile= that names it (a copy that makes its
+// folder is one script argument with three): a shell that holds the run's key descriptor and runs ssh
+// or scp (never exec, so the descriptor stays open while they read it; ssh itself closes every inherited descriptor
+// above 2 on start, so it opens the key again as /proc/<this shell>/fd/<n>). Elsewhere the key is the quoted scratch
+// file the runner names.
+inline constexpr const char* kBrokerKeyScript =
+    "t=IdentityFile=$1; shift; "
+    "if [ -n \"${NEXUS_BROKER_KEY_FD-}\" ]; then k=/proc/$$/fd/$NEXUS_BROKER_KEY_FD; else k=${NEXUS_BROKER_KEY_FILE-}; fi; "
+    "[ -n \"$k\" ] || { echo 'nexus_ssh: the run has no key file' >&2; exit 255; }; "
+    "k=IdentityFile=$k; "
+    "for a do shift; r=; while case $a in *\"$t\"*) ;; *) false;; esac; do r=$r${a%%\"$t\"*}$k; a=${a#*\"$t\"}; done; "
+    "set -- \"$@\" \"$r$a\"; done; "
+    "\"$@\"";
+
+// `inner` (ssh or scp, or the copy shell) run by kBrokerKeyScript.
+CommandSpec with_broker_key(CommandSpec inner);
+
+// Part 6: a copy_to whose remote folder is missing (v1 _call: scp said "No such file or directory") makes it with
+// `mkdir -p` over the same ssh options and copies once more, in the same run. A folder that cannot be made is said on
+// the first line kCopyFolderFailed, then what mkdir said.
+inline constexpr const char* kCopyFolderFailed = "nexus-copy-folder-not-made";
+// v1 remote_folder: the folder `remote` puts the file in ("" for none to make).
+std::string copy_remote_folder(const std::string& remote);
+// `scp` as a shell that runs it, and on a missing folder `mkdir_argv` and `scp` once more.
+CommandSpec copy_to_making_folder(CommandSpec scp, const std::vector<std::string>& mkdir_argv);
+
+// v1 AI_LOGIN_NAME ([a-z][a-z0-9-]{0,62}).
+bool valid_ai_login_name(std::string_view ai);
+
+
+// copy_to: the checked local file, copied into <scratch_dir>/copy/<its name> through descriptors (confined_io.h). copy_from:
+// <scratch_dir>/payload written into the checked local place the same way. Run off the loop (the runner's worker),
+// once the scratch directory exists and, for copy_from, once scp has exited 0. False: why says why.
+// `cancel` ends either.
+bool stage_copy_into(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why,
+                     const std::atomic<bool>* cancel = nullptr);
+bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why,
+                      const std::atomic<bool>* cancel = nullptr);
+
+// The registry read nexus_ssh makes before it plans (row 1.12 part 4; v1 fleet_rows): `nova-config machine list
+// --json`, run as nexus_registry runs nova-config (the caller its NOVA_ACTOR, the registry's address and password
+// from the engine's environment), with nova-config's default time. Nothing runs here. False: why says why.
+bool fleet_registry_read_spec(const CallerContext& caller, const BrokerDirectory& dir,
+                              const std::vector<std::string>& inherited_env, CommandSpec& spec, int& timeout_seconds,
+                              std::string& why);
+
+// What the broker does with a plan's finished run: called once, on the broker's owner thread.
+using BrokerRunDone = std::function<void(const CommandOutput&)>;
+
+// `supported_key_types` are the ssh key types the host's ssh knows (`ssh -Q key`); empty takes the fallback set
+// select_ssh_key_algorithms gives. Nothing here runs a program.
+// copy_in_scratch: stage a copy in the run's scratch directory (the walled broker run) rather than in a private
+// /tmp folder made now (the synchronous path).
+BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                       const BrokerDirectory& dir, const std::vector<std::string>& inherited_env,
+                       const std::set<std::string>& supported_key_types, bool copy_in_scratch = false);
+BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& plan, const CommandOutput& out,
+                             OwnedWorkLedger& ledger);
+BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                          const BrokerDirectory& dir, const std::vector<std::string>& inherited_env);
+BrokerInfraResult finish_github(const BrokerRunPlan& plan, const CommandOutput& out);
+
+// The gh the broker runs: dir.github_program when set, else the first of /opt/homebrew/bin/gh, /usr/local/bin/gh and
+// /usr/bin/gh that is a regular file (v1: the server login's gh, else /opt/homebrew/bin/gh), else /usr/bin/gh.
+std::string resolve_github_program(const BrokerDirectory& dir);
+
+// The words a call that ran out of its own time gets (v1.0.80 broker_tools.py timed_out_words).
+std::string broker_timed_out_words(const std::string& what, std::int64_t seconds);
+
+// The synchronous path (a ProcessRunner, as the standalone broker and the tests use): plan, run, finish. Secrets in
+// a plan's secret_env are not looked up here: only the engine's walled path injects them.
 BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                              const BrokerDirectory& dir, ProcessRunner& runner, OwnedWorkLedger& ledger,
                              const std::vector<std::string>& inherited_env);

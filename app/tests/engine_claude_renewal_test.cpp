@@ -359,7 +359,7 @@ void no_settings_never_shuts_the_person_out() {
     r.refuse();
     (void)r.look();
     std::string answer;
-    CHECK(r.eng->drivers().restart_driver("7", true, r.clock.now, &answer).is_ok());
+    CHECK(r.eng->drivers().restart_driver("7", r.clock.now, &answer).is_ok());
     CHECK(r.host.tokens.size() == 3 && r.snap().driver_alive);
 }
 

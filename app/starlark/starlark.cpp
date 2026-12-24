@@ -1031,8 +1031,8 @@ size_t CompiledBundle::frozen_heap_bytes() const {
 // StarlarkHost
 // ---------------------------------------------------------------------------
 
-StarlarkHost::StarlarkHost(CapabilityHost& host, EvalLimits default_limits)
-    : host_(host), default_limits_(default_limits) {}
+StarlarkHost::StarlarkHost(CapabilityHost& host, EvalLimits default_limits, NexusA13EvalClock clock)
+    : host_(host), default_limits_(default_limits), clock_(clock) {}
 
 ReloadResult StarlarkHost::load_modules(
     const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) {
@@ -1056,6 +1056,7 @@ ReloadResult StarlarkHost::load_modules_locked(
     NexusA13HostCallbacks callbacks{};
     callbacks.host_ctx = &compile_scope;
     callbacks.host_invoke = host_invoke_trampoline;
+    callbacks.clock = clock_;
     callbacks.test_reset = host_test_reset_trampoline;
 
     std::vector<NexusA13ModuleInput> inputs;
@@ -1520,6 +1521,7 @@ bool StarlarkHost::call_into(
     NexusA13HostCallbacks callbacks{};
     callbacks.host_ctx = &call_scope;
     callbacks.host_invoke = host_invoke_trampoline;
+    callbacks.clock = clock_;
     callbacks.test_reset = nullptr;
 
     const EvalLimits eff = limits.value_or(default_limits_);
@@ -1580,6 +1582,7 @@ bool StarlarkHost::call_exported_into(
     NexusA13HostCallbacks callbacks{};
     callbacks.host_ctx = &call_scope;
     callbacks.host_invoke = host_invoke_trampoline;
+    callbacks.clock = clock_;
     callbacks.test_reset = nullptr;
 
     const EvalLimits eff = limits.value_or(default_limits_);
@@ -1645,6 +1648,7 @@ UiEvalResult StarlarkHost::eval_ui(
     NexusA13HostCallbacks callbacks{};
     callbacks.host_ctx = &ui_scope;
     callbacks.host_invoke = host_invoke_trampoline;
+    callbacks.clock = clock_;
     callbacks.test_reset = nullptr;
 
     EvalLimits eff = limits.value_or(default_limits_);

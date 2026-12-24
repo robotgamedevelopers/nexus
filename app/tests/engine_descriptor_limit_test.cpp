@@ -8,7 +8,7 @@
 // Real threads, files and descriptors, in this test's own directory and process (it lowers its own limit); no network:
 // the backend holds /dev/null in place of a socket until it is told to end. Every wait has a bound.
 #include "app/bus/traits.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/engine/engine.h"
 #include "app/engine/open_files.h"
 #include "app/engine/outbound_tools.h"

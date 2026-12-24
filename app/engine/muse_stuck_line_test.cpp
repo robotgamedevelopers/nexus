@@ -6,7 +6,7 @@
 #include "app/engine/muse_stuck_line.h"
 
 #include "app/drivers/muse_spawns.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/starlark/json_lite.h"
 #include "app/store/fs.h"
 #include "app/store/store.h"

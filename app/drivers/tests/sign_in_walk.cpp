@@ -252,7 +252,7 @@ int main(int argc, char** argv) {
                 // The person's /restart of an idle session, then their prompt (a restart alone leaves the AI stopped).
                 if (snap->open_turn != 0 || next_rand() % 2) break;
                 const bool out_before = mgr->account_signed_out(account_of(s));
-                if (!mgr->restart_driver(s, true, now(), nullptr).is_ok() ||
+                if (!mgr->restart_driver(s, now(), nullptr).is_ok() ||
                     !mgr->submit_prompt(s, "person " + text, &turn, false, now()).is_ok()) {
                     std::fprintf(stderr, "sign_in_walk: a restart, or the prompt after it, was refused\n");
                     return 1;

@@ -15,6 +15,7 @@ Step(r) ==
       [] r.op = "reachable"   -> Reachable
       [] r.op = "time"        -> Time
       [] r.op = "retry"       -> Retry
+      [] r.op = "opened"      -> Opened
       [] r.op = "done"        -> Done
       [] r.op = "reset"       -> Reset
       [] OTHER                -> FALSE
@@ -26,5 +27,5 @@ TraceNext ==
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
-Matches == LET r == Trace[cursor] IN st = r.st /\ open = r.open /\ q = r.q /\ held = r.held
+Matches == LET r == Trace[cursor] IN st = r.st /\ boot = r.boot /\ open = r.open /\ q = r.q /\ held = r.held
 =============================================================================

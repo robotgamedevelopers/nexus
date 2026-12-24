@@ -2,7 +2,7 @@
 (***************************************************************************)
 (* What the sessions of one Claude account do while its login is renewed:  *)
 (* app/drivers/sign_in.cpp (waits_for_login, hold_for_renewal,             *)
-(* login_renewed, login_free, start_owed_driver) and their places in       *)
+(* login_renewed, login_free, start_waits)     and their places in       *)
 (* sessions.cpp and restart.cpp, under the book's rule                     *)
 (* (ClaudeRenewals::may_open). The book itself is ClaudeRenewals.tla's:    *)
 (* here its three words are read as they are.                              *)
@@ -16,7 +16,8 @@
 (* go-on g), its queue, its driver (none, fresh, or stale: older than the  *)
 (* last renewal, replaced at the next turn), ref (its driver was refused), *)
 (* go (a cut turn is owed a go-on), so (a driver that was to start) and    *)
-(* sp (stopped by the person: what is not theirs waits for their prompt).  *)
+(* sp (stopped by the person, or restarted: what is not theirs waits for   *)
+(* their prompt).                                                          *)
 (* A login that is lost is AppDriversSignIn.tla's; here all begins again   *)
 (* (Reset).                                                                *)
 (*                                                                         *)
@@ -74,8 +75,8 @@ Drain(z, s) ==
 Owed(z, s) ==
     IF ~z[s].so \/ z[s].open # "none" THEN z
     ELSE IF z[s].drv # "none" THEN [z EXCEPT ![s].so = FALSE]
-    ELSE IF May(z, s, FALSE) THEN [z EXCEPT ![s].so = FALSE, ![s].drv = "fresh"]
-    ELSE Seen(z, s, FALSE)
+    ELSE IF May(z, s, TRUE) THEN [z EXCEPT ![s].so = FALSE, ![s].drv = "fresh"]
+    ELSE Seen(z, s, TRUE)
 
 \* The step to z1; `out`: a run was out as its turns opened.
 Set(z1, out) ==
@@ -109,14 +110,14 @@ GoOn(s) ==
     /\ st[s].go /\ st[s].open = "none" /\ st[s].q = <<>> /\ ~st[s].sp
     /\ Set(IF May(st, s, FALSE) THEN Open(st, s, "g", <<>>) ELSE Seen(st, s, FALSE), st.w)
 
-\* The person's /restart of an idle session: their own waiting prompts are dropped, the driver ends and another starts,
-\* now or with the login's answer. sp1: whether it counts as their stop (stop_rule.h).
+\* The person's /restart of an idle session (restart.cpp): their own waiting prompts are dropped, the driver ends and
+\* another starts, now or, by a later poll, with the login's answer (start_after_old_driver, start_waits). Another AI's
+\* mail waits for the person's next prompt.
 Mail(q) == SelectSeq(q, LAMBDA k : k = "m")
-Restart(s, sp1) ==
+Restart(s) ==
     /\ st[s].open = "none"
-    /\ LET z == [st EXCEPT ![s].q = Mail(@), ![s].drv = "none", ![s].ref = FALSE, ![s].go = FALSE,
-                         ![s].sp = sp1]
-       IN Set(IF May(z, s, TRUE) THEN Drain([z EXCEPT ![s].drv = "fresh"], s)
+    /\ LET z == [st EXCEPT ![s].q = Mail(@), ![s].drv = "none", ![s].ref = FALSE, ![s].go = FALSE, ![s].sp = TRUE]
+       IN Set(IF May(z, s, TRUE) THEN [z EXCEPT ![s].drv = "fresh"]
               ELSE [Seen(z, s, TRUE) EXCEPT ![s].so = (Fault # "forget-start")], st.w)
 
 \* The minute's look, or a run that was asked for, starts.
@@ -142,7 +143,7 @@ Reset == st' = Start0 /\ up' = {} /\ bad' = bad
 
 Next ==
     \/ \E s \in Sessions : \/ \E k \in {"p", "m"} : Submit(s, k)
-                           \/ Refused(s) \/ Done(s) \/ GoOn(s) \/ \E sp1 \in BOOLEAN : Restart(s, sp1)
+                           \/ Refused(s) \/ Done(s) \/ GoOn(s) \/ Restart(s)
     \/ Look \/ TokenEnds \/ Renewed \/ Live \/ Reset
     \/ \E w1, o1, b1 \in BOOLEAN : Free(w1, o1, b1)
 Spec == Init /\ [][Next]_vars

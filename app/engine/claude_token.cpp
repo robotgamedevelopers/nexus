@@ -119,20 +119,27 @@ vault::Status find_claude_token(vault::VaultStore& vault, std::string_view ai_na
     for (const std::string& holder : holders) {
         if (std::find(order.begin(), order.end(), holder) == order.end()) order.push_back(holder);
     }
+    // The first seat that could not be read. It is the answer only when no other seat asked holds the token.
+    vault::Status unread = vault::Status::success();
     for (const std::string& seat : order) {
-        if (vault.find_seat(seat) == nullptr) continue;  // no seat by that name yet: nothing there
+        if (vault.find_seat(seat) == nullptr && !vault.is_seat_unusable(seat)) continue;  // no such seat yet
         vault::PqIdentity identity;
-        if (vault::Status ls = vault.load_local_identity(seat, identity); !ls.ok()) return ls;
-        vault::Status us = vault.unwrap_secret({}, seat, name, identity, token_out);
-        if (us.code == vault::ErrorCode::secret_not_found) continue;
-        if (!us.ok()) {
-            token_out.clear();
-            return us;
+        vault::Status st = vault.load_local_identity(seat, identity);
+        if (st.ok()) st = vault.unwrap_secret({}, seat, name, identity, token_out);
+        if (st.ok()) {
+            found = true;
+            return st;
         }
-        found = true;
-        return vault::Status::success();
+        token_out.clear();
+        if (st.code != vault::ErrorCode::secret_not_found && unread.ok()) {
+            unread = std::move(st);
+            // Not every failure of the vault names the seat (a damaged key's does not).
+            if (unread.message.find("'" + seat + "'") == std::string::npos) {
+                unread.message = "seat '" + seat + "': " + unread.message;
+            }
+        }
     }
-    return vault::Status::success();
+    return unread;
 }
 
 std::string_view claude_token_of(const vault::SecretBytes& stored) {

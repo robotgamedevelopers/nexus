@@ -1,0 +1,490 @@
+// Where the pieces of the session manager meet: a prompt that crosses a turn Claude began itself, a steer the harness
+// refuses, a wake held for a driver that takes no line, a limit that ends a turn the person stopped, an upgrade asked
+// while finished work is handed over, and starts that fail before there is a process. Each states v1.0.80's behaviour,
+// with the line it comes from. Mock processes only: no real time, sockets or network.
+#include "sessions.h"
+#include "json.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+
+int g_checks = 0;
+
+#define CHECK(x)                                                               \
+    do {                                                                       \
+        ++g_checks;                                                            \
+        if (!(x)) {                                                            \
+            std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #x); \
+            std::exit(1);                                                      \
+        }                                                                      \
+    } while (0)
+
+// The mock host, with the outside world's faults: writes refused while the driver runs on, spawns refused.
+class FaultyHost final : public ProcessHost {
+public:
+    explicit FaultyHost(MockProcessHost& inner) : inner_(inner) {}
+    bool refuse_writes = false;
+    bool refuse_spawns = false;
+    int spawn_tries = 0;
+    Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds,
+                 std::unique_ptr<ProcessHandle>& out) override {
+        ++spawn_tries;
+        if (refuse_spawns) return Status::failed("spawn refused");
+        std::unique_ptr<ProcessHandle> h;
+        Status s = inner_.spawn(spec, fds, h);
+        if (s.is_ok()) out = std::make_unique<Handle>(std::move(h), *this);
+        return s;
+    }
+
+private:
+    class Handle final : public ProcessHandle {
+    public:
+        Handle(std::unique_ptr<ProcessHandle> h, FaultyHost& host) : h_(std::move(h)), host_(host) {}
+        Status write_line(std::string_view line) override {
+            return host_.refuse_writes ? Status::failed("driver stdin closed") : h_->write_line(line);
+        }
+        Status close_stdin() override { return h_->close_stdin(); }
+        Status read_lines(int t, std::vector<std::string>& l, bool& eof) override { return h_->read_lines(t, l, eof); }
+        ProcessExit poll_exit() override { return h_->poll_exit(); }
+        Status terminate(bool force) override { return h_->terminate(force); }
+        std::int64_t pid() const override { return h_->pid(); }
+
+    private:
+        std::unique_ptr<ProcessHandle> h_;
+        FaultyHost& host_;
+    };
+    MockProcessHost& inner_;
+};
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    std::vector<std::string> written;
+    MockProcessHost host;
+    FaultyHost faulty{host};
+    std::unique_ptr<DriverSessionManager> mgr;
+
+    explicit Rig(Harness h) {
+        host.set_reply_handler([this](std::string_view line) {
+            written.emplace_back(line);
+            return std::vector<std::string>{};
+        });
+        CHECK(st::Store::open(mem, "crossings", st::OpenOptions{}, store).is_ok());
+        CHECK(DriverSessionManager::open(*store, faulty, "srv1", "/srv", mgr).is_ok());
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        SessionConfig cfg;
+        cfg.session_id = "s";
+        cfg.ai_name = "ada";
+        cfg.harness = h;
+        cfg.binary = "/bin/driver";
+        if (h != Harness::Mock) cfg.account_home = "/srv/fixture-account";
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    const SessionSnapshot& snap() const { return *mgr->session("s"); }
+    void out(std::string_view line, std::uint64_t now) {
+        host.enqueue_stdout_all(line);
+        CHECK(mgr->poll_session("s", 0, now).is_ok());
+    }
+    std::string id_of(const char* method) const {
+        for (auto it = written.rbegin(); it != written.rend(); ++it) {
+            JsonValue v;
+            if (parse_json(*it, v).is_ok() && v.get_str("method") == std::string(method) && v.get("id"))
+                return v.get("id")->dump();
+        }
+        CHECK(false);
+        return {};
+    }
+    std::string ai_text() const {
+        std::string all;
+        for (const auto& t : snap().transcript) {
+            if (t.kind == SessionSnapshot::TranscriptItem::Kind::AiText) all += t.text + "|";
+        }
+        return all + snap().growing_text;
+    }
+    std::size_t count(const char* needle) const {
+        std::size_t n = 0;
+        for (const auto& w : written) n += w.find(needle) != std::string::npos ? 1 : 0;
+        return n;
+    }
+};
+
+constexpr const char* kResult = R"({"type":"result","subtype":"success","is_error":false})";
+constexpr const char* kBgStart =
+    R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})";
+constexpr const char* kBgEnd =
+    R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})";
+std::string says(const char* id, const char* text) {
+    return std::string(R"({"type":"assistant","message":{"id":")") + id + R"(","content":[{"type":"text","text":")" + text +
+           R"("}]}})";
+}
+
+// A Claude at rest whose background agent has just finished.
+void claude_at_rest_with_a_result(Rig& r) {
+    CHECK(r.mgr->submit_prompt("s", "start a background agent", nullptr, false, 1000).is_ok());
+    r.out(kBgStart, 1100);
+    r.out(kResult, 1200);
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
+}
+
+// v1 drivers/claude/src/driver.ts:1693-1720 and 2462-2475: a send that crossed Claude's own turn gives that turn first,
+// inside it; its result ends only itself, and the prompt's own result ends the turn.
+void a_prompt_that_crosses_claudes_own_turn_keeps_its_turn() {
+    Rig r(Harness::Claude);
+    claude_at_rest_with_a_result(r);
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    r.out(kBgEnd, 1300);
+    r.out(says("own", "OWN-TURN"), 1400);  // the AI is stopped: dropped, and interrupted
+    CHECK(r.snap().open_turn == 0);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s", "the person's prompt", &turn, false, 1500).is_ok());
+    CHECK(turn != 0 && r.snap().open_turn == turn);
+    r.out(says("own", "MORE-OWN"), 1600);
+    CHECK(r.count("the person's prompt") == 0);  // Claude would fold it into its own turn
+    r.out(kResult, 1700);  // the own turn's result
+    CHECK(r.snap().open_turn == turn && r.count("the person's prompt") == 1);
+    CHECK(r.ai_text().find("OWN") == std::string::npos);
+    r.out(says("mine", "THE-ANSWER"), 1800);
+    r.out(kResult, 1900);
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.ai_text().find("THE-ANSWER") != std::string::npos);
+    std::printf("  PASS a_prompt_that_crosses_claudes_own_turn_keeps_its_turn\n");
+}
+
+// A Claude whose own turn has begun while a credits hold keeps its wake.
+void claude_with_a_held_own_turn(Rig& r) {
+    claude_at_rest_with_a_result(r);
+    // The account is throttled until a time ahead, so the own turn's wake is held.
+    CHECK(r.mgr->submit_prompt("s", "throttled", nullptr, false, 1210).is_ok());
+    r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":4000}})",
+          1220);
+    r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"})", 1230);
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().credits.holds(1300));
+    r.out(kBgEnd, 1300);
+    r.out(says("own", "HELD-OWN"), 1400);
+    CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty());
+}
+
+// The same crossing while a credits hold keeps the wake: what the own turn said is shown in the turn that crossed it.
+void a_prompt_that_crosses_a_held_own_turn_shows_it_first() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s", "the person's prompt", &turn, false, 1500).is_ok());
+    CHECK(turn != 0 && r.snap().open_turn == turn);
+    CHECK(r.ai_text().find("HELD-OWN") != std::string::npos);
+    CHECK(r.mgr->steer_open_turn("s", "and this too", true, nullptr, 1550).is_ok());
+    CHECK(r.count("the person's prompt") == 0 && r.count("and this too") == 0);
+    r.out(kResult, 1600);
+    CHECK(r.snap().open_turn == turn);
+    // The prompt, then its steer, in that order.
+    CHECK(r.written.size() >= 2 && r.written[r.written.size() - 2].find("the person's prompt") != std::string::npos);
+    CHECK(r.written.back().find("and this too") != std::string::npos);
+    JsonValue steer;
+    CHECK(parse_json(r.written.back(), steer).is_ok());
+    r.out(R"({"type":"command_lifecycle","state":"completed","command_uuid":")" + steer.get_str("uuid").value_or("") + R"("})",
+          1650);
+    r.out(says("mine", "THE-ANSWER"), 1700);
+    r.out(kResult, 1800);
+    CHECK(r.snap().open_turn == 0);
+    std::printf("  PASS a_prompt_that_crosses_a_held_own_turn_shows_it_first\n");
+}
+
+// v1 driver.ts:2462 (t.stopping): a stop before the prompt was written: it is never sent, and the own turn's result
+// ends the open turn.
+void a_stop_before_the_prompt_is_written_ends_the_turn() {
+    for (const bool dropped : {false, true}) {
+        Rig r(Harness::Claude);
+        if (dropped) {
+            claude_at_rest_with_a_result(r);
+            CHECK(r.mgr->blank_slate("s").is_ok());
+            r.out(kBgEnd, 1300);
+            r.out(says("own", "OWN"), 1400);
+        } else {
+            claude_with_a_held_own_turn(r);
+        }
+        CHECK(r.mgr->submit_prompt("s", "never sent", nullptr, false, 1500).is_ok());
+        CHECK(r.snap().open_turn != 0);
+        const std::size_t stops = r.count("interrupt");
+        CHECK(r.mgr->blank_slate("s").is_ok());
+        CHECK(r.count("interrupt") == stops + 1);
+        r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"interrupted"})", 1600);
+        CHECK(r.snap().open_turn == 0 && r.snap().stopped_by_person);
+        CHECK(r.count("never sent") == 0);
+        CHECK(r.mgr->upgrade_work("s").empty());
+        CHECK(r.mgr->submit_prompt("s", "the next", nullptr, false, 1700).is_ok());
+        CHECK(r.count("the next") == 1);
+        r.out(says("mine", "THE-ANSWER"), 1800);
+        r.out(kResult, 1900);
+        CHECK(r.snap().open_turn == 0 && r.ai_text().find("THE-ANSWER") != std::string::npos);
+    }
+    std::printf("  PASS a_stop_before_the_prompt_is_written_ends_the_turn\n");
+}
+
+// Two own turns held one after the other: a prompt crosses both, and only its own result ends its turn; at the reset
+// both are the wake's one turn, which the last result ends.
+void two_held_own_turns_end_no_other_turn() {
+    for (const bool second_runs : {true, false}) {
+        Rig r(Harness::Claude);
+        claude_with_a_held_own_turn(r);
+        r.out(kResult, 1410);
+        CHECK(r.mgr->upgrade_work("s").empty());  // ended, and only its wake waits: no work
+        r.out(says("own2", "SECOND-OWN"), 1420);
+        CHECK(!r.mgr->upgrade_work("s").empty());
+        if (!second_runs) r.out(kResult, 1430);
+        std::uint64_t turn = 0;
+        CHECK(r.mgr->submit_prompt("s", "the person's prompt", &turn, false, 1500).is_ok());
+        CHECK(r.snap().open_turn == turn);
+        CHECK(r.count("the person's prompt") == (second_runs ? 0u : 1u));
+        if (second_runs) r.out(kResult, 1510);
+        CHECK(r.snap().open_turn == turn && r.count("the person's prompt") == 1);
+        CHECK(r.ai_text().find("HELD-OWN") != std::string::npos && r.ai_text().find("SECOND-OWN") != std::string::npos);
+        r.out(says("mine", "THE-ANSWER"), 1600);
+        r.out(kResult, 1700);
+        CHECK(r.snap().open_turn == 0);
+
+        Rig q(Harness::Claude);
+        claude_with_a_held_own_turn(q);
+        q.out(kResult, 1410);
+        q.out(says("own2", "SECOND-OWN"), 1420);
+        if (!second_runs) q.out(kResult, 1430);
+        // The provider's stated wait ends: the next poll adopts what was held.
+        CHECK(q.mgr->poll_session("s", 0, 4000 * 1000ULL).is_ok());
+        CHECK((q.snap().open_turn != 0) == second_runs);
+        if (second_runs) q.out(kResult, 4000 * 1000ULL + 1);
+        CHECK(q.snap().open_turn == 0);
+        CHECK(q.ai_text().find("HELD-OWN") != std::string::npos && q.ai_text().find("SECOND-OWN") != std::string::npos);
+        CHECK(q.mgr->submit_prompt("s", "after", nullptr, false, 4000 * 1000ULL + 2).is_ok());
+        CHECK(q.count("after") == 1);
+    }
+    std::printf("  PASS two_held_own_turns_end_no_other_turn\n");
+}
+
+// A stop forgets an own turn that ended while its wake was held: an upgrade asked then finds no work, and the next
+// prompt opens at once.
+void a_stop_forgets_a_finished_own_turn() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    r.out(kResult, 1410);
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.mgr->upgrade_work("s").empty() && r.snap().held_wake.empty());
+    CHECK(r.mgr->submit_prompt("s", "go", nullptr, false, 1500).is_ok());
+    CHECK(r.count("go") >= 1 && r.ai_text().find("HELD-OWN") == std::string::npos);
+    r.out(kResult, 1600);
+    CHECK(r.snap().open_turn == 0);
+    std::printf("  PASS a_stop_forgets_a_finished_own_turn\n");
+}
+
+constexpr const char* kRequesting = R"({"type":"system","subtype":"status","status":"requesting"})";
+
+// v1 supervisor.cpp:1860-1876: the driver an upgrade ends takes the wake it held with it, but the "go on" the limit owes
+// for the turn it cut stays owed, and goes at the reset.
+void an_upgrade_keeps_the_limits_go_on() {
+    Rig r(Harness::Claude);
+    CHECK(r.mgr->submit_prompt("s", "start a background agent", nullptr, false, 1000).is_ok());
+    r.out(kBgStart, 1100);
+    r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000}})",
+          1200);
+    r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"You've hit your limit"})", 1210);
+    CHECK(r.snap().open_turn == 0 && r.snap().credits.out() && r.snap().wake_pending);
+    r.out(kBgEnd, 1300);
+    r.out(says("own", "OWN"), 1400);
+    r.out(kResult, 1410);
+    CHECK(!r.snap().held_wake.empty());
+    CHECK(r.mgr->upgrade_work("s").empty());
+    CHECK(r.mgr->stop_idle_for_upgrade("s", 1500).is_ok());
+    r.host.exit_all(0);
+    (void)r.mgr->poll_session("s", 0, 1501);
+    (void)r.mgr->poll_session("s", 0, 1900);
+    CHECK(!r.snap().driver_alive && r.snap().held_wake.empty() && r.snap().wake_pending);
+    bool woke = false;
+    CHECK(r.mgr->check_session_credit_reset("s", 4000 * 1000ULL, woke).is_ok());
+    CHECK(woke && r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
+    std::printf("  PASS an_upgrade_keeps_the_limits_go_on\n");
+}
+
+// Another AI's message opened behind a turn of Claude's own is not lost while its line waits: a stop and the
+// driver's end put it back, and it is written once.
+void another_ais_unsent_prompt_goes_back() {
+    for (const int how : {0, 1, 2}) {
+        // Its throttle ends before the poll that would adopt the own turn.
+        Rig q(Harness::Claude);
+        claude_with_a_held_own_turn(q);
+        CHECK(q.mgr->submit_prompt("s", "ANOTHER-AIS-MAIL", nullptr, true, 4000 * 1000ULL).is_ok());
+        CHECK(q.snap().open_turn_is_peer && q.count("ANOTHER-AIS-MAIL") == 0);
+        if (how == 0) CHECK(q.mgr->blank_slate("s").is_ok());
+        if (how == 1) {  // but a /clear leaves nothing that waited
+            CHECK(q.mgr->clear_session_context("s").is_ok());
+            CHECK(q.snap().queue.empty() && q.count("ANOTHER-AIS-MAIL") == 0);
+            continue;
+        }
+        if (how == 2) CHECK(q.mgr->handle_driver_crash("s", "it went").is_ok());
+        CHECK(q.snap().queue.size() == 1 && q.snap().queue.front().is_peer &&
+              q.snap().queue.front().text == "ANOTHER-AIS-MAIL");
+        CHECK(q.count("ANOTHER-AIS-MAIL") == 0);
+    }
+    std::printf("  PASS another_ais_unsent_prompt_goes_back\n");
+}
+
+// v1 driver.ts take() and syncBusy: a result queued during Claude's own turn is work after it, and one that a request
+// took in is none.
+void an_upgrade_waits_only_for_results_no_request_took() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    r.out(R"({"type":"system","subtype":"task_started","task_id":"bg2","run_id":"r2","task_type":"local_agent","is_backgrounded":true,"description":"b"})",
+          1405);
+    r.out(kRequesting, 1406);
+    r.out(R"({"type":"system","subtype":"task_notification","task_id":"bg2","run_id":"r2","status":"completed","summary":"x"})",
+          1407);
+    r.out(says("own", "MORE"), 1408);
+    r.out(kResult, 1410);
+    CHECK(!r.mgr->upgrade_work("s").empty());  // Claude begins another turn for it
+    r.out(kRequesting, 1411);
+    r.out(says("own2", "SECOND"), 1412);
+    r.out(kResult, 1413);
+    CHECK(r.mgr->upgrade_work("s").empty());
+
+    Rig q(Harness::Claude);
+    CHECK(q.mgr->submit_prompt("s", "start a background agent", nullptr, false, 1000).is_ok());
+    q.out(kBgStart, 1100);
+    q.out(kBgEnd, 1200);
+    q.out(kRequesting, 1210);  // the turn's next request takes the result in
+    q.out(says("mine", "DONE"), 1220);
+    q.out(kResult, 1300);
+    CHECK(q.snap().open_turn == 0 && q.mgr->upgrade_work("s").empty());
+    std::printf("  PASS an_upgrade_waits_only_for_results_no_request_took\n");
+}
+
+// v1 drivers/rpc/nexus_rpc/driver.py:472-503: a steer the harness refuses stays, for the next turn, as whose words it was.
+void a_refused_steer_goes_back() {
+    Rig r(Harness::Codex);
+    CHECK(r.mgr->submit_prompt("s", "hello", nullptr, false, 10).is_ok());
+    CHECK(r.mgr->poll_session("s", 0, 11).is_ok());
+    r.out(R"({"id":)" + r.id_of("initialize") + R"(,"result":{}})", 12);
+    r.out(R"({"id":)" + r.id_of("thread/start") + R"(,"result":{"thread":{"id":"th"}}})", 13);
+    r.out(R"({"method":"turn/started","params":{"threadId":"th","turn":{"id":"t"}}})", 14);
+    CHECK(r.snap().open_turn != 0);
+    CHECK(r.mgr->steer_open_turn("s", "ANOTHER-AIS-MAIL", false, nullptr, 15).is_ok());
+    CHECK(r.mgr->poll_session("s", 0, 16).is_ok());
+    CHECK(r.count("ANOTHER-AIS-MAIL") == 1);
+    r.out(R"({"id":)" + r.id_of("turn/steer") + R"(,"error":{"code":-32600,"message":"no active turn to steer"}})", 17);
+    CHECK(r.snap().open_turn != 0);
+    r.out(R"({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"t","status":"completed"}}})", 18);
+    CHECK(r.count("ANOTHER-AIS-MAIL") == 2);  // the next turn's prompt
+    CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_peer);
+    std::printf("  PASS a_refused_steer_goes_back\n");
+}
+
+// A wake kept because its write failed is tried again only after the driver is read and its exit seen.
+void a_held_wake_hides_no_exit() {
+    Rig r(Harness::Mock);
+    CHECK(r.mgr->start_driver("s").is_ok());
+    r.faulty.refuse_writes = true;
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Wake{"children finished"}));
+    (void)r.mgr->poll_session("s", 0, 100);
+    CHECK(!r.snap().held_wake.empty());
+    r.host.exit_all(1);
+    (void)r.mgr->poll_session("s", 0, 101);
+    (void)r.mgr->poll_session("s", 0, 1000);
+    CHECK(!r.snap().driver_alive);
+    std::printf("  PASS a_held_wake_hides_no_exit\n");
+}
+
+// v1 src/server/supervisor.cpp:1416 (phase_ != Phase::Stopping): the limit that ends a turn the person stopped marks
+// nothing, and the prompt they typed meanwhile goes at once.
+void a_stopped_turns_limit_owes_nothing() {
+    Rig r(Harness::Mock);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s", "work", &turn, false, 1000).is_ok());
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.mgr->submit_prompt("s", "never mind that", nullptr, false, 1100).is_ok());
+    proto::Error e;
+    e.cause = "limit";
+    e.turn = turn;
+    e.code = proto::ErrorCode::UsageLimit;
+    e.resets_at = 4000;
+    r.out(proto::encode_driver_message(e), 1200);
+    CHECK(!r.snap().credits.out() && !r.snap().wake_pending && !r.snap().driver_down);
+    CHECK(r.snap().open_turn != 0 && r.snap().open_turn != turn);
+    CHECK(r.count("never mind that") == 1);
+    std::printf("  PASS a_stopped_turns_limit_owes_nothing\n");
+}
+
+// An error that names no turn while one is open still says the account is out (v1 supervisor.cpp:1360, 1416-1424).
+void a_limit_that_names_no_turn_is_the_accounts() {
+    Rig r(Harness::Mock);
+    CHECK(r.mgr->submit_prompt("s", "work", nullptr, false, 1000).is_ok());
+    proto::Error e;
+    e.cause = "limit";
+    e.code = proto::ErrorCode::UsageLimit;
+    e.resets_at = 4000;
+    r.out(proto::encode_driver_message(e), 1200);
+    CHECK(r.snap().open_turn != 0);
+    CHECK(r.snap().credits.out() && r.snap().credits.reset_at() == 4000);
+    std::printf("  PASS a_limit_that_names_no_turn_is_the_accounts\n");
+}
+
+// v1 driver.ts syncBusy (:1115-1125) and supervisor.h holdsWork: a background result Claude has queued is work.
+void an_upgrade_waits_for_the_hand_over() {
+    Rig r(Harness::Claude);
+    claude_at_rest_with_a_result(r);
+    CHECK(!r.mgr->upgrade_work("s").empty());
+    r.out(kBgEnd, 1300);
+    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    CHECK(!r.mgr->upgrade_work("s").empty());
+    r.out(says("own", "OWN"), 1400);
+    CHECK(r.snap().open_turn_is_wake);
+    r.out(kResult, 1500);
+    CHECK(r.mgr->upgrade_work("s").empty());
+    // One that Claude never begins a turn for does not hold an upgrade for ever.
+    CHECK(r.mgr->submit_prompt("s", "another", nullptr, false, 2000).is_ok());
+    r.out(R"({"type":"system","subtype":"task_started","task_id":"bg2","run_id":"r2","task_type":"local_agent","is_backgrounded":true,"description":"b"})", 2100);
+    r.out(kResult, 2200);
+    r.out(R"({"type":"system","subtype":"task_notification","task_id":"bg2","run_id":"r2","status":"completed","summary":"x"})", 2300);
+    CHECK(!r.mgr->upgrade_work("s").empty());
+    CHECK(r.mgr->poll_session("s", 0, 2300 + HarnessAdapter::kHandOverMs).is_ok());
+    CHECK(r.mgr->upgrade_work("s").empty());
+    std::printf("  PASS an_upgrade_waits_for_the_hand_over\n");
+}
+
+// v1 src/server/drivers.cpp:2424-2427: a start that fails before there is a process is a failed start: three, then held.
+void starts_that_fail_before_a_process_are_counted() {
+    Rig r(Harness::Mock);
+    r.faulty.refuse_spawns = true;
+    for (int i = 0; i < 3; ++i) CHECK(!r.mgr->start_for_message("s").is_ok());
+    CHECK(r.snap().failed_starts == 3 && r.snap().starts_held);
+    r.faulty.refuse_spawns = false;
+    CHECK(r.mgr->submit_prompt("s", "try again", nullptr, false, 1000).is_ok());  // any prompt tries it again
+    CHECK(r.snap().open_turn != 0 && !r.snap().starts_held);
+    std::printf("  PASS starts_that_fail_before_a_process_are_counted\n");
+}
+
+}  // namespace
+
+int main() {
+    a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
+    a_prompt_that_crosses_a_held_own_turn_shows_it_first();
+    a_stop_before_the_prompt_is_written_ends_the_turn();
+    two_held_own_turns_end_no_other_turn();
+    a_stop_forgets_a_finished_own_turn();
+    an_upgrade_keeps_the_limits_go_on();
+    another_ais_unsent_prompt_goes_back();
+    an_upgrade_waits_only_for_results_no_request_took();
+    a_refused_steer_goes_back();
+    a_held_wake_hides_no_exit();
+    a_stopped_turns_limit_owes_nothing();
+    a_limit_that_names_no_turn_is_the_accounts();
+    an_upgrade_waits_for_the_hand_over();
+    starts_that_fail_before_a_process_are_counted();
+    std::printf("app_drivers_crossings: %d checks passed\n", g_checks);
+    return 0;
+}

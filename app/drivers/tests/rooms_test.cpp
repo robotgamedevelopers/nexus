@@ -620,7 +620,7 @@ void test_owed_instructions_outlive_the_driver() {
     CHECK(DriverSessionManager::open(*rig.store, rig.host, "srv-rooms", d.path.string(), rig.mgr).is_ok());
     rig.mgr->set_wall_wrapper(pass_through_wall);
     rig.mgr->set_admin_authority([](const std::string&) { return false; });
-    CHECK(rig.mgr->restart_driver("s1", true, now += 10).is_ok());
+    CHECK(rig.mgr->restart_driver("s1", now += 10).is_ok());
     for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
     CHECK(opens.size() == 2 && opens.back() == "session/load");
     CHECK(rig.mgr->submit_prompt("s1", "first").is_ok());
@@ -639,7 +639,7 @@ void test_owed_instructions_outlive_the_driver() {
     CHECK(!rig.mgr->session("s1")->instructions_owed);
     server_returns();
     CHECK(rig.mgr->session("s1")->instructions_owed);
-    CHECK(rig.mgr->restart_driver("s1", true, now += 10).is_ok());
+    CHECK(rig.mgr->restart_driver("s1", now += 10).is_ok());
     for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
     answers = true;
     CHECK(rig.mgr->submit_prompt("s1", "second").is_ok());
@@ -651,7 +651,7 @@ void test_owed_instructions_outlive_the_driver() {
     CHECK(!rig.mgr->session("s1")->instructions_owed);
     server_returns();
     CHECK(!rig.mgr->session("s1")->instructions_owed);
-    CHECK(rig.mgr->restart_driver("s1", true, now += 10).is_ok());
+    CHECK(rig.mgr->restart_driver("s1", now += 10).is_ok());
     for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
     CHECK(rig.mgr->submit_prompt("s1", "third").is_ok());
     CHECK(prompts.size() == 3 && prompts.back().find("OWED-RULE-WORD") == std::string::npos);

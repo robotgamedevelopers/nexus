@@ -54,6 +54,8 @@ app_bus_tlc(app_bus_tlc_uncertainasrefused AppBus witnesses/WAppBusUncertainAsRe
 app_bus_tlc(app_bus_tlc_probebyliveness AppBus witnesses/WAppBusProbeByLiveness.cfg invariant PROPERTY OneTurnPerMessage)
 # The driver's record is stored before the line is written: taken as proof, it tells a message nobody got delivered.
 app_bus_tlc(app_bus_tlc_evidenceisproof AppBus witnesses/WAppBusEvidenceIsProof.cfg invariant PROPERTY DeliveredWasGiven)
+app_bus_tlc(app_bus_tlc_dispatchbehind AppBus witnesses/WAppBusDispatchBehind.cfg invariant PROPERTY OneUnconfirmedBatch)
+app_bus_tlc(app_bus_tlc_revivebehind AppBus witnesses/WAppBusReviveBehind.cfg invariant PROPERTY OneUnconfirmedBatch)
 
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_trace_${seed} AppBusTrace AppBusTrace.cfg pass
@@ -71,8 +73,33 @@ app_bus_tlc(app_bus_tlc_trace_faulty_probebyliveness AppBusTrace AppBusTrace.cfg
             WALK app_bus_walk DATA AppBusTraceData SEED 2 STEPS 300 FAULTY probebyliveness)
 app_bus_tlc(app_bus_tlc_trace_faulty_evidenceisproof AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 2 STEPS 300 FAULTY evidenceisproof)
+# The code taking a session's next batch behind its unconfirmed one: AppBus's DispatchSet has no step for it, and
+# the trace must stop at the record before the walk's fault. Seed 1, as seeds 2 to 5 never dispatch while a batch is
+# unconfirmed (the walk then fails by name: fault never reached).
+app_bus_tlc(app_bus_tlc_trace_faulty_dispatchbehind AppBusTrace AppBusTrace.cfg deadlock
+            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY dispatchbehind)
 app_bus_tlc(app_bus_tlc_trace_faulty_skipnotice AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY skipnotice)
+
+# Swap row 3.1: what the bus forgets (app/bus/prune.h), its two reversed witnesses, and the walk of the real code.
+app_bus_tlc(app_bus_tlc_prune AppBusPrune AppBusPrune.cfg pass)
+app_bus_tlc(app_bus_tlc_prune_timers AppBusPrune AppBusPruneTimers.cfg pass)
+app_bus_tlc(app_bus_tlc_prune_live AppBusPrune witnesses/WAppBusPruneLive.cfg invariant PROPERTY NeverPruneUndelivered)
+app_bus_tlc(app_bus_tlc_prune_current AppBusPrune witnesses/WAppBusPruneCurrent.cfg invariant PROPERTY FiresOnce)
+app_bus_tlc(app_bus_tlc_prune_aside AppBusPrune witnesses/WAppBusPruneAside.cfg invariant PROPERTY FiresOnce)
+app_bus_tlc(app_bus_tlc_prune_open AppBusPrune witnesses/WAppBusPruneOpen.cfg invariant PROPERTY PrunedOnlyClosed)
+app_bus_tlc(app_bus_tlc_prune_backward AppBusPrune witnesses/WAppBusPruneBackward.cfg invariant
+            PROPERTY OccurrenceGivenOnce)
+foreach(seed 1 2 3)
+    app_bus_tlc(app_bus_tlc_prune_trace_${seed} AppBusPruneTrace AppBusPruneTrace.cfg pass
+                WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_bus_tlc(app_bus_tlc_prune_trace_faulty_live AppBusPruneTrace AppBusPruneTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED 1 STEPS 300 FAULTY prunelive)
+app_bus_tlc(app_bus_tlc_prune_trace_faulty_current AppBusPruneTrace AppBusPruneTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED 1 STEPS 300 FAULTY prunecurrent)
+app_bus_tlc(app_bus_tlc_prune_trace_faulty_aside AppBusPruneTrace AppBusPruneTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED 1 STEPS 300 FAULTY pruneaside)
 
 # The bridge to the outside message bus (bridge.h): the model, its liveness, its reversed witnesses, and the walk of
 # the real OutsideBridge and BusEngine checked through BusBridgeTrace.tla; each faulty walk must leave the model.
@@ -82,16 +109,89 @@ app_bus_tlc(app_bus_tlc_bridge_recordbeforerelay BusBridge witnesses/WBusBridgeR
             PROPERTY OutNothingLost)
 app_bus_tlc(app_bus_tlc_bridge_resend BusBridge witnesses/WBusBridgeResend.cfg invariant PROPERTY OutAppliedOnce)
 app_bus_tlc(app_bus_tlc_bridge_nodedupe BusBridge witnesses/WBusBridgeNoDedupe.cfg invariant PROPERTY InAppliedOnce)
+app_bus_tlc(app_bus_tlc_bridge_recoverinflight BusBridge witnesses/WBusBridgeRecoverInFlight.cfg invariant
+            PROPERTY WatchedIsSending)
+app_bus_tlc(app_bus_tlc_bridge_refusedrequeued BusBridge witnesses/WBusBridgeRefusedRequeued.cfg invariant
+            PROPERTY RefusedStaysNotSent)
 app_bus_tlc(app_bus_tlc_bridge_keywithoutinbox BusBridge witnesses/WBusBridgeKeyWithoutInbox.cfg invariant
             PROPERTY InNothingLost)
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_bridge_trace_${seed} BusBridgeTrace BusBridgeTrace.cfg pass
                 WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED ${seed} STEPS 300)
 endforeach()
-foreach(fault recordbeforerelay resend nodedupe keywithoutinbox)
+foreach(fault recordbeforerelay resend nodedupe keywithoutinbox recoverinflight refusedrequeued)
     app_bus_tlc(app_bus_tlc_bridge_trace_faulty_${fault} BusBridgeTrace BusBridgeTrace.cfg deadlock
                 WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# The person's /stop and /restart (AppRestart.tla): the owner's rules with no defect (Defects = {}), for a Codex AI
+# and for one whose harness does not boot; its liveness; then the reversed cases. Each model fault, and each defect the
+# code once had (AppRestart.tla, Defects), must break the invariant named. The traces of the code that bind this model (AppRestartTrace.tla, the walk
+# app/tests/restart_walk.cpp) are registered in app/CMakeLists.txt, where the engine the walk drives is built.
+# The whole model takes minutes of TLC (one queued prompt and one message: 93 s with 2 workers on a loaded bench), so
+# it runs only where the 120 s cap is lifted (the nightly): the rules, their liveness, the rules at the bounds the walk
+# keeps to (two queued prompts, two messages). Every pull request runs the reversed cases below, in seconds, and the
+# trace checks (app/CMakeLists.txt).
+if(NEXUS_TLC_UNCAPPED)
+    app_bus_tlc(app_bus_tlc_restart AppRestart AppRestart.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_plain AppRestart AppRestartPlain.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_live AppRestart AppRestartLive.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_full AppRestart AppRestartFull.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_plain_full AppRestart AppRestartPlainFull.cfg pass)
+endif()
+app_bus_tlc(app_bus_tlc_restart_earlymail AppRestart witnesses/WAppRestartEarlyMail.cfg invariant
+            PROPERTY HeldMailAfterPerson)
+app_bus_tlc(app_bus_tlc_restart_deadready AppRestart witnesses/WAppRestartDeadReady.cfg invariant
+            PROPERTY RestartAnswerTrue)
+app_bus_tlc(app_bus_tlc_restart_oldlive AppRestart witnesses/WAppRestartOldLive.cfg invariant
+            PROPERTY NoOldDriver)
+# v2's defects before /restart was the stop path.
+app_bus_tlc(app_bus_tlc_restart_noseengate AppRestart witnesses/WAppRestartNoSeenGate.cfg invariant
+            PROPERTY RestartAnswerTrue)
+app_bus_tlc(app_bus_tlc_restart_waitsforturn AppRestart witnesses/WAppRestartWaitsForTurn.cfg invariant
+            PROPERTY NoOldDriver)
+app_bus_tlc(app_bus_tlc_restart_waitsforturn_slate AppRestart witnesses/WAppRestartWaitsForTurnSlate.cfg invariant
+            PROPERTY BlankSlateHolds)
+app_bus_tlc(app_bus_tlc_restart_waitsforturn_stop AppRestart witnesses/WAppRestartWaitsForTurnStop.cfg invariant
+            PROPERTY NothingStartsStopped)
+app_bus_tlc(app_bus_tlc_restart_queuedisbusy AppRestart witnesses/WAppRestartQueuedIsBusy.cfg invariant
+            PROPERTY HeldMailOnce)
+app_bus_tlc(app_bus_tlc_restart_siblingkeepshold AppRestart witnesses/WAppRestartSiblingKeepsHold.cfg invariant
+            PROPERTY HoldOnlyWhileOwed)
+app_bus_tlc(app_bus_tlc_restart_killwithheld_slate AppRestart witnesses/WAppRestartKillWithheldSlate.cfg invariant
+            PROPERTY BlankSlateHolds)
+# The first #2144's defects.
+app_bus_tlc(app_bus_tlc_restart_killwithheld AppRestart witnesses/WAppRestartKillWithheld.cfg invariant
+            PROPERTY NoOldDriver)
+app_bus_tlc(app_bus_tlc_restart_latch_hold AppRestart witnesses/WAppRestartLatchHold.cfg invariant
+            PROPERTY HoldOnlyWhileOwed)
+app_bus_tlc(app_bus_tlc_restart_latch_stop AppRestart witnesses/WAppRestartLatchStop.cfg invariant
+            PROPERTY StopStays)
+app_bus_tlc(app_bus_tlc_restart_latch_pending AppRestart witnesses/WAppRestartLatchPending.cfg invariant
+            PROPERTY RestartPendingIsReal)
+app_bus_tlc(app_bus_tlc_restart_latch_neverends AppRestart witnesses/WAppRestartLatchNeverEnds.cfg temporal
+            PROPERTY RestartEnds)
+app_bus_tlc(app_bus_tlc_restart_readyatfork AppRestart witnesses/WAppRestartReadyAtFork.cfg invariant
+            PROPERTY RestartAnswerTrue)
+app_bus_tlc(app_bus_tlc_restart_pendinghidesexit AppRestart witnesses/WAppRestartPendingHidesExit.cfg invariant
+            PROPERTY ReadyIsSeenAlive)
+
+# Another AI's message to an AI whose driver is not running (row 2.6, t-sp-peer-start): the rule, then each reversed
+# case, which must break the invariant named. The code is bound to it by the engine walk of the session manager and the
+# bus: AppRestart.tla carries the same start and the same count of failed starts (app/tests/restart_walk.cpp).
+app_bus_tlc(app_bus_tlc_peer_start AppPeerStart AppPeerStart.cfg pass)
+app_bus_tlc(app_bus_tlc_peer_start_stopped AppPeerStart witnesses/WAppPeerStartStartsStopped.cfg invariant
+            PROPERTY NoStartWhileHeld)
+app_bus_tlc(app_bus_tlc_peer_start_signedout AppPeerStart witnesses/WAppPeerStartStartsSignedOut.cfg invariant
+            PROPERTY NoStartWhileHeld)
+app_bus_tlc(app_bus_tlc_peer_start_credits AppPeerStart witnesses/WAppPeerStartStartsCredits.cfg invariant
+            PROPERTY NoStartWhileHeld)
+app_bus_tlc(app_bus_tlc_peer_start_endless AppPeerStart witnesses/WAppPeerStartEndlessStarts.cfg invariant
+            PROPERTY StartsBounded)
+app_bus_tlc(app_bus_tlc_peer_start_everytick AppPeerStart witnesses/WAppPeerStartRetryEveryTick.cfg invariant
+            PROPERTY NoAttemptBeforeRetry)
+app_bus_tlc(app_bus_tlc_peer_start_nofeed AppPeerStart witnesses/WAppPeerStartNoFeed.cfg invariant
+            PROPERTY NoAttemptWhileHeld)
 
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)

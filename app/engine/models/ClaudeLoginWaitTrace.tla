@@ -13,7 +13,7 @@ Step(r) ==
       [] r.op = "refused" -> Refused(r.s)
       [] r.op = "done"    -> Done(r.s)
       [] r.op = "go-on"   -> GoOn(r.s)
-      [] r.op = "restart" -> Restart(r.s, r.sp1)
+      [] r.op = "restart" -> Restart(r.s)
       [] r.op = "look"    -> Look
       [] r.op = "ends"    -> TokenEnds
       [] r.op = "renewed" -> Renewed

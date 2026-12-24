@@ -47,7 +47,8 @@ EXTENDS AppSyncStoreHalf, AppSyncCmdHalf
     \*      | "versionmismatch" | "restart-adopts-claim" | "split-commit" | "accept-foreign-hello"
     \*      | "hello-claims-pending" | "failed-keeps-seq" | "cmd-before-hello" | "erase-undrained"
     \*      | "drop-when-full" | "hello-seen-before-reply" | "tick-skips-read" | "gapped-dedup"
-    \*      | "no-state-gate" | "unbounded-outbox"
+    \*      | "no-state-gate" | "unbounded-outbox" | "unbounded-acks" | "run-when-over"
+    \*      | "drop-before-hello" | "resend-all"
 
 vars == <<sVars, cVars>>
 
@@ -78,12 +79,12 @@ SwapHandover ==
                  /\ winUnsent' = {}
             ELSE UNCHANGED <<winPendingCmds, winReplica, winApplied, badHandoverLoss, winUnsent>>
          /\ UNCHANGED <<storeVars, deltaWire, snapWire, badOutOfOrder, badStaleCompacted, badUncommitted,
-                        badVersionAccepted, handover, oldVars, winNextCmd, winNeedsHello, wireCmdVars,
+                        badVersionAccepted, handover, oldVars, winNextCmd, winNeedsHello, winProbe, wireCmdVars,
                         srvCmdVars, durVars, cCtl, qVars>>
     ELSE StoreStep(Swap)
 
 \* Server and window steps, as fairness names them.
-SExec == CmdStep(SExecCmd)
+SExec == CmdStep(SExecCmd) \/ (SExecDropCmd /\ ClearStream)
 SHello == CmdStep(SHelloCmd) \/ (SHelloOverCap /\ LinkDropCmd /\ NewLinkCmd /\ ClearStream)
 WHello == CmdStep(WindowSendHello /\ UNCHANGED qVars)
 WFlush == CmdStep(WindowFlush /\ UNCHANGED qVars)
@@ -120,8 +121,8 @@ FairSpec ==
 \* Why each half can be checked alone (AppSyncStore.cfg and AppSyncFullStore.cfg with no commands,
 \* AppSync.cfg with no store transactions), with Bug = "none":
 \* (1) every step is a step of one half with the other unchanged, or a new link's (SessionTaken,
-\*     ServerRestart, Drop, and SHello past the outbox cap): the command half's step with the store
-\*     half's ClearStream. The composition above is written so; Separable checks it on the steps
+\*     ServerRestart, Drop, SHello past the outbox cap, and SExec at the ack bound): the
+\*     command half's step with the store half's ClearStream. The composition above is written so; Separable checks it on the steps
 \*     TLC explores, and StoreAlone and CmdAlone check that each half moves as it does alone. Where
 \*     one half is empty they cannot see a step that couples the two, so AppSyncBoth.cfg checks all
 \*     three with both halves moving, at the size of their reversed witnesses.
@@ -132,8 +133,8 @@ FairSpec ==
 \*     written here can hide a step.
 \* (3) ClearStream has no guard, and Drop (a link drop) has none on the command half either: the
 \*     store half's stream can be cleared at any time, so the new-link steps guarded by the command
-\*     half (SessionTaken, ServerRestart) add nothing to what the store half reaches. Drop must
-\*     stay unguarded (checked by reading it).
+\*     half (SessionTaken, ServerRestart, SExec at the ack bound) add nothing to what the store half
+\*     reaches. Drop must stay unguarded (checked by reading it).
 \* Given these, every state reachable with both halves at once is a pair of states each half reaches
 \* alone, and every invariant reads one half: checking each half alone at given dimensions is
 \* checking both at once at those dimensions, without the product of their states.
@@ -149,6 +150,9 @@ Separable ==
        \/ UNCHANGED CmdHalf]_vars
 
 \* Liveness, given finitely many link drops (each one loses the wires, and the window starts over).
+\* Only the environment's drops are assumed finite: Drop sets dropBy to "env" (NewLinkCmd), and the
+\* server's own drops at the ack bound set it to "server" (WireDrop), so they are never Drop steps
+\* and an endless loop of them is a liveness failure, not an assumption.
 FinitelyManyDrops == <>[][~Drop]_vars
 \* Every command the window sends is answered (no command lost or wedged for good).
 CmdsAnswered == FinitelyManyDrops => \A c \in 1..MaxCmd : (c \in winPendingCmds) ~> (c \notin winPendingCmds)

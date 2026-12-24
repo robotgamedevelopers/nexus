@@ -17,6 +17,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -138,10 +140,12 @@ int main(int argc, char** argv) {
         auto w = std::make_unique<World>(believe);
         const auto emit = [&](const char* op) {
             const SessionSnapshot& s = w->snap();
-            const char* open = s.open_turn == 0 ? "none" : s.open_turn_is_wake ? "g" : s.open_turn_is_peer ? "m" : "p";
+            const char* open = s.open_turn == 0 ? "none" : s.open_turn_is_peer ? "m" : "p";
             std::string q;
             for (const auto& p : s.queue) q += (q.empty() ? "" : ", ") + std::string(p.is_peer ? "\"m\"" : "\"p\"");
-            records.push_back(std::string("[op |-> \"") + op + "\", st |-> \"" + std::string(w->mgr->login_reach_state("s")) +
+            const std::string_view boot = w->mgr->codex_boot_state("s");
+            const bool booting = s.driver_alive && boot != "ready" && boot != "none";
+            records.push_back(std::string("[op |-> \"") + op + "\", boot |-> " + (booting ? "TRUE" : "FALSE") + ", st |-> \"" + std::string(w->mgr->login_reach_state("s")) +
                               "\", open |-> \"" + open + "\", q |-> <<" + q + ">>, held |-> " +
                               (s.sign_in_held ? "TRUE" : "FALSE") + "]");
         };
@@ -165,7 +169,8 @@ int main(int argc, char** argv) {
                 }
                 case 2:
                 case 3: {
-                    if (s.open_turn == 0) break;
+                    const std::string_view boot = w->mgr->codex_boot_state("s");
+                    if (!s.driver_alive || boot == "ready" || boot == "none") break;
                     w->poll();  // the harness's first answer, and its session's request
                     if (w->host.open_id == 0) throw std::runtime_error("no session was asked for");
                     const std::uint64_t id = std::exchange(w->host.open_id, 0);
@@ -196,9 +201,11 @@ int main(int argc, char** argv) {
                     break;
                 }
                 case 7: {
-                    if (s.open_turn == 0 || below(3) != 0) break;
+                    const std::string_view boot = w->mgr->codex_boot_state("s");
+                    if (!s.driver_alive || boot == "ready" || boot == "none" || below(3) != 0) break;
                     w->poll();
                     w->answer(std::exchange(w->host.open_id, 0), R"("result":{"sessionId":"vend"})");
+                    emit("opened");
                     w->answer(w->host.prompt_id, R"("result":{"stopReason":"end_turn"})");
                     emit("done");
                     reset();  // its session is open now: nothing is refused on it any more

@@ -138,6 +138,11 @@ public:
     // Optional keyed per-record transactional interface (bus.meta, bus.msg, bus.wake, bus.board).
     virtual bool supports_keyed() const { return false; }
     virtual bool peek_keyed_version(std::uint64_t& /*out_version*/) const { return false; }
+    // A count that moves whenever something other than a bus commit writes a bus record without bus.meta (an
+    // import, a repair, a test planting a record): the meta version alone cannot show such a write, so a kept
+    // decoded state is the store's only while this count is also unchanged. Read it before a load. A backend
+    // whose every bus write goes through commit_keyed (which moves the meta version) keeps 0.
+    virtual std::uint64_t outside_generation() const { return 0; }
     virtual Status load_keyed(KeyedSnapshot& /*out*/) {
         return Status::Refused("unsupported", "keyed store backend not supported", "use legacy blob backend");
     }
@@ -150,6 +155,13 @@ public:
     // "unsupported", and the caller reads the whole snapshot instead.
     virtual Status load_keyed_message(const std::string& /*message_id*/, KeyedSnapshot& /*out*/) {
         return Status::Refused("unsupported", "keyed point reads not supported", "load the whole snapshot");
+    }
+    // commit_keyed that also says the meta version the commit made, so the bus can keep what it wrote decoded
+    // (swap row 3.1). 0 means not known: the bus then reads the store again next time.
+    virtual Status commit_keyed_versioned(std::uint64_t expected_meta_version, const KeyedDelta& delta,
+                                          std::uint64_t& new_meta_version) {
+        new_meta_version = 0;
+        return commit_keyed(expected_meta_version, delta);
     }
 };
 
@@ -224,6 +236,24 @@ public:
 
     Status commit_keyed(std::uint64_t expected_meta_version, const KeyedDelta& delta) override {
         std::lock_guard<std::mutex> lock(mu_);
+        return commit_keyed_locked(expected_meta_version, delta);
+    }
+
+    Status commit_keyed_versioned(std::uint64_t expected_meta_version, const KeyedDelta& delta,
+                                  std::uint64_t& new_meta_version) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        const Status s = commit_keyed_locked(expected_meta_version, delta);
+        new_meta_version = s.ok ? meta_version_ : 0;
+        return s;
+    }
+
+    void inject_conflict_once() {
+        std::lock_guard<std::mutex> lock(mu_);
+        conflict_once_ = true;
+    }
+
+private:
+    Status commit_keyed_locked(std::uint64_t expected_meta_version, const KeyedDelta& delta) {
         if (conflict_once_) {
             conflict_once_ = false;
             return Status::Refused("cas_conflict", "store version conflicted during commit", "reload and retry");
@@ -255,11 +285,7 @@ public:
         return Status::Ok();
     }
 
-    void inject_conflict_once() {
-        std::lock_guard<std::mutex> lock(mu_);
-        conflict_once_ = true;
-    }
-
+public:
     void set_legacy_mode(bool on) {
         std::lock_guard<std::mutex> lock(mu_);
         legacy_mode_ = on;
@@ -326,26 +352,47 @@ struct WakeDeliveryRequest {
     bool peer_talk = true;
     bool is_turn_open_steer = false;
     std::uint64_t expected_attempt = 0;
+    // The batch holds a message never given to the sink before (BusMessage::turn == 0): a new prompt, which may try a
+    // driver whose starts are held again (v1 supervisor.cpp:927-932). A retry of one tried before is not.
+    bool new_mail = false;
+    // The batch holds a message from another AI, not only timed notes: only that starts a driver that is not running
+    // (row 2.6). What a wake alone may start is row 2.7's (t-sp-wakes).
+    bool peer_mail = false;
 };
+
+// WakeDeliveryOutcome::retry_at_ms: not again until new mail for the session, or a change of its AI's holds.
+inline constexpr std::uint64_t kRetryOnNewMail = ~std::uint64_t{0};
 
 struct WakeDeliveryOutcome {
     enum class Kind { AcceptedInTurn, DispatchedPendingConfirm, BusyRetryLater, FailedStart };
     Kind kind = Kind::DispatchedPendingConfirm;
     std::string vendor_turn_id;
     std::string detail;
+    // BusyRetryLater and FailedStart: the clock millisecond before which the bus tries this session no more (0: at
+    // the next pass, as before; kRetryOnNewMail: on new mail or a change of holds). Kept in memory only: a server
+    // that starts again tries at once, as v1 does (its failed-start count is not durable either).
+    std::uint64_t retry_at_ms = 0;
 };
 
 // A8 boundary: wakes a session driver and probes ambiguous in-flight turns after driver exit.
 class WakeSink {
 public:
     // MayHaveAccepted: the driver was about to be given the attempt, or had it, and nothing tells which. The message
-    // becomes Unknown: never given again as new, never told DELIVERED; the AI is told of it with the tab's next
-    // mail (row 2.10 tells it at once).
+    // becomes Unknown: never given again as new, never told DELIVERED; the AI is told of it at once, as a notice
+    // with none of its content (row 2.10, WakeSink::tell).
     enum class ReconcileProbe { StillPending, ConfirmedAccepted, ConfirmedNotAccepted, MayHaveAccepted };
     virtual ~WakeSink() = default;
     virtual WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) = 0;
     virtual ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t attempt_id,
                                          const std::string& message_id) = 0;
+    // Row 2.10: tell the recipient a nexus notice (never a message's content). True once it was given; false when it
+    // cannot be given now, and the bus tells it again later. A sink that tells nothing answers false.
+    virtual bool tell(std::uint64_t session_id, const std::string& recipient_ai, const std::string& notice) {
+        (void)session_id;
+        (void)recipient_ai;
+        (void)notice;
+        return false;
+    }
 };
 
 class NullWakeSink final : public WakeSink {

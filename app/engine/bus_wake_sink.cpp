@@ -2,8 +2,18 @@
 
 #include "app/bus/types.h"
 #include "app/drivers/bus_given.h"
+#include "app/drivers/peer_start.h"
 
 namespace nexus::app::engine {
+
+namespace {
+
+// v1 Hub::busDelivery's words for a failed wake (src/sync/hub.cpp:2343-2345), after "WAKE FAILED <time>: ".
+std::string wake_failed(const std::string& ai) {
+    return ai + "'s driver could not be started for it; nexus starts it again for what waits.";
+}
+
+}  // namespace
 
 bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryRequest& req) {
     bus::WakeDeliveryOutcome out;
@@ -16,16 +26,54 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     const drivers::SessionSnapshot* snap = drivers_.session(sid);
     // A waiting person goes first at the next turn boundary. A peer can still steer a
     // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
-    if (snap && (snap->stopped_by_person ||
+    if (snap && (snap->stopped_by_person || snap->await_person ||
                  (snap->open_turn == 0 && !snap->queue.empty() &&
                   !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = "waiting for the person's prompt: " + sid;
         return out;
     }
-    if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
+    if (snap == nullptr) {
         out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
         out.detail = "driver session offline: " + sid;
+        return out;
+    }
+    // A driver that is merely not running is started for the message (row 2.6; v1 Supervisor::startDriver,
+    // src/server/supervisor.cpp:2173), unless something holds it (app/drivers/peer_start.h): then not again until
+    // the hold ends, at its time or on a change of state. After its failed starts it is tried again only for new
+    // mail (v1 supervisor.cpp:927-932), and the message's receipt says its wake failed (v1 hub.cpp:2343-2345).
+    const bool running = snap->driver_alive && !snap->driver_down;
+    // A timed message starts it as another AI's mail does (row 2.7): v1 gives both through Hub::deliverBus
+    // (src/sync/hub.cpp:1883-1916) to the same pending supervisor (src/server/drivers.cpp:1185-1202).
+    if (!running) {
+        const auto hold = drivers::peer_start(*snap, clock_.now_ms());
+        if (hold.hold != drivers::PeerHold::None) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "held: " + sid;
+            out.retry_at_ms = hold.until_ms != 0 ? hold.until_ms : bus::kRetryOnNewMail;
+            return out;
+        }
+        if (snap->starts_held && !req.new_mail) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
+            out.detail = wake_failed(req.recipient_ai);
+            out.retry_at_ms = bus::kRetryOnNewMail;
+            return out;
+        }
+        if (drivers::DriverSessionManager::boots_before_prompt(snap->config.harness)) {
+            // It opens its session first: started now, and the message given once it takes a prompt.
+            const auto started = drivers_.start_for_message(sid);
+            out.kind = started.is_ok() ? bus::WakeDeliveryOutcome::Kind::BusyRetryLater
+                                       : bus::WakeDeliveryOutcome::Kind::FailedStart;
+            out.detail = started.is_ok() ? "the driver is starting: " + sid : wake_failed(req.recipient_ai);
+            return out;
+        }
+    }
+    // Held for credits: nothing but the person's own prompt goes, a steer into the person's open turn included
+    // (v1 Drivers::preparePrompt refuses every send not the person's before it steers, drivers.cpp:1268-1277).
+    if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
+        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+        out.detail = "driver session held for credits: " + sid;
+        out.retry_at_ms = drivers::credits_hold_until_ms(*snap, clock_.now_ms());
         return out;
     }
     // The driver's record that first holds this prompt carries the bus attempt (bus_given.h).
@@ -47,19 +95,28 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         out.detail = "driver turn already open: " + sid;
         return out;
     }
-    if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
+    if (drivers_.driver_not_ready(sid)) {
+        // Its driver is starting or ending: the message stays in the bus, where the person's stop finds it and its
+        // receipt is true, and is given once the driver takes a prompt.
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-        out.detail = "driver session held for credits: " + sid;
+        out.detail = "the driver is not ready yet: " + sid;
         return out;
     }
     std::uint64_t turn_id = 0;
     const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk);
     if (st.is_ok()) {
-        // Turn 0: it joined the driver's queue (its boot, a close, an earlier prompt still waiting), which is stored
-        // and which the driver sends itself. The driver has it, so the bus must not give it again.
+        // Turn 0: it joined the session's queue (an earlier prompt still waiting), which is stored and which the driver
+        // sends itself. The driver has it, so the bus must not give it again (AppRestart.tla QueuedIsBusy).
         out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
         out.vendor_turn_id = "turn-" + sid + "-" + (turn_id != 0 ? std::to_string(turn_id) : std::string("queued"));
         out.detail = (turn_id != 0 ? "delivered to driver session " : "in the queue of driver session ") + sid;
+        return out;
+    }
+    if (!running) {
+        // The start failed: tried again at the next pass; the session manager counts the failed starts and holds them
+        // after kMaxFailedStarts (peer_start.h), which the check above then sees.
+        out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
+        out.detail = wake_failed(req.recipient_ai);
         return out;
     }
     if (st.code() == drivers::Status::Code::Conflict || turn_id == 0) {
@@ -70,6 +127,23 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
     out.detail = st.message();
     return out;
+}
+
+bool EngineBusWakeSink::tell(std::uint64_t session_id, const std::string& recipient_ai, const std::string& notice) {
+    const std::string sid = resolve_session_id(session_id, recipient_ai);
+    if (sid.empty()) return false;
+    const drivers::SessionSnapshot* snap = drivers_.session(sid);
+    if (snap == nullptr || !snap->driver_alive || snap->driver_down || snap->stopped_by_person ||
+        snap->await_person) {
+        return false;
+    }
+    if (snap->open_turn != 0) return drivers_.steer_open_turn(sid, notice, /*person=*/false).is_ok();
+    if (!snap->queue.empty() && !snap->queue.front().is_peer && !snap->queue.front().is_wake) return false;
+    if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback))
+        return false;
+    if (drivers_.driver_not_ready(sid)) return false;
+    // Taken once it is in the session's queue too: told again, it would be there twice.
+    return drivers_.submit_prompt(sid, notice, nullptr, /*is_peer=*/true).is_ok();
 }
 
 // The bus asks only after the driver exited or the server restarted, never while its delivery of the attempt is in

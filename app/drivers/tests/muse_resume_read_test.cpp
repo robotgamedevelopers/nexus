@@ -4,7 +4,7 @@
 // the record shapes Aurora's session.jsonl showed on 2026-12-21 and 12-22. Files only under the test's own working
 // directory; no real time, sockets or programs (a mock driver process).
 #include "muse_resume_read.h"
-#include "process.h"
+#include "child_process.h"
 #include "sessions.h"
 #include "wall_spec.h"
 

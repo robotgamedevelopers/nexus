@@ -113,6 +113,12 @@ struct World {
     }
     const SessionSnapshot& snap(const std::string& id) const { return *mgr->session(id); }
     std::int64_t pid(const std::string& id) const { return mgr->driver_pid(id); }
+    // A driver whose start waits for the login has it at the poll after the answer (start_after_old_driver).
+    void start_owed() {
+        for (const char* id : kIds) {
+            if (snap(id).stopped_by_person && !snap(id).driver_alive) (void)mgr->poll_session(id, 0, now);
+        }
+    }
     void say(const std::string& id, std::vector<std::string> lines) {
         for (auto& l : lines) host.say(pid(id), std::move(l));
         (void)mgr->poll_session(id, 0, now);
@@ -125,7 +131,7 @@ std::string shown(const World& w, const std::string& id) {
     std::string q;
     for (const auto& p : s.queue) q += (q.empty() ? "" : ", ") + std::string(p.is_peer ? "\"m\"" : "\"p\"");
     return std::string("[open |-> \"") + open + "\", q |-> <<" + q + ">>, alive |-> " + walk::boolean(s.driver_alive) + ", stopped |-> " +
-           walk::boolean(s.stopped_by_person) + "]";
+           walk::boolean(s.stopped_by_person || s.await_person) + "]";
 }
 
 }  // namespace
@@ -186,6 +192,7 @@ int main(int argc, char** argv) {
                     break;
                 }
                 case 6: {
+                    if (snap.stopped_by_person && !snap.driver_alive) break;  // its start is the release's step
                     // The timed check: only a session with a go-on owed and nothing waiting shows a step.
                     const std::string before = shown(*w, s) + walk::boolean(w->book.waits(kAccount));
                     w->now += 6000;
@@ -199,8 +206,8 @@ int main(int argc, char** argv) {
                 case 7: {
                     if (snap.open_turn != 0 || random.below(3) != 0) break;
                     std::string answer;
-                    if (!w->mgr->restart_driver(s, true, w->now, &answer).is_ok()) throw std::runtime_error("no restart");
-                    emit("restart", on + ", sp1 |-> " + walk::boolean(w->snap(s).stopped_by_person));
+                    if (!w->mgr->restart_driver(s, w->now, &answer).is_ok()) throw std::runtime_error("no restart");
+                    emit("restart", on);
                     break;
                 }
                 case 8: {
@@ -234,11 +241,13 @@ int main(int argc, char** argv) {
                         case ClaudeRenewals::Then::sign_in: lost(); break;
                         case ClaudeRenewals::Then::go_on:
                             w->mgr->login_free(kAccount, w->now);
+                            w->start_owed();
                             emit("free", words);
                             break;
                         case ClaudeRenewals::Then::release: {
                             const bool renewed = outcome == RenewalOutcome::renewed;
                             (void)w->mgr->login_renewed(kAccount, renewed, w->now);
+                            w->start_owed();
                             emit(renewed ? "renewed" : "live");
                             break;
                         }
