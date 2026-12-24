@@ -170,6 +170,10 @@ int run(const std::string& repo_root) {
         require(server.secrets()->ask(alpha_id, "fixture", "oauth-token", "", answered).empty(), "alpha asks once more");
         desktop.pump();
         require(dialog.is_open(), "shown");
+
+        // The window ends and the server stays (/quit): it knows at once that no window is there to ask.
+        server.sync_link_ended(desktop.link().server_side());
+        require(!server.secrets()->window_linked(), "a window that ended is no taker, though its connection is still held");
     }
     require(!server.secrets()->window_linked(), "the window is gone");
     {

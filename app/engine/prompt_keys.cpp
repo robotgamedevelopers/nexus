@@ -221,6 +221,7 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
     }
     auto& draft = shell_.draft_for_session(sid);
     const auto text = draft.text;
+    if (take_window_command(sid)) return;
     // /quiet and /loud are the window's own: never sent, whatever is on its way.
     if (const auto refused = sounds_->command(text)) {
         if (!refused->empty()) {

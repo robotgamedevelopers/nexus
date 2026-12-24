@@ -135,6 +135,7 @@ WindowSounds::WindowSounds(wa::UiAudioOpen open, bool threaded, Host host)
 
 void WindowSounds::keep(const std::string& home, const std::string& server) {
     namespace cp = core::platform;
+    home_ = home;
     server_ = server;
     const std::string path = home + "/session-quiet.txt";
     keeper_ = std::make_unique<Keeper>(path);

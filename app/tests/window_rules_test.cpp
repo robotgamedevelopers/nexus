@@ -214,6 +214,32 @@ std::string difference(const JsonValue& want, const JsonValue& got, const std::s
     return path + ": v1 " + json_dump(want).substr(0, 600) + "\n    v2 " + json_dump(got).substr(0, 600);
 }
 
+// Where v2 answers otherwise on purpose, each one recorded answer by its case. The owner, 2026-12-11 and 12 (roadmap row
+// 4.15; tests/fixtures/v1-parity/restart/README.md, "Which v1"): /restart restarts the AI of the tab, which the server
+// does with the command as typed, and the window's own restart is /restart window. v1.0.80's /restart was the window's.
+const std::map<std::string, std::string> kDecided = [] {
+    std::map<std::string, std::string> out;
+    for (const char* key : {"E", "C", "F"}) {
+        for (const char* state : {"i0-", "b2h"}) {
+            const std::string tail = std::string(key) + "-" + state;
+            out["send-22-" + tail] = R"([{"op":"send"}])";
+            out["send-23-" + tail] = R"([{"op":"notice","text":"Use /restart on its own to restart this AI's driver, or )"
+                                     R"(/restart window to restart this window."}])";
+        }
+    }
+    return out;
+}();
+// The help sheet's line for it, in the one case that shows the line.
+JsonValue decided(const std::string& id, const JsonValue& recorded) {
+    if (const auto it = kDecided.find(id); it != kDecided.end()) return parse(it->second, id);
+    if (id != "help-unlisted") return recorded;
+    std::string text = json_dump(recorded);
+    const std::string was = "\"Restart window\"";
+    const auto place = text.find(was);
+    if (place == std::string::npos) throw std::runtime_error("help-unlisted has no restart line to decide about");
+    return parse(text.replace(place, was.size(), "\"Restart AI\""), id);
+}
+
 void compare_with_v1(Rules& rules, const std::string& repo) {
     const std::string dir = repo + "/tests/fixtures/v1-parity/window-rules/";
     const JsonValue cases = parse(read_file(dir + "cases.json"), "cases.json");
@@ -224,7 +250,7 @@ void compare_with_v1(Rules& rules, const std::string& repo) {
         const auto config = rules.call(kConfig, "client_config", "[" + json_dump(at(c, "layer")) + "]");
         const auto got = rules.call(kRules, "handle",
                                     "[" + json_dump(at(c, "event")) + "," + json_dump(at(c, "state")) + "," + config + "]");
-        const JsonValue& want = at(expected, id);
+        const JsonValue want = decided(id, at(expected, id));
         if (got.rfind("error: ", 0) == 0) {
             check(false, id + ": " + got);
             continue;

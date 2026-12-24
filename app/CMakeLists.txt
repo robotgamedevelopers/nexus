@@ -411,6 +411,10 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_overlay.h
         engine/window_overlay.cpp
         engine/terminals_engine.cpp
+        engine/awake_clock.h
+        engine/app_keeper.h
+        engine/client_channel.h
+        engine/window_link.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -486,6 +490,9 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_crypto
         nexus_core_platform
         ${CMAKE_DL_LIBS})
+    if(UNIX)
+        target_sources(nexus_app_engine PRIVATE engine/application_pair.h engine/application_pair.cpp)
+    endif()
     target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
     if(APPLE)
         # ai_file_look.cpp asks macOS privacy's preflight with a CFString.
@@ -716,6 +723,11 @@ if(NEXUS_UNIFIED_ENGINE)
                     "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_local_pair_test.cmake")
             set_tests_properties(macos_nexus_app_interactive_startup PROPERTIES LABELS "functional" TIMEOUT 30)
+            add_test(NAME macos_nexus_app_restart
+                COMMAND ${CMAKE_COMMAND}
+                    "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>" -DFAULT=ON
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_local_pair_test.cmake")
+            set_tests_properties(macos_nexus_app_restart PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
     endif()
 
@@ -930,6 +942,30 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")   # the scripts are read there, as they are now
         add_test(NAME app_engine_window_layout_close COMMAND app_engine_window_layout_parity_test close)
         set_tests_properties(app_engine_window_layout_drop app_engine_window_layout_close PROPERTIES LABELS "unit" TIMEOUT 30)
+
+
+        add_executable(app_engine_app_keeper_walk engine/app_keeper_walk.cpp)
+        target_include_directories(app_engine_app_keeper_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_app_keeper_walk PRIVATE ${app_warnings})
+        add_executable(app_engine_window_link_walk engine/window_link_walk.cpp)
+        target_include_directories(app_engine_window_link_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_window_link_walk PRIVATE ${app_warnings})
+        add_executable(app_engine_app_keeper_test engine/app_keeper_test.cpp)
+        target_include_directories(app_engine_app_keeper_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_app_keeper_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_app_keeper_test COMMAND app_engine_app_keeper_test)
+        set_tests_properties(app_engine_app_keeper_test PROPERTIES LABELS "unit" TIMEOUT 30)
+        if(UNIX)
+            # The server and the window as real processes, this test's own program again: restarted, killed, quit.
+            add_executable(app_engine_application_pair_test engine/application_pair_test.cpp)
+            target_link_libraries(app_engine_application_pair_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_application_pair_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_application_pair_test)
+            add_test(NAME app_engine_application_pair_test
+                     COMMAND app_engine_application_pair_test "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_application_pair_test)
+            set_tests_properties(app_engine_application_pair_test PROPERTIES LABELS "functional" TIMEOUT 120)
+        endif()
 
         add_executable(app_engine_window_press_walk engine/window_press_walk.cpp)
         target_include_directories(app_engine_window_press_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -1827,6 +1863,32 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_tab_layout_trace_bad EngineTabLayoutTrace EngineTabLayoutTrace.cfg
                        invariant PROPERTY Matches NODEADLOCK
                        WALK app_engine_tab_layout_walk DATA EngineTabLayoutTraceData SEED 1 STEPS 60 FAULTY unread)
+            # One window after another on the server's connection (app/engine/window_link.h).
+            engine_tlc(app_engine_tlc_window_link EngineWindowLink EngineWindowLink.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_link_flag EngineWindowLink witnesses/WEngineWindowLinkFlag.cfg
+                       invariant PROPERTY OnlyItsOwn NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_window_link_trace_${seed} EngineWindowLinkTrace EngineWindowLinkTrace.cfg pass
+                           WALK app_engine_window_link_walk DATA EngineWindowLinkTraceData SEED ${seed} STEPS 1000)
+            endforeach()
+            engine_tlc(app_engine_tlc_window_link_trace_bad EngineWindowLinkTrace EngineWindowLinkTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_window_link_walk DATA EngineWindowLinkTraceData SEED 1 STEPS 1000 FAULTY flag)
+            # Which of the application's processes run (app/engine/app_keeper.h).
+            engine_tlc(app_engine_tlc_app_keeper EngineAppKeeper EngineAppKeeper.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_app_keeper_server_first EngineAppKeeper witnesses/WEngineAppKeeperServerFirst.cfg
+                       invariant PROPERTY ServerGoesLast NODEADLOCK)
+            engine_tlc(app_engine_tlc_app_keeper_link_kept EngineAppKeeper witnesses/WEngineAppKeeperLinkKept.cfg
+                       invariant PROPERTY OneLink NODEADLOCK)
+            engine_tlc(app_engine_tlc_app_keeper_refusal EngineAppKeeper witnesses/WEngineAppKeeperRefusal.cfg
+                       action PROPERTY RefusalKeepsWindow NODEADLOCK)
+            foreach(seed 1 2 3 4)
+                engine_tlc(app_engine_tlc_app_keeper_trace_${seed} EngineAppKeeperTrace EngineAppKeeperTrace.cfg pass
+                           WALK app_engine_app_keeper_walk DATA EngineAppKeeperTraceData SEED ${seed} STEPS 5000)
+            endforeach()
+            engine_tlc(app_engine_tlc_app_keeper_trace_bad EngineAppKeeperTrace EngineAppKeeperTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_app_keeper_walk DATA EngineAppKeeperTraceData SEED 1 STEPS 1500 FAULTY serverfirst)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)

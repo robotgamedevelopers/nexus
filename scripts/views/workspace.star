@@ -2,6 +2,7 @@
 
 load("scripts/views/ui_dsl.star", "ui")
 load("scripts/views/theme.star", "drawn_theme")
+load("scripts/views/window_words.star", "COMMAND_PROBLEMS")
 
 GROUP_ORDER = ["dashboards", "ais", "terminals", "apps"]
 KIND_TO_GROUP = {
@@ -50,7 +51,7 @@ _SLASH_COMMANDS = {
     "/name": ("name", -1),
     "/new": ("unavailable", -1),
     "/quiet": ("unavailable", 0),
-    "/quit": ("unavailable", 0),
+    "/quit": ("quit_window", 0),    # the window's own, and so is "/restart window": neither is sent to the server
     "/restart": ("restart", 0),
     "/secrets": ("unavailable", 2),
     "/terminal": ("unavailable", 0),
@@ -64,7 +65,7 @@ _SLASH_COMMANDS = {
 _PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
 _PURCHASE_NOTICE = "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."
 
-_RESTART_USAGE = "Use /restart on its own to restart this AI's driver."
+_RESTART_USAGE = "Use /restart on its own to restart this AI's driver, or /restart window to restart this window."
 
 def route_slash_command(text):
     # Permit ordinary surrounding whitespace and normalize argument separators.
@@ -84,8 +85,12 @@ def route_slash_command(text):
         return {"op": "usage", "args": []}
     if op == "name":
         return {"op": "name", "args": []}
+    if op == "restart" and args == ["window"]:
+        return {"op": "restart_window", "args": []}
     if op == "restart" and args:
         return {"op": "notice", "args": [_RESTART_USAGE]}
+    if op == "quit_window" and args:
+        return {"op": "notice", "args": [COMMAND_PROBLEMS[verb]]}
     if len(args) > max_args:
         usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]"}
         return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
@@ -105,6 +110,10 @@ def test_route_slash_command():
         ("/clear extra", "notice", ["Use /clear"]),
         ("/restart", "restart", []),
         ("/restart now", "notice", [_RESTART_USAGE]),
+        (" /restart  window ", "restart_window", []),
+        ("/restart window now", "notice", [_RESTART_USAGE]),
+        (" /quit ", "quit_window", []),
+        ("/quit now", "notice", [COMMAND_PROBLEMS["/quit"]]),
         ("/info", "info", []),
         ("/name", "name", []),
         ("  /name Store survey of the sync", "name", []),
