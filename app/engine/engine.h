@@ -456,6 +456,9 @@ private:
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
     // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
     std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
+    // /goal as typed, and the goals nexus keeps itself sent again when due (session_goal_person.cpp). `set`: a goal was set.
+    drivers::Status goal_command(const std::string& sid, const std::string& text, std::uint64_t now_ms, bool& set);
+    void remind_goals(std::uint64_t now_ms);
     // A session closed and loaded, and its account (session_life.cpp).
     std::string unsent_heading();
     sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;

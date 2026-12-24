@@ -3499,6 +3499,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const auto route = is_action ? std::make_optional(SlashRoute{is_stop ? "stop" : "action", {}})
                                          : route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
+            const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
+            bool goal_set = false;
             if (is_prompt && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
@@ -3513,6 +3515,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
+                : is_goal
+                ? goal_command(row.session_id, route->args[0], now_ms, goal_set)
                 : refusal
                 ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
@@ -3543,7 +3547,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 submitted.code() == drivers::Status::Code::Uncertain) {
                 result.error_code = "dispatch_uncertain";
             }
-            if ((is_prompt || takes_queue) && submitted.is_ok()) {
+            if ((is_prompt || takes_queue || goal_set) && submitted.is_ok()) {
                 const auto ai = bus::ascii_lower(drivers_->session(row.session_id)->config.ai_name);
                 // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
                 resume_ai_async_jobs(ai);
@@ -3756,6 +3760,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             ? now_ms
             : static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::steady_clock::now().time_since_epoch()).count());
+        remind_goals(now_ms);
         driver_polling_.tick(
             [this](const std::string& after) { return drivers_->next_session_id(after); },
             [this, now_ms, steady_ms, &local_routes](const std::string& sid_str) {

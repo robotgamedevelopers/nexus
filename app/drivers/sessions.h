@@ -67,6 +67,9 @@ struct SessionConfig {
     std::optional<std::vector<std::string>> net_tcp;
 };
 
+// A harness with goals of its own, set and cleared by its own command (docs/goals.md, "Per harness").
+[[nodiscard]] bool harness_holds_goals(Harness h) noexcept;
+
 struct SessionSnapshot {
     std::string global_id; // `<server_guid>.<session_id>`
     SessionConfig config;
@@ -82,6 +85,10 @@ struct SessionSnapshot {
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     bool wake_pending = false;
     std::string goal;               // what the harness says its goal for the session is (session_goal.cpp); empty: none
+    // A goal nexus keeps itself, for a harness with none of its own: when its text goes to the AI again; 0: not one.
+    std::uint64_t goal_next_ms = 0;
+    // The person's stop ended a goal the harness holds: its clear goes before their next prompt.
+    bool goal_clear_owed = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
@@ -93,6 +100,8 @@ struct SessionSnapshot {
         // Its transcript entry is written already (row 5.3: a prompt v1 had given its driver, or mail v1 held, which
         // the importer's gate gives this driver once v1 is stopped): its turn opens with no second entry.
         bool shown = false;
+        // The harness's own goal command (goal_command.cpp): sent as it is, alone, with nothing of nexus's before it.
+        bool command = false;
     };
     std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
@@ -413,6 +422,12 @@ public:
     };
     Status set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms = 0);
 
+    // The person's goal for the session, or none with an empty text (goal_command.cpp): a command to a harness that holds
+    // goals itself, which then says that it does; for any other, the text goes now and again every `remind_ms`.
+    Status set_goal(const std::string& session_id, std::string text, std::uint64_t remind_ms, std::uint64_t now_ms);
+    // Sends a kept goal's text again when it is due.
+    Status remind_goal(const std::string& session_id, std::uint64_t remind_ms, std::uint64_t now_ms);
+
     // The chosen account taken now when nothing runs, and nothing sent.
     Status take_chosen_account(const std::string& session_id);
 
@@ -560,6 +575,13 @@ private:
             JsonValue::Array rows;
         };
         CatalogAsk catalog_ask;
+        // What submit_prompt is giving the queue or the driver is a goal command (goal_command.cpp).
+        struct Sending {
+            bool command = false;
+            bool shown = false;
+        };
+        Sending sending;
+        std::uint64_t command_turn = 0;     // the turn a goal command opened: it carried nothing of nexus's
         std::uint64_t driver_number = 0;    // counts the drivers started for the session
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
@@ -622,8 +644,11 @@ private:
     std::string model_given(const Runtime& rt) const;
     // session_goal.cpp: what the harness said of its goal, kept with the session.
     Status goal_reported(Runtime& rt, const proto::Goal& said);
+    // goal_command.cpp
+    void end_goal_on_stop(Runtime& rt) const;
+    Status write_codex_goal(Runtime& rt, const std::string& command, bool shown);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
-                              std::uint64_t* turn_out, bool is_peer = false, bool shown = false);
+                              std::uint64_t* turn_out, bool is_peer = false, bool shown = false, bool command = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
     Status apply_settings(Runtime& rt);

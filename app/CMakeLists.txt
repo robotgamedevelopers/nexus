@@ -311,6 +311,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/picker_facts.cpp
         engine/session_actions.cpp
         engine/session_life.cpp
+        engine/session_goal_person.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/seat_endpoints.h

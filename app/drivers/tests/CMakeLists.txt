@@ -184,6 +184,12 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_model_catalog COMMAND app_drivers_model_catalog_test)
     set_tests_properties(app_drivers_model_catalog PROPERTIES LABELS unit TIMEOUT 60)
 
+    # The person's /goal: what each harness is written, and a kept goal sent again (goal_command.cpp).
+    add_executable(app_drivers_goal_command_test goal_command_test.cpp)
+    target_link_libraries(app_drivers_goal_command_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_goal_command_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_goal_command COMMAND app_drivers_goal_command_test)
+    set_tests_properties(app_drivers_goal_command PROPERTIES LABELS unit TIMEOUT 60)
     # The goal a session shows is the one its harness holds (session_goal.cpp).
     add_executable(app_drivers_session_goal_test session_goal_test.cpp)
     target_link_libraries(app_drivers_session_goal_test PRIVATE nexus_app_drivers)

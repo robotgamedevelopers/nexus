@@ -17,13 +17,21 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         next = scrub_text(said.text);
         if (next.empty()) return Status::ok();
     } else if (said.state != "cleared") {
+        log_line(head + "command refused by the harness: " + scrub_text(said.text));
         return Status::ok();
     }
-    if (rt.snap.goal == next) return Status::ok();
+    // Stopped by the person, it is cleared before their next prompt: what is said of it until then shows nothing.
+    if (!next.empty() && (rt.snap.stopped_by_person || rt.snap.goal_clear_owed)) {
+        if (std::exchange(rt.snap.goal_clear_owed, true)) return Status::ok();
+        return persist_session(rt.snap);
+    }
+    if (rt.snap.goal == next && rt.snap.goal_next_ms == 0) return Status::ok();
     const std::size_t length = next.empty() ? rt.snap.goal.size() : next.size();
     std::swap(rt.snap.goal, next);
+    const auto was_next = std::exchange(rt.snap.goal_next_ms, 0);      // the harness's own from here on
     if (const Status ps = persist_session(rt.snap); !ps.is_ok()) {
         std::swap(rt.snap.goal, next);
+        rt.snap.goal_next_ms = was_next;
         return ps;
     }
     log_line(head + (rt.snap.goal.empty() ? "stopped, " : "set (the harness holds it), ") + std::to_string(length) + " bytes");
