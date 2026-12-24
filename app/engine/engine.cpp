@@ -8,6 +8,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/pair_link.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
@@ -5999,6 +6000,11 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
     return {};
 }
 
+void UnifiedWindowEngine::link_again() {
+    link_error_.reset();
+    if (win_sync_) win_sync_->on_link_reconnected();
+}
+
 sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (!win_sync_ || awaiting_window_handover_) return sync::Status::ok();
     if (composer_checkpoint_) {
@@ -6006,6 +6012,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
     const auto status = win_sync_->tick();
+    if (!status.is_ok()) link_failed(status.message);
     advance_draft_uploads();
     apply_draft_submission_results();
     checkpoint_composers();
@@ -6244,6 +6251,8 @@ public:
                ch.name == wire_name(sync::kChannelBlob);
     }
 
+    // Bytes of the sync the other child sent. An error is the other child's doing, and ends the link between the two and
+    // nothing else (app/engine/pair_link.h).
     Status accept(const core::interface::Channel& ch) {
         if (ch.op != core::interface::ChannelOp::data || ch.payload.empty()) return Status{};
         if (ch.id != wire_id(ch.name)) return Status{Code::invalid, 0, "L6 sync: wrong channel id"};
@@ -6259,6 +6268,7 @@ public:
         const auto name = wire_name(channel);
         const auto id = wire_id(name);
         if (id == 0) return sync::Status::make(sync::Code::Failed, "L6 sync: unknown channel " + channel);
+        if (!up_) return sync::Status::make(sync::Code::Busy, "L6 sync: the link is down");
         const auto* bytes = static_cast<const std::uint8_t*>(data);
         while (size != 0) {
             const auto n = std::min(size, kChunkBytes);
@@ -6267,6 +6277,7 @@ public:
                 // WindowSync prepares its hello during open(), before AppHost may write channels.
                 before_ready_.push_back(std::move(ch));
             } else if (const Status st = host_.send_channel(conn_, ch); !st.ok()) {
+                core_lost_ = st;
                 return sync::Status::make(sync::Code::Closed, st.what);
             }
             bytes += n;
@@ -6274,6 +6285,26 @@ public:
         }
         return sync::Status::ok();
     }
+
+    // The link is down: nothing is sent, what had come is forgotten, and what comes is dropped by the handler.
+    void down() {
+        up_ = false;
+        incoming_.clear();
+    }
+    void again() {
+        incoming_.clear();
+        up_ = true;
+    }
+    // Says that the link ended, or that there is one again: its own words to the other child, on sync.state's channel.
+    Status say(core::interface::ChannelOp op, const std::string& why = {}) {
+        const auto name = wire_name(sync::kChannelState);
+        return host_.send_channel(conn_, core::interface::Channel{op, wire_id(name), name, why, {}});
+    }
+    static bool about_the_link(const core::interface::Channel& ch) {
+        return ch.name == wire_name(sync::kChannelState) && ch.op != core::interface::ChannelOp::data;
+    }
+    // Core did not take what was sent: it is core that is gone, not the other child, and this one ends.
+    const Status& core_lost() const noexcept { return core_lost_; }
 
     Status flush_startup() {
         for (const auto& ch : before_ready_) {
@@ -6324,12 +6355,21 @@ private:
     const Handle& conn_;
     std::vector<core::interface::Channel> before_ready_;
     std::map<std::string, ReceiveQueue> incoming_;
+    bool up_ = true;
+    Status core_lost_;
 };
 
-Status l6_sync_status(const sync::Status& status) {
-    if (status.is_ok()) return Status{};
-    return Status{status.code == sync::Code::Closed ? Code::closed : Code::invalid, 0,
-                  "L6 sync: " + status.message};
+// Why a link ended, for the log and the other child: one short line, whatever the other end had a hand in.
+std::string link_words(const std::string& why) {
+    std::string line = why.substr(0, 200);
+    for (char& c : line) {
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) c = '?';
+    }
+    return line;
+}
+
+std::int64_t link_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 class L6ServerHandler final : public runtime::AppHandler {
@@ -6339,9 +6379,50 @@ public:
 
     Status start_server(bool recovery) {
         if (Status st = eng_.open(recovery); !st.ok()) return st;
+        return start_link();
+    }
+
+    Status start_link() {
         sync::ServerOptions sync_options;
         sync_options.expose_kind = local_window_record_kind;
+        transport_.again();
+        link_.started(link_now_ms());
         return eng_.start_sync_channel(transport_, std::move(sync_options));
+    }
+
+    // One step of the window's sync. Whatever it cannot take of the window's ends the window's link: never this server,
+    // whose other windows and AIs go on. An error comes back only when the store failed or core is gone.
+    Status step_link() {
+        if (host_.phase() == runtime::AppPhase::ready && link_.due(link_now_ms())) {
+            if (Status st = start_link(); !st.ok()) return end_link(st.what);
+            if (Status st = transport_.say(core::interface::ChannelOp::open); !st.ok()) return st;
+        }
+        if (!link_.up() || !eng_.server_sync()) return Status{};
+        const sync::Status synced = eng_.server_sync()->tick();
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+        if (!transport_.core_lost().ok()) return transport_.core_lost();
+        return synced.is_ok() ? Status{} : end_link(synced.message);
+    }
+
+    Status end_link(const std::string& why) {
+        if (!link_.end(link_now_ms())) return Status{};
+        const std::string words = link_words(why);
+        std::fprintf(stderr, "nexus engine: the window's link ended: %s\n", words.c_str());
+        eng_.stop_sync_channel();
+        transport_.down();
+        return transport_.say(core::interface::ChannelOp::close, words);
+    }
+
+    // What the window says of the link, or of its sync.
+    Status hear_window(const core::interface::Channel& ch) {
+        if (L6SyncTransport::about_the_link(ch)) {
+            if (ch.op == core::interface::ChannelOp::close) return end_link("the window ended it: " + ch.reason);
+            link_.open_heard();
+            return step_link();
+        }
+        if (!link_.up()) return Status{};       // of the link that ended
+        if (Status st = transport_.accept(ch); !st.ok()) return end_link(st.what);
+        return step_link();
     }
 
     Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
@@ -6367,9 +6448,7 @@ public:
         if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
         (void)eng_.tick_bus();
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
-        const Status synced = l6_sync_status(eng_.server_sync()->tick());
-        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
-        return synced;
+        return step_link();
     }
 
     bool has_deferred_replies() const noexcept {
@@ -6393,10 +6472,7 @@ public:
     Status on_channel(const core::interface::Channel& ch) override {
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         if (L6SyncTransport::handles(ch)) {
-            if (Status st = transport_.accept(ch); !st.ok()) return st;
-            const Status synced = l6_sync_status(eng_.server_sync()->tick());
-            if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
-            if (!synced.ok()) return synced;
+            if (Status st = hear_window(ch); !st.ok()) return st;
             (void)eng_.tick_bus();
             return eng_.fail_stop();
         }
@@ -6486,6 +6562,7 @@ private:
     const Handle& conn_;
     UnifiedServerEngine& eng_;
     L6SyncTransport& transport_;
+    PairServerEnd link_;
     std::uint64_t last_gen_ = 0;
     std::shared_ptr<std::deque<core::interface::Channel>> deferred_replies_ =
         std::make_shared<std::deque<core::interface::Channel>>();
@@ -6508,7 +6585,39 @@ public:
 
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
-        return l6_sync_status(win_.tick_window_sync());
+        (void)win_.tick_window_sync();
+        return settle_link();
+    }
+
+    // The window's sync could not take something of the server's, at whichever tick: the link ends, and this window goes
+    // on, showing what it had, until the server makes another. Were this child to exit, core would restart the server.
+    Status settle_link() {
+        const auto why = win_.take_link_error();
+        if (!transport_.core_lost().ok()) return transport_.core_lost();
+        if (!why || !link_.end()) return Status{};
+        const std::string words = link_words(*why);
+        std::fprintf(stderr, "nexus window: the link to the server ended: %s\n", words.c_str());
+        transport_.down();
+        if (Status st = transport_.say(core::interface::ChannelOp::close, words); !st.ok()) return st;
+        return transport_.say(core::interface::ChannelOp::open);
+    }
+
+    Status hear_server(const core::interface::Channel& ch) {
+        if (L6SyncTransport::about_the_link(ch)) {
+            if (ch.op == core::interface::ChannelOp::close) {
+                if (!link_.close_heard()) return Status{};
+                transport_.down();
+                return transport_.say(core::interface::ChannelOp::open);
+            }
+            if (!link_.open_heard()) return Status{};
+            transport_.again();
+            win_.link_again();
+        } else {
+            if (!link_.up()) return Status{};   // of the link that ended
+            if (Status st = transport_.accept(ch); !st.ok()) win_.link_failed(st.what);
+        }
+        (void)win_.tick_window_sync();
+        return settle_link();
     }
 
     Status on_frame_tick(const core::interface::FrameTick& tick) override {
@@ -6525,6 +6634,7 @@ public:
         if (Status rs = win_.render_surface_rgba(
                 surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret,
                 /*follow_active_tab=*/true); !rs.ok()) return rs;
+        if (Status ls = settle_link(); !ls.ok()) return ls;
 
         if (!surface_) surface_ = application::make_surface_bridge();
         std::string error;
@@ -6561,10 +6671,7 @@ public:
     }
 
     Status on_channel(const core::interface::Channel& ch) override {
-        if (L6SyncTransport::handles(ch)) {
-            if (Status st = transport_.accept(ch); !st.ok()) return st;
-            return l6_sync_status(win_.tick_window_sync());
-        }
+        if (L6SyncTransport::handles(ch)) return hear_server(ch);
         if (ch.op != core::interface::ChannelOp::data) return Status{};
         if (ch.name == "echo") {
             core::interface::Channel reply = ch;
@@ -6607,6 +6714,7 @@ private:
     const Handle& conn_;
     UnifiedWindowEngine& win_;
     L6SyncTransport& transport_;
+    PairWindowEnd link_;
     std::unique_ptr<application::SurfaceBridge> surface_;
 #if defined(__APPLE__)
     core::window::TextCaret last_sent_caret_{};

@@ -691,6 +691,12 @@ if(NEXUS_UNIFIED_ENGINE)
                          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_accept_test"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_test.cmake")
         set_tests_properties(app_engine_import_accept_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
+        add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
+        target_link_libraries(app_engine_own_link_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_own_link_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_own_link_test COMMAND app_engine_own_link_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_own_link_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         add_executable(app_engine_surface_test engine/engine_surface_test.cpp)
         target_link_libraries(app_engine_surface_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_surface_test PRIVATE ${app_warnings})
@@ -960,6 +966,9 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME engine_line_buffer_test COMMAND engine_line_buffer_test)
         set_tests_properties(engine_line_buffer_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+        add_executable(app_engine_pair_link_walk tests/pair_link_walk.cpp)
+        target_include_directories(app_engine_pair_link_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_pair_link_walk PRIVATE ${app_warnings})
         add_executable(app_engine_line_buffer_walk tests/engine_line_buffer_walk.cpp)
         target_link_libraries(app_engine_line_buffer_walk PRIVATE nexus_app_engine)
         target_include_directories(app_engine_line_buffer_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -1300,6 +1309,17 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+
+            # The link between core's two children, ended and made again with neither exiting (pair_link.h).
+            engine_tlc(app_engine_tlc_pair_link PairLink PairLink.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_pair_link_no_open PairLink witnesses/WPairLinkNoOpen.cfg invariant PROPERTY Took NODEADLOCK)
+            engine_tlc(app_engine_tlc_pair_link_exits PairLink witnesses/WPairLinkExits.cfg liveness PROPERTY ComesBack NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_pair_link_trace_${seed} PairLinkTrace PairLinkTrace.cfg pass
+                           WALK app_engine_pair_link_walk DATA PairLinkTraceData SEED ${seed} STEPS 300)
+            endforeach()
+            engine_tlc(app_engine_tlc_pair_link_trace_bad PairLinkTrace PairLinkTrace.cfg deadlock
+                       WALK app_engine_pair_link_walk DATA PairLinkTraceData SEED 1 STEPS 300 FAULTY keeps)
 
             # Which jobs that hold a descriptor run and which wait (descriptor_slots.h), and its trace walk.
             engine_tlc(app_engine_tlc_descriptor_slots DescriptorSlots DescriptorSlots.cfg pass NODEADLOCK)

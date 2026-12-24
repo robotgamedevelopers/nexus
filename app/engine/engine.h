@@ -622,6 +622,10 @@ public:
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
 
     sync::Status tick_window_sync();
+    // Whoever runs the link asks after a tick, its own or a frame's, whether the sync could go on with it: why not, once.
+    std::optional<std::string> take_link_error() { return std::exchange(link_error_, std::nullopt); }
+    void link_failed(const std::string& why) { if (!link_error_) link_error_ = why; }
+    void link_again();      // there is a new link: the window's sync says hello on it
     void route_input(const core::interface::Input& input);
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
@@ -706,6 +710,7 @@ private:
     void send_composed_draft(std::uint64_t session_id, TakenDraft taken, const std::string& text);
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    std::optional<std::string> link_error_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
