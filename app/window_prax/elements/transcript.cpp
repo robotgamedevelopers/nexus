@@ -83,6 +83,8 @@ struct Spec {
     std::vector<Element*> children, waiting;
     ScannerBar* bar = nullptr;
     BarPlace bar_place;
+    double flash_peak = 1, flash_seconds = 0;
+    std::vector<std::string> sending;
     JsonValue drawn_with;   // the looks and the column as the game gave them: another look, other heights
 };
 
@@ -227,7 +229,7 @@ public:
         return taken;
     }
     bool wants_frame(double now_s) const override {
-        return drawer_.wants_frame(now_s) || motion_->wants_frame(now_s) || !trail_.ranges.empty() || goal_.wants_frame();
+        return drawer_.wants_frame(now_s) || motion_->wants_frame(now_s) || !trail_.ranges.empty() || goal_.wants_frame() || !flashes_.empty();
     }
 
     // ---- TranscriptColumn ----
@@ -343,6 +345,9 @@ private:
     void draw(Frame& f, PrLayoutNode bubble, const BubbleLook& look, ReplyMessage message, std::optional<std::size_t> entry);
     bool read_waiting(Reader& r, const JsonValue& node, const std::string& where);
     bool read_bar(Reader& r, const JsonValue& node, const std::string& where);
+    bool read_flash(Reader& r, const JsonValue& node, const std::string& where);
+    void take_sent(Frame& f);
+    double flash_of(const Frame& f, std::size_t entry, const std::string& text) const;
     void declare_all(Frame& f, PrLayoutNode column, const std::vector<Element*>& nodes);
     void declare_bar(Frame& f, PrLayoutNode column, bool after);
     void draw_card(Frame& f, PrLayoutNode box, const BubbleLook& look, std::string_view text,
@@ -365,6 +370,15 @@ private:
     Spec spec_, next_;
     std::unique_ptr<TranscriptMotion> motion_ = make_transcript_motion();
     GoalBox goal_;
+    struct Flash {
+        std::string text;
+        std::uint64_t session = 0, generation = 0;
+        std::size_t first = 0;   // the entry it can be, and those after
+        double since = 0;
+    };
+    std::vector<Flash> flashes_;
+    std::vector<std::string> sending_;   // as of the last round
+    std::uint64_t sending_session_ = 0;
     mutable ReplyDrawer drawer_;   // its parses are kept as they are asked for
     BalancedWidths widths_;
     Marks marks_{*this};
@@ -510,7 +524,7 @@ bool Transcript::read(Reader& r, const JsonValue& node, const std::string& where
     if (cards != nullptr && !next_.cards.read(r, *cards, where + ".cards")) return false;
     next_.drawn_with = JsonValue(jl::JsonObject{{"column", column}, {"looks", looks}, {"cards", part(node, "cards")}});
     return motion_->read(r, Reader::field(node, "motion"), where + ".motion") && r.children(node, next_.children, where) &&
-           read_waiting(r, node, where) && read_bar(r, node, where) &&
+           read_waiting(r, node, where) && read_bar(r, node, where) && read_flash(r, node, where) &&
            goal_.read(r, Reader::field(node, "goal"), where + ".goal");
 }
 
@@ -525,6 +539,49 @@ bool Transcript::read_waiting(Reader& r, const JsonValue& node, const std::strin
         next_.waiting.push_back(element);
     }
     return true;
+}
+
+bool Transcript::read_flash(Reader& r, const JsonValue& node, const std::string& where) {
+    const auto* flash = Reader::field(node, "flash");
+    if (flash == nullptr) return true;
+    const std::string at = where + ".flash";
+    if (flash->as_object() == nullptr) return r.fail(at + " is not an object");
+    std::optional<double> peak, seconds;
+    if (!r.number(*flash, "peak", 1, 8, peak, at) || !r.number(*flash, "seconds", 0, 10, seconds, at) ||
+        !Fields{r, *flash, at}.strings("sending", next_.sending)) {
+        return false;
+    }
+    next_.flash_peak = peak.value_or(1.0);
+    next_.flash_seconds = seconds.value_or(0.0);
+    return true;
+}
+
+// The messages sent since the last round, each lit from now. What was on its way when the session came to show is old.
+void Transcript::take_sent(Frame& f) {
+    std::erase_if(flashes_, [&](const Flash& flash) { return f.time_s - flash.since >= spec_.flash_seconds; });
+    const bool same = sending_session_ == spec_.session;
+    if (same && sending_ == spec_.sending) return;
+    if (same && spec_.flash_peak > 1 && spec_.flash_seconds > 0 && !prUiUserPreferences(f.ui).reducedMotion) {
+        auto known = sending_;
+        for (const auto& text : spec_.sending) {
+            if (const auto old = std::find(known.begin(), known.end(), text); old != known.end()) known.erase(old);
+            else flashes_.push_back({text, spec_.session, held_->generation, whole_, f.time_s});
+        }
+    }
+    sending_ = spec_.sending;
+    sending_session_ = spec_.session;
+}
+
+// The light of a message's words where it is an entry: from the peak down to 1, in steps of 1/128 (v1: View::sentFlashes).
+double Transcript::flash_of(const Frame& f, std::size_t entry, const std::string& text) const {
+    double gain = 1;
+    for (const auto& flash : flashes_) {
+        if (flash.session != spec_.session || flash.generation != held_->generation || entry < flash.first || flash.text != text) continue;
+        const double peak = std::clamp(static_cast<double>(prUiDisplay(f.ui).headroom), 1.0, spec_.flash_peak);
+        const double left = std::clamp(1 - (f.time_s - flash.since) / spec_.flash_seconds, 0.0, 1.0);
+        gain = std::round(128 * (1 + (peak - 1) * left * left)) / 128;
+    }
+    return gain;
 }
 
 bool Transcript::read_bar(Reader& r, const JsonValue& node, const std::string& where) {
@@ -817,6 +874,7 @@ std::string Transcript::block_text(const TextBlock& block) const {
 
 void Transcript::declare(Frame& f, PrLayoutNode parent) {
     refresh(f);
+    take_sent(f);
     drawer_.begin(f);
     buttons_.clear();
     const ColumnLook& look = spec_.column;
@@ -1083,15 +1141,19 @@ PrLayoutNode Transcript::declare_item(Frame& f, PrLayoutNode column, std::size_t
         }
         case EntryKind::Person: {
             const auto row = declare_entry_row(f, column, spec_.person, key);
+            const std::string said = declare_sent_pictures(f, drawer_, row, spec_.person, spec_.session, e.text, column_width(f));
+            if (said.empty() && !e.text.empty()) return row;   // its images are all of it
+            const bool whole = said == f.facts().sent_message(spec_.session, e.text);
             const float width =
-                spec_.person.balanced ? widths_.of(f, drawer_, spec_.person, e.text, column_width(f)) : 0.0f;
+                spec_.person.balanced && whole ? widths_.of(f, drawer_, spec_.person, said, column_width(f)) : 0.0f;
             const auto bubble = declare_bubble(f, row, spec_.person, width);
+            const double gain = flashes_.empty() ? 1.0 : flash_of(f, item.first, e.text);
             if (const auto ink = spec_.message_inks.find(e.text); ink != spec_.message_inks.end()) {
                 BubbleLook inked = spec_.person;
                 inked.text.ink = ink->second;
-                draw(f, bubble, inked, {.source = e.text}, std::nullopt);
+                draw(f, bubble, inked, {.source = said, .gain = gain}, std::nullopt);
             } else {
-                draw(f, bubble, spec_.person, {.source = e.text}, std::nullopt);
+                draw(f, bubble, spec_.person, {.source = said, .gain = gain}, std::nullopt);
             }
             return row;
         }

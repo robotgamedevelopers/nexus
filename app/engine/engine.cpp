@@ -1069,6 +1069,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     if (!ais_st.ok()) return Status{Code::invalid, 0, "roster: " + ais_st.message};
     const migration::Status valid_st = migration::validate_v1_registry(reg, "");
     if (!valid_st.ok()) return Status{Code::invalid, 0, "roster: " + valid_st.message};
+    for (const auto& account : reg.accounts) out.account_texts[account.name] = {account.email, account.label};
 
     bool owner_found = false;
     std::string owner;
@@ -1785,6 +1786,7 @@ Status UnifiedServerEngine::open_components(
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
+    account_texts_ = std::move(loaded.account_texts);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -3632,7 +3634,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
             return store::Status::failed("cursor registration failed");
         published_activity_.erase(sid);
     }
-    if (const auto facts = publish_session_facts(*store_, *cursor_, snap, sid); !facts.is_ok()) return facts;
+    if (const auto facts = publish_session_facts(*store_, *cursor_, snap, sid, account_texts_); !facts.is_ok()) return facts;
     sync::SessionActivityInputs activity;
     activity.session_id = sid;
     activity.ai = snap.config.ai_name;

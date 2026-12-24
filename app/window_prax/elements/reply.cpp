@@ -880,6 +880,16 @@ bool draw_picture(Frame& f, PrLayoutNode parent, const PictureLoads::Picture* pi
     return true;
 }
 
+PictureLoads::Handle ReplyDrawer::sent_picture(Frame& f, const std::shared_ptr<const std::string>& bytes) {
+    // One that no frame has drawn for a second is let go: its bytes are the window's to keep.
+    std::erase_if(sent_, [&](const auto& held) { return held.second.drawn + 60 < f.serial; });
+    auto& held = sent_[bytes.get()];
+    if (!held.picture) held = {bytes, loads_.want(bytes, f.images, f.textures), f.serial};
+    held.drawn = f.serial;
+    loads_.poll();
+    return held.picture;
+}
+
 // ---- The drawer -----------------------------------------------------------------------------------------------------
 
 ReplyDrawer::ReplyDrawer() = default;

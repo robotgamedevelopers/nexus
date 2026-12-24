@@ -278,7 +278,7 @@ def bubbles(state, layer = {}, scale = 1):
     out = []
     for name in ["queued", "sending"]:
         for i, text in enumerate(prompt.get(name, [])):
-            out.append({"kind": "bubble", "key": name + "." + str(i), "look": look, "text": text})
+            out.append({"kind": "bubble", "key": name + "." + str(i), "look": look, "text": text, "session": state["session"]["id"]})
     held = prompt.get("held", "")
     if held:
         pending = {

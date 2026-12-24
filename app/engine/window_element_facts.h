@@ -9,6 +9,7 @@
 // To carry a new long datum: a virtual here with an empty default, and its answer in window_facts_reader.cpp.
 #pragma once
 
+#include "app/window/sent_pictures.h"
 #include "app/engine/window_clip.h"
 
 #include <cstddef>
@@ -97,6 +98,14 @@ public:
         (void)session_id; (void)index; (void)read;
         return false;
     }
+    // The image this window sent with a message of `session_id` that names it on `line`: null for none it still holds.
+    // Good until the next input.
+    virtual const window::SentPicture* sent_picture(std::uint64_t session_id, std::string_view line) const {
+        (void)session_id; (void)line;
+        return nullptr;
+    }
+    // How a message sent as `text` reads: an image's path as the name it was sent under. Good while `text` is.
+    virtual std::string_view sent_message(std::uint64_t session_id, const std::string& text) const { (void)session_id; return text; }
 };
 
 // What an element writes itself, on the input that asks for it: what is too long, or comes too often, for the game (a
