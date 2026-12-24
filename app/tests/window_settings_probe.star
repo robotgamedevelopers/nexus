@@ -32,7 +32,7 @@ def _state(selected = "2", platform = "linux", **over):
                    
                     "credits": {"account": "ada@example.com", "resets": _RESETS}},
         "cursor": {"session": "31", "look": "pulse", "agents": 3, "nudges": 1, "others": [{"session": "44", "look": "red", "agents": 0}]},
-        "prompt": {"empty": False, "held": True, "focused": True, "top": 700},
+        "prompt": {"empty": False, "held": "Held.", "focused": True, "top": 700},
         "menu": {"open": "", "sessions": _SESSIONS}, "modal": {"open": ""}, "secrets": {"ask": None},
         "find": {"open": False}, "transcript": {"serial": 1, "session": "31", "what": "", "selected": True}, "terminal": {},
     }

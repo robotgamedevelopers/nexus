@@ -320,7 +320,8 @@ void a_paste_is_a_file_a_quote_or_a_link() {
     r.type(std::string(32 * 1024 - 8, 'y') + "the end");
     r.key(kHome);
     const std::string full = paste("https://example.com/abcdef\n");
-    check(full.size() == 32 * 1024 && full.substr(full.size() - 7) == "the end", "the words at the end stay");
+    check(full.size() == 32 * 1024 && full.substr(full.size() - 7) == "the end",
+          "the words at the end stay: " + std::to_string(full.size()) + " bytes, " + full.substr(0, 12) + "..." + full.substr(full.size() - 12));
     // One too long for what is left is cut, as any text.
     r.layer = "{}";
     r.look();

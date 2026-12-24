@@ -6,7 +6,7 @@ place (policy/rules/client/window.star, src/terminal_undo.h); a shell that ends 
 server's (docs/terminals.md, "nexus 2"), so a tab may also have to say why it shows none.
 """
 
-load("scripts/views/theme.star", "resolve_theme")
+load("scripts/views/theme.star", "drawn_theme")
 
 # v1.0.80's defaults (policy/rules/client/window.star). The layer's terminal_undo_close_seconds and
 # terminal_undo_close_kept override them.
@@ -58,7 +58,7 @@ def problem_line(facts):
 def view(state, layer = {}):
     """Every terminal's node, the selected one shown and the others keeping what they hold; and, where the selected one
     has no shell, the line that says why. [] with no terminal."""
-    resolved = resolve_theme(layer if type(layer) == "dict" else {})
+    resolved = drawn_theme(layer if type(layer) == "dict" else {})
     if not resolved["ok"]:
         fail("the settings layer does not resolve: " + resolved["error"])
     theme = resolved["theme"]

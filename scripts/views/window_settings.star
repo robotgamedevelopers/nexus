@@ -681,19 +681,14 @@ def check_locked(key):
 # not. app_window_settings_test fails when one of these does something, and when any other does nothing.
 NOT_YET = {
     "the composer (piece W3)": [
-        "prompt_selection_shortcuts", "prompt_style.bold", "prompt_style.caret_curve",
-        "prompt_style.caret_fall_ratio", "prompt_style.caret_gap", "prompt_style.caret_hold",
-        "prompt_style.caret_motion", "prompt_style.caret_peak", "prompt_style.caret_seconds", "prompt_style.gap",
-        "prompt_style.max_lines", "prompt_style.radius", "prompt_style.text_peak", "ui_flags.paste_as_quote",
-        "ui_flags.paste_link_plain", "ui_flags.prompt_history_repeat", "ui_keys.cut", "ui_keys.history_next",
+        "prompt_style.gap",
+        "ui_flags.prompt_history_repeat", "ui_keys.history_next",
         "ui_keys.history_previous", "ui_keys.paste", "ui_keys.remove_attachment", "ui_style.action_width",
-        "ui_style.attachment_stamp_size", "ui_style.attachment_stamp_stack", "ui_style.bold_weight",
-        "ui_style.caret_floor", "ui_style.focused_outline_inset", "ui_style.focused_outline_width",
-        "ui_style.insertion_caret_min_width", "ui_style.insertion_caret_width", "ui_style.pending_dash_gap",
-        "ui_style.pending_dash_length", "ui_style.selection_opacity", "ui_style.selection_pulse_amplitude",
+        "ui_style.attachment_stamp_size", "ui_style.attachment_stamp_stack",
+        "ui_style.focused_outline_inset", "ui_style.focused_outline_width",
         "ui_text.attachment_failed", "ui_text.attachment_more", "ui_text.clipboard_empty",
         "ui_text.clipboard_failed", "ui_text.clipboard_file_failed", "ui_text.clipboard_image_failed",
-        "ui_text.clipboard_size", "ui_text.cut_prompt", "ui_text.prompt_failure", "ui_text.prompt_limit",
+        "ui_text.clipboard_size", "ui_text.prompt_failure", "ui_text.prompt_limit",
     ],
     "the knight rider bar, which stands with the composer (W4, W3)": [
         "ui_style.cursor_busy_dim_chroma", "ui_style.cursor_busy_dim_hue", "ui_style.cursor_busy_dim_lightness",
@@ -711,7 +706,6 @@ NOT_YET = {
         "message_card.side_extension", "message_card.unselected_weight", "message_card.vertical_extension",
         "message_card.visible_rows", "modals.logout", "modals.server", "modals.vault", "sign_in_on_select",
         "ui_flags.archive_clean_session_without_asking", "ui_flags.selector_wrap",
-       
         "ui_style.account_row_extra_height", "ui_style.dialog_inset", "ui_style.selector_padding_lines",
         "ui_text.account_switch_pending", "ui_text.account_title", "ui_text.cancel", "ui_text.change_server",
         "ui_text.connect_choose_account", "ui_text.connect_sign_out", "ui_text.effort_item",
@@ -738,21 +732,20 @@ NOT_YET = {
         "ui_text.notification_question_title", "ui_text.quit_unsupported", "ui_text.restart_unsupported",
     ],
     "the transcript's goal, flash and offline state (W1b)": [
-        "output_selection_keys", "ui_colors.connecting_ink", "ui_style.connecting_text_size",
-        "ui_text.close_needs_ai", "ui_text.connecting_label", "ui_text.help_failed",
+        "output_selection_keys",
+        "ui_text.close_needs_ai", "ui_text.help_failed",
         "ui_text.help_missing", "ui_text.image_copy_failed", "ui_text.session_new_prompt",
         "ui_text.stop_needs_ai",
     ],
     "dashboards (W9)": [
-       
         "ui_text.dashboard_unavailable",
     ],
     "terminals and registered tabs (W10)": [
-        "tab_types", "terminal_undo_close_kept", "terminal_undo_close_seconds", "ui_style.terminal_size",
+        "tab_types", "terminal_undo_close_kept", "terminal_undo_close_seconds",
         "ui_text.renderer_unavailable", "ui_text.service_required",
     ],
     "the window's size, its text scale and its recorder (P1)": [
-        "ui_flags.performance_recording", "ui_style.default_zoom_desktop", "ui_style.sessions_kept_per_tab",
+        "ui_flags.performance_recording", "ui_style.sessions_kept_per_tab",
         "ui_style.window_height", "ui_style.window_width", "ui_style.zoom_max",
     ],
     "phones and tablets, which v2 has no window for (roadmap row 4.20), and the lock's time, which v1 read on a phone alone": [
