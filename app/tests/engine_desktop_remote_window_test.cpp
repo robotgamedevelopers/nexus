@@ -578,8 +578,8 @@ void bad_words(const char* repo_root) {
     server.words = "connexion refus\xE9" "e " + std::string(299, 'x') + "\xC3\xA9\n";
     const auto link = link_to(server);
     require(within(5000, [&] { return !link->standing()->problem.empty(); }), "ssh failed");
-    starlark::CapabilityHost capabilities;
-    starlark::StarlarkHost game{capabilities};
+    nexus::starlark::CapabilityHost capabilities;
+    nexus::starlark::StarlarkHost game{capabilities};
     require(game.load_game_tree(repo_root).ok, "the game");
     window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
     engine::WindowStateInput state{shell};
