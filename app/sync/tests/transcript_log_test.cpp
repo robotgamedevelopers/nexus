@@ -77,6 +77,8 @@ bool same_entries(const std::vector<Entry>& a, const std::vector<Entry>& b) {
     for (std::size_t i = 0; i < a.size(); ++i) {
         if (a[i].entry_seq != b[i].entry_seq || a[i].turn_id != b[i].turn_id || a[i].kind != b[i].kind ||
             a[i].sealed != b[i].sealed || a[i].continues != b[i].continues || a[i].peer != b[i].peer ||
+            a[i].answer != b[i].answer || a[i].compaction != b[i].compaction ||
+            a[i].detail_start != b[i].detail_start || a[i].account_email_end != b[i].account_email_end ||
             a[i].text != b[i].text) {
             return false;
         }
@@ -547,7 +549,81 @@ void test_view_change_moves_the_head() {
 
 }  // namespace
 
+// Every kind and mark of v1's SessionEntry crosses the store and the link as it was; a mark past the text is refused.
+void test_kinds_and_marks_reach_the_window() {
+    store_ns::MemFs fs;
+    auto store = open_store(fs, "marks");
+    sync_ns::TranscriptLog log;
+    std::vector<Entry> entries{make(1, Kind::Person, "go"), make(1, Kind::Tool, "Bash: ls"),
+                               make(1, Kind::Bus, "nexus/rowan\nhello\n\nhi"), make(1, Kind::CommandNotice, "Plain.\n\nwhy"),
+                               make(1, Kind::CommandNotice, "Context compacted."),
+                               make(1, Kind::CommandNotice, "Switched to pat@example.org (work)")};
+    entries[3].detail_start = 8;
+    entries[3].answer = true;
+    entries[4].compaction = true;
+    entries[5].account_email_end = 27;
+    const auto in = input_of(3, entries);
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    sync_ns::MemoryChannelPair pair;
+    sync_ns::ServerSync srv(*store, pair.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(pair.window_side());
+    pump(srv, win);
+    std::uint64_t open = 9;
+    std::vector<Entry> got;
+    CHECK(sync_ns::read_session_transcript(win, 3, open, got));
+    CHECK(same_entries(got, whole_of(in)));
+    // A mark alone that changes rewrites its entry.
+    auto next = in;
+    next.transcript_entries[1].text = "Bash: ls";
+    next.transcript_entries[3].answer = false;
+    CHECK(sync_ns::publish_session_projection(*store, next, nullptr, &log).is_ok());
+    CHECK(count_kind(last_tx(*store), sync_ns::kKindSessionTranscriptEntry, store_ns::HistoryOp::Put) == 1);
+
+    Entry bad = entries[3];
+    bad.entry_seq = 4;
+    std::uint64_t sid = 0;
+    Entry out;
+    CHECK(sync_ns::decode_transcript_entry(sync_ns::encode_transcript_entry(3, bad, false), sid, out));
+    CHECK(out.detail_start == 8);
+    bad.detail_start = static_cast<std::uint32_t>(bad.text.size() + 1);
+    CHECK(!sync_ns::decode_transcript_entry(sync_ns::encode_transcript_entry(3, bad, false), sid, out));
+}
+
+// Which entries each view shows (v1 src/peer_talk.cpp peerShown and window.star's hide kinds).
+void test_views_of_tools_and_bus_messages() {
+    const auto shown = [](View view, const std::vector<Entry>& entries, std::uint64_t open) {
+        std::string out;
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const Entry* next = i + 1 < entries.size() ? &entries[i + 1] : nullptr;
+            out += sync_ns::transcript_visible_in(view, entries[i],
+                                                  sync_ns::fold_shows_peer_reply(entries[i], next, open)) ? 'x' : '.';
+        }
+        return out;
+    };
+    const std::vector<Entry> peer{make(1, Kind::Bus, "nexus/a\nq", true), make(1, Kind::Tool, "Read: a", true),
+                                  make(1, Kind::Ai, "Shall I?", true)};
+    CHECK(shown(View::Full, peer, 0) == "xxx");
+    CHECK(shown(View::HideBus, peer, 0) == ".xx");
+    CHECK(shown(View::FoldPeers, peer, 0) == "..x");
+    CHECK(shown(View::FoldPeers, peer, 1) == "...");   // its turn is not over
+    auto more = peer;
+    more.push_back(make(1, Kind::Tool, "Read: b", true));
+    CHECK(shown(View::FoldPeers, more, 0) == "....");  // the turn went on: the question did not end it
+    more = peer;
+    more.push_back(make(1, Kind::Bus, "nexus/b\nz", true));
+    CHECK(shown(View::FoldPeers, more, 1) == "..x.");  // another message came after it
+    more = peer;
+    more.push_back(make(1, Kind::Ai, "On it."));
+    CHECK(shown(View::FoldPeers, more, 1) == "..xx");  // the person wrote into the turn
+    // The person's own turn: its tool line is the window's to hide, a message steered into it is not sent.
+    const std::vector<Entry> own{make(2, Kind::Person, "go"), make(2, Kind::Tool, "Read: a"), make(2, Kind::Bus, "x\ny")};
+    CHECK(shown(View::HideBus, own, 2) == "xx." && shown(View::FoldPeers, own, 2) == "xx.");
+}
+
 int main() {
+    test_kinds_and_marks_reach_the_window();
+    test_views_of_tools_and_bus_messages();
     test_append_writes_one_entry_and_the_head();
     test_earlier_change_rewrites_that_position_only();
     test_session_keys_do_not_overlap();
