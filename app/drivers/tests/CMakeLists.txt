@@ -150,6 +150,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_owed_work COMMAND app_drivers_owed_work_test)
     set_tests_properties(app_drivers_owed_work PROPERTIES LABELS unit TIMEOUT 60)
 
+    # A session that breaks while the server runs carries on by itself (recovery.h).
+    add_executable(app_drivers_recovery_test recovery_test.cpp)
+    target_link_libraries(app_drivers_recovery_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_recovery_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_recovery COMMAND app_drivers_recovery_test)
+    set_tests_properties(app_drivers_recovery PROPERTIES LABELS unit TIMEOUT 60)
+
     # Both halves of a POSIX spawn's process-group handshake (process_group.h), with stand-ins for setpgid.
     add_executable(app_drivers_process_group_test process_group_test.cpp)
     target_link_libraries(app_drivers_process_group_test PRIVATE nexus_app_drivers_base)

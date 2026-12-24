@@ -35,8 +35,8 @@ bool DriverSessionManager::recovery_can_run(const Runtime& rt, std::uint64_t now
     return s.open_turn == 0 && !rt.closing_since_ms && rt.codex_boot == Runtime::CodexBoot::Ready &&
            !rt.codex_boot_reaping && !rt.restart && !rt.start_owed && !s.starts_held && !s.sign_in_held &&
            !s.await_person && !s.stopped_by_person && !old_driver_ending(s.config.session_id) &&
-           session_is_live(s.config.session_id) && !(ai_stopped_ && ai_stopped_(s.config.ai_name)) &&
-           s.credits.can_auto_send(now_ms, s.config.harness, s.config.account_has_fallback);
+           s.credits.can_auto_send(now_ms, s.config.harness, s.config.account_has_fallback) &&
+           session_is_live(s.config.session_id) && !(ai_stopped_ && ai_stopped_(s.config.ai_name));
 }
 
 Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, bool& poll_over) {

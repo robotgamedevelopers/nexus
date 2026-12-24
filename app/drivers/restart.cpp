@@ -136,13 +136,10 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
     // A stopped AI stays stopped: the person's prompt goes first there and what is left follows it. After the last failed
     // start the next prompt tries again.
     if (rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.starts_held ||
-        (rt.snap.stopped_by_person && !faults_.owed_starts_stopped) || !session_is_live(session_id)) {
+        (rt.snap.stopped_by_person && !faults_.owed_starts_stopped)) {
         rt.work_owed = false;
         return Status::ok();
     }
-    // The stop is the AI's (v1 Supervisor::stoppedNow): a server that ended while it was being given to each tab left
-    // one that does not know of it.
-    if (ai_stopped_ && ai_stopped_(rt.snap.config.ai_name)) return Status::ok();
     // Still owed, and started once this ends: a sign-in, the person's prompt after a /restart, or a credits hold. That
     // one keeps the person's queued prompts too, as v1's held start does (supervisor.cpp:201-215, 2173): only a prompt
     // they give now is the check.
@@ -152,6 +149,13 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();
     }
+    // The bus's answers, asked last: a closed tab is owed nothing, and the stop is the AI's (v1 Supervisor::stoppedNow),
+    // so a server that ended while it was being given to each tab left one that does not know of it.
+    if (!session_is_live(session_id)) {
+        rt.work_owed = false;
+        return Status::ok();
+    }
+    if (ai_stopped_ && ai_stopped_(rt.snap.config.ai_name)) return Status::ok();
     // Down because the server went, not because this driver failed: a start that fails is counted, and tried again by the
     // next poll until kMaxFailedStarts.
     rt.snap.driver_down = false;

@@ -1535,7 +1535,8 @@ void test_one_turn_child_separation_and_ended_work_return() {
     CHECK(open_test_mgr(*store2, host2, "guid-a", "/srv", mgr2).is_ok());
     const auto* snap = mgr2->session("42");
     CHECK(snap != nullptr);
-    CHECK(snap->open_turn == 0 && snap->driver_down && snap->return_owed >= 1);
+    // Not down: what was cut goes on by itself (owed_work_test.cpp), as every session of v1's next server.
+    CHECK(snap->open_turn == 0 && !snap->driver_down && snap->return_owed >= 1);
 
     // Background child_agents between turns leave open_turn == 0 (`turn_open` separate from `child_count`).
     CHECK(mgr2->admin_start("42", true, 1000).is_ok()); // Auto-dispatches queued "second" with RETURNED notice!
@@ -5729,8 +5730,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr_reloaded->session("h3-q")->next_turn == 2);
         CHECK(mgr_reloaded->session("h3-q")->transcript.size() == 1);
         CHECK(mgr_reloaded->session("h3-q")->return_owed == 1);
-        // driver_down here comes from restart recovery (the stored open turn), not a quarantine.
-        CHECK(mgr_reloaded->session("h3-q")->driver_down);
+        // Neither a restart nor a quarantine leaves it down.
+        CHECK(!mgr_reloaded->session("h3-q")->driver_down);
 
         // (b) The open's commit fails: nothing is written to the driver, which keeps running with no turn open, and
         //     reload from store has no phantom open turn (driver_down=true there from durable_live, EndedWork).
@@ -5867,7 +5868,8 @@ struct Rig {
         CHECK(reloaded->session("s") != nullptr);
         std::deque<std::string> texts;
         // Less the reopened manager's own word to go on, for a turn the store has open.
-        for (const auto& q : reloaded->session("s")->queue) if (!q.is_wake) texts.push_back(q.text);
+        for (const auto& q : reloaded->session("s")->queue)
+            if (!texts.empty() || !q.is_wake || q.text != "The session was interrupted. Please continue") texts.push_back(q.text);
         return texts;
     }
 };
@@ -8531,7 +8533,7 @@ void test_swap_validates_session_identity_and_launch_settings() {
     CHECK(mgr->corrupt_sessions().size() == 1 && mgr->corrupt_sessions().front().key == "foreign");
     for (const std::string id : {"thread", "limit", "model"}) {
         const auto* cut = mgr->session(id);
-        CHECK(cut && cut->driver_down && !cut->driver_alive && !cut->durable_live);
+        CHECK(cut && !cut->driver_down && !cut->driver_alive && !cut->durable_live);
         CHECK(mgr->driver_pid(id) == -1 && cut->open_turn == 0 && cut->return_owed == 1);
         CHECK(!cut->mcp_wait_active && cut->mcp_wait_nonce.empty() && cut->mcp_wait_tool.empty());
     }
@@ -8620,7 +8622,7 @@ void test_swap_recovers_lost_or_refused_driver() {
         CHECK(mgr->driver_pid(cfg.session_id) == -1);
         const auto* snap = mgr->session(cfg.session_id);
         CHECK(snap != nullptr);
-        CHECK(snap->open_turn == 0 && snap->driver_down && !snap->durable_live);
+        CHECK(snap->open_turn == 0 && !snap->driver_down && !snap->durable_live);
         // The cut turn is told to go on, once, ahead of what waits.
         CHECK(snap->return_owed == 1 && snap->queue.size() == 2 && snap->queue.front().is_wake);
         CHECK(snap->queue.back().text == "queued work" && writes.empty());
