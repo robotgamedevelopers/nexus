@@ -144,7 +144,7 @@ void test_kept_with_the_session() {
     mgr.reset();
     open();
     CHECK(goal() == "ship it");
-    CHECK(mgr->admin_start("1", true, 6).is_ok());
+    CHECK(mgr->start_driver("1").is_ok());
     tell("cleared", "");
     CHECK(goal().empty());
     tell("set", "again");

@@ -106,7 +106,7 @@ private:
         up_ = false;
     }
     void attach() {
-        need((opened_ ? mgr_->admin_start("7", true, ++now_) : mgr_->start_driver("7")).is_ok(), "start");
+        need(mgr_->start_driver("7").is_ok(), "start");
         opened_ = true;
         for (int i = 0; i < 4; ++i) poll();
         need(!question_.empty(), "a driver that attaches asks for the thread's goal");
