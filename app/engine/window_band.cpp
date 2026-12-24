@@ -157,11 +157,11 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     case InputKind::focus:
         // The window lost the focus: a press the painter held is cancelled (a drag goes back), its hover leaves, and
         // the shell hears of it too (engine.cpp route_input).
-        if (!input.focused) (void)painter.cancel(now_sec);
+        if (!input.focused) (void)painter.cancel(now_sec, false);
         return false;
     case InputKind::key_down:
         // Escape during a drag in the band cancels the drag (the kit's own rule) and goes no further.
-        return is_escape(input) && painter.cancel(now_sec);
+        return is_escape(input) && painter.cancel(now_sec, false);
     case InputKind::key_up:
     case InputKind::text:
     case InputKind::scroll:
@@ -173,7 +173,7 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     // Read live, not from the last frame: a menu, popup, question or dialog opened since, or the lock, takes the
     // header's input away (the painter lets go of a press it held). The shell takes the event from here.
     if (!shell.tab_header_input_clear()) {
-        (void)painter.cancel(now_sec);
+        (void)painter.cancel(now_sec, true);
         return false;
     }
     event.x = input.x;
@@ -182,11 +182,14 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     if (!painter.pointer(event, now_sec, result)) return false;
     // The painter's input is the window's activity, through the lock as a click's is (window_shell.cpp click): a lock
     // that refuses it (idle too long) takes nothing the painter chose, and a press asks to unlock.
-    if (!shell.header_input(now_sec, event.kind == WindowPointer::Kind::Down)) {
-        (void)painter.cancel(now_sec);
+    if (!shell.header_input(now_sec, event.kind == WindowPointer::Kind::Down
+                                         ? window::WindowShell::HeaderInput::Press
+                                         : window::WindowShell::HeaderInput::Passing)) {
+        (void)painter.cancel(now_sec, false);
         return true;
     }
-    if (result.moved_tab) (void)apply_move(shell, result);
+    // The kit selects the tab it dropped with the move, in one event: a move refused selects nothing either.
+    if (result.moved_tab && !apply_move(shell, result)) return true;
     if (result.chosen_tab) {
         const std::uint64_t id = tab_id_of(*result.chosen_tab);
         if (id != 0) (void)shell.select_tab(id, now_sec);
@@ -203,6 +206,14 @@ bool route_window_band_key(WindowPainter& painter, window::WindowShell& shell, c
     if (input.kind != InputKind::key_down && input.kind != InputKind::text) return false;
     // As the pointer: read live, a menu, popup, question or dialog open takes the strip's keys.
     if (!shell.tab_header_input_clear()) return false;
+    // An AI's tab has a prompt and a terminal's a shell, which hold the keyboard whatever was clicked (v1.0.80
+    // src/view.cpp: the prompt takes the focus back every round): Left and Right are the caret's there. Only a
+    // dashboard's tab, with neither, leaves it to the strip.
+    if (const auto* active = shell.tab_strip().active_tab();
+        active == nullptr || active->group != window::TabGroup::Dashboard) {
+        painter.blur();
+        return false;
+    }
     WindowKey key;
     key.repeated = input.repeated;
     // The keys a strip's tabs move with, unmodified (caps lock aside): X11 keysyms on Linux, AppKit's function-key
@@ -227,7 +238,7 @@ bool route_window_band_key(WindowPainter& painter, window::WindowShell& shell, c
     WindowPointerResult result;
     if (!painter.key(key, now_sec, result)) return false;
     // A key the strip takes is the window's activity, through the lock as the pointer's is.
-    if (!shell.header_input(now_sec, false)) return true;
+    if (!shell.header_input(now_sec, window::WindowShell::HeaderInput::Key)) return true;
     if (result.chosen_tab) {
         std::uint64_t id = 0;
         const auto* end = result.chosen_tab->data() + result.chosen_tab->size();
