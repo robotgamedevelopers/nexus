@@ -50,7 +50,8 @@ public:
     // `room`: where a large answer waits its turn to be parsed.
     DiscordClient(TlsBackend& backend, SecretSource* secrets, ClockMsFn clock, AnswerRoom* room = nullptr)
         : backend_(backend), secrets_(secrets), clock_(std::move(clock)), room_(room) {}
-    DiscordAnswer run(const DiscordAccount& account, const DiscordRequest& req, const std::atomic<bool>& cancel) const;
+    DiscordAnswer run(const DiscordAccount& account, const DiscordRequest& req, const std::atomic<bool>& cancel,
+                      engine::JobPause* pause = nullptr) const;
 
 private:
     TlsBackend& backend_;

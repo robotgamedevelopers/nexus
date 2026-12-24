@@ -16,14 +16,13 @@
 
 #include "app/broker/json.h"
 #include "app/outbound/answer_room.h"
+#include "app/outbound/discord.h"
 #include "app/outbound/mail.h"
-#include "app/outbound/mime.h"
 #include "app/outbound/text.h"
 #include "check.h"
 #include "fake_tls.h"
 
 namespace ob = nexus::app::outbound;
-namespace mime = nexus::app::outbound::mime;
 
 namespace {
 std::atomic<std::size_t> g_live{0}, g_most{0};
@@ -89,28 +88,11 @@ std::vector<std::pair<const char*, std::string>> costly_mails(std::size_t n) {
         {"empty parts", multi + repeat("--b\n", n)},
         {"small parts", multi + repeat("--b\n\nx\n", n)},
         {"named parts", multi + repeat("--b\nContent-Type:a;name=b\n\n", n)},
+        {"small parts of no known charset", multi + repeat("--b\nContent-Type:;charset=x\n\ny\n", n)},
+        {"one header of no characters", "Subject: " + std::string(n, '\xFF') + "\r\n\r\nbody"},
         {"two halves", multi + "--b\n\n" + std::string(n / 2, '\xFF') + "\n--b\nContent-Type: text/html\n\n" +
                            std::string(n / 2, '\xFF') + "\n--b--\n"},
     };
-}
-
-// What reading a mail takes is within what the room is asked for. Catches a copy more of the text, or a list of small
-// things (headers, parts) many times the mail's size.
-void test_mail_costs() {
-    constexpr std::size_t kSize = 2 * kMiB;
-    for (const auto& [name, raw] : costly_mails(kSize)) {
-        std::string literal = raw;  // the session's own copy, counted in the cost
-        std::size_t shown = 0;
-        const std::size_t most = most_during([&] {
-            const mime::Message m = mime::parse(literal);
-            const mime::Body b = mime::extract_body(m);
-            shown = b.text.size() + b.attachments.size();
-        });
-        const std::size_t cost = most + literal.size();
-        CHECK_MSG(cost <= ob::kMailCostPerByte * raw.size(),
-                  std::string(name) + ": " + std::to_string(cost / (raw.size() / 100)) + "% of its size");
-        CHECK(shown > 0 || std::string(name) == "headers" || std::string(name) == "empty parts");
-    }
 }
 
 // The same for a JSON answer.
@@ -180,19 +162,87 @@ public:
     }
 };
 
-// Many reads of one costly mail at once: every one is answered, and all of them together take the room and a little for
-// each, not each its own cost. Catches a read that does not ask, one refused, and room never given back.
+std::string literal(const std::string& bytes) { return "{" + std::to_string(bytes.size()) + "}\r\n" + bytes; }
+
+const std::string kLogin = "* OK ready\r\nA1 OK LOGIN\r\nA2 OK EXAMINE\r\n";
+
+// The server's answers to a read by a client with a room: the size, then the mail.
+std::string read_answers(const std::string& mail) {
+    return kLogin + "* 1 FETCH (UID 5 RFC822.SIZE " + std::to_string(mail.size()) + ")\r\nA3 OK\r\n* 1 FETCH (UID 5 FLAGS () RFC822 " +
+           literal(mail) + ")\r\nA4 OK\r\n";
+}
+
+ob::MailAccount account(const std::string& ai) {
+    ob::MailAccount a;
+    a.seat = ai;
+    a.address = ai + "@mail.example";
+    a.host = "mail.example";
+    a.secret_name = "MOX_X";
+    a.imap_port = 993;
+    a.smtp_port = 465;
+    return a;
+}
+
+ob::MailRequest request(const std::string& action) {
+    ob::MailRequest r;
+    r.action = action;
+    if (action != "list") r.uid = "5";
+    if (action == "reply") r.body = "yes";
+    return r;
+}
+
+ob::MailEnv env_with(ob::AnswerRoom* room) {
+    ob::MailEnv env{[] { return std::int64_t{0}; }, [] { return std::string("t"); }};
+    env.room = room;
+    return env;
+}
+
+// What a whole read, list or reply takes, over mails made to cost the most, is within what the room is asked for. Catches
+// a copy more of the text, a list of small things (headers, parts, addresses) many times the mail's size, and what is
+// still kept after the room was given back. A reply's sending finds the IMAP server's words and fails: it is built by then.
+void test_mail_costs() {
+    constexpr std::size_t kSize = 2 * kMiB;
+    constexpr std::size_t kSession = kMiB / 4;  // the connection's buffers, and what a small answer costs
+    OnePassword password;
+    const std::atomic<bool> cancel{false};
+    const auto cost_of = [&](const std::string& what, const std::string& answers, std::size_t bytes, std::size_t each) {
+        SharedAnswer server(answers);
+        ob::AnswerRoom room(1024 * kMiB);
+        const ob::MailClient client(server, &password, [] { return std::uint64_t{0}; }, env_with(&room));
+        const std::string action = what.substr(0, what.find(' '));
+        const std::size_t most = most_during([&] { (void)client.run("emma", account("emma"), request(action), cancel); });
+        CHECK_MSG(most <= each * bytes + kSession, what + ": " + std::to_string(most / (bytes / 100)) + "% of its size");
+        CHECK_MSG(room.most_held() >= each * bytes, what + " asked for " + std::to_string(room.most_held()));
+        CHECK(room.held() == 0);
+    };
+    for (const auto& [name, raw] : costly_mails(kSize)) cost_of("read " + std::string(name), read_answers(raw), raw.size(), ob::kMailCostPerByte);
+    const std::string big(kSize, '\xFF');
+    for (const std::string& header :
+         {"From: a@b.c\r\nReferences: " + big, "From: a@b.c\r\nSubject: " + big, "Reply-To: " + repeat("a@b.c,", kSize),
+          "From: a@b.c\r\nReferences: " + repeat("<a@b> ", kSize)}) {
+        const std::string raw = header + "\r\n\r\n";
+        cost_of("reply " + header.substr(0, 30), kLogin + "* 1 FETCH (UID 5 RFC822.HEADER " + literal(raw) + ")\r\nA3 OK\r\n",
+                raw.size(), ob::kReplyCostPerByte);
+    }
+    // A list of many: each header's room is for one at a time, and what is kept of all is what the answer can show.
+    std::string answers = kLogin + "* SEARCH 1 2 3 4 5 6 7 8\r\nA3 OK\r\n";
+    const std::string raw = "From: a@b.c\r\nSubject: " + big + "\r\n\r\n";
+    for (int i = 0; i < 8; ++i) answers += "* 1 FETCH (FLAGS () RFC822.HEADER " + literal(raw) + ")\r\nA" + std::to_string(4 + i) + " OK\r\n";
+    cost_of("list", answers, raw.size(), ob::kMailCostPerByte);
+}
+
+// Many reads of one costly mail at once: every one is answered, though most wait longer than a call may take, and all of
+// them together take the room and a little for each, not each its own cost. Catches a read that does not ask, one
+// refused or timed out for waiting, and room never given back.
 void test_many_reads() {
     constexpr int kReads = 128;
     constexpr std::size_t kMail = 2 * kMiB, kRoom = 64 * kMiB;
     const std::string mail = "Subject: big\r\n\r\n" + std::string(kMail, '\xFF');
-    SharedAnswer server("* OK ready\r\nA1 OK LOGIN\r\nA2 OK EXAMINE\r\n* 1 FETCH (UID 5 FLAGS () RFC822 {" +
-                        std::to_string(mail.size()) + "}\r\n" + mail + ")\r\nA3 OK\r\n");
+    SharedAnswer server(read_answers(mail));
     OnePassword password;
     ob::AnswerRoom room(kRoom);
-    ob::MailEnv env{[] { return std::int64_t{0}; }, [] { return std::string("t"); }};
-    env.room = &room;
-    const ob::MailClient client(server, &password, [] { return std::uint64_t{0}; }, env);
+    std::atomic<std::uint64_t> clock{0};  // every look at it is 2 ms later
+    const ob::MailClient client(server, &password, [&] { return clock += 2; }, env_with(&room));
     const std::atomic<bool> cancel{false};
     std::atomic<int> answered{0};
     std::vector<std::thread> threads;
@@ -200,26 +250,48 @@ void test_many_reads() {
     const std::size_t most = most_during([&] {
         for (int i = 0; i < kReads; ++i) {
             threads.emplace_back([&, i] {
-                ob::MailAccount account;
-                account.seat = i % 8 == 0 ? "ada" : "emma";
-                account.address = account.seat + "@mail.example";
-                account.host = "mail.example";
-                account.secret_name = "MOX_X";
-                account.imap_port = 993;
-                account.smtp_port = 465;
-                ob::MailRequest req;
-                req.action = "read";
-                req.uid = "5";
-                const ob::MailAnswer a = client.run(account.seat, account, req, cancel);
+                const std::string ai = i % 8 == 0 ? "ada" : "emma";
+                const ob::MailAnswer a = client.run(ai, account(ai), request("read"), cancel);
                 if (a.outcome == ob::Outcome::ok && a.text.find("Subject: big") != std::string::npos) ++answered;
             });
         }
         for (std::thread& t : threads) t.join();
     });
     CHECK_MSG(answered == kReads, std::to_string(answered));
+    CHECK(clock > ob::kMailTimeoutMs);  // else no read could have run out of time
     CHECK_MSG(most <= kRoom + kReads * ob::kSmallAnswerCost, std::to_string(most / kMiB) + " MiB at once");
-    CHECK(room.most_held() <= kRoom && room.most_held() >= 2 * ob::kMailCostPerByte * kMail);
-    CHECK(room.held() == 0);
+    CHECK(room.most_held() <= kRoom && room.held() == 0);
+}
+
+// A message Discord has taken is told as sent, however long its answer waits to be read. Catches one told as timed out,
+// which an AI would send again.
+void test_sent_is_sent() {
+    fake::Backend backend;
+    backend.script.responses = {fake::ok_response(R"({"id":"7","bot":true})"),
+                                fake::ok_response(R"({"id":"41","content":")" + std::string(4000, 'x') + "\"}")};
+    fake::Secrets token;
+    token.name = "DISCORD_EMMA";
+    token.value = kPassword;
+    ob::AnswerRoom room(kMiB);
+    ob::AnswerRoom::Hold others;
+    CHECK(room.take(others, "ada", 2 * kMiB, 1, [] { return false; }));
+    std::atomic<std::uint64_t> clock{0};
+    const ob::DiscordClient client(backend, &token, [&] { return clock.load(); }, &room);
+    ob::DiscordAccount bot;
+    bot.seat = "emma";
+    bot.secret_name = "DISCORD_EMMA";
+    ob::DiscordRequest send;
+    send.action = "send";
+    send.channel_id = "21";
+    send.text = "hello";
+    const std::atomic<bool> cancel{false};
+    ob::DiscordAnswer answer;
+    std::thread caller([&] { answer = client.run(bot, send, cancel); });
+    while (!room.waiting()) std::this_thread::yield();
+    clock = 10 * ob::kDiscordTimeoutMs;
+    others.give_back();
+    caller.join();
+    CHECK_MSG(answer.text == "Sent message 41 to channel 21.", answer.text + answer.error);
 }
 
 // Waiting: one that is cancelled or out of time leaves, one larger than the room is read alone, small ones do not ask.
@@ -248,5 +320,6 @@ int main() {
     test_json_costs();
     test_waiting();
     test_many_reads();
+    test_sent_is_sent();
     return check::finish("answer_room_test");
 }

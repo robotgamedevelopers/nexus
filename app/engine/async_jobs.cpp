@@ -444,6 +444,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
             spec.deadline_ms > spec.started_at_ms ? spec.deadline_ms - spec.started_at_ms : 0;
         rec->deadline_ms = 0;
     }
+    rec->pause = std::move(spec.pause);
     rec->on_cancel = std::move(spec.on_cancel);
     rec->on_reply = std::move(spec.on_reply);
     rec->make_timeout_reply = std::move(spec.make_timeout_reply);
@@ -783,7 +784,8 @@ std::size_t AsyncJobCoordinator::check_deadlines(std::uint64_t now_ms) {
                     if (rec->deadline_ms == 0) rec->deadline_ms = 1;
                 }
             }
-            if (rec->state == AsyncJobState::running && rec->deadline_ms > 0 && now_ms >= rec->deadline_ms) {
+            if (rec->state == AsyncJobState::running && rec->deadline_ms > 0 &&
+                (rec->pause ? rec->pause->passed(rec->deadline_ms, now_ms) : now_ms >= rec->deadline_ms)) {
                 rec->state = AsyncJobState::timed_out;
                 rec->cancel_requested.store(true, std::memory_order_release);
                 rec->group_alive = false;

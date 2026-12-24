@@ -1,10 +1,12 @@
 // nexus application: the memory the answers of outbound calls may take, all calls together. v1 read each answer in a
 // process of its own; v2 reads them in the server, where hundreds of `read` calls on one large mail would take all of
 // it. A call asks for room before it reads or parses a large answer, waits its turn when there is none, and is never
-// refused: an answer larger than the whole room is read alone. The AIs take turns, the one that holds the least first,
-// so one AI's many large answers do not hold up another's; within an AI, in order. Small answers do not ask.
+// refused: an answer larger than the whole room is read alone, and the time a call waits is not counted against it. The AIs take turns, the one that holds the least first,
+// so one AI's many large answers do not hold up another's; within an AI, in order. Small answers do not ask. Not in
+// the room: a JSON answer's text before it is parsed, which its client bounds (256 KiB for Bluesky, 1 MiB for Discord).
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -15,14 +17,19 @@
 #include <string>
 #include <utility>
 
+#include "app/engine/async_jobs.h"
+#include "app/outbound/outbound.h"
+
 namespace nexus::app::outbound {
 
 inline constexpr std::size_t kAnswerRoomBytes = 256u << 20;
 inline constexpr std::size_t kSmallAnswerCost = 256u << 10;  // no more is taken without asking
 
-// What a mail's n bytes cost while its text is taken out: the bytes, the decoded text (at most 3 for 1, U+FFFD for each
-// byte that is no character), and its copies.
-inline constexpr std::size_t kMailCostPerByte = 8;
+// What a mail's n bytes cost while it is read: the bytes, the decoded text (at most 3 for 1, U+FFFD for each byte that
+// is no character), and its copies. answer_room_test measures it over mails made to cost the most.
+inline constexpr std::size_t kMailCostPerByte = 16;
+// The same for a reply, whose own message is built from the headers of the one it answers.
+inline constexpr std::size_t kReplyCostPerByte = 40;
 // What a JSON answer's bytes cost once parsed: a value of some 110 bytes for every two ("0,"), and the array it grows
 // out of.
 inline constexpr std::size_t kJsonCostPerByte = 170;
@@ -60,6 +67,13 @@ public:
         return it != entries_.end() && !it->second.in;
     }
     std::size_t held() const { return held_; }
+    bool any_waits() const {
+        for (const auto& [id, e] : entries_) {
+            (void)id;
+            if (!e.in) return true;
+        }
+        return false;
+    }
 
 private:
     struct Entry {
@@ -154,6 +168,11 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         return queue_.held();
     }
+    // Whether any call waits.
+    bool waiting() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return queue_.any_waits();
+    }
     // The most ever held at once.
     std::size_t most_held() const {
         std::lock_guard<std::mutex> lock(mu_);
@@ -172,6 +191,41 @@ private:
     RoomQueue queue_;
     std::uint64_t last_id_ = 0;
     std::size_t most_ = 0;
+};
+
+// One call's waits in the room: ended only by the call's cancel, and their time told to the call's job, so that no
+// deadline counts it.
+class RoomWait {
+public:
+    // `room` may be null: nothing waits. `pause`: the call's job's, or null.
+    RoomWait(AnswerRoom* room, std::string ai, const ClockMsFn& clock, const std::atomic<bool>& cancel,
+             engine::JobPause* pause)
+        : room_(room), ai_(std::move(ai)), clock_(clock), cancel_(cancel), pause_(pause) {}
+
+    bool present() const { return room_ != nullptr; }
+    // AnswerRoom::take. False when the call was cancelled.
+    bool take(AnswerRoom::Hold& hold, std::size_t units, std::size_t each) {
+        if (room_ == nullptr) return true;
+        const std::uint64_t from = now();
+        if (pause_ != nullptr) pause_->begin();
+        const bool taken = room_->take(hold, ai_, units, each, [this] { return cancel_.load(std::memory_order_acquire); });
+        const std::uint64_t took = now() - from;
+        waited_ms_ += took;
+        if (pause_ != nullptr) pause_->end(took);
+        return taken;
+    }
+    // All the call has waited: its own deadline is that much later.
+    std::uint64_t waited_ms() const { return waited_ms_; }
+
+private:
+    std::uint64_t now() const { return clock_ ? clock_() : 0; }
+
+    AnswerRoom* room_;
+    std::string ai_;
+    const ClockMsFn& clock_;
+    const std::atomic<bool>& cancel_;
+    engine::JobPause* pause_;
+    std::uint64_t waited_ms_ = 0;
 };
 
 }  // namespace nexus::app::outbound

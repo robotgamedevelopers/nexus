@@ -183,9 +183,9 @@ public:
 class Session {
 public:
     Session(TlsBackend& backend, SecretSource* secrets, const ClockMsFn& clock, const BskyAccount& account,
-            const std::atomic<bool>& cancel, AnswerRoom* room)
+            const std::atomic<bool>& cancel, AnswerRoom* room, engine::JobPause* pause)
         : password_(secrets), first_(backend, &password_, clock), rest_(backend, &session_, clock), clock_(clock), account_(account),
-          cancel_(cancel), room_(room), end_(now() + kBskyTimeoutMs) {
+          cancel_(cancel), room_(room, account.seat, clock_, cancel, pause), end_(now() + kBskyTimeoutMs) {
         while (!account_.pds.empty() && account_.pds.back() == '/') account_.pds.pop_back();
     }
 
@@ -291,10 +291,11 @@ private:
             case Outcome::failed: return fail(name + " request failed: " + a.error);
             case Outcome::too_large: return fail(name + " failed: " + a.error);
         }
-        if (room_ != nullptr &&
-            !room_->take(hold_, account_.seat, a.body.size(), kJsonCostPerByte, [this] { return over(); })) {
-            return cancel_.load(std::memory_order_acquire) ? fail("cancelled", Outcome::cancelled) : too_late();
-        }
+        // The request is done, and may have posted something: waiting to read its answer ends only with the call's cancel.
+        const std::uint64_t before = room_.waited_ms();
+        const bool taken = room_.take(hold_, a.body.size(), kJsonCostPerByte);
+        end_ += room_.waited_ms() - before;
+        if (!taken) return fail("cancelled", Outcome::cancelled);
         const std::string body = replace_invalid_utf8(a.body);
         std::string why;
         if (a.status >= 200 && a.status < 300) {
@@ -347,7 +348,7 @@ private:
     const ClockMsFn& clock_;
     BskyAccount account_;
     const std::atomic<bool>& cancel_;
-    AnswerRoom* room_;
+    RoomWait room_;
     AnswerRoom::Hold hold_;  // for the last answer, parsed
     std::uint64_t end_;
     std::uint64_t timeout_ms_ = 0;
@@ -560,7 +561,8 @@ bool validate_bsky_request(const BskyRequest& r, std::string& why) {
               "\": use timeline, notifications, post, reply, or follow.");
 }
 
-BskyAnswer BskyClient::run(const BskyAccount& account, const BskyRequest& req, const std::atomic<bool>& cancel) const {
+BskyAnswer BskyClient::run(const BskyAccount& account, const BskyRequest& req, const std::atomic<bool>& cancel,
+                           engine::JobPause* pause) const {
     BskyAnswer refused;
     refused.outcome = Outcome::refused;
     if (!validate_bsky_request(req, refused.error)) return refused;
@@ -569,7 +571,7 @@ BskyAnswer BskyClient::run(const BskyAccount& account, const BskyRequest& req, c
         refused.error = "Invalid Bluesky credential resolution.";
         return refused;
     }
-    Session s(backend_, secrets_, clock_, account, cancel, room_);
+    Session s(backend_, secrets_, clock_, account, cancel, room_, pause);
     if (!s.open()) return *s.stop;
 
     JsonValue out;

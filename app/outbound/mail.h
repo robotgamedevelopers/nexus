@@ -89,14 +89,14 @@ public:
     // Runs one validated request for AI `ai` on its own account: list, read and reply's first half are an IMAP
     // session; send and reply's second half an SMTP session. Blocks: run it on a job's worker (make_mail_job).
     MailAnswer run(const std::string& ai, const MailAccount& account, const MailRequest& req,
-                   const std::atomic<bool>& cancel) const;
+                   const std::atomic<bool>& cancel, engine::JobPause* pause = nullptr) const;
     std::uint64_t timeout_ms() const noexcept { return env_.timeout_ms; }
 
     void set_observer(HttpsClient::Observer observer) { observer_ = std::move(observer); }
 
 private:
     MailAnswer run_sessions(const std::string& ai, const MailAccount& account, const MailRequest& req,
-                            const std::atomic<bool>& cancel, std::uint64_t call_end) const;
+                            const std::atomic<bool>& cancel, std::uint64_t call_end, engine::JobPause* pause) const;
 
     TlsBackend& backend_;
     SecretSource* secrets_;

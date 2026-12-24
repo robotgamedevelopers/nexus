@@ -2790,6 +2790,7 @@ Status UnifiedServerEngine::open_components(
             return "ok";
         };
         spec.holds_descriptor = plan->holds_descriptor;
+        spec.pause = std::move(plan->pause);
         spec.on_cancel = std::move(plan->on_cancel);
         spec.on_reply = [answer, slot, tool_name, domain](std::string kind) {
             if (kind == "ok") {

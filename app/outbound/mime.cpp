@@ -234,7 +234,8 @@ std::size_t split_parts(std::string_view body, std::string_view boundary, Take&&
     return parts;
 }
 
-std::string part_text(const Message& part) {
+// `told`: whether this message has said once that nexus cannot read a charset; it says so once.
+std::string part_text(const Message& part, bool& told) {
     // Line endings stay as they came (CRLF from IMAP), as Python's get_content() left them in v1; sanitize then makes
     // each CR a space, as v1's did.
     const std::string charset = param(get(part, "Content-Type"), "charset");
@@ -243,7 +244,8 @@ std::string part_text(const Message& part) {
                            ? to_utf8(decode_transfer(part.body, encoding), charset)
                            : to_utf8(part.body, charset);
     // Said before the text, which may be cut; and not of a part with no text, which would hide the HTML beside it.
-    if (!knows_charset(charset) && !trim(text).empty()) {
+    if (!told && !knows_charset(charset) && !trim(text).empty()) {
+        told = true;
         text = "[nexus: this text is in the charset " + clean_header_value(charset).substr(0, 40) +
                ", which nexus cannot decode; characters it could not read are shown as U+FFFD or left out]\n" + text;
     }
@@ -254,6 +256,7 @@ std::string part_text(const Message& part) {
 struct Joined {
     std::string text;
     bool any = false;
+    bool told = false;  // part_text's
     void add(std::string next) {
         if (!any) {
             text = std::move(next);
@@ -301,8 +304,8 @@ bool walk(const Message& m, int depth, Joined& plain, Joined& html, Body& out, c
         out.attachments.push_back(clean_header_value(filename.empty() ? std::string("attachment") : filename));
         return true;
     }
-    if (type == "text/plain") plain.add(part_text(m));
-    else if (type == "text/html") html.add(part_text(m));
+    if (type == "text/plain") plain.add(part_text(m, plain.told));
+    else if (type == "text/html") html.add(part_text(m, html.told));
     return true;
 }
 
@@ -562,9 +565,9 @@ Body extract_body(const Message& m, const std::atomic<bool>* cancel) {
     if (!no_parts && (type.rfind("multipart/", 0) == 0 || type == "message/rfc822")) {
         if (!walk(m, 0, plain, html, out, cancel)) return out;
     } else if (type == "text/html") {
-        html.add(part_text(m));
+        html.add(part_text(m, html.told));
     } else {
-        plain.add(part_text(m));
+        plain.add(part_text(m, plain.told));
     }
     std::string body = std::move(plain.text);
     trim_in_place(body);

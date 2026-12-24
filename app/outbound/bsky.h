@@ -61,7 +61,8 @@ public:
     BskyClient(TlsBackend& backend, SecretSource* secrets, ClockMsFn clock, std::function<std::int64_t()> unix_ms,
                AnswerRoom* room = nullptr)
         : backend_(backend), secrets_(secrets), clock_(std::move(clock)), unix_ms_(std::move(unix_ms)), room_(room) {}
-    BskyAnswer run(const BskyAccount& account, const BskyRequest& req, const std::atomic<bool>& cancel) const;
+    BskyAnswer run(const BskyAccount& account, const BskyRequest& req, const std::atomic<bool>& cancel,
+                   engine::JobPause* pause = nullptr) const;
 
 private:
     TlsBackend& backend_;

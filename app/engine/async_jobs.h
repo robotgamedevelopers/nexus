@@ -72,6 +72,28 @@ struct AsyncJobSnapshot {
     std::uint32_t replies_delivered = 0;
 };
 
+// Time a job's work spends waiting its turn for something of the server's own (memory, answer_room.h): its deadline does
+// not count it, as it does not count the time before the job started. The work begins and ends each wait; the
+// coordinator reads it.
+class JobPause {
+public:
+    void begin() noexcept { waiting_.store(true, std::memory_order_release); }
+    void end(std::uint64_t waited_ms) noexcept {
+        total_ms_.fetch_add(waited_ms, std::memory_order_acq_rel);
+        waiting_.store(false, std::memory_order_release);  // last: whoever sees it over sees the time it took
+    }
+    // Whether a deadline has passed at `now_ms`.
+    bool passed(std::uint64_t deadline_ms, std::uint64_t now_ms) const noexcept {
+        if (waiting_.load(std::memory_order_acquire)) return false;
+        const std::uint64_t total = total_ms_.load(std::memory_order_acquire);
+        return now_ms >= deadline_ms && now_ms - deadline_ms >= total;
+    }
+
+private:
+    std::atomic<bool> waiting_{false};
+    std::atomic<std::uint64_t> total_ms_{0};
+};
+
 struct AsyncJobSpec {
     std::string ai_name;
     std::string session_id = "0";
@@ -94,6 +116,8 @@ struct AsyncJobSpec {
     // their place in the queue for a worker. As for every queued job, the deadline counts from the start: the time spent
     // waiting never cuts the work short in the middle of what it does.
     bool holds_descriptor = false;
+    // The work's waits, when it has any that its deadline is not to count.
+    std::shared_ptr<const JobPause> pause;
 
     // Invoked once, synchronously, when the job ends by cancel, timeout, worker exception, connection close, AI stop,
     // or engine shutdown: for a running job while its external resource / process group may still be alive (PR A2
@@ -232,6 +256,7 @@ private:
         // the stamp. `timeout_after_start_ms` is deadline_ms - started_at_ms as submitted (with_deadline: one given).
         bool start_unstamped = false;
         bool with_deadline = false;
+        std::shared_ptr<const JobPause> pause;
         std::uint64_t timeout_after_start_ms = 0;
         std::uint32_t replies_delivered = 0;
         AsyncJobSpec::CancelFn on_cancel;

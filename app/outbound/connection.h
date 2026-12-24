@@ -56,6 +56,8 @@ public:
     const PqTlsSessionInfo& tls() const noexcept { return tls_; }
     std::optional<Stop> stopped() const;
     std::string stop_words(Outcome o) const;
+    // Moves the deadline: the call waited `ms` for the server's own memory (RoomWait).
+    void extend(std::uint64_t ms) { deadline_ += ms; }
 
     // Ends the call: scrubs every form of the credential from `error` and each text in `texts`, wipes the credential
     // and every buffer, and reports the finish step.
