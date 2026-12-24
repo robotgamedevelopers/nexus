@@ -210,9 +210,7 @@ public:
         // A press on a button of a notice's is the button's: no selection starts there.
         if (e.kind == PrAppEventKind_PointerDown) {
             for (const PrLayoutNode node : buttons_) {
-                const PrRect at = f.bounds(node);
-                const PrVec2 p = e.pointer.position;
-                if (p.x >= at.left && p.x < at.right && p.y >= at.top && p.y < at.bottom) return false;
+                if (f.over(node, e.pointer.position)) return false;
             }
         }
         return motion_->event(f, *this, e);
@@ -225,8 +223,10 @@ public:
     std::size_t item_count() const override { return held_->shown(spec_.hide).size(); }
     float height_of(std::size_t item) const override { return items().height(item, source()); }
     PrLayoutNode node_of(std::size_t item) const override {
-        const auto at = std::find_if(declared_.begin(), declared_.end(), [&](const auto& d) { return d.first == item; });
-        return at == declared_.end() ? kPrLayoutNodeNone : at->second;
+        // The items declared stand in a row.
+        if (declared_.empty() || item < declared_.front().first) return kPrLayoutNodeNone;
+        const std::size_t at = item - declared_.front().first;
+        return at < declared_.size() ? declared_[at].second : kPrLayoutNodeNone;
     }
     std::string text_of(std::size_t item) const override;
     float inset() const override { return inset_; }
@@ -250,6 +250,7 @@ private:
     // laid out before.
     struct Held {
         std::uint64_t revision = 0;
+        std::uint64_t sealed_revision = 0;
         std::uint64_t generation = 1;
         TranscriptItems all, hidden;             // hide mode off, and on
         struct Sign {                            // an entry as it was grouped
@@ -263,6 +264,15 @@ private:
         std::optional<At> at;                    // where a view scrolled up stands: the entry at its top, and how far in
         bool stood_again = false;                // it was moved there since the last round
         TranscriptItems& shown(bool hide) { return hide ? hidden : all; }
+    };
+    // Kept for as long as the window lives, past a tree that leaves the conversation out (a menu drawn by hand, another
+    // tab, the lock): a view scrolled up comes back over the same heights. Numbers alone, and the game's own look:
+    // nothing of what was said.
+    struct Kept {
+        std::map<std::uint64_t, Held> sessions;
+        std::optional<bool> hide;      // the mode of the last round
+        window::EntryRules rules;      // what the items were grouped by,
+        JsonValue drawn_with;          // and laid out with
     };
 
     // Hands what the reply's drawer drew to the moving part, with the entry it is in.
@@ -292,6 +302,7 @@ private:
         std::uint64_t revision = 0;
         std::size_t whole = 0;              // the entries that are whole: one still growing is after them
         const Entry* growing = nullptr;     // the AI's text still being written, with something in it
+        std::uint64_t sealed_revision = 0;  // of the whole ones; 0: not known
         bool busy = false;                  // the AI's turn runs
     };
     Entries entries_of(Frame& f, std::uint64_t session) const;
@@ -302,6 +313,13 @@ private:
     bool take(Held& held, const Entries& now);
     void stand_again(std::uint64_t session, Held& held, const Entries& now);
     void refresh(Frame& f);
+    // A width for the mode that was never laid out: the other's, or the prompt's share of the window (v1: measure()).
+    void assume_width(const Frame& f, Held& held) const {
+        const float laid = std::max(held.all.width(), held.hidden.width());
+        const float width = laid >= 1 ? laid : f.width * spec_.column.width_percent / 100;
+        held.all.assume_width(width);
+        held.hidden.assume_width(width);
+    }
     void measure(Frame& f);
     PrLayoutNode declare_item(Frame& f, PrLayoutNode column, std::size_t i);
     void declare_notice(Frame& f, PrLayoutNode row, std::size_t i);
@@ -331,7 +349,7 @@ private:
     BalancedWidths widths_;
     Marks marks_{*this};
 
-    std::map<std::uint64_t, Held> sessions_;
+    std::shared_ptr<Kept> kept_ = std::make_shared<Kept>();
     Held* held_ = nullptr;                          // the shown session's; never null once declared
     Entries now_;                                   // its entries this round, and the parts of them used most
     const std::vector<Entry>* entries_ = nullptr;
@@ -341,7 +359,6 @@ private:
     // The notices whose detail is open, by session and entry: numbers alone, and past another tab's showing.
     using OpenDetails = std::set<std::pair<std::uint64_t, std::uint64_t>>;
     std::shared_ptr<OpenDetails> open_details_ = std::make_shared<OpenDetails>();
-    std::optional<bool> stood_hide_;                                   // the mode of the last round
 
     std::vector<std::pair<std::size_t, PrLayoutNode>> declared_;   // the last round's items
     PrLayoutNode column_ = kPrLayoutNodeNone;                       // and its column
@@ -477,20 +494,6 @@ bool Transcript::read(Reader& r, const JsonValue& node, const std::string& where
 }
 
 void Transcript::commit() {
-    // Another rule groups the entries again; another look lays them out again.
-    if (next_.rules != spec_.rules) {
-        for (auto& [id, held] : sessions_) {
-            held.all.clear();
-            held.hidden.clear();
-            ++held.generation;
-        }
-        declared_.clear();
-    } else if (next_.drawn_with != spec_.drawn_with) {
-        for (auto& [id, held] : sessions_) {
-            held.all.forget_heights();
-            held.hidden.forget_heights();
-        }
-    }
     spec_ = std::move(next_);
     motion_->commit();
 }
@@ -503,6 +506,7 @@ Transcript::Entries Transcript::entries_of(Frame& f, std::uint64_t session) cons
     Entries out;
     out.all = facts && facts->entries != nullptr ? facts->entries : &kNone;
     out.revision = facts ? facts->revision : 0;
+    out.sealed_revision = facts ? facts->sealed_revision : 0;
     out.busy = facts && facts->open_turn_id != 0;
     const bool open = !out.all->empty() && out.all->back().kind == EntryKind::Ai && !out.all->back().sealed;
     out.whole = out.all->size() - (open ? 1 : 0);
@@ -517,6 +521,9 @@ bool Transcript::take(Held& held, const Entries& now) {
     if (held.revision == now.revision) return false;
     held.revision = now.revision;
     auto& signs = held.signs;
+    // A reply that grew changed no whole entry: a chunk of it costs nothing here, however long the conversation is.
+    if (now.sealed_revision != 0 && held.sealed_revision == now.sealed_revision && signs.size() == now.whole) return false;
+    held.sealed_revision = now.sealed_revision;
     const auto sign = [&](std::size_t i) {
         const Entry& e = (*now.all)[i];
         return Held::Sign{e.entry_seq, e.text.size(), e.kind};
@@ -525,9 +532,13 @@ bool Transcript::take(Held& held, const Entries& now) {
     for (std::size_t i = 0; same && i < signs.size(); ++i) same = signs[i] == sign(i);
     if (!same) {
         // What still reads as it did keeps the height it had; an entry whose text changed is laid out again.
-        std::vector<std::uint64_t> seqs;
+        std::vector<std::uint64_t> seqs;   // 0 for one that changed or went
         seqs.reserve(signs.size());
-        for (const auto& s : signs) seqs.push_back(s.seq);
+        std::size_t next = 0;
+        for (const auto& s : signs) {
+            while (next < now.whole && (*now.all)[next].entry_seq < s.seq) ++next;
+            seqs.push_back(next < now.whole && sign(next) == s ? s.seq : 0);
+        }
         held.all.clear_for(seqs, spec_.sizes);
         held.hidden.clear_for(seqs, spec_.sizes);
         signs.clear();
@@ -555,12 +566,31 @@ void Transcript::stand_again(std::uint64_t session, Held& held, const Entries& n
 }
 
 void Transcript::refresh(Frame& f) {
+    kept_ = f.kept<Kept>("transcript.items");
+    // Another rule groups the entries again; another look lays them out again.
+    if (kept_->rules != spec_.rules) {
+        for (auto& [id, held] : kept_->sessions) {
+            held.all.clear();
+            held.hidden.clear();
+            ++held.generation;
+        }
+        declared_.clear();
+        kept_->rules = spec_.rules;
+    } else if (kept_->drawn_with != spec_.drawn_with) {
+        for (auto& [id, held] : kept_->sessions) {
+            held.all.forget_heights();
+            held.hidden.forget_heights();
+        }
+        declared_.clear();
+    }
+    kept_->drawn_with = spec_.drawn_with;
     // Hide mode is every session's at once.
-    const bool toggled = stood_hide_ && *stood_hide_ != spec_.hide;
-    stood_hide_ = spec_.hide;
+    const bool toggled = kept_->hide && *kept_->hide != spec_.hide;
+    kept_->hide = spec_.hide;
     if (toggled) {
         declared_.clear();   // laid out in the mode it was: neither measures it again
-        for (auto& [id, held] : sessions_) {
+        for (auto& [id, held] : kept_->sessions) {
+            assume_width(f, held);
             const Entries now = entries_of(f, id);
             (void)take(held, now);
             stand_again(id, held, now);
@@ -569,11 +599,12 @@ void Transcript::refresh(Frame& f) {
     open_details_ = f.kept<OpenDetails>("transcript.details");
     if (column_session_ != spec_.session) {
         // Another session comes to show: the ones the window no longer holds are let go.
-        std::erase_if(sessions_, [&](const auto& kept) {
+        std::erase_if(kept_->sessions, [&](const auto& kept) {
             return kept.first != spec_.session && !f.facts().transcript(kept.first);
         });
     }
-    held_ = &sessions_[spec_.session];
+    held_ = &kept_->sessions[spec_.session];
+    assume_width(f, *held_);
     now_ = entries_of(f, spec_.session);
     if (take(*held_, now_)) stand_again(spec_.session, *held_, now_);
     entries_ = now_.all;
@@ -705,7 +736,7 @@ std::string Transcript::block_text(const TextBlock& block) const {
     }
     if (source.empty()) return {};
     if (!spec_.ai.text.markdown) return block.part == 0 ? source : std::string();
-    const bool card = block.entry < whole_ && usage_answer(block.entry, source);
+    const bool card = usage_answer(block.entry, source);
     const ChatMarkdown blocks = card ? card_blocks(source) : drawer_.markdown(source, false);
     std::size_t part = 0;
     for (const auto& paragraph : blocks) {
@@ -874,7 +905,12 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
             message.source = std::string_view(growing_->text).substr(0, shown);
             message.growing = true;
             message.trail = &trail_;
-            draw(f, drawer_.box(f, row, spec_.ai.text), spec_.ai, message, whole_);
+            const auto box = drawer_.box(f, row, spec_.ai.text);
+            if (usage_answer(whole_, message.source)) {
+                draw_card(f, box, spec_.ai, message.source, whole_);
+            } else {
+                draw(f, box, spec_.ai, message, whole_);
+            }
         }
     }
     // A compaction running is one bubble: the last entry's own, when that is a compaction (declare_notice), else this.
@@ -907,7 +943,7 @@ void Transcript::draw_card(Frame& f, PrLayoutNode box, const BubbleLook& look, s
     const ChatMarkdown blocks = card_blocks(text);
     ReplyMessage message;
     message.source = text;
-    message.blocks = &blocks;
+    if (look.text.markdown) message.blocks = &blocks;
     message.blocks_gap = spec_.cards.gap;
     draw(f, box, look, message, entry);
 }
@@ -975,6 +1011,10 @@ PrLayoutNode Transcript::declare_item(Frame& f, PrLayoutNode column, std::size_t
             }
             std::vector<std::pair<std::size_t, std::size_t>> starts;
             const std::string whole = joined(i, with_growing, &starts);
+            if (usage_answer(item.first, whole)) {
+                draw_card(f, box, spec_.ai, whole, item.first);
+                return row;
+            }
             // The light of the text that just came, placed where its entry starts in the joined text.
             GlyphTrail shifted;
             for (const auto& [entry, at] : starts) {

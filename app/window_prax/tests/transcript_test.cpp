@@ -194,6 +194,25 @@ struct Rig {
             check(window.run(time, width, height, error), "a frame: " + error);
         }
     }
+    // Turns the wheel over the conversation, up for more than 0.
+    void scroll(float dy, int times) {
+        core::interface::Input wheel;
+        wheel.kind = core::interface::InputKind::scroll;
+        wheel.x = 500;
+        wheel.y = 300;
+        wheel.dy = dy;
+        for (int i = 0; i < times; ++i) {
+            if (!window.offer(wheel)) window.push(wheel);
+            frames(30);
+        }
+    }
+    // A tree with no conversation in it, as a menu drawn by hand or another tab's page makes.
+    void without() {
+        std::string error;
+        const auto root = game.call("scripts/views/window_tabs.star", "window_panel", R"([[{"kind":"probe"}]])");
+        check(root.ok && window.set_tree(root.result_json, error), "a tree without it: " + root.error + error);
+        frames();
+    }
     void set_layer(std::string json) {
         layer = std::move(json);
         look();
@@ -376,23 +395,16 @@ void hide_mode_hides_chatter() {
 }
 
 // A view scrolled up stands on the same entry, as far into it, whichever mode it goes to.
-void hide_mode_keeps_the_place() {
-    Rig r;
+void hide_mode_keeps_the_place_from(bool first) {
+    Rig r;   // laid out with hide mode on; with `first` off, both modes are before the view is scrolled
+    r.hide = first;
     for (int i = 0; i < 40; ++i) {
         r.add(Kind::Person, "ask " + std::to_string(i));
         r.add(Kind::Ai, "answer " + std::to_string(i));
         r.add(Kind::Bus, "emma\nnote " + std::to_string(i));
     }
-    r.set_hide(false);
-    core::interface::Input wheel;
-    wheel.kind = core::interface::InputKind::scroll;
-    wheel.x = 500;
-    wheel.y = 300;
-    wheel.dy = 900;
-    for (int i = 0; i < 3; ++i) {
-        if (!r.window.offer(wheel)) r.window.push(wheel);
-        r.frames(30);
-    }
+    r.look();
+    r.scroll(900, 3);
     // The reply across the view's top edge: the entry the view is held by, whatever hides under it.
     const auto top_reply = [&] {
         const Drawn* best = nullptr;
@@ -403,15 +415,20 @@ void hide_mode_keeps_the_place() {
     };
     const Drawn before = top_reply();
     check(!before.text.empty() && before.text != "answer 39", "scrolled up: " + before.text);
-    r.set_hide(true);
-    check(!shows("note "), "the notes hide");
-    const float hidden = need(before.text).at.top;
-    check(near(hidden, before.at.top, 1.5f), "the reply stands where it was with them hidden: " +
-                                                  std::to_string(before.at.top) + " then " + std::to_string(hidden));
-    r.set_hide(false);
+    r.set_hide(!first);
+    check(shows("note ") == first, "the notes go with hide mode");
+    const float other = need(before.text).at.top;
+    check(near(other, before.at.top, 1.5f), "the reply stands where it was in the other mode: " +
+                                                 std::to_string(before.at.top) + " then " + std::to_string(other));
+    r.set_hide(first);
     check(near(need(before.text).at.top, before.at.top, 1.5f),
           "there and back, the reply stands where it was: " + std::to_string(before.at.top) + " then " +
               std::to_string(need(before.text).at.top));
+}
+
+void hide_mode_keeps_the_place() {
+    hide_mode_keeps_the_place_from(false);
+    hide_mode_keeps_the_place_from(true);   // the other mode was never laid out: its heights are guesses
 }
 
 // What the server sends of other AIs' messages goes with hide mode, so entries come and go in the middle.
@@ -420,13 +437,7 @@ void entries_that_come_between_move_nothing() {
     for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
     for (auto& e : r.facts.sessions[7]) e.entry_seq *= 10;   // the window's view leaves gaps where it left entries out
     r.look();
-    core::interface::Input wheel;
-    wheel.kind = core::interface::InputKind::scroll;
-    wheel.x = 500;
-    wheel.y = 300;
-    wheel.dy = 1200;
-    if (!r.window.offer(wheel)) r.window.push(wheel);
-    r.frames(60);
+    r.scroll(1200, 1);
     std::string text;
     float top = 1e9f;
     for (const auto& d : drawn) {
@@ -466,6 +477,19 @@ void tool_lines() {
     const auto cut = std::find_if(drawn.begin(), drawn.end(), [](const Drawn& d) { return d.text.rfind("$ xxx", 0) == 0; });
     check(cut != drawn.end() && cut->text.size() < 200 && cut->text.back() == 'x' && cut->at.right <= cut->bubble.right,
           "a line too long is cut at the group's edge, with no mark");
+}
+
+// An earlier entry whose text changed is laid out as it now is.
+void a_changed_entry_is_laid_out_again() {
+    Rig r;
+    r.add(Kind::Ai, "short");
+    r.add(Kind::Ai, "after");
+    r.look();
+    const float gap = need("after").at.top - need("short").at.top;
+    r.facts.sessions[7][0].text = "one\n\ntwo\n\nthree";
+    ++r.facts.revision;
+    r.frames();
+    check(near(need("after").at.top - need("one").at.top, gap + 4 * 39.76f, 1.5f), "three paragraphs where one was");
 }
 
 // ---- Notices with more to them ----
@@ -510,6 +534,19 @@ void data_cards() {
     cost.look();
     check(shows("Session usage") && shows("API time") && shows("Code changes") && shows("$1.20") && !shows("duration (API)"),
           "a cost report, in the card's words");
+
+    // An answer to the person's own /usage is a card from its first words, and with what goes on from it.
+    Rig asked;
+    asked.add(Kind::Person, "/usage");
+    asked.add(Kind::Ai, "You have used").sealed = false;
+    asked.look();
+    const auto& growing = need("You have used");
+    check(is(growing.fill, "#252525") && near(growing.at.left - growing.bubble.left, 29.96f), "in the card's box as it grows");
+    asked.facts.sessions[7].back().sealed = true;
+    Entry& more = asked.add(Kind::Ai, " 12% of it.");
+    more.continues = true;
+    asked.look();
+    check(is(need("You have used 12% of it.").fill, "#252525"), "and once more was joined to it");
 
     Rig info;
     info.add(Kind::CommandNotice, "**Session info**\n- **AI:** ada\n- **Session:** 7\n\n**Working directories**\n- `/work/ada`");
@@ -569,6 +606,27 @@ void each_session_keeps_its_place() {
     r.session = "7";
     r.look();
     check(shows("seven 59"), "and back");
+    // Scrolled up, it comes back over the same entry: after another session, and after a page without a conversation.
+    r.scroll(900, 2);
+    std::string text;
+    float top = -1e9f;
+    for (const auto& d : drawn) {
+        if (d.text.rfind("seven ", 0) == 0 && d.at.top <= 300 && d.at.top > top) {
+            top = d.at.top;
+            text = d.text;
+        }
+    }
+    check(!text.empty() && !shows("seven 59"), "scrolled up: " + text);
+    r.session = "8";
+    r.look();
+    check(shows("eight 59"), "the other is at its end still");
+    r.session = "7";
+    r.look();
+    check(near(need(text).at.top, top, 1.5f), text + " stands where it was after another session");
+    r.without();
+    check(!shows("seven"), "nothing of it without its node");
+    r.look();
+    check(near(need(text).at.top, top, 1.5f), text + " stands where it was after a menu");
 }
 
 void a_live_edit_is_on_the_next_frame() {
@@ -623,6 +681,7 @@ int main() {
     run(hide_mode_keeps_the_place, "hide_mode_keeps_the_place");
     run(entries_that_come_between_move_nothing, "entries_that_come_between_move_nothing");
     run(tool_lines, "tool_lines");
+    run(a_changed_entry_is_laid_out_again, "a_changed_entry_is_laid_out_again");
     run(details_open_and_close, "details_open_and_close");
     run(data_cards, "data_cards");
     run(a_sent_message_is_balanced, "a_sent_message_is_balanced");

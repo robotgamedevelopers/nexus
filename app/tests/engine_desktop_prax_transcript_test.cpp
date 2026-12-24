@@ -154,13 +154,15 @@ void test_conversation(const char* repo_root) {
     save(source);
     require(near(0xaa, 0x22, 0x00) == 0, "and v1's come back with it gone");
 
+    require(near(0x25, 0x25, 0x25) > 8000 && near(0x15, 0x17, 0x1b) > 100000, "the conversation is in sight");
     desktop.shell().client_lock() = window::ClientLock(60.0, true);
     desktop.shell().set_authenticator(window::make_platform_authenticator(
         window::PlatformAuthKind::LinuxPamPolkit, [](std::uint64_t attempt, window::LockAuthenticator::Callback cb) {
             cb(attempt, window::LockAnswer::Cancelled, "cancelled");
         }));
     draw();
-    require(near(0x14, 0x79, 0xb0) == 0, "locked, nothing of the conversation is drawn");
+    require(near(0x25, 0x25, 0x25) < 100 && near(0x15, 0x17, 0x1b) < 100 && near(0x14, 0x79, 0xb0) < 100,
+            "locked, nothing of the conversation is drawn: no message, no panel");
 }
 
 }  // namespace

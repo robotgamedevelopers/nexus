@@ -263,6 +263,33 @@ void heights_survive_a_regrouping() {
     CHECK(t.all[2].height == 0 && std::abs(t.all.height(3, source) - (50 + 44.8f)) < 0.01f && t.all[4].height == 0);
 }
 
+// What a guess is made of before there is a layout, and what is guessed again.
+void guesses() {
+    Table t;
+    t.entries = {ai(std::string(200, 'x')), person("b")};
+    t.group(false);
+    const ItemSource source = t.source(false);
+    t.all.assume_width(900);
+    CHECK(t.all.height(0, source) < 400);   // some lines, not a line a character
+    t.all.laid_out(700, {}, t.size);
+    t.all.assume_width(900);
+    CHECK(t.all.width() == 700);            // a layout's stands
+    // An entry that changed is laid out again: its old height is not kept for it.
+    t.all.laid_out(700, {{0, 77}, {1, 80}}, t.size);
+    t.all.clear_for({0, 2}, t.size);
+    t.entries[0].entry_seq = 1;
+    t.entries[1].entry_seq = 2;
+    t.group(false);
+    CHECK(t.all[0].height == 0 && t.all[1].height > 0);
+    // A game that gives no sizes still has only what is in sight laid out.
+    Table bare;
+    bare.size = ItemSizes{};
+    for (int i = 0; i < 10000; ++i) bare.entries.push_back(person("x"));
+    auto& items = bare.group(false);
+    const auto sight = items.in_sight(bare.source(false), true, 0, 780, 0, 1, {});
+    CHECK(sight.end - sight.first <= 2 * 780);
+}
+
 void only_what_is_in_sight() {
     Table t;
     for (int i = 0; i < 10000; ++i) t.entries.push_back(i % 2 != 0 ? ai("line") : person("line"));
@@ -351,6 +378,7 @@ int main() {
     usage_reports();
     heights_go_with_the_mode();
     heights_survive_a_regrouping();
+    guesses();
     only_what_is_in_sight();
     the_overscan_fills_over_frames();
     a_long_reply_is_cut_in_sight();
