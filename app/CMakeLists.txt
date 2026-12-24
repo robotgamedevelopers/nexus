@@ -1521,7 +1521,18 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NothingForgotten NODEADLOCK)
             engine_tlc(app_engine_tlc_attention_facts_down EngineAttentionFacts witnesses/WEngineAttentionDown.cfg
                        invariant PROPERTY DownIsNoFinish NODEADLOCK)
+            # What friends read of a session's driver: a turn that stopped answering, and the drivers started to recover one.
+            engine_tlc(app_engine_tlc_friend_facts EngineFriendFacts EngineFriendFacts.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_deaf EngineFriendFacts witnesses/WEngineFriendFactsDeaf.cfg
+                       invariant PROPERTY StallTruthful NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_any_start EngineFriendFacts witnesses/WEngineFriendFactsAnyStart.cfg
+                       invariant PROPERTY RestartsAreRecoveries NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_trace_bad EngineFriendFactsTrace EngineFriendFactsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_friend_facts_walk DATA EngineFriendFactsTraceData SEED 1 STEPS 200 FAULTY deaf)
             foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_friend_facts_trace_${seed} EngineFriendFactsTrace EngineFriendFactsTrace.cfg pass
+                           WALK app_engine_friend_facts_walk DATA EngineFriendFactsTraceData SEED ${seed} STEPS 200)
                 engine_tlc(app_engine_tlc_ai_facts_trace_${seed} EngineAiFactsTrace EngineAiFactsTrace.cfg pass
                            WALK app_engine_ai_facts_walk DATA EngineAiFactsTraceData SEED ${seed} STEPS 200)
                 engine_tlc(app_engine_tlc_attention_facts_trace_${seed} EngineAttentionFactsTrace
