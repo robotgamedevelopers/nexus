@@ -125,6 +125,10 @@ app_check_link_libraries(nexus_app_broker)
 add_test(NAME app_broker_no_own_crypto
          COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/broker
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+# app/vault keeps no hash, curve or ML-DSA code of its own either: they are core/crypto's.
+add_test(NAME app_vault_no_own_crypto
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/vault/src
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
 # Planted runs: each must report the marker named, so a run that fails for another reason (a path that is not a
 # directory, a broken script) does not pass.
 set(no_own_crypto_planted
@@ -133,7 +137,7 @@ set(no_own_crypto_planted
     "x25519_ladder|core/vendor/monocypher/src|holds 121666"
     "keccak|core/vendor/pqclean/common|holds 0x800000000000808a"
     "mldsa_q|core/vendor/pqclean/crypto_sign/ml-dsa-65/clean|holds 8380417")
-set(no_own_crypto_tests app_broker_no_own_crypto)
+set(no_own_crypto_tests app_broker_no_own_crypto app_vault_no_own_crypto)
 foreach(planted IN LISTS no_own_crypto_planted)
     string(REPLACE "|" ";" fields "${planted}")
     list(GET fields 0 what)

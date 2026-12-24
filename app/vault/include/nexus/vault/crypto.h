@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -8,6 +9,8 @@
 #include <vector>
 
 #include "nexus/vault/types.h"
+
+namespace nexus::core::crypto { class Shake; }
 
 namespace nexus::app::vault::crypto {
 
@@ -45,19 +48,17 @@ void shake256(const void* in, std::size_t in_len, std::uint8_t* out, std::size_t
 
 class ShakeState {
 public:
+    // rate 168 with pad 0x1F is SHAKE128, rate 136 with pad 0x1F is SHAKE256 (core/crypto's); any other aborts.
     explicit ShakeState(std::size_t rate_bytes, std::uint8_t domain_pad);
     ~ShakeState();
+    ShakeState(const ShakeState&) = delete;
+    ShakeState& operator=(const ShakeState&) = delete;
     void absorb(const void* data, std::size_t len);
     void finalize();
     void squeeze(std::uint8_t* out, std::size_t len);
 
 private:
-    std::array<std::uint64_t, 25> st_{};
-    std::array<std::uint8_t, 168> buf_{};
-    std::size_t rate_ = 168;
-    std::size_t pos_ = 0;
-    std::uint8_t pad_ = 0x1F;
-    bool finalized_ = false;
+    std::unique_ptr<::nexus::core::crypto::Shake> impl_;
 };
 
 // Authenticated symmetric encryption: 256-bit keys REQUIRED (32 bytes).

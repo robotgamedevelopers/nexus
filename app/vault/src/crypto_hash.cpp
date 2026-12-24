@@ -1,9 +1,13 @@
 #include "nexus/vault/crypto.h"
 #include "nexus/vault/types.h"
 
+#include "crypto/pq_sign.h"
+
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <sstream>
 
 #if defined(_WIN32)
@@ -432,247 +436,32 @@ bool bech32_decode(std::string_view encoded, Bech32Decoded& out) {
 
 namespace {
 
-inline std::uint32_t rotr32(std::uint32_t x, int n) { return n == 0 ? x : ((x >> n) | (x << (32 - n))); }
-inline std::uint64_t rotr64(std::uint64_t x, int n) { return n == 0 ? x : ((x >> n) | (x << (64 - n))); }
-inline std::uint64_t rotl64(std::uint64_t x, int n) { return n == 0 ? x : ((x << n) | (x >> (64 - n))); }
+namespace core_crypto = ::nexus::core::crypto;
 
-constexpr std::uint32_t kSha256K[64] = {
-    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-};
-
-struct Sha256Ctx {
-    std::uint32_t h[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-                          0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
-    std::uint8_t buf[64]{};
-    std::size_t used = 0;
-    std::uint64_t total = 0;
-
-    void block(const std::uint8_t* p) {
-        std::uint32_t w[64];
-        for (int i = 0; i < 16; ++i) {
-            w[i] = (std::uint32_t(p[4 * i]) << 24) | (std::uint32_t(p[4 * i + 1]) << 16) |
-                   (std::uint32_t(p[4 * i + 2]) << 8) | std::uint32_t(p[4 * i + 3]);
-        }
-        for (int i = 16; i < 64; ++i) {
-            const std::uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            const std::uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; ++i) {
-            const std::uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-            const std::uint32_t ch = (e & f) ^ ((~e) & g);
-            const std::uint32_t t1 = hh + S1 + ch + kSha256K[i] + w[i];
-            const std::uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            const std::uint32_t t2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + t1;
-            d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
-
-    void update(const void* data, std::size_t len) {
-        if (!data || len == 0) return;
-        const auto* p = static_cast<const std::uint8_t*>(data);
-        total += len;
-        if (used > 0) {
-            const std::size_t take = std::min(len, 64 - used);
-            std::memcpy(buf + used, p, take);
-            used += take; p += take; len -= take;
-            if (used == 64) { block(buf); used = 0; }
-        }
-        while (len >= 64) { block(p); p += 64; len -= 64; }
-        if (len > 0) { std::memcpy(buf, p, len); used = len; }
-    }
-
-    std::array<std::uint8_t, 32> finish() {
-        const std::uint64_t bits = total * 8;
-        buf[used++] = 0x80;
-        if (used > 56) {
-            while (used < 64) buf[used++] = 0;
-            block(buf);
-            used = 0;
-        }
-        while (used < 56) buf[used++] = 0;
-        for (int i = 0; i < 8; ++i) buf[56 + i] = static_cast<std::uint8_t>(bits >> (56 - 8 * i));
-        block(buf);
-        std::array<std::uint8_t, 32> out{};
-        for (int i = 0; i < 8; ++i) {
-            out[4 * i] = static_cast<std::uint8_t>(h[i] >> 24);
-            out[4 * i + 1] = static_cast<std::uint8_t>(h[i] >> 16);
-            out[4 * i + 2] = static_cast<std::uint8_t>(h[i] >> 8);
-            out[4 * i + 3] = static_cast<std::uint8_t>(h[i]);
-        }
-        wipe_memory(this, sizeof(*this));
-        return out;
-    }
-};
-
-constexpr std::uint64_t kSha512K[80] = {
-    0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL,
-    0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL,
-    0xd807aa98a3030242ULL, 0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL,
-    0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL, 0xc19bf174cf692694ULL,
-    0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL,
-    0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
-    0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL,
-    0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL, 0x06ca6351e003826fULL, 0x142929670a0e6e70ULL,
-    0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL,
-    0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
-    0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL,
-    0xd192e819d6ef5218ULL, 0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
-    0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL,
-    0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL,
-    0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
-    0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL,
-    0xca273eceea26619cULL, 0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL,
-    0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
-    0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL, 0x431d67c49c100d4cULL,
-    0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL,
-};
-
-struct Sha512Ctx {
-    std::uint64_t h[8] = {0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL,
-                          0xa54ff53a5f1d36f1ULL, 0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL,
-                          0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL};
-    std::uint8_t buf[128]{};
-    std::size_t used = 0;
-    std::uint64_t total_lo = 0;
-    std::uint64_t total_hi = 0;
-
-    void block(const std::uint8_t* p) {
-        std::uint64_t w[80];
-        for (int i = 0; i < 16; ++i) {
-            std::uint64_t v = 0;
-            for (int b = 0; b < 8; ++b) v = (v << 8) | p[8 * i + b];
-            w[i] = v;
-        }
-        for (int i = 16; i < 80; ++i) {
-            const std::uint64_t s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
-            const std::uint64_t s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        std::uint64_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 80; ++i) {
-            const std::uint64_t S1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41);
-            const std::uint64_t ch = (e & f) ^ ((~e) & g);
-            const std::uint64_t t1 = hh + S1 + ch + kSha512K[i] + w[i];
-            const std::uint64_t S0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39);
-            const std::uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
-            const std::uint64_t t2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + t1;
-            d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
-
-    void update(const void* data, std::size_t len) {
-        if (!data || len == 0) return;
-        const auto* p = static_cast<const std::uint8_t*>(data);
-        const std::uint64_t prev = total_lo;
-        total_lo += len;
-        if (total_lo < prev) ++total_hi;
-        if (used > 0) {
-            const std::size_t take = std::min(len, 128 - used);
-            std::memcpy(buf + used, p, take);
-            used += take; p += take; len -= take;
-            if (used == 128) { block(buf); used = 0; }
-        }
-        while (len >= 128) { block(p); p += 128; len -= 128; }
-        if (len > 0) { std::memcpy(buf, p, len); used = len; }
-    }
-
-    std::array<std::uint8_t, 64> finish() {
-        const std::uint64_t bits_hi = (total_hi << 3) | (total_lo >> 61);
-        const std::uint64_t bits_lo = total_lo << 3;
-        buf[used++] = 0x80;
-        if (used > 112) {
-            while (used < 128) buf[used++] = 0;
-            block(buf);
-            used = 0;
-        }
-        while (used < 112) buf[used++] = 0;
-        for (int i = 0; i < 8; ++i) buf[112 + i] = static_cast<std::uint8_t>(bits_hi >> (56 - 8 * i));
-        for (int i = 0; i < 8; ++i) buf[120 + i] = static_cast<std::uint8_t>(bits_lo >> (56 - 8 * i));
-        block(buf);
-        std::array<std::uint8_t, 64> out{};
-        for (int i = 0; i < 8; ++i) {
-            for (int b = 0; b < 8; ++b) out[8 * i + b] = static_cast<std::uint8_t>(h[i] >> (56 - 8 * b));
-        }
-        wipe_memory(this, sizeof(*this));
-        return out;
-    }
-};
-
-constexpr std::uint64_t kKeccakRc[24] = {
-    0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL, 0x8000000080008000ULL,
-    0x000000000000808bULL, 0x0000000080000001ULL, 0x8000000080008081ULL, 0x8000000000008009ULL,
-    0x000000000000008aULL, 0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
-    0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL, 0x8000000000008003ULL,
-    0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800aULL, 0x800000008000000aULL,
-    0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL,
-};
-
-constexpr int kKeccakRho[25] = {
-    0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14,
-};
-
-void keccak_f1600(std::array<std::uint64_t, 25>& st) {
-    for (int round = 0; round < 24; ++round) {
-        std::uint64_t c[5]{};
-        for (int x = 0; x < 5; ++x) c[x] = st[x] ^ st[x + 5] ^ st[x + 10] ^ st[x + 15] ^ st[x + 20];
-        std::uint64_t d[5]{};
-        for (int x = 0; x < 5; ++x) d[x] = c[(x + 4) % 5] ^ rotl64(c[(x + 1) % 5], 1);
-        for (int i = 0; i < 25; ++i) st[i] ^= d[i % 5];
-
-        std::uint64_t b[25]{};
-        for (int y = 0; y < 5; ++y) {
-            for (int x = 0; x < 5; ++x) {
-                const int idx = x + 5 * y;
-                const int nx = y;
-                const int ny = (2 * x + 3 * y) % 5;
-                b[nx + 5 * ny] = rotl64(st[idx], kKeccakRho[idx]);
-            }
-        }
-        for (int y = 0; y < 5; ++y) {
-            for (int x = 0; x < 5; ++x) {
-                st[x + 5 * y] = b[x + 5 * y] ^ ((~b[(x + 1) % 5 + 5 * y]) & b[(x + 2) % 5 + 5 * y]);
-            }
-        }
-        st[0] ^= kKeccakRc[round];
-    }
+// core/crypto answers in a vector; the bytes may be key material, so they are copied out and wiped before it frees.
+template <std::size_t N>
+std::array<std::uint8_t, N> take_digest(core_crypto::Bytes&& d) {
+    std::array<std::uint8_t, N> out{};
+    std::memcpy(out.data(), d.data(), std::min(N, d.size()));
+    wipe_memory(d.data(), d.size());
+    return out;
 }
 
-void absorb_block_xor(std::array<std::uint64_t, 25>& st, const std::uint8_t* blk, std::size_t rate) {
-    for (std::size_t i = 0; i < rate / 8; ++i) {
-        std::uint64_t lane = 0;
-        for (int b = 0; b < 8; ++b) lane |= static_cast<std::uint64_t>(blk[8 * i + b]) << (8 * b);
-        st[i] ^= lane;
-    }
+const std::uint8_t* bytes_of(const void* data, std::size_t len) {
+    static constexpr std::uint8_t kEmpty = 0;
+    return (data != nullptr && len > 0) ? static_cast<const std::uint8_t*>(data) : &kEmpty;
 }
 
 } // namespace
 
+// The hashes are core/crypto's, the one copy in nexus (SHA-2, and SHA-3 and SHAKE from PQClean's FIPS 202); the vault
+// keeps no implementation of its own (app/cmake/check_no_own_crypto.cmake). HMAC and HKDF are built on them here.
 std::array<std::uint8_t, 32> sha256(const void* data, std::size_t len) {
-    Sha256Ctx ctx;
-    ctx.update(data, len);
-    return ctx.finish();
+    return take_digest<32>(core_crypto::sha256(bytes_of(data, len), len));
 }
 
 std::array<std::uint8_t, 64> sha512(const void* data, std::size_t len) {
-    Sha512Ctx ctx;
-    ctx.update(data, len);
-    return ctx.finish();
+    return take_digest<64>(core_crypto::sha512(bytes_of(data, len), len));
 }
 
 std::array<std::uint8_t, 32> hmac_sha256(const void* key, std::size_t key_len, const void* data, std::size_t len) {
@@ -688,15 +477,17 @@ std::array<std::uint8_t, 32> hmac_sha256(const void* key, std::size_t key_len, c
         ipad[i] = static_cast<std::uint8_t>(k_pad[i] ^ 0x36u);
         opad[i] = static_cast<std::uint8_t>(k_pad[i] ^ 0x5cu);
     }
-    Sha256Ctx inner;
-    inner.update(ipad.data(), 64);
-    inner.update(data, len);
-    auto inner_hash = inner.finish();
+    std::vector<std::uint8_t> inner_msg(64 + len);
+    std::memcpy(inner_msg.data(), ipad.data(), 64);
+    if (len > 0 && data) std::memcpy(inner_msg.data() + 64, data, len);
+    auto inner_hash = sha256(inner_msg.data(), inner_msg.size());
+    wipe_memory(inner_msg.data(), inner_msg.size());
 
-    Sha256Ctx outer;
-    outer.update(opad.data(), 64);
-    outer.update(inner_hash.data(), inner_hash.size());
-    auto res = outer.finish();
+    std::array<std::uint8_t, 96> outer_msg{};
+    std::memcpy(outer_msg.data(), opad.data(), 64);
+    std::memcpy(outer_msg.data() + 64, inner_hash.data(), 32);
+    auto res = sha256(outer_msg.data(), outer_msg.size());
+    wipe_memory(outer_msg.data(), outer_msg.size());
     wipe_memory(k_pad.data(), k_pad.size());
     wipe_memory(ipad.data(), ipad.size());
     wipe_memory(opad.data(), opad.size());
@@ -738,75 +529,30 @@ bool hkdf_sha256(const void* salt, std::size_t salt_len, const void* ikm, std::s
     return true;
 }
 
-ShakeState::ShakeState(std::size_t rate_bytes, std::uint8_t domain_pad) : rate_(rate_bytes), pad_(domain_pad) {}
+// SHAKE128 (rate 168) or SHAKE256 (rate 136), the only sponges the vault uses: anything else is a programming error.
+ShakeState::ShakeState(std::size_t rate_bytes, std::uint8_t domain_pad) {
+    if (domain_pad != 0x1F || (rate_bytes != 168 && rate_bytes != 136)) std::abort();
+    impl_ = std::make_unique<core_crypto::Shake>(rate_bytes == 168 ? core_crypto::Shake::Kind::Shake128
+                                                                   : core_crypto::Shake::Kind::Shake256);
+}
 
-ShakeState::~ShakeState() { wipe_memory(this, sizeof(*this)); }
+ShakeState::~ShakeState() = default;
 
 void ShakeState::absorb(const void* data, std::size_t len) {
-    if (finalized_ || !data || len == 0) return;
-    const auto* p = static_cast<const std::uint8_t*>(data);
-    if (pos_ > 0) {
-        const std::size_t take = std::min(len, rate_ - pos_);
-        std::memcpy(buf_.data() + pos_, p, take);
-        pos_ += take; p += take; len -= take;
-        if (pos_ == rate_) {
-            absorb_block_xor(st_, buf_.data(), rate_);
-            keccak_f1600(st_);
-            pos_ = 0;
-        }
-    }
-    while (len >= rate_) {
-        absorb_block_xor(st_, p, rate_);
-        keccak_f1600(st_);
-        p += rate_;
-        len -= rate_;
-    }
-    if (len > 0) {
-        std::memcpy(buf_.data(), p, len);
-        pos_ = len;
-    }
+    if (!data || len == 0) return;
+    impl_->absorb(static_cast<const std::uint8_t*>(data), len);
 }
 
-void ShakeState::finalize() {
-    if (finalized_) return;
-    std::memset(buf_.data() + pos_, 0, rate_ - pos_);
-    buf_[pos_] ^= pad_;
-    buf_[rate_ - 1] ^= 0x80u;
-    absorb_block_xor(st_, buf_.data(), rate_);
-    keccak_f1600(st_);
-    pos_ = 0;
-    finalized_ = true;
-}
+void ShakeState::finalize() { impl_->squeeze(nullptr, 0); }
 
-void ShakeState::squeeze(std::uint8_t* out, std::size_t len) {
-    if (!finalized_) finalize();
-    std::size_t off = 0;
-    while (off < len) {
-        if (pos_ == rate_) {
-            keccak_f1600(st_);
-            pos_ = 0;
-        }
-        const std::size_t lane = pos_ / 8;
-        const int shift = static_cast<int>((pos_ % 8) * 8);
-        out[off++] = static_cast<std::uint8_t>(st_[lane] >> shift);
-        ++pos_;
-    }
-}
+void ShakeState::squeeze(std::uint8_t* out, std::size_t len) { impl_->squeeze(out, len); }
 
 std::array<std::uint8_t, 32> sha3_256(const void* data, std::size_t len) {
-    ShakeState s(136, 0x06);
-    s.absorb(data, len);
-    std::array<std::uint8_t, 32> out{};
-    s.squeeze(out.data(), out.size());
-    return out;
+    return take_digest<32>(core_crypto::sha3_256(bytes_of(data, len), len));
 }
 
 std::array<std::uint8_t, 64> sha3_512(const void* data, std::size_t len) {
-    ShakeState s(72, 0x06);
-    s.absorb(data, len);
-    std::array<std::uint8_t, 64> out{};
-    s.squeeze(out.data(), out.size());
-    return out;
+    return take_digest<64>(core_crypto::sha3_512(bytes_of(data, len), len));
 }
 
 void shake128(const void* in, std::size_t in_len, std::uint8_t* out, std::size_t out_len) {
