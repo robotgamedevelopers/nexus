@@ -136,6 +136,14 @@ if(NEXUS_SPRINT_TESTS)
     add_test(NAME game_sprint_cpp_torture_dst COMMAND nexus_sprint_torture_fuzz)
     set_tests_properties(game_sprint_cpp_torture_dst PROPERTIES TIMEOUT 120)
 
+    # An int over 32 bits stays an exact int through store_get and bus_messages (alloc_json made it a float).
+    add_executable(nexus_sprint_int64_test tests/sprint_int64_test.cpp)
+    target_include_directories(nexus_sprint_int64_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(nexus_sprint_int64_test PRIVATE ${sprint_cxx_warnings})
+    target_link_libraries(nexus_sprint_int64_test PRIVATE nexus_game_sprint_ffi_static ${sprint_sys_libs})
+    add_test(NAME game_sprint_int64_exact COMMAND nexus_sprint_int64_test)
+    set_tests_properties(game_sprint_int64_exact PROPERTIES TIMEOUT 30)
+
     add_executable(nexus_sprint_hotpath_bench tests/sprint_hotpath_bench.cpp)
     target_include_directories(nexus_sprint_hotpath_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(nexus_sprint_hotpath_bench PRIVATE ${sprint_cxx_warnings})
