@@ -170,7 +170,7 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         then[line.substr(read.size(), tab - read.size())] = line.substr(tab + 1);
     }
     if (dir.empty()) return Status::Ok();
-    std::string changed;
+    std::string typed, tabs;
     std::unique_ptr<V1Source> window;
     if (!V1Source::open(dir, window).ok()) {
         notices.push_back("v1's window directory " + dir + " does not open, so what was typed there since the import is not known");
@@ -182,11 +182,17 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         const Status st = window->read_file(rel, bytes, exists);
         if (st.ok() && exists) now = std::to_string(bytes.size()) + "\t" + window->reads().back().sha256;
         const auto was = then.find(rel);
-        if (!st.ok() || now != (was == then.end() ? std::string() : was->second)) changed += (changed.empty() ? "" : ", ") + std::string(rel);
+        if (st.ok() && now == (was == then.end() ? std::string() : was->second)) continue;
+        std::string& changed = std::string_view(rel) == "tab-layout.json" ? tabs : typed;
+        changed += (changed.empty() ? "" : ", ") + std::string(rel);
     }
-    if (!changed.empty()) {
-        notices.push_back("v1's window went on after the import: " + changed + " in " + dir + " changed since, and what was "
+    if (!typed.empty()) {
+        notices.push_back("v1's window went on after the import: " + typed + " in " + dir + " changed since, and what was "
                           "typed or set there since then is not in v2");
+    }
+    if (!tabs.empty()) {
+        notices.push_back("v1's window went on after the import: its tabs were moved or another selected since (" + tabs + " in " +
+                          dir + "), which v2 does not have");
     }
     return Status::Ok();
 }
@@ -402,16 +408,20 @@ private:
             // Told ahead of the session's next prompt, whoever's, and until a turn that carried it is answered. The word of a
             // turn the stop cut goes with it: v2's restart recovery, which writes that word, would put it in this one's
             // place, so the turn is cut here, as it cuts one.
-            if (snap.open_turn != 0) {
+            // So is one whose driver v2 had started on the import and never saw end.
+            const bool was_open = snap.open_turn != 0;
+            if (was_open || snap.durable_live) {
                 snap.open_turn = 0;
                 snap.open_turn_is_peer = false;
+                snap.durable_live = false;
                 snap.driver_down = true;
-                ++snap.return_owed;
+                if (was_open || snap.return_carried || snap.return_owed == 0) ++snap.return_owed;
                 snap.last_return_notice =
                     "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
             }
             snap.last_return_notice = it->second + (snap.return_owed == 0 ? "" : "]\n\n[" + snap.last_return_notice);
             if (snap.return_owed == 0) snap.return_owed = 1;
+            snap.return_carried = false;
         }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
         for (auto q = front.rbegin(); q != front.rend(); ++q) snap.queue.push_front(std::move(*q));
