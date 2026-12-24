@@ -118,7 +118,11 @@ int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_
 
     auto& entries = in.transcript_entries;
     for (int s = 0; s < steps; ++s) {
-        const unsigned op = faulty_below || faulty_unpaced ? 10u : below(18);
+        // The first ask is on its way: the link fills, the transcript goes on, and the server reads the ask. Random after.
+        constexpr unsigned kStalledAsk[] = {16, 0, 0, 0, 7};
+        const unsigned op = faulty_below || faulty_unpaced ? 10u
+                            : s < 5                        ? kStalledAsk[s]
+                                                           : below(18);
         const char* name = "take";
         if (op < 4 && entries.size() < kCap) {
             entries.push_back(fresh());
