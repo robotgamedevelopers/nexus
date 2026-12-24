@@ -405,6 +405,8 @@ public:
     std::size_t drain_async_completions();
     void wait_for_async_wakeup(int timeout_ms);
     [[nodiscard]] std::size_t running_async_job_count() const;
+    // An AI's turn is open: its output is on its way, whatever the windows do.
+    bool has_open_turn() const;
     [[nodiscard]] bool has_active_async_work() const;
     [[nodiscard]] bool has_pending_async_completions() const;
     [[nodiscard]] std::string async_drain_refusal() const;

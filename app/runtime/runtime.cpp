@@ -55,6 +55,9 @@ Status AppHost::refuse(Code code, const std::string& what, bool peer_closed) {
     return err_status(code, what);
 }
 
+// Core's end of the connection is gone: that is seen by a write as well as by a read.
+Status AppHost::refuse_send(const Status& s) { return refuse(s.code, s.what, s.code == Code::closed); }
+
 bool AppHost::can_mark_ready() const {
     if (phase_ != AppPhase::adopting) return false;
     if (config_.require_handover && !handover_adopted_) return false;
@@ -143,7 +146,7 @@ Status AppHost::send_heartbeat(const Handle& connection, std::uint64_t round, st
     msg.heartbeat.side = config_.side;
     msg.heartbeat.round = round;
     Status s = session_.post(connection, std::move(msg));
-    if (!s.ok()) return refuse(s.code, s.what);
+    if (!s.ok()) return refuse_send(s);
     last_beat_sent_ms_ = std::max(last_beat_sent_ms_, now_ms);
     return check_deadline(now_ms);
 }
@@ -173,7 +176,7 @@ Status AppHost::send_channel_wire(const Handle& connection, const Channel& ch) {
     msg.kind = MessageKind::channel;
     msg.channel = ch;
     Status s = session_.post(connection, std::move(msg));
-    if (!s.ok()) return refuse(s.code, s.what);
+    if (!s.ok()) return refuse_send(s);
 
     ChannelState& state = channels_[ch.id];
     state.id = ch.id;
@@ -220,7 +223,7 @@ Status AppHost::request_process(const Handle& connection, core::interface::Proce
     msg.process_request = std::move(request);
     msg.handle = std::move(attached);
     Status s = session_.post(connection, std::move(msg));
-    if (!s.ok()) return refuse(s.code, s.what);
+    if (!s.ok()) return refuse_send(s);
     return Status{};
 }
 
@@ -240,7 +243,7 @@ Status AppHost::submit_surface(const Handle& connection, const core::interface::
     msg.surface = surface;
     msg.handle = std::move(surface_handle);
     Status s = session_.post(connection, std::move(msg));
-    if (!s.ok()) return refuse(s.code, s.what);
+    if (!s.ok()) return refuse_send(s);
     return Status{};
 }
 
@@ -396,8 +399,8 @@ Status AppHost::recv_once(const Handle& connection, AppHandler& handler, std::ui
         if (Status ps = poll_recv_once(connection, handler, got, now_ms); !ps.ok() || got) return ps;
         const auto before = session_.unsent();
         if (before == 0) break;
-        core::platform::wait_read_or_write(connection, 5);
-        if (Status fs = session_.flush(connection); !fs.ok()) return refuse(fs.code, fs.what, fs.code == Code::closed);
+        core::platform::wait_ready(connection, true, 5);
+        if (Status fs = session_.flush(connection); !fs.ok()) return refuse_send(fs);
         // Room for a byte may be too little for what is next (a descriptor, on macOS): never a tight loop.
         if (session_.unsent() == before) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -413,7 +416,7 @@ Status AppHost::recv_once(const Handle& connection, AppHandler& handler, std::ui
 Status AppHost::poll_recv_once(const Handle& connection, AppHandler& handler, bool& got_message, std::uint64_t now_ms) {
     got_message = false;
     if (Status ds = check_deadline(now_ms); !ds.ok()) return ds;
-    if (Status fs = session_.flush(connection); !fs.ok()) return refuse(fs.code, fs.what, fs.code == Code::closed);
+    if (Status fs = session_.flush(connection); !fs.ok()) return refuse_send(fs);
     Message msg;
     bool ready = false;
     Status rs = session_.poll_recv(connection, msg, ready);

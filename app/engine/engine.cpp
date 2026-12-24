@@ -4689,6 +4689,14 @@ std::size_t UnifiedServerEngine::running_async_job_count() const {
     return jobs ? jobs->running_job_count() : 0;
 }
 
+bool UnifiedServerEngine::has_open_turn() const {
+    if (!drivers_) return false;
+    for (const auto& id : drivers_->session_ids()) {
+        if (const auto* s = drivers_->session(id); s != nullptr && s->open_turn != 0) return true;
+    }
+    return false;
+}
+
 bool UnifiedServerEngine::has_active_async_work() const {
     const auto jobs = shared_async_jobs();
     return jobs && jobs->has_active_work();
@@ -6757,6 +6765,21 @@ public:
         return eng_.fail_stop();
     }
 
+    // The AIs' output is read whether or not anybody says anything: while a turn is open, every kDriveMs. (Core's beat comes
+    // once a second, and a window that hangs or is gone sends nothing.)
+    Status drive() {
+        const auto now = link_now_ms();
+        if (turn_known_ && (!turn_open_ || now - driven_ms_ < kDriveMs)) return Status{};
+        turn_open_ = eng_.has_open_turn();
+        turn_known_ = true;
+        if (!turn_open_ || now - driven_ms_ < kDriveMs) return Status{};
+        driven_ms_ = now;
+        (void)eng_.tick_bus();
+        return eng_.fail_stop();
+    }
+    bool drives() const { return turn_open_ || !turn_known_; }
+    void something_said() { turn_known_ = false; }
+
     // Before an update takes this server's state: what the window sent is taken first, and a window that sends without end
     // loses its link for it rather than hold the update.
     Status settle_link_for_drain() {
@@ -6938,11 +6961,12 @@ private:
     const Handle& conn_;
     UnifiedServerEngine& eng_;
     L6SyncTransport& transport_;
-    static constexpr std::int64_t kDrainSettlesMs = 500;
+    static constexpr std::int64_t kDrainSettlesMs = 500, kDriveMs = 20;
     static constexpr std::size_t kMostUnsent = 1024u * 1024u;
     PairServerEnd link_;
     bool heard_ = false;            // bytes of the window's came since the last step
-    std::int64_t stepped_ms_ = 0;
+    std::int64_t stepped_ms_ = 0, driven_ms_ = 0;
+    bool turn_open_ = false, turn_known_ = false;
     std::uint64_t last_gen_ = 0;
     std::shared_ptr<std::deque<core::interface::Channel>> deferred_replies_ =
         std::make_shared<std::deque<core::interface::Channel>>();
@@ -7256,12 +7280,16 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
-            if (Status ls = handler.step_in_turn(idle); !ls.ok()) {
+            Status ls = handler.step_in_turn(idle);
+            if (ls.ok()) ls = handler.drive();
+            if (!ls.ok()) {
+                if (ls.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, ls.what);
                 return static_cast<int>(ls.code);
             }
             if (!server_eng.has_active_async_work() &&
                 !handler.step_waits() &&
+                !handler.drives() &&
                 host.session().unsent() == 0 &&
                 !server_eng.has_open_seat_endpoints() &&
                 !handler.has_deferred_replies()) {
@@ -7271,6 +7299,7 @@ int run_unified_l6_side(
                     write_opt_error(options, s.what);
                     return static_cast<int>(s.code);
                 }
+                handler.something_said();
                 continue;
             }
             bool got_msg = false;
@@ -7281,6 +7310,7 @@ int run_unified_l6_side(
                 return static_cast<int>(s.code);
             }
             idle = !got_msg;
+            if (got_msg) handler.something_said();
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, fs.what);
@@ -7298,8 +7328,9 @@ int run_unified_l6_side(
                         return static_cast<int>(wfs.code);
                     }
                 }
-            } else if (!got_msg && !handler.step_waits() && host.session().unsent() != 0) {
-                core::platform::wait_read_or_write(borrowed.handle, 5);     // core has not read all of what it was sent
+            } else if (!got_msg && !handler.step_waits() && !handler.has_deferred_replies() &&
+                       !server_eng.has_pending_async_completions()) {
+                core::platform::wait_ready(borrowed.handle, host.session().unsent() != 0, 5);
             }
         }
         return 0;

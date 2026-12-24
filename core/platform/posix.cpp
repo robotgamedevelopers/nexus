@@ -1611,8 +1611,8 @@ Status write_some_now(const Handle& connection, const void* data, std::size_t si
     return Status{};
 }
 
-void wait_read_or_write(const Handle& connection, int timeout_ms) {
-    struct pollfd p{static_cast<int>(connection.get()), POLLIN | POLLOUT, 0};
+void wait_ready(const Handle& connection, bool or_written, int timeout_ms) {
+    struct pollfd p{static_cast<int>(connection.get()), static_cast<short>(or_written ? POLLIN | POLLOUT : POLLIN), 0};
     (void)::poll(&p, 1, timeout_ms);
 }
 

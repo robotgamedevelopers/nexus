@@ -1453,7 +1453,7 @@ Status write_some_now(const Handle& connection, const void* data, std::size_t si
     return s;
 }
 
-void wait_read_or_write(const Handle&, int timeout_ms) { std::this_thread::sleep_for(std::chrono::milliseconds(std::min(timeout_ms, 1))); }
+void wait_ready(const Handle&, bool, int timeout_ms) { std::this_thread::sleep_for(std::chrono::milliseconds(std::min(timeout_ms, 1))); }
 
 Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms) {
     if (!connection.valid()) return refuse(Code::os, ERROR_INVALID_HANDLE, "write: invalid handle");
