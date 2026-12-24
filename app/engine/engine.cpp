@@ -2222,6 +2222,7 @@ Status UnifiedServerEngine::open_components(
         bcfg.ui_layer_host = ui_layer_host_.get();
     }
     board_host_ = std::make_unique<broker::BusBoardHost>(*bus_, *store_);
+    board_cleaning_ = false;
     if (std::string why; !board_host_->open_files(cfg_.state_dir + "/notes/files", why) || !why.empty())
         std::fprintf(stderr, "nexus engine: the board: %s\n", why.c_str());
     bcfg.board_host = board_host_.get();
@@ -3687,9 +3688,27 @@ std::size_t UnifiedServerEngine::tick_bus() {
     (void)announce_bus_set_aside();
     std::size_t progressed = pump_seat_endpoints();
     progressed += bus_->tick();
-    if (board_host_) board_host_->drop_outdated();
+    if (board_host_ && !board_cleaning_ && board_host_->doom_outdated()) clean_board_files();
     progressed += bus_->dispatch_all();
     return progressed;
+}
+
+// The directories the board is done with, removed by a worker, one job at a time. One that cannot be submitted, or is cut
+// short, leaves them to the next tick or the next start's sweep.
+void UnifiedServerEngine::clean_board_files() {
+    const auto jobs = shared_async_jobs();
+    if (!jobs) return;
+    AsyncJobSpec spec;
+    spec.ai_name = "server";
+    spec.conn = default_async_conn_;
+    spec.tool_name = "board clean-up";
+    spec.started_at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+    spec.work = [files = board_host_->files()](const std::atomic<bool>&) {
+        files->remove_doomed();
+        return std::string();
+    };
+    spec.on_reply = [this](std::string) { board_cleaning_ = false; };
+    board_cleaning_ = jobs->submit(std::move(spec)).ok();
 }
 
 void UnifiedServerEngine::pump_sync() {

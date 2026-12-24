@@ -11,6 +11,10 @@ Step(r) ==
       [] r.op = "started"    -> Started
       [] r.op = "purge"      -> Purge(Taken)
       [] r.op = "purgecut"   -> PurgeCut(Taken)
+      [] r.op = "cleanup"    -> CleanUp
+      [] r.op = "aside"      -> SetAside(r.n)
+      [] r.op = "revive"     -> Revive(r.n)
+      [] r.op = "movefail"   -> MoveFail(r.n)
       [] r.op = "moveput"    -> MovePut(r.n)
       [] r.op = "movecut"    -> MovePutCut(r.n)
       [] r.op = "moveerase"  -> MoveErase(r.n)

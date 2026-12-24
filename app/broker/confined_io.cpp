@@ -411,34 +411,55 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
 
 namespace {
 
-// Removes the file this process made at rel (O_EXCL), by its name beneath the same directory.
-void unlink_made(int root_fd, const std::vector<std::string>& parts) {
+// The directory the file at `parts` below `root_fd` is in, opened anew.
+int open_parent(int root_fd, const std::vector<std::string>& parts) {
     std::string parent;
     for (std::size_t i = 0; i + 1 < parts.size(); ++i) parent += (parent.empty() ? "" : "/") + parts[i];
-    const int pdir = parent.empty() ? root_fd
-                                    : open_beneath(root_fd, parent,
-                                                   std::vector<std::string>(parts.begin(), parts.end() - 1),
-                                                   O_RDONLY | O_DIRECTORY, 0);
-    if (pdir < 0) return;
-    (void)::unlinkat(pdir, parts.back().c_str(), 0);
-    if (pdir != root_fd) ::close(pdir);
+    if (parent.empty()) return ::fcntl(root_fd, F_DUPFD_CLOEXEC, 0);
+    return open_beneath(root_fd, parent, std::vector<std::string>(parts.begin(), parts.end() - 1),
+                        O_RDONLY | O_DIRECTORY, 0);
+}
+
+// Removes the file this process made at rel (O_EXCL), by its name beneath the same directory.
+void unlink_made(int root_fd, const std::vector<std::string>& parts) {
+    const Fd dir(open_parent(root_fd, parts));
+    if (dir.fd >= 0) (void)::unlinkat(dir.fd, parts.back().c_str(), 0);
 }
 
 }  // namespace
 
+bool confined_sync_parent(const std::string& root, const std::string& rel) {
+    std::vector<std::string> parts;
+    if (!split_rel(rel, parts)) return false;
+    const Fd root_fd(open_root(root));
+    if (root_fd.fd < 0) return false;
+    const Fd dir(open_parent(root_fd.fd, parts));
+    return dir.fd >= 0 && ::fsync(dir.fd) == 0;
+}
+
+// Two descriptors are open while the bytes go (the file's and its copy's): each root is closed once its file is.
 bool confined_copy_new(const std::string& from_root, const std::string& from_rel, std::uint64_t max_bytes,
                        const std::string& to_root, const std::string& to_rel, const std::string& want_sha256,
                        const std::atomic<bool>& cancel, ConfinedCopy& out) {
+    const auto open_in = [](const std::string& root, const std::string& rel, const std::vector<std::string>& parts,
+                            int flags, bool& no_root, int& why_not) {
+        const Fd root_fd(open_root(root));
+        no_root = root_fd.fd < 0;
+        const int fd = no_root ? -1 : open_beneath(root_fd.fd, rel, parts, flags, 0600);
+        why_not = errno;  // before the root's close
+        return fd;
+    };
     out = ConfinedCopy{};
     out.from_source = true;
+    bool no_root = false;
+    int err = 0;
     std::vector<std::string> from, to;
     if (!split_rel(from_rel, from)) return out.why = "not a plain path", false;
-    Fd from_root_fd(open_root(from_root));
-    if (from_root_fd.fd < 0) return out.why = "its directory cannot be opened", false;
-    Fd sfd(open_beneath(from_root_fd.fd, from_rel, from, O_RDONLY | O_NONBLOCK, 0));
+    Fd sfd(open_in(from_root, from_rel, from, O_RDONLY | O_NONBLOCK, no_root, err));
     if (sfd.fd < 0) {
-        out.why = errno == ENOENT ? "no such file" :
-                  (errno == ELOOP || errno == ENOTDIR || errno == EMLINK || errno == EXDEV) ?
+        out.why = no_root ? "its directory cannot be opened" :
+                  err == ENOENT ? "no such file" :
+                  (err == ELOOP || err == ENOTDIR || err == EMLINK || err == EXDEV) ?
                       "goes through a symbolic link" : "cannot be read";
         return false;
     }
@@ -454,15 +475,14 @@ bool confined_copy_new(const std::string& from_root, const std::string& from_rel
     if (fl >= 0) (void)::fcntl(sfd.fd, F_SETFL, fl & ~O_NONBLOCK);
     out.from_source = false;
     if (!split_rel(to_rel, to)) return out.why = "not a plain path", false;
-    Fd to_root_fd(open_root(to_root));
-    if (to_root_fd.fd < 0) return out.why = "the directory cannot be opened", false;
-    Fd dfd(open_beneath(to_root_fd.fd, to_rel, to, O_WRONLY | O_CREAT | O_EXCL, 0600));
+    Fd dfd(open_in(to_root, to_rel, to, O_WRONLY | O_CREAT | O_EXCL, no_root, err));
     if (dfd.fd < 0) {
-        out.exists = errno == EEXIST;
-        return out.why = out.exists ? "is already there" : "cannot be written", false;
+        out.exists = !no_root && err == EEXIST;
+        out.why = no_root ? "the directory cannot be opened" : out.exists ? "is already there" : "cannot be written";
+        return false;
     }
     const auto fail = [&](bool from_source, const char* why) {
-        unlink_made(to_root_fd.fd, to);
+        if (const Fd root_fd(open_root(to_root)); root_fd.fd >= 0) unlink_made(root_fd.fd, to);
         out.from_source = from_source;
         out.why = why;
         return false;
@@ -614,6 +634,10 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
         return false;
     }
     return true;
+}
+
+bool confined_sync_parent(const std::string&, const std::string&) {
+    return true;  // NTFS journals a name with its file's flush
 }
 
 bool confined_copy_new(const std::string& from_root, const std::string& from_rel, std::uint64_t max_bytes,

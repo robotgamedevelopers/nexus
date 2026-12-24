@@ -629,6 +629,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                 const std::atomic<bool> never{false};
                 job.work(never);
                 result = job.finish();
+                job = {};
+                if (const auto files = config_.board_host->files()) files->remove_doomed();
             }
         } else {
             result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", action,

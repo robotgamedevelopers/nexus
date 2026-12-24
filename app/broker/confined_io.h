@@ -47,6 +47,9 @@ bool confined_copy_new(const std::string& from_root, const std::string& from_rel
                        const std::string& to_root, const std::string& to_rel, const std::string& want_sha256,
                        const std::atomic<bool>& cancel, ConfinedCopy& out);
 
+// Makes the name of the file at <root>/<rel> durable: its directory, reached as above, is synced.
+bool confined_sync_parent(const std::string& root, const std::string& rel);
+
 // Whether anything (a file, a directory, a link) is at <root>/<rel>, the directories on the way reached as above.
 // Advisory: confined_create_new is what refuses to write over one.
 bool confined_exists(const std::string& root, const std::string& rel);

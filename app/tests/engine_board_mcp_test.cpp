@@ -95,7 +95,9 @@ struct World {
         opts.create_if_missing = true;
         CHECK(store::Store::open(*osfs, (root / "store").string(), opts, st).is_ok());
         backend = std::make_unique<engine::A2StoreBusBackend>(*st);
-        eng = std::make_unique<bus::BusEngine>(*backend, clock, scanner, sink);
+        bus::BusOptions bus_opts;
+        bus_opts.strict_quarantine = false;  // as the engine has it
+        eng = std::make_unique<bus::BusEngine>(*backend, clock, scanner, sink, bus_opts);
         if (fresh) {
             CHECK(eng->init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok);
             for (const char* ai : {"emma", "rowan", "stella", "aurora", "johnny", "patrick", "fable", "muse"})
@@ -769,6 +771,10 @@ void test_files_are_copied_off_the_loop() {
     w.jobs[0].job.work(go_on);
     CHECK(w.kept() == 2);
     w.jobs.clear();
+    // Dropping it, which may be done on the loop or under a lock, removes nothing itself: a worker does.
+    CHECK(w.kept() == 2);
+    CHECK(w.host->files()->has_doomed());
+    w.host->files()->remove_doomed();
     CHECK(w.kept() == 1);
 
     // A note that could not be posted is refused before anything is copied, and a cancelled copy keeps nothing.
@@ -780,6 +786,7 @@ void test_files_are_copied_off_the_loop() {
     w.jobs[0].job.work(stop);
     CHECK(!w.jobs[0].job.finish().ok);
     w.jobs.clear();
+    w.host->files()->remove_doomed();
     CHECK(w.kept() == 1);
     CHECK(w.eng->snapshot().board.size() == 1);
 }
@@ -818,6 +825,82 @@ void test_files_leave_the_store() {
     CHECK(again.call("rowan", R"({"action":"board take","id":")" + id + R"("})").ok);
     CHECK(read_file(again.work("rowan") / "old.txt") == bytes);
     CHECK(again.kept() == 0);
+}
+
+// A note whose record does not read at a start (damaged, or a newer build's) is set aside and may come back: its files
+// stay, in the store or beside it, and so does every directory no note names, until no note is set aside.
+void test_files_of_a_note_set_aside_stay() {
+    const fs::path root = fs::current_path() / "aside";
+    const std::string bytes(5000, 'q');
+    std::string in_store, on_disk;
+    store::Record in_store_rec, on_disk_rec;
+    const auto put_raw = [](store::Store& st, const std::string& key, store::Bytes value) {
+        CHECK(st.transact([&](store::Transaction& tx) {
+            (void)tx.erase("bus.quarantine", "board/" + key);
+            (void)tx.erase("bus.aside_owed", "board/" + key);
+            return tx.put("bus.board", key, std::move(value));
+        }).is_ok());
+    };
+    {
+        World w(root, true);
+        write_file(w.work("emma") / "new.txt", bytes);
+        on_disk = posted_id(w.call("emma", R"({"action":"board post","text":"x","attach":["new.txt"]})").text);
+        bus::BoardPostRequest req{"emma", {}, "imported", {}};
+        const std::string sha = nexus::core::crypto::sha256_hex(
+            reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+        req.files.push_back(bus::NoteAttachment{"old.txt", {}, bytes.size(), sha});
+        in_store = w.eng->board_post(req).id;
+        store::AdditiveRecordBuilder rec(store::SchemaVersion{1, 0, 1});
+        rec.add_str(in_store).add_str("old.txt").add_u64(bytes.size()).add_str(sha).add_bytes(
+            store::ByteSpan(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+        CHECK(w.st->transact([&](store::Transaction& tx) {
+            return tx.put("bus.board_attachment", in_store + "/old.txt", rec.finish(), store::SchemaVersion{1, 0, 1});
+        }).is_ok());
+        CHECK(w.st->get_into("bus.board", in_store, in_store_rec) && w.st->get_into("bus.board", on_disk, on_disk_rec));
+        const std::string bad = "not a note";
+        for (const std::string& id : {in_store, on_disk}) put_raw(*w.st, id, store::Bytes(bad.begin(), bad.end()));
+    }
+    {
+        World w(root, false);
+        CHECK(w.st->list("bus.board_attachment").size() == 1);
+        CHECK(w.kept_file("new.txt") == bytes);
+        put_raw(*w.st, in_store, in_store_rec.value);
+        put_raw(*w.st, on_disk, on_disk_rec.value);
+    }
+    World w(root, false);
+    CHECK(w.st->list("bus.board_attachment").empty());
+    for (const std::string& id : {in_store, on_disk})
+        CHECK(w.call("rowan", R"({"action":"board take","id":")" + id + R"("})").ok);
+    CHECK(read_file(w.work("rowan") / "old.txt") == bytes);
+    CHECK(read_file(w.work("rowan") / "new.txt") == bytes);
+}
+
+// The notes a tick drops, however many, cost the loop no removal: their directories are named, and a worker has them.
+void test_outdated_files_are_removed_off_the_loop() {
+    World w(fs::current_path() / "outdated", true);
+    write_file(w.work("emma") / "a.txt", "bytes");
+    constexpr int kNotes = 30;
+    for (int i = 0; i < kNotes; ++i) {
+        const std::string id = posted_id(w.call("emma", R"({"action":"board post","text":"x","attach":["a.txt"]})").text);
+        w.later = true;  // the copy is never made
+        CHECK(w.server->handle_json(World::caller("rowan"),
+                                    R"({"jsonrpc":"2.0","id":)" + std::to_string(w.next_id++) +
+                                        R"(,"method":"tools/call","params":{"name":"nexus_bus_status","arguments":{"action":"board take","id":")" +
+                                        id + R"("}}})",
+                                    [](std::string) {}).empty());
+        w.jobs.clear();
+        w.later = false;
+    }
+    CHECK(w.kept() == kNotes);
+    w.clock.advance(bus::kTakenKeptMs + 1);
+    (void)w.eng->tick();
+    CHECK(w.host->doom_outdated());
+    CHECK(w.kept() == kNotes);
+    CHECK(w.eng->snapshot().board.empty());
+    w.host->files()->remove_doomed();
+    CHECK(w.kept() == 0);
+    (void)w.eng->tick();
+    CHECK(!w.host->doom_outdated());
 }
 
 // A file whose bytes are not the ones posted is not handed on, and nothing is left of it in the work directory.
@@ -866,6 +949,8 @@ int main() {
     test_files_are_copied_off_the_loop();
     test_files_leave_the_store();
     test_damaged_file_is_not_given();
+    test_files_of_a_note_set_aside_stay();
+    test_outdated_files_are_removed_off_the_loop();
     test_uncertain_post_is_not_told_nothing();
     std::printf("app_engine_board_mcp_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

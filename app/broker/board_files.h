@@ -7,26 +7,30 @@
 // (BusBoardHost::open_files). They are dropped once a taker has them all, or when the note's record goes.
 // Imported files keep v1's layout, "<note id>/<name>" (engine/models/BoardFiles.tla).
 //
-// Everything here runs on a worker thread, except open, put and sweep, which run at the start. The methods hold no
-// state but the directory, so any number of workers may call them at once.
+// Copies and removals run on a worker thread; open, put and sweep at the start. A directory that the loop, or whoever
+// drops a job, is done with is only named (doom), at the cost of a list's push; a worker then removes what is named
+// (remove_doomed). Any number of threads may call these at once.
 #pragma once
 
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "app/broker/confined_io.h"
 
 namespace nexus::app::broker {
 
-class BoardFiles {
+class BoardFiles : public std::enable_shared_from_this<BoardFiles> {
 public:
     // The directory, made (0700) when it is not there; null with why.
     static std::shared_ptr<BoardFiles> open(const std::string& root, std::string& why);
 
-    // The files of one post on their way in. Its directory goes with it, unless the note's commit kept it.
+    // The files of one post on their way in. Its directory is doomed with it, unless the note's commit kept it.
     class Stage {
     public:
         ~Stage();
@@ -44,8 +48,10 @@ public:
 
     private:
         friend class BoardFiles;
-        Stage(std::string root, std::string dir) : root_(std::move(root)), dir_(std::move(dir)) {}
-        std::string root_, dir_;
+        Stage(std::shared_ptr<const BoardFiles> store, std::string dir)
+            : store_(std::move(store)), dir_(std::move(dir)) {}
+        const std::shared_ptr<const BoardFiles> store_;
+        const std::string dir_;
         bool kept_ = false;
     };
     std::unique_ptr<Stage> stage(std::string& why) const;
@@ -55,6 +61,10 @@ public:
                   const std::string& to_rel, const std::atomic<bool>& cancel, ConfinedCopy& out) const;
     // Removes the directory of a note's files, given any one's place.
     void drop(const std::string& place) const;
+    // Names it for remove_doomed; cut before that, the next start's sweep has it.
+    void doom(const std::string& place) const;
+    bool has_doomed() const;
+    void remove_doomed() const;
 
     // Writes one file at place, unless it is there whole already.
     bool put(const std::string& place, const std::string& bytes, const std::string& sha256, std::string& why) const;
@@ -68,6 +78,8 @@ public:
 private:
     explicit BoardFiles(std::string root) : root_(std::move(root)) {}
     const std::string root_;
+    mutable std::mutex mu_;
+    mutable std::vector<std::string> doomed_;  // places
 };
 
 }  // namespace nexus::app::broker

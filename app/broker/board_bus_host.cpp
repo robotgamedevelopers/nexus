@@ -66,8 +66,11 @@ bool BusBoardHost::visible(const std::string& ai, std::vector<BoardNoteInfo>& ou
         why = "The board could not be read (" + s.code + ").";
         return false;
     }
-    for (const bus::BoardNote& n : st.board)
-        if (bus::board_can_see(n, ai)) out.push_back(info_of(n));
+    for (const bus::BoardNote& n : st.board) {
+        if (!bus::board_can_see(n, ai)) continue;
+        out.push_back(info_of(n));
+        for (BoardFileInfo& f : out.back().files) f.in_store = in_store_.count(f.place) != 0;
+    }
     // Posting order. The bus orders by time, then by id as text, so of notes posted in one millisecond nb-...-10 came
     // before nb-...-2; here the id's epoch and then its number, as numbers, break the tie.
     std::stable_sort(out.begin(), out.end(), [](const BoardNoteInfo& a, const BoardNoteInfo& b) {
@@ -106,22 +109,33 @@ bool BusBoardHost::open_files(const std::string& root, std::string& why) {
         why = "the board could not be read (" + s.code + "), so its files are left as they are";
         return true;
     }
-    std::set<std::string> places;
-    for (const bus::BoardNote& n : st.board)
-        for (const bus::NoteAttachment& f : n.files) places.insert(place_of(n, f));
-    // Out of the store: each written whole and synced first, so a cut between leaves it in both, and is done again.
-    for (const store::Record& rec : store_.list(kAttachmentKind)) {
-        std::string bytes, sha, reason = "its record is unreadable";
-        if (places.count(rec.key) != 0 && (!read_attachment(rec, bytes, sha) || !files_->put(rec.key, bytes, sha, reason))) {
-            why = "a file of the note " + rec.key.substr(0, rec.key.find('/')) + " stays in the store: " + reason;
-            continue;
-        }
-        (void)store_.transact([&](store::Transaction& tx) { return tx.erase(kAttachmentKind, rec.key); });
-    }
-    // A note set aside (a newer build's, or damaged) may name files too, and cannot say which: nothing is swept then.
     const bool aside = std::any_of(st.quarantined.begin(), st.quarantined.end(),
                                    [](const bus::QuarantinedRecord& q) { return q.kind == "board"; });
-    if (!aside) (void)files_->sweep(places);
+    // Out of the store: each written whole and synced first, so a cut between leaves it in both, and is done again.
+    in_store_.clear();
+    std::set<std::string> places;
+    const auto erase = [&](const std::string& key) {
+        (void)store_.transact([&](store::Transaction& tx) { return tx.erase(kAttachmentKind, key); });
+    };
+    for (const bus::BoardNote& n : st.board) {
+        for (const bus::NoteAttachment& f : n.files) {
+            const std::string place = place_of(n, f);
+            places.insert(place);
+            store::Record rec;
+            if (!store_.get_into(kAttachmentKind, place, rec)) continue;
+            std::string bytes, sha, reason = "its record is unreadable";
+            if (read_attachment(rec, bytes, sha) && files_->put(place, bytes, sha, reason)) {
+                erase(place);
+                continue;
+            }
+            in_store_.insert(place);
+            why = "a file of the note " + n.id + " stays in the store: " + reason;
+        }
+    }
+    if (aside) return true;
+    for (const store::Record& rec : store_.list(kAttachmentKind))
+        if (places.count(rec.key) == 0) erase(rec.key);
+    (void)files_->sweep(places);
     return true;
 }
 
@@ -160,9 +174,12 @@ bool BusBoardHost::post(const std::string& ai, const std::string& to, const std:
     return true;
 }
 
-void BusBoardHost::drop_outdated() {
-    for (const bus::BoardNote& n : bus_.dropped_notes())
-        if (files_ != nullptr && !n.files.empty()) files_->drop(place_of(n, n.files.front()));
+bool BusBoardHost::doom_outdated() {
+    const std::vector<bus::BoardNote> dropped = bus_.dropped_notes();
+    if (files_ == nullptr) return false;
+    for (const bus::BoardNote& n : dropped)
+        if (!n.files.empty()) files_->doom(place_of(n, n.files.front()));
+    return files_->has_doomed();
 }
 
 bool BusBoardHost::take(const std::string& ai, const std::string& note_id, std::string& why) {

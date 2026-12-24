@@ -97,20 +97,19 @@ std::unique_ptr<BoardFiles::Stage> BoardFiles::stage(std::string& why) const {
         why = "the board's file directory cannot be written";
         return nullptr;
     }
-    return std::unique_ptr<Stage>(new Stage(root_, dir));
+    return std::unique_ptr<Stage>(new Stage(shared_from_this(), dir));
 }
 
 BoardFiles::Stage::~Stage() {
-    std::error_code ec;
-    if (!kept_) fs::remove_all(root_ + "/" + dir_, ec);
+    if (!kept_) store_->doom(place("x"));
 }
 
 bool BoardFiles::Stage::add(const std::string& root, const std::string& rel, const std::string& name,
                             std::uint64_t max_bytes, const std::atomic<bool>& cancel, ConfinedCopy& out) {
-    return confined_copy_new(root, rel, max_bytes, root_, place(name), {}, cancel, out);
+    return confined_copy_new(root, rel, max_bytes, store_->root_, place(name), {}, cancel, out);
 }
 
-bool BoardFiles::Stage::sync() { return sync_dir(root_ + "/" + dir_) && sync_dir(root_); }
+bool BoardFiles::Stage::sync() { return sync_dir(store_->root_ + "/" + dir_) && sync_dir(store_->root_); }
 
 bool BoardFiles::copy_out(const std::string& place, const std::string& sha256, const std::string& to_root,
                           const std::string& to_rel, const std::atomic<bool>& cancel, ConfinedCopy& out) const {
@@ -128,6 +127,25 @@ bool BoardFiles::copy_out(const std::string& place, const std::string& sha256, c
 void BoardFiles::drop(const std::string& place) const {
     std::error_code ec;
     if (place_ok(place)) fs::remove_all(root_ + "/" + dir_of(place), ec);
+}
+
+void BoardFiles::doom(const std::string& place) const {
+    const std::lock_guard<std::mutex> lock(mu_);
+    doomed_.push_back(place);
+}
+
+bool BoardFiles::has_doomed() const {
+    const std::lock_guard<std::mutex> lock(mu_);
+    return !doomed_.empty();
+}
+
+void BoardFiles::remove_doomed() const {
+    std::vector<std::string> now;
+    {
+        const std::lock_guard<std::mutex> lock(mu_);
+        now.swap(doomed_);
+    }
+    for (const std::string& place : now) drop(place);
 }
 
 bool BoardFiles::put(const std::string& place, const std::string& bytes, const std::string& sha256,

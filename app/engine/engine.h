@@ -539,6 +539,8 @@ private:
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
     std::unique_ptr<broker::BusBoardHost> board_host_;
+    bool board_cleaning_ = false;  // a job is removing the board's doomed directories
+    void clean_board_files();
     std::unique_ptr<broker::SecretRedactor> broker_redactor_;
     std::unique_ptr<broker::TimerPort> broker_timer_port_;
     std::unique_ptr<broker::DutyHost> duty_host_;

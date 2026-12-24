@@ -161,6 +161,11 @@ struct CopyOut {
 bool plan_copy_out(const BrokerDirectory& dir, const CallerContext& caller, const BoardNoteInfo& n,
                    const std::vector<BoardFileInfo>& files, std::vector<CopyOut>& out, std::string& why) {
     for (const BoardFileInfo& f : files) {
+        if (f.in_store) {
+            why = f.name + " cannot be copied yet: the server could not move it out of its store when it started. The "
+                  "note stays as it is; ask the person to free disk space and start the server again.";
+            return false;
+        }
         Landing l;
         if (!work_landing(dir, caller, f.name, l, why)) return false;
         if (confined_exists(l.root, l.rel)) {
@@ -190,6 +195,9 @@ bool copy_out(const BoardFiles* store, const std::vector<CopyOut>& files, const 
         }
         copied.push_back(f.file.name);
     }
+    // Their names are durable before the board lets go of its own.
+    for (const CopyOut& f : files)
+        if (!confined_sync_parent(f.to.root, f.to.rel)) return why = f.file.name + " could not be made durable.", false;
     return true;
 }
 
@@ -337,7 +345,10 @@ BrokerInfraResult handle_board(const CallerContext& caller, const std::string& a
     if (std::optional<BrokerInfraResult> done = begin_board(caller, action, args, dir, host, job)) return *done;
     const std::atomic<bool> never{false};
     job.work(never);
-    return job.finish();
+    BrokerInfraResult done = job.finish();
+    job = {};
+    if (const auto files = host->files()) files->remove_doomed();
+    return done;
 }
 
 namespace {
@@ -476,7 +487,7 @@ std::optional<BrokerInfraResult> begin_board(const CallerContext& caller, const 
             for (const std::string& given : paths) {
                 Source s;
                 if (!find_source(given, roots, fence, s, done->why)) return;
-                if (!names.insert(s.name).second) {
+                if (!names.insert(lower(s.name)).second) {  // as the bus counts names, whatever the disk does
                     done->why = "Two files are named " + s.name + "; a note's files have one name each.";
                     return;
                 }
@@ -560,7 +571,11 @@ std::optional<BrokerInfraResult> begin_board(const CallerContext& caller, const 
         if (!done->why.empty()) return kept(done->why);
         return board_ok(caller, action, "Took " + id + " off the board" + copied_text(done->copied, work) + ".");
     };
-    job.not_run = [kept](const std::string& reason) { return kept("its files were not copied (" + reason + ")."); };
+    job.not_run = [caller, action, id](const std::string& reason) {
+        return board_ok(caller, action, "Took " + id + " off the board, but the copying of its files was cut short (" +
+                                        reason + "). Look in your work directory: what is not there the board still "
+                                        "holds, and board save " + id + " copies it.");
+    };
     return std::nullopt;
 }
 

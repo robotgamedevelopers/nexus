@@ -63,6 +63,7 @@ struct Note {
     std::string place;    // of its directory, once known
     std::optional<broker::BoardFileJob> job;
     bool staged = false;  // the job is a post's
+    std::string record;   // its bus record, while it is set aside
     bool got = false;
 };
 
@@ -102,7 +103,9 @@ struct Walk {
         expect(store::Store::open(mfs, "/store", store::OpenOptions{}, st).is_ok() && st != nullptr, "store open");
         if (broken) return;
         backend = std::make_unique<engine::A2StoreBusBackend>(*st);
-        b = std::make_unique<bus::BusEngine>(*backend, clock, scanner, sink);
+        bus::BusOptions opts;
+        opts.strict_quarantine = false;  // as the engine has it: a record that does not read is set aside
+        b = std::make_unique<bus::BusEngine>(*backend, clock, scanner, sink, opts);
         host = std::make_unique<broker::BusBoardHost>(*b, *st);
         // The id an uncertain post's note has, if it was durable.
         for (int n = 1; n <= kNotes; ++n)
@@ -153,6 +156,8 @@ struct Walk {
         if (notes[n].id.empty()) return "none";
         for (const bus::BoardNote& x : s.board)
             if (x.id == notes[n].id) return x.taken_by.empty() ? "open" : "taken";
+        for (const bus::QuarantinedRecord& q : s.quarantined)
+            if (q.kind == "board" && q.key == notes[n].id) return "aside";
         return "gone";
     }
     std::string state(int n) {
@@ -270,6 +275,29 @@ struct Walk {
         Note& x = notes[n];
         if (phase == "down") {
             open_store();
+            // Its record damaged while no server ran, or put back as it was.
+            const std::string now = state(n);
+            if (rnd.below(4) == 0 && (now == "open" || now == "aside")) {
+                const std::string key = x.id;
+                expect(st->transact([&](store::Transaction& tx) {
+                    if (now == "aside") {
+                        (void)tx.erase("bus.quarantine", "board/" + key);
+                        (void)tx.erase("bus.aside_owed", "board/" + key);
+                        return tx.put("bus.board", key, store::Bytes(x.record.begin(), x.record.end()));
+                    }
+                    store::Record rec;
+                    if (!st->get_into("bus.board", key, rec)) return store::Status::failed("no record");
+                    x.record.assign(rec.value.begin(), rec.value.end());
+                    const std::string bad = "not a note";
+                    return tx.put("bus.board", key, store::Bytes(bad.begin(), bad.end()));
+                }).is_ok(), "a record set aside or put back");
+                record(now == "open" ? "aside" : "revive", n);
+                host.reset();
+                b.reset();
+                backend.reset();
+                st.reset();
+                return true;
+            }
             phase = "starting";
             record("restart", 0);
             return true;
@@ -277,7 +305,7 @@ struct Walk {
         if (phase == "starting") {
             const unsigned r = rnd.below(8);
             const std::string id = x.id;
-            if (r < 2 && in_store(n) && disk_state(n) != "whole") {
+            if (r < 2 && in_store(n) && state(n) != "aside" && disk_state(n) != "whole") {
                 // Cut inside or just after put: the first file whole and the second short, or both whole.
                 for (std::size_t f = 0; f < kFiles; ++f)
                     put(files() / id / name(n, f), r == 0 && f == 1 ? "cut" : bytes(n, f));
@@ -285,14 +313,21 @@ struct Walk {
                 else record("moveput", n), cut("cut", 0);
                 return true;
             }
-            std::vector<int> moved;
+            // r == 2: this one's place on disk is a plain file, so its files cannot be moved there.
+            const bool blocked = r == 2 && in_store(n) && state(n) != "aside" && disk_state(n) == "none";
+            if (blocked) put(files() / id, "in the way");
             for (int k = 1; k <= kNotes; ++k)
-                if (in_store(k)) {
+                if (in_store(k) && state(k) != "aside") {
+                    if (blocked && k == n) {
+                        record("movefail", k, false);
+                        continue;
+                    }
                     if (disk_state(k) != "whole") record("moveput", k, false);
                     record("moveerase", k, false);
                 }
             std::string why;
-            expect(host->open_files(files().string(), why) && why.empty(), "open_files");
+            expect(host->open_files(files().string(), why) && why.empty() != blocked, "open_files");
+            if (blocked) fs::remove(files() / id);
             phase = "up";
             record("started", 0);
             return true;
@@ -309,8 +344,14 @@ struct Walk {
             clock.advance(bus::kTakenKeptMs + 1);
             (void)b->tick();
             if (rnd.below(3) == 0) return cut("purgecut", 0), true;
-            host->drop_outdated();
+            (void)host->doom_outdated();
             record("purge", 0);
+            return true;
+        }
+        if (r == 8 || (host->files()->has_doomed() && r > 12)) {
+            if (!host->files()->has_doomed()) return false;
+            host->files()->remove_doomed();
+            record("cleanup", 0);
             return true;
         }
         const std::string s = state(n);
@@ -368,6 +409,8 @@ struct Walk {
             return true;
         }
         if (s == "none") {
+            // A post's directory is the walk's one for this note, so the last one is gone first.
+            if (host->files()->has_doomed()) return false;
             secret_[n] = r == 6;
             stage(n, secret_[n]);
             if (broken) return false;
@@ -381,6 +424,13 @@ struct Walk {
             return true;
         }
         if (s == "open") {
+            if (in_store(n)) {
+                broker::BoardFileJob job;
+                const auto no = call("ben", "{\"action\":\"board take\",\"id\":\"" + x.id + "\"}", job);
+                expect(no && !no->ok && no->text.find("could not move it out") != std::string::npos,
+                       "a note whose files stayed in the store was taken");
+                return false;
+            }
             begin_copy("board take", n);
             record("take", n);
             return true;
