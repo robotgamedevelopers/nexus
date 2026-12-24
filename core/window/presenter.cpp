@@ -427,6 +427,7 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
     Status pst = host_->poll_events(polled.data(), polled.size(), n_polled, pg);
     if (!pst.ok()) return pst;
     if (validate_geometry(pg).ok()) {
+        geom_.headroom = pg.headroom; geom_.potential_headroom = pg.potential_headroom;
         const bool layout_changed = layout_geometry_changed(pg, geom_);
         const bool focus_changed = pg.focused != geom_.focused;
         if (layout_changed || focus_changed) {
@@ -477,9 +478,20 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
     }
 
     out_tick = {frame_counter_, geom_.width_px, geom_.height_px,
-                static_cast<float>(geom_.width_px) / geom_.scale, static_cast<float>(geom_.height_px) / geom_.scale, geom_.scale};
+                static_cast<float>(geom_.width_px) / geom_.scale, static_cast<float>(geom_.height_px) / geom_.scale, geom_.scale,
+                0, geom_.headroom, geom_.potential_headroom};
     emit(TraceOp::commit_frame, presented_owner_, presented_w_, presented_h_, stretched_);
     return Status{};
+}
+
+Status Presenter::wait(const std::vector<platform::native_handle>& connections, FrameWake& out) {
+    out = FrameWake{};
+    if (!open_) return Status{Code::closed, 0, "wait: window not open"};
+    return host_->wait(connections, out);
+}
+
+void Presenter::unwatch() noexcept {
+    if (host_) host_->unwatch();
 }
 
 void Presenter::enqueue_event(WindowEvent ev) noexcept {

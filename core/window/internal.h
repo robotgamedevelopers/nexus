@@ -27,6 +27,10 @@ struct BackendHost {
     virtual Status present_surface(const SurfaceBacking* backing, const SurfaceDesc& desc,
                                    const WindowGeometry& geom, bool stretch) = 0;
     virtual void clear_surface() noexcept = 0;
+    virtual void unwatch() noexcept {}
+    virtual Status wait(const std::vector<platform::native_handle>&, FrameWake&) {
+        return Status{Code::invalid, 0, "window wait: this host has no display to wait for"};
+    }
     virtual Status poll_events(WindowEvent* out, std::size_t cap, std::size_t& out_count, WindowGeometry& in_out_geom) = 0;
     virtual Status readback(const SurfaceBacking* backing, const SurfaceDesc& desc,
                             std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) = 0;

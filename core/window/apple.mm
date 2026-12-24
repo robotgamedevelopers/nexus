@@ -73,9 +73,37 @@
 }
 @end
 #endif
+#include <chrono>
 #include <cstdio>
+#include <poll.h>
 
 #if !TARGET_OS_IPHONE
+// The display link's target: it says when the display ticked, and when what is drawn now is shown.
+@interface NexusDisplayTicker : NSObject
+@property(nonatomic) BOOL ticked;
+@property(nonatomic) CFTimeInterval shownIn;  // seconds from the tick to the frame's time on the display
+- (void)tick:(CADisplayLink*)link API_AVAILABLE(macos(14.0));
+@end
+
+// Wakes nextEventMatchingMask:, which returns for an event alone. One is in the queue at a time.
+static constexpr short kNexusWakeEvent = 0x4E57;  // NW
+static void nexusPostWake() {
+    NSEvent* wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
+                                      timestamp:0 windowNumber:0 context:nil subtype:kNexusWakeEvent data1:0 data2:0];
+    [NSApp postEvent:wake atStart:NO];
+}
+static bool nexusIsWake(NSEvent* event) {
+    return event.type == NSEventTypeApplicationDefined && event.subtype == static_cast<NSEventSubtype>(kNexusWakeEvent);
+}
+
+@implementation NexusDisplayTicker
+- (void)tick:(CADisplayLink*)link {
+    _shownIn = std::max(0.0, link.targetTimestamp - CACurrentMediaTime());
+    if (!_ticked) nexusPostWake();  // one wake is enough until the loop has seen the tick
+    _ticked = YES;
+}
+@end
+
 @interface NexusSurfaceView : NexusCoreTextInputView <NSDraggingDestination>
 - (void)queueClipboard:(const nexus::core::window::MacClipboard&)held as:(nexus::core::interface::InputKind)kind
                    atX:(float)x y:(float)y;
@@ -166,6 +194,7 @@
 namespace nexus::core::window { namespace {
 
 constexpr std::uint32_t kPixelBgra32 = 0x42475241u;
+[[maybe_unused]] constexpr std::uint32_t kPixelRgbaHalf = 0x52476841u;  // 'RGhA', kCVPixelFormatType_64RGBAHalf
 
 struct AppleBacking final : public SurfaceBacking { IOSurfaceRef io_surface = nullptr; std::uint64_t imported_token = 0; std::uint32_t width_px = 0, height_px = 0, stride = 0;
     interface::SurfaceKind kind = interface::SurfaceKind::iosurface; platform::Handle handle; std::vector<std::uint8_t> shm_rgba; CGColorSpaceRef cs = nullptr;
@@ -191,6 +220,20 @@ IOSurfaceRef import_mach_iosurface(const AppleIoCap& c) noexcept { mach_port_t s
     if (kr == KERN_SUCCESS && (rp.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) && rp.body.msgh_descriptor_count == 1 && rp.port.name != MACH_PORT_NULL) {
         surf = IOSurfaceLookupFromMachPort(rp.port.name); mach_port_deallocate(mach_task_self(), rp.port.name); }
     mach_port_mod_refs(mach_task_self(), rep, MACH_PORT_RIGHT_RECEIVE, -1); mach_port_deallocate(mach_task_self(), srv); return surf; }
+// The colours a surface's numbers mean, for the window server; one that names no space keeps the display's own.
+void tag_color_space(IOSurfaceRef surface, std::uint32_t space) noexcept {
+    const CFStringRef name = space == interface::color_space::extended_srgb ? kCGColorSpaceExtendedSRGB
+                             : space == interface::color_space::srgb        ? kCGColorSpaceSRGB
+                                                                            : nullptr;
+    if (name == nullptr) return;
+    CGColorSpaceRef colors = CGColorSpaceCreateWithName(name);
+    if (colors == nullptr) return;
+    if (CFPropertyListRef list = CGColorSpaceCopyPropertyList(colors)) {
+        IOSurfaceSetValue(surface, kIOSurfaceColorSpace, list);
+        CFRelease(list);
+    }
+    CGColorSpaceRelease(colors);
+}
 bool gui_session_available() noexcept { CFDictionaryRef d = CGSessionCopyCurrentDictionary();
     if (!d) return false;
     CFRelease(d);
@@ -216,6 +259,10 @@ void read_window_geometry(NSWindow* window, WindowGeometry& geom) noexcept {
     geom.height_px = backing_extent(backing.size.height);
     geom.scale = static_cast<float>(scale > 0.0 ? scale : 1.0);
     geom.focused = window.isKeyWindow != NO;
+    if (NSScreen* screen = window.screen) {
+        geom.headroom = static_cast<float>(screen.maximumExtendedDynamicRangeColorComponentValue);
+        geom.potential_headroom = static_cast<float>(screen.maximumPotentialExtendedDynamicRangeColorComponentValue);
+    }
     if (@available(macOS 12.0, *)) {
         const NSEdgeInsets insets = view.safeAreaInsets;
         geom.safe_area = {static_cast<float>(insets.top), static_cast<float>(insets.left),
@@ -300,6 +347,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 }
                 dock_delegate_ = nil;
             }
+            stop_display_link();
+            unwatch();
             unregister_overlay_hotkey();
             focus_owner_ = nil;
             overlay_hotkey_enabled_ = false;
@@ -316,7 +365,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 
     Status upload_surface(std::unique_ptr<SurfaceBacking>& backing, const SurfaceDesc& desc, const std::uint8_t* rgba_pixels, platform::Handle native_handle) override {
         std::uint32_t row_bytes = 0; std::size_t need = 0;
-        if (Status vs = validate_surface_upload(desc, rgba_pixels != nullptr, row_bytes, need); !vs.ok()) return vs;
+        if (Status vs = validate_surface_upload(desc, rgba_pixels != nullptr, row_bytes, need,
+                                                    desc.kind == interface::SurfaceKind::iosurface && !rgba_pixels); !vs.ok()) return vs;
         auto* b = static_cast<AppleBacking*>(backing.get());
         if (!b) { auto c = std::make_unique<AppleBacking>(); b = c.get(); backing = std::move(c); }
         const bool use_io = desc.kind == interface::SurfaceKind::iosurface;
@@ -334,6 +384,11 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                             if (dst_sl.second) CFRelease(dst_sl.second);
                             dst_sl = {cap.token, found}; } if (IOSurfaceGetWidth(found) != desc.width_px || IOSurfaceGetHeight(found) != desc.height_px)
                             return Status{Code::invalid, 0, "apple surface: IOSurface dimension mismatch"};
+                        const bool half = desc.format == PixelFormat::rgba16f;
+                        if (IOSurfaceGetPixelFormat(found) != (half ? kPixelRgbaHalf : kPixelBgra32) ||
+                            IOSurfaceGetBytesPerElement(found) != bytes_per_pixel(desc.format))
+                            return Status{Code::invalid, 0, "apple surface: the IOSurface is not of the format named"};
+                        tag_color_space(found, desc.color_space);
                         b->release_resources(); CFRetain(found); b->io_surface = found; b->imported_token = cap.token;
                         b->width_px = desc.width_px; b->height_px = desc.height_px;
                         b->stride = static_cast<std::uint32_t>(IOSurfaceGetBytesPerRow(found)); b->kind = desc.kind; } b->handle = std::move(native_handle); return Status{}; }
@@ -384,6 +439,10 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             [CATransaction begin]; [CATransaction setDisableActions:YES];
             layer_.contentsScale = static_cast<CGFloat>(geom.scale);
 #if !TARGET_OS_IPHONE
+            if (@available(macOS 14.0, *)) {
+                const BOOL extended = desc.color_space == interface::color_space::extended_srgb ? YES : NO;
+                if (layer_.wantsExtendedDynamicRangeContent != extended) layer_.wantsExtendedDynamicRangeContent = extended;
+            }
             if (window_) {
                 [(NexusSurfaceView*)window_.contentView setPresentationStretch:stretch];
             } else
@@ -442,6 +501,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 }
                 NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES];
                 if (!ev) break;
+                if (nexusIsWake(ev)) continue;
                 WindowEvent we{}; const NSEventType t = ev.type;
                 if (t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) {
                     if (ev.window != window_ || !window_.isKeyWindow) {
@@ -512,7 +572,14 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
         if (b->io_surface) {
             if (IOSurfaceLock(b->io_surface, kIOSurfaceLockReadOnly, nullptr) != KERN_SUCCESS) return Status{Code::os, 0, "IOSurfaceLock read failed"};
             const auto* src = static_cast<const std::uint8_t*>(IOSurfaceGetBaseAddress(b->io_surface));
-            if (src) swizzle_rgba_bgra(src, b->stride, out_rgba.data(), out_w * 4u, out_w, out_h);
+            if (src && desc.format == PixelFormat::rgba16f) {
+                for (std::uint32_t y = 0; y < out_h; ++y) {
+                    const auto* row = reinterpret_cast<const __fp16*>(src + static_cast<std::size_t>(y) * b->stride);
+                    std::uint8_t* to = out_rgba.data() + static_cast<std::size_t>(y) * out_w * 4u;
+                    for (std::uint32_t i = 0; i < out_w * 4u; ++i)
+                        to[i] = static_cast<std::uint8_t>(std::lround(std::clamp(static_cast<float>(row[i]), 0.0f, 1.0f) * 255.0f));
+                }
+            } else if (src) swizzle_rgba_bgra(src, b->stride, out_rgba.data(), out_w * 4u, out_w, out_h);
             IOSurfaceUnlock(b->io_surface, kIOSurfaceLockReadOnly, nullptr);
             return Status{};
         }
@@ -520,9 +587,123 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
         return Status{Code::not_found, 0, "apple readback: uninitialized"};
     }
 
+#if !TARGET_OS_IPHONE
+    void unwatch() noexcept override {
+        for (CFFileDescriptorRef fd : watchers_) {
+            CFFileDescriptorInvalidate(fd);
+            CFRelease(fd);
+        }
+        watchers_.clear();
+        watched_.clear();
+    }
+
+    Status wait(const std::vector<platform::native_handle>& connections, FrameWake& out) override {
+        using Clock = std::chrono::steady_clock;
+        out = FrameWake{};
+        @autoreleasepool {
+            // The display's link ticks only while the display shows the window. Hidden or covered, the window is still
+            // asked for a frame now and then, so that what it does each frame goes on and a show finds it close to new;
+            // with no link at all (no window, or macOS 13) a timer stands in for the display.
+            const bool linked = start_display_link();
+            const auto interval = linked ? std::chrono::milliseconds(kHiddenTickMs) : std::chrono::milliseconds(kTimerTickMs);
+            // A tick that came while the events were being read has had its wake read with them: no wait then.
+            const auto left = ticker_.ticked
+                ? std::chrono::duration<double>(0)
+                : std::max(std::chrono::duration<double>(last_tick_ + interval - Clock::now()), std::chrono::duration<double>(0));
+            if (!window_) {
+                std::vector<pollfd> fds;
+                for (const auto handle : connections) fds.push_back({static_cast<int>(handle), POLLIN, 0});
+                (void)::poll(fds.data(), static_cast<nfds_t>(fds.size()),
+                             static_cast<int>(std::ceil(left.count() * 1000.0)));
+            } else {
+                watch(connections);
+                // Returns as soon as an event is in the queue, the person's or a wake of ours, and leaves it there for
+                // poll_events. The run loop it turns calls the link and the connections' watchers.
+                (void)[NSApp nextEventMatchingMask:NSEventMaskAny
+                                         untilDate:[NSDate dateWithTimeIntervalSinceNow:left.count()]
+                                            inMode:NSDefaultRunLoopMode
+                                           dequeue:NO];
+            }
+            const auto now = Clock::now();
+            if (ticker_.ticked) {
+                ticker_.ticked = NO;
+                out.display_ticked = true;
+                const auto shown = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(ticker_.shownIn));
+                out.present_at_ns = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(shown.time_since_epoch()).count());
+            } else if (now >= last_tick_ + interval) {
+                out.display_ticked = true;
+            }
+            if (out.display_ticked) last_tick_ = now;
+        }
+        return Status{};
+    }
+#endif
+
 private: bool native_display_ = false, has_presented_ = false;
     CALayer* layer_ = nil;
 #if !TARGET_OS_IPHONE
+    static constexpr int kHiddenTickMs = 100, kTimerTickMs = 16;
+
+    bool start_display_link() {
+        if (!window_) return false;
+        if (@available(macOS 14.0, *)) {
+            if (!link_) {
+                if (!ticker_) ticker_ = [[NexusDisplayTicker alloc] init];
+                // The view's own link follows the window from display to display.
+                CADisplayLink* made = [window_.contentView displayLinkWithTarget:ticker_ selector:@selector(tick:)];
+                [made addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+                link_ = made;
+            }
+            // The fastest the window's display goes, asked for again when the window is on another.
+            const NSInteger fastest = window_.screen.maximumFramesPerSecond;
+            if (fastest > 0 && fastest != link_rate_) {
+                link_rate_ = fastest;
+                const float rate = static_cast<float>(fastest);
+                static_cast<CADisplayLink*>(link_).preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
+            }
+            return link_ != nil;
+        }
+        return false;
+    }
+
+    void stop_display_link() {
+        if (@available(macOS 14.0, *)) [static_cast<CADisplayLink*>(link_) invalidate];
+        link_ = nil;
+        ticker_ = nil;
+        link_rate_ = 0;
+    }
+
+    static void connection_readable(CFFileDescriptorRef, CFOptionFlags, void*) { nexusPostWake(); }
+
+    // Watches the connections for something to read. A watcher calls once and is then armed again here, after the loop
+    // has read what there was.
+    void watch(const std::vector<platform::native_handle>& connections) {
+        if (connections != watched_) {
+            unwatch();
+            for (const auto handle : connections) {
+                CFFileDescriptorRef fd = CFFileDescriptorCreate(kCFAllocatorDefault, static_cast<int>(handle), false,
+                                                                &AppleHost::connection_readable, nullptr);
+                if (!fd) continue;
+                CFRunLoopSourceRef source = CFFileDescriptorCreateRunLoopSource(kCFAllocatorDefault, fd, 0);
+                if (source) {
+                    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+                    CFRelease(source);
+                }
+                watchers_.push_back(fd);
+            }
+            watched_ = connections;
+        }
+        for (CFFileDescriptorRef fd : watchers_) CFFileDescriptorEnableCallBacks(fd, kCFFileDescriptorReadCallBack);
+    }
+
+    std::vector<CFFileDescriptorRef> watchers_;
+    std::vector<platform::native_handle> watched_;
+    NexusDisplayTicker* ticker_ = nil;
+    id link_ = nil;  // a CADisplayLink, from macOS 14
+    NSInteger link_rate_ = 0;
+    std::chrono::steady_clock::time_point last_tick_{};
+
     static constexpr EventHotKeyID overlay_hotkey_id{0x4E585648u, 1}; // NXVH
 
     static OSStatus handle_overlay_hotkey(EventHandlerCallRef, EventRef event, void* context) {

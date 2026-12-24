@@ -5849,6 +5849,14 @@ public:
                 surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret,
                 /*follow_active_tab=*/true); !rs.ok()) return rs;
 
+        // Nothing changed since the last frame core took: say so, and core keeps showing it (interface minor 1). No
+        // surface is written, and none is shown again.
+        const ShownFrame shown{w, h, scale, caret != nullptr ? *caret : core::window::TextCaret{}};
+        if (host_.agreed_minor() >= 1 && surface_ && shown == shown_ && frame_rgba_ == shown_rgba_) {
+            if (Status us = host_.submit_unchanged(conn_, tick.frame_number); !us.ok()) return us;
+            return host_.send_heartbeat(conn_, tick.frame_number);
+        }
+
         if (!surface_) surface_ = application::make_surface_bridge();
         std::string error;
         if (!surface_->resize(w, h, error)) return Status{Code::os, 0, error};
@@ -5873,13 +5881,19 @@ public:
         if (!surface_->commit_and_export(slot, tick.frame_number, scale, frame, handle, error)) {
             return Status{Code::os, 0, error};
         }
+        frame.caret_x = shown.caret.x;
+        frame.caret_y = shown.caret.y;
+        frame.caret_width = shown.caret.width;
+        frame.caret_height = shown.caret.height;
 #if defined(__APPLE__)
-        if (!(frame_caret == last_sent_caret_)) {
+        if (host_.agreed_minor() < 1 && !(frame_caret == last_sent_caret_)) {   // core before minor 1: on a channel
             if (Status cs = host_.send_channel(conn_, composer_caret::encode(frame_caret)); !cs.ok()) return cs;
             last_sent_caret_ = frame_caret;
         }
 #endif
         if (Status ss = host_.submit_surface(conn_, frame, std::move(handle)); !ss.ok()) return ss;
+        shown_ = shown;
+        shown_rgba_.swap(frame_rgba_);
         return host_.send_heartbeat(conn_, tick.frame_number);
     }
 
@@ -5934,7 +5948,17 @@ private:
 #if defined(__APPLE__)
     core::window::TextCaret last_sent_caret_{};
 #endif
-    std::vector<std::uint8_t> frame_rgba_;
+    // The last frame core took, and the one being drawn.
+    struct ShownFrame {
+        std::uint32_t width_px = 0, height_px = 0;
+        float scale = 0.0f;
+        core::window::TextCaret caret{};
+        bool operator==(const ShownFrame& other) const noexcept {
+            return width_px == other.width_px && height_px == other.height_px && scale == other.scale && caret == other.caret;
+        }
+    };
+    ShownFrame shown_{};
+    std::vector<std::uint8_t> shown_rgba_, frame_rgba_;
     std::string surface_mod_;
     std::string surface_fn_;
     std::uint64_t frame_seq_ = 0;

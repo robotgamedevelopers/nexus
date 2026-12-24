@@ -267,6 +267,20 @@ endforeach()
 core_tlc(core_tlc_window_trace_faulty WindowPresenterTrace WindowPresenterTrace.cfg invariant PROPERTY Matches NODEADLOCK
          WALK core_window_walk DATA WindowPresenterTraceData SEED 1 STEPS 10 FAULTY blankswap)
 
+# When the window is asked for a frame (FramePacer.tla, layer 8: window/frame_pacer.h).
+core_tlc(core_tlc_pacer FramePacer FramePacer.cfg pass)
+core_tlc(core_tlc_pacer_twoinflight FramePacer witnesses/WPacerTwoInFlight.cfg invariant PROPERTY OneInFlight)
+core_tlc(core_tlc_pacer_lostdue FramePacer witnesses/WPacerLostDue.cfg invariant PROPERTY TickKept)
+core_tlc(core_tlc_pacer_freerun FramePacer witnesses/WPacerFreeRun.cfg invariant PROPERTY NoMoreThanTicks)
+core_tlc(core_tlc_pacer_stale FramePacer witnesses/WPacerStale.cfg invariant PROPERTY AnswersInFlight)
+core_tlc(core_tlc_pacer_blank FramePacer witnesses/WPacerBlank.cfg invariant PROPERTY NeverBlank)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_pacer_trace_${seed} FramePacerTrace FramePacerTrace.cfg pass
+             WALK core_frame_pacer_walk DATA FramePacerTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_pacer_trace_faulty FramePacerTrace FramePacerTrace.cfg invariant PROPERTY Matches
+         WALK core_frame_pacer_walk DATA FramePacerTraceData SEED 1 STEPS 10 FAULTY drop)
+
 # The window host's one scratch buffer (WindowScratch.tla, layer 8: window/shared_scratch.h, used by linux.cpp).
 core_tlc(core_tlc_window_scratch WindowScratch WindowScratch.cfg pass)
 core_tlc(core_tlc_window_scratch_racy WindowScratch witnesses/WScratchRacy.cfg invariant PROPERTY Exclusive)
