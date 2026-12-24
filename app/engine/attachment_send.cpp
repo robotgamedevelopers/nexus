@@ -162,6 +162,7 @@ bool UnifiedWindowEngine::begin_draft_send_with_quotes(std::uint64_t sid) {
         return false;
     }
     draft_uploads_.emplace(sid, std::move(upload));
+    shell_.press_prompt(sid, window::PressedPrompts::kUnsent);     // at work from the press, not from the files' arrival
     return true;
 }
 
@@ -176,7 +177,9 @@ void UnifiedWindowEngine::advance_draft_uploads() {
             continue;
         }
         const DraftUploadFile& file = up.files[up.next];
+        auto& pressed = shell_.pressed_for_session(sid);
         if (!answer->placed) {
+            pressed.drop(window::PressedPrompts::kUnsent);
             shell_.append_session_command_notice(
                 sid, attachment_words("attachment_upload_failed_text",
                                       "[" + jl::json_escape(file.name) + "," + jl::json_escape(answer->text) + "]"));
@@ -191,6 +194,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
         if (++up.next < up.files.size()) {
             const auto& next = up.files[up.next];
             if (!win_sync_->send_upload(std::to_string(sid), next.name, next.bytes, &up.upload_id).is_ok()) {
+                pressed.drop(window::PressedPrompts::kUnsent);
                 shell_.append_session_command_notice(
                     sid, attachment_words("attachment_upload_failed_text",
                                           "[" + jl::json_escape(next.name) + "," +
@@ -205,6 +209,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
         const std::string text = std::move(up.text);
         it = draft_uploads_.erase(it);
         if (text.size() > sync::kMaxPromptBytes) {
+            pressed.drop(window::PressedPrompts::kUnsent);
             shell_.append_session_command_notice(sid, attachment_words("attachment_paths_too_long_text", "[]"));
             continue;
         }
@@ -216,11 +221,12 @@ void UnifiedWindowEngine::send_composed_draft(std::uint64_t sid, TakenDraft take
     std::uint64_t seq = 0;
     const auto result = submit_session_prompt(std::to_string(sid), text, &seq);
     if (!result.is_ok()) {
+        shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
         shell_.append_session_command_notice(
             sid, attachment_words("attachment_prompt_failed_text", "[" + jl::json_escape(result.message) + "]"));
         return;
     }
-    shell_.press_prompt(sid, seq);
+    if (!shell_.pressed_for_session(sid).sent(seq)) shell_.press_prompt(sid, seq);
     shell_.own_prompt_sent(sid);
     draft_submissions_.emplace(sid, DraftSubmission{seq, text, std::nullopt, std::move(taken)});
     checkpoint_composers();

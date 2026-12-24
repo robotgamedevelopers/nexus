@@ -2768,10 +2768,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         }
 
         const auto sid = it->first;
-        auto& pressed = shell_.pressed_for_session(sid);
-        sync::SubmitPromptAck ack;
-        if (!result->accepted) pressed.refused(it->second.command_seq);
-        else if (sync::decode_submit_prompt_ack(result->payload, ack)) pressed.accepted(it->second.command_seq, ack.enqueue_seq);
+        shell_.pressed_for_session(sid).answered(*result);
         if (result->accepted) {
             if (it->second.slash_position) {
                 shell_.remember_slash_submission(sid, *it->second.slash_position, it->second.text);
@@ -3088,7 +3085,11 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
         if (const auto published = sync::publish_session_projection(*store_, input); !published.is_ok()) return published;
         // And its cursor, before the outbox says the prompt is applied (sync::read_prompts_applied): the window stops
         // showing its press then, and an idle one here would be a grey that is not a stop.
-        return project_driver(*snap, numeric_session_id(row.session_id));
+        // Published or not, the driver has the prompt: a cursor that failed is the poll's to write, as below.
+        if (!project_driver(*snap, numeric_session_id(row.session_id)).is_ok()) {
+            std::fprintf(stderr, "nexus engine: session projection failed\n");
+        }
+        return store::Status::ok();
     }
     if (clean_success) return store::Status::ok();
     // Recovery can encounter an outbox row whose session is no longer available.
@@ -5591,6 +5592,11 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
         return {Code::invalid, 0, status.message};
     }
     draft_submissions_ = std::move(submissions);
+    // A prompt on its way over the update is still one the person sent: the AI is shown at work, not grey, until the
+    // state heard has applied it.
+    for (const auto& [sid, submission] : draft_submissions_) {
+        if (!submission.slash_position) shell_.press_prompt(sid, submission.command_seq);
+    }
     return {};
 }
 

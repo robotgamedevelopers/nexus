@@ -2,7 +2,8 @@
 // :806-875, :1327-1385, :5905-6240). At work it is a strip of lamps, one an agent, that the head sweeps and that cool
 // behind it; stopped, one steady grey cell; broken, a red one; and hollow while the window does not know.
 //
-// The strips' state is app/window/scanner_strip.h: one a session, kept whichever shows. The game gives it
+// The strips' state is app/window/scanner_strip.h: one a session, kept by the window (Frame::scanner_strips) whichever
+// shows, and while no bar is in the tree. Nothing moves under the system's reduced motion. The game gives it
 // (scripts/views/window_scanner.star):
 //
 //   session, look ("none", "grey", "pulse", "red", "outline"), agents, nudges (one more at each nudge), still

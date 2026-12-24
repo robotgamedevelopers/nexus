@@ -116,6 +116,11 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::pat
         draft.text = "what is this?";
         press_enter(desktop);
         require(desktop.window().draft_upload_pending(alpha), "the image is uploading");
+        const auto look = [&] { return desktop.shell().cursor_for_session(alpha).state().look; };
+        require(look() == sync::CursorLook::Pulse, "the AI is shown at work from the press, its file still on the way");
+        desktop.pump();
+        require(desktop.window().draft_upload_pending(alpha) && look() == sync::CursorLook::Pulse,
+                "and in every frame of the upload");
         // Quoted after Enter, while the first image uploads: not part of this send, so it stays in the draft.
         window::QuotedImageRef later = image;
         later.path = (alpha_work / "out" / "later.png").string();
@@ -167,12 +172,15 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::pat
         draft.quoted_images.push_back(image);
         draft.text = "and this?";
         const std::size_t lines_before = alpha_lines.size();
+        const auto presses = [&] { return desktop.shell().pressed_for_session(alpha).outgoing(); };
         press_enter(desktop);
+        require(presses() == std::vector<std::uint64_t>{window::PressedPrompts::kUnsent}, "a prompt on its way");
         run_placement(desktop, server);
         require(desktop.pump_until([&] { return !desktop.window().draft_upload_pending(alpha); }),
                 "the failed upload ended");
         require(notice_says(desktop, alpha, "Attachment upload failed for shot.png. The file could not be written"),
                 "the window says the upload failed, in the attachments' words");
+        require(presses().empty(), "and the AI is no longer shown at work for it");
         const auto& kept = desktop.shell().draft_for_session(alpha);
         require(kept.text == "and this?" && kept.quoted_images.size() == 1, "the draft is kept as it was");
         desktop.pump();

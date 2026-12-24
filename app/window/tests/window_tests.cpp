@@ -2792,6 +2792,32 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
     CHECK(shell.out_of_credits_for_session(101).has_value());
     CHECK(shell.out_of_credits_for_session(102).has_value());
 
+    {
+        // The server's answer: a place to wait for, a refusal, or an answer with no place (another version's, or a
+        // command that was no prompt), which nothing would ever end.
+        sync_ns::SubmitPromptAck ack;
+        ack.request_id = "r";
+        ack.enqueue_seq = 5;
+        PressedPrompts p;
+        for (std::uint64_t id = 1; id <= 3; ++id) p.press(id);
+        p.answered({1, true, 0, sync_ns::encode_submit_prompt_ack(ack)});
+        p.answered({2, false, 0, {}});
+        p.answered({3, true, 0, {}});
+        CHECK(p.outgoing() == std::vector<std::uint64_t>{1});
+        p.hear(4);
+        CHECK(!p.empty());
+        p.hear(5);
+        CHECK(p.empty());
+        // Files on their way: no state ends it, only their arrival, as a command's, or their failure.
+        CHECK(!p.sent(6));
+        p.press(PressedPrompts::kUnsent);
+        p.hear(100);
+        CHECK(p.shown(sync_ns::CursorState::Idle) == sync_ns::CursorState::Busy);
+        CHECK(p.sent(6) && p.outgoing() == std::vector<std::uint64_t>{6});
+        p.drop(6);
+        CHECK(p.empty());
+    }
+
     // On the press of a prompt: at work at once, the bubble hidden (the raw credits kept), over any idle heard since.
     auto& pressed = shell.pressed_for_session(101);
     pressed.press(1);
@@ -3053,7 +3079,7 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
     s1.open_turn = true;
     CHECK(cur.set_session_state(s1).is_ok());
     pump();
-    shell.pressed_for_session(501).refused(1);     // no server took it in this test: the turn is its own
+    shell.pressed_for_session(501).drop(1);     // no server took it in this test: the turn is its own
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
     CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
     CHECK(!shell.out_of_credits_for_session(501).has_value());

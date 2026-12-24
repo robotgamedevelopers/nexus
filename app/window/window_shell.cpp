@@ -1198,12 +1198,14 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
         row.highlighted = row.session_id == pending;
         row.cursor = sync::CursorLook::Grey;
         if (replica) {
-            row.cursor = sync::cursor_look(sync::replicated_cursor_of(
-                *replica, row.session_id, session_menu_link_phase_, session_menu_heard_ms_ago_));
-            if (row.cursor == sync::CursorLook::None) {
-                const auto record = sync::read_replicated_session_cursor(*replica, row.session_id);
-                row.cursor = record && record->credits_out ? sync::CursorLook::Red : sync::CursorLook::Grey;
-            }
+            auto state = sync::replicated_cursor_of(
+                *replica, row.session_id, session_menu_link_phase_, session_menu_heard_ms_ago_);
+            // The shown session's light is the one its cursor shows now, a prompt just pressed with it (v1.0.80
+            // src/frame_host.cpp sessionList).
+            const auto pressed = pressed_.find(row.session_id);
+            if (row.selected && pressed != pressed_.end()) state = pressed->second.shown(state);
+            row.cursor = sync::cursor_look(state);
+            if (row.cursor == sync::CursorLook::None) row.cursor = sync::CursorLook::Grey;
         }
     }
 

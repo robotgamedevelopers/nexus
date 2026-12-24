@@ -203,6 +203,8 @@ public:
     ChromeConfig& chrome_config() noexcept { return chrome_; }
     const ChromeConfig& chrome_config() const noexcept { return chrome_; }
     TabStrip& tab_strip() noexcept { return tabs_; }
+    // The session menu as the last frame laid it out.
+    const SessionMenuOverlay& session_menu() const noexcept { return session_menu_overlay_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
