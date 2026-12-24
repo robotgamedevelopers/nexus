@@ -5712,8 +5712,8 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     return status;
 }
 
-// v1.0.80 src/frame_host.cpp stepDisconnect. Lost: the link gives no state, or what it
-// gives cannot be read (another wire version), or the server has not been heard for kQuietMs (app/sync/link_heard.h).
+// v1.0.80 src/frame_host.cpp stepDisconnect. Lost: the link gives no state, or what it gives cannot be read (another
+// wire version), or the server has not been heard for kQuietMs (app/sync/link_heard.h).
 void UnifiedWindowEngine::follow_link(double now_sec) {
     if (!win_sync_ || awaiting_window_handover_) return;
     const bool lost = !link_status_.is_ok() ||
