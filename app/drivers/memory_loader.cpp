@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
 
@@ -24,7 +25,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <filesystem>
 #include <fstream>
 #endif
 
