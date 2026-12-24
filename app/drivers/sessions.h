@@ -292,6 +292,18 @@ public:
     Status blank_slate(const std::string& session_id, DriverBlankSlate* out = nullptr);
     Status end_stop_by_person(const std::string& session_id, std::uint64_t now_ms = 0);
 
+    // The person's empty Enter while the AI works with prompts queued (take_queue.cpp): every queued prompt of the
+    // person's, joined by `join`, goes to the AI as one message, into the running turn where the driver takes one
+    // there, else as the next turn's prompt, the turn stopped first only when no child agent runs. Nothing without a
+    // turn open or with nothing of the person's queued.
+    Status take_queue(const std::string& session_id, std::string_view join, std::uint64_t now_ms = 0);
+    // Whether the person's queued prompts open their next turn joined, as one.
+    bool joins_next_take(const std::string& session_id) const;
+
+    // The session's model (or its effort) becomes `text` from its next turn on, said nowhere; empty is the harness's
+    // default (session_settings.cpp).
+    Status set_model_or_effort(const std::string& session_id, bool model, std::string_view text);
+
     // Requests an automated wake (`resetAt` recovery or background subagent wake); blocked while held!
     Status send_automated_wake(const std::string& session_id, std::string prompt, std::uint64_t now_ms,
                                std::uint64_t* turn_out = nullptr);
@@ -380,6 +392,35 @@ private:
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
         std::uint64_t discard_steers_for_turn = 0;
+        // The person's empty Enter (take_queue.cpp). In memory only: a crash leaves the prompts queued, one a turn.
+        struct TakeQueue {
+            struct Steered {
+                std::uint64_t steer_id = 0;
+                std::string text;
+            };
+            bool join_next = false;             // the person's next queued open takes every one of theirs, joined
+            std::string join;
+            std::uint64_t stopped_turn = 0;     // the turn it stopped: once
+            std::vector<Steered> steered;       // written into the open turn, each with its entry; none once it ends
+            std::deque<std::string> returned;   // not taken in: queued again, first, their entries shown already
+            bool entry_shown = false;           // the open under way has its entry in the transcript already
+        };
+        TakeQueue take;
+        // The model and effort the running driver uses (session_settings.cpp), and what it has been asked and not
+        // answered yet, by request id.
+        struct Settings {
+            struct Asked {
+                bool model = false;     // else the effort
+                std::string before;
+                std::string chosen;
+            };
+            std::string model;
+            std::string effort;
+            std::map<std::string, Asked> asked;
+            std::optional<Asked> turn_changed;  // the model the open turn changed to
+        };
+        Settings settings;
+        std::uint64_t driver_number = 0;    // counts the drivers started for the session
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
@@ -416,6 +457,23 @@ private:
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
+    // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
+    Status apply_settings(Runtime& rt);
+    bool settings_answered(Runtime& rt, std::string_view line);
+    void model_of_turn_is_none(Runtime& rt);
+    // take_queue.cpp
+    bool turn_stopping(const Runtime& rt) const;
+    std::size_t join_persons_prompts(const Runtime& rt, std::string_view join, std::string& out) const;
+    Status queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join, std::uint64_t now_ms,
+                           bool& written);
+    // What the open turn was given by an empty Enter and the harness did not say it took in; forgotten here.
+    std::vector<std::string> untaken_of_turn(Runtime& rt) const;
+    void settle_ended_turn(Runtime& rt);        // at a turn's done, what it did not take in queued again
+    void give_back_failed_turn(Runtime& rt);    // before the turn's steers are cleared
+    void say_cut_with_turn(Runtime& rt);        // before a dead driver's adapter is replaced
+    void settle_take(Runtime& rt);              // with nothing of the person's queued, nothing is joined later
+    void before_queued_open(Runtime& rt);
+    void after_queued_open(Runtime& rt, bool opened);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);

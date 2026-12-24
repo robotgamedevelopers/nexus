@@ -376,6 +376,11 @@ private:
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
                                        const sync::PromptDispatchOutcome* result);
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
+    // The person's acts on a session (session_actions.cpp).
+    drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
+    // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
+    std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
+    store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
     store::Status publish_roster_sessions();
@@ -534,6 +539,9 @@ public:
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
+    // One of the person's acts on a session, by its command's name (app/sync/session_action.h).
+    [[nodiscard]] sync::Status send_session_action(const char* command, std::uint64_t session_id,
+                                                   const std::string& text = {});
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
 
     sync::Status tick_window_sync();
@@ -567,6 +575,14 @@ private:
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
+    // session_actions.cpp
+    void apply_session_action_results();
+    bool take_queue_on_empty_enter(bool command_key);
+    struct SentAction {
+        std::uint64_t session_id;
+        std::string command;
+    };
+    std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
     bool dispatch_view_capability(
         const std::string& cap,
