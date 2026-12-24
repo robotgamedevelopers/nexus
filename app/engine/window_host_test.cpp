@@ -22,6 +22,7 @@ namespace {
 namespace fs = std::filesystem;
 namespace ci = nexus::core::interface;
 using namespace nexus::app;
+namespace starlark = nexus::starlark;
 using engine::WindowHost;
 
 int failures = 0;
