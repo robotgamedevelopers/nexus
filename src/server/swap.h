@@ -48,8 +48,8 @@ bool swapTargetStill(const std::string& serverDir, const std::string& runningBui
 
 // The build `hash` under `serverDir`/builds, checked for a swap to it from `runningBuild`: a build's hash, placed
 // and whole (builds::checkBuild), tested, not the build running, taking a swap (takesSwap), and keeping the formats rule
-// (builds::formatsRefusal: it reads what this program writes). True with the path of its nexus-server in `binary`;
-// false with why.
+// (each build reads the other's store and config, since restore can write before --swap-back). True with the path of
+// its nexus-server in `binary`; false with why.
 bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
                 std::string* binary, std::string* why, std::uint32_t version = kSwapRecordVersion);
 
