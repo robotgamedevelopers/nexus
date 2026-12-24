@@ -77,6 +77,7 @@ public:
         }
     }
 
+    const window::WindowShell& shell() const { return window_.shell(); }
     window::TabState tab(std::string_view title) const {
         for (const auto& t : window_.shell().tab_strip().tabs()) {
             if (t.group == window::TabGroup::Ai && t.title == title) return t;

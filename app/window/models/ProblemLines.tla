@@ -1,5 +1,6 @@
 ---------------------------- MODULE ProblemLines ----------------------------
-(* The window's own line, per tab (app/window/problem_lines.h, WindowShell), from v1.0.80's models/ProblemLines.tla.     *)
+(* The window's own line, per conversation (app/window/problem_lines.h, WindowShell), from v1.0.80's                     *)
+(* models/ProblemLines.tla. Each tab here shows one conversation.                                                        *)
 (*                                                                                                                       *)
 (* The person selects a tab (Select). A key of his in the tab in front (Key) takes its line away and may then write one:  *)
 (* a command that is wrong, a prompt that is refused. Something with no press writes one for any tab (WriteFor: an upload *)

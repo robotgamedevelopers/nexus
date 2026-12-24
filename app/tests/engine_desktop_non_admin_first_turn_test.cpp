@@ -227,16 +227,11 @@ void test_non_admin_first_turn_and_refusals(const char* repo_root) {
         const auto* beta_srv = server.drivers().session(std::to_string(beta_id));
         require(beta_srv && beta_srv->transcript.empty() && !beta_srv->driver_alive,
                 "disallowed beta server transcript stayed empty and driver stayed down");
+        require(!desktop.shell().problem_lines().of(beta_id).empty(), "the window says under it that it was refused");
         const auto* beta_tx = desktop.transcript(beta_id);
         if (beta_tx) {
             require(beta_tx->streaming_text().empty(), "disallowed beta has no streaming text");
-            bool saw_notice = false;
-            for (const auto& e : beta_tx->committed_entries()) {
-                require(e.kind == window::TranscriptEntryKind::Notice,
-                        "disallowed beta window view may only surface a refusal Notice");
-                saw_notice = true;
-            }
-            require(saw_notice, "disallowed beta surfaced a visible refusal Notice");
+            require(beta_tx->committed_entries().empty(), "disallowed beta's conversation has nothing in it");
         }
         require(server.store().list(sync::kKindPromptOutbox, "p/").empty(),
                 "disallowed prompt must leave zero outbox rows");

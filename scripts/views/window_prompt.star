@@ -49,6 +49,10 @@ def refused_text(reason):
     """A message or a command that did not go; its words are the person's again."""
     return "Could not send prompt: " + reason if reason else "The server declined the prompt."
 
+def stop_refused_text(reason):
+    """A stop that was not done."""
+    return "Could not stop: " + reason
+
 def cancelled_text(ai):
     """The AI was stopped with commands still waiting for a message's files."""
     return "Queued commands for " + ai + " were cancelled."

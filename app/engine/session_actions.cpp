@@ -97,8 +97,6 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
                                                       const std::string& text) {
     if (!open_ || !win_sync_ || awaiting_window_handover_)
         return sync::Status::make(sync::Code::Closed, "window disconnected");
-    if (checkpoint_blocked_)
-        return sync::Status::make(sync::Code::Refused, "composer checkpoint could not be read");
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(
         command, sync::encode_session_action_payload({std::to_string(session_id), text}), &seq);
@@ -119,7 +117,8 @@ void UnifiedWindowEngine::apply_session_action_results() {
             std::fprintf(stderr, "nexus window: the server declined %s: %s\n", it->second.command.c_str(), why.c_str());
             // A stop that was not done is always said (handle_session_switch_key says one that could not be sent).
             if (it->second.command == sync::kCmdSessionStop)
-                shell_.append_session_command_notice(it->second.session_id, "Could not stop: " + why);
+                shell_.problem_lines().say(it->second.session_id, view_words("scripts/views/window_prompt.star", "stop_refused_text",
+                                                                        "[" + nexus::starlark::detail::json_escape(why) + "]"));
         }
         it = session_action_commands_.erase(it);
     }

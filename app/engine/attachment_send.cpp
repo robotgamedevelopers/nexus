@@ -88,7 +88,7 @@ bool UnifiedWindowEngine::draft_upload_pending(std::uint64_t session_id) const {
 // Takes the message out of the prompt and starts its first file. `interrupt`: the AI is woken to read it once it is sent.
 bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool interrupt) {
     if (draft_uploads_.count(sid) != 0) {
-        shell_.append_session_command_notice(sid, attachment_words("attachment_uploading_text", "[]"));
+        shell_.problem_lines().say(sid, attachment_words("attachment_uploading_text", "[]"));
         return false;
     }
     auto upload = take_draft_with_images(sid);
@@ -108,7 +108,7 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
         auto bytes = image_bytes(image);
         const std::string name = image_file_name(image, bytes);
         if (bytes.empty()) {
-            shell_.append_session_command_notice(
+            shell_.problem_lines().say(
                 sid, attachment_words("attachment_not_loaded_text", "[" + jl::json_escape(name) + "]"));
             return std::nullopt;
         }
@@ -143,7 +143,7 @@ bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
     if (!win_sync_->send_upload(std::to_string(sid), first.name, first.bytes, &upload.upload_id).is_ok()) {
         const std::string name = first.name;
         take_back_upload(sid, std::move(upload));
-        shell_.append_session_command_notice(
+        shell_.problem_lines().say(
             sid, attachment_words("attachment_upload_failed_text",
                                   "[" + jl::json_escape(name) + "," + jl::json_escape("malformed-upload") + "]"));
         return false;
@@ -205,7 +205,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
         }
         const DraftUploadFile& file = up.files[up.next];
         if (!answer->placed) {
-            shell_.append_session_command_notice(
+            shell_.problem_lines().say(
                 sid, attachment_words("attachment_upload_failed_text",
                                       "[" + jl::json_escape(file.name) + "," + jl::json_escape(answer->text) + "]"));
             take_back_upload(sid, std::move(up));
@@ -220,7 +220,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
         if (++up.next < up.files.size()) {
             const auto& next = up.files[up.next];
             if (!win_sync_->send_upload(std::to_string(sid), next.name, next.bytes, &up.upload_id).is_ok()) {
-                shell_.append_session_command_notice(
+                shell_.problem_lines().say(
                     sid, attachment_words("attachment_upload_failed_text",
                                           "[" + jl::json_escape(next.name) + "," +
                                               jl::json_escape("malformed-upload") + "]"));
@@ -232,7 +232,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
             continue;
         }
         if (up.text.size() > sync::kMaxPromptBytes) {
-            shell_.append_session_command_notice(sid, attachment_words("attachment_paths_too_long_text", "[]"));
+            shell_.problem_lines().say(sid, attachment_words("attachment_paths_too_long_text", "[]"));
             take_back_upload(sid, std::move(up));
             it = draft_uploads_.erase(it);
             continue;
@@ -241,7 +241,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
         std::uint64_t seq = 0;
         const auto result = submit_session_prompt(std::to_string(sid), up.text, &seq);
         if (!result.is_ok()) {
-            shell_.append_session_command_notice(
+            shell_.problem_lines().say(
                 sid, attachment_words("attachment_prompt_failed_text", "[" + jl::json_escape(result.message) + "]"));
             take_back_upload(sid, std::move(up));
             it = draft_uploads_.erase(it);

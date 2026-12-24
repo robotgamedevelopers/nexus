@@ -246,7 +246,7 @@ app_window_tlc(app_window_tlc_disconnected_trace_no_grace DisconnectedTrace Disc
 app_window_tlc(app_window_tlc_disconnected_trace_terminal DisconnectedTrace DisconnectedTrace.cfg deadlock
                WALK app_window_disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 600 FAULTY terminal)
 
-# The window's own line, per tab (app/window/problem_lines.h), over the real shell (tests/problem_lines_walk.cpp).
+# The window's own line, per conversation (app/window/problem_lines.h), over the real shell (tests/problem_lines_walk.cpp).
 app_window_tlc(app_window_tlc_problem_lines ProblemLines ProblemLines.cfg pass)
 app_window_tlc(app_window_tlc_problem_lines_global ProblemLines witnesses/WProblemLinesGlobal.cfg invariant PROPERTY DrawnIsOwn)
 app_window_tlc(app_window_tlc_problem_lines_send ProblemLines witnesses/WProblemLinesSendClears.cfg invariant PROPERTY NoneLost)

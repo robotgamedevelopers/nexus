@@ -923,6 +923,17 @@ Status WindowShell::commit_session_selection(std::uint64_t tab_id, double now_se
     return select_session(tab_id, pending, now_sec);
 }
 
+void WindowShell::keep_problem_lines() {
+    problem_lines_.keep([this](std::uint64_t session) {
+        const auto& tabs = tabs_.tabs();
+        return std::any_of(tabs.begin(), tabs.end(), [&](const TabState& tab) {
+            const auto* others = tab_sessions(tab.tab_id);
+            return tab.session_id == session ||
+                (others != nullptr && std::find(others->begin(), others->end(), session) != others->end());
+        });
+    });
+}
+
 Status WindowShell::close_tab(std::uint64_t tab_id, double /*now_sec*/) {
     // Before the close, which selects another tab: whether it is heard goes by the one selected on the press (/quiet).
     if (const TabState* tab = tabs_.find_tab(tab_id); tab != nullptr && tab->closable) {
@@ -934,6 +945,7 @@ Status WindowShell::close_tab(std::uint64_t tab_id, double /*now_sec*/) {
     if (pending_archive_ && pending_archive_->tab_id == tab_id) pending_archive_.reset();
     close_tab_menu(tab_id);
     tab_sessions_.erase(tab_id);
+    keep_problem_lines();
     if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
     return Status::ok();
 }
@@ -2124,20 +2136,6 @@ std::string WindowShell::session_menu_label(const sync::WindowSync& win, std::ui
                                             std::string_view unnamed) const {
     auto name = sync::read_replicated_session_name(win, session_id);
     return name.empty() ? std::string(unnamed) : name;
-}
-
-void WindowShell::show_session_name_answer(std::uint64_t session_id, const sync::CommandResult& result,
-                                          std::string_view unnamed) {
-    if (!result.accepted) return;
-    const auto name = sync::decode_session_name_answer(result.payload);
-    if (!name) return;
-    std::string answer = "**Name**\n";
-    const auto label = name->empty() ? unnamed : std::string_view(*name);
-    for (const char ch : label) {
-        if (std::string_view("\\`*_[]<>").find(ch) != std::string_view::npos) answer.push_back('\\');
-        answer.push_back(ch);
-    }
-    append_session_command_notice(session_id, std::move(answer));
 }
 
 SessionTranscript& WindowShell::transcript_for_session(std::uint64_t session_id) {

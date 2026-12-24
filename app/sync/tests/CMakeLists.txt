@@ -33,6 +33,11 @@ target_compile_definitions(app_sync_upload_walk PRIVATE ${test_defs})
 target_link_libraries(app_sync_upload_walk PRIVATE nexus_app_sync)
 target_compile_options(app_sync_upload_walk PRIVATE ${app_sync_warnings})
 
+add_executable(app_sync_unsent_file_walk unsent_file_walk.cpp)
+target_compile_definitions(app_sync_unsent_file_walk PRIVATE ${test_defs})
+target_link_libraries(app_sync_unsent_file_walk PRIVATE nexus_app_sync)
+target_compile_options(app_sync_unsent_file_walk PRIVATE ${app_sync_warnings})
+
 add_executable(app_sync_dst sync_dst_test.cpp)
 target_compile_definitions(app_sync_dst PRIVATE ${test_defs})
 target_link_libraries(app_sync_dst PRIVATE nexus_app_sync Threads::Threads)

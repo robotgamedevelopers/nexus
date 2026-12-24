@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
     const auto record = [&](const std::string& did) {
         std::string stand, held;
         for (const auto id : open) stand += (stand.empty() ? "" : ", ") + std::to_string(id);
-        for (std::uint64_t id = 1; id <= 3; ++id) held += (id > 1 ? ", \"" : "\"") + shell.window_notice(id) + "\"";
+        for (std::uint64_t id = 1; id <= 3; ++id) held += (id > 1 ? ", \"" : "\"") + shell.problem_lines().of(id + 100u) + "\"";
         out << "    [" << did << ", open |-> {" << stand << "}, showing |-> " << shell.tab_strip().active_tab_id() << ", held |-> <<"
             << held << ">>]";
     };
@@ -56,25 +56,25 @@ int main(int argc, char** argv) {
         const auto roll = rng() % 40u;
         if (roll < 12) {
             if (!shell.tab_strip().select_tab(tab).is_ok()) return 1;
-            waited += tab != showing && !shell.window_notice(tab).empty() ? 1 : 0;
+            waited += tab != showing && !shell.problem_lines().of(tab + 100u).empty() ? 1 : 0;
             did = "op |-> \"select\"" + of_tab;
         } else if (roll < 24) {
             const bool writes = rng() % 2u == 0u;
-            if (!sticks) shell.person_acted();
-            if (writes) shell.append_session_command_notice(showing + 100u, text);
+            if (!sticks) shell.problem_lines().person_acted(showing + 100u);
+            if (writes) shell.problem_lines().say(showing + 100u, text);
             did = "op |-> \"key\", text |-> \"" + (writes ? text : std::string()) + "\"";
         } else if (roll < 32) {
-            shell.append_session_command_notice(tab + 100u, text);
+            shell.problem_lines().say(tab + 100u, text);
             did = "op |-> \"write\"" + of_tab + ", text |-> \"" + text + "\"";
         } else if (roll < 39 || open.size() < 2 || tab == showing || i < steps / 2) {
             // A command that waited: the shell is told a prompt went, and nothing of the line.
             shell.press_prompt(tab + 100u, static_cast<std::uint64_t>(i));
-            behind += !shell.window_notice(tab).empty() ? 1 : 0;
+            behind += !shell.problem_lines().of(tab + 100u).empty() ? 1 : 0;
             did = "op |-> \"behind\"" + of_tab;
         } else {
             open.erase(std::find(open.begin(), open.end(), tab));
             if (!shell.tab_strip().reconcile_roster_tabs(tabs()).is_ok()) return 1;
-            shell.drop_problem_lines();
+            shell.keep_problem_lines();
             did = "op |-> \"close\"" + of_tab;
         }
         out << ",\n";

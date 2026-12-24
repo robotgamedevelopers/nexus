@@ -75,9 +75,10 @@ struct PromptValidationLimits {
 [[nodiscard]] store::Bytes encode_submit_prompt_ack(const SubmitPromptAck& ack);
 [[nodiscard]] bool decode_submit_prompt_ack(store::ByteSpan data, SubmitPromptAck& out);
 
-// A bare /name returns a distinct acknowledgement. An empty name selects the
-// same configured unnamed label as the session menu. Set and clear are silent.
-[[nodiscard]] std::optional<std::string> decode_session_name_answer(store::ByteSpan data);
+// The name the session menu shows, on the server and in a window: its own, else its first prompt's words; empty for
+// neither, which shows as the configured label. /name alone is answered with it, in the conversation; a name set or
+// cleared is silent.
+[[nodiscard]] std::string read_session_name(const store::Store& store, const std::string& session_id);
 [[nodiscard]] std::string read_replicated_session_name(const WindowSync& win, std::uint64_t session_id);
 
 // Replicated per-session live/error status (separate kind "session_status" so v1 readers of

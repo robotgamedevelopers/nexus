@@ -412,6 +412,7 @@ private:
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
                                        const sync::PromptDispatchOutcome* result);
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
+    std::string session_name_answer(const std::string& sid) const;
     // The person's acts on a session (session_actions.cpp).
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
     // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
@@ -684,7 +685,11 @@ private:
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
     sync::CommandCheckpointRange checkpoint_commands_;
-    bool checkpoint_blocked_ = false;
+    void gate_commands();
+    void say_window_notices();
+    bool commands_unkept_ = false;     // commands go without the file, until it can be written (gate_commands)
+    bool said_not_kept_ = false;
+    std::vector<std::pair<std::string, std::string>> window_notices_;   // unsent_words.star's function, and its arguments
     bool awaiting_window_handover_ = false;
     window::SentPrompts sent_prompts_;
     // prompt_keys.cpp

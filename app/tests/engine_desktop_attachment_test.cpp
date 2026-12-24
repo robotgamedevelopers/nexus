@@ -55,13 +55,9 @@ void press_enter(Desktop& desktop) {
     nexus::app::test::send_with_enter(desktop.window(), enter);
 }
 
+// What the window says itself under the conversation, as the game is given it.
 bool notice_says(Desktop& desktop, std::uint64_t sid, const std::string& words) {
-    const auto* t = desktop.transcript(sid);
-    if (t == nullptr) return false;
-    for (const auto& e : t->committed_entries()) {
-        if (e.text.find(words) != std::string::npos) return true;
-    }
-    return false;
+    return desktop.shell().problem_lines().of(sid).find(words) != std::string::npos;
 }
 
 // Runs the one placement job the server started for an upload and delivers its answer on the loop.
@@ -183,6 +179,21 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                 "the failed upload ended");
         require(notice_says(desktop, alpha, "Attachment upload failed for shot.png. The file could not be written"),
                 "the window says the upload failed, in the attachments' words");
+        // It stands until the person's next key in this conversation: not a modifier alone, and in no other conversation.
+        const auto key = [&](std::uint32_t sym) {
+            nexus::core::interface::Input input;
+            input.kind = nexus::core::interface::InputKind::key_down;
+            input.key_sym = sym;
+            desktop.window().route_input(input);
+        };
+        require(!notice_says(desktop, bravo, "failed"), "bravo's conversation says nothing");
+        key(0xFFE1);   // Shift
+        desktop.select(desktop.tab("bravo"));
+        key(0xFF53);   // an arrow, in bravo's
+        desktop.select(alpha_tab);
+        require(notice_says(desktop, alpha, "Attachment upload failed"), "it stands through what is no key here");
+        key(0xE9);     // any key: a letter with no name of its own
+        require(!notice_says(desktop, alpha, "Attachment"), "and goes at the next one");
         require(presses().empty(), "and the AI is no longer shown at work for it");
         const auto& kept = desktop.shell().draft_for_session(alpha);
         require(kept.text.empty() && kept.held_text == "and this?" && kept.quoted_images.size() == 1,
@@ -284,6 +295,27 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         run_placement(desktop, server);
         desktop.pump();
         require(given("never sent") < 0 && snap()->config.model == "opus" && draft().held_text.empty(), "nothing goes later");
+    }
+
+    // An upload that fails with a setting waiting behind it: the setting goes, by itself, and the line that says what failed
+    // stands until the person's next key.
+    {
+        const fs::path elsewhere = state_path / "elsewhere";
+        fs::remove_all(alpha_work / "incoming");
+        fs::create_directory_symlink(elsewhere, alpha_work / "incoming");
+        with_image("never placed");
+        type("/model sonnet");
+        press_enter(desktop);
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return snap()->config.model == "sonnet"; }), "the setting went");
+        require(notice_says(desktop, alpha, "Attachment upload failed for shot.png."), "and the line still says what failed");
+        nexus::core::interface::Input key;
+        key.kind = nexus::core::interface::InputKind::key_down;
+        key.key_sym = 'x';
+        desktop.window().route_input(key);
+        require(!notice_says(desktop, alpha, "Attachment upload failed"), "the next key takes it away");
+        fs::remove(alpha_work / "incoming");
+        draft() = window::DraftState{};
     }
 
     // 6. A message whose files landed and that the server then refuses, and one sent after it: both are the person's
