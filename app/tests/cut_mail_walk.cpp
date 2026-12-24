@@ -1,0 +1,254 @@
+// Seeded trace walk of mail and the server's end: the real BusEngine, EngineBusWakeSink and DriverSessionManager over one
+// in-memory store that outlives them, with a fake driver process. Each step is a message from another AI, the turn's
+// end, the person's /stop or prompt, or the server ending (what was not synced is lost) and the next one starting, now
+// and then with one more that ends between the bus's commit and the driver's. After each step the ticks run until
+// nothing more is given; what the bus says of each message, what the driver was written, the turn and the stop are
+// recorded, and TLC checks the trace against app/bus/models/AppCutMail.tla through AppCutMailTrace.tla.
+//
+// Usage: app_engine_cut_mail_walk SEED STEPS OUT.tla [--faulty-KIND]
+//   KIND: dropped, forgetssteers (DriverFaultToggles); the un-faulted model must refuse each.
+#include "app/bus/bus.h"
+#include "app/drivers/process.h"
+#include "app/drivers/sessions.h"
+#include "app/engine/bus_wake_sink.h"
+#include "app/engine/engine.h"
+#include "app/store/fs.h"
+#include "app/store/store.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app;
+namespace proto = drivers::proto;
+
+constexpr std::size_t kMsgs = 12;
+constexpr const char* kDir = "/cut-mail-walk";
+
+struct World {
+    store::MemFs fs;
+    std::vector<std::string> prompts;  // what the driver was written: every turn's prompt and steer
+    drivers::MockProcessHost host{[this](std::string_view line) {
+        proto::ServerMessage m;
+        if (proto::decode_server_message(line, m).is_ok()) {
+            if (const auto* send = std::get_if<proto::Send>(&m)) prompts.push_back(send->prompt);
+            if (const auto* steer = std::get_if<proto::Steer>(&m)) prompts.push_back(steer->text);
+        }
+        return std::vector<std::string>{};
+    }};
+    drivers::DriverFaultToggles faults;
+    bus::ManualClock clock{1'796'000'000'000ull};
+    bus::BuiltinSecretScanner scanner;
+    std::unique_ptr<store::Store> st;
+    std::unique_ptr<drivers::DriverSessionManager> mgr;
+    std::unique_ptr<engine::A2StoreBusBackend> backend;
+    std::unique_ptr<engine::EngineBusWakeSink> sink;
+    std::unique_ptr<bus::BusEngine> bus;
+    std::uint64_t from = 0, to = 0;
+    std::string sid;
+
+    ~World() { drop(); }
+    void drop() {
+        bus.reset();
+        sink.reset();
+        backend.reset();
+        mgr.reset();
+        st.reset();
+    }
+    bool open() {
+        if (!store::Store::open(fs, kDir, store::OpenOptions{}, st).is_ok()) return false;
+        if (!drivers::DriverSessionManager::open(*st, host, "srv-cut-mail", "/nx/home", mgr, faults, clock.now_ms()).is_ok())
+            return false;
+        mgr->set_wall_wrapper([](const drivers::SessionConfig&, const drivers::HarnessLaunchOptions&,
+                                 std::vector<std::string>&, std::vector<int>&) { return drivers::Status::ok(); });
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        backend = std::make_unique<engine::A2StoreBusBackend>(*st);
+        sink = std::make_unique<engine::EngineBusWakeSink>(*mgr, clock);
+        bus::BusOptions opts;
+        opts.auto_dispatch = true;
+        bus = std::make_unique<bus::BusEngine>(*backend, clock, scanner, *sink, opts);
+        return true;
+    }
+    bool first_open() {
+        if (!fs.make_dir(kDir).is_ok() || !open()) return false;
+        if (!bus->init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a6").ok) return false;
+        if (!bus->add_ai("quill").ok || !bus->add_ai("wren").ok) return false;
+        if (!bus->open_session("quill", from).ok || !bus->open_session("wren", to, "main", "local", true).ok) return false;
+        sid = std::to_string(to);
+        drivers::SessionConfig cfg;
+        cfg.session_id = sid;
+        cfg.ai_name = "wren";
+        cfg.harness = drivers::Harness::Mock;
+        cfg.binary = "/bin/mock";
+        return mgr->create_or_update_session(cfg).is_ok();
+    }
+    // half: the server that follows ends after the bus queued the mail and before the driver's record says so.
+    bool restart(bool half) {
+        for (int life = half ? 0 : 1; life < 2; ++life) {
+            st->abandon_lock_for_test();
+            drop();
+            fs.clean_reboot();
+            clock.advance(1000);
+            if (!open() || !bus->simulate_restart_recovery().ok) return false;
+            if (!bus->give_cut_turn_again(to, mgr->cut_gives(sid)).ok) return false;
+        }
+        return mgr->cut_gives_requeued(sid).is_ok();
+    }
+    // As UnifiedServerEngine::tick_bus.
+    void settle() {
+        for (int n = 0; n < 6; ++n) {
+            clock.advance(10);
+            (void)mgr->poll_session(sid, 0, clock.now_ms());
+            const auto* s = mgr->session(sid);
+            bus::DriverSessionState d;
+            d.driver_running = s->driver_alive && !s->driver_down;
+            d.turn_open = s->open_turn != 0;
+            d.is_human_turn = d.turn_open && !s->open_turn_is_peer && !s->open_turn_is_wake;
+            bus->on_driver_poll(to, d);
+            if (!d.driver_running) (void)bus->on_driver_exit(to);
+            (void)bus->tick();
+            (void)bus->dispatch_all();
+        }
+    }
+};
+
+const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 4) {
+        std::fprintf(stderr, "usage: %s SEED STEPS OUT.tla [--faulty-KIND]\n", argv[0]);
+        return 2;
+    }
+    std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
+    const std::uint64_t steps = std::strtoull(argv[2], nullptr, 10);
+    World w;
+    if (argc >= 5) {
+        if (std::strcmp(argv[4], "--faulty-dropped") == 0) w.faults.forget_turn_gives = true;
+        else if (std::strcmp(argv[4], "--faulty-forgetssteers") == 0) w.faults.forget_steer_gives = true;
+        else {
+            std::fprintf(stderr, "cut_mail_walk: unknown argument %s\n", argv[4]);
+            return 2;
+        }
+    }
+    auto next_rand = [&seed]() -> std::uint32_t {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<std::uint32_t>((seed >> 32) & 0xFFFFFFFFu);
+    };
+    if (!w.first_open()) return 1;
+    w.settle();
+
+    std::vector<std::string> ids(kMsgs);  // by message number - 1; empty: not sent
+    const auto body = [](std::size_t m) { return "MAIL-" + std::string(1, static_cast<char>('A' + m)) + "-BODY"; };
+    std::vector<std::string> trace;
+    std::map<std::string, int> kinds;
+    const auto record = [&](const std::string& op, std::size_t m) {
+        const auto* s = w.mgr->session(w.sid);
+        const bus::BusState bs = w.bus->snapshot();
+        std::string stages, writes, marked;
+        for (std::size_t i = 0; i < kMsgs; ++i) {
+            const char* stage = "none";
+            for (const auto& msg : bs.messages) {
+                if (ids[i].empty() || msg.id != ids[i]) continue;
+                switch (msg.stage) {
+                    case bus::MessageStage::Queued:
+                    case bus::MessageStage::Held: stage = "queued"; break;
+                    case bus::MessageStage::Delivered: {
+                        // Written into the open turn, or into one that is over: by what the driver was last written.
+                        std::size_t last = 0;
+                        for (std::size_t p = 0; p < w.prompts.size(); ++p)
+                            if (w.prompts[p].find(body(i)) != std::string::npos) last = p + 1;
+                        stage = s->open_turn != 0 && last > 0 && [&] {
+                            for (std::size_t p = w.prompts.size(); p-- > 0;) {
+                                if (w.prompts[p].find("TURN-ENDED") != std::string::npos) return last > p + 1;
+                            }
+                            return true;
+                        }() ? "given" : "done";
+                        break;
+                    }
+                    default: stage = "other"; break;
+                }
+            }
+            std::size_t n = 0;
+            bool said = false;
+            for (const auto& p : w.prompts) {
+                const auto at = p.find(body(i));
+                if (at == std::string::npos) continue;
+                ++n;
+                said = p.compare(at + body(i).size(), 13, "\n\n(From nexus") == 0;
+            }
+            stages += std::string(i ? ", " : "") + "\"" + stage + "\"";
+            writes += (i ? ", " : "") + std::to_string(n);
+            marked += std::string(i ? ", " : "") + tb(said);
+        }
+        trace.push_back("[op |-> \"" + op + "\", m |-> " + std::to_string(m) + ", stage |-> <<" + stages +
+                        ">>, writes |-> <<" + writes + ">>, marked |-> <<" + marked + ">>, open |-> " +
+                        tb(s->open_turn != 0) + ", stopped |-> " + tb(s->stopped_by_person) + "]");
+        ++kinds[op];
+    };
+    const auto over = [&w] { w.prompts.push_back("TURN-ENDED"); };  // the walk's own mark between two turns
+
+    std::size_t sent = 0;
+    while (trace.size() < steps) {
+        const auto* s = w.mgr->session(w.sid);
+        const std::uint32_t roll = next_rand() % 100;
+        if (roll < 25) {
+            if (sent == kMsgs) continue;
+            bus::SendRequest req;
+            req.from_session = w.from;
+            req.to = "wren";
+            req.subject = "s";
+            req.body = body(sent);
+            const auto r = w.bus->send(req);
+            if (!r.status.ok) return 1;
+            ids[sent++] = r.message_id;
+            w.settle();
+            record("send", sent);
+        } else if (roll < 50) {
+            if (s->open_turn == 0) continue;
+            proto::Done d;
+            d.turn = s->open_turn;
+            d.outcome = proto::Outcome::Ok;
+            over();
+            w.host.enqueue_stdout_all(proto::encode_driver_message(d));
+            w.settle();
+            record("end", 0);
+        } else if (roll < 60) {
+            if (!w.bus->stop_by_person("wren").ok || !w.mgr->blank_slate(w.sid).is_ok()) return 1;
+            w.settle();
+            record("stop", 0);
+        } else if (roll < 75) {
+            if (s->open_turn != 0) continue;
+            if (!w.bus->prompted_by_person("wren").ok) return 1;
+            over();
+            if (!w.mgr->submit_prompt(w.sid, "person", nullptr, false, w.clock.now_ms()).is_ok()) return 1;
+            w.settle();
+            record("person", 0);
+        } else {
+            over();
+            if (!w.restart(next_rand() % 3 == 0)) return 1;
+            w.settle();
+            record("restart", 0);
+        }
+    }
+    std::ofstream f(argv[3]);
+    f << "------------------------- MODULE AppCutMailTraceData -------------------------\n"
+         "\\* Written by app/tests/cut_mail_walk.cpp, for AppCutMailTrace.tla.\n"
+         "EXTENDS TLC\nTraceMsgs == " << kMsgs << "\nTrace == <<\n";
+    for (std::size_t i = 0; i < trace.size(); ++i) f << "    " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
+    f << ">>\n=============================================================================\n";
+    f.close();
+    for (const auto& [k, v] : kinds) std::printf("%s %d, ", k.c_str(), v);
+    std::printf("\nrecords %zu\n", trace.size());
+    return f ? 0 : 1;
+}

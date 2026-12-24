@@ -1868,7 +1868,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
     rt.snap.turn_gives.clear();
     rt.steer_gives.clear();
-    if (rt.opening_give != 0) {
+    if (faults_.forget_turn_gives) {
+    } else if (rt.opening_give != 0) {
         rt.snap.turn_gives.push_back(rt.opening_give);
     } else if (const auto direct = unspent_give(rt.snap.config.session_id)) {
         rt.snap.turn_gives.push_back(direct->attempt);
@@ -2398,7 +2399,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     const std::uint64_t sid = rt.next_steer_id++;
     rt.snap.pending_steers.push_back(SessionSnapshot::PendingSteer{sid, std::move(text), person});
     const std::optional<BusGive> give = unspent_give(session_id);
-    if (give) {
+    if (give && !faults_.forget_turn_gives && !faults_.forget_steer_gives) {
         rt.snap.turn_gives.push_back(give->attempt);
         rt.steer_gives[rt.snap.pending_steers.back().text] = give->attempt;
     }

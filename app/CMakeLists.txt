@@ -1037,6 +1037,29 @@ if(NEXUS_UNIFIED_ENGINE)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_oldalive invariant 1 100 oldalive)
         endif()
 
+        # Mail of a turn that a server's end cut (tests/cut_mail_walk.cpp): the bus, the wake sink and the session manager
+        # over one store, checked against bus/models/AppCutMail.tla.
+        add_executable(app_engine_cut_mail_walk tests/cut_mail_walk.cpp)
+        target_link_libraries(app_engine_cut_mail_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_cut_mail_walk PRIVATE ${app_warnings})
+        if(NEXUS_ENGINE_MODELS)
+            function(cut_mail_tlc name)
+                add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
+                         -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/bus/models ${ARGN}
+                         -P ${CMAKE_CURRENT_SOURCE_DIR}/bus/cmake/tlc.cmake)
+                set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+            endfunction()
+            set(cut_mail_walk -DMODULE=AppCutMailTrace -DCFG=AppCutMailTrace.cfg
+                -DWALK=$<TARGET_FILE:app_engine_cut_mail_walk> -DDATA=AppCutMailTraceData -DSTEPS=80)
+            foreach(seed 1 2 3 4 5 6 7 8)
+                cut_mail_tlc(app_engine_tlc_cut_mail_trace_${seed} ${cut_mail_walk} -DSEED=${seed} -DEXPECT=pass)
+            endforeach()
+            foreach(fault dropped forgetssteers)
+                cut_mail_tlc(app_engine_tlc_cut_mail_trace_faulty_${fault} ${cut_mail_walk} -DSEED=1 -DFAULTY=${fault}
+                             -DEXPECT=invariant -DPROPERTY=TraceMatches -DNODEADLOCK=ON)
+            endforeach()
+        endif()
+
         add_executable(app_engine_restart_stop_test tests/engine_restart_stop_test.cpp)
         target_link_libraries(app_engine_restart_stop_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_restart_stop_test PRIVATE

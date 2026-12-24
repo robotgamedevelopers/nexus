@@ -38,6 +38,9 @@ struct DriverFaultToggles {
     // Reversed witness (AppDriversTrace, faulty walk strandchildwake): the children's wake only marks wake_pending.
     bool strand_child_wake = false;
     bool peer_steer_while_held = false;   // the walk's fault: another AI's steer goes into a held turn
+    // cut_mail_walk.cpp's faults (AppCutMail.tla): the turn's record names no bus attempt, or only the one that opened it.
+    bool forget_turn_gives = false;
+    bool forget_steer_gives = false;
 };
 
 struct SessionConfig {
