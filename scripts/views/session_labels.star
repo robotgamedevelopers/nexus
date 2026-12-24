@@ -1,6 +1,6 @@
 """Stock wording for session menus, session name answers, and migration notices."""
 
-__exports__ = ("session_unnamed", "session_name_answer")
+__exports__ = ("session_unnamed",)
 
 def session_unnamed():
     return "new session"
