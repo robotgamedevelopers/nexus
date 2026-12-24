@@ -93,8 +93,10 @@ def test_a_conversation_stands_over_the_prompt():
     nodes = {n["key"]: n for n in frame(state)["view"]["children"]}
     if "transcript" not in nodes or nodes["page"]["height"] != 80:
         fail("the conversation, and the prompt under it")
-    if "transcript" in [n["key"] for n in frame(dict(state, menu = {"open": "session"}))["view"]["children"]]:
+    if "transcript" in [n["key"] for n in frame(dict(state, menu = {"open": "account"}))["view"]["children"]]:
         fail("a menu drawn by hand has the page to itself")
+    if "transcript" not in [n["key"] for n in frame(dict(state, menu = {"open": "session"}))["view"]["children"]]:
+        fail("the session menu lies over the conversation")
 
 def test_a_locked_window_names_nothing():
     locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}
