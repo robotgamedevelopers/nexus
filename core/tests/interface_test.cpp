@@ -1042,6 +1042,11 @@ void unit_minor1_messages() {
     m = Message{};
     m.kind = MessageKind::input;
     m.input.kind = InputKind::paste;
+    // The longest paste there is goes through whole.
+    m.input.text.assign(kMaxPasteBytes, 'x');
+    CHECK_OK(encode_message(m, kMaxFrameBytes, bytes));
+    CHECK_OK(decode_message(bytes.data(), bytes.size(), o));
+    CHECK(o.input.text == m.input.text);
     m.input.text = "words";
     m.input.files = {"/tmp/one.png", "/tmp/two words.txt"};
     m.input.image_bytes = 5ull << 30;

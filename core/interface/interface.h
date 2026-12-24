@@ -23,6 +23,8 @@ using platform::Status;
 // a minor 0 peer is sent the very bytes a minor 0 build sends, and a message it has no form for is refused at send.
 inline constexpr std::uint32_t kInterfaceMajor = 1, kInterfaceMinor = 1;
 inline constexpr std::size_t kMaxFrameBytes = std::size_t(16) << 20;
+// The most text, or paths, one paste or drop carries: half a frame, so that what is refused is said and never lost.
+inline constexpr std::size_t kMaxPasteBytes = kMaxFrameBytes / 2;
 
 std::uint64_t schema_build();
 
