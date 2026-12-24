@@ -310,13 +310,9 @@ void McpServer::emit_audit(const CallerContext& caller, const std::string& tool,
     rec.key_names = res.key_names;
     rec.capability = res.capability;
     rec.outcome = outcome;
-    // Why, never what a program printed: the records are kept, and a value in a form no redactor knows would be too.
-    if (outcome != "ok") {
-        const std::string why = !res.audit_reason.empty() ? res.audit_reason
-                                : res.refused            ? res.text
-                                                         : std::string("the call ran and failed");
-        rec.reason = redactor().redact(why).substr(0, 512);
-    }
+    // Bounded, for the records are kept. A tool whose program is the caller's own gives its reason apart (audit_reason):
+    // what that program printed, maybe a value in a form no redactor knows, is not kept.
+    if (outcome != "ok") rec.reason = redactor().redact(!res.audit_reason.empty() ? res.audit_reason : res.text).substr(0, 512);
     rec.duration_ms = duration_ms;
     AuditSink* sink = config_.audit_sink != nullptr ? config_.audit_sink : &default_audit_;
     sink->record(rec);
