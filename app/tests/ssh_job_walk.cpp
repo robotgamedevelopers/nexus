@@ -340,7 +340,9 @@ private:
     }
 
     bool finish(const std::string& j, int c) {
-        write_file(home_ + "/release-" + j, std::to_string(c) + "\n");
+        // Written whole, then named: the command reads it as soon as it is there.
+        write_file(home_ + "/release-" + j + ".new", std::to_string(c) + "\n");
+        std::filesystem::rename(home_ + "/release-" + j + ".new", home_ + "/release-" + j);
         ended_by_[j] = "command";
         return settle([&] { return state(j) != "running"; }) || fail(j, "end");
     }
