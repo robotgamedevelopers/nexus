@@ -20,6 +20,14 @@
 
 namespace nexus::app::window_prax {
 
+// One block of an AI's reply: its entry (the place among the session's entries; entry_count() for the one still growing)
+// and its number in it. The keys that step a selection move by these (v1: ChatSelection::Block).
+struct TextBlock {
+    std::size_t entry = 0;
+    std::size_t part = 0;
+    auto operator<=>(const TextBlock&) const = default;
+};
+
 // What the moving part asks of the column. Good for the round it is given in.
 class TranscriptColumn {
 public:
@@ -58,20 +66,18 @@ public:
     // The texts find searches in an entry, as it is drawn (a tool line's label, a bus message's label and body, a
     // reply's paragraphs); none for an entry that does not show.
     virtual std::vector<std::string> find_units(std::size_t index) const = 0;
+    // The same for ONE item, in the order they are drawn: a piece of a long reply gives its own part, any other item its
+    // entries' units in order.
+    virtual std::vector<std::string> item_find_units(std::size_t item) const = 0;
+    // The source a double-click on that block quotes: a table as Markdown, a code block without its last line feeds, a
+    // list item without its marker.
+    virtual std::string block_text(const TextBlock& block) const = 0;
 };
 
 // Where the view stands this round.
 struct TranscriptPlace {
     bool at_end = true;    // it follows the newest item; `offset` means nothing
     float offset = 0;      // px of the content above the view
-};
-
-// One block of an AI's reply: its entry (the place among the session's entries; entry_count() for the one still growing)
-// and its number in it. The keys that step a selection move by these (v1: ChatSelection::Block).
-struct TextBlock {
-    std::size_t entry = 0;
-    std::size_t part = 0;
-    auto operator<=>(const TextBlock&) const = default;
 };
 
 class TranscriptMotion {
@@ -87,6 +93,8 @@ public:
         (void)box; (void)image;
         return {};
     }
+    // A node whose text find must not count or light: a control's.
+    virtual void aside(PrLayoutNode node) { (void)node; }
     // Whether something is selected: a press on a link then opens nothing.
     virtual bool selected() const { return false; }
 
