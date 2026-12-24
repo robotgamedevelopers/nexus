@@ -44,6 +44,9 @@ add_library(nexus_app_window STATIC
     terminal_audio.h
     terminal_audio.cpp
     prompt_lines.h
+    session_menu.h
+    drop_menu.h
+    joined_shape.h
     widget_renderer.h
     widget_renderer.cpp
     window_shell.h

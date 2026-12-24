@@ -77,3 +77,14 @@ target_link_libraries(app_transcript_search_test PRIVATE nexus_app_window)
 target_compile_options(app_transcript_search_test PRIVATE ${app_window_warnings})
 add_test(NAME app_transcript_search_test COMMAND app_transcript_search_test)
 set_tests_properties(app_transcript_search_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
+# The menus that drop from the header (session_menu.h, drop_menu.h, joined_shape.h).
+add_executable(app_window_drop_menu_test drop_menu_test.cpp)
+target_link_libraries(app_window_drop_menu_test PRIVATE nexus_app_window)
+target_compile_options(app_window_drop_menu_test PRIVATE ${app_window_warnings})
+add_test(NAME app_window_drop_menu_test COMMAND app_window_drop_menu_test)
+set_tests_properties(app_window_drop_menu_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
+add_executable(app_window_session_menu_walk session_menu_walk.cpp)
+target_link_libraries(app_window_session_menu_walk PRIVATE nexus_app_window)
+target_compile_options(app_window_session_menu_walk PRIVATE ${app_window_warnings})

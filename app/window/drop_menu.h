@@ -1,0 +1,165 @@
+// The session menu's host: whose menu shows, the rows it opened with, and when it goes. Carried from v1.0.80 src/view.cpp
+// (sessionDropMenu's own closing, commandSessionMenu, followSessionMenu, routeSessionMenu), with the gesture
+// (session_menu.h) inside it. The element that draws it (app/window_prax/elements/drop_menu.cpp) gives it each event and
+// each new tree of the game's, and does what it answers.
+//
+// The game offers the selected tab's menu at all times; the menu shows only while the gesture has it open, with the rows
+// it opened with, however the offer changes under it.
+#pragma once
+
+#include "session_menu.h"
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace nexus::app::window {
+
+// The menu of the selected tab, as the game's last tree has it. A tab with no menu offers no rows.
+struct DropMenuOffer {
+    std::string tab;
+    std::vector<std::string> rows;       // their ids
+    std::optional<std::size_t> shown;    // the one the tab shows
+    bool blocked = false;                // a card is over the window: no menu opens, and an open one goes
+};
+
+// What an event did.
+struct DropMenuStep {
+    bool consumed = false;
+    bool opened = false;
+    bool lit = false;                    // the light moved
+    bool closed = false;
+    bool start_tab_move = false;
+    std::optional<std::string> picked;   // the id of the row picked
+};
+
+class DropMenu {
+public:
+    using Key = SessionMenuGesture::Key;
+
+    const SessionMenuGesture& gesture() const noexcept { return gesture_; }
+    bool open() const { return gesture_.open(); }
+    const std::string& tab() const noexcept { return tab_; }
+    // The rows it opened with; empty while it does not show.
+    const std::vector<std::string>& rows() const noexcept { return rows_; }
+    const DropMenuOffer& offer() const noexcept { return offer_; }
+
+    void set_wrap(bool wrap) { gesture_.set_wrap(wrap); }
+    void set_threshold(float px, float bias) { gesture_.set_threshold(px, bias); }
+
+    // A new tree. The selected tab changed: a Command tab key pressed just before carries the menu to it (`follows`);
+    // otherwise a menu that shows goes, as it does when a card came over it or its rows are gone.
+    DropMenuStep offered(DropMenuOffer now) {
+        const bool moved = now.tab != offer_.tab;
+        offer_ = std::move(now);
+        const bool was = open();
+        if (std::exchange(tab_key_, moved ? false : tab_key_) && moved) {
+            const bool can = !offer_.blocked;
+            return after(gesture_.tab_step(true, true, can, can ? offer_.rows.size() : 0, offer_.shown), was, {});
+        }
+        if (was && (offer_.tab != tab_ || offer_.blocked || offer_.rows.empty())) return dismiss();
+        return {};
+    }
+
+    // A press at (x, y); `on_anchor`: one click on the selected tab, whose menu a click opens.
+    DropMenuStep press(float x, float y, bool on_anchor, const DropMenuLayout& layout) {
+        tab_key_ = false;
+        const bool was = open();
+        return after(gesture_.down(x, y, on_anchor && offers(), layout), was, gesture_.hovered());
+    }
+    DropMenuStep move(float x, float y, const DropMenuLayout& layout) {
+        const bool was = open();
+        const auto lit = gesture_.hovered();
+        return after(gesture_.move(x, y, layout), was, lit);
+    }
+    DropMenuStep lift(float x, float y, const DropMenuLayout& layout) {
+        const bool was = open();
+        return after(gesture_.up(x, y, layout), was, gesture_.hovered());
+    }
+    DropMenuStep cancel() {
+        const bool was = open();
+        return after(gesture_.cancel(), was, gesture_.hovered());
+    }
+
+    // One of the open menu's own keys, or any other key, which it takes.
+    DropMenuStep key(Key k) {
+        tab_key_ = false;
+        const bool was = open();
+        const auto lit = gesture_.hovered();
+        return after(gesture_.key(k, rows_.size()), was, lit);
+    }
+    // Command-Up or Command-Down: opens the menu, or moves the light of an open one.
+    DropMenuStep command(bool down) {
+        tab_key_ = false;
+        const bool was = open();
+        if (!was && !offers()) return {};
+        const auto lit = gesture_.hovered();
+        return after(gesture_.command(down, was ? rows_.size() : offer_.rows.size(), offer_.shown), was, lit);
+    }
+    // A window binding on the open menu; `listed`: one that closes it and runs.
+    DropMenuStep pass(bool listed) {
+        tab_key_ = false;
+        const bool was = open();
+        return after(gesture_.pass(listed), was, gesture_.hovered());
+    }
+    // Whether a Command tab key pressed now carries the menu along.
+    bool carries() const {
+        return gesture_.phase() == SessionMenuGesture::Phase::Open || gesture_.following();
+    }
+    // A Command tab key, before the window selects its tab: the next offer of another tab carries the menu there.
+    void tab_key() {
+        if (!carries()) return;
+        (void)gesture_.tab_step(true, false, false, 0, std::nullopt);
+        tab_key_ = true;
+    }
+    // Command let go.
+    void command_released() {
+        gesture_.unfollow();
+        tab_key_ = false;
+    }
+    // The menu goes with nothing picked.
+    DropMenuStep dismiss() {
+        DropMenuStep out;
+        out.closed = open();
+        gesture_.dismiss();
+        forget();
+        return out;
+    }
+
+private:
+    bool offers() const { return !offer_.blocked && !offer_.rows.empty(); }
+
+    void forget() {
+        tab_.clear();
+        rows_.clear();
+    }
+
+    DropMenuStep after(const SessionMenuGesture::Step& s, bool was, std::optional<std::size_t> lit) {
+        DropMenuStep out;
+        out.consumed = s.consumed;
+        out.start_tab_move = s.start_tab_move;
+        if (s.chosen && *s.chosen < rows_.size()) out.picked = rows_[*s.chosen];
+        const bool now = open();
+        out.closed = was && !now;
+        if (now && (!was || tab_ != offer_.tab)) {
+            out.opened = true;
+            tab_ = offer_.tab;
+            rows_ = offer_.rows;
+        } else if (now) {
+            out.lit = gesture_.hovered() != lit;
+        } else {
+            forget();
+        }
+        return out;
+    }
+
+    SessionMenuGesture gesture_;
+    DropMenuOffer offer_;
+    std::string tab_;                    // the tab the menu dropped from, while it shows
+    std::vector<std::string> rows_;
+    bool tab_key_ = false;
+};
+
+}  // namespace nexus::app::window
