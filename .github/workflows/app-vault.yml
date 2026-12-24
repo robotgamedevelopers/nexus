@@ -78,6 +78,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            core
             app/common
             app/vault
             .github
@@ -117,6 +118,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            core
             app/common
             app/vault
             .github
@@ -163,6 +165,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            core
             app/common
             app/vault
             .github

@@ -128,7 +128,7 @@ void run_engine_case(const std::vector<Step>& steps) {
         SETUP(eng.open().ok(), "engine did not open for " + steps.front().kase);
         // The shipped drivers library starts a Mock driver only for an admin AI seat (as engine_bus_delivery_test).
         vault::PqIdentity id;
-        (void)eng.vault().create_seat_identity("beta", "beta", vault::Owner::glenn, id, /*is_admin=*/true,
+        (void)eng.vault().create_seat_identity("beta", "beta", vault::Owner{"made-up-owner"}, id, /*is_admin=*/true,
                                                /*is_server=*/false);
         std::uint64_t alpha_sid = 0, beta_sid = 0;
         (void)eng.bus().add_ai("alpha");

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 
 extern "C" {
 #include "api.h"
@@ -67,7 +68,12 @@ inline void store_be64(std::uint8_t* p, std::uint64_t v) noexcept {
 inline std::uint32_t rotr32(std::uint32_t x, unsigned n) noexcept { return (x >> n) | (x << (32 - n)); }
 
 class Sha256State {
-public: void update(const std::uint8_t* data, std::size_t len) {
+public: Sha256State() = default;
+    Sha256State(const Sha256State&) = delete;
+    Sha256State& operator=(const Sha256State&) = delete;
+    // The chaining value and buffered block may come from key material (HMAC): wiped before the state goes away.
+    ~Sha256State() { ::crypto_wipe(h_.data(), sizeof h_); ::crypto_wipe(buf_.data(), buf_.size()); }
+    void update(const std::uint8_t* data, std::size_t len) {
         total_ += len;
         std::size_t off = 0;
         if (buf_len_ > 0) {
@@ -106,6 +112,7 @@ private: void compress(const std::uint8_t* blk) noexcept {
             h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
         }
         h_[0] += a; h_[1] += b; h_[2] += c; h_[3] += d; h_[4] += e; h_[5] += f; h_[6] += g; h_[7] += h;
+        ::crypto_wipe(w, sizeof w);  // the message schedule may come from key material (HMAC)
     }
 
     std::array<std::uint32_t, 8> h_ = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
@@ -182,10 +189,53 @@ Bytes sha256(const std::uint8_t* data, std::size_t len) {
     if (data == nullptr && len > 0) return {};
     Sha256State st; if (len > 0) st.update(data, len); return st.finish();
 }
+Bytes hmac_sha256(const std::uint8_t* key, std::size_t key_len, const std::uint8_t* msg, std::size_t msg_len) {
+    if ((key == nullptr && key_len > 0) || (msg == nullptr && msg_len > 0)) return {};
+    std::array<std::uint8_t, 64> k{}, pad{};
+    if (key_len > k.size()) {
+        Sha256State kh_state; kh_state.update(key, key_len);
+        Bytes kh = kh_state.finish();
+        std::memcpy(k.data(), kh.data(), kh.size());
+        ::crypto_wipe(kh.data(), kh.size());
+    } else if (key_len > 0) {
+        std::memcpy(k.data(), key, key_len);
+    }
+    for (std::size_t i = 0; i < pad.size(); ++i) pad[i] = static_cast<std::uint8_t>(k[i] ^ 0x36u);
+    Sha256State inner; inner.update(pad.data(), pad.size()); if (msg_len > 0) inner.update(msg, msg_len);
+    Bytes ih = inner.finish();
+    for (std::size_t i = 0; i < pad.size(); ++i) pad[i] = static_cast<std::uint8_t>(k[i] ^ 0x5cu);
+    Sha256State outer; outer.update(pad.data(), pad.size()); outer.update(ih.data(), ih.size());
+    Bytes out = outer.finish();
+    ::crypto_wipe(k.data(), k.size()); ::crypto_wipe(pad.data(), pad.size()); ::crypto_wipe(ih.data(), ih.size());
+    return out;
+}
 Bytes sha256(std::string_view s) { return sha256(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()); }
 std::string sha256_hex(const std::uint8_t* data, std::size_t len) {
     if (data == nullptr && len > 0) return {};
     const Bytes d = sha256(data, len); return bytes_to_hex(d.data(), d.size());
+}
+struct Sha256Stream::State {
+    Sha256State st;
+};
+Sha256Stream::Sha256Stream() : state_(std::make_unique<State>()) {}
+Sha256Stream::~Sha256Stream() = default;
+void Sha256Stream::update(const std::uint8_t* data, std::size_t len) {
+    if (finished_ || len == 0) return;
+    if (data == nullptr) {
+        failed_ = true;
+        return;
+    }
+    state_->st.update(data, len);
+}
+Bytes Sha256Stream::finish() {
+    if (finished_) return {};
+    finished_ = true;
+    if (failed_) return {};
+    return state_->st.finish();
+}
+std::string Sha256Stream::finish_hex() {
+    const Bytes d = finish();
+    return d.empty() ? std::string() : bytes_to_hex(d.data(), d.size());
 }
 Bytes sha512(const std::uint8_t* data, std::size_t len) {
     if (data == nullptr && len > 0) return {};
@@ -204,6 +254,56 @@ Bytes shake256(const std::uint8_t* data, std::size_t len, std::size_t out_len) {
     if (out_len > 0) ::shake256(out.data(), out_len, len > 0 ? data : &kEmpty, len);
     return out;
 }
+Bytes sha3_256(const std::uint8_t* data, std::size_t len) {
+    if (data == nullptr && len > 0) return {};
+    static constexpr std::uint8_t kEmpty = 0; Bytes out(32);
+    ::sha3_256(out.data(), len > 0 ? data : &kEmpty, len); return out;
+}
+Bytes sha3_512(const std::uint8_t* data, std::size_t len) {
+    if (data == nullptr && len > 0) return {};
+    static constexpr std::uint8_t kEmpty = 0; Bytes out(64);
+    ::sha3_512(out.data(), len > 0 ? data : &kEmpty, len); return out;
+}
+
+Shake::Shake(Kind kind) : kind_(kind) {
+    if (kind_ == Kind::Shake128) { shake128incctx c{}; ::shake128_inc_init(&c); state_ = c.ctx; }
+    else { shake256incctx c{}; ::shake256_inc_init(&c); state_ = c.ctx; }
+}
+Shake::~Shake() {
+    if (state_ == nullptr) return;
+    ::crypto_wipe(state_, PQC_SHAKEINCCTX_BYTES);
+    if (kind_ == Kind::Shake128) { shake128incctx c{state_}; ::shake128_inc_ctx_release(&c); }
+    else { shake256incctx c{state_}; ::shake256_inc_ctx_release(&c); }
+    state_ = nullptr;
+}
+void Shake::absorb(const std::uint8_t* data, std::size_t len) {
+    if (finalized_ || data == nullptr || len == 0) return;
+    if (kind_ == Kind::Shake128) { shake128incctx c{state_}; ::shake128_inc_absorb(&c, data, len); }
+    else { shake256incctx c{state_}; ::shake256_inc_absorb(&c, data, len); }
+}
+void Shake::squeeze(std::uint8_t* out, std::size_t len) {
+    if (kind_ == Kind::Shake128) {
+        shake128incctx c{state_};
+        if (!finalized_) { ::shake128_inc_finalize(&c); finalized_ = true; }
+        if (out != nullptr && len > 0) ::shake128_inc_squeeze(out, len, &c);
+    } else {
+        shake256incctx c{state_};
+        if (!finalized_) { ::shake256_inc_finalize(&c); finalized_ = true; }
+        if (out != nullptr && len > 0) ::shake256_inc_squeeze(out, len, &c);
+    }
+}
+
+void x25519_public_key(const std::uint8_t sk[kX25519Bytes], std::uint8_t pk_out[kX25519Bytes]) {
+    ::crypto_x25519_public_key(pk_out, sk);
+}
+bool x25519(const std::uint8_t sk[kX25519Bytes], const std::uint8_t peer_pk[kX25519Bytes],
+            std::uint8_t shared_out[kX25519Bytes]) {
+    ::crypto_x25519(shared_out, sk, peer_pk);
+    std::uint8_t any = 0;
+    for (std::size_t i = 0; i < kX25519Bytes; ++i) any = static_cast<std::uint8_t>(any | shared_out[i]);
+    return any != 0;
+}
+
 std::string bytes_to_hex(const std::uint8_t* data, std::size_t len) {
     if (data == nullptr && len > 0) return {};
     static constexpr char kHex[] = "0123456789abcdef"; std::string out; out.reserve(len * 2);
@@ -266,11 +366,29 @@ ScopedPqRngFault::~ScopedPqRngFault() { g_pq_rng.fault = PqRngFault::None; }
 
 }  // namespace internal
 
+namespace {
+// PQClean's ML-DSA-65 keygen and sign leave the secret polynomials (s1, s2, t0), the key, rnd and rho' in their stack
+// frames. After each call, the same depth of stack is overwritten with zeros, so they do not outlive the call. 128 KiB
+// is above the deepest of the two frames (about 70 KiB for signing).
+constexpr std::size_t kPqStackScrubBytes = std::size_t(128) << 10;
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+void scrub_pq_stack() noexcept {
+    std::uint8_t burn[kPqStackScrubBytes];
+    ::crypto_wipe(burn, sizeof burn);
+}
+}  // namespace
+
 platform::Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi, Bytes& pk_out, Bytes& sk_out) {
     pk_out.assign(kMlDsa65PublicKeyBytes, 0);
     sk_out.assign(kMlDsa65SecretKeyBytes, 0);
     internal::ScopedPqRngMode rng(internal::PqRngMode::SeededKeygen32, xi.data());
-    if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_keypair(pk_out.data(), sk_out.data()) != 0 || !rng.ok(1)) {
+    const bool made = ::PQCLEAN_MLDSA65_CLEAN_crypto_sign_keypair(pk_out.data(), sk_out.data()) == 0;
+    scrub_pq_stack();
+    if (!made || !rng.ok(1)) {
         ::crypto_wipe(sk_out.data(), sk_out.size()); sk_out.clear();
         ::crypto_wipe(pk_out.data(), pk_out.size()); pk_out.clear();
         return {Code::invalid, 0, "mldsa65_keypair_from_seed failed"};
@@ -278,14 +396,42 @@ platform::Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa
     return Status{};
 }
 
-platform::Status mldsa65_sign(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk, std::size_t sk_len, Bytes& sig_out) {
+platform::Status mldsa65_sign_deterministic(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk, std::size_t sk_len, Bytes& sig_out) {
     if ((msg == nullptr && msg_len > 0) || sk == nullptr || sk_len != kMlDsa65SecretKeyBytes) { sig_out.clear(); return {Code::invalid, 0, "invalid ML-DSA-65 sign input"}; }
     static constexpr std::uint8_t kEmpty = 0; sig_out.assign(kMlDsa65SignatureBytes, 0); std::size_t siglen = 0;
     internal::ScopedPqRngMode rng(internal::PqRngMode::DeterministicSign32, nullptr);
-    if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, msg_len > 0 ? msg : &kEmpty, msg_len, sk) != 0 || siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
-        ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear(); return {Code::invalid, 0, "mldsa65_sign failed"};
+    const bool signed_ok = ::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, msg_len > 0 ? msg : &kEmpty, msg_len, sk) == 0;
+    scrub_pq_stack();
+    if (!signed_ok || siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
+        ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear(); return {Code::invalid, 0, "mldsa65_sign_deterministic failed"};
     }
     return Status{};
+}
+platform::Status mldsa65_sign_with_rnd(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk,
+                                       std::size_t sk_len, const std::array<std::uint8_t, kMlDsa65SeedBytes>& rnd,
+                                       Bytes& sig_out) {
+    if ((msg == nullptr && msg_len > 0) || sk == nullptr || sk_len != kMlDsa65SecretKeyBytes) { sig_out.clear(); return {Code::invalid, 0, "invalid ML-DSA-65 sign input"}; }
+    static constexpr std::uint8_t kEmpty = 0; sig_out.assign(kMlDsa65SignatureBytes, 0); std::size_t siglen = 0;
+    // The one-draw seed mode (as keygen uses it): signing draws its 32 random bytes exactly once, and gets rnd.
+    internal::ScopedPqRngMode rng(internal::PqRngMode::SeededKeygen32, rnd.data());
+    const bool signed_ok = ::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, msg_len > 0 ? msg : &kEmpty, msg_len, sk) == 0;
+    scrub_pq_stack();
+    if (!signed_ok || siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
+        ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear(); return {Code::invalid, 0, "mldsa65_sign_with_rnd failed"};
+    }
+    return Status{};
+}
+
+platform::Status mldsa65_sign_hedged(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk,
+                                     std::size_t sk_len, Bytes& sig_out) {
+    std::array<std::uint8_t, kMlDsa65SeedBytes> rnd{};
+    if (const platform::Status rs = platform::random_bytes(rnd.data(), rnd.size()); !rs.ok()) {
+        ::crypto_wipe(rnd.data(), rnd.size()); sig_out.clear();
+        return {Code::os, rs.os_error, "mldsa65_sign_hedged: no random bytes: " + rs.what};
+    }
+    const platform::Status s = mldsa65_sign_with_rnd(msg, msg_len, sk, sk_len, rnd, sig_out);
+    ::crypto_wipe(rnd.data(), rnd.size());
+    return s;
 }
 bool mldsa65_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sig, std::size_t sig_len,
                     const std::uint8_t* pk, std::size_t pk_len) {
@@ -392,7 +538,7 @@ platform::Status sign_app_signature(std::string_view key_id, const Bytes& payloa
     if (!valid_key_id(key_id)) return {Code::invalid, 0, "sign_app_signature: invalid key_id"};
     const Bytes ed_sig = ed25519_sign(payload.data(), payload.size(), ed_sk);
     Bytes pq_sig;
-    platform::Status s = mldsa65_sign(payload.data(), payload.size(), mldsa_sk.data(), mldsa_sk.size(), pq_sig);
+    platform::Status s = mldsa65_sign_deterministic(payload.data(), payload.size(), mldsa_sk.data(), mldsa_sk.size(), pq_sig);
     if (!s.ok()) return s;
     out_sig = "NXSIG1 " + std::string(key_id) + " " + bytes_to_hex(ed_sig.data(), ed_sig.size()) + " " + bytes_to_hex(pq_sig.data(), pq_sig.size());
     return Status{};

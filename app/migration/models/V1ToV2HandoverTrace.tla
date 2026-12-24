@@ -6,7 +6,7 @@ EXTENDS V1ToV2Handover, V1ToV2HandoverTraceData, TLC
 VARIABLE cursor
 allVars == <<cursor, vars>>
 
-Step(r) ==
+RunStep(r) ==
     CASE r.op = "dry_run_begin"       -> DryRunVerify
       [] r.op = "dry_run_end"         -> FinishDryRun
       [] r.op = "quiesce"             -> BeginQuiesce
@@ -19,7 +19,9 @@ Step(r) ==
       [] r.op = "abort_pre"           -> AbortPreCutover
       [] r.op = "v1_unbootable"       -> InjectV1Unbootable
       [] r.op = "stage_units"         -> StageServiceUnits
-      [] r.op = "pass_health"         -> ActivateServiceAndCommit
+      [] r.op = "l3_commit"           -> L3Commit
+      [] r.op = "unfence"             -> RemoveFence
+      [] r.op = "pass_health"         -> CommitMarker
       [] r.op = "fail_activation"     -> FailActivationAndRollback
       [] r.op = "fail_health"         -> FailHealthGateAndRollback
       [] r.op = "v1_write"            -> V1AcceptLiveWrite
@@ -27,6 +29,16 @@ Step(r) ==
       [] r.op = "faulty_unhealthy"    -> FaultyPromoteUnhealthy
       [] r.op = "faulty_split"        -> FaultySplitBrainWrite
       [] OTHER                        -> FALSE
+
+\* As Next: a running engine's step keeps stopped and is refused once the engine failed stop; the fail stops
+\* and the boot's recovery set it.
+Step(r) ==
+    CASE r.op = "fence_remove_failed" -> ~stopped /\ FenceRemovalFails
+      [] r.op = "marker_write_failed" -> ~stopped /\ MarkerWriteLost
+      [] r.op = "marker_write_uncertain" -> ~stopped /\ MarkerWriteUncertain
+      [] r.op = "recover_committed"   -> RecoverCommitted
+      [] r.op = "recover_rollback"    -> RecoverRollback
+      [] OTHER                        -> ~stopped /\ RunStep(r) /\ UNCHANGED stopped
 
 TraceInit == Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
