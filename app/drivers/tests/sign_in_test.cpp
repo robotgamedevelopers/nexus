@@ -1250,7 +1250,7 @@ void codex_account_kinds() {
 }
 
 // driver.py:518-529 (account/read waits its answer up to 45 s, then TimeoutError: "harness", :1888-1898). v2 bounds
-// each step of the Codex boot at 30 s (sessions.cpp kCodexBootStepTimeoutMs, as initialize and the thread): no answer
+// each step of the Codex boot at 45 s (sessions.cpp kCodexBootStepTimeoutMs, as initialize and the thread): no answer
 // fails the boot with the login kept and the prompt queued.
 void codex_account_read_never_answered() {
     Rig r;
