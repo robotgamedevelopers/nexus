@@ -189,6 +189,8 @@ private:
     void report_once(const std::string& inbox, std::string kind, std::string detail);
     void apply(bus::HookEvents events, std::uint64_t now_ms);
     void take(OutsideEvent&& event, std::uint64_t now_ms);
+    // Whether the hook of this generation runs and was not asked to go: only its deliveries are taken.
+    bool serving(const std::string& inbox, std::uint64_t generation) const;
     // False while the sender is not known yet.
     bool decide(const std::string& inbox, const Waiting& w, std::uint64_t now_ms);
     void refresh(std::uint64_t now_ms);

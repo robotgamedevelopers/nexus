@@ -171,9 +171,8 @@ int main(int argc, char** argv) {
     };
 
     record();
-    // The first tick asks for the roster; the walk is over a few steps after the server's end.
-    int after_release = 0;
-    while (static_cast<int>(records.size()) <= args.steps && after_release < 12) {
+    // The server ends in the walk's last steps (case 5).
+    while (static_cast<int>(records.size()) <= args.steps) {
         const auto in = outside.grants().inspect("ada");
         const int before = runner.answers;
         store_fails = rnd.below(6) == 0;
@@ -272,7 +271,6 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "%s\n", runner.broken.c_str());
             return 1;
         }
-        if (released) ++after_release;
         record();
     }
     // Every kind of answer was given, so the trace exercises each path of the code; a faulty walk did its fault.

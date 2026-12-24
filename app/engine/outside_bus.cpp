@@ -251,7 +251,7 @@ bool OutsideBus::decide(const std::string& inbox, const Waiting& w, std::uint64_
         return bridge_.receive(mail);
     };
     bus::HookDeliverResult r;
-    if (releasing_ && fault_ == OutsideFault::TakeAfterRelease) {
+    if (fault_ == OutsideFault::TakeAfterRelease && !serving(inbox, w.generation)) {
         // The witness: applied, though its hook was asked to go.
         r.applied = true;
         r.result = apply_one(bus::hook_inbound_mail(inbox, shown));
@@ -279,6 +279,11 @@ bool OutsideBus::decide(const std::string& inbox, const Waiting& w, std::uint64_
     return true;
 }
 
+bool OutsideBus::serving(const std::string& inbox, std::uint64_t generation) const {
+    const auto hook = hooks_.view(inbox);
+    return hook && hook->generation == generation && hook->phase == bus::HookPhase::Running;
+}
+
 void OutsideBus::take(OutsideEvent&& event, std::uint64_t now_ms) {
     switch (event.kind) {
         case OutsideEvent::Kind::HookLine:
@@ -288,9 +293,7 @@ void OutsideBus::take(OutsideEvent&& event, std::uint64_t now_ms) {
             Waiting w{event.generation, event.number, std::move(event.delivery), event.kept};
             // A hook delivers one message at a time: a later one means the helper of the one before was cut.
             waiting_.erase(event.inbox);
-            const auto hook = hooks_.view(event.inbox);
-            const bool serving = hook && hook->generation == w.generation && hook->phase == bus::HookPhase::Running;
-            if (!serving && fault_ != OutsideFault::TakeAfterRelease) {
+            if (!serving(event.inbox, w.generation) && fault_ != OutsideFault::TakeAfterRelease) {
                 runner_.answer(w.generation, w.number, OutsideReply::Withhold);  // a hook asked to go takes nothing
                 return;
             }
