@@ -1828,12 +1828,12 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
                                         bool is_wake, bool is_peer, std::uint64_t now_ms) {
     turn_active_ = true;
     p0_req_id_ = p0_req_id;
-    if (harness_ == Harness::Claude) {
+    if (harness_ == Harness::Claude || harness_ == Harness::Grok) {
         // Each finished task's result goes once: the turn that opens takes it (v1 driver.ts:1677-1678).
         claude_had_turn_ = true;
         claude_finished_.clear();
         claude_finished_commands_ = 0;
-        claude_hand_over_ms_.reset();
+        if (harness_ == Harness::Claude) claude_hand_over_ms_.reset();  // Grok's result still gets a turn of its own
         // Own turns held for a wake that a turn of nexus's crossed: each ends first, inside that turn, which is given
         // what they said (take_crossed_lines). One the manager dropped goes on being dropped, up to its result. While
         // one runs, the turn's prompt waits (prompt_waits).
@@ -2364,7 +2364,12 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
         case Harness::Grok: {
             JsonValue::Object p;
             p["sessionId"] = std::string(vendor_sid);
-            return build_jsonrpc_req(req_id, "session/cancel", JsonValue(std::move(p)));
+            // ACP's cancel is a notification, with no id (v1 driver.py:2061-2063, backends.py:2649).
+            JsonValue::Object note;
+            note["jsonrpc"] = "2.0";
+            note["method"] = "session/cancel";
+            note["params"] = JsonValue(std::move(p));
+            return JsonValue(std::move(note)).dump();
         }
         case Harness::Codex:
         case Harness::Muse: {
@@ -2460,7 +2465,21 @@ bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t no
     return taken;
 }
 
+bool HarnessAdapter::acp_prompt_usage(const JsonValue& usage, proto::Usage& out) {
+    if (!parse_acp_usage_fields(usage, out)) return false;
+    uncache_input(out);
+    return true;
+}
+
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
+                                        std::vector<proto::DriverMessage>& events_out,
+                                        std::uint64_t now_ms) {
+    Status read = read_vendor_line(line, active_turn, events_out, now_ms);
+    if (harness_ == Harness::Grok && read.is_ok()) grok_wake_after_turn(active_turn, events_out);
+    return read;
+}
+
+Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
                                         std::uint64_t now_ms) {
     events_out.clear();
@@ -3023,6 +3042,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* result = doc.get("result");
     const JsonValue* error_obj = doc.get("error");
 
+    claude_fed_ms_ = now_ms;
     // Row 2.3: the session-open's answer binds the session id; until it comes, an ACP load's notifications are its
     // replay of the conversation and are dropped, all but Grok's model list (v1 backends.py capture_replay, 2197-2202).
     bool open_answered = false;
@@ -3048,6 +3068,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     } else if (open_req_id_ != 0 && !open_loaded_id_.empty() && !doc.get("id") && is_load_replay(harness_, method)) {
         // Only notifications are replay. A request (id and method) is the agent waiting on an answer, during a load
         // as at any time (v1 driver.py Rpc.read 393-414); answer_agent_request above answers it.
+        return Status::ok();
+    }
+
+    if (harness_ == Harness::Grok && params && params->is_object() && !method.empty() &&
+        grok_own_line(line, method, *params, active_turn, events_out)) {
         return Status::ok();
     }
 
@@ -3435,7 +3460,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     if (method == "session/update" && params) {
-        if (harness_ == Harness::Antigravity && !vendor_sid_.empty()) {
+        // A Grok sub-agent's session speaks on the same pipe: its words are never the AI's (v1 acp_update, 2587-2593).
+        if ((harness_ == Harness::Antigravity || harness_ == Harness::Grok) && !vendor_sid_.empty()) {
             if (const auto msg_sid = params->get_str("sessionId");
                 msg_sid && !msg_sid->empty() && *msg_sid != vendor_sid_) {
                 return Status::ok();
@@ -3830,7 +3856,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         const JsonValue* u = params->get("update");
         const std::string su = (u && u->is_object()) ? u->get_str("sessionUpdate").value_or("")
                                                      : params->get_str("sessionUpdate").value_or("");
-        if (su == "response_completed" || su == "turn_completed" || su == "tool_call_delta_chunk") {
+        const auto said_by = params->get_str("sessionId");
+        const bool of_child = said_by && !said_by->empty() && !vendor_sid_.empty() && *said_by != vendor_sid_;
+        if (!of_child && (su == "response_completed" || su == "turn_completed" || su == "tool_call_delta_chunk")) {
             (void)seal_text_block(active_turn, events_out);
             if (su == "response_completed") {
                 const JsonValue* usage_obj = (u && u->is_object()) ? u->get("usage") : params->get("usage");
@@ -3854,6 +3882,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                    u->get_str("model").value_or(""),
                                    grok_worker_effort(u->get_str("subagent_type").value_or("")));
             } else {
+                if (parent == vendor_sid_) note_grok_finished(*u, id, active_turn == 0);
                 // A parent can finish before its child. Keep only the active child's binding.
                 const auto binding = grok_child_parents_.find(id);
                 if (binding == grok_child_parents_.end() || binding->second != parent) return Status::ok();

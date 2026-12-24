@@ -174,8 +174,12 @@ public:
     // drivers/claude/src/driver.ts:1716-1730, take() :2119-2133). That turn is the wake's: the adapter says Wake at its
     // first line and holds its lines; the manager adopts it (opens the wake turn and writes nothing to Claude) and
     // replays them, or drops it and quells the rest of that turn (v1's `quelled`).
-    bool adopts_own_turn() const { return harness_ == Harness::Claude; }
+    // Grok does the same (grok_own_turn.cpp), and only while it has one held: else its wake is a prompt like any other.
+    bool adopts_own_turn() const {
+        return harness_ == Harness::Claude || (harness_ == Harness::Grok && !claude_own_turn_lines_.empty());
+    }
     std::vector<std::string> take_own_turn_lines();
+    const std::vector<std::string>& held_own_turn_lines() const { return claude_own_turn_lines_; }
     void quell_own_turn();
     // The lines taken for a turn that then did not open are dropped; running: the last own turn among them goes on.
     void drop_taken_own_turn(bool running);
@@ -246,6 +250,18 @@ public:
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
 
 private:
+    Status read_vendor_line(std::string_view line, std::uint64_t active_turn,
+                            std::vector<proto::DriverMessage>& events_out, std::uint64_t now_ms);
+    // grok_own_turn.cpp. True: the line is the own turn's (or the queue's news) and nothing else reads it.
+    bool grok_own_line(std::string_view line, std::string_view method, const JsonValue& params,
+                       std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    void end_grok_own_turn(const JsonValue& update, std::uint64_t active_turn,
+                           std::vector<proto::DriverMessage>& events_out);
+    void grok_wake_after_turn(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    void note_grok_finished(const JsonValue& update, const std::string& child, bool idle);
+    std::string take_grok_wake();
+    // The token counts of an ACP prompt (v1 acp_usage): the cached input is taken out of the input.
+    static bool acp_prompt_usage(const JsonValue& usage, proto::Usage& out);
     struct AgyManageOp {
         std::string action;
         std::vector<std::string> conversation_ids;
@@ -298,6 +314,11 @@ private:
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
     std::map<std::string, std::string> grok_child_parents_; // active child -> reporting session
+    std::set<std::string> grok_woken_children_;              // children whose result a wake has told, once a host
+    std::vector<std::string> grok_wake_results_;             // "<child>: <result>" for the wake to come, kWakeMaxLines
+    std::size_t grok_wake_count_ = 0;                        // and how many there were
+    std::set<std::string> grok_own_ids_;                     // Grok's own prompts begun, until each one's end is read
+    bool grok_wake_said_ = false;                            // the held own turn's wake went to the manager
     std::map<std::string, std::string> claude_task_run_id_;  // active Claude task_id -> run_id
     std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
     std::set<std::string> claude_background_;                // non-nested background Claude task_ids

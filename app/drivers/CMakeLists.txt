@@ -64,6 +64,9 @@ add_library(nexus_app_drivers_base STATIC
     child_rows.cpp
     adapters.h
     adapters.cpp
+    grok_own_turn.cpp
+    harness_wake.h
+    harness_wake.cpp
     agent_requests.h
     agent_requests.cpp
     credits.h
