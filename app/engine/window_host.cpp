@@ -1,4 +1,5 @@
 #include "app/engine/window_host.h"
+#include "app/engine/window_terminals.h"
 
 #include "app/broker/json.h"
 #include "app/broker/ui_tool.h"
