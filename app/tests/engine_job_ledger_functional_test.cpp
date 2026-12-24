@@ -81,8 +81,9 @@ void private_file(const std::filesystem::path& p, std::string_view text) {
 
 std::string call(engine::UnifiedServerEngine& server, const std::string& ai, const std::string& tool, const std::string& args,
                  const engine::AsyncConnectionTag& conn, std::vector<std::string>& replies) {
+    static int id = 0;  // the server refuses one it has seen
     return server.handle_rpc_async(ai,
-                                   R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":")" + tool +
+                                   R"({"jsonrpc":"2.0","id":)" + std::to_string(++id) + R"(,"method":"tools/call","params":{"name":")" + tool +
                                        R"(","arguments":)" + args + "}}",
                                    conn, [&replies](std::string r) { replies.push_back(std::move(r)); });
 }
