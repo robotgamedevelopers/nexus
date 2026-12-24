@@ -7,8 +7,10 @@
 #include <cstdio>
 #include <cerrno>
 #include <fcntl.h>
+#include <unistd.h>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -18,6 +20,7 @@
 #include "accounts/registry.h"
 #include "server/driver_table.h"
 #include "server/setup.h"
+#include "server/sha256.h"
 #include "model.h"
 #include "sync/sessions.h"
 #include "wsl_version.h"
@@ -682,22 +685,42 @@ void fetch() {
 // put there (no build isolation, which fetched an unpinned setuptools>=68 and ran it) and add no dependency of their own.
 void python() {
     const std::string lock = "/src/policy/requirements.lock";
+    const std::vector<std::string> recordStep = {"/s/venv/bin/python", "-I", "-S", "-c", venvRecordScript()};
+    const std::vector<std::string> check = {"/s/venv/bin/python", "-I", "-c", venvCheckScript()};
     const auto uvSteps = pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", false, "/src");
     CHECK((uvSteps == std::vector<std::vector<std::string>>{
-        {"/bin/uv", "venv", "--python", "3.12", "/s/venv"},
-        {"/bin/uv", "pip", "install", "--python", "/s/venv/bin/python", "--require-hashes", "--only-binary", ":all:",
-         "-r", lock},
-        {"/bin/uv", "pip", "install", "--python", "/s/venv/bin/python", "--no-build-isolation", "--no-deps",
-         "/src/policy", "/src/drivers/rpc"}}));
-    // A venv already there is not made again.
-    CHECK(pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", true, "/src").size() == 2);
+        {"/bin/uv", "venv", "--link-mode", "copy", "--no-cache", "--prompt", "venv", "--python", "3.12", "/s/venv"},
+        {"/bin/uv", "pip", "install", "--link-mode", "copy", "--no-cache", "--python", "/s/venv/bin/python",
+         "--require-hashes", "--only-binary", ":all:", "-r", lock},
+        {"/bin/uv", "pip", "install", "--link-mode", "copy", "--no-cache", "--python", "/s/venv/bin/python",
+         "--no-build-isolation", "--no-deps", "/src/policy", "/src/drivers/rpc"},
+        recordStep,
+        check}));
+    // Every uv step copies and keeps no cache past itself: with uv's Linux default (hard links into its cache) a
+    // write to the live venv is a write to the cache, and the next venv built from it would carry it.
+    for (const auto& step : uvSteps) {
+        if (step[0] != "/bin/uv") continue;
+        const auto mode = std::find(step.begin(), step.end(), "--link-mode");
+        CHECK(mode != step.end() && mode + 1 != step.end() && *(mode + 1) == "copy");
+        CHECK(std::find(step.begin(), step.end(), "--no-cache") != step.end());
+    }
+    // A venv already there is not made again (the two installs and the two checks).
+    CHECK(pythonSteps("/bin/uv", "", "/s/venv", "/s/venv/bin/python", true, "/src").size() == 4);
     const auto pipSteps = pythonSteps("", "/usr/bin/python3", "/s/venv", "/s/venv/bin/python", false, "/src");
     CHECK((pipSteps == std::vector<std::vector<std::string>>{
-        {"/usr/bin/python3", "-m", "venv", "/s/venv"},
+        {"/usr/bin/python3", "-m", "venv", "--prompt", "venv", "/s/venv"},
         {"/s/venv/bin/python", "-m", "pip", "install", "--quiet", "--require-hashes", "--only-binary", ":all:", "-r",
          lock},
         {"/s/venv/bin/python", "-m", "pip", "install", "--quiet", "--no-build-isolation", "--no-deps", "/src/policy",
-         "/src/drivers/rpc"}}));
+         "/src/drivers/rpc"},
+        recordStep,
+        check}));
+    // The checks: files against their RECORD first, importing nothing; then every module nexus runs, inside the venv.
+    const std::string script = venvCheckScript();
+    for (const char* m : kVenvModules) CHECK(has(script, std::string("'") + m + "'"));
+    CHECK(has(script, "startswith(prefix)") && has(script, "sys.exit(1"));
+    const std::string records = venvRecordScript();
+    CHECK(has(records, "does not match its RECORD") && has(records, "sys.exit(1") && !has(records, "import_module"));
     // The lock itself: every requirement pinned with == and held by at least one sha256, and it names what the two
     // packages need: starlark (policy/pyproject.toml's dependency) and setuptools (their build backend).
     std::ifstream in(NEXUS_SOURCE_DIR "/policy/requirements.lock");
@@ -716,6 +739,124 @@ void python() {
     for (std::size_t at = all.find("--hash=sha256:"); at != std::string::npos; at = all.find("--hash=sha256:", at + 1))
         ++hashes;
     CHECK(hashes >= pinned.size());
+}
+
+// The drivers' Python is made again when the lock changes: its marker names the hash of the lock it was made from, and
+// a venv whose marker is missing or names another hash is not ready. A fake checkout and a fake venv, files only.
+void venvLock() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("setup_test_venvlock." + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const std::string source = (root / "src").string(), venv = (root / "venv").string();
+    fs::create_directories(source + "/policy");
+    fs::create_directories(venv + "/bin");
+    const auto put = [](const std::string& path, const std::string& text) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    // No lock: no hash, and nothing matches it, not even an empty marker.
+    CHECK(lockHash(source).empty());
+    put(venv + "/" + kVenvLockMarker, "\n");
+    CHECK(!venvMatchesLock(venv, lockHash(source)));
+    fs::remove(venv + "/" + kVenvLockMarker);
+
+    put(source + "/policy/requirements.lock", "starlark==0.6.0 \\\n    --hash=sha256:" + std::string(64, 'a') + "\n");
+    const std::string first = lockHash(source);
+    CHECK(first.size() == 64);
+    CHECK(first == sha256Hex("starlark==0.6.0 \\\n    --hash=sha256:" + std::string(64, 'a') + "\n"));
+    // A venv from before the marker (setup older than this): not ready, so made again.
+    CHECK(!venvMatchesLock(venv, first));
+    // Made from this lock: ready (the line's newline is no part of the hash).
+    std::string why;
+    CHECK(writeFile(venv + "/" + kVenvLockMarker, first + "\n", 0644, &why));
+    CHECK(venvMatchesLock(venv, first));
+    // The lock bumped (a version and its hash): the venv made from the old one is not ready.
+    put(source + "/policy/requirements.lock", "starlark==0.6.1 \\\n    --hash=sha256:" + std::string(64, 'b') + "\n");
+    const std::string second = lockHash(source);
+    CHECK(second.size() == 64 && second != first);
+    CHECK(!venvMatchesLock(venv, second));
+    CHECK(writeFile(venv + "/" + kVenvLockMarker, second + "\n", 0644, &why));
+    CHECK(venvMatchesLock(venv, second) && !venvMatchesLock(venv, first));
+    fs::remove_all(root, ec);
+}
+
+// The fresh venv goes in place of the old: what was in the old one (a package file changed at the same version, a stray
+// file) does not survive, nothing is left beside it, and a venv not there yet is a plain rename. Files only.
+void venvSwap() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("setup_test_venvswap." + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const std::string live = (root / "venv").string(), fresh = live + kVenvFreshSuffix;
+    const auto put = [](const std::string& path, const std::string& text) {
+        fs::create_directories(fs::path(path).parent_path());
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto get = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    std::string why;
+    for (const bool exchange : {true, false}) {
+        fs::remove_all(live, ec);
+        // None there yet.
+        put(fresh + "/lib/starlark.py", "first\n");
+        CHECK(replaceDir(fresh, live, &why, exchange));
+        CHECK(get(live + "/lib/starlark.py") == "first\n" && !fs::exists(fresh));
+        // One there, changed at the same version and with a stray file: replaced whole.
+        put(live + "/lib/starlark.py", "tampered\n");
+        put(live + "/stray", "x\n");
+        put(fresh + "/lib/starlark.py", "second\n");
+        CHECK(replaceDir(fresh, live, &why, exchange));
+        CHECK(get(live + "/lib/starlark.py") == "second\n");
+        CHECK(!fs::exists(live + "/stray") && !fs::exists(fresh) && !fs::exists(live + kVenvOldSuffix));
+        // A fresh one that is not there: refused with why, the old one untouched.
+        why.clear();
+        CHECK(!replaceDir(fresh, live, &why, exchange) && !why.empty());
+        CHECK(get(live + "/lib/starlark.py") == "second\n");
+    }
+    fs::remove_all(root, ec);
+}
+
+// After the swap the venv names no venv.new where it matters: each console script's #! line, the activate scripts and
+// pyvenv.cfg's `command` are rewritten to the final path before the swap; a symlink and a binary are left alone.
+void venvRewrite() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("setup_test_venvrewrite." + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const std::string live = (root / "venv").string(), fresh = live + kVenvFreshSuffix;
+    const auto put = [](const std::string& path, const std::string& text) {
+        fs::create_directories(fs::path(path).parent_path());
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    const auto get = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    put(fresh + "/bin/pip", "#!" + fresh + "/bin/python3\nimport sys\n");
+    fs::permissions(fresh + "/bin/pip", fs::perms::owner_all);
+    put(fresh + "/bin/activate", "VIRTUAL_ENV='" + fresh + "'\nexport PATH=\"" + fresh + "/bin:$PATH\"\n");
+    put(fresh + "/pyvenv.cfg", "home = /usr/bin\ncommand = /usr/bin/python3 -m venv " + fresh + "\n");
+    const std::string binary = std::string("\x7f" "ELF\0", 5) + fresh;
+    put(fresh + "/bin/native", binary);
+    fs::create_symlink("/usr/bin/python3", fresh + "/bin/python", ec);
+    std::string why;
+    CHECK(rewriteVenvPaths(fresh, live, &why));
+    CHECK(replaceDir(fresh, live, &why));
+    CHECK(get(live + "/bin/pip") == "#!" + live + "/bin/python3\nimport sys\n");
+    CHECK((fs::status(live + "/bin/pip").permissions() & fs::perms::owner_exec) != fs::perms::none);
+    CHECK(get(live + "/bin/activate") == "VIRTUAL_ENV='" + live + "'\nexport PATH=\"" + live + "/bin:$PATH\"\n");
+    CHECK(get(live + "/pyvenv.cfg") == "home = /usr/bin\ncommand = /usr/bin/python3 -m venv " + live + "\n");
+    CHECK(get(live + "/bin/native") == binary);
+    CHECK(fs::read_symlink(live + "/bin/python", ec) == "/usr/bin/python3");
+    // No text file that matters names venv.new.
+    for (const std::string& file : {live + "/bin/pip", live + "/bin/activate", live + "/pyvenv.cfg"})
+        CHECK(get(file).find(kVenvFreshSuffix) == std::string::npos);
+    fs::remove_all(root, ec);
 }
 
 } // namespace
@@ -820,8 +961,11 @@ int main(int argc, char** argv) {
     else if (group == "confirm") confirm();
     else if (group == "write") writeFails();
     else if (group == "python") python();
+    else if (group == "venvlock") venvLock();
+    else if (group == "venvswap") venvSwap();
+    else if (group == "venvrewrite") venvRewrite();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm|write|python\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm|write|python|venvlock|venvswap|venvrewrite\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
