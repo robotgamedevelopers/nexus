@@ -4,6 +4,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/macos_travel.h"
 #include "app/engine/composer_caret_channel.h"
+#include "app/engine/rescue_time.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
 #include "core/window/internal.h"
@@ -12,6 +13,7 @@
 #import <Foundation/Foundation.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -67,7 +69,32 @@ namespace cp = nexus::core::platform;
 
 constexpr cw::OwnerId kWindowOwner = 1;
 using Clock = std::chrono::steady_clock;
-constexpr auto kFrameBudget = std::chrono::seconds(5);
+using nexus::app::engine::RescueTime;
+constexpr auto kFrameBudget = RescueTime::budget;
+
+// NSWorkspace delivers on its own notification center. Keep every change
+// to the desktop timers on the same thread as the presenter.
+class WorkspacePower {
+public:
+    explicit WorkspacePower(std::shared_ptr<RescueTime> timers) {
+        auto* center = NSWorkspace.sharedWorkspace.notificationCenter;
+        sleep_ = [center addObserverForName:NSWorkspaceWillSleepNotification object:nil
+                                      queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
+            timers->suspend();
+        }];
+        wake_ = [center addObserverForName:NSWorkspaceDidWakeNotification object:nil
+                                     queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
+            timers->wake(Clock::now());
+        }];
+    }
+    ~WorkspacePower() {
+        auto* center = NSWorkspace.sharedWorkspace.notificationCenter;
+        [center removeObserver:sleep_];
+        [center removeObserver:wake_];
+    }
+private:
+    id sleep_, wake_;
+};
 
 cp::Status render_rescue(cr::DisplayRuntime& display, const std::string& message);
 
@@ -156,6 +183,8 @@ cp::Status child_status(ci::Side side, cp::Status status) {
 
 class LocalApplicationPair {
 public:
+    explicit LocalApplicationPair(RescueTime& timers) : timers_(timers) {}
+
     cp::Status start(const EngineConfig& cfg, const std::string& dylib_path) {
         std::string exe;
         if (auto st = cp::self_path(exe); !st.ok()) return st;
@@ -201,7 +230,7 @@ public:
                 if (auto st = handle_server(from_server); !st.ok()) return st;
             }
             if (window_message) {
-                if (auto st = handle_window(presenter, from_window); !st.ok()) return st;
+                if (auto st = handle_window(display, from_window); !st.ok()) return st;
             }
         }
         if (auto st = heartbeat_server(Clock::now()); !st.ok()) return st;
@@ -226,7 +255,7 @@ public:
         }
 
         if (pending_frame_ != 0) {
-            if (Clock::now() >= deadline_) {
+            if (timers_.frame_expired(Clock::now())) {
                 return cp::Status{cp::Code::closed, 0, "application window stopped producing frames"};
             }
             return {};
@@ -236,7 +265,7 @@ public:
         frame.frame_tick = tick;
         if (auto st = window_.send(frame); !st.ok()) return st;
         pending_frame_ = tick.frame_number;
-        deadline_ = Clock::now() + kFrameBudget;
+        timers_.arm_frame(Clock::now());
         return {};
     }
 
@@ -261,7 +290,8 @@ private:
         return {};
     }
 
-    cp::Status handle_window(cw::Presenter& presenter, ci::Message& message) {
+    cp::Status handle_window(cr::DisplayRuntime& display, ci::Message& message) {
+        auto& presenter = display.presenter();
         if (pair_channel(message)) {
             if (auto st = server_.send(message); !st.ok()) return child_status(ci::Side::server, st);
             forwarded_window_sync_ |= sync_state_data(message);
@@ -284,13 +314,21 @@ private:
         if (auto st = presenter.submit_surface(kWindowOwner, desc, nullptr, std::move(message.handle)); !st.ok()) {
             return st;
         }
+        // Leave fault Rescue only after a new surface was actually imported.
+        // A rescue chord on a healthy pair stays under the person's control.
+        if (timers_.recovering()) {
+            if (auto st = presenter.exit_rescue(kWindowOwner); !st.ok()) return st;
+            display.rescue().app_recovered();
+            if (auto st = display.rescue().try_return_to_app(); !st.ok()) return {st.code, st.os_error, st.what};
+            timers_.recovered();
+        }
         pending_frame_ = 0;
         return {};
     }
 
     cp::Status heartbeat_server(Clock::time_point now) {
         if (beat_pending_) {
-            if (now >= beat_timeout_) return {cp::Code::closed, 0, "application server stopped answering"};
+            if (timers_.beat_expired(now)) return {cp::Code::closed, 0, "application server stopped answering"};
             return {};
         }
         if (now < next_beat_) return {};
@@ -300,7 +338,7 @@ private:
         message.heartbeat.round = ++beat_round_;
         if (auto st = server_.send(message); !st.ok()) return child_status(ci::Side::server, st);
         beat_pending_ = true;
-        beat_timeout_ = now + kFrameBudget;
+        timers_.arm_beat(now);
         next_beat_ = now + std::chrono::seconds(1);
         return {};
     }
@@ -312,10 +350,29 @@ private:
     bool beat_pending_ = false;
     std::uint64_t beat_round_ = 0;
     Clock::time_point next_beat_{};
-    Clock::time_point beat_timeout_{};
     cw::TextCaret window_caret_{};
     std::uint64_t pending_frame_ = 0;
-    Clock::time_point deadline_{};
+    RescueTime& timers_;
+};
+
+// A replacement handshake may take seconds. Keep pumping Cocoa while
+// it runs. The worker never steps the pair or touches the presenter or
+// timers. Join on shutdown before the configuration or timers go away.
+class Restart {
+public:
+    Restart(RescueTime& timers, const EngineConfig& cfg, const std::string& path)
+        : pair(std::make_unique<LocalApplicationPair>(timers)), worker([this, &cfg, &path] {
+            status = pair->start(cfg, path);
+            if (!status.ok()) pair.reset();
+            done.store(true);
+        }) {}
+    ~Restart() { worker.join(); }
+
+    std::unique_ptr<LocalApplicationPair> pair;
+    cp::Status status;
+    std::atomic<bool> done{false};
+private:
+    std::thread worker;
 };
 
 int run_application_child(ci::Side side, const EngineConfig& cfg, const std::string& dylib_path) {
@@ -416,15 +473,20 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     }
     if (auto st = presenter.activate_initial(kWindowOwner); !st.ok()) return failure(st);
 
-    auto pair = std::make_unique<LocalApplicationPair>();
+    auto timers = std::make_shared<RescueTime>();
+    std::unique_ptr<WorkspacePower> power;
+    if (!headless) power = std::make_unique<WorkspacePower>(timers);
+    std::unique_ptr<Restart> restart;
+    auto pair = std::make_unique<LocalApplicationPair>(*timers);
     auto status = pair->start(cfg, dylib_path);
     const auto once_deadline = Clock::now() + kFrameBudget;
     for (;;) {
         @autoreleasepool {
             if (!status.ok()) {
                 (void)failure(status);
-                if (headless) return 1;
+                if (headless || once) return 1;
                 pair.reset();
+                timers->failed(Clock::now());
                 if (auto st = show_window_failure(display, status); !st.ok()) return failure(st);
                 status = {};
             }
@@ -446,7 +508,18 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
                 std::printf("Nexus.app interactive startup ok: bidirectional local sync and child IOSurface %ux%u\n", w, h);
                 return 0;
             }
-            if (pair) status = pair->step(display, tick);
+            if (!timers->asleep()) {
+                if (restart && restart->done.load()) {
+                    pair = std::move(restart->pair);
+                    status = std::move(restart->status);
+                    restart.reset();
+                }
+                if (pair) {
+                    status = pair->step(display, tick);
+                } else if (status.ok() && !restart && timers->retry_due(Clock::now())) {
+                    restart = std::make_unique<Restart>(*timers, cfg, dylib_path);
+                }
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
