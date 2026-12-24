@@ -99,6 +99,16 @@ std::string argv_value_after(const std::vector<std::string>& argv, std::string_v
     return {};
 }
 
+// The last line that opened a session: what a driver is asked after it (its models) is not looked at here.
+std::string last_open(const std::vector<std::string>& lines) {
+    for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+        for (const char* method : {"\"session/new\"", "\"session/load\"", "\"initialize\"", "\"thread/start\"", "\"session/start\""}) {
+            if (it->find(method) != std::string::npos) return *it;
+        }
+    }
+    return {};
+}
+
 void test_all_five_harnesses_receive_per_seat_endpoints() {
     const std::string dir = "seat-ep-five-harnesses";
     setup_roster_dir(dir);
@@ -199,7 +209,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         const auto lines = written_stdin;
         CHECK(!lines.empty());
         drivers::JsonValue init_doc;
-        CHECK(drivers::parse_json(lines.back(), init_doc).is_ok());
+        CHECK(drivers::parse_json(last_open(lines), init_doc).is_ok());
         CHECK(init_doc.get_str("method").value_or("") == "initialize");
         const auto* caps = init_doc.get("params") ? init_doc.get("params")->get("capabilities") : nullptr;
         CHECK(caps != nullptr && caps->get_bool("experimentalApi") == true);
@@ -227,7 +237,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         const auto lines = written_stdin;
         CHECK(lines.size() >= 2);
         drivers::JsonValue snew;
-        CHECK(drivers::parse_json(lines.back(), snew).is_ok());
+        CHECK(drivers::parse_json(last_open(lines), snew).is_ok());
         CHECK(snew.get_str("method").value_or("") == "session/new");
         const auto* srvs = snew.get("params") ? snew.get("params")->get("mcpServers")->as_array() : nullptr;
         CHECK(srvs != nullptr && srvs->size() == 1);
