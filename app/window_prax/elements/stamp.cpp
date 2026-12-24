@@ -8,6 +8,7 @@
 #include "pr/layout_value.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <utility>
 
 namespace nexus::app::window_prax {
@@ -42,12 +43,16 @@ public:
         // The draft's vector keeps its bytes where they are, so their place says whether this is the same image.
         const std::uint8_t* data = nullptr;
         std::size_t size = 0;
+        bool same = false;
         const bool have = f.facts().draft_image(spec_.session, spec_.index, [&](const std::uint8_t* d, std::size_t n) {
             data = d;
             size = n;
-            if (n != 0 && (d != data_ || n != size_)) bytes_ = std::make_shared<const std::string>(reinterpret_cast<const char*>(d), n);
+            // An image read from the synced state is a new copy each time: its bytes say that it is the same one.
+            same = d == data_ && n == size_;
+            if (!same && n != 0 && n == size_ && bytes_) same = std::memcmp(bytes_->data(), d, n) == 0;
+            if (n != 0 && !same) bytes_ = std::make_shared<const std::string>(reinterpret_cast<const char*>(d), n);
         });
-        if (data != data_ || size != size_) picture_.reset();
+        if (!same) picture_.reset();
         data_ = data;
         size_ = size;
         if (have && size != 0 && !picture_ && f.images != nullptr && f.textures != nullptr) picture_ = loads_.want(bytes_, f.images, f.textures);

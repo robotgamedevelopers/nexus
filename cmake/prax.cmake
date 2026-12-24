@@ -91,6 +91,9 @@ endif()
 FetchContent_Declare(prax
     URL ${nexus_prax_url_${NEXUS_PRAX_PIN}}
     URL_HASH SHA256=${nexus_prax_sha256_${NEXUS_PRAX_PIN}}
+    # Its files are as new as the unpacking, not as the archive says: a build directory kept over a change of pin would
+    # find nothing newer than its objects and go on linking the old Prax.
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)

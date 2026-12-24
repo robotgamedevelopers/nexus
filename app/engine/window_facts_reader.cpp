@@ -149,6 +149,7 @@ bool WindowFactsReader::draft_image(std::uint64_t session_id, std::size_t index,
         return true;
     }
     const auto blob = sync_ != nullptr && !image.blob_id.empty() ? sync_->get_blob(image.blob_id) : std::nullopt;
+    if (!blob && sync_ != nullptr && sync_->blob_refusal(image.blob_id)) return false;   // it will not come
     if (blob) read(blob->data(), blob->size());
     else read(nullptr, 0);      // still on its way
     return true;
