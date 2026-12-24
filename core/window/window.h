@@ -79,7 +79,7 @@ struct WindowEvent {
     std::uint32_t selection_start = 0, selection_end = 0;
     // A paste's or a drop's text, longer than the inline keystroke buffer holds, and the rest of what it carries.
     std::string paste_text;
-    std::vector<std::string> files;
+    std::vector<std::string> files = {};
     std::uint64_t image_bytes = 0;
     std::shared_ptr<platform::Handle> image;  // the file the PNG is in; sent with the event
     bool read_failed = false;

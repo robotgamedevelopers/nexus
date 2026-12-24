@@ -148,7 +148,7 @@ struct Input {
     std::uint32_t selection_start = 0, selection_end = 0;
     // On paste, and drop at x, y: everything the clipboard or the drag held, for the application to choose from. text;
     // the files' paths; an image as PNG, image_bytes long, in the file behind the message's handle; or read_failed.
-    std::vector<std::string> files;
+    std::vector<std::string> files = {};
     std::uint64_t image_bytes = 0;
     bool read_failed = false;
 };

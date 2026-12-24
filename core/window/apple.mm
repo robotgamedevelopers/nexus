@@ -75,7 +75,6 @@
 #endif
 #include <chrono>
 #include <cstdio>
-#include <limits>
 #include <poll.h>
 
 #if !TARGET_OS_IPHONE
@@ -195,7 +194,7 @@ static bool nexusIsWake(NSEvent* event) {
 namespace nexus::core::window { namespace {
 
 constexpr std::uint32_t kPixelBgra32 = 0x42475241u;
-constexpr std::uint32_t kPixelRgbaHalf = 0x52476841u;  // 'RGhA', kCVPixelFormatType_64RGBAHalf
+[[maybe_unused]] constexpr std::uint32_t kPixelRgbaHalf = 0x52476841u;  // 'RGhA', kCVPixelFormatType_64RGBAHalf
 
 struct AppleBacking final : public SurfaceBacking { IOSurfaceRef io_surface = nullptr; std::uint64_t imported_token = 0; std::uint32_t width_px = 0, height_px = 0, stride = 0;
     interface::SurfaceKind kind = interface::SurfaceKind::iosurface; platform::Handle handle; std::vector<std::uint8_t> shm_rgba; CGColorSpaceRef cs = nullptr;
