@@ -519,6 +519,7 @@ void test_theme_star_is_the_validator() {
                                           std::array<const char*, 3>{"session_menu_passes", "5", "session_menu_passes must be a list"}}) {
         t = text_of(call_tool(srv, emma(), 184, std::string(R"({"action":"set","who":"Glenn","key":")") + key +
                                                      R"(","value":")" + value + "\"}"), err);
+        if (!has(t, why)) std::printf("ui_tool_test: %s: %s\n", key, t.c_str());
         CHECK(err && has(t, why));
     }
     CHECK(mem.saves == 0 && !mem.layer_exists);

@@ -67,6 +67,7 @@ public:
         ++focused;
         return has_keyboard;
     }
+    bool draws_menus() const override { return menus; }
     bool holds_press() const override { return holds; }
     void cancel(double, bool, bool) override {
         ++cancels;
@@ -85,6 +86,7 @@ public:
     std::string shown;
     Events says;
     bool takes = false, has_keyboard = false, holds = false, fails = false;
+    bool menus = false;
     const engine::WindowFacts* facts = nullptr;
     engine::WindowEdits* edits = nullptr;
     std::uint64_t seen_in_cancel = 0;
@@ -306,6 +308,11 @@ void events_and_actions() {
     check(rig.key('t', kCommand) && rig.shell.tab_strip().active_tab_id() == 1 && rig.painter->says.empty(),
           "what an element said of a key it let pass comes before the key's own action");
     check(rig.shell.select_tab(1, 0.0).is_ok() && rig.shell.set_tab_sessions(1, {10, 11}).is_ok(), "two sessions");
+
+    // A painter whose tree has no menu leaves it to the hand-drawn window.
+    check(rig.paint() && !rig.shell.menus_painted(), "a tree with no menu leaves the hand-drawn one");
+    rig.painter->menus = true;
+    check(rig.paint() && rig.shell.menus_painted(), "one that has it takes it over");
 
     // The painted session menu is the window's own: it keeps its input, and the prompt under it is still.
     auto done = engine::run_window_actions({rig.shell, 0.0, nullptr, nullptr}, R"([{"do":"menu_shown"}])");

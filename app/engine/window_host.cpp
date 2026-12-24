@@ -193,7 +193,8 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     WindowPainter::Events events;
     painted_ = painter_->paint(paint, events, error);
     if (painted_) rgba.swap(frame_);
-    c.shell.set_menus_painted(painted_);
+    // Under something hand-drawn that covers it the tree has no menu, and it is the painter's again once that goes.
+    if (!painted_ || !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painted_ && painter_->draws_menus());
     dispatch(c, events);
     return painted_;
 }

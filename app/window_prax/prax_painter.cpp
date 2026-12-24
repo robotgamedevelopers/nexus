@@ -119,6 +119,8 @@ public:
         press_ = {};
     }
 
+    bool draws_menus() const override { return window_->count("drop_menu") != 0; }
+
     engine::WindowOutput output() const override { return window_->output(); }
 
     bool wants_frame(double time_s) const override { return window_->wants_frame(time_s); }
