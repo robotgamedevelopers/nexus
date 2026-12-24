@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "row41_seam.h"
+#include "../common/v1_check.h"
 
 namespace nexus::v1parity {
 __attribute__((weak)) std::unique_ptr<Row41Terminal> make_row41_terminal() { return nullptr; }
@@ -65,31 +66,23 @@ At at(const std::string& s) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1parity_row41_mouse_reports");
     const char* path = argc > 1 ? argv[1] : std::getenv("NEXUS_ROW41_FIXTURE");
-    if (path == nullptr) {
-        std::fprintf(stderr, "row-41: give the fixture path (argv[1] or NEXUS_ROW41_FIXTURE)\n");
-        return 2;
-    }
+    SETUP(path != nullptr, "row-41: give the fixture path (argv[1] or NEXUS_ROW41_FIXTURE)");
+    {
     std::ifstream in(path);
-    if (!in) {
-        std::fprintf(stderr, "row-41: cannot read %s\n", path);
-        return 2;
-    }
+    SETUP(static_cast<bool>(in), std::string("row-41: cannot read ") + path);
     auto tab = make_row41_terminal();
-    if (!tab) {
-        std::fprintf(stderr, "row-41 FAIL: v2 lacks server terminal mouse reports (no terminal tab behind "
-                             "make_row41_terminal; v1 #1909 not ported)\n");
-        parity_line("v1parity_row41_mouse_reports", 0, 1);
-        return 1;
-    }
+    if (!CHECK_V1(tab != nullptr, "v2 lacks server terminal mouse reports (no terminal tab behind "
+                                  "make_row41_terminal; v1 #1909 not ported)"))
+        return v1p::finish();
     int failures = 0, steps = 0;
     std::string line;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
         const auto f = split(line);
-        if (f.size() != 10) { std::fprintf(stderr, "row-41: bad fixture line: %s\n", line.c_str()); return 2; }
+        SETUP(f.size() == 10, "row-41: bad fixture line: " + line);
         ++steps;
         const std::string& step = f[0];
         const std::string& op = f[1];
@@ -109,7 +102,7 @@ int main(int argc, char** argv) {
         else if (op == "release") taken = tab->release(pointer, button, where.where, where.column, where.row);
         else if (op == "cancel") taken = tab->cancel(pointer);
         else if (op == "wheel_up") taken = tab->wheelUp(where.where, where.column, where.row);
-        else { std::fprintf(stderr, "row-41: unknown op %s\n", op.c_str()); return 2; }
+        else SETUP(false, "row-41: unknown op " + op);
         // serve/reconnect may resize; only TerminalInput is the row's concern.
         std::vector<SentAction> inputs;
         for (auto& a : tab->takeSent()) if (a.kind == "TerminalInput") inputs.push_back(std::move(a));
@@ -118,16 +111,14 @@ int main(int argc, char** argv) {
         if (input && f[7] != "-" && taken != (f[7] == "1")) ok = false;
         if (want.empty()) ok = ok && inputs.empty();
         else ok = ok && inputs.size() == 1 && inputs[0].terminal == kTerminal && inputs[0].bytes == want;
-        if (!ok) {
+        std::string got;
+        for (const auto& a : inputs) got += (got.empty() ? "" : " | ") + visible(a.bytes);
+        v1p::Case c(step);
+        if (!CHECK_V1(ok, "row-41 step " + step + " " + op + " (" + f[9] + "): want taken=" + f[7] + " bytes=" + f[8] +
+                              "; got taken=" + (taken ? "1" : "0") + " bytes=" + (got.empty() ? "-" : got)))
             ++failures;
-            std::string got;
-            for (const auto& a : inputs) got += (got.empty() ? "" : " | ") + visible(a.bytes);
-            std::fprintf(stderr, "row-41 step %s %s (%s): want taken=%s bytes=%s; got taken=%d bytes=%s\n",
-                         step.c_str(), op.c_str(), f[9].c_str(), f[7].c_str(), f[8].c_str(), taken ? 1 : 0,
-                         got.empty() ? "-" : got.c_str());
-        }
     }
     std::printf("row-41: %d steps, %d failed\n", steps, failures);
-    parity_line("v1parity_row41_mouse_reports", steps - failures, failures);
-    return failures == 0 ? 0 : 1;
+    }
+    return v1p::finish();
 }

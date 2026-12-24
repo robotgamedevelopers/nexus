@@ -7,6 +7,7 @@
 // turn and nothing is relaunched); W2 and W5 fail only on the v1 error wording if v2 does not surface it as a notice.
 // The default-launch check (--setting-sources= with an empty value, so no settings file loads) passes since row 1.13.
 #include "sessions.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -26,13 +27,12 @@ namespace {
 using namespace nexus::app::drivers;
 namespace st = nexus::app::store;
 
+// Each walk is one counted check (CHECK_V1 at its end); fail() notes why a walk differs from v1.
 int g_failures = 0;
-int g_case_pass = 0;
-int g_case_total = 0;
 
 void fail(const std::string& where, const std::string& what) {
     ++g_failures;
-    std::fprintf(stderr, "FAIL %s: %s\n", where.c_str(), what.c_str());
+    std::fprintf(stderr, "  differs at %s: %s\n", where.c_str(), what.c_str());
 }
 
 std::string read_file(const std::string& path) {
@@ -72,14 +72,9 @@ struct Rig {
 
     bool open(const JsonValue& session, const std::string& where) {
         hostp = &host;
-        if (!st::Store::open(mem, "row03", st::OpenOptions{}, store).is_ok()) {
-            fail(where, "store open");
-            return false;
-        }
-        if (!DriverSessionManager::open(*store, host, "row03-guid", "/srv/row03", mgr).is_ok() || !mgr) {
-            fail(where, "manager open");
-            return false;
-        }
+        SETUP(st::Store::open(mem, "row03", st::OpenOptions{}, store).is_ok(), where + ": store open");
+        SETUP(DriverSessionManager::open(*store, host, "row03-guid", "/srv/row03", mgr).is_ok() && mgr,
+              where + ": manager open");
         mgr->set_wall_wrapper(pass_through_wall);
         SessionConfig cfg;
         cfg.session_id = "s-" + session.get_str("ai").value_or("ada");
@@ -88,10 +83,7 @@ struct Rig {
         cfg.binary = session.get_str("binary").value_or("/bin/claude");
         cfg.project_dir = session.get_str("cwd").value_or("/work/ada");
         sid = cfg.session_id;
-        if (!mgr->create_or_update_session(cfg).is_ok()) {
-            fail(where, "create_or_update_session");
-            return false;
-        }
+        SETUP(mgr->create_or_update_session(cfg).is_ok(), where + ": create_or_update_session");
         return true;
     }
 
@@ -151,8 +143,7 @@ struct Rig {
         } else if (what == "stop") {
             rs = mgr->stop_open_turn(sid);
         } else {
-            fail(where, "unknown step " + what);
-            return;
+            SETUP(false, where + ": unknown step " + what);
         }
         if (!rs.is_ok()) fail(where, what + " returned " + rs.message());
     }
@@ -213,24 +204,21 @@ void run_walks(const JsonValue& doc) {
     const JsonValue* session = doc.get("session");
     const JsonValue* prelude = doc.get("prelude");
     const JsonValue* walks = doc.get("walks");
-    if (!session || !prelude || !prelude->as_array() || !walks || !walks->as_array()) {
-        fail("fixture", "resume-walks.json lacks session, prelude or walks");
-        return;
-    }
+    SETUP(session && prelude && prelude->as_array() && walks && walks->as_array(),
+          "fixture resume-walks.json lacks session, prelude or walks");
     for (const auto& w : *walks->as_array()) {
         const std::string id = w.get_str("id").value_or("?");
         const int before = g_failures;
+        v1p::Case c(id);
         Rig rig;
-        if (!rig.open(*session, id)) continue;
+        rig.open(*session, id);
         std::size_t k = 0;
         for (const auto& s : *prelude->as_array()) rig.step(s, id + " prelude#" + std::to_string(k++));
         k = 0;
         if (const JsonValue* steps = w.get("steps"); steps && steps->as_array()) {
             for (const auto& s : *steps->as_array()) rig.step(s, id + " step#" + std::to_string(k++));
         }
-        if (g_failures == before) ++g_case_pass;
-        ++g_case_total;
-        std::printf("%s %s\n", g_failures == before ? "PASS" : "FAIL", id.c_str());
+        CHECK_V1(g_failures == before, id + " differs from v1's walk");
     }
 }
 
@@ -247,6 +235,7 @@ void default_launch_selects_no_setting_sources() {
     o.wall.admin = true;
     o.wall.cwd = "/work/ada";
     HarnessLaunchSpec spec;
+    v1p::Case c("S1-default-launch");
     const int before = g_failures;
     if (!build_launch_spec(o, spec).is_ok()) {
         fail("S1-default-launch", "build_launch_spec refused");
@@ -263,24 +252,19 @@ void default_launch_selects_no_setting_sources() {
         for (std::size_t i = 0; i + 1 < spec.argv.size(); ++i) resume |= spec.argv[i] == "--resume" && spec.argv[i + 1] == "kept";
         if (!resume) fail("S1-default-launch", "a session id is not passed as --resume <id>");
     }
-    if (g_failures == before) ++g_case_pass;
-    ++g_case_total;
-    std::printf("%s S1-default-launch\n", g_failures == before ? "PASS" : "FAIL");
+    CHECK_V1(g_failures == before, "S1-default-launch differs from v1's default launch");
 }
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main() {
+    v1p::card("v1_parity_row03");
     const std::string dir = ROW03_FIXTURE_DIR;
     JsonValue walks;
-    if (!parse_json(read_file(dir + "/resume-walks.json"), walks).is_ok()) {
-        std::fprintf(stderr, "FAIL fixture: cannot read %s/resume-walks.json\n", dir.c_str());
-        return 1;
-    }
+    SETUP(parse_json(read_file(dir + "/resume-walks.json"), walks).is_ok(),
+          "fixture: cannot read " + dir + "/resume-walks.json");
     run_walks(walks);
     default_launch_selects_no_setting_sources();
-    std::printf("row-03: %d failure(s)\n", g_failures);
-    parity_line("v1_parity_row03", g_case_pass, g_case_total - g_case_pass);
-    return g_failures == 0 ? 0 : 1;
+    std::printf("row-03: %d difference(s)\n", g_failures);
+    return v1p::finish();
 }
