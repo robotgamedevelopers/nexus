@@ -78,7 +78,9 @@ private:
     std::uint64_t next_tab_;
     std::uint64_t next_name_ = 1;
     std::map<std::uint64_t, Tab> tabs_;
-    std::set<terminals::TerminalId> closing_;               // closed by this window, until the state no longer holds them
+    // Closed by this window, each with its opener as it was then, until the state no longer holds it, or holds it under
+    // another's: a reopen's.
+    std::map<terminals::TerminalId, std::string> closing_;
     std::set<std::string> orphans_;                         // openers of tabs closed while they waited
     std::vector<std::string> reopening_;                    // openers of the reopens asked for, in that order
     std::vector<std::uint64_t> shown_;                      // the tabs shown, each once, the last one last

@@ -81,6 +81,14 @@ def test_a_terminal_takes_the_page():
     if event(state, {"kind": "key", "chord": "Command+T", "repeat": False}) != [{"do": "open_terminal"}]:
         fail("Command-T opens a terminal from any tab")
 
+def test_a_dialog_keeps_the_terminals():
+    state = dict(_TEST_STATE)
+    state["tabs"] = {"tabs": [{"id": "9", "kind": "terminal", "title": ""}], "selected": "9"}
+    state["modal"] = {"open": "secret", "covers": True}
+    nodes = frame(state)["view"]["children"]
+    if [(n["key"], n.get("shown")) for n in nodes] != [("terminal_9", False), ("page", None)]:
+        fail("a dialog over the window leaves each terminal its place, unshown")
+
 def test_a_locked_window_names_nothing():
     locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}
     if [n["key"] for n in frame(locked)["view"]["children"]] != ["page"]:

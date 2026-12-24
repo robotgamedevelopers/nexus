@@ -759,11 +759,6 @@ if(NEXUS_UNIFIED_ENGINE)
         # Functional: it forks real tools and drivers and reads the real clock.
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "functional" TIMEOUT 30)
         # The window's host: when the game is called, and what comes of its answer (app/engine/window_host.h).
-        add_executable(app_engine_window_terminals_test engine/window_terminals_test.cpp)
-        target_link_libraries(app_engine_window_terminals_test PRIVATE nexus_app_engine)
-        target_compile_options(app_engine_window_terminals_test PRIVATE ${app_warnings})
-        add_test(NAME app_engine_window_terminals_test COMMAND app_engine_window_terminals_test)
-        set_tests_properties(app_engine_window_terminals_test PROPERTIES LABELS "unit" TIMEOUT 30)
         add_executable(app_engine_window_host_test engine/window_host_test.cpp)
         target_link_libraries(app_engine_window_host_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_host_test PRIVATE ${app_warnings})
@@ -771,6 +766,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_window_host_test COMMAND app_engine_window_host_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
         set_tests_properties(app_engine_window_host_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        add_executable(app_engine_window_terminals_test engine/window_terminals_test.cpp)
+        target_link_libraries(app_engine_window_terminals_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_terminals_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_window_terminals_test COMMAND app_engine_window_terminals_test)
+        set_tests_properties(app_engine_window_terminals_test PROPERTIES LABELS "unit" TIMEOUT 30)
 
         add_executable(app_engine_window_press_walk engine/window_press_walk.cpp)
         target_include_directories(app_engine_window_press_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)

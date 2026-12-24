@@ -175,7 +175,7 @@ bool WindowTerminals::close(window::WindowShell& shell, std::uint64_t tab, std::
         const auto order = terminal_tabs(shell);
         places_[t.terminal] = static_cast<std::size_t>(std::find(order.begin(), order.end(), tab) - order.begin());
         link_.close(t.terminal, keep_seconds, keep_most);
-        closing_.insert(t.terminal);
+        closing_[t.terminal] = t.view ? t.view->opener : std::string();
     } else if (t.terminal == 0 && t.problem.empty()) {
         orphans_.insert(t.opener);
     }
@@ -229,7 +229,27 @@ void WindowTerminals::follow(window::WindowShell& shell, double now_s) {
                 t.problem = refused.why;
                 tm::wipe(t.held);
             }
+        } else if (refused.kind == tm::ActionKind::Close) {
+            seen_ = 0;
+            closing_.erase(refused.terminal);       // it is there still, if anywhere: it has its tab again
         }
+    }
+    // A tab the strip lost by another way than close() (the hand-drawn window's own close): no shell runs on unseen.
+    for (auto it = tabs_.begin(); it != tabs_.end();) {
+        if (shell.tab_strip().find_tab(it->first) != nullptr) {
+            ++it;
+            continue;
+        }
+        Tab& t = it->second;
+        if (t.terminal != 0 && t.problem.empty()) {
+            link_.close(t.terminal);
+            closing_[t.terminal] = t.view ? t.view->opener : std::string();
+        } else if (t.terminal == 0 && t.problem.empty()) {
+            orphans_.insert(t.opener);
+        }
+        tm::wipe(t.held);
+        shell.tab_strip().forget_closed_tab(it->first);
+        it = tabs_.erase(it);
     }
     if (link_.revision() == seen_ || !link_.current()) return;
     seen_ = link_.revision();
@@ -243,8 +263,8 @@ void WindowTerminals::follow(window::WindowShell& shell, double now_s) {
     // Closed: the state no longer holds it, or holds it brought back. The server sends the newest state alone, so one
     // closed and reopened at once may never have been seen gone.
     for (auto it = closing_.begin(); it != closing_.end();) {
-        const auto v = view_of(*it);
-        it = v && asked(v->opener) == reopening_.end() ? std::next(it) : closing_.erase(it);
+        const auto v = view_of(it->first);
+        it = v && (it->second.empty() || v->opener == it->second) ? std::next(it) : closing_.erase(it);
     }
 
     std::set<tm::TerminalId> shown;
@@ -291,7 +311,7 @@ void WindowTerminals::follow(window::WindowShell& shell, double now_s) {
     for (const auto& v : fresh) {
         if (orphans_.erase(v->opener) != 0) {
             link_.close(v->id);     // its tab was closed before it came
-            closing_.insert(v->id);
+            closing_[v->id] = v->opener;
             continue;
         }
         const std::uint64_t id = add_tab(shell, title_of(v->title));

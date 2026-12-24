@@ -162,6 +162,35 @@ void test_close_and_reopen_at_once() {
     CHECK(!r.shell.undo_close_tab(0).is_ok());
 }
 
+void test_no_shell_runs_unseen() {
+    // The strip loses the tab by itself: its shell ends, and nothing brings the tab back alone.
+    Rig r;
+    const auto tab = r.open();
+    CHECK(r.shell.close_tab(tab, 0).is_ok());
+    r.pump();
+    CHECK(r.shells.views.empty() && r.tabs->tabs().empty() && r.strip().empty() && !r.shell.undo_close_tab(0).is_ok());
+    // A tab from an engine before, closed before the server has spoken: the close is refused, and the tab is back.
+    Rig early;
+    const auto kept = early.open();
+    early.window("w2");
+    early.tabs->follow(early.shell, 0);
+    CHECK(early.tabs->close(early.shell, kept, 600, 16, 0));
+    early.pump();
+    CHECK(early.shells.views.size() == 1 && early.strip() == std::vector<TerminalId>{1});
+    // Closed here and brought back by another window before this one saw it gone.
+    Rig two;
+    const auto shared = two.open();
+    CHECK(two.tabs->close(two.shell, shared, 600, 16, 0));
+    two.link->tick();
+    two.server->tick();
+    terminals::TerminalAction again;
+    again.kind = terminals::ActionKind::Reopen;
+    again.opener = "other/1";
+    CHECK(two.centre->apply("other", 1, again, true));
+    two.pump();
+    CHECK(two.strip() == std::vector<TerminalId>{1});
+}
+
 void test_titles() {
     Rig r;
     const auto tab = r.open();
@@ -261,6 +290,7 @@ void test_another_windows() {
 
 int main() {
     test_close_and_reopen_at_once();
+    test_no_shell_runs_unseen();
     test_titles();
     test_restart_and_refusal();
     test_closed_while_it_waits();
