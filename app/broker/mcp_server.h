@@ -89,6 +89,8 @@ public:
     explicit McpServer(BrokerConfig config);
 
     const std::vector<ToolSpec>& tools() const { return tools_; }
+    // The names tools/list gives this caller.
+    [[nodiscard]] std::set<std::string> served_names(const CallerContext& caller) const;
     OwnedWorkLedger& ledger() { return ledger_; }
     const MemoryAuditSink& default_audit() const { return default_audit_; }
     const SecretRedactor& redactor() const;
