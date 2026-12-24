@@ -104,7 +104,7 @@ private:
     WindowKeyRules keys_;   // which keys the game is asked about
     WindowFactsReader facts_;
     WindowEditsWriter edits_;
-    std::optional<double> last_input_s_;   // when the person last typed or pressed
+    double last_input_s_ = -100.0;         // when the person last typed or pressed (v1.0.80 src/view.h lastInput)
     float width_ = 0.0f, height_ = 0.0f;   // the last frame's size, logical px
 
     // What the last frame call was made with.

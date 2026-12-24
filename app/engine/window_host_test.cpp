@@ -208,19 +208,27 @@ void comfort() {
     rig.tab(1, "ada");
     rig.now = 500.0;
     check(rig.paint() && !rig.painter->comfort.reduced_motion && !rig.painter->comfort.saving_power, "nothing said");
-    check(rig.painter->last_input_s == 400.0, "a new window's last key is long ago");
+    check(rig.painter->last_input_s == -100.0, "a new window's last key is long ago");
     rig.said = {true, true};
     rig.now = 501.0;
     ci::Input passing;
     passing.kind = ci::InputKind::pointer_move;
     (void)rig.host.input(rig.context(), passing);
     check(rig.paint() && rig.painter->comfort.reduced_motion && rig.painter->comfort.saving_power, "both said");
-    check(rig.painter->last_input_s == 400.0, "a pointer passing by is no input");
+    check(rig.painter->last_input_s == -100.0, "a pointer passing by is no input");
     (void)rig.press();
     check(rig.paint() && rig.painter->last_input_s == 501.0, "a press is");
     rig.now = 502.0;
     (void)rig.key('a');
     check(rig.paint() && rig.painter->last_input_s == 502.0, "and a key");
+    for (const auto kind : {ci::InputKind::text, ci::InputKind::paste}) {
+        rig.now += 1.0;
+        ci::Input words;
+        words.kind = kind;
+        words.text = "a";
+        (void)rig.host.input(rig.context(), words);
+        check(rig.paint() && rig.painter->last_input_s == rig.now, "and text, typed or pasted");
+    }
 }
 
 void still_window() {

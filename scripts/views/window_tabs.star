@@ -50,6 +50,7 @@ V1_TRANSCRIPT_STYLE = {
     "highlight_seconds": 4,
     "flash_seconds": 0.22,
     "idle_animations": True,
+    "battery_animation_idle_seconds": 0,
     "ink": "#ffffff",
     "person_ink": "#ffffff",
     "notice_ink": "#ffffff",
@@ -264,6 +265,7 @@ def _tab(tab, index, selected, tabs, layer):
                 "flash": ui["highlight_sdr_flash"],
                 "period": transcript["highlight_seconds"],
                 "flash_seconds": transcript["flash_seconds"],
+                "battery_idle_seconds": transcript["battery_animation_idle_seconds"],
             }
         else:
             result["background"] = _with_opacity(tabs["selected_fill"], tabs["selected_opacity"])

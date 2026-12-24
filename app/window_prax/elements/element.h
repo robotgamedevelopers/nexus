@@ -43,6 +43,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -161,10 +162,11 @@ public:
     engine::WindowEdits& edits() const { return *edits_; }
 
     // Whether something may move with nobody touching the window (v1.0.80 src/view.cpp idleAnimation): not under Reduce
-    // Motion, nor, while the machine saves power, `battery_seconds` after the last key or press. 0: it goes on.
-    bool idle_animation(double battery_seconds) const {
+    // Motion, nor, while the machine saves power, `battery_seconds` after the last key or press, or after `since`, when
+    // the thing itself last changed. 0: it goes on.
+    bool idle_animation(double battery_seconds, double since = -100.0) const {
         return !prUiUserPreferences(ui).reducedMotion &&
-               (!saving_power || battery_seconds == 0 || time_s - last_input_s < battery_seconds);
+               (!saving_power || battery_seconds == 0 || time_s - std::max(since, last_input_s) < battery_seconds);
     }
 
     // Tells the game something happened: a JSON object with a "kind", which goes to window.star event(). From declare(),
