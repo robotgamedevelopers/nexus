@@ -1,19 +1,27 @@
 #include "app/engine/engine.h"
+#include "app/engine/outbound_tools.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/engine/claude_token.h"
 #include "app/engine/bus_set_aside_notice.h"
 #include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
+#include "app/engine/bus_wake_sink.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/store_health.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_band.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
+#include "app/engine/server_wrap_store.h"
+#include "app/engine/no_core_dumps.h"
+#include "app/engine/open_files.h"
 #include "app/window/prompt_clipboard.h"
 
 #include "app/migration/v1_json.h"
@@ -68,105 +76,6 @@ public:
                    std::chrono::system_clock::now().time_since_epoch())
             .count();
     }
-};
-
-class EngineBusWakeSink final : public bus::WakeSink {
-public:
-    EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock)
-        : drivers_(drivers), clock_(clock) {}
-
-    bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
-        bus::WakeDeliveryOutcome out;
-        const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
-        if (sid.empty()) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-            out.detail = "no driver session for " + req.recipient_ai + "." + std::to_string(req.session_id);
-            return out;
-        }
-        const drivers::SessionSnapshot* snap = drivers_.session(sid);
-        // A waiting person goes first at the next turn boundary. A peer can still steer a
-        // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
-        if (snap && (snap->stopped_by_person ||
-                     (snap->open_turn == 0 && !snap->queue.empty() &&
-                      !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "waiting for the person's prompt: " + sid;
-            return out;
-        }
-        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-            out.detail = "driver session offline: " + sid;
-            return out;
-        }
-        if (snap->open_turn != 0) {
-            if (req.is_turn_open_steer) {
-                const auto st = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false);
-                if (st.is_ok()) {
-                    out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-                    out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
-                    out.detail = "steered open driver turn " + sid;
-                    return out;
-                }
-                out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-                out.detail = st.message();
-                return out;
-            }
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "driver turn already open: " + sid;
-            return out;
-        }
-        if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "driver session held for credits: " + sid;
-            return out;
-        }
-        std::uint64_t turn_id = 0;
-        const auto st = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk);
-        if (st.is_ok() && turn_id != 0) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-            out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
-            out.detail = "delivered to driver session " + sid;
-            return out;
-        }
-        if (st.code() == drivers::Status::Code::Conflict || turn_id == 0) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = st.message().empty() ? "driver busy" : st.message();
-            return out;
-        }
-        out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-        out.detail = st.message();
-        return out;
-    }
-
-    ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t, const std::string&) override {
-        const std::string sid = std::to_string(session_id);
-        const drivers::SessionSnapshot* snap = drivers_.session(sid);
-        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
-            return ReconcileProbe::ConfirmedNotAccepted;
-        }
-        return ReconcileProbe::StillPending;
-    }
-
-private:
-    std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const {
-        if (session_id != 0) {
-            const std::string exact = std::to_string(session_id);
-            if (drivers_.session(exact) != nullptr) return exact;
-        }
-        const std::string target_low = bus::ascii_lower(recipient_ai);
-        std::string fallback;
-        for (const auto& id : drivers_.session_ids()) {
-            const drivers::SessionSnapshot* snap = drivers_.session(id);
-            if (snap == nullptr) continue;
-            if (bus::ascii_lower(snap->config.ai_name) != target_low) continue;
-            if (snap->driver_alive && !snap->driver_down) return id;
-            if (fallback.empty()) fallback = id;
-        }
-        return fallback;
-    }
-
-    drivers::DriverSessionManager& drivers_;
-    bus::Clock& clock_;
 };
 
 store::Bytes str_to_bytes(std::string_view sv) {
@@ -1061,6 +970,15 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     if (!org_found) {
         if (Status rs = optional_top_string(ais_text, "workspace_org", org_found, org); !rs.ok()) return rs;
     }
+    bool mas_owner_found = false;
+    std::string mas_owner;
+    if (Status rs = optional_top_string(accounts_text, "mas_owner", mas_owner_found, mas_owner); !rs.ok()) return rs;
+    if (!mas_owner_found) {
+        if (Status rs = optional_top_string(ais_text, "mas_owner", mas_owner_found, mas_owner); !rs.ok()) return rs;
+    }
+    if (mas_owner_found && !mas_owner.empty() && roster_name_unsafe(mas_owner)) {
+        return Status{Code::invalid, 0, "roster: refused mas_owner \"" + mas_owner + "\""};
+    }
 
     migration::JsonValue ais_doc;
     const migration::Status ais_json = migration::parse_json(ais_text, ais_doc, true);
@@ -1125,6 +1043,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     out.files_present = true;
     out.owner = std::move(owner);
     if (org_found && !org.empty()) out.workspace_org = std::move(org);
+    if (mas_owner_found) out.mas_owner = std::move(mas_owner);
     out.ais.reserve(reg.ais.size());
     out.is_admin.reserve(reg.ais.size());
     out.accounts.reserve(reg.ais.size());
@@ -1140,8 +1059,10 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         out.account_providers.push_back(account == reg.accounts.end() ? "" : account->provider);
         out.settings.push_back(roster_ai_settings(reg, i, acc));
         out.accounts.push_back(std::move(acc));
+        out.account_lists.push_back(reg.ais[i].accounts);
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
+    for (const auto& entry : reg.accounts) out.account_names.push_back(entry.name);
     if (out.ais.empty()) {
         return Status{Code::invalid, 0, "roster: empty roster"};
     }
@@ -1182,13 +1103,7 @@ bus::Status A2StoreBusBackend::commit(std::uint64_t expected_version, const bus:
             str_to_bytes(next.encoded_bytes),
             expected_version);
     });
-    if (!st.is_ok()) {
-        if (st.code() == store::Status::Code::Conflict) {
-            return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
-        }
-        return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
-    }
-    return bus::Status::Ok();
+    return bus_status_from_store(st);
 }
 
 bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
@@ -1290,13 +1205,7 @@ bus::Status A2StoreBusBackend::commit_keyed(
         }
         return stage ? stage(tx) : store::Status::ok();
     });
-    if (!st.is_ok()) {
-        if (st.code() == store::Status::Code::Conflict) {
-            return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
-        }
-        return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
-    }
-    return bus::Status::Ok();
+    return bus_status_from_store(st);
 }
 
 // ---------------------------------------------------------------------------
@@ -1707,10 +1616,13 @@ Status UnifiedServerEngine::open_components(
     if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) return parsed;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
+    roster_mas_owner_ = std::move(loaded.mas_owner);
     roster_admin_ = std::move(loaded.admin_name);
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
+    roster_account_lists_ = std::move(loaded.account_lists);
+    roster_account_names_ = std::move(loaded.account_names);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -1721,16 +1633,20 @@ Status UnifiedServerEngine::open_components(
     }
 
     // A2: Durable Transactional Store
-    fs_ = store::make_os_fs();
+    store::Fs* store_fs = cfg_.store_fs_override;
+    if (store_fs == nullptr) {
+        fs_ = store::make_os_fs();
+        store_fs = fs_.get();
+    }
     store::OpenOptions store_opts;
     store_opts.create_if_missing = true;
-    const store::Status st_open = store::Store::open(*fs_, cfg_.state_dir + "/store", store_opts, store_);
+    const store::Status st_open = store::Store::open(*store_fs, cfg_.state_dir + "/store", store_opts, store_);
     if (!st_open.is_ok()) {
         return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
     }
     if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return gs;
     for (const auto& [actor, grant] : cfg_.initial_grants) {
-        if (Status gs = grant_capability(actor, grant); !gs.ok()) return gs;
+        if (Status gs = seed_initial_grant(actor, grant); !gs.ok()) return gs;
     }
     if (loaded.files_present) {
         const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
@@ -1758,7 +1674,7 @@ Status UnifiedServerEngine::open_components(
     }
 
     // A3: Post-Quantum Vault
-    vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault");
+    vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_);
     if (const auto vs = vault_->load(); !vs.ok()) {
         return Status{Code::os, 0, "A3 VaultStore::load failed: " + vs.message};
     }
@@ -1887,6 +1803,7 @@ Status UnifiedServerEngine::open_components(
     ended_work_ = std::make_unique<jobs::EndedWorkTracker>(*jobs_clock_, *jobs_audit_, jobs_ended_store_.get());
     if (Status es = ended_work_->load(); !es.ok()) return es;
     auto platform_wall = std::make_unique<PlatformWallEnforcer>(cfg_.state_dir, cfg_.wall_exec_bin);
+    if (cfg_.vault_wrap_store) platform_wall->add_vault_wrap_dir(cfg_.vault_wrap_store->directory());
     PlatformWallEnforcer* platform_wall_ptr = platform_wall.get();
     wall_enforcer_ = std::move(platform_wall);
     // Jobs run on the production wall unless a test supplies its own (cfg_.jobs_wall). Note: jobs.network cannot
@@ -1935,12 +1852,15 @@ Status UnifiedServerEngine::open_components(
         const vault::SeatRecord* rec = v->find_seat(ai_name);
         return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
     };
+    // Row 1.16: the drivers' server home is the person's login home (v1's HOME: where each AI's memory lives and
+    // what a memory directory is checked against, memory.ts memoryDirRefusal); the state directory when none is known.
+    const std::string driver_home = cfg_.login_home.empty() ? cfg_.state_dir : cfg_.login_home;
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
-            *store_, *driver_proc_host_, server_guid_, cfg_.state_dir,
+            *store_, *driver_proc_host_, server_guid_, driver_home,
             *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority)
         : drivers::DriverSessionManager::open(
-            *store_, *driver_proc_host_, server_guid_, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
+            *store_, *driver_proc_host_, server_guid_, driver_home, drivers_, {}, bus_clock_->now_ms());
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
@@ -2045,6 +1965,25 @@ Status UnifiedServerEngine::open_components(
                             std::map<std::string, std::string>& env) {
             return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds, &env);
         });
+    // Claude's sign-in on a descriptor, from the vault (claude_token.h). The manager's shutdown clears it before
+    // close drops the vault.
+    drivers_->set_claude_token_source(make_claude_token_source(
+        *vault_,
+        [this](std::string_view account) {
+            ClaudeAccountRoster known;
+            known.accounts = roster_account_names_;
+            for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+                const bool runs_on = i < roster_accounts_.size() && roster_accounts_[i] == account;
+                const bool lists = i < roster_account_lists_.size() &&
+                                   std::find(roster_account_lists_[i].begin(), roster_account_lists_[i].end(),
+                                             account) != roster_account_lists_[i].end();
+                if (runs_on || lists) known.holders.push_back(roster_ais_[i]);
+            }
+            return known;
+        },
+        [this](std::string_view name, std::string_view token) {
+            if (shared_redactor_) shared_redactor_->add_secret_view(name, token);
+        }));
     drivers_->set_seat_mcp_provider({
         [se = seat_endpoints_.get()](const drivers::SessionConfig& scfg, bool admin, bool is_child,
                                      drivers::DriverSessionManager::SeatMcpBinding& out) {
@@ -2182,7 +2121,26 @@ Status UnifiedServerEngine::open_components(
                bool& handled) {
             return dispatch_starlark_capability(cap, args, call_ctx, out, handled);
         });
-    starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
+    starlark::EvalLimits script_limits;
+#if defined(NEXUS_APP_ENGINE_TESTS)
+    if (cfg_.starlark_deadline_ms != 0) script_limits.max_duration_ms = cfg_.starlark_deadline_ms;
+#endif
+    starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_, script_limits);
+    // nexus_mail: its account from the credentials policy (on the loop), its sessions on a job's worker, which opens
+    // the vault as vault_ above is opened: with the server's wrapping-key store and the configured mas_owner.
+    outbound_tools_ = make_outbound_tools(
+        cfg_.state_dir, cfg_.vault_wrap_store, roster_mas_owner_,
+        [this](const std::string& module, const std::string& fn, const std::string& args_json,
+               std::string& out_json, std::string& why) {
+            if (!starlark_) {
+                why = "no Starlark host";
+                return false;
+            }
+            const auto r = starlark_->call(module, fn, args_json);
+            out_json = r.result_json;
+            why = r.error;
+            return r.ok;
+        });
     const std::string& s_root = cfg_.game_root();
     if (!s_root.empty()) {
         const auto rep = starlark_->load_game_tree(s_root);
@@ -2214,6 +2172,7 @@ Status UnifiedServerEngine::open_components(
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
+    bcfg.directory.mas_owner = roster_mas_owner_;
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
     // engine reloads and runs before every script call, and the human's checkout.
@@ -2274,6 +2233,7 @@ Status UnifiedServerEngine::open_components(
     if (!cfg_.async_jobs_manual_executor) {
         if (Status ws = created_jobs->open_wakeup(); !ws.ok()) return ws;
     }
+    created_jobs->set_descriptor_slots(outbound_descriptor_slots(open_file_soft_limit()));
     {
         std::lock_guard<std::mutex> lock(async_jobs_ptr_mu_);
         async_jobs_ = created_jobs;
@@ -2378,6 +2338,7 @@ Status UnifiedServerEngine::open_components(
         };
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
     }
+    load_committed_definitions();
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
@@ -2506,8 +2467,10 @@ Status UnifiedServerEngine::open_components(
                                   const broker::JsonValue& args,
                                   broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
         const auto jobs = shared_async_jobs();
-        if (!async_mcp_planner_ || !jobs) return false;
-        auto plan = async_mcp_planner_(caller, tool_name, args);
+        if (!jobs) return false;
+        std::optional<AsyncMcpToolPlan> plan;
+        if (async_mcp_planner_) plan = async_mcp_planner_(caller, tool_name, args);
+        if (!plan && outbound_tools_) plan = plan_outbound_tool(outbound_tools_, caller, tool_name, args);
         if (!plan || !plan->work) return false;
         if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
             jobs->on_ai_stopped(caller.ai_name);
@@ -2528,6 +2491,7 @@ Status UnifiedServerEngine::open_components(
             *slot = work(cancel_req);
             return "ok";
         };
+        spec.holds_descriptor = plan->holds_descriptor;
         spec.on_cancel = std::move(plan->on_cancel);
         spec.on_reply = [answer, slot, tool_name, domain](std::string kind) {
             if (kind == "ok") {
@@ -2544,6 +2508,10 @@ Status UnifiedServerEngine::open_components(
         };
         spec.make_timeout_reply = [tool_name]() {
             return "TIMEOUT: async tool '" + tool_name + "' exceeded deadline";
+        };
+        spec.make_never_started_reply = [tool_name]() {
+            return "TIMEOUT: async tool '" + tool_name + "' waited its whole deadline for a free connection and never "
+                   "started: nothing was sent, so it is safe to call it again";
         };
         spec.make_cancel_reply = [tool_name]() {
             return "CANCELLED: async tool '" + tool_name + "' was cancelled";
@@ -2871,6 +2839,8 @@ void UnifiedServerEngine::close() {
     open_ = false;
     if (seat_endpoints_) seat_endpoints_->shutdown();
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
+    committed_loader_.reset();
+    committed_conns_.clear();
     walled_runner_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
@@ -3443,7 +3413,10 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             }
             result.ok = submitted.is_ok();
             // A failed write or persistence error may follow an actual send.
-            if (submitted.code() == drivers::Status::Code::Failed) result.error_code = "dispatch_uncertain";
+            if (submitted.code() == drivers::Status::Code::Failed ||
+                submitted.code() == drivers::Status::Code::Uncertain) {
+                result.error_code = "dispatch_uncertain";
+            }
             if (is_prompt && submitted.is_ok()) {
                 const auto ai = bus::ascii_lower(drivers_->session(row.session_id)->config.ai_name);
                 // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
@@ -3713,11 +3686,9 @@ Status UnifiedServerEngine::revoke_capability(const std::string& actor, const st
         return Status{Code::invalid, 0, "revoke_capability: invalid actor or grant"};
     }
     const store::Status st = store_->transact([&](store::Transaction& tx) {
-        return tx.erase("engine_grant", actor + ":" + grant);
+        return tx.put("engine_grant", actor + ":" + grant, str_to_bytes("0"));
     });
-    if (!st.is_ok() && st.code() != store::Status::Code::NotFound) {
-        return Status{Code::os, 0, "revoke_capability: " + st.message()};
-    }
+    if (!st.is_ok()) return Status{Code::os, 0, "revoke_capability: " + st.message()};
     return Status{};
 }
 
@@ -3837,8 +3808,11 @@ bool UnifiedServerEngine::has_grant(const std::string& actor, const std::string&
     if (!store_ || actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
         return false;
     }
-    if (store_->get("engine_grant", actor + ":" + grant).has_value()) return true;
-    if (grant != "admin" && store_->get("engine_grant", actor + ":admin").has_value()) return true;
+    store::Bytes row;
+    if (store_->try_get_bytes("engine_grant", actor + ":" + grant, row) && grant_row_held(row)) return true;
+    if (grant != "admin" && store_->try_get_bytes("engine_grant", actor + ":admin", row) && grant_row_held(row)) {
+        return true;
+    }
     return false;
 }
 
@@ -4097,12 +4071,14 @@ std::string attach_starlark_error(std::string reply, const std::string& err) {
 
 std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, std::string_view request_json) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     const auto id = identity_for_driver_credential(credential);
     if (!id.has_value() || id->ai_name.empty()) {
         return std::string(R"({"ok":false,"error":"REFUSED: unknown driver credential"})");
     }
     std::string reply = handle_rpc_inner(id->ai_name, request_json, default_async_conn_, {},
                                          id->session_id, id->is_child);
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
         return shared_redactor_->scrub(reply);
@@ -4115,6 +4091,12 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
     bool mcp_only) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    // Fail stop (row 3.8, ENG-4): once the store has failed no answer is given. A seat's harness is sent nothing; its
+    // connection ends when the server exits.
+    const auto stopped_reply = [mcp_only](const Status& stop) {
+        return mcp_only ? std::string() : fail_stop_reply(stop.what.c_str());
+    };
+    if (const Status stop = fail_stop(); !stop.ok()) return stopped_reply(stop);
     const auto id = identity_for_driver_credential(credential);
     if (!id.has_value() || id->ai_name.empty()) {
         return std::string(R"({"ok":false,"error":"REFUSED: unknown driver credential"})");
@@ -4124,7 +4106,7 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     broker::McpServer::Reply wrapped;
     if (on_reply) {
         wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
-            if (!open_) return;
+            if (!open_ || !fail_stop().ok()) return;
             if (shared_redactor_ && !late.empty()) {
                 late = shared_redactor_->scrub(late);
             }
@@ -4133,6 +4115,7 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     }
     std::string reply = handle_rpc_inner(id->ai_name, request_json, resolved, std::move(wrapped),
                                          id->session_id, id->is_child, mcp_only);
+    if (const Status stop = fail_stop(); !stop.ok()) return stopped_reply(stop);
     if (!reply.empty()) {
         reply = attach_starlark_error(std::move(reply), starlark_last_error());
         if (shared_redactor_) {
@@ -4143,7 +4126,9 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
 }
 
 std::size_t UnifiedServerEngine::pump_seat_endpoints() {
-    return seat_endpoints_ ? seat_endpoints_->pump_nonblocking() : 0;
+    // Fail stop (row 3.8, ENG-4): nothing is read from a seat or sent to one once the store has failed.
+    if (!seat_endpoints_ || !fail_stop().ok()) return 0;
+    return seat_endpoints_->pump_nonblocking();
 }
 
 bool UnifiedServerEngine::has_open_seat_endpoints() const noexcept {
@@ -4256,6 +4241,50 @@ bool UnifiedServerEngine::bind_async_connection_session(AsyncConnectionTag conn,
     async_conn_sessions_[conn.connection_id] =
         BoundConnectionSession{conn.generation, std::move(ai_name), std::move(session_id)};
     return true;
+}
+
+// Row 1.16 part 2b: each roster AI's sessions have their committed definition read, with git inside the AI's wall,
+// off the loop (committed_definition.h); the text lands in the session when the last run is answered.
+void UnifiedServerEngine::load_committed_definitions() {
+    if (!cfg_.committed_definition_source || walled_runner_ == nullptr || drivers_ == nullptr) return;
+    if (committed_loader_ == nullptr) {
+        CommittedLoadConfig lcfg;
+        lcfg.git_program = cfg_.git_program.empty() ? find_git_program() : cfg_.git_program;
+        // Connections the engine opens for itself, one per session, above any transport's ids.
+        constexpr std::uint64_t kCommittedConnBase = std::uint64_t{1} << 62;
+        auto conn_for = [this](const std::string& session_id, const std::string& ai) -> AsyncConnectionTag {
+            auto it = committed_conns_.find(session_id);
+            if (it == committed_conns_.end()) {
+                const AsyncConnectionTag tag = open_async_connection(kCommittedConnBase + committed_conns_.size());
+                it = committed_conns_.emplace(session_id, tag).first;
+            }
+            (void)bind_async_connection_session(it->second, ai, session_id);
+            return it->second;
+        };
+        auto done = [this](const std::string& session_id, std::uint64_t, const drivers::Status& status,
+                           const drivers::CommittedInstructionsResult& result) {
+            if (drivers_ == nullptr || drivers_->session(session_id) == nullptr) return;
+            const std::string ai = drivers_->session(session_id)->config.ai_name;
+            if (!status.is_ok()) {
+                std::fprintf(stderr, "nexus-server: %s starts without its committed definition: %s\n", ai.c_str(),
+                             status.message().c_str());
+                return;
+            }
+            if (const auto applied = drivers_->apply_committed_instructions(session_id, result); !applied.is_ok()) {
+                std::fprintf(stderr, "nexus-server: %s's committed definition was not kept: %s\n", ai.c_str(),
+                             applied.message().c_str());
+            }
+        };
+        committed_loader_ = std::make_unique<CommittedDefinitionLoader>(*walled_runner_, std::move(conn_for),
+                                                                        std::move(lcfg), std::move(done));
+    }
+    for (const std::string& id : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(id);
+        if (snap == nullptr) continue;
+        auto def = cfg_.committed_definition_source(snap->config.ai_name);
+        if (!def.has_value()) continue;
+        (void)committed_loader_->load(id, std::move(*def));
+    }
 }
 
 std::optional<std::pair<std::string, std::string>> UnifiedServerEngine::async_connection_session(
@@ -4892,9 +4921,17 @@ std::string first_error_line(const std::string& err) {
 
 } // namespace
 
+Status UnifiedServerEngine::fail_stop() const {
+    const char* health = store_ ? store_health(*store_) : "ok";
+    if (std::string_view(health) == "ok") return Status{};
+    return Status{Code::os, 0, health};
+}
+
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     std::string reply = handle_rpc_inner(caller_ai, request_json, default_async_conn_, {});
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
         return shared_redactor_->scrub(reply);
@@ -4906,12 +4943,13 @@ std::string UnifiedServerEngine::handle_rpc_async(
     const std::string& caller_ai, std::string_view request_json,
     AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     const AsyncConnectionTag resolved =
         (conn.connection_id == 0 && conn.generation == 0) ? default_async_conn_ : conn;
     broker::McpServer::Reply wrapped;
     if (on_reply) {
         wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
-            if (!open_) return;
+            if (!open_ || !fail_stop().ok()) return;  // fail stop: a late answer is never sent
             if (shared_redactor_ && !late.empty()) {
                 late = shared_redactor_->scrub(late);
             }
@@ -4919,6 +4957,7 @@ std::string UnifiedServerEngine::handle_rpc_async(
         };
     }
     std::string reply = handle_rpc_inner(caller_ai, request_json, resolved, std::move(wrapped));
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     if (!reply.empty()) {
         reply = attach_starlark_error(std::move(reply), starlark_last_error());
         if (shared_redactor_) {
@@ -5263,19 +5302,8 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }
 
-    if (op == "capability.grant") {
-        if (!seat_is_admin(caller_ai)) {
-            return R"({"ok":false,"error":"REFUSED: capability.grant requires an admin seat"})";
-        }
-        const std::string grant_actor =
-            (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
-        const std::string grant_name =
-            (obj.count("grant") && obj.at("grant").as_string()) ? *obj.at("grant").as_string() : "";
-        const Status gs = grant_capability(grant_actor, grant_name);
-        if (!gs.ok()) {
-            return std::string(R"({"ok":false,"error":)") + scrub_escape(gs.what) + "}";
-        }
-        return R"({"ok":true})";
+    if (op == "capability.grant" || op == "capability.revoke" || op == "capability.list") {
+        return handle_capability_rpc(caller_ai, request_json);
     }
 
     // Allow only "user.<name>" kinds up to 64 bytes for the full kind string
@@ -5726,6 +5754,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
         width_points,
         height_points);
 
+    input_frame_seq_ = frame_seq;
     const auto animation = cfg_.frame_time_override
         ? animation_clock_.sample(cfg_.frame_time_override(frame_seq))
         : animation_clock_.sample();
@@ -5850,6 +5879,25 @@ Status UnifiedWindowEngine::render_surface_rgba(
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
+    if (cfg_.window_painter && starlark_) {
+        // The Prax window draws the header over the hand-drawn one (row 4.3, part 2; app/engine/window_band.h).
+        // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
+        const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+        const double paint_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+        std::string paint_error;
+        const bool drew = paint_window_band(*cfg_.window_painter, shell_, *starlark_, win_sync_.get(),
+                                            starlark_last_error(), paint_s, width_px, height_px, scale, out_rgba,
+                                            paint_error);
+        if (paint_error != window_paint_error_) {   // said once, not on every frame it lasts
+            if (!paint_error.empty()) {
+                std::fprintf(stderr, "nexus window: %s: %s\n",
+                             drew ? "the header's script failed, the last good header is shown"
+                                  : "the Prax window drew nothing",
+                             paint_error.c_str());
+            }
+            window_paint_error_ = paint_error;
+        }
+    }
     return Status{};
 }
 
@@ -5966,8 +6014,16 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
-    const double now_sec =
-        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
+    // (frame_time_override), so a desktop test holds one time for paint and input alike.
+    const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
+                                                   : AnimationClock::Clock::now();
+    const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
+    if (cfg_.window_painter && (route_window_band_pointer(*cfg_.window_painter, shell_, input, now_sec) ||
+                                route_window_band_key(*cfg_.window_painter, shell_, input, now_sec))) {
+        checkpoint_roster_selection();
+        return;
+    }
     switch (input.kind) {
     case InputKind::pointer_down:
         if (input.button == 0) {
@@ -6302,11 +6358,18 @@ public:
         return eng_.restore_handover(payload);
     }
 
+    // Fail stop (row 3.8, ENG-4): once the store has failed, nothing more is sent (no reply, ack or heartbeat) and
+    // the handler's error ends run_unified_l6_side with Code::os, so the server exits and core restarts it
+    // (Supervisor::step, Phase::running: an exited last_good is restarted) and its open recovers the store.
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
         if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
         (void)eng_.tick_bus();
-        return l6_sync_status(eng_.server_sync()->tick());
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+        const Status synced = l6_sync_status(eng_.server_sync()->tick());
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+        return synced;
     }
 
     bool has_deferred_replies() const noexcept {
@@ -6318,6 +6381,7 @@ public:
         (void)eng_.check_async_deadlines();
         (void)eng_.drain_async_completions();
         (void)eng_.pump_seat_endpoints();
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         while (deferred_replies_ && !deferred_replies_->empty()) {
             core::interface::Channel reply = std::move(deferred_replies_->front());
             deferred_replies_->pop_front();
@@ -6327,11 +6391,14 @@ public:
     }
 
     Status on_channel(const core::interface::Channel& ch) override {
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
-            if (Status st = l6_sync_status(eng_.server_sync()->tick()); !st.ok()) return st;
+            const Status synced = l6_sync_status(eng_.server_sync()->tick());
+            if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+            if (!synced.ok()) return synced;
             (void)eng_.tick_bus();
-            return Status{};
+            return eng_.fail_stop();
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
@@ -6372,6 +6439,7 @@ public:
                     deferred.payload.assign(late_resp.begin(), late_resp.end());
                     outbox->push_back(std::move(deferred));
                 });
+            if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
             if (resp_str.empty()) {
                 return flush_deferred_replies();
             }
@@ -6610,6 +6678,10 @@ int run_unified_l6_side(
         return static_cast<int>(Code::invalid);
     }
 
+    // No core file holds the vault's keys or any secret this process has (no_core_dumps.h; v1's src/no_core.h).
+    if (!no_core_dumps()) {
+        std::fprintf(stderr, "nexus: core dumps could not be turned off: %s\n", std::strerror(errno));
+    }
     EngineConfig cfg = in_cfg;
     if (const auto* fold = std::getenv("NEXUS_FOLD_PEER_TALK"); fold && std::string_view(fold) == "1")
         cfg.fold_peer_talk = true;
@@ -6657,6 +6729,12 @@ int run_unified_l6_side(
             !rs.ok()) {
             write_opt_error(options, "nexus_app_run_server: " + rs.what);
             return static_cast<int>(rs.code);
+        }
+        {
+            if (const vault::Status ws = give_server_wrap_store(cfg); !ws.ok()) {
+                write_opt_error(options, "nexus_app_run_server: " + ws.format());
+                return static_cast<int>(Code::invalid);
+            }
         }
         // The L6 application host provides a local IPC connection. SSP constructs
         // its own engine and leaves roster-backed window prompts disabled.
@@ -6842,13 +6920,23 @@ private:
 
 }  // namespace
 
+// The link binds loopback or this host's tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48) and nothing else. This
+// is stricter than v1's rule for listeners (the fleet security check's "public" also lets link-local pass): link-local
+// is refused here too, failing closed, since the link has no use for it. The unspecified address is refused however it
+// is spelt, and a name or a scoped address (fe80::1%eth0) is not an address the link binds.
 Status check_link_bind_address(const std::string& host) {
-    if (host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]" || host == "0" || host == "*") {
+    using core::link::BindScope;
+    const BindScope scope = core::link::udp_address_scope(host);
+    if (host.empty() || host == "[::]" || host == "0" || host == "*" || scope == BindScope::Unspecified) {
         return Status{Code::invalid, 0, "the link binds a specific address (127.0.0.1, ::1 or this host's tailnet "
                                          "address), never a wildcard: '" + host + "' would take packets from every network"};
     }
-    if (!core::link::udp_address_usable(host)) {
+    if (scope == BindScope::Unparsed) {
         return Status{Code::invalid, 0, "the link's bind address '" + host + "' is not an IPv4 or IPv6 address"};
+    }
+    if (scope != BindScope::Loopback && scope != BindScope::Tailnet) {
+        return Status{Code::invalid, 0, "the link binds loopback (127.0.0.1, ::1) or this host's tailnet address "
+                                         "(100.64.0.0/10, fd7a:115c:a1e0::/48), never another network's: '" + host + "'"};
     }
     return Status{};
 }
@@ -7040,11 +7128,19 @@ int run_ssp_server_loop(
         } else {
             (void)engine.tick_bus();
         }
+        // Fail stop (row 3.8, ENG-4): checked after every piece of engine work below, before anything is written.
+        const auto stopped = [&engine]() {
+            const auto stop = engine.fail_stop();
+            if (!stop.ok()) std::fprintf(stderr, "nexus-engine ssp-server: store %s, exiting\n", stop.what.c_str());
+            return !stop.ok();
+        };
+        if (stopped()) return static_cast<int>(Code::os);
 
         if (!text_session.empty()) {
             // Dedicated text listeners never serve the test control or MCP channels; the seats' own calls go on.
             (void)engine.check_async_deadlines();
             (void)engine.drain_async_completions();
+            if (stopped()) return static_cast<int>(Code::os);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
@@ -7058,8 +7154,12 @@ int run_ssp_server_loop(
                 live_mcp_cids.insert(cid);
                 if (st.readable_bytes > 0) {
                     // A line past the limit is answered there and passed over; the channel stays open (v1.0.80).
+                    // Fail stop (row 3.8, ENG-4): once the store has failed no answer is written, and no later line
+                    // of this read is handled.
+                    bool fail_stopped = false;
                     read_line_channel(session, cid, rx_lines, [&](std::string_view line) {
                         // Runs as the owner. The owner is not an admin seat, so the secrets gates refuse here anyway.
+                        if (fail_stopped) return;
                         const auto tag = engine.ensure_async_connection(cid);
                         std::string resp = engine.handle_rpc_async(
                             engine.transport_caller(), line, tag,
@@ -7068,11 +7168,16 @@ int run_ssp_server_loop(
                                 late_resp.push_back('\n');
                                 ssp_deferred_outbox->emplace_back(cid, std::move(late_resp));
                             });
+                        if (stopped()) {
+                            fail_stopped = true;
+                            return;
+                        }
                         if (!resp.empty()) {
                             resp.push_back('\n');
                             (void)session.write_channel(cid, resp.data(), resp.size());
                         }
                     });
+                    if (fail_stopped) return static_cast<int>(Code::os);
                 }
             } else if (st.name == "nexus.control" && st.readable_bytes > 0) {
                 std::string cmd;
@@ -7096,6 +7201,7 @@ int run_ssp_server_loop(
         (void)engine.check_async_deadlines();
         (void)engine.drain_async_completions();
         (void)engine.pump_seat_endpoints();
+        if (stopped()) return static_cast<int>(Code::os);
         while (!ssp_deferred_outbox->empty()) {
             auto [out_cid, payload] = std::move(ssp_deferred_outbox->front());
             ssp_deferred_outbox->pop_front();
@@ -7502,14 +7608,32 @@ Status run_ssp_client(
 }
 
 
+core::platform::Status give_handover_owner(migration::HandoverOptions& opts) {
+    if (!opts.owner.empty()) return core::platform::Status{};
+    ConfiguredRoster roster;
+    if (core::platform::Status rs = load_configured_roster(opts.v1.v1_server_dir, roster); !rs.ok()) return rs;
+    opts.owner = std::move(roster.owner);
+    return core::platform::Status{};
+}
+
 core::platform::Status run_unified_cutover(
     const UnifiedCutoverConfig& cfg,
     migration::HandoverReport& out_report) {
     using core::platform::Code;
     using core::platform::Status;
     migration::HandoverEngine mig;
+    const auto give_owner = [&out_report](migration::HandoverOptions& opts) -> Status {
+        Status os = give_handover_owner(opts);
+        if (!os.ok()) {
+            out_report = migration::HandoverReport{};
+            out_report.status = migration::Status::Refused("cutover: " + os.what);
+        }
+        return os;
+    };
     if (cfg.dry_run) {
-        out_report = mig.dry_run(cfg.handover);
+        migration::HandoverOptions dry_opts = cfg.handover;
+        if (Status os = give_owner(dry_opts); !os.ok()) return os;
+        out_report = mig.dry_run(dry_opts);
         if (!out_report.status.ok()) {
             return Status{Code::invalid, 0, out_report.status.message};
         }
@@ -7528,6 +7652,15 @@ core::platform::Status run_unified_cutover(
     if (live_opts.service_controller == nullptr) {
         live_opts.service_controller = &live_ctrl;
     }
+    // A build with no live cutover says so itself (execute_cutover), before anything about the config.
+    if (migration::HandoverEngine::cutover_enabled_in_build()) {
+        if (Status os = give_owner(live_opts); !os.ok()) return os;
+    }
+    // The handover stages the vault with its seat keys wrapped under the key the v2 server will use (a failure
+    // here leaves it unset: the handover then makes the file store itself, or refuses and says why).
+    if (!live_opts.vault_wrap_store && !live_opts.v2_root_dir.empty()) {
+        (void)vault::make_server_wrap_key_store(live_opts.v2_root_dir, live_opts.vault_wrap_store);
+    }
     out_report = mig.execute_cutover(
         live_opts,
         [&](const std::string& v2_root_dir, std::string& failure_reason) -> bool {
@@ -7535,16 +7668,26 @@ core::platform::Status run_unified_cutover(
             pcfg.state_dir = v2_root_dir + "/cutover_probe_engine";
             pcfg.repo_root = cfg.repo_root;
             pcfg.day1_bridge_nova_clis = true;
+            // The probe's vault holds a server seat key too: wrapped, under a key of its own that goes with it, never
+            // the server's store or the keychain.
+            const std::string probe_wrap_dir = pcfg.state_dir + "-vault-wrap";
+            pcfg.vault_wrap_store = std::make_shared<vault::FileWrapKeyStore>(probe_wrap_dir);
             UnifiedServerEngine peng(pcfg);
+            const auto remove_probe = [&] {
+                std::error_code ec_rm;
+                std::filesystem::remove_all(pcfg.state_dir, ec_rm);
+                std::filesystem::remove_all(probe_wrap_dir, ec_rm);
+            };
             if (const auto st = peng.open(false); !st.ok()) {
                 failure_reason = st.what;
+                peng.close();
+                remove_probe();
                 return false;
             }
             const bool modules_ok = peng.loaded_starlark_modules() >= 35 &&
                                     peng.passed_starlark_tests() >= 45;
             peng.close();
-            std::error_code ec_rm;
-            std::filesystem::remove_all(pcfg.state_dir, ec_rm);
+            remove_probe();
             if (!modules_ok) {
                 failure_reason = "unified Starlark S1-S9 self-test gate did not reach 35/45";
                 return false;

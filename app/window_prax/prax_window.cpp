@@ -104,6 +104,7 @@ std::optional<PrColor> parse_color(std::string_view hex) {
 // Reads the game's values into typed ones, keeping the first error.
 struct Reader {
     std::string error;
+    std::set<std::string> strip_keys;   // a strip's key names its kit state: two strips may not share one
 
     bool fail(std::string why) {
         if (error.empty()) error = std::move(why);
@@ -387,6 +388,7 @@ bool read_node(Reader& r, const jl::JsonValue& node, NodeSpec& out, const std::s
     } else if (kind == "tab_strip") {
         out.kind = NodeSpec::Kind::TabStrip;
         if (out.key.empty()) return r.fail(at + " has no key");
+        if (!r.strip_keys.insert(out.key).second) return r.fail(at + ": two strips have the key '" + out.key + "'");
         if (!r.choice(node, "size", kSizes, out.size, at) || !r.choice(node, "direction", kDirections, out.direction, at) ||
             !r.choice(node, "flex", kFlexes, out.flex, at) || !r.flag(node, "reorderable", out.reorderable, at) ||
             !r.flag(node, "grow", out.grow, at) || !r.length(node, "height", out.height, at)) {
@@ -453,7 +455,15 @@ struct PraxWindow::Impl {
     std::map<std::string, PrKitTabs*> strips;   // a tab strip's tabs, by the strip's key, across frames
     std::map<std::string, std::map<std::uint64_t, std::string>> strip_ids;  // kit tab id to the game's, by strip
     std::map<std::string, std::pair<std::string, double>> selected_since;  // the selected tab and since when, by strip
-    std::map<std::string, std::string> chosen;  // a tab the kit selected on input, by strip, until the next tree
+    std::optional<std::string> chosen;          // a tab the kit selected on this round's input
+    std::optional<std::pair<std::string, std::size_t>> moved;  // a tab the kit moved within its strip this round, and where
+    std::vector<std::string> moved_strip;       // that strip's tabs in the tree's order
+    struct TabNode {
+        PrLayoutNode node;
+        std::string id;
+        bool selected;
+    };
+    std::vector<TabNode> tab_nodes;             // the last round's tabs, with the game's ids
     std::set<std::string> declared;             // the strips this frame's tree declares
     float width = 0.0f;                         // the last frame's logical size
     float height = 0.0f;
@@ -579,8 +589,8 @@ struct PraxWindow::Impl {
         const double age = std::max(0.0, time - since);
         const double phase = time * 6.283185307179586 / p.period;
         const double flash = std::exp(-age / p.flash_seconds);
-        fill.a = static_cast<float>(std::min(1.0, p.opacity * (1.0 + p.energy * (p.pulse * std::sin(phase) +
-                                                                               p.flash * flash))));
+        fill.a = static_cast<float>(std::clamp(p.opacity * (1.0 + p.energy * (p.pulse * std::sin(phase) +
+                                                                            p.flash * flash)), 0.0, 1.0));
         return fill;
     }
 
@@ -608,6 +618,29 @@ struct PraxWindow::Impl {
                           .reorderable = node.reorderable.value_or(false), .collapsesSingle = false,
                           .disabled = false},
             choice);
+        // A drop within a reorderable strip is applied by the kit as the strip is declared and not reported: it is read
+        // back from the kit's order and goes to the engine, which makes it the window's (v1: src/view.cpp mirrorMove).
+        // The next round puts the tree's order back until the game's next tree has the move.
+        std::vector<std::uint64_t> shown;
+        for (std::uint32_t j = 0; j < prKitTabsCount(tabs); ++j) {
+            if (prKitTabsAt(tabs, j) != kNoTab) shown.push_back(prKitTabsAt(tabs, j));
+        }
+        if (shown.size() == node.tabs.size()) {
+            const std::size_t n = shown.size();
+            std::size_t lo = 0;
+            while (lo < n && shown[lo] == node.tabs[lo].kit_id) ++lo;
+            if (lo < n) {
+                std::size_t hi = n - 1;
+                while (hi > lo && shown[hi] == node.tabs[hi].kit_id) --hi;
+                // One tab moved: from the last differing place to the first, or from the first to the last.
+                const bool down = shown[lo] != node.tabs[hi].kit_id;
+                const std::size_t from = down ? lo : hi;
+                const std::size_t to = down ? hi : lo;
+                moved = std::make_pair(node.tabs[from].id, to);
+                moved_strip.clear();
+                for (const auto& t : node.tabs) moved_strip.push_back(t.id);
+            }
+        }
         PrKitPlace place{};
         if (node.height) place.height = prKitPx(*node.height);
         if (node.flex) place.flex = *node.flex;
@@ -641,6 +674,7 @@ struct PraxWindow::Impl {
             }
             prKitPlace(kit, tab, tab_place);
             remember("tab:" + spec.id, tab);
+            tab_nodes.push_back(TabNode{tab, spec.id, spec.selected});
             if (spec.label) label(tab, *spec.label, "tab:" + spec.id + ":label");
         }
         // A click on a tab, or Left or Right on a focused one, selects it in the kit as the strip is declared; the
@@ -649,7 +683,7 @@ struct PraxWindow::Impl {
         const std::uint64_t now = prKitTabsSelected(tabs);
         if (now != 0 && now != kNoTab && now != selected) {
             const auto name = names.find(now);
-            if (name != names.end()) chosen[node.key] = name->second;
+            if (name != names.end()) chosen = name->second;
         }
     }
 
@@ -685,6 +719,7 @@ struct PraxWindow::Impl {
 
     void build() {
         keyed.clear();
+        tab_nodes.clear();
         declared.clear();
         declare(kPrLayoutNodeNone, view);
     }
@@ -862,10 +897,21 @@ bool PraxWindow::frame(std::string_view view_json, double time_s, float width, f
     }
     w.view = std::move(view);
     w.have_view = true;
-    w.chosen.clear();
     w.width = width;
     w.height = height;
-    return refresh(time_s, error);
+    if (!refresh(time_s, error)) return false;
+    // The keyboard never rests on a tab the tree does not select (v1.0.80 src/view.cpp keepFocusOnTheActiveTab): a
+    // step round the strip's end, or a selection the window made, takes it along, so the next key steps from there.
+    if (const auto focus = focused_tab()) {
+        const auto selected = std::find_if(w.tab_nodes.begin(), w.tab_nodes.end(), [](const auto& t) { return t.selected; });
+        if (selected != w.tab_nodes.end() && selected->id != *focus) {
+            // Prax takes a focus asked for at the end of its next round: run that round now, or the next key would
+            // still be routed from the tab before, and the next press's own focus replaced.
+            prUiSetFocus(w.ui, selected->node);
+            return refresh(time_s, error);
+        }
+    }
+    return true;
 }
 
 bool PraxWindow::refresh(double time_s, std::string& error) {
@@ -874,6 +920,10 @@ bool PraxWindow::refresh(double time_s, std::string& error) {
         error = "no kit tree to draw";
         return false;
     }
+    // What the person did is this round's: a choice an earlier event made is not reported again.
+    w.chosen.reset();
+    w.moved.reset();
+    w.moved_strip.clear();
     w.time = time_s;
     w.extent = PrVec2{w.width, w.height};
     PrUiFrameDesc desc{};
@@ -911,6 +961,7 @@ void PraxWindow::pointer(Pointer kind, float x, float y) {
     case Pointer::Down: e.kind = PrAppEventKind_PointerDown; break;
     case Pointer::Up: e.kind = PrAppEventKind_PointerUp; break;
     case Pointer::Cancel: e.kind = PrAppEventKind_PointerCancel; break;
+    case Pointer::Leave: e.kind = PrAppEventKind_PointerLeave; break;
     }
     e.pointer.position = PrVec2{x, y};
     e.pointer.primary = true;
@@ -919,12 +970,50 @@ void PraxWindow::pointer(Pointer kind, float x, float y) {
     prUiPushEvent(w.ui, kPrUiViewportMain, &e);
 }
 
-std::optional<std::string> PraxWindow::chosen_tab(std::string_view strip_key) const {
-    const Impl& w = *impl_;
-    const auto found = w.chosen.find(std::string(strip_key));
-    if (found == w.chosen.end()) return std::nullopt;
-    return found->second;
+void PraxWindow::key(Key k) {
+    Impl& w = *impl_;
+    if (w.ui == nullptr) return;
+    PrAppEvent e{};
+    switch (k) {
+    case Key::Left: e.keyboard.key = PrAppKey_Left; break;
+    case Key::Right: e.keyboard.key = PrAppKey_Right; break;
+    }
+    e.kind = PrAppEventKind_KeyDown;
+    prUiPushEvent(w.ui, kPrUiViewportMain, &e);
+    e.kind = PrAppEventKind_KeyUp;
+    prUiPushEvent(w.ui, kPrUiViewportMain, &e);
 }
+
+std::optional<std::string> PraxWindow::focused_tab() const {
+    const Impl& w = *impl_;
+    if (w.ui == nullptr) return std::nullopt;
+    const PrLayoutNode focus = prUiFocus(w.ui);
+    for (const auto& t : w.tab_nodes) {
+        if (t.node == focus) return t.id;
+    }
+    return std::nullopt;
+}
+
+void PraxWindow::blur() {
+    Impl& w = *impl_;
+    if (w.ui != nullptr && focused_tab()) prUiSetFocus(w.ui, kPrLayoutNodeNone);
+}
+
+std::optional<std::string> PraxWindow::chosen_tab() const { return impl_->chosen; }
+
+std::vector<std::string> PraxWindow::moved_strip() const { return impl_->moved_strip; }
+
+std::optional<std::pair<std::string, bool>> PraxWindow::tab_at(float x, float y) const {
+    const Impl& w = *impl_;
+    if (w.tree == nullptr) return std::nullopt;
+    for (const auto& t : w.tab_nodes) {
+        const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(w.tree, t.node, PrLayoutCoordinates_Viewport));
+        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return std::make_pair(t.id, t.selected);
+    }
+    return std::nullopt;
+}
+
+std::optional<std::pair<std::string, std::size_t>> PraxWindow::moved_tab() const { return impl_->moved; }
 
 std::size_t PraxWindow::strip_count() const noexcept { return impl_->strips.size(); }
 

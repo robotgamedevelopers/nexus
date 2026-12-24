@@ -12,11 +12,13 @@
 #include "app/edges/edges.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/committed_definition.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -65,6 +67,7 @@ struct AsyncMcpToolPlan {
     std::function<broker::BrokerInfraResult(const std::atomic<bool>& cancel_requested)> work;
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
+    bool holds_descriptor = false;  // AsyncJobSpec::holds_descriptor: the work has a socket open while it runs
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
@@ -88,6 +91,9 @@ struct EngineConfig {
     bool fold_peer_talk = false;
     std::string nova_bin_dir;
     std::string wall_exec_bin;
+    // Where the vault's seat keys are wrapped (app/vault/include/nexus/vault/wrap.h). The server's entry points set
+    // it from its state dir (make_server_wrap_key_store); nullptr leaves seat keys as they are on disk (tests).
+    std::shared_ptr<vault::WrapKeyStore> vault_wrap_store;
     // Row 1.16: the person's login home, v1's server HOME: where each AI's memory lives unless ais.json names one
     // (~/.nexus/server/ais/<AI>/memory) and where its home root is unless ais.json's "home_root" says (~/nexus).
     // Empty: no AI gets nexus's own place for its memory. The production entries set it from HOME; tests name one.
@@ -98,6 +104,10 @@ struct EngineConfig {
     std::string machine_name;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
+    // TEST-ONLY seam (row 3.8, ENG-8): the filesystem the engine's store opens on, so a test can inject a store
+    // fault (a failing directory sync). Not owned; it must outlive the engine. nullptr (every non-test caller)
+    // uses store::make_os_fs().
+    store::Fs* store_fs_override = nullptr;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
     // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
     const std::map<std::string, std::string>* driver_env_override = nullptr;
@@ -132,6 +142,9 @@ struct EngineConfig {
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
     std::string roster_selection_path;
+    // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
+    // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
+    std::shared_ptr<WindowPainter> window_painter;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -139,6 +152,9 @@ struct EngineConfig {
     std::vector<std::pair<std::string, std::string>> starlark_rpc_exports_extra;
     // Of those extra exports, the ones treated as sprint verbs for test fixtures exercising sprint_store_cas_tx.
     std::vector<std::pair<std::string, std::string>> starlark_sprint_verbs_extra;
+    // The wall-clock deadline of one script call, for a test whose answer must not depend on how busy the machine is.
+    // 0: the product's own (starlark::EvalLimits).
+    std::uint64_t starlark_deadline_ms = 0;
 #endif
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
@@ -149,6 +165,14 @@ struct EngineConfig {
     bool seat_endpoints_synthetic_dial_fd = false;
     std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
     const SeatWallBuilder* seat_wall_builder_override = nullptr;
+    // Row 1.16 part 2b: each AI's startup definition (v1's registry row: its startup home, prefix and files, and its
+    // name, harness, model, pronouns and note; policy/ai_identity.py resolve), by AI name. At open every session of an
+    // AI it names has its committed definition read, with git inside that AI's wall (committed_definition.h), and the
+    // text becomes the base of the session's startup text. Unset, or none for an AI: none is read for it.
+    std::function<std::optional<drivers::CommittedInstructionsRequest>(const std::string& ai)>
+        committed_definition_source;
+    // git's absolute path for those reads; empty: found at open (find_git_program).
+    std::string git_program;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -160,6 +184,9 @@ struct ConfiguredRoster {
     bool files_present = false;
     std::string owner;
     std::string workspace_org;
+    // Config key "mas_owner": the owner who holds the mas-bandwidth domain. Empty when the config names none:
+    // then no owner holds it. Never a built-in name.
+    std::string mas_owner;
     std::vector<std::string> ais;
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
@@ -167,14 +194,19 @@ struct ConfiguredRoster {
     std::string admin_name;
     // Row 1.16: each AI's settings from ais.json and accounts.json (app/engine/roster_settings.h), by index as ais.
     std::vector<RosterAiSettings> settings;
+    // Each AI's whole account list (ais.json), beside the one it runs on (accounts), and every account accounts.json
+    // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
+    std::vector<std::vector<std::string>> account_lists;
+    std::vector<std::string> account_names;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
-class A2StoreBusBackend final : public bus::StoreBackend {
+class A2StoreBusBackend final : public bus::StoreBackend, public broker::BusStoreTransaction {
 public:
     explicit A2StoreBusBackend(store::Store& store) : store_(store) {}
+    [[nodiscard]] const store::Store& bus_store() const override { return store_; }
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
@@ -183,7 +215,7 @@ public:
     [[nodiscard]] bus::Status load_keyed_message(const std::string& message_id, bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-                                          const std::function<store::Status(store::Transaction&)>& stage);
+                                          const std::function<store::Status(store::Transaction&)>& stage) override;
 
 private:
     store::Store& store_;
@@ -205,6 +237,9 @@ void rasterize_rendered_frame(
     std::uint32_t canvas_rgba = 0x13161bffu);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
+// Whether an "engine_grant" row's value says held: "1", or "1 <by>" (engine_grants.cpp). "0 <by>" is a revoked row.
+[[nodiscard]] bool grant_row_held(const store::Bytes& value);
+
 class UnifiedServerEngine {
 public:
     explicit UnifiedServerEngine(EngineConfig cfg);
@@ -235,6 +270,16 @@ public:
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     store::Store& store() noexcept { return *store_; }
+    // Row 3.8 (ENG-4, BUS-9): fail stop, as v1 does. Once a store commit failed for good or with an uncertain outcome,
+    // the store refuses every write until it is reopened and memory may lack a durable batch. This then answers not ok
+    // (Code::os, what "store_failed" or "store_uncertain"). handle_rpc and handle_rpc_async run nothing more and put
+    // fail_stop_reply in place of the op's own answer, and drop late answers. Their hosts never send that reply: the
+    // L6 server handler (on_heartbeat, on_channel, flush_deferred_replies) and the SSP server loop check after each
+    // piece of engine work and, once this is not ok, write nothing more (no reply, ack or heartbeat) and exit with
+    // Code::os, so core restarts the server and its open recovers the store. Within the pass that failed the store,
+    // what its hosts wrote before the failing commit (earlier replies, committed sync deltas) stays sent. ok while the
+    // store has not failed.
+    [[nodiscard]] core::platform::Status fail_stop() const;
     vault::VaultStore& vault() noexcept { return *vault_; }
     vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }
     const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }
@@ -326,8 +371,11 @@ public:
     [[nodiscard]] std::string async_drain_refusal() const;
 
     // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
-    // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
-    // covers any other grant for that same actor. No seat name is special.
+    // An empty actor, an empty grant, a missing row or a revoked row is a deny. A stored "admin" grant
+    // covers any other grant for that same actor. No seat name is special. grant_capability and
+    // revoke_capability write without a caller (EngineConfig::initial_grants, tests); in a running server
+    // a grant is given and taken back only through capability.grant and capability.revoke
+    // (handle_capability_rpc). A revoke writes a revoked row, never an erase, so a row's version only grows.
     [[nodiscard]] core::platform::Status grant_capability(const std::string& actor, const std::string& grant);
     [[nodiscard]] core::platform::Status revoke_capability(const std::string& actor, const std::string& grant);
     [[nodiscard]] bool has_grant(const std::string& actor, const std::string& grant) const;
@@ -340,6 +388,7 @@ public:
     [[nodiscard]] const std::string& transport_caller() const noexcept { return roster_owner_; }
     [[nodiscard]] const std::string& roster_owner() const noexcept { return roster_owner_; }
     [[nodiscard]] const std::string& roster_org() const noexcept { return roster_org_; }
+    [[nodiscard]] const std::string& roster_mas_owner() const noexcept { return roster_mas_owner_; }
 
     // Credential issued for one seat at driver spawn. Presenting it authenticates that
     // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
@@ -418,6 +467,13 @@ private:
                                                bool bound_is_child = false,
                                                bool mcp_only = false);
     [[nodiscard]] bool async_connection_is_child(std::uint64_t connection_id) const;
+    // capability.grant, capability.revoke and capability.list for the caller the connection bound (engine_grants.cpp).
+    [[nodiscard]] std::string handle_capability_rpc(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] bool may_change_grant(const std::string& caller_ai, const std::string& actor,
+                                        const std::string& grant, bool revoke) const;
+    [[nodiscard]] bool grant_actor_on_roster(const std::string& actor) const;
+    // An EngineConfig::initial_grants entry, written at open only where its row is missing (never over a revoke).
+    [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -487,9 +543,15 @@ private:
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
     std::unique_ptr<WalledProcessRunner> walled_runner_;
+    // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
+    std::unique_ptr<CommittedDefinitionLoader> committed_loader_;
+    std::map<std::string, AsyncConnectionTag> committed_conns_;
+    void load_committed_definitions();
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;
+    // nexus_mail's wiring (app/engine/outbound_tools.h): planned off the loop when no injected planner takes the call.
+    std::shared_ptr<struct OutboundTools> outbound_tools_;
     ChildBatchHooks child_batch_hooks_;
     mutable std::mutex pending_batch_mu_;
     std::map<std::uint64_t, std::shared_ptr<broker::BrokerInfraResult>> pending_batch_results_;
@@ -506,6 +568,7 @@ private:
 
     std::string roster_owner_;
     std::string roster_org_;
+    std::string roster_mas_owner_;
     std::string roster_admin_;
     std::map<std::string, DriverSeatIdentity> driver_credentials_;
     mutable std::mutex driver_cred_mu_;
@@ -515,6 +578,8 @@ private:
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
+    std::vector<std::vector<std::string>> roster_account_lists_;
+    std::vector<std::string> roster_account_names_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,
@@ -620,6 +685,7 @@ private:
         std::optional<TakenDraft> took_draft;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    std::string window_paint_error_;   // the window painter's last failure, said on stderr when it changes
     struct DraftUploadFile {
         std::string marker;
         std::string name;
@@ -654,6 +720,7 @@ private:
     std::string unnamed_session_;
     std::optional<std::uint64_t> ui_layer_version_;
     std::uint32_t canvas_rgba_ = 0x13161bffu;
+    std::uint64_t input_frame_seq_ = 0;   // the last frame's sequence: input is stamped with its injected time
 };
 
 // Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.
@@ -751,6 +818,11 @@ struct UnifiedCutoverConfig {
     bool dry_run = true;
     migration::PosixSubprocessServiceController::Config subprocess_service_cfg{};
 };
+
+// Sets opts.owner, unless it is set, to the install's owner by the server's own rule (load_configured_roster) on v1's
+// nexus-config: the name the v2 server will use. An install with no nexus-config leaves it empty. A config the server
+// would refuse is refused, and opts is unchanged.
+[[nodiscard]] core::platform::Status give_handover_owner(migration::HandoverOptions& opts);
 
 // Executes a unified v1 -> v2 dry-run (dry_run == true) or live cutover (dry_run == false).
 // Enforces #1120 supervision wiring: any non-`--dry-run` real cutover invocation REFUSES

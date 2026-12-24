@@ -1006,7 +1006,7 @@ std::optional<std::pair<std::string_view, std::string_view>> muse_role_defaults(
         return std::pair<std::string_view, std::string_view>{"muse-spark-1.3", "medium"};
     }
     if (role == "wonder") {
-        return std::pair<std::string_view, std::string_view>{"muse-wonder-1.0", "high"};
+        return std::pair<std::string_view, std::string_view>{"muse-wonder-1.0", "medium"};
     }
     return std::nullopt;
 }
@@ -1740,6 +1740,16 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
     agy_managing_.clear();
     agy_messaged_.clear();
     killed_conv_ids_.clear();
+}
+
+void HarnessAdapter::undo_turn_end(const TurnContextSnapshot& snap) {
+    turn_active_ = snap.turn_active;
+    ahead_ = snap.ahead;
+    prompt_generating_ = snap.prompt_generating;
+    saw_prompt_reply_ = snap.saw_prompt_reply;
+    in_flight_steers_ = snap.in_flight_steers;
+    has_pending_steers_ = snap.has_pending_steers;
+    claude_untaken_steers_ = snap.claude_untaken_steers;
 }
 
 void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,

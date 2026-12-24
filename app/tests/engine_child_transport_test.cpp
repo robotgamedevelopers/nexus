@@ -2,6 +2,7 @@
 // credential. The request body cannot set it. An admin child is refused
 // nexus_secrets exec and nexus_fleet secrets; a non-child admin still reaches the runner.
 #include "app/engine/engine.h"
+#include "app/store/fs.h"
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
@@ -34,12 +35,7 @@ bool reached_runner(const std::string& reply) {
            reply.find("NOVA BRIDGE ERROR") != std::string::npos;
 }
 
-}  // namespace
-
-int main() {
-    const std::string dir = "child-transport-state";
-    (void)platform::remove_tree(dir);
-    CHECK(platform::durable_make_directory(dir).ok());
+void write_roster(const std::string& dir) {
     CHECK(platform::durable_make_directory(dir + "/nexus-config").ok());
     const std::string accounts =
         "{\"version\":3,\"owner\":\"pat\",\"workspace_org\":\"pat-org\","
@@ -50,6 +46,61 @@ int main() {
         "{\"name\":\"quinn\",\"accounts\":[\"pat-work\"],\"admin\":true}]}";
     CHECK(platform::durable_replace(dir + "/nexus-config/accounts.json", accounts.data(), accounts.size()).ok());
     CHECK(platform::durable_replace(dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok());
+}
+
+// Fail stop (row 3.8, ENG-4) on a seat's own connection: once a commit failed, its harness is sent nothing, and a direct
+// caller by driver credential gets the store's code in place of an answer. Catches a call that still runs, or an answer
+// of an uncommitted effect, on the seats' path beside handle_rpc's.
+void check_failed_store_answers_no_seat() {
+    const std::string dir = "child-transport-failstop";
+    (void)platform::remove_tree(dir);
+    CHECK(platform::durable_make_directory(dir).ok());
+    write_roster(dir);
+    nexus::app::store::MemFs mem;
+    drivers::MockProcessHost host;
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir;
+    cfg.repo_root = NEXUS_REPO_ROOT;
+    cfg.async_jobs_manual_executor = true;
+    cfg.driver_process_host_override = &host;
+    cfg.store_fs_override = &mem;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+    std::string cred;
+    CHECK(eng.issue_seat_credential("ada", "3", false, cred).ok());
+    drivers::SessionConfig sc;
+    sc.session_id = "3";
+    sc.ai_name = "ada";
+    sc.harness = drivers::Harness::Mock;
+    sc.binary = "/bin/mock";
+    sc.project_dir = dir;
+    drivers::DriverSessionManager::SeatMcpBinding ep;
+    CHECK(eng.seat_endpoints()->acquire(sc, /*admin=*/false, /*is_child=*/false, ep).is_ok());
+    const std::string ping = "{\"jsonrpc\":\"2.0\",\"id\":71,\"method\":\"ping\"}";
+    const std::string ping2 = "{\"jsonrpc\":\"2.0\",\"id\":72,\"method\":\"ping\"}";
+    CHECK(eng.seat_endpoints()->send_virtual_request("3", false, ping).find("\"id\":71") != std::string::npos);
+    CHECK(eng.fail_stop().ok());
+
+    mem.fail_next_write(4);
+    const auto lost = eng.store().transact([](nexus::app::store::Transaction& tx) {
+        return tx.put("fail_stop_test", "row", nexus::app::store::Bytes{1}, nexus::app::store::SchemaVersion{1, 1, 1});
+    });
+    CHECK(!lost.is_ok());
+    CHECK(!eng.fail_stop().ok());
+    CHECK(eng.seat_endpoints()->send_virtual_request("3", false, ping2).empty());
+    CHECK(eng.pump_seat_endpoints() == 0);
+    const std::string direct = eng.handle_driver_rpc(cred, ping2);
+    CHECK(direct.find("\"store_health\":\"store_") != std::string::npos);
+    CHECK(direct.find("\"id\":72") == std::string::npos);
+}
+
+}  // namespace
+
+int main() {
+    const std::string dir = "child-transport-state";
+    (void)platform::remove_tree(dir);
+    CHECK(platform::durable_make_directory(dir).ok());
+    write_roster(dir);
 
     drivers::MockProcessHost host;
     engine::EngineConfig cfg;
@@ -95,7 +146,7 @@ int main() {
     const std::string admin_exec = eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), plain, {});
     const std::string admin_fleet = eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_args), plain, {});
     CHECK(reached_runner(admin_exec));
-    CHECK(admin_fleet.find("not in v2 yet") != std::string::npos);
+    CHECK(admin_fleet.find("not in the store") != std::string::npos);
     CHECK(!reached_runner(admin_fleet));
 
     // A true is_child in the JSON body does not mark the connection.
@@ -116,7 +167,7 @@ int main() {
     CHECK(reached_runner(eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), child, {})));
 
     const auto reopened = eng.open_async_connection(11, false);
-    CHECK(eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_args), reopened, {}).find("not in v2 yet") !=
+    CHECK(eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_args), reopened, {}).find("not in the store") !=
           std::string::npos);
 
     // The default connection is the non-child engine path.
@@ -133,9 +184,9 @@ int main() {
     CHECK(eng.issue_seat_credential("quinn", "7", false, admin_cred).ok());
     CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args))));
     CHECK(reached_runner(eng.handle_driver_rpc(admin_cred, rpc("nexus_secrets", exec_args))));
-    CHECK(eng.handle_driver_rpc(admin_cred, rpc("nexus_fleet", fleet_args)).find("not in v2 yet") !=
+    CHECK(eng.handle_driver_rpc(admin_cred, rpc("nexus_fleet", fleet_args)).find("not in the store") !=
           std::string::npos);
-    CHECK(eng.handle_driver_rpc(admin_cred, rpc("nexus_fleet", fleet_args, ",\"is_child\":true")).find("not in v2 yet") !=
+    CHECK(eng.handle_driver_rpc(admin_cred, rpc("nexus_fleet", fleet_args, ",\"is_child\":true")).find("not in the store") !=
           std::string::npos);
 
     // synthetic_transport_only: the mock host makes seat endpoints skip real sockets.
@@ -161,7 +212,7 @@ int main() {
     CHECK(reached_runner(seat_parent_exec));
     const std::string seat_parent_fleet =
         eng.seat_endpoints()->send_virtual_request("9", false, rpc("nexus_fleet", fleet_args));
-    CHECK(seat_parent_fleet.find("not in v2 yet") != std::string::npos);
+    CHECK(seat_parent_fleet.find("not in the store") != std::string::npos);
     CHECK(!reached_runner(seat_parent_fleet));
     const std::string seat_parent_plain =
         eng.seat_endpoints()->send_virtual_request("9", false, rpc("nexus_fleet", fleet_plain));
@@ -185,5 +236,6 @@ int main() {
     engine::AsyncConnectionTag missing{engine::SeatEndpointManager::kSeatConnIdBase, 1};
     CHECK(scope_refused(eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), missing, {})));
 
+    check_failed_store_answers_no_seat();
     return check::finish("engine_child_transport");
 }

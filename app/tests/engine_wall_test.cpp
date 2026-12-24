@@ -7,10 +7,12 @@
 //  5. Inherited fds > 2 closed before execve in nexus-wall-exec
 //  6. Jobs allow_network=true gated on explicit jobs.network capability
 //  7. Production UnifiedServerEngine defaults to real make_os_process_host() (MockProcessHost opt-in)
+#include "claude_token_fixture.h"
 #include "app/engine/engine.h"
 #include "app/migration/v1_json.h"
 #include "app/engine/wall_enforcer.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -472,6 +474,58 @@ void test_walled_job_and_driver_enforcement() {
         vs.wall.ro_paths.clear();
         vs.wall.rw_paths = {(state_dir / "store").string()};
         CHECK(!eng.jobs().submit(vs, rec).ok());
+
+        // The seat keys' wrapping key beside the state dir (t-sp-later-vault) is on the floor too.
+        fs::create_directories(state_dir.string() + "-vault-wrap", ec);
+        vs.name = "wall-vault-wrap-ro";
+        vs.wall.rw_paths = {allowed_dir.string()};
+        vs.wall.ro_paths = {state_dir.string() + "-vault-wrap"};
+        CHECK(!eng.jobs().submit(vs, rec).ok());
+
+        // The directory the server actually resolved (NEXUS_VAULT_WRAP_DIR or the store's own) is on both floors,
+        // and so is every directory holding it: refused as a grant, and denied in the plan.
+        const fs::path custom_parent = root / "keys-elsewhere";
+        const fs::path custom_wrap = custom_parent / "vault-wrap";
+        fs::create_directories(custom_wrap / "sub", ec);
+        engine::PlatformWallEnforcer wenf(state_dir.string());
+        wenf.add_vault_wrap_dir(custom_wrap.string());
+        // The enforcer keeps resolved paths (on macOS the temp dir is under /private/var): compare them so.
+        auto canon = [](const std::string& p) { return fs::weakly_canonical(fs::path(p)).generic_string(); };
+        auto holds = [&](const std::vector<std::string>& list, const std::string& want) {
+            return std::any_of(list.begin(), list.end(), [&](const std::string& d) { return canon(d) == canon(want); });
+        };
+        CHECK(holds(wenf.vault_wrap_dirs(), state_dir.string() + "-vault-wrap"));
+        CHECK(holds(wenf.vault_wrap_dirs(), custom_wrap.string()));
+        jobs::WallSpec wspec;
+        wspec.profile_id = "emma";
+        wspec.rw_paths = {allowed_dir.string()};
+        nexus::app::wall::WallPolicySpec built;
+        CHECK(wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built).ok());
+        CHECK(holds(built.deny_dirs, custom_wrap.string()));
+#if defined(__APPLE__)
+        // A driver's wall denies it too: its profile names the directory, though no grant holds it (a system root every
+        // driver may read could).
+        {
+            drv::SessionConfig dcfg;
+            dcfg.session_id = "wrap-key-driver";
+            dcfg.ai_name = "emma";
+            dcfg.project_dir = allowed_dir.string();
+            drv::HarnessLaunchOptions dl;
+            std::vector<std::string> dargv = {"/bin/sh"};
+            std::vector<int> dfds;
+            const auto dst = wenf.wrap_driver(dcfg, dl, dargv, dfds);
+            CHECK(dst.is_ok());
+            for (int fd : dfds) ::close(fd);
+            std::string all;
+            for (const std::string& a : dargv) all += a + "\n";
+            CHECK(all.find(canon(custom_wrap.string())) != std::string::npos);
+        }
+#endif
+        for (const fs::path& bad : {custom_wrap, custom_parent, custom_wrap / "sub"}) {
+            wspec.ro_paths = {bad.string()};
+            const auto refused = wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built);
+            CHECK(!refused.ok() && refused.what.find("wrapping key directory") != std::string::npos);
+        }
     }
 
     // 4. [Item 3] Sensitive credential dirs (.ssh, .config/nova-bus, .config/nova-secrets) refused!
@@ -2097,6 +2151,7 @@ void test_walled_job_and_driver_enforcement() {
                                    R"({"version":2,"ais":[{"name":"adminai","admin":true,"accounts":["shared-claude"]},{"name":"ada","accounts":["shared-claude"]},{"name":"stella","accounts":["shared-claude"]}]})");
                         write_file(desk_state / "nexus-config/driver-launch.json",
                                    R"({"version":1,"binaries":{"claude":"/bin/sh"}})");
+                        nexus::app::test::store_claude_fixture_tokens(desk_state / "nexus-config");
 
                         drv::MockProcessHost srv_mock;
                         engine::EngineConfig scfg_eng;

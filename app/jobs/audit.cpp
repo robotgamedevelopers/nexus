@@ -53,6 +53,7 @@ const char* audit_kind_name(AuditKind kind) {
         case AuditKind::capability_refused: return "capability_refused";
         case AuditKind::ended_notice: return "ended_notice";
         case AuditKind::engine_restart: return "engine_restart";
+        case AuditKind::capability_changed: return "capability_changed";
     }
     return "unknown";
 }
@@ -73,7 +74,7 @@ bool audit_kind_from_name(const std::string& name, AuditKind& out) {
         AuditKind::reserve_acquire, AuditKind::reserve_renew, AuditKind::reserve_release,
         AuditKind::reserve_busy, AuditKind::reserve_set,
         AuditKind::housekeep_step, AuditKind::capability_refused,
-        AuditKind::ended_notice, AuditKind::engine_restart,
+        AuditKind::ended_notice, AuditKind::engine_restart, AuditKind::capability_changed,
     };
     for (AuditKind k : kAll) {
         if (name == audit_kind_name(k)) {

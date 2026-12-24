@@ -370,7 +370,8 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     const std::string nx_harness = login_home + "/.nexus/server/harness/claude/agy";
     for (const auto& d : {ai_home, tmp_dir, sdk, nx_builds, nx_harness, login_home + "/.ssh",
                           login_home + "/.config/nova-bus", login_home + "/Documents",
-                          login_home + "/Music", login_home + "/.nexus/server/keys"}) {
+                          login_home + "/Music", login_home + "/.nexus/server/keys",
+                          login_home + "/.nexus-vault-wrap"}) {
         fs::create_directories(d);
     }
 
@@ -385,6 +386,8 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
         login_home + "/.nexus/server/keys",
         login_home + "/Documents",
         login_home + "/Music/Apple Music",
+        login_home + "/.nexus-vault-wrap",
+        login_home + "/.nexus-vault-wrap/0123.key",
         ai_home + "/../sibling",
         sdk,
         ai_home,
@@ -405,7 +408,20 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.ssh") == kept.end());
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus/server/keys") == kept.end());
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/Documents") == kept.end());
-    CHECK(dropped.size() == 12);
+    CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap") == kept.end());
+    CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap/0123.key") == kept.end());
+    CHECK(dropped.size() == 14);
+
+    // The seats' MCP endpoints, ~/.nexus/mcp/<seat>/ep-*: the floor has no seat to narrow by, so an exception for the
+    // directory would open every seat's endpoints to any grant. No place in it passes, this seat's own included, nor
+    // the server's copy of it, in any case.
+    for (const char* in : {"/.nexus/mcp", "/.nexus/mcp/emma", "/.nexus/mcp/emma/ep-1", "/.nexus/mcp/stella/ep-1",
+                           "/.nexus/MCP/stella/ep-1", "/.nexus/server/mcp", "/.nexus/server/mcp/emma/ep-1",
+                           "/.nexus/server/mcp/stella/ep-1"}) {
+        std::vector<std::string> out;
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, &out).empty());
+        CHECK(out.size() == 1);
+    }
 
     // Command pre-flight refusals.
     for (const char* bad : {
@@ -561,6 +577,29 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
         CHECK(contains_code(p_bad.refusals, "bad_net"));
         CHECK(contains_code(p_bad.refusals, "wall_floor_read"));
         CHECK(p_bad.linux_plan.seccomp_program.size() > 10);
+
+        // The vault's resolved wrap directory (spec.protected_dirs) is refused by the plan itself, and so is any
+        // directory holding it, even with no engine check in front (t-sp-later-vault).
+        {
+            const std::string wrap_parent = base + "/p_keys";
+            const std::string wrap_dir = wrap_parent + "/vault-wrap";
+            fs::create_directories(wrap_dir);
+            WallPolicySpec w = s;
+            w.extra_read_dirs = {sdk, wrap_parent};
+            CHECK(!contains_code(build_plan(w, fake_linux).refusals, "wall_floor_read"));
+            w.protected_dirs = {wrap_dir};
+            for (const std::string& grant : {wrap_parent, wrap_dir, wrap_dir + "/in"}) {
+                if (grant == wrap_dir + "/in") fs::create_directories(grant);
+                w.extra_read_dirs = {sdk, grant};
+                CHECK(contains_code(build_plan(w, fake_linux).refusals, "wall_floor_read"));
+                w.extra_read_dirs = {sdk};
+                w.extra_write_dirs = {grant};
+                CHECK(contains_code(build_plan(w, fake_linux).refusals, "wall_floor_write"));
+                w.extra_write_dirs.clear();
+            }
+            w.extra_read_dirs = {sdk};
+            CHECK(!contains_code(build_plan(w, fake_linux).refusals, "wall_floor_read"));
+        }
 
         // Child wall cannot widen outside parent's outer_write_dirs/outer_read_dirs.
         WallPolicySpec ch;

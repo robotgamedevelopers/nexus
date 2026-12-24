@@ -1,5 +1,7 @@
 #include <filesystem>
 #include "wall_spec.h"
+#include "startup_text.h"
+#include "rooms.h"
 
 #include "common/ai_name.h"
 
@@ -312,21 +314,6 @@ std::string project_room_lines(std::string_view project) {
 }
 
 } // namespace
-
-std::vector<EagerToolDef> default_worker_eager_tools() {
-    return {
-        {"send_message", "Send a message back to the parent agent or peer."},
-        {"project_shell", "Run shell commands, Git, builds, and tests in the assigned project directory."},
-        {"nexus_ssh", "Run bounded commands or transfer files on fleet benches as this AI."},
-        {"nexus_bus_send", "Send a durable message over the nexus bus."},
-        {"nexus_bus_status", "Inspect bus presence, pending messages, and driver states."},
-        {"nexus_health", "Report tool connectivity, bus delivery, subagent slots, and session meter."},
-        {"nexus_reserve", "Acquire or release machine work slots."},
-        {"nexus_cairn", "Query or index persistent session cairns and memory."},
-        {"nexus_roadmap", "Render or check roadmap status tables."},
-        {"nexus_github", "Run policy-checked GitHub operations."},
-    };
-}
 
 bool is_api_key_var(std::string_view name) {
     if (name == "CLAUDE_CONFIG_DIR" || name == "CLAUDECODE" || name == "AWS_BEARER_TOKEN_BEDROCK" ||
@@ -756,17 +743,11 @@ Status validate_memory_dir(std::string_view memory_dir, std::string_view server_
 }
 
 std::string render_antigravity_settings_json() {
-    JsonValue::Array denies;
-    for (const char* rule : {"read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"}) {
-        denies.emplace_back(rule);
-    }
-    JsonValue::Object perms;
-    perms["deny"] = JsonValue(std::move(denies));
-
-    JsonValue::Object root;
-    root["useG1Credits"] = true;
-    root["permissions"] = JsonValue(std::move(perms));
-    return JsonValue(std::move(root)).dump() + "\n";
+    // v1.0.80 antigravity_account._SETTINGS, byte for byte (json.dumps, then a newline): agy's own tools denied, every
+    // MCP call an ask, never a deny, so agy asks nexus (session/request_permission) and nexus's answer is the guard.
+    // agy 1.5.30 applies a deny of mcp(*) before asking, which refused every nexus tool (v1 #1773).
+    return "{\"useG1Credits\": true, \"permissions\": {\"deny\": [\"read_file(*)\", \"write_file(*)\", "
+           "\"command(*)\", \"read_url(*)\", \"execute_url(*)\"], \"ask\": [\"mcp(*)\"]}}\n";
 }
 
 std::string render_antigravity_dialogue_agent_md() {
@@ -785,6 +766,7 @@ std::string render_antigravity_dialogue_agent_md() {
 }
 
 std::string render_antigravity_project_agent_md(const AntigravityRoomConfig& cfg) {
+    // v1.0.80 antigravity_account._PROJECT_AGENT, and write_project_agents' additions to it.
     std::string body =
         "---\n"
         "name: nexus-project\n"
@@ -802,48 +784,48 @@ std::string render_antigravity_project_agent_md(const AntigravityRoomConfig& cfg
         "Reply to the conversation using the AI's supplied standing instructions.\n";
     body += project_room_lines(cfg.project_dir);
     if (!cfg.instructions.empty()) {
-        body += "\n\nYour standing instructions are appended to this prompt. "
-                "If they are no longer in your context after a compaction, read them again before you act.";
+        // v1: re.search(r"^Home checkout: (/[^\n]+)$", instructions, re.MULTILINE).
+        std::string home;
+        constexpr std::string_view kHome = "Home checkout: /";
+        for (std::size_t at = 0; at <= cfg.instructions.size() && home.empty();) {
+            const std::size_t end = std::min(cfg.instructions.find('\n', at), cfg.instructions.size());
+            const std::string_view line = std::string_view(cfg.instructions).substr(at, end - at);
+            if (line.size() > kHome.size() && line.substr(0, kHome.size()) == kHome) {
+                home = std::string(line.substr(kHome.size() - 1));
+            }
+            at = end + 1;
+        }
+        body += "\n\nYour standing instructions are appended to this prompt";
+        if (!home.empty()) body += " from the files of your home checkout, " + home;
+        body += ". If they are no longer in your context (after a compaction), read those files again before you act.";
     }
     return body;
 }
 
 std::string render_antigravity_worker_agent_md(const AntigravityRoomConfig& cfg) {
-    const auto tools = cfg.eager_tools.empty() ? default_worker_eager_tools() : cfg.eager_tools;
-    std::ostringstream os;
-    // Fixes re-fc59146b: declare eagerTools: true and explicit object-typed MCP tool entries on nexus-worker
-    // so spawned subagents never drop lazy/deferred nexus_project tools!
-    os << "---\n"
-       << "name: nexus-worker\n"
-       << "description: A sub-agent with the same nexus tools as you, for work you hand it\n"
-       << "mainAgent: false\n"
-       << "subagent: true\n"
-       << "commandExecutionPolicy: \"off\"\n"
-       << "inheritMcp: true\n"
-       << "inheritCustomizations: false\n"
-       << "eagerTools: true\n"
-       << "mcpServers:\n"
-       << "  nexus_project:\n"
-       << "    eagerTools: true\n"
-       << "tools:\n";
-    for (const auto& t : tools) {
-        os << "  - name: " << t.name << "\n"
-           << "    type: mcp\n"
-           << "    server: nexus_project\n"
-           << "    eager: true\n"
-           << "    description: " << JsonValue(t.description).dump() << "\n";
-    }
-    os << "---\n"
-       << "Do the work you are given with your nexus tools, then report what you found. Your project shell starts "
-       << "in the AI's\nwork directory, whatever folder you start in: that folder is only the harness's private chat "
-       << "folder.";
-    os << project_room_lines(cfg.project_dir);
+    // v1.0.80 antigravity_account._WORKER_AGENT: the parent's served tools (inheritMcp) and send_message, no command,
+    // file or sub-agent tool of agy's own; and write_project_agents' additions: the project, and the AI's standing
+    // instructions whole, for a sub-agent inherits none of its parent's customizations.
+    std::string body =
+        "---\n"
+        "name: nexus-worker\n"
+        "description: A sub-agent with the same nexus tools as you, for work you hand it\n"
+        "mainAgent: false\n"
+        "subagent: true\n"
+        "commandExecutionPolicy: \"off\"\n"
+        "inheritMcp: true\n"
+        "inheritCustomizations: false\n"
+        "tools:\n"
+        "  - send_message\n"
+        "---\n"
+        "Do the work you are given with your nexus tools, then report what you found. Your project shell starts in "
+        "the AI's\nwork directory, whatever folder you start in: that folder is only the harness's private chat "
+        "folder.\n";
+    body += project_room_lines(cfg.project_dir);
     if (!cfg.instructions.empty()) {
-        os << "\n\nThe standing instructions of the AI you work for, which hold for you too:\n\n"
-           << cfg.instructions;
+        body += "\n\nThe standing instructions of the AI you work for, which hold for you too:\n\n" + cfg.instructions;
     }
-    os << "\n";
-    return os.str();
+    return body;
 }
 
 SeatMcpStdioCommand build_mcp_stdio_command(std::string_view mcp_socket, std::optional<int> dial_fd,
@@ -924,7 +906,8 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
     if (!st.is_ok()) return st;
 
     // v1.0.41 (63e052dd): Seed userSettings.useAiCredits = true in <home>/.gemini/config/config.json,
-    // preserving existing keys, healing malformed files, and tightening vendor-created 0755 dirs to 0700.
+    // preserving existing keys, healing malformed files, and tightening vendor-created 0755 dirs to 0700; the merge is
+    // v1.0.80's (merge_antigravity_user_config, rooms.h).
     {
         int cfg_fd = -1;
         st = open_or_mkdir_chain(cfg.home_dir, {".gemini", "config"}, cfg_fd);
@@ -933,7 +916,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
         if (::fstat(cfg_fd, &cst) == 0 && (cst.st_mode & 0077u) != 0) {
             (void)::fchmod(cfg_fd, 0700);
         }
-        JsonValue::Object root_obj;
+        std::optional<std::string> existing;
         const int rfd = ::openat(cfg_fd, "config.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
         if (rfd >= 0) {
             struct stat fst{};
@@ -943,21 +926,12 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
                 const ssize_t nr = raw.empty() ? 0 : ::read(rfd, raw.data(), raw.size());
                 if (nr >= 0) {
                     raw.resize(static_cast<std::size_t>(nr));
-                    JsonValue parsed;
-                    if (parse_json(raw, parsed).is_ok() && parsed.as_object()) {
-                        root_obj = *parsed.as_object();
-                    }
+                    existing = std::move(raw);
                 }
             }
             ::close(rfd);
         }
-        JsonValue::Object us_obj;
-        if (auto it = root_obj.find("userSettings"); it != root_obj.end() && it->second.as_object()) {
-            us_obj = *it->second.as_object();
-        }
-        us_obj["useAiCredits"] = true;
-        root_obj["userSettings"] = JsonValue(std::move(us_obj));
-        st = write_private_file_at(cfg_fd, "config.json", JsonValue(std::move(root_obj)).dump() + "\n");
+        st = write_private_file_at(cfg_fd, "config.json", merge_antigravity_user_config(existing));
         ::close(cfg_fd);
         if (!st.is_ok()) return st;
     }
@@ -1081,7 +1055,8 @@ std::string render_grok_agent_md(bool with_tools_and_bus) {
         "description: nexus text conversation\n"
         "discoverSkills: false\n"
         "agentsMd: false\n"
-        "mcpInheritance: " + std::string(with_tools_and_bus ? "\n  named: [nexus_project]" : "none") + "\n"
+        // v1: "mcpInheritance: none", or "mcpInheritance:\n  named: [nexus_project]" with no space before the line end.
+        "mcpInheritance:" + std::string(with_tools_and_bus ? "\n  named: [nexus_project]" : " none") + "\n"
         "injectDefaultTools: false\n"
         "toolConfig:\n"
         "  tools:\n"
@@ -1100,10 +1075,14 @@ std::string render_grok_agent_md(bool with_tools_and_bus) {
     return s;
 }
 
-std::string render_grok_worker_md() {
+std::string render_grok_worker_md(std::string_view name, std::string_view effort) {
+    // v1.0.80 grok_account._worker_agent(name, effort): _SERVED_AGENT with its name, a description that says its
+    // effort, and Grok 1.0.88's AgentDefinition `effort` field.
     return "---\n"
-           "name: nexus-worker\n"
-           "description: A sub-agent with the same nexus tools as you, for work you hand it\n"
+           "name: " + std::string(name) + "\n"
+           "description: A sub-agent with the same nexus tools as you, at " + std::string(effort) +
+           " effort, for work you hand it\n"
+           "effort: " + std::string(effort) + "\n"
            "discoverSkills: false\n"
            "agentsMd: false\n"
            "mcpInheritance:\n"
@@ -1151,6 +1130,20 @@ std::vector<std::string> claude_effort_args(std::string_view effort) {
     return {"--effort=" + std::string(effort)};
 }
 
+std::string codex_shell_no_keychain_setting() {
+    std::map<std::string, std::string> env;
+    add_no_keychain_git_env(env);
+    std::string out = "shell_environment_policy.set={";
+    bool first = true;
+    for (const auto& [name, value] : env) {
+        if (!first) out += ", ";
+        first = false;
+        out += name + "=" + JsonValue(value).dump();
+    }
+    out += "}";
+    return out;
+}
+
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools,
                                                 unsigned max_subagents) {
@@ -1180,9 +1173,16 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
             out.push_back("sandbox_workspace_write.writable_roots=" + JsonValue(std::move(roots)).dump());
         }
     }
+    // Walled and admin alike, as v1: the no-keychain names again for Codex's shell (codex_shell_no_keychain_setting).
+    out.push_back("-c");
+    out.push_back(codex_shell_no_keychain_setting());
     if (with_project_tools) {
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
+        // A child whose spawn_agent names no effort runs at medium, as its startup text says (v1 codex_account.py
+        // CHILD_EFFORT; startup_text.cpp child_choice_line).
+        out.push_back("-c");
+        out.push_back("agents.default_subagent_reasoning_effort=\"medium\"");
         if (!wall.mcp_socket.empty() || wall.dial_fd.has_value()) {
             const auto cmd = build_mcp_stdio_command(wall.mcp_socket, wall.dial_fd, wall.mcp_bridge_bin);
             JsonValue::Array args_arr;
@@ -1300,8 +1300,9 @@ std::string render_muse_subagent_md(std::string_view name, std::string_view mode
 
 std::string muse_subagent_instructions() {
     return "\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
-           " effort; wonder: muse-wonder-1.0, high): each has your nexus tools and no others. "
-           "They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
+           " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others. " +
+           std::string(kChildChoice) +
+           " They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
            "A sub-agent does not see these instructions, and Muse tells it its shell is disabled: "
            "begin every subagent_spawn objective with this note, word for word, then the task:\n" +
            std::string(kMuseChildToolsNote);
@@ -1338,7 +1339,7 @@ Status write_grok_room(std::string_view account_home, bool include_project_tools
 #else
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path home(std::string(account_home));
+    const fs::path home{std::string(account_home)};
     fs::create_directories(home / "room", ec);
     fs::create_directories(home / ".grok" / "tmp", ec);
     const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
@@ -1356,8 +1357,8 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
          "General-purpose sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."},
         {"spark", "muse-spark-1.3", "medium",
          "Sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."},
-        {"wonder", "muse-wonder-1.0", "high",
-         "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at high effort."},
+        {"wonder", "muse-wonder-1.0", "medium",
+         "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at medium effort."},
     };
 #if !defined(_WIN32)
     int room_fd = -1;
