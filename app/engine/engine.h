@@ -16,6 +16,7 @@
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -131,6 +132,9 @@ struct EngineConfig {
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
     std::string roster_selection_path;
+    // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
+    // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
+    std::shared_ptr<WindowPainter> window_painter;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -583,6 +587,7 @@ private:
         std::optional<TakenDraft> took_draft;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    std::string window_paint_error_;   // the window painter's last failure, said on stderr when it changes
     struct DraftUploadFile {
         std::string marker;
         std::string name;
@@ -617,6 +622,7 @@ private:
     std::string unnamed_session_;
     std::optional<std::uint64_t> ui_layer_version_;
     std::uint32_t canvas_rgba_ = 0x13161bffu;
+    std::uint64_t input_frame_seq_ = 0;   // the last frame's sequence: input is stamped with its injected time
 };
 
 // Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.
