@@ -179,9 +179,11 @@ Status sync_parent_of(const std::string& path) {
     if (Status f = maybe_fault(FsOp::sync_dir, parent); !f.ok()) return f;
 #if !defined(_WIN32)
     ScopedFd pfd(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    // A parent this user may not read is one an administrator made, with the directory in it: not ours to sync.
+    if (pfd.fd < 0 && errno == EACCES) return Status::success();
     if (pfd.fd < 0 || sync_fd(pfd.fd) != 0) {
         return Status::fail(ErrorCode::io_error, "directory sync failed for " + parent, {}, {}, {},
-                            "the directory " + dir + " is not yet durable; retry", errno);
+                            "the name " + dir + " is not yet durable; retry", errno);
     }
 #endif
     return Status::success();

@@ -6936,16 +6936,21 @@ core::platform::Status run_unified_cutover(
             const std::string probe_wrap_dir = pcfg.state_dir + "-vault-wrap";
             pcfg.vault_wrap_store = std::make_shared<vault::FileWrapKeyStore>(probe_wrap_dir);
             UnifiedServerEngine peng(pcfg);
+            const auto remove_probe = [&] {
+                std::error_code ec_rm;
+                std::filesystem::remove_all(pcfg.state_dir, ec_rm);
+                std::filesystem::remove_all(probe_wrap_dir, ec_rm);
+            };
             if (const auto st = peng.open(false); !st.ok()) {
                 failure_reason = st.what;
+                peng.close();
+                remove_probe();
                 return false;
             }
             const bool modules_ok = peng.loaded_starlark_modules() >= 35 &&
                                     peng.passed_starlark_tests() >= 45;
             peng.close();
-            std::error_code ec_rm;
-            std::filesystem::remove_all(pcfg.state_dir, ec_rm);
-            std::filesystem::remove_all(probe_wrap_dir, ec_rm);
+            remove_probe();
             if (!modules_ok) {
                 failure_reason = "unified Starlark S1-S9 self-test gate did not reach 35/45";
                 return false;

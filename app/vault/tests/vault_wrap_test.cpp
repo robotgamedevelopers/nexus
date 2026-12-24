@@ -538,30 +538,49 @@ void test_resolve_wrap_location() {
 }
 
 #if !defined(_WIN32)
-// A wrap directory left by a try that stopped before its name was durable: the next add syncs the parent again, and
-// no key is made while that fails.
-void test_file_store_syncs_its_directory_name() {
-    const fs_std::path dir = fresh_dir("dir-sync");
-    FileWrapKeyStore store((dir / "keys").string());
-    CHECK_OK(fs::ensure_private_dir(store.dir()));
-    std::string id, why;
-    SecretBytes key, got;
-    CHECK_OK(new_wrap_id(id));
+// A try that stopped between adding the key and syncing its name, or its directory's: the next open syncs both before
+// the marker goes active, and wraps no seat key while either fails.
+void test_key_is_durable_before_the_marker_names_it() {
+    const fs_std::path dir = fresh_dir("settle");
+    const std::string root = (dir / "vault").string();
+    const std::string keys = (dir / "keys").string();
+    auto store = std::make_shared<FileWrapKeyStore>(keys);
+    PqIdentity a, b;
+    make_unwrapped_vault(root, a, b);
+    // The marker is pending and its key is already there.
+    WrapMarker m;
+    CHECK_OK(new_wrap_id(m.id));
+    m.state = WrapMarker::State::pending;
+    CHECK_OK(write_wrap_marker(root, m));
+    SecretBytes key;
+    std::string why;
     CHECK_OK(new_wrap_key(key));
-    int faults = 0;
-    fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string& path) {
-        if (op == fs::FsOp::sync_dir && path == dir.string()) {
-            ++faults;
-            return Status::fail(ErrorCode::io_error, "injected: parent sync");
-        }
-        return Status::success();
-    });
-    CHECK(!store.add(id, key, why));
-    fs::set_fault_hook_for_test({});
-    CHECK(faults == 1 && contains(why, "injected: parent sync"));
-    CHECK(store.read(id, got, why) == WrapRead::missing);
-    CHECK(store.add(id, key, why));
-    CHECK(store.read(id, got, why) == WrapRead::found);
+    CHECK(store->add(m.id, key, why));
+    for (const std::string& failing : {keys, dir.string()}) {
+        int faults = 0;
+        fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string& path) {
+            if (op == fs::FsOp::sync_dir && path == failing) {
+                ++faults;
+                return Status::fail(ErrorCode::io_error, "injected: name sync");
+            }
+            return Status::success();
+        });
+        VaultStore v(root, store);
+        const Status st = v.load();
+        fs::set_fault_hook_for_test({});
+        CHECK_REFUSED(st, ErrorCode::io_error);
+        CHECK(faults == 1);
+        WrapMarker after;
+        CHECK_OK(read_wrap_marker(root, after));
+        CHECK(after.state == WrapMarker::State::pending && after.id == m.id);
+        CHECK(!is_wrapped_file(dir / "vault" / "keys" / "alpha.nxkey"));
+    }
+    VaultStore v(root, store);
+    CHECK_OK(v.load());
+    CHECK(is_wrapped_file(dir / "vault" / "keys" / "alpha.nxkey"));
+    PqIdentity back;
+    CHECK_OK(v.load_local_identity("alpha", back));
+    CHECK(identity_equal(back, a));
 }
 #endif
 
@@ -679,7 +698,7 @@ int main() {
     test_wrapped_vault_keeps_the_mas_owner_rule();
 #if !defined(_WIN32)
     test_server_store_follows_env();
-    test_file_store_syncs_its_directory_name();
+    test_key_is_durable_before_the_marker_names_it();
 #endif
     return check::finish("vault_wrap_test");
 }

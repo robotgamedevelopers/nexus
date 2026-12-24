@@ -43,6 +43,13 @@ public:
     virtual WrapRead read(std::string_view id, SecretBytes& key_out, std::string& why) = 0;
     // Adds the item. False, with why, if it could not, or if an item is already there.
     virtual bool add(std::string_view id, const SecretBytes& key, std::string& why) = 0;
+    // Makes an item already there durable, its name included: called before the vault's marker names it for good, since
+    // an earlier try may have stopped between adding it and that. False, with why, if it could not.
+    virtual bool settle(std::string_view id, std::string& why) {
+        (void)id;
+        (void)why;
+        return true;
+    }
     // Where the item for id is, for messages (never the key).
     virtual std::string where(std::string_view id) const = 0;
     // The directory that holds the keys, for the wall floors to keep from every walled program; empty when the
@@ -56,6 +63,7 @@ public:
     explicit FileWrapKeyStore(std::string dir) : dir_(std::move(dir)) {}
     WrapRead read(std::string_view id, SecretBytes& key_out, std::string& why) override;
     bool add(std::string_view id, const SecretBytes& key, std::string& why) override;
+    bool settle(std::string_view id, std::string& why) override;
     std::string where(std::string_view id) const override;
     std::string directory() const override { return dir_; }
     const std::string& dir() const noexcept { return dir_; }

@@ -116,12 +116,6 @@ bool FileWrapKeyStore::add(std::string_view id, const SecretBytes& key, std::str
         why = ds.format();
         return false;
     }
-    // The directory may be an earlier try's, stopped before its own name was synced: a key in a directory that a power
-    // loss can take away loses every seat key wrapped under it.
-    if (const Status ps = fs::sync_parent_of(dir_); !ps.ok()) {
-        why = ps.format();
-        return false;
-    }
     // Never written over, by the file system itself: the key is linked into place, which fails if a file is there.
     SecretBytes body(kKeyFileMagic.size() + kWrapKeyBytes);
     std::memcpy(body.data(), kKeyFileMagic.data(), kKeyFileMagic.size());
@@ -131,6 +125,18 @@ bool FileWrapKeyStore::add(std::string_view id, const SecretBytes& key, std::str
     if (!ws.ok()) {
         why = existed ? "an item is already there, and is not written over: " + where(id) : ws.format();
         return false;
+    }
+    return true;
+}
+
+bool FileWrapKeyStore::settle(std::string_view id, std::string& why) {
+    // The key's name in its directory, then the directory's name in its parent: a power loss that took either would
+    // take the key, and every seat key wrapped under it.
+    for (const std::string& path : {where(id), dir_}) {
+        if (const Status ps = fs::sync_parent_of(path); !ps.ok()) {
+            why = ps.format();
+            return false;
+        }
     }
     return true;
 }
@@ -469,6 +475,11 @@ Status VaultStore::open_wrap() {
                 return Status::fail(ErrorCode::io_error,
                                     "the wrapping key read back from " + where + " is not the one just stored");
             }
+        }
+        if (!wrap_store_->settle(marker.id, why)) {
+            return Status::fail(ErrorCode::io_error, "the vault's wrapping key at " + where +
+                                                         " could not be made durable: " + why,
+                                {}, {}, {}, "start the server again; no seat key was wrapped under it");
         }
         // Activate.
         marker.check = wrap_key_check(key);
