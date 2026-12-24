@@ -69,7 +69,8 @@ void UnifiedServerEngine::open_claude_renewals() {
         [this](std::string_view name, std::string_view token) {
             if (shared_redactor_) shared_redactor_->add_secret_view(name, token);
         },
-        {now, [this](const std::string& account) { claude_desk_->book.ended_token(account); }}));
+        {now, [this](const std::string& account) { claude_desk_->book.ended_token(account); },
+         [this](const std::string& account) { claude_desk_->book.has_sign_in(account); }}));
     drivers_->set_login_renewer(
         {[this, now](const drivers::SessionConfig& cfg, bool starting) {
              if (roster_account_emails_.count(cfg.account) == 0) return true;

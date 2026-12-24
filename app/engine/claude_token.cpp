@@ -233,6 +233,7 @@ drivers::DriverSessionManager::ClaudeTokenSource make_claude_token_source(vault:
                         redact(name, start.signed_in.access_token.view_utf8());
                         redact(name, start.signed_in.refresh_token.view_utf8());
                     }
+                    if (verified.given) verified.given(cfg.account);
                     return claude_token_pipe(start.signed_in.access_token.view_utf8(), fd_out);
                 }
                 case VerifiedStart::Is::renewing:

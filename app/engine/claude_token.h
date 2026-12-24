@@ -89,10 +89,11 @@ struct VerifiedStart {
 VerifiedStart verified_start(vault::VaultStore& vault, std::string_view account, const ClaudeAccountRoster& roster,
                              double now_ms);
 
-// What the token source tells the renewals of (claude_renewals.h). Both may be empty.
+// What the token source tells the renewals of (claude_renewals.h). Any may be empty.
 struct VerifiedHooks {
     std::function<double()> now_ms;                       // the wall clock
     std::function<void(const std::string& account)> ended;  // a start found the stored token ended
+    std::function<void(const std::string& account)> given;  // a start was handed the stored token
 };
 
 // The DriverSessionManager's ClaudeTokenSource over `vault`, which must outlive the manager's use of it (the engine
