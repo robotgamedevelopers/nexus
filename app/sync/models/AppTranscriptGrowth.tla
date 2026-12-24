@@ -11,6 +11,8 @@
    talk is not sent a peer turn's pieces, and its head counts none, so a piece it still holds from
    an earlier reply is never read.
 
+   A dropped link is not here: a window comes back at its position and goes on from it, which AppTranscript.tla has.
+
    The arithmetic is the code's: K pieces at 1..K, at most Cap bytes, so K <= Cap; Cap is 3.
 
    Invariants:
@@ -73,7 +75,7 @@ Init ==
     /\ pieces = NoPieces /\ head = Nothing
     /\ cache = NoMemory
     /\ log = <<>>
-    /\ win = [w \in Views |-> [applied |-> 0, pieces |-> NoPieces, head |-> Nothing, up |-> TRUE]]
+    /\ win = [w \in Views |-> [applied |-> 0, pieces |-> NoPieces, head |-> Nothing]]
     /\ wrote = [only |-> TRUE]
 
 Grow(c) ==
@@ -116,11 +118,10 @@ Forget ==
     /\ UNCHANGED <<text, peer, pieces, head, log, win, wrote>>
 
 Deliver(w) ==
-    /\ win[w].up
     /\ win[w].applied < Len(log)
     /\ LET tx == log[win[w].applied + 1] IN
        win' = [win EXCEPT ![w] =
-                  [applied |-> @.applied + 1, up |-> TRUE, head |-> Shown(w, tx.head),
+                  [applied |-> @.applied + 1, head |-> Shown(w, tx.head),
                    pieces |-> [i \in Pos |-> IF i = tx.put /\ ~Hidden(w, tx.peer)
                                                  THEN [peer |-> tx.peer, text |-> tx.add]
                                              ELSE IF i \in tx.gone THEN None ELSE @.pieces[i]]]]
@@ -128,14 +129,9 @@ Deliver(w) ==
 
 \* The window is too far behind, or changed its view: the store as it is now, for its view.
 Snapshot(w) ==
-    /\ win[w].up
     /\ win' = [win EXCEPT ![w] =
-                  [applied |-> Len(log), up |-> TRUE, head |-> Shown(w, head),
+                  [applied |-> Len(log), head |-> Shown(w, head),
                    pieces |-> [i \in Pos |-> IF Hidden(w, pieces[i].peer) THEN None ELSE pieces[i]]]]
-    /\ UNCHANGED <<text, peer, pieces, head, cache, log, wrote>>
-
-Link(w) ==
-    /\ win' = [win EXCEPT ![w].up = ~@]
     /\ UNCHANGED <<text, peer, pieces, head, cache, log, wrote>>
 
 Texts == UNION {[1..n -> Chars] : n \in 0..Cap}
@@ -144,7 +140,7 @@ Next ==
     \/ \E c \in Chars : Grow(c)
     \/ \E t \in Texts, p \in BOOLEAN : Replace(t, p)
     \/ Publish \/ PublishFails \/ Forget
-    \/ \E w \in Views : Deliver(w) \/ Snapshot(w) \/ Link(w)
+    \/ \E w \in Views : Deliver(w) \/ Snapshot(w)
 
 Spec == Init /\ [][Next]_vars
 

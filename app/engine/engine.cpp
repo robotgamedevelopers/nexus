@@ -2114,6 +2114,22 @@ Status UnifiedServerEngine::open_components(
             return it->second;
         },
         walled_driver_system_reach());
+    drivers_->set_failure_words([this](const drivers::DriverSessionManager::FailureFacts& f) -> std::string {
+        if (!starlark_) return {};
+        namespace jl = starlark::detail;
+        const auto words = starlark_->call("scripts/views/driver_messages.star", "failure_notice",
+                                           "[{\"id\":" + jl::json_escape(f.id) + ",\"ai\":" + jl::json_escape(f.ai) +
+                                               ",\"harness\":" + jl::json_escape(f.harness) + ",\"cause\":" +
+                                               jl::json_escape(f.cause) + "}]");
+        jl::JsonValue value;
+        std::string why;
+        if (!words.ok || !jl::parse_json(words.result_json, value, why) || !value.as_string()) {
+            std::fprintf(stderr, "nexus engine: no words for a driver's failure (%s): %s\n", f.id.c_str(),
+                         words.ok ? "not a text" : words.error.c_str());
+            return {};
+        }
+        return *value.as_string();
+    });
     drivers_->set_turn_redactor_factory(
         [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
             return std::make_unique<VaultTurnStreamRedactor>(*r);

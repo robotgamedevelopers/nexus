@@ -1033,7 +1033,11 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                     }
                                     break;
                                 case sync::SyncedTranscriptKind::CommandNotice:
-                                    dst.append_command_notice(e.text, e.answer);
+                                    // The plain sentence; its technical detail is one click away, not in the line.
+                                    dst.append_command_notice(
+                                        e.detail_start > 1 ? e.text.substr(0, e.text.find_last_not_of('\n', e.detail_start - 1) + 1)
+                                                           : e.text,
+                                        e.answer);
                                     break;
                                 case sync::SyncedTranscriptKind::Tool:
                                     dst.append_tool_line(e.text, e.peer);
