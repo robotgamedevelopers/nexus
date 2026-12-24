@@ -23,6 +23,11 @@
 #include <filesystem>
 #include <iostream>
 
+// notes.cpp's check of a text as it is posted; nothing is posted here, and its own file needs generated headers.
+namespace nexus::sync::codec {
+bool tableText(std::string_view) { return true; }
+}  // namespace nexus::sync::codec
+
 namespace fx = nexus::app::migration::testing;
 namespace mig = nexus::app::migration;
 namespace v1 = nexus::store;
