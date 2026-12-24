@@ -109,6 +109,11 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
             value.clear();
             why = "the secret " + vault_name + " for " + plan.tool + " is not in the server's vault" +
                   (lookup_why.empty() ? std::string() : (": " + lookup_why));
+            if (plan.tool == "nexus_github") {
+                why += ". The admin puts a GitHub token there under that name (nexus_secrets set, name " + vault_name +
+                       "), or names another secret in nexus-config/credentials.json: a login under \"logins\" with its "
+                       "\"secret\", and that login as \"github\" under \"default\"";
+            }
             return false;
         }
         req.injected_secrets.emplace_back(env_name, std::move(value));

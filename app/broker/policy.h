@@ -88,6 +88,9 @@ struct BrokerDirectory {
     std::function<std::string()> ssh_job_id;
     std::string github_config_dir;
     std::string github_secret_name = "GH_TOKEN";
+    // Set (the engine: read_github_secret_name on the server's own file, so an edit holds from the next call): the vault
+    // secret whose value is `ai`'s GitHub token. False: `why`.
+    std::function<bool(const std::string& ai, std::string& name, std::string& why)> github_secret_now;
     // The gh nexus_github runs; empty: resolve_github_program's fixed list (ssh_github.h).
     std::string github_program;
     std::vector<std::string> known_secret_names;

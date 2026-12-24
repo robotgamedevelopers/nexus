@@ -1111,6 +1111,33 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     return finish_ssh(caller, plan, out, ledger);
 }
 
+bool read_github_secret_name(const std::string& path, const std::string& ai, std::string& name, std::string& why) {
+    std::string text;
+    bool present = false;
+    if (!read_own_config_file(path, "nexus-config/credentials.json", 64u << 10, text, present, why)) return false;
+    if (!present) return true;
+    const auto refuse = [&why](const std::string& what) {
+        why = "CREDENTIALS REFUSED: nexus-config/credentials.json " + what;
+        return false;
+    };
+    JsonValue doc;
+    std::string perr;
+    if (!parse_json(text, doc, perr) || !doc.is_object()) return refuse("is not a JSON object");
+    const auto under = [](const JsonValue* at, const std::string& key) {
+        return at != nullptr && at->is_object() ? at->find(key) : nullptr;
+    };
+    const JsonValue* login = under(under(under(&doc, "ais"), ai), "github");
+    if (login == nullptr) login = under(under(&doc, "default"), "github");
+    if (login == nullptr) return true;
+    if (!login->is_string()) return refuse("names a \"github\" login that is not text");
+    const JsonValue* secret = under(under(under(&doc, "logins"), login->string_val), "secret");
+    if (secret == nullptr || !secret->is_string() || secret->string_val.empty()) {
+        return refuse("gives \"" + login->string_val + "\" as a GitHub login, and \"logins\" has no \"secret\" for it");
+    }
+    name = secret->string_val;
+    return true;
+}
+
 BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                           const BrokerDirectory& dir, const std::vector<std::string>& inherited_env) {
     static const std::set<std::string_view> allowed = {"args", "timeoutSeconds"};
@@ -1123,8 +1150,8 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
     }
     std::vector<std::string> gh_args;
     for (const auto& item : arr->array_val) {
-        if (!item.is_string() || item.string_val.empty() || has_nul(item.string_val)) {
-            return refused_plan(make_refusal("", "", "github", caller.access_domain(), {}, "nexus_github: every arg must be a non-empty string"));
+        if (!item.is_string() || (gh_args.empty() && item.string_val.empty()) || has_nul(item.string_val)) {
+            return refused_plan(make_refusal("", "", "github", caller.access_domain(), {}, "nexus_github: every arg must be a string, the first a gh command"));
         }
         gh_args.push_back(item.string_val);
     }
@@ -1183,7 +1210,11 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
     plan.spec.env = clean_gh_env(inherited_env, dir.github_config_dir);
     // The token gh reads (GH_TOKEN), from the vault secret dir.github_secret_name: put in gh's environment by the
     // runner after its plan, never in argv or in this plan, and redacted from what gh prints.
-    if (!dir.github_secret_name.empty()) plan.secret_env.emplace_back("GH_TOKEN", dir.github_secret_name);
+    std::string secret = dir.github_secret_name, unnamed;
+    if (dir.github_secret_now && !dir.github_secret_now(caller.ai_name, secret, unnamed)) {
+        return refused_plan(make_refusal(gh_args[0], repo, dec.capability, dec.domain, {}, unnamed));
+    }
+    if (!secret.empty()) plan.secret_env.emplace_back("GH_TOKEN", secret);
     // The broker's wall: gh's own config directory read-only, HTTPS out.
     plan.grant_read_dirs = {dir.github_config_dir};
     plan.grant_net_tcp = {"443"};
@@ -1197,6 +1228,9 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
     if (gh_args.size() > 1 && !gh_args[1].empty() && gh_args[1].front() != '-') plan.what += " " + gh_args[1];
     plan.domain = dec.domain;
     plan.key_names = dec.key_names;
+    for (std::string& key : plan.key_names) {
+        if (key == dir.github_secret_name) key = secret;  // the name that was used
+    }
     return plan;
 }
 

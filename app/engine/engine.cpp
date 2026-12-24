@@ -2096,6 +2096,10 @@ Status UnifiedServerEngine::open_components(
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
     bcfg.directory.github_every_ai_writes = true;
+    bcfg.directory.github_secret_now = [path = cfg_.state_dir + "/nexus-config/credentials.json"](
+                                           const std::string& ai, std::string& name, std::string& why) {
+        return broker::read_github_secret_name(path, ai, name, why);
+    };
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
     // engine reloads and runs before every script call, and the human's checkout.

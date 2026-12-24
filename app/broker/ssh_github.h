@@ -32,6 +32,13 @@ struct OwnedWorkItem {
     std::string how_to_stop;
 };
 
+// The vault secret that holds `ai`'s GitHub token, as v1.0.80's nexus-config/credentials.json names it (docs/policy.md): the
+// login of the AI's own entry ("ais".<ai>."github"), else of the default's ("default"."github"), and that login's
+// "secret". With no such file, or one that names no login, it stays `name` as given. The file holds names, never a value;
+// its other parts (ssh identities, repository grants) are not read here, as v1's nexus_github read none of it.
+// False: `why` (not the server's own file, not JSON, or a login that is not defined).
+bool read_github_secret_name(const std::string& path, const std::string& ai, std::string& name, std::string& why);
+
 class OwnedWorkLedger {
 public:
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
