@@ -358,6 +358,16 @@ int main(int argc, char** argv) {
         check(typed == "[]", "a typed letter is nobody's binding: " + typed);
         std::printf("a typed letter took %llu steps, %llu us\n", static_cast<unsigned long long>(rules.last().steps),
                     static_cast<unsigned long long>(rules.last().duration_us));
+        // The one call that names every key, with a long map of a person's own.
+        std::string map;
+        for (const char* held : {"Command+Option+", "Command+Option+Shift+", "Control+Shift+", "Command+Control+"}) {
+            for (char key = 'A'; key <= 'Z'; ++key) {
+                map += (map.empty() ? "\"" : ",\"") + std::string(held) + key + "\":\"tab_1\"";
+            }
+        }
+        const std::string named = rules.call(kRules, "key_chords", R"([{"window_keys":{)" + map + R"(}},"linux"])");
+        check(named.rfind("error: ", 0) != 0, "the keys are named with a long map: " + named.substr(0, 200));
+        std::printf("naming the keys of a long map took %llu steps\n", static_cast<unsigned long long>(rules.last().steps));
         // A rule must answer inside the budget a call has (EvalLimits::max_steps), with room for a longer catalog.
         std::printf("the longest answer took %llu steps\n", static_cast<unsigned long long>(rules.most_steps()));
         check(rules.most_steps() < EvalLimits{}.max_steps / 2, "an answer takes less than half its budget");
