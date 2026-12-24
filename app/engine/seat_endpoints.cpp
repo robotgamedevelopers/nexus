@@ -992,6 +992,9 @@ public:
     // writing side can still be sent to.
     bool gone(const SeatStream& s) override { return send(s, "", 0) == kError; }
 
+    // In small pieces: Linux gives back a Unix socket's room only when a whole send has been read, so with large ones
+    // a peer that reads slowly would look like one that has stopped.
+    static constexpr std::size_t kSendPiece = 4096u;
     long send(const SeatStream& s, const char* buf, std::size_t len) override {
 #if !defined(_WIN32)
         const int flags = MSG_DONTWAIT
@@ -1000,7 +1003,7 @@ public:
 #endif
             ;
         for (;;) {
-            const ssize_t n = ::send(s.fd, buf, len, flags);
+            const ssize_t n = ::send(s.fd, buf, std::min(len, kSendPiece), flags);
             if (n >= 0) return static_cast<long>(n);
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
