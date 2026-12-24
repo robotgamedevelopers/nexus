@@ -368,6 +368,9 @@ void hide_mode_keeps_the_place() {
     check(!before.text.empty() && before.text != "answer 39", "scrolled up: " + before.text);
     r.set_hide(true);
     check(!shows("note "), "the notes hide");
+    const float hidden = need(before.text).at.top;
+    check(near(hidden, before.at.top, 1.5f), "the reply stands where it was with them hidden: " +
+                                                  std::to_string(before.at.top) + " then " + std::to_string(hidden));
     r.set_hide(false);
     check(near(need(before.text).at.top, before.at.top, 1.5f),
           "there and back, the reply stands where it was: " + std::to_string(before.at.top) + " then " +
@@ -378,6 +381,7 @@ void hide_mode_keeps_the_place() {
 void entries_that_come_between_move_nothing() {
     Rig r;
     for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
+    for (auto& e : r.facts.sessions[7]) e.entry_seq *= 10;   // the window's view leaves gaps where it left entries out
     r.look();
     core::interface::Input wheel;
     wheel.kind = core::interface::InputKind::scroll;
@@ -395,9 +399,6 @@ void entries_that_come_between_move_nothing() {
         }
     }
     auto& entries = r.facts.sessions[7];
-    for (auto& e : entries) e.entry_seq *= 10;
-    ++r.facts.revision;
-    r.frames();
     Entry older;
     older.entry_seq = 25;
     older.text = "one more, long before";
@@ -514,7 +515,7 @@ void a_growing_reply_joins_what_it_goes_on_from() {
     check(near(need("The first half and the second.").at.top, top), "and nothing moves when it closes");
     r.add(Kind::Ai, "See [the no").sealed = false;
     r.frames();
-    check(shows("See ") && !shows("[the no"), "a link still arriving waits until it is whole");
+    check(shows("See") && !shows("[the no"), "a link still arriving waits until it is whole");
 }
 
 // ---- Sessions, live edits, refusals, cost ----

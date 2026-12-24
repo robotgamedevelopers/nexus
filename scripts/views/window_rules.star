@@ -19,6 +19,7 @@ binding means) and src/view.cpp (routeSessionMenu, captureShortcuts).
 
 load("scripts/views/commands.star", "NEXUS_COMMANDS", "nexus_command", "prompt_key")
 load("scripts/views/window_accounts.star", "describe_accounts")
+load("scripts/views/window_find.star", find_chords = "key_chords")
 load(
     "scripts/views/window_config.star",
     "ACCOUNT_PICKER_KEYS",
@@ -783,6 +784,7 @@ def key_chords(layer = {}, platform = "macos"):
                 window.append(chord)
             if binding[1] in ["step_session", "stop"] and chord and chord not in session:
                 session.append(chord)
+    window += [chord for chord in find_chords(config, platform) if chord not in window]
     return {"window": window, "session": session}
 
 def session_key(chord, repeated, menu_open, modal_open, layer = {}, platform = "macos"):

@@ -117,7 +117,7 @@ void test_moving(const char* repo_root) {
 
     desktop.type_and_submit(alpha, "hello there");
     std::string reply;
-    for (int i = 0; i < 80; ++i) reply += (i == 5 ? "the first needle" : i == 60 ? "another Needle" : "a line") + std::string("\n\n");
+    for (int i = 0; i < 80; ++i) reply += (i == 5 ? "the first needle" : i == 60 ? "another Needle" : "a line") + std::string("\\n\\n");
     test::enqueue_completion(host, "alpha", reply, reply);
     desktop.pump();
     draw();
@@ -140,7 +140,7 @@ void test_moving(const char* repo_root) {
     draw(40);
     const auto held = page();
     for (int i = 0; i < 40; ++i) {
-        host.enqueue_stdout("alpha", make_text_delta("more" + std::to_string(i) + "\n\n"));
+        host.enqueue_stdout("alpha", make_text_delta("more" + std::to_string(i) + "\\n\\n"));
         desktop.pump(1);
         draw(1);
         require(page() == held, "scrolled up, nothing moves while a reply arrives");
