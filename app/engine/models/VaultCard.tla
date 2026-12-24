@@ -5,7 +5,7 @@
 \* The person's presses take effect at once: a page opens, its value is sent, its card is put away. A beat (the window's
 \* tick, with the server's before it) settles the rest: an answer that came, a card that was put away, a tab that is no
 \* longer in front, the lock. The value typed is the secret dialog's; the one shown, the page's.
-EXTENDS Naturals
+EXTENDS Naturals, Sequences
 
 CONSTANT Bug        \* "none", or the fault a witness plants
 

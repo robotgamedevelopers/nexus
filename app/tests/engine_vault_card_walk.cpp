@@ -115,7 +115,7 @@ int walk(const std::string& root, std::uint64_t seed, int steps, const char* pat
         case 6:
             if (ask) continue;
             op = "ask";
-            clock.advance_ms(60'000);   // not among the few a minute an AI may make
+            clock.advance(60'000);   // not among the few a minute an AI may make
             require(server.secrets()->ask(alpha.session_id, "fixture", "oauth-token", "", [&](const signin::SecretReply&) { ask = false; }).empty(), "asked");
             ask = true;
             break;
