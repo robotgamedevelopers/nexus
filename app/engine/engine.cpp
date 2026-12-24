@@ -1885,7 +1885,7 @@ Status UnifiedServerEngine::open_components(
 
     // Shared exit-redactor fed live from A3 VaultStore (never logs secret values; zeroed on close).
     shared_redactor_ = std::make_unique<vault::Redactor>();
-    auto feed_redactor = [this](std::string_view sname, const vault::SecretBytes& sval) {
+    auto feed_redactor = [this](std::string_view seat, std::string_view sname, const vault::SecretBytes& sval) {
         if (!shared_redactor_ || sval.empty()) return;
         if (sval.size() < 6) {
             std::fprintf(stderr,
@@ -1893,7 +1893,7 @@ Status UnifiedServerEngine::open_components(
                          static_cast<int>(sname.size()), sname.data());
             return;
         }
-        shared_redactor_->add_secret(sname, sval);
+        shared_redactor_->add_secret(sname, sval, seat);
     };
     vault_->set_secret_observer(feed_redactor);
     std::vector<std::pair<std::string, std::string>> bad_seat_reasons;
@@ -1906,9 +1906,9 @@ Status UnifiedServerEngine::open_components(
                          seat_rec.seat.c_str(), ls.message.c_str());
             continue;
         }
-        feed_redactor(seat_rec.seat + ":seed", seat_id.seed);
-        feed_redactor(seat_rec.seat + ":x25519_sk", seat_id.x25519_sk);
-        feed_redactor(seat_rec.seat + ":mlkem_dk", seat_id.mlkem_dk);
+        feed_redactor(seat_rec.seat, seat_rec.seat + ":seed", seat_id.seed);
+        feed_redactor(seat_rec.seat, seat_rec.seat + ":x25519_sk", seat_id.x25519_sk);
+        feed_redactor(seat_rec.seat, seat_rec.seat + ":mlkem_dk", seat_id.mlkem_dk);
         vault::VaultPayload payload;
         if (const auto ps = vault_->load_seat_payload({}, seat_rec.seat, seat_id, payload, true); !ps.ok()) {
             vault_->mark_seat_unusable(seat_rec.seat, "load_seat_payload failed: " + ps.message);
@@ -1917,8 +1917,8 @@ Status UnifiedServerEngine::open_components(
                          seat_rec.seat.c_str(), ps.message.c_str());
             continue;
         }
-        for (const auto& kv : payload.secrets) feed_redactor(kv.first, kv.second);
-        for (const auto& kv : payload.key_seeds) feed_redactor(kv.first, kv.second);
+        for (const auto& kv : payload.secrets) feed_redactor(seat_rec.seat, kv.first, kv.second);
+        for (const auto& kv : payload.key_seeds) feed_redactor(seat_rec.seat, kv.first, kv.second);
     }
 
     // A4 + A5: Sandbox Wall Plan (macOS Seatbelt SBPL / Linux Landlock + seccomp)

@@ -622,6 +622,23 @@ void test_compat_import_and_redactor() {
     CHECK(dec.view_utf8() == leg_val);
 
     // 3. Redactor: exact, encoded variants, structural patterns, and odd chunk boundaries
+    {
+        // A name set again and again keeps its newest values, and never costs another seat's.
+        Redactor kept;
+        kept.add_secret_view("TOKEN", "the-other-seats-value", "beta");
+        for (int i = 1000; i < 1100; ++i) kept.add_secret_view("TOKEN", "value-number-" + std::to_string(i), "alpha");
+        const std::size_t rules = kept.rule_count();
+        for (int i = 1100; i < 1200; ++i) kept.add_secret_view("TOKEN", "value-number-" + std::to_string(i), "alpha");
+        CHECK(kept.rule_count() == rules);
+        CHECK(kept.scrub("a value-number-1199 b value-number-1192") == "a <TOKEN> b <TOKEN>");
+        CHECK(kept.scrub("value-number-1191") == "value-number-1191");
+        CHECK(kept.scrub("the-other-seats-value") == "<TOKEN>");
+        // The same value in two seats outlives one of them.
+        kept.add_secret_view("TOKEN", "shared-by-both", "alpha");
+        kept.add_secret_view("TOKEN", "shared-by-both", "beta");
+        for (int i = 0; i < 20; ++i) kept.add_secret_view("TOKEN", "later-value-" + std::to_string(100 + i), "alpha");
+        CHECK(kept.scrub("shared-by-both") == "<TOKEN>");
+    }
     Redactor red;
     red.add_secret_view("SHORT_VAL", "abc"); // below min_secret_len=6 -> ignored in prose
     red.add_secret_view("TOKEN", "top+secret/val=");

@@ -11,7 +11,7 @@ namespace {
 
 namespace vc = nexus::app::vault::crypto;
 
-constexpr std::uint8_t kVersion = 1;
+constexpr std::uint8_t kVersion = 2;
 constexpr std::uint8_t kMagic[4] = {'N', 'X', 'P', 'V'};
 constexpr std::size_t kHeadBytes = 4 + 1 + 4;
 constexpr std::size_t kNonceBytes = 16;
@@ -163,6 +163,7 @@ PrivateServer::~PrivateServer() { forget(); }
 void PrivateServer::ask_open() { frames_.send(PrivateFrame::Hello, {kVersion}); }
 
 void PrivateServer::forget() {
+    held_.reset();
     up_ = PrivateSeal();
     down_ = PrivateSeal();
     dk_.clear();
@@ -239,27 +240,38 @@ void PrivateServer::on_action(const std::vector<std::uint8_t>& body) {
         return;
     }
     last_num_ = action.num;
+    if (asks_vault(action.kind) && !beat_) held_ = std::move(action);
+    else answer(action);
+}
+
+void PrivateServer::answer(const PrivateAction& action) {
+    if (asks_vault(action.kind)) beat_ = false;
     SecretValue reply;
     std::string code;
     if (asks_vault(action.kind)) code = hooks_.vault ? hooks_.vault(window_, action, reply) : std::string(kNoVault);
     else if (hooks_.act) code = hooks_.act(window_, action);
     if (reply.size() > kVaultValueBytes) code = kTooLarge;
     if (!code.empty()) reply.clear();
-    PrivateBytes answer(8 + 4 + code.size() + 4 + reply.size());
-    answer.u64(action.num);
-    answer.text(code);
-    answer.text(reply.bytes());
+    PrivateBytes said(8 + 4 + code.size() + 4 + reply.size());
+    said.u64(action.num);
+    said.text(code);
+    said.text(reply.bytes());
     std::vector<std::uint8_t> sealed;
-    if (down_.seal(PrivateFrame::Answer, answer, sealed)) frames_.send(PrivateFrame::Answer, sealed);
+    if (down_.seal(PrivateFrame::Answer, said, sealed)) frames_.send(PrivateFrame::Answer, sealed);
 }
 
 void PrivateServer::tick() {
     frames_.flush();
-    if (!frames_.sending()) frames_.read();
+    if (held_ && beat_ && !frames_.sending()) {
+        const PrivateAction action = std::move(*held_);
+        held_.reset();
+        answer(action);
+    }
+    if (!frames_.sending() && !held_) frames_.read();
     PrivateFrame type = PrivateFrame::Hello;
     std::vector<std::uint8_t> body;
     // Nothing more of the window's is taken while it has not taken what it was sent.
-    while (!frames_.sending() && frames_.next(type, body)) {
+    while (!frames_.sending() && !held_ && frames_.next(type, body)) {
         switch (type) {
             case PrivateFrame::Open: on_open(body); break;
             case PrivateFrame::Keyed: on_keyed(body); break;

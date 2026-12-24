@@ -67,14 +67,16 @@ Redactor::~Redactor() { clear(); }
 
 std::shared_ptr<const Redactor::NeedleTable> Redactor::snapshot() const { std::lock_guard<std::mutex> lk(mu_); return table_; }
 
-void Redactor::add_secret(std::string_view name, const SecretBytes& value) { add_secret_view(name, value.view_utf8()); }
+void Redactor::add_secret(std::string_view name, const SecretBytes& value, std::string_view scope) {
+    add_secret_view(name, value.view_utf8(), scope);
+}
 
-void Redactor::add_secret_view(std::string_view name, std::string_view value) {
+void Redactor::add_secret_view(std::string_view name, std::string_view value, std::string_view scope) {
     if (name.empty() || value.size() < cfg_.min_secret_len) return;
     const std::string tag = "<" + std::string(name) + ">";
     std::vector<Candidate> added;
     auto add_cand = [&](std::string n) {
-        if (n.size() >= cfg_.min_secret_len || n == value) added.push_back({std::move(n), tag});
+        if (n.size() >= cfg_.min_secret_len || n == value) added.push_back({std::move(n), tag, {}, 0});
         else wipe_str(n);
     };
     add_cand(std::string(value));
@@ -97,14 +99,31 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     }
     std::lock_guard<std::mutex> lk(mu_);
     auto next = std::make_shared<NeedleTable>();
-    next->rules = table_->rules;
-    for (auto& c : added) next->rules.push_back(std::move(c));
+    const std::string whose = scope.empty() ? std::string() : std::string(scope) + "/" + std::string(name);
+    const std::uint64_t now = ++adds_;
+    // The values of this one still kept, newest first, the value itself given again among them as the newest.
+    std::vector<std::uint64_t> kept;
+    if (!whose.empty()) {
+        for (const Candidate& c : table_->rules) if (c.scope == whose && c.needle != value) kept.push_back(c.added);
+        std::sort(kept.rbegin(), kept.rend());
+        kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
+        if (kept.size() > kKeptValues - 1) kept.resize(kKeptValues - 1);
+    }
+    for (const Candidate& c : table_->rules) {
+        if (c.scope != whose || whose.empty() || std::find(kept.begin(), kept.end(), c.added) != kept.end()) next->rules.push_back(c);
+    }
+    for (auto& c : added) {
+        c.scope = whose;
+        c.added = now;
+        next->rules.push_back(std::move(c));
+    }
     std::sort(next->rules.begin(), next->rules.end(), [](const Candidate& a, const Candidate& b) {
         if (a.needle.size() != b.needle.size()) return a.needle.size() > b.needle.size();
-        return a.needle < b.needle;
+        if (a.needle != b.needle) return a.needle < b.needle;
+        return a.scope != b.scope ? a.scope < b.scope : a.added > b.added;
     });
     next->rules.erase(std::unique(next->rules.begin(), next->rules.end(),
-                                  [](const Candidate& a, const Candidate& b) { return a.needle == b.needle; }),
+                                  [](const Candidate& a, const Candidate& b) { return a.needle == b.needle && a.scope == b.scope; }),
                       next->rules.end());
     table_ = std::move(next);
 }

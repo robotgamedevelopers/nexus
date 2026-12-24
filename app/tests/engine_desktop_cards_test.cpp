@@ -198,6 +198,9 @@ void run(const std::string& repo_root) {
     paste(std::string("  ") + kValue + " ");
     key(kEnter);
     require(page() == Page::Saving && shell.secret_dialog().is_open(), "on its way, the card stays");
+    paste("typed-too-late");
+    key(8);
+    require(shell.secret_dialog().card().pill.secret_bytes == std::string("  ") + kValue + " ", "and takes nothing more");
     desktop.pump();
     require(page() == Page::None && !shell.secret_dialog().is_open(), "saved, it goes");
     say("/secrets set OTHER");
@@ -213,10 +216,55 @@ void run(const std::string& repo_root) {
     key(kEscape);
     desktop.pump();
     require(page() == Page::None && !shell.secret_dialog().is_open(), "and Escape gives up");
+    for (const char* login : {"ACCT_FIXTURE_OAUTH_TOKEN", "acct_fixture_oauth_token"}) {
+        say(std::string("/secrets ") + login);
+        require(page() == Page::Message && secrets.vault().why == "vault_failed" && secrets.vault_value().empty(), "a login is never shown");
+        key(kEscape);
+        // At once, before the window's next beat: the page put away is not the one opened.
+        say("/secrets");
+        require(page() == Page::Names && shell.vault_card_open(), "opened again on the press");
+        key(kEscape);
+        desktop.pump();
+    }
+    // An entry holds 64 KiB, an account's secret 16.
+    say("/secrets set LONG");
+    paste(std::string(40000, 'q'));
+    require(shell.secret_dialog().card().pill.secret_bytes.size() == 40000, "a long entry");
+    paste(std::string(30000, 'q'));
+    desktop.pump();
+    require(shell.secret_dialog().card().pill.secret_bytes.size() == 40000, "and no longer than 64 KiB");
+    key(kEnter);
+    desktop.pump();
+    require(page() == Page::None, "saved whole");
+    // A layer whose words are none: nexus's own are said, and the card is there.
+    {
+        std::string error;
+        require(engine::ui_layer_store::save(server.store(), R"({"settings":{"ui_text":{"vault_enter_value":5}}})", "[]", error), error.c_str());
+        desktop.pump();
+        say("/secrets set WORDS");
+        require(page() == Page::Write && shell.secret_dialog().is_open(), "a page is never open unseen");
+        key(kEscape);
+        desktop.pump();
+        require(engine::ui_layer_store::save(server.store(), R"({"settings":{}})", "[]", error), error.c_str());
+        desktop.pump();
+    }
+    // Locked, and another account or link in front, with a value shown: each wipes it.
+    say("/secrets EXAMPLE_API_KEY");
+    require(page() == Page::Read, "shown");
+    shell.client_lock() = window::ClientLock(60.0, true);
+    (void)draw();
+    require(page() == Page::None && secrets.vault_value().empty(), "the lock closes it");
+    shell.client_lock() = window::ClientLock(600.0, false);
+    desktop.pump();
+    say("/secrets EXAMPLE_API_KEY");
+    secrets.link_lost();
+    (void)draw();
+    require(page() == Page::None && secrets.vault_value().empty(), "and so does a lost link");
+    desktop.pump(20);
     say("/secrets");
-    require(secrets.vault().names == std::vector<std::string>{"EXAMPLE_API_KEY", "OTHER"} && secrets.vault().lit == "EXAMPLE_API_KEY", "the names alone");
-    key(0xFF54u);
-    require(secrets.vault().lit == "OTHER", "Down lights the next");
+    require(secrets.vault().names == std::vector<std::string>{"EXAMPLE_API_KEY", "LONG", "OTHER"} && secrets.vault().lit == "EXAMPLE_API_KEY", "the names alone");
+    key(0xFF52u);
+    require(secrets.vault().lit == "OTHER", "Up from the first is the last");
     key(0xFF54u);
     require(secrets.vault().lit == "EXAMPLE_API_KEY", "and round");
     // An ask of the AI's waits under the person's own page.

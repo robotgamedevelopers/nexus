@@ -120,6 +120,9 @@ public:
     PrivateServer& operator=(const PrivateServer&) = delete;
 
     void tick();
+    // Once a pass of the engine's loop: one vault action (asks_vault) may run, for each reads and opens the vault's file. A
+    // second one waits, and all the window sent after it, so that a window that floods has no other's time.
+    void beat() { beat_ = true; }
     void changed() { dirty_ = true; }
     // Whether a window has made its exchange: it can show a secret's card and take a sign-in.
     bool linked() const { return up_.ready(); }
@@ -131,6 +134,7 @@ private:
     void on_open(const std::vector<std::uint8_t>& body);
     void on_keyed(const std::vector<std::uint8_t>& body);
     void on_action(const std::vector<std::uint8_t>& body);
+    void answer(const PrivateAction& action);
     void offer_key();
     void forget();
     void ask_open();
@@ -144,6 +148,8 @@ private:
     PrivateSeal up_, down_;
     std::string window_;
     std::uint64_t last_num_ = 0;
+    std::optional<PrivateAction> held_;     // the vault action that waits for the next beat
+    bool beat_ = true;
     bool dirty_ = false;
     std::uint64_t refused_ = 0;
 };

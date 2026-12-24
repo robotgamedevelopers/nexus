@@ -56,6 +56,7 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
         if (secrets_ && takes_a_value(secrets_->vault()) && shown_secret_ == vault_request(secrets_->vault())) {
             // Its card stays until the vault has it, and keeps what was typed for another try.
             if (!secrets_->save_vault(signin::SecretValue(value))) return window::Status::refused("nothing to save");
+            shell_.secret_dialog().hold(true);      // what is kept for another try is what was sent
             return window::Status::busy("being saved");
         }
         const auto ask = secrets_ ? secrets_->ask() : std::nullopt;
@@ -124,21 +125,26 @@ void UnifiedWindowEngine::show_secret_ask() {
 void UnifiedWindowEngine::open_vault_dialog(const std::string& request) {
     namespace jl = starlark::detail;
     const auto& vault = secrets_->vault();
-    const auto said = call_view("scripts/views/window_vault.star", "typed_line",
-                                "[" + jl::json_escape(vault.account) + "," + jl::json_escape(vault.name) + "," +
-                                    jl::json_escape(vault.why) + "," + window_layer_json(win_sync_.get()) + "]");
-    jl::JsonValue line;
-    std::string bad;
-    if (!said.ok || !jl::parse_json(said.result_json, line, bad) || line.as_string() == nullptr) return;
-    if (shell_.open_ai_vault_prompt(0, "nexus", vault.account, vault.name, request, *line.as_string(), signin::kVaultValueBytes).is_ok()) {
+    // A layer whose words cannot be used leaves nexus's own.
+    for (const std::string& layer : {window_layer_json(win_sync_.get()), std::string("{}")}) {
+        const auto said = call_view("scripts/views/window_vault.star", "typed_line",
+                                    "[" + jl::json_escape(vault.account) + "," + jl::json_escape(vault.name) + "," +
+                                        jl::json_escape(vault.why) + "," + layer + "]");
+        jl::JsonValue line;
+        std::string bad;
+        if (!said.ok || !jl::parse_json(said.result_json, line, bad) || line.as_string() == nullptr) continue;
+        if (!shell_.open_ai_vault_prompt(0, "nexus", vault.account, vault.name, request, *line.as_string(), signin::kVaultValueBytes).is_ok()) break;
         shown_secret_ = request;
+        return;
     }
+    secrets_->close_vault();    // never a page nobody sees, which would hold back every ask
 }
 
 bool UnifiedWindowEngine::open_vault(const std::string& action, const std::string& name) {
     if (!secrets_ || !secrets_->open_vault(action, name)) return false;
+    shown_vault_ = false;   // a card put away since the last beat was another page's
     show_secret_ask();      // its card is there on the press
-    return true;
+    return secrets_->vault().page != WindowSecrets::VaultPage::None;
 }
 
 }  // namespace nexus::app::engine

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -49,8 +50,12 @@ public:
     explicit Redactor(RedactorConfig cfg = {});
     ~Redactor();
 
-    void add_secret(std::string_view name, const SecretBytes& value);
-    void add_secret_view(std::string_view name, std::string_view value);
+    // With a `scope` (whose secret it is), a new value of the same name and scope takes an old one's place: the newest
+    // kKeptValues are scrubbed, for what was written before may still be read. Without one, every value is kept.
+    static constexpr std::size_t kKeptValues = 8;
+    void add_secret(std::string_view name, const SecretBytes& value, std::string_view scope = {});
+    void add_secret_view(std::string_view name, std::string_view value, std::string_view scope = {});
+    std::size_t rule_count() const { return snapshot()->rules.size(); }
     void clear();
 
     std::string scrub(std::string_view input) const;
@@ -61,6 +66,8 @@ private:
     struct Candidate {
         std::string needle;
         std::string replacement;
+        std::string scope;          // the scope and name it is a value of, empty for one kept for good
+        std::uint64_t added = 0;    // which value of it, counted
     };
     struct NeedleTable {
         std::vector<Candidate> rules;
@@ -74,6 +81,7 @@ private:
 
     mutable std::mutex mu_;
     RedactorConfig cfg_;
+    std::uint64_t adds_ = 0;
     std::shared_ptr<const NeedleTable> table_;
 };
 

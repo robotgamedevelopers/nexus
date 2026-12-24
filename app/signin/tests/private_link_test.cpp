@@ -143,6 +143,7 @@ struct Pair {
     void settle() {
         for (int i = 0; i < 64; ++i) {
             OneFrameLink::let_all(link.up);
+            server->beat();
             server->tick();
             OneFrameLink::let_all(link.down);
             window->tick();
@@ -478,6 +479,20 @@ void vault_pages() {
         p.settle();
         p.window->forget(held);
         CHECK(!p.window->take_answer(held, &got) && got.empty());
+        // Many at once: one a beat, in order, and what came after them waits its turn.
+        std::vector<std::uint64_t> flood;
+        for (int i = 0; i < 5; ++i) flood.push_back(page(PrivateActionKind::VaultShow));
+        OneFrameLink::let_all(p.link.up);
+        p.server->beat();
+        for (int i = 0; i < 8; ++i) {
+            p.server->tick();
+            OneFrameLink::let_all(p.link.down);
+            p.window->tick();
+        }
+        CHECK(p.window->take_answer(flood[0], &got) && p.window->unanswered() == 4);
+        p.settle();
+        for (int i = 1; i < 5; ++i) CHECK(p.window->take_answer(flood[static_cast<std::size_t>(i)], &got) == std::optional<std::string>(""));
+        got.clear();
         // Refused: a code, and nothing with it.
         open = false;
         const std::uint64_t no = page(PrivateActionKind::VaultShow);

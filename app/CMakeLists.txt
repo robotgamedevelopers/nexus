@@ -678,6 +678,11 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_tab_order_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_tab_order_walk PRIVATE ${app_warnings})
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
+        # The vault's pages' walk (app/engine/models/VaultCardTrace.tla).
+        add_executable(app_engine_vault_card_walk tests/engine_vault_card_walk.cpp)
+        target_link_libraries(app_engine_vault_card_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_vault_card_walk PRIVATE ${app_warnings})
+        target_compile_definitions(app_engine_vault_card_walk PRIVATE NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_host_walk PRIVATE ${app_warnings})
@@ -1169,6 +1174,21 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_line_buffer_trace_bad EngineLineBufferTrace EngineLineBufferTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64 FAULTY count)
+            # The vault's pages on the window's card (engine/window_secret_card.cpp).
+            engine_tlc(app_engine_tlc_vault_card VaultCard VaultCard.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_vault_card_unseen VaultCard witnesses/WVaultCardUnseen.cfg
+                       invariant PROPERTY NeverUnseen NODEADLOCK)
+            engine_tlc(app_engine_tlc_vault_card_over VaultCard witnesses/WVaultCardOver.cfg
+                       invariant PROPERTY OneCard NODEADLOCK)
+            engine_tlc(app_engine_tlc_vault_card_not_held VaultCard witnesses/WVaultCardNotHeld.cfg
+                       invariant PROPERTY SavingIsHeld NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_vault_card_trace_${seed} VaultCardTrace VaultCardTrace.cfg pass
+                           WALK app_engine_vault_card_walk DATA VaultCardTraceData SEED ${seed} STEPS 300)
+            endforeach()
+            engine_tlc(app_engine_tlc_vault_card_trace_bad VaultCardTrace VaultCardTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_vault_card_walk DATA VaultCardTraceData SEED 1 STEPS 20 FAULTY value)
             engine_tlc(app_engine_tlc_window_host EngineWindowHost EngineWindowHost.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_host_calls EngineWindowHost witnesses/WEngineWindowHostAlwaysCalls.cfg
                        invariant PROPERTY StillIsFree NODEADLOCK)

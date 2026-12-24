@@ -336,7 +336,10 @@ void SecretService::follow_holds() {
 
 void SecretService::tick() {
     follow_holds();
-    if (link_) link_->tick();
+    if (link_) {
+        link_->beat();
+        link_->tick();
+    }
     const auto at = hub_->wake_at();
     if (at && env_.now_ms && *at <= env_.now_ms()) hub_->tick();
     if (link_) link_->tick();   // what that changed goes now, not a beat later

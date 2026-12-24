@@ -381,7 +381,8 @@ private:
 };
 
 // A stored value: the same pill, eight dots in it, and the value itself only while the pill is pressed (v1.0.80
-// src/view.cpp modalCard, "held"). The value is WindowFacts vault_text's, borrowed for the round.
+// src/view.cpp modalCard, "held"). The value is WindowFacts vault_text's; while it is pressed Prax has it as the label's text,
+// as in v1, which is not wiped.
 class SecretHeld final : public Element {
 public:
     bool read(Reader& r, const JsonValue& node, const std::string& where) override {

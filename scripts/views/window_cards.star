@@ -13,6 +13,7 @@ load("scripts/views/window_config.star", "client_config", "normal_chord", "ui_ke
 load("scripts/views/window_help.star", "help_sheet")
 load("scripts/views/window_rules.star", "lost_key_passes", "modals")
 load("scripts/views/window_tabs.star", "header_height")
+load("scripts/views/window_sounds.star", sound_event = "event")
 load("scripts/views/window_words.star", "fill")
 
 # What v1.0.80 kept in its code: a value the layer may still give (src/ui_settings.h, window_accounts.star).
@@ -241,7 +242,11 @@ def event(state, event, layer = {}):
     config = client_config(layer)
     for name, action in [("confirm", "card_accept"), ("dismiss", "card_dismiss")]:
         if _is_key(event["chord"], name, config, platform):
-            return [{"do": "none" if event["repeat"] else action}]
+            if event["repeat"]:
+                return [{"do": "none"}]
+            # Return on a card that has a value sends it, and is heard (src/view.cpp askCard).
+            sends = name == "confirm" and state["modal"]["open"] == "secret" and not state["modal"].get("empty", True)
+            return (sound_event("modal_accepted") if sends else []) + [{"do": action}]
     return []
 
 _ASK = {"kind": "secret", "id": "4", "account": "acct-a", "what": "oauth-token", "asker": "ada", "why": "to sign in", "own": "", "provider": ""}
@@ -311,6 +316,8 @@ def test_card_keys():
         return event(state, {"kind": "key", "chord": chord, "repeat": repeat})
     if key("Enter") != [{"do": "card_accept"}] or key("Escape") != [{"do": "card_dismiss"}] or key("Enter", True) != [{"do": "none"}]:
         fail("Return and Escape, on the press")
+    if [a["do"] for a in event(dict(state, modal = {"open": "secret", "empty": False}), {"kind": "key", "chord": "Enter", "repeat": False}, {})] != ["sound", "card_accept"]:
+        fail("a value sent is heard")
     if key("A") != [] or key("Command+T") != []:
         fail("the rest is the field's")
     if event(state, {"kind": "card_outside", "card": "secret"}) != [{"do": "card_dismiss"}]:

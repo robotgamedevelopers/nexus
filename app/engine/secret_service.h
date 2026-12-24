@@ -112,6 +112,8 @@ public:
     // The session's asker went (its connection closed): its answer is told to nobody.
     void forget_asker(std::uint64_t session);
 
+    // The person's page of an AI's vault (asks_vault): what the window's sealed channel is answered.
+    std::string vault_page(const signin::PrivateAction& action, signin::SecretValue& reply);
     signin::SignInHub& hub() { return *hub_; }
     void set_runner(signin::SignInHub::Runner runner, const std::string& host) { hub_->set_runner(std::move(runner), host); }
     bool window_linked() const { return link_ && link_->linked(); }
@@ -124,7 +126,6 @@ private:
     void ask_again(const std::string& account);
     void follow_holds();
     std::string session_name(signin::SessionId id) const;
-    std::string vault_page(const signin::PrivateAction& action, signin::SecretValue& reply);
 
     Env env_;
     std::vector<VaultSecretKeeper::Account> accounts_;

@@ -524,6 +524,8 @@ void cards() {
     rig.painter->fails = true;
     check(!rig.paint() && !rig.shell.painter_cards(), "not drawn: it is the hand-drawn window's");
     check(!rig.key(13) && rig.host.event_calls() == told + 1, "and so is Return");
+    rig.shell.set_vault_card(true);
+    check(!rig.paint() && !rig.shell.vault_card(), "a page of the vault that was not drawn is put away, as a picker is");
     rig.painter->fails = false;
     check(rig.paint() && rig.shell.painter_cards(), "drawn again, it is the game's again");
     // A script that fails on a card's key would leave it standing for good: the hand-drawn window has it from that key on.
