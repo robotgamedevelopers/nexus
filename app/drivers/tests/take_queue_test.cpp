@@ -49,14 +49,14 @@ struct Rig {
     explicit Rig(Harness harness = Harness::Claude) {
         host.set_reply_handler([this](std::string_view line) {
             lines.emplace_back(line);
-            // Grok is given its first prompt once its session is open (row 2.3).
+            // Grok and Muse are given their first prompt once their session is open (row 2.3).
             JsonValue v;
             if (!parse_json(line, v).is_ok() || !v.get_u64("id")) return std::vector<std::string>{};
             const std::string id = std::to_string(*v.get_u64("id"));
             const auto method = v.get_str("method").value_or("");
             if (method == "initialize") return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
-            if (method == "session/new")
-                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"s-1"}})"};
+            if (method == "session/new" || method == "session/start")
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"s-1","session":{"sessionId":"s-1"}}})"};
             return std::vector<std::string>{};
         });
         CHECK(st::Store::open(mem, "take", st::OpenOptions{}, store).is_ok());
@@ -66,8 +66,8 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = harness;
         cfg.binary = "/bin/driver";
-        // Grok's room is written there at each start (rooms.h), inside the test's own directory.
-        const auto home = std::filesystem::current_path() / "take-queue-homes" / "ada";
+        // Grok's and Muse's room is written there at each start (rooms.h), inside the test's own directory.
+        const auto home = std::filesystem::current_path() / "take-queue-homes" / std::string(harness_name(harness));
         std::filesystem::create_directories(home);
         std::filesystem::permissions(home, std::filesystem::perms::owner_all);
         cfg.account_home = home.string();
@@ -469,6 +469,7 @@ int muse_is_told_as_v1_tells_it() {
     CHECK(r.mgr->set_model_or_effort("1", true, "muse-wonder").is_ok());
     CHECK(r.mgr->set_model_or_effort("1", false, "high").is_ok());
     r.send("one");
+    for (int i = 0; i < 4 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
     CHECK(r.count("turn/start") == 1);
     if (r.count("session/setModel") == 0 || r.count("reasoningEffort") == 0) {
         std::printf("SESSION-SETTINGS muse V1-NOT-MET\n");
