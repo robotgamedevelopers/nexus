@@ -32,6 +32,9 @@ const UnitViewInfo * UnitView()
         { 8, "Scroll", 0xa7698b3d20a6d1ecull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 9, "Resize", 0xa9df513a8df776c1ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
         { 10, "Focus", 0x21905715d95b4173ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 11, "Paste", 0xd374c80e17e18808ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 12, "Drop", 0x1c30a872de45cf8cull, NULL, NULL, NULL, TableDocNone, 0, NULL },
+        { 13, "PointerLeave", 0x3dd9814bada05fa1ull, NULL, NULL, NULL, TableDocNone, 0, NULL },
     };
     static const ViewVariant ProcessNoticeOp_view_variants[] = {
         { 0, "None", 0, NULL, NULL, NULL, TableDocNone, 0, NULL },
@@ -77,7 +80,7 @@ const UnitViewInfo * UnitView()
     };
     static const ViewVocabulary enums[] = {
         { "ChannelOp", "Core.schema", 3, 8, 4, ChannelOp_view_variants, TableDocNone, 0, NULL },
-        { "InputKind", "Core.schema", 10, 8, 11, InputKind_view_variants, TableDocNone, 0, NULL },
+        { "InputKind", "Core.schema", 13, 8, 14, InputKind_view_variants, TableDocNone, 0, NULL },
         { "ProcessNoticeOp", "Core.schema", 6, 8, 7, ProcessNoticeOp_view_variants, TableDocNone, 0, NULL },
         { "ProcessOp", "Core.schema", 4, 8, 5, ProcessOp_view_variants, TableDocNone, 0, NULL },
         { "Side", "Core.schema", 2, 8, 3, Side_view_variants, TableDocNone, 0, NULL },

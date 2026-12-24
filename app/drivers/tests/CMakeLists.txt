@@ -32,6 +32,11 @@ add_executable(app_drivers_upgrade_drain_walk upgrade_drain_walk.cpp)
 target_link_libraries(app_drivers_upgrade_drain_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_upgrade_drain_walk PRIVATE ${app_drivers_test_warnings})
 
+# The person's empty Enter with prompts queued: its trace walk (models/AppTakeQueueTrace.tla).
+add_executable(app_drivers_take_queue_walk take_queue_walk.cpp)
+target_link_libraries(app_drivers_take_queue_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_take_queue_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
@@ -136,6 +141,13 @@ if(APP_DRIVERS_TESTS)
 
     add_test(NAME app_drivers_functional COMMAND app_drivers_test --functional)
     set_tests_properties(app_drivers_functional PROPERTIES LABELS functional TIMEOUT 60)
+
+    # The entries of a transcript, as v1.0.80 makes them: tool lines, bus messages, answers, compactions (piece D1).
+    add_executable(app_drivers_transcript_entries_test transcript_entries_test.cpp)
+    target_link_libraries(app_drivers_transcript_entries_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_transcript_entries_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_transcript_entries COMMAND app_drivers_transcript_entries_test)
+    set_tests_properties(app_drivers_transcript_entries PROPERTIES LABELS unit TIMEOUT 60)
 
     # The same source against the library as shipped (no NEXUS_DRIVERS_MOCK_HARNESS): a non-admin Mock session is
     # refused at start and nothing is spawned; the admin seat's still starts.
@@ -391,6 +403,13 @@ if(APP_DRIVERS_TESTS)
                              PASS_REGULAR_EXPRESSION "V1 BEHAVIOUR NOT MET \\[${case}\\]"
                              FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
     endforeach()
+
+    # The person's empty Enter with prompts queued, and a model or effort set without a word.
+    add_executable(app_drivers_take_queue_test take_queue_test.cpp)
+    target_link_libraries(app_drivers_take_queue_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_take_queue_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_take_queue COMMAND app_drivers_take_queue_test)
+    set_tests_properties(app_drivers_take_queue PROPERTIES LABELS unit TIMEOUT 60)
 
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)

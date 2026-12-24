@@ -42,7 +42,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     // src/server/supervisor.cpp:2173), unless something holds it (app/drivers/peer_start.h): then not again until
     // the hold ends, at its time or on a change of state. After its failed starts it is tried again only for new
     // mail (v1 supervisor.cpp:927-932), and the message's receipt says its wake failed (v1 hub.cpp:2343-2345).
-    const bool running = snap->driver_alive && !snap->driver_down;
+    // One that must be ended and started again first is not running for this: the message stays the bus's meanwhile.
+    const bool running = snap->driver_alive && !snap->driver_down && !drivers_.starts_again_first(sid);
     // A timed message starts it as another AI's mail does (row 2.7): v1 gives both through Hub::deliverBus
     // (src/sync/hub.cpp:1883-1916) to the same pending supervisor (src/server/drivers.cpp:1185-1202).
     const bool signed_out = drivers_.held_for_sign_in(sid);
@@ -89,7 +90,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     const drivers::BusGive give{req.session_id, req.expected_attempt};
     if (snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
-            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give);
+            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown);
             if (st.is_ok()) {
                 out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
                 out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
@@ -112,7 +113,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         return out;
     }
     std::uint64_t turn_id = 0;
-    const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk);
+    const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk, req.bus_shown);
     if (st.is_ok()) {
         // Turn 0: it joined the session's queue (an earlier prompt still waiting), which is stored and which the driver
         // sends itself. The driver has it, so the bus must not give it again (AppRestart.tla QueuedIsBusy).

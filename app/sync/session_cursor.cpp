@@ -289,17 +289,10 @@ CursorState cursor_from(LinkPhase phase, std::uint64_t heard_ms_ago, const Activ
     return CursorState::Idle;
 }
 
+// Out of credits at rest is grey, as any stop: the bubble says why (v1.0.80 src/sync/client.cpp withCredits, the owner,
+// 2026-12-10; until then it drew no cursor).
 CursorState with_credits(CursorState state, bool credits_out) noexcept {
-    if (!credits_out) return state;
-    switch (state) {
-        case CursorState::Idle: return CursorState::None;
-        case CursorState::None:
-        case CursorState::Busy:
-        case CursorState::Working:
-        case CursorState::Down:
-        case CursorState::Lost:
-            return state;
-    }
+    (void)credits_out;
     return state;
 }
 
@@ -881,6 +874,8 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
         if (!dcr.is_ok()) return dcr;
         auto dg = tx.erase(kKindSessionGoal, std::to_string(session_id));
         if (!dg.is_ok()) return dg;
+        auto dap = tx.erase(kKindSessionPromptsApplied, std::to_string(session_id));
+        if (!dap.is_ok()) return dap;
         return flush_ai_cursors_unlocked(tx, ai);
     });
     if (!st.is_ok()) {
@@ -1514,7 +1509,7 @@ bool decode_synced_transcript(store::ByteSpan data,
         e.entry_seq = r.u64();
         e.turn_id = r.u64();
         const std::uint8_t kr = r.u8();
-        if (kr > static_cast<std::uint8_t>(SyncedTranscriptKind::CommandNotice)) return false;
+        if (kr > static_cast<std::uint8_t>(SyncedTranscriptKind::Bus)) return false;
         e.kind = static_cast<SyncedTranscriptKind>(kr);
         const std::uint8_t flags = r.u8();
         e.sealed = (flags & 1u) != 0;
@@ -1559,7 +1554,7 @@ bool verify_r243_fast_cb(store::ByteSpan data, void* raw_ctx) {
         const std::uint32_t tlen = store::get_u32(p + 18);
         p += 22u;
         rem -= 22u;
-        if (rem < tlen || kr > static_cast<std::uint8_t>(SyncedTranscriptKind::CommandNotice)) return false;
+        if (rem < tlen || kr > static_cast<std::uint8_t>(SyncedTranscriptKind::Bus)) return false;
         p += tlen;
         rem -= tlen;
 
@@ -1601,7 +1596,9 @@ static bool verify_r243_entries(const std::vector<SyncedTranscriptEntry>& entrie
         if (e.entry_seq <= prev_seq) return false;
         prev_seq = e.entry_seq;
         if (!e.sealed && (i + 1u < entries.size() || e.kind != SyncedTranscriptKind::Ai)) return false;
-        if (e.kind == SyncedTranscriptKind::CommandNotice) {
+        if (e.kind == SyncedTranscriptKind::Tool || e.kind == SyncedTranscriptKind::Bus || e.compaction) {
+            sealed_before_cmd_turn = 0;     // a block of its own follows, or the entry says it goes on
+        } else if (e.kind == SyncedTranscriptKind::CommandNotice) {
             if (!e.sealed) return false;
             if (i > 0) sealed_before_cmd_turn = e.turn_id;
         } else if (e.kind == SyncedTranscriptKind::Ai && sealed_before_cmd_turn != 0 &&
