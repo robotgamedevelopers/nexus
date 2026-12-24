@@ -632,6 +632,10 @@ def main():
     if len(sys.argv) < 4:
         print("v1's window: not looked at (its directory was not given)", file=sys.stderr)
     window(sys.argv[3] if len(sys.argv) == 4 else None, sessions, listed)
+    if len(sys.argv) == 2:
+        print("the login's own secrets: not looked at (its home was not given)", file=sys.stderr)
+    held = secrets(v1, sys.argv[2] if len(sys.argv) > 2 else None)
+    print("secrets", len(held), "sha256", sha(b"".join(b"%s\n%s\n" % k for k in sorted(held))))
     programs, settings = {}, (read(os.path.join(v1, "config")) or b"").split(b"\n")
     commands = {b"driver": {}, b"primary-driver": {}}
     for line in (read(os.path.join(v1, "drivers")) or b"").split(b"\n"):
@@ -688,10 +692,6 @@ def main():
     asked = [w[1] for w in map(bytes.split, settings) if w[:1] == [b"asked-every"] and len(w) == 2]
     print("asked_every", (asked or [b"none"])[0].decode())
     config = os.path.join(v1, "nexus-config")
-    if len(sys.argv) == 2:
-        print("the login's own secrets: not looked at (its home was not given)", file=sys.stderr)
-    held = secrets(v1, sys.argv[2] if len(sys.argv) > 2 else None)
-    print("secrets", len(held), "sha256", sha(b"".join(b"%s\n%s\n" % k for k in sorted(held))))
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:
         roster = read(os.path.join(config, "friends.json"))
