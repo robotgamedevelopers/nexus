@@ -181,8 +181,10 @@ void test_a_failed_turn_gives_it_back() {
         // The event says which limit it is; the turn's own failing result is what ends the turn (v1 driver.ts:2271-2283).
         r.say(std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour")") +
               (reset_ahead ? R"(,"resetsAt":4000)" : "") + "}}");
-        CHECK(r.snap().open_turn == 1);
-        r.say(R"({"type":"result","subtype":"success","is_error":true,"result":"You've hit your limit"})");
+        const char* const failed = R"({"type":"result","subtype":"success","is_error":true,"result":"You've hit your limit"})";
+        r.say(failed);
+        CHECK(r.snap().open_turn == 1);     // the harness may still take it in
+        r.say(failed);
         if (reset_ahead) {
             CHECK(r.snap().open_turn == 0);
             CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
