@@ -31,10 +31,10 @@ bool has(const std::string& json, std::string_view needle) { return json.find(ne
 void run(const char* repo_root) {
     Scratch state("nexus-limit-offer");
     test::write_roster_fixtures(state.path,
-        R"({"version":2,"ais":[{"name":"alpha","accounts":["one","metered","two","three","other"],"default":"one","limit":true},{"name":"boss","accounts":["one"],"admin":true}]})");
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["one","two","three","other"],"default":"one","admin":true}]})");
     test::write_fixture(state.path / "nexus-config" / "accounts.json",
         R"({"version":3,"owner":"pat","accounts":[{"name":"one","provider":"claude","billing":"subscription"},)"
-        R"({"name":"metered","provider":"claude","billing":"api"},{"name":"two","provider":"claude","billing":"subscription"},)"
+        R"({"name":"two","provider":"claude","billing":"subscription"},)"
         R"({"name":"three","provider":"claude","billing":"subscription"},{"name":"other","provider":"codex","billing":"subscription"}]})");
     const fs::path game = state.path / "game-copy";
     fs::create_directories(game);
