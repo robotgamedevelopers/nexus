@@ -40,6 +40,7 @@ load(
     "WINDOW_KEYS",
     "client_config",
     "normal_chord",
+    "text_steps",
     "send_chords",
     "ui_keys",
 )
@@ -707,7 +708,7 @@ def key_action(state, key, config):
 
 # The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
-_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard"]
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard", "zoom"]
 
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
@@ -759,6 +760,9 @@ def event(state, event, layer = {}):
     action = actions[0]
     if action["do"] not in _CARRIED_OUT:
         return []   # a card or a picker has the chord
+    if action["do"] == "zoom":
+        steps = text_steps(state, config, action["by"])
+        return [{"do": "zoom", "steps": steps}] if steps != text_steps(state, config) else [{"do": "none"}]
     if action["do"] == "select_tab":
         # A number with no tab does nothing, nor does the number of the tab already in front.
         # But for a dashboard's: chosen again, it goes back to its own address (v1.0.80: src/view.cpp select).
@@ -846,7 +850,7 @@ _TEST_LAYER = {
     "window_keys": {
         "Command+2": "tab_2", "Command+3": "tab_3", "Command+W": "close_tab", "Command+N": "new_session",
         "Command+T": "open_terminal", "Command+ArrowUp": "previous_session", "Command+ArrowDown": "next_session",
-        "Command+Escape": "stop",
+        "Command+Escape": "stop", "Command+=": "zoom_in", "Command+-": "zoom_out",
     },
     "tab_navigation": {"Command+ArrowLeft": -1},
     "tab_navigation_wrap": True,
@@ -895,7 +899,7 @@ def test_event():
     tabs = [{"id": "7", "kind": "dashboard"}, {"id": "8", "kind": "ai"}, {"id": "9", "kind": "ai"}]
     state = {"window": {"platform": "linux"}, "tabs": {"tabs": tabs, "selected": "8"}, "session": {"id": "31"},
              "prompt": {"empty": False}, "menu": {"open": ""}, "modal": {"open": ""}, "find": {"open": False}}
-    layer = dict(_TEST_LAYER, tab_reorder = {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}, hide_mode_keys = ["Command+H"])
+    layer = dict(_TEST_LAYER, tab_reorder = {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}, hide_mode_keys = ["Command+H"], ui_style = {"zoom_step": 0.5, "zoom_min": 1, "zoom_max": 2, "default_zoom_desktop": 1})
     for chord, repeat, want in [
         ("Command+3", False, [{"do": "select_tab", "id": "9"}]),
         ("Command+3", True, [{"do": "none"}]),
@@ -905,6 +909,8 @@ def test_event():
         ("Command+Shift+PageDown", False, [{"do": "move_tab", "id": "8", "to": 1, "strip": ["8", "9"]}]),
         ("Command+Shift+PageUp", False, [{"do": "none"}]),
         ("Command+H", False, [{"do": "hide_mode"}]),
+        ("Command+=", False, [{"do": "zoom", "steps": 1}]),
+        ("Command+-", False, [{"do": "none"}]),
         ("Command+N", False, []),
         ("Command+ArrowDown", False, []),
         ("A", False, []),

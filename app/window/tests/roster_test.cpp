@@ -140,6 +140,13 @@ void reconcile_dashboards() {
     CHECK(strip.select_tab(12).is_ok());
     strip.reconcile_dashboard_tabs({board(1)});
     CHECK(order(strip) == "1 50 60 " && strip.active_tab_id() == 50);
+    // The tab that showed before it does again, not the one beside it, though dashboards went in between.
+    CHECK(strip.select_tab(60).is_ok());
+    strip.reconcile_dashboard_tabs({board(1), board(10), board(11)});
+    CHECK(strip.select_tab(10).is_ok() && strip.select_tab(11).is_ok());
+    strip.reconcile_dashboard_tabs({board(1)});
+    CHECK(order(strip) == "1 50 60 " && strip.active_tab_id() == 60);
+    CHECK(strip.shown_tabs() == std::vector<std::uint64_t>({50, 60}));
     TabStrip alone;
     CHECK(alone.add_tab(board(1)).is_ok());
     alone.reconcile_dashboard_tabs({board(10), board(11)});

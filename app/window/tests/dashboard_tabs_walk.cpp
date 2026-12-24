@@ -1,5 +1,5 @@
 // A seeded walk over the real strip (app/window/chrome.h TabStrip) as the server's dashboards come and go, for
-// app/window/models/AppDashboardTabsTrace.tla: after every step, the strip's own tabs and the tab that shows.
+// app/window/models/AppDashboardTabsTrace.tla: after every step, the strip's own tabs, the tab that shows and those that have.
 //
 //   app_dashboard_tabs_walk <seed> <steps> <out> [--faulty-forgetactive]     the walk of a strip whose selection is lost
 #include "chrome.h"
@@ -76,11 +76,12 @@ int main(int argc, char** argv) {
             if (!strip.add_background_tab(tab(name)).is_ok()) return 1;
             did = "op |-> \"arrive\", tab |-> \"" + name + "\"";
         }
-        std::vector<std::string> now;
+        std::vector<std::string> now, seen;
         for (const auto& t : strip.tabs()) now.push_back(t.title);
+        for (const auto id : strip.shown_tabs()) seen.push_back(strip.find_tab(id) != nullptr ? strip.find_tab(id)->title : "gone");
         const auto* active = strip.active_tab();
         const std::string shows = active != nullptr && !faulty ? active->title : "none";
-        out << (i > 0 ? ",\n" : "") << "    [" << did << ", strip |-> " << quoted(now) << ", active |-> \"" << shows << "\"]";
+        out << (i > 0 ? ",\n" : "") << "    [" << did << ", strip |-> " << quoted(now) << ", seen |-> " << quoted(seen) << ", active |-> \"" << shows << "\"]";
     }
     out << "\n>>\n====\n";
     out.close();

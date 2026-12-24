@@ -54,13 +54,13 @@ The engine names one module, `scripts/views/window.star`, and calls it only when
 
 `state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
 `clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `dashboard` (how often
-the page was asked to go home and to reload), `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+the page was asked to go home and to reload), `text` (the text scale's `steps`), `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
 there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
 `to`, `strip`, `select`), `open_session_menu`, `reload_dashboard`, `open_link` (`url`, a web address, in the
-system's browser). One the engine does not know is refused with a line in the log, and the rest go on.
+system's browser), `zoom` (`steps`, the text scale). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.
@@ -153,18 +153,17 @@ lives in a module of its own (`application_window`), which only the window role 
 build made.
 
 Not yet ported, from v1's `windowTheme` and the strip:
-- the text zoom factor `k` (every size is at zoom 1);
+- the text zoom factor `k` everywhere but in a dashboard's page (every other size is at zoom 1): the scale is kept, and
+  `window_config.star` `text_scale(state, config)` gives it to any part;
 - the overlay's faded `bg0` (`overlay_opacity`);
 - the prompt's selection colour (`textSelection` keeps the palette's);
 - the selected pill's HDR lift (only SDR);
 - the camera housing's place, which the Mac window does not measure yet, and the name of the account for the control
   under the selected tab (`centered_account_menu` false), which the state does not carry yet: the header draws both;
-- of a dashboard's page: a link opens nothing until the window has an opener for the system's browser; its fields have no
-  clipboard (core owns the window); the text zoom; staying as it was drawn while the window says it is disconnected;
+- of a dashboard's page: its fields have no clipboard (core owns the window), as on v1's Mac, where Command stays with the
+  window; staying as it was drawn while the window says it is disconnected;
   the link's own line under a page that failed; suspending it behind a hidden overlay when
-  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches; and,
-  when the dashboard that shows leaves the server's list, going back to the tab selected before it (its neighbour is
-  shown);
+  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches;
 - moving a tab into another group (`tab_groups` `accepts_from`), and tabs of a fork's own types (v1's
   `src/native_tabs.*`);
 - a closed terminal kept for a while and brought back (v1's `src/terminal_undo.h`), and a terminal's title through an ssh

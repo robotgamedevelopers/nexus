@@ -118,6 +118,13 @@ bool normalize_short_lowercase_name(std::string_view raw, std::string& out) {
 
 }  // namespace
 
+void TabStrip::note_shown() {
+    shown_.erase(std::remove_if(shown_.begin(), shown_.end(),
+                                [&](std::uint64_t id) { return id == active_tab_id_ || find_tab(id) == nullptr; }),
+                 shown_.end());
+    if (active_tab_id_ != 0) shown_.push_back(active_tab_id_);
+}
+
 Status TabStrip::add_tab(TabState tab) {
     if (tab.tab_id == 0) return Status::refused("tab_id must be non-zero");
     if (tab.title.size() > 512) return Status::refused("tab title exceeds 512 bytes (R/3.2.5)");
@@ -126,6 +133,7 @@ Status TabStrip::add_tab(TabState tab) {
     const std::uint64_t tid = tab.tab_id;
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(idx), std::move(tab));
     if (active_tab_id_ == 0) active_tab_id_ = tid;
+    note_shown();
     return Status::ok();
 }
 
@@ -219,6 +227,7 @@ Status TabStrip::reconcile_roster_tabs(const std::vector<TabState>& roster) {
         active_tab_id_ = tabs_.empty() ? 0 :
             tabs_[active_removed ? std::min(fallback_index, tabs_.size() - 1) : 0].tab_id;
     }
+    note_shown();
     return Status::ok();
 }
 
@@ -227,16 +236,19 @@ void TabStrip::reconcile_dashboard_tabs(const std::vector<TabState>& dashboards)
         return std::any_of(dashboards.begin(), dashboards.end(),
                            [&](const TabState& d) { return d.tab_id == tab.tab_id; });
     };
-    // Those that went, first: one that showed gives its place to its neighbour, as v2's closed tab does (v1.0.80, src/model.cpp
-    // remove_at, goes back to the tab selected before it, and to the neighbour when there was none).
-    bool changed = false;
+    // Those that went, first: where one showed, the tab that showed before it does again, and its neighbour when there
+    // was none (v1.0.80: src/model.cpp remove_at).
+    bool changed = false, went = false;
     for (std::size_t i = tabs_.size(); i-- > 0;) {
         if (tabs_[i].group != TabGroup::Dashboard || wanted(tabs_[i])) continue;
         const bool shown = tabs_[i].tab_id == active_tab_id_;
         tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(i));
         if (shown) active_tab_id_ = tabs_.empty() ? 0 : tabs_[std::min(i, tabs_.size() - 1)].tab_id;
+        went = went || shown;
         changed = true;
     }
+    const auto back = std::find_if(shown_.rbegin(), shown_.rend(), [&](std::uint64_t id) { return find_tab(id) != nullptr; });
+    if (went && back != shown_.rend()) active_tab_id_ = *back;
     for (const TabState& tab : dashboards) {
         if (find_tab(tab.tab_id) != nullptr) continue;
         const std::size_t at = group_insert_index(TabGroup::Dashboard);
@@ -245,6 +257,7 @@ void TabStrip::reconcile_dashboard_tabs(const std::vector<TabState>& dashboards)
     }
     if (changed) cancel_drag();
     if (find_tab(active_tab_id_) == nullptr) active_tab_id_ = tabs_.empty() ? 0 : tabs_[0].tab_id;
+    note_shown();
 }
 
 Status TabStrip::open_ai_named_session(std::uint64_t tab_id,
@@ -273,6 +286,7 @@ Status TabStrip::open_ai_named_session(std::uint64_t tab_id,
 Status TabStrip::select_tab(std::uint64_t tab_id) {
     if (find_tab(tab_id) == nullptr) return Status::not_found("unknown tab_id");
     active_tab_id_ = tab_id;
+    note_shown();
     return Status::ok();
 }
 
@@ -291,6 +305,7 @@ Status TabStrip::close_tab(std::uint64_t tab_id) {
                 }
             }
             if (drag_.tab_id == tab_id) drag_ = DragReorderState{};
+            note_shown();
             return Status::ok();
         }
     }
@@ -314,6 +329,7 @@ Status TabStrip::undo_close_tab(std::uint64_t* out_restored_id) {
     const std::uint64_t tid = entry.tab.tab_id;
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(insert_at), std::move(entry.tab));
     active_tab_id_ = tid;
+    note_shown();
     if (out_restored_id != nullptr) *out_restored_id = tid;
     return Status::ok();
 }
@@ -428,6 +444,8 @@ void TabStrip::replace_all(std::vector<TabState> tabs, std::uint64_t active_id, 
                      [](const TabState& a, const TabState& b) { return group_rank(a.group) < group_rank(b.group); });
     active_tab_id_ = active_id;
     if (find_tab(active_tab_id_) == nullptr && !tabs_.empty()) active_tab_id_ = tabs_[0].tab_id;
+    shown_.clear();
+    note_shown();
     undo_stack_.clear();
     for (std::size_t i = 0; i < closed_stack.size(); ++i) {
         undo_stack_.push_back(ClosedEntry{std::move(closed_stack[i]), i});

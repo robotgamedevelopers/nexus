@@ -204,6 +204,9 @@ public:
     TabStrip& tab_strip() noexcept { return tabs_; }
     DashboardPageAsks& dashboard_page() noexcept { return dashboard_page_; }
     const DashboardPageAsks& dashboard_page() const noexcept { return dashboard_page_; }
+    // The text scale the person chose, in whole steps from 1; none until they choose one (app/engine/text_scale.h).
+    std::optional<int>& text_steps() noexcept { return text_steps_; }
+    const std::optional<int>& text_steps() const noexcept { return text_steps_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
@@ -310,6 +313,7 @@ private:
     std::map<std::uint64_t, KnightRiderBar> cursors_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
     DashboardPageAsks dashboard_page_;
+    std::optional<int> text_steps_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;
     std::map<std::uint64_t, TranscriptSelection> selections_;

@@ -8,6 +8,7 @@
 #include "app/engine/dashboard_tabs.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_order.h"
+#include "app/engine/text_scale.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
@@ -5214,6 +5215,10 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         if (const auto status = tab_order_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: the order of the tabs: %s\n", status.what.c_str());
         }
+        text_scale_ = std::make_unique<TextScale>((home / "text-scale.txt").string());
+        if (const auto status = text_scale_->load(shell_.text_steps()); !status.ok()) {
+            std::fprintf(stderr, "nexus window: the text scale: %s\n", status.what.c_str());
+        }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: roster selection: %s\n", status.what.c_str());
@@ -5458,6 +5463,11 @@ void UnifiedWindowEngine::sync_roster_tabs() {
 }
 
 void UnifiedWindowEngine::checkpoint_roster_selection() {
+    if (text_scale_ && !awaiting_window_handover_) {
+        if (const auto status = text_scale_->save(shell_.text_steps()); !status.ok()) {
+            std::fprintf(stderr, "nexus window: could not save the text scale: %s\n", status.what.c_str());
+        }
+    }
     if (!roster_selection_ready_ || awaiting_window_handover_) return;
     const auto status = roster_selection_->save(shell_);
     if (!status.ok() && !reported_roster_selection_write_error_) {

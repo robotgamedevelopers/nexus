@@ -1,8 +1,10 @@
 // Unified Nexus v2 application.dylib (macOS) / application.so (Linux) C ABI entry module.
 #include "app/engine/engine.h"
+#include "app/engine/url_opener.h"
 #include "app/runtime/abi.h"
 
 #include <cstdlib>
+#include <string>
 
 #if defined(NEXUS_WINDOW_MODULE)
 #include "app/engine/window_module.h"
@@ -10,7 +12,6 @@
 
 #include <cstdio>
 #include <dlfcn.h>
-#include <string>
 #endif
 
 extern "C" {
@@ -27,6 +28,9 @@ NEXUS_APP_EXPORT int nexus_app_run_server(NexusAppRunOptions* options) {
 NEXUS_APP_EXPORT int nexus_app_run_window(NexusAppRunOptions* options) {
     nexus::app::engine::EngineConfig cfg;
     if (const char* configured = std::getenv("NEXUS_ENGINE_STATE_DIR")) cfg.state_dir = configured;
+    // Links and sign-in pages, in the system's browser: it lives as long as the window's run below.
+    nexus::app::engine::UrlOpener opener(nexus::app::engine::system_browser());
+    cfg.open_url = [&opener](const std::string& url) { return opener.open(url); };
 #if defined(NEXUS_WINDOW_MODULE)
     // The window role draws with the Prax window (roadmap row 4.3), from the window module beside this one (in an
     // install, apps/<build id>/, where core placed both from its signed package): loaded here, by the window role

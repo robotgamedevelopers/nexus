@@ -8,15 +8,16 @@
 (* AIs come and go.                                                        *)
 (*                                                                         *)
 (* A tab is its name. `active` is the tab that shows. `asked` is a ghost:  *)
-(* the dashboards the last list asked for. `before` is another: the strip  *)
-(* and the active tab before the last list.                                *)
+(* the dashboards the last list asked for. `before` is another: the strip, *)
+(* the active tab and `seen` before the last list. `seen` is the open tabs *)
+(* that have shown, the one that shows now last.                           *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS Boards, Ais, Own, Bug
 
-VARIABLES strip, active, asked, before
-vars == <<strip, active, asked, before>>
+VARIABLES strip, active, seen, asked, before
+vars == <<strip, active, seen, asked, before>>
 
 Range(s) == {s[i] : i \in DOMAIN s}
 Place(s, t) == CHOOSE i \in DOMAIN s : s[i] = t
@@ -26,6 +27,9 @@ AisOf(s) == SelectSeq(s, LAMBDA t : t \in Ais)
 Lists == UNION {{s \in [1..n -> Boards] : Cardinality(Range(s)) = n} : n \in 0..Cardinality(Boards)}
 
 Min(a, b) == IF a < b THEN a ELSE b
+Last(s) == s[Len(s)]
+\* `seen` once the strip is `s` and `a` shows.
+Shown(h, s, a) == Append(SelectSeq(h, LAMBDA t : t # a /\ t \in Range(s)), a)
 
 \* The strip and the active tab once the list `l` is taken.
 Taken(s, a, l) ==
@@ -36,22 +40,26 @@ Taken(s, a, l) ==
         \* those that stay, before the new ones come; and how many of them stand before the active tab
         stay == kept \o AisOf(s)
         left == Cardinality({i \in 1..(Place(s, a) - 1) : s[i] \in Range(out)})
+        back == SelectSeq(seen, LAMBDA t : t \in Range(stay))
     IN [strip |-> out,
         active |-> IF a \in Range(out) \/ Bug = "stale" THEN a
-                   ELSE IF Bug = "first" \/ stay = <<>> THEN out[1] ELSE stay[Min(left + 1, Len(stay))]]
+                   ELSE IF Bug = "first" \/ stay = <<>> THEN out[1]
+                   ELSE IF Bug # "neighbour" /\ back # <<>> THEN Last(back) ELSE stay[Min(left + 1, Len(stay))]]
 
 Init == /\ strip = <<Own>>
         /\ active = Own
+        /\ seen = <<Own>>
         /\ asked = <<Own>>
-        /\ before = [strip |-> <<Own>>, active |-> Own]
+        /\ before = [strip |-> <<Own>>, active |-> Own, seen |-> <<Own>>]
 
 List(l) == LET t == Taken(strip, active, l)
            IN /\ strip' = t.strip
               /\ active' = t.active
+              /\ seen' = Shown(seen, t.strip, t.active)
               /\ asked' = IF l = <<>> THEN <<Own>> ELSE l
-              /\ before' = [strip |-> strip, active |-> active]
+              /\ before' = [strip |-> strip, active |-> active, seen |-> seen]
 
-Still == asked' = asked /\ before' = [strip |-> strip', active |-> active']
+Still == asked' = asked /\ seen' = Shown(seen, strip', active') /\ before' = [strip |-> strip', active |-> active', seen |-> seen']
 Choose(t) == t \in Range(strip) /\ active' = t /\ UNCHANGED strip /\ Still
 \* The dashboard at place i goes to place j, both among the dashboards.
 Move(i, j) == /\ i \in 1..Len(BoardsOf(strip)) /\ j \in 1..Len(BoardsOf(strip))
@@ -68,16 +76,20 @@ Spec == Init /\ [][Next]_vars
 
 OneOfEach == Cardinality(Range(strip)) = Len(strip)
 ShowsOne == active \in Range(strip)
+SeenOpen == Last(seen) = active /\ Range(seen) \subseteq Range(strip) /\ Cardinality(Range(seen)) = Len(seen)
 AsAsked == Range(BoardsOf(strip)) = Range(asked)
 BoardsFirst == strip = BoardsOf(strip) \o AisOf(strip)
 AisStay == AisOf(strip) = AisOf(before.strip)
-\* The person's order of the dashboards that stay is kept, and what shows changes only when its tab goes: to the
-\* one that stood after it, or the last before; to the first of the list when no tab stayed.
+\* The person's order of the dashboards that stay is kept, and what shows changes only when its tab goes: back to
+\* the last that showed of those that stay; with none, to the one that stood after it, or the last before; to the first
+\* of the list when no tab stayed.
 Both(s, o) == SelectSeq(BoardsOf(s), LAMBDA t : t \in Range(o))
 OrderKept == Both(strip, before.strip) = Both(before.strip, strip)
 ChoiceKept == before.active \in Range(strip) => active = before.active
-Neighbour == before.active \notin Range(strip) =>
+GoesBack == before.active \notin Range(strip) =>
     LET stay == SelectSeq(before.strip, LAMBDA t : t \in Range(strip))
         left == Cardinality({i \in 1..(Place(before.strip, before.active) - 1) : before.strip[i] \in Range(strip)})
-    IN IF stay = <<>> THEN active = strip[1] ELSE active = stay[Min(left + 1, Len(stay))]
+        back == {i \in DOMAIN before.seen : before.seen[i] \in Range(strip)}
+    IN IF back # {} THEN active = before.seen[CHOOSE i \in back : \A j \in back : j <= i]
+       ELSE IF stay = <<>> THEN active = strip[1] ELSE active = stay[Min(left + 1, Len(stay))]
 =============================================================================

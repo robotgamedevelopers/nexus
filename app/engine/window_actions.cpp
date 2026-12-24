@@ -1,5 +1,7 @@
 #include "app/engine/window_actions.h"
 
+#include "app/engine/text_scale.h"
+#include "app/engine/url_opener.h"
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -138,22 +140,15 @@ bool reload_dashboard(const WindowActionContext& c, const jl::JsonValue&, std::s
     return true;
 }
 
-// Whether `url` is a web address, the only kind the system is ever given (v1.0.80: src/url_opener.h webLink): any other
-// scheme, and any byte an opener's command line could take for its own, is refused.
-bool web_link(std::string_view url) {
-    const auto starts = [&](std::string_view scheme) {
-        if (url.size() <= scheme.size()) return false;
-        for (std::size_t i = 0; i < scheme.size(); ++i) {
-            const char c = url[i] >= 'A' && url[i] <= 'Z' ? static_cast<char>(url[i] - 'A' + 'a') : url[i];
-            if (c != scheme[i]) return false;
-        }
-        return true;
-    };
-    if (!starts("https://") && !starts("http://")) return false;
-    return std::none_of(url.begin(), url.end(), [](char ch) {
-        const auto c = static_cast<unsigned char>(ch);
-        return c <= 0x20 || c == 0x7f || c == '"' || c == '\\' || c == '<' || c == '>';
-    });
+// {"do": "zoom", "steps"}: the text scale, in whole steps from 1; the game says how far they go.
+bool zoom(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto steps = number_field(action, "steps");
+    if (!steps || *steps > kMaxTextSteps || *steps < -kMaxTextSteps) {
+        why = "it needs a whole number of steps";
+        return false;
+    }
+    c.shell.text_steps() = static_cast<int>(*steps);
+    return true;
 }
 
 // {"do": "open_link", "url"}: in the system's browser. Never while the window is locked (v1.0.80: src/window_lock.h
@@ -192,6 +187,7 @@ constexpr Action kActions[] = {
     {"open_session_menu", open_session_menu},
     {"reload_dashboard", reload_dashboard},
     {"open_link", open_link},
+    {"zoom", zoom},
     {"hide_mode", hide_mode},
     {"none", none},
 };

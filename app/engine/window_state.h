@@ -54,6 +54,7 @@ std::string link(const WindowStateInput& in);       // {"ready"}: the window hol
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}; a
                                                     // server's dashboard has its "url" and "profile" too
 std::string dashboard(const WindowStateInput& in);  // {"home", "reload"}: how often each was asked (app/window/dashboard_page.h)
+std::string text(const WindowStateInput& in);       // {"steps"}: the text scale the person chose, {} for none
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai"}, {} for none
 std::string prompt(const WindowStateInput& in);     // {"empty", "focused"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}

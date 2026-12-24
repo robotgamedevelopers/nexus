@@ -10,7 +10,7 @@ One page serves every dashboard, and goes on running behind the other tabs, so t
 chosen: its node is in the window's tree while the server lists a dashboard, shown or not.
 """
 
-load("scripts/views/window_config.star", "client_config")
+load("scripts/views/window_config.star", "client_config", "text_scale")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
@@ -104,6 +104,7 @@ def view(state, layer = {}):
         "reload": asks.get("reload", 0),
         "background_updates": config["ui_flags"].get("dashboard_background_updates", True),
         "retry_seconds": ui["dashboard_retry_seconds"],
+        "zoom": text_scale(state, config),
         "scroll": {k: v for k, v in config["ui_scroll"].items() if k in _GLIDE},
         "failed": {
             "kind": "label",
