@@ -26,6 +26,9 @@ target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_grok_batch_walk PRIVATE ${app_drivers_test_warnings})
 
 # The goal a session shows: its trace walk (models/AppSessionGoalTrace.tla).
+add_executable(app_drivers_goal_command_walk goal_command_walk.cpp)
+target_link_libraries(app_drivers_goal_command_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_goal_command_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_session_goal_walk session_goal_walk.cpp)
 target_link_libraries(app_drivers_session_goal_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_session_goal_walk PRIVATE ${app_drivers_test_warnings})
