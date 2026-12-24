@@ -41,13 +41,15 @@ static_assert(int(ProcessNoticeOp::spawned) == int(wire::ProcessNoticeOp::Spawne
               int(ProcessNoticeOp::failed) == int(wire::ProcessNoticeOp::Failed));
 static_assert(int(SurfaceKind::iosurface) == int(wire::SurfaceKind::IOSurface) &&
               int(SurfaceKind::dxgi) == int(wire::SurfaceKind::Dxgi));
-static_assert(int(InputKind::key_down) == int(wire::InputKind::KeyDown) && int(InputKind::focus) == int(wire::InputKind::Focus));
+static_assert(int(InputKind::key_down) == int(wire::InputKind::KeyDown) && int(InputKind::focus) == int(wire::InputKind::Focus) &&
+              int(InputKind::paste) == int(wire::InputKind::Paste) && int(InputKind::drop) == int(wire::InputKind::Drop) &&
+              int(InputKind::pointer_leave) == int(wire::InputKind::PointerLeave));
 
 Status refuse(Code code, const std::string& what) { Status s; s.code = code; s.what = what; return s; }
 bool is_blocked_input(const Limits& lim, const Input& in) {
     constexpr std::uint32_t chord_mask = mod::shift | mod::control | mod::alt | mod::super;
     const std::uint32_t req = lim.rescue.modifiers & chord_mask;
-    return is_rescue_chord(in, lim.rescue) || (in.kind == InputKind::text && !in.text.empty() && req != 0 && (in.modifiers & req) == req);
+    return is_rescue_chord(in, lim.rescue) || ((in.kind == InputKind::text || in.kind == InputKind::paste) && !in.text.empty() && req != 0 && (in.modifiers & req) == req);
 }
 
 template <typename Dst, typename Src, typename MaxEnum>
@@ -58,9 +60,13 @@ bool enum_cast(Src src, Dst& dst, MaxEnum) {
     return true;
 }
 
+bool is_clipboard(InputKind k) { return k == InputKind::paste || k == InputKind::drop; }
+
 struct Encoder {
     wire::TableWorker& w;
     bool ok = true;
+    std::uint32_t minor = kInterfaceMinor;  // the reader's
+    bool since(std::uint32_t m) const { return minor >= m; }
     template <typename H, typename W> void val(const H& src, W& dst) { dst = src; }
     template <typename E, typename W> void en(E src, W& dst) { ok = ok && enum_cast(src, dst, W{}); }
     void text(const std::string& src, wire::TableRef& dst) {
@@ -87,6 +93,7 @@ struct Encoder {
 
 struct Decoder {
     bool ok = true;
+    bool since(std::uint32_t) const { return true; }  // a field the writer left out reads as its default
     template <typename H, typename W> void val(H& dst, const W& src) { dst = src; }
     template <typename E, typename W> void en(E& dst, W src) { ok = ok && enum_cast(src, dst, W{}); }
     void text(std::string& dst, const wire::TableRef& src) {
@@ -139,10 +146,20 @@ template <typename V, typename H, typename W> void map_proc_notice(V& v, H& h, W
 template <typename V, typename H, typename W> void map_tick(V& v, H& h, W& w) {
     v.val(h.frame_number, w.frame_number); v.val(h.width_px, w.width_px); v.val(h.height_px, w.height_px);
     v.val(h.width_logical, w.width_logical); v.val(h.height_logical, w.height_logical); v.val(h.scale, w.scale);
+    if (v.since(1)) {
+        v.val(h.present_at_ns, w.present_at_ns); v.val(h.headroom, w.headroom); v.val(h.potential_headroom, w.potential_headroom);
+        v.val(h.notch_left, w.notch_left); v.val(h.notch_top, w.notch_top); v.val(h.notch_right, w.notch_right);
+        v.val(h.notch_bottom, w.notch_bottom); v.val(h.must_draw, w.must_draw);
+    }
 }
 template <typename V, typename H, typename W> void map_surface(V& v, H& h, W& w) {
     v.val(h.frame_number, w.frame_number); v.val(h.width_px, w.width_px); v.val(h.height_px, w.height_px);
     v.val(h.scale, w.scale); v.en(h.kind, w.kind); v.val(h.stride, w.stride); v.val(h.format, w.format);
+    if (v.since(1)) {
+        v.val(h.unchanged, w.unchanged); v.val(h.color_space, w.color_space); v.val(h.caret_x, w.caret_x);
+        v.val(h.caret_y, w.caret_y); v.val(h.caret_width, w.caret_width); v.val(h.caret_height, w.caret_height);
+        v.val(h.cursor, w.cursor);
+    }
 }
 template <typename V, typename H, typename W> void map_input(V& v, H& h, W& w) {
     v.en(h.kind, w.kind); v.val(h.modifiers, w.modifiers); v.val(h.key_code, w.key_code);
@@ -150,6 +167,11 @@ template <typename V, typename H, typename W> void map_input(V& v, H& h, W& w) {
     v.text(h.text, w.text); v.val(h.x, w.x); v.val(h.y, w.y); v.val(h.dx, w.dx); v.val(h.dy, w.dy);
     v.val(h.button, w.button); v.val(h.scroll_phase, w.scroll_phase); v.val(h.focused, w.focused);
     v.val(h.width_px, w.width_px); v.val(h.height_px, w.height_px); v.val(h.scale, w.scale);
+    if (v.since(1)) {
+        v.val(h.clicks, w.clicks); v.val(h.scroll_lines, w.scroll_lines); v.val(h.selection_start, w.selection_start);
+        v.val(h.selection_end, w.selection_end); v.strs(h.files, w.files, wire::InputFilesAdd);
+        v.val(h.image_bytes, w.image_bytes); v.val(h.read_failed, w.read_failed);
+    }
 }
 
 struct WireScratch {
@@ -257,7 +279,8 @@ Status check_state_epochs(const char* subject, std::uint64_t min_epoch, std::uin
 
 void handle_policy(const Message& m, bool& required, bool& allowed) {
     required = allowed = false;
-    if (m.kind == MessageKind::surface) { required = allowed = true; }
+    if (m.kind == MessageKind::surface) { required = allowed = !m.surface.unchanged; }
+    else if (m.kind == MessageKind::input) { required = allowed = is_clipboard(m.input.kind) && m.input.image_bytes > 0; }
     else if (m.kind == MessageKind::process_request) {
         allowed = m.process_request.op != ProcessOp::stop;
         required = m.process_request.op == ProcessOp::lend;
@@ -277,6 +300,13 @@ bool direction_ok(Role sender, Side peer, MessageKind k) {
     return k == MessageKind::ready || k == MessageKind::heartbeat || k == MessageKind::handover ||
            k == MessageKind::channel || (k == MessageKind::process_request && peer == Side::server) ||
            (k == MessageKind::surface && peer == Side::window);
+}
+
+// Whether a message has a form in `minor`: an unchanged answer, half floats, a paste and a drop came with minor 1.
+bool has_form(const Message& m, std::uint32_t minor) {
+    if (minor >= 1) return true;
+    if (m.kind == MessageKind::surface) return !m.surface.unchanged && m.surface.format != surface_format::rgba16f;
+    return m.kind != MessageKind::input || (!is_clipboard(m.input.kind) && m.input.kind != InputKind::pointer_leave);
 }
 
 void write_u32(std::uint8_t* p, std::uint32_t v) {
@@ -395,12 +425,26 @@ Status decode_manifest(const void* data, std::size_t size, Manifest& out) {
     return dec.ok ? Status{} : refuse(Code::invalid, "decode_manifest: bad field");
 }
 
-Status encode_message(const Message& m, std::size_t max_frame_bytes, std::vector<std::uint8_t>& out) {
+bool input_for_minor(Message& m, std::uint32_t minor) {
+    if (m.kind != MessageKind::input || minor >= 1) return true;
+    const bool press = m.input.kind == InputKind::pointer_down || m.input.kind == InputKind::pointer_up;
+    if (has_form(m, minor)) return !press || m.input.button == 0;
+    if (m.input.kind != InputKind::paste || m.input.text.empty()) return false;
+    m.input.kind = InputKind::text;
+    m.input.files.clear();
+    m.input.image_bytes = 0;
+    m.handle.reset();
+    return true;
+}
+
+Status encode_message(const Message& m, std::size_t max_frame_bytes, std::vector<std::uint8_t>& out, std::uint32_t minor) {
+    if (!has_form(m, minor)) return refuse(Code::invalid, std::string("encode_message: interface minor ") + std::to_string(minor) + " has no such " + kind_name(m.kind));
     if (max_frame_bytes == 0 || max_frame_bytes > kMaxFrameBytes) return refuse(Code::invalid, "encode_message: invalid max_frame_bytes");
     WireScratch& sc = wire_scratch();
     wire::PacketBuilder b(sc.allocator());
     wire::Body& body = b.GetRoot()->body;
     Encoder enc{b.main};
+    enc.minor = minor;
     switch (m.kind) {
         case MessageKind::hello: body.type = wire::BodyType::Hello; body.hello = {}; map_hello(enc, m.hello, body.hello); break;
         case MessageKind::hello_reply: body.type = wire::BodyType::HelloReply; body.hello_reply = {}; map_hello_reply(enc, m.hello_reply, body.hello_reply); break;
@@ -430,7 +474,7 @@ Session::Session(Session&& o) noexcept
     : rx_buf_(std::move(o.rx_buf_)), role_(o.role_), limits_(o.limits_), phase_(o.phase_.load()), has_peer_(o.has_peer_.load()),
       hello_sent_(o.hello_sent_.load()), hello_reply_sent_(o.hello_reply_sent_.load()), refusal_sent_(o.refusal_sent_.load()),
       peer_side_(o.peer_side_.load()), peer_hello_(std::move(o.peer_hello_)), hello_count_(o.hello_count_.load()),
-      delivered_count_(o.delivered_count_.load()), send_buf_(std::move(o.send_buf_)), recv_buf_(std::move(o.recv_buf_)), decode_region_(std::move(o.decode_region_)) {
+      delivered_count_(o.delivered_count_.load()), minor_(o.minor_.load()), send_buf_(std::move(o.send_buf_)), recv_buf_(std::move(o.recv_buf_)), decode_region_(std::move(o.decode_region_)) {
     o.phase_.store(Phase::closed, std::memory_order_release); o.has_peer_.store(false, std::memory_order_release); o.rx_buf_.clear();
 }
 Session& Session::operator=(Session&& o) noexcept {
@@ -439,7 +483,7 @@ Session& Session::operator=(Session&& o) noexcept {
         phase_.store(o.phase_.load()); has_peer_.store(o.has_peer_.load());
         hello_sent_.store(o.hello_sent_.load()); hello_reply_sent_.store(o.hello_reply_sent_.load()); refusal_sent_.store(o.refusal_sent_.load());
         peer_side_.store(o.peer_side_.load()); peer_hello_ = std::move(o.peer_hello_);
-        hello_count_.store(o.hello_count_.load()); delivered_count_.store(o.delivered_count_.load());
+        hello_count_.store(o.hello_count_.load()); delivered_count_.store(o.delivered_count_.load()); minor_.store(o.minor_.load());
         send_buf_ = std::move(o.send_buf_); recv_buf_ = std::move(o.recv_buf_); decode_region_ = std::move(o.decode_region_);
         o.phase_.store(Phase::closed, std::memory_order_release); o.has_peer_.store(false, std::memory_order_release); o.rx_buf_.clear();
     }
@@ -480,6 +524,7 @@ Status Session::validate_send(const Message& m) const {
     }
     if (m.kind == MessageKind::input && is_blocked_input(limits_, m.input)) return refuse(Code::invalid, "interface send: rescue chord is never delivered to application window");
     if (!has_peer_.load(std::memory_order_acquire) || !direction_ok(role_, peer_side_.load(std::memory_order_acquire), m.kind)) return refuse(Code::invalid, std::string("interface send: wrong role or side for ") + kind_name(m.kind));
+    if (!has_form(m, agreed_minor())) return refuse(Code::invalid, std::string("interface send: the peer speaks minor ") + std::to_string(agreed_minor()) + ", which has no such " + kind_name(m.kind));
     return Status{};
 }
 
@@ -501,10 +546,12 @@ Status Session::validate_recv(const Message& m) {
             }
             peer_side_.store(m.hello.side, std::memory_order_release);
             peer_hello_ = m.hello;
+            minor_.store(std::min(m.hello.minor, limits_.minor), std::memory_order_release);
             has_peer_.store(true, std::memory_order_release);
         } else {
             if (m.kind != MessageKind::hello_reply || !hello_sent_.load(std::memory_order_acquire)) return fail(refuse(Code::invalid, std::string("interface recv: expected hello_reply, got ") + kind_name(m.kind)));
             if (Status s = check_hello_reply(peer_hello_, m.hello_reply, limits_.major); !s.ok()) return fail(s);
+            minor_.store(std::min(peer_hello_.minor, m.hello_reply.minor), std::memory_order_release);
         }
         phase_.store(Phase::accepted, std::memory_order_release);
         hello_count_.fetch_add(1, std::memory_order_acq_rel);
@@ -513,6 +560,7 @@ Status Session::validate_recv(const Message& m) {
     if (m.kind == MessageKind::hello || m.kind == MessageKind::hello_reply) return fail(refuse(Code::invalid, "interface recv: duplicate hello after handshake"));
     if (m.kind == MessageKind::input && is_blocked_input(limits_, m.input)) return fail(refuse(Code::invalid, "interface recv: rescue chord stripped; application window may never receive it"));
     if (!direction_ok(role_ == Role::core ? Role::application : Role::core, peer_side_.load(std::memory_order_acquire), m.kind)) return fail(refuse(Code::invalid, std::string("interface recv: disallowed ") + kind_name(m.kind) + " for peer side"));
+    if (!has_form(m, agreed_minor())) return fail(refuse(Code::invalid, std::string("interface recv: minor ") + std::to_string(agreed_minor()) + " has no such " + kind_name(m.kind)));
     if (m.kind == MessageKind::ready) phase_.store(Phase::ready, std::memory_order_release);
     delivered_count_.fetch_add(1, std::memory_order_acq_rel);
     return Status{};
@@ -520,7 +568,8 @@ Status Session::validate_recv(const Message& m) {
 
 Status Session::send(const Handle& connection, const Message& message) {
     if (Status s = validate_send(message); !s.ok()) return s;
-    if (Status s = encode_message(message, limits_.max_frame_bytes, send_buf_); !s.ok()) return s;
+    if (Status s = encode_message(message, limits_.max_frame_bytes, send_buf_,
+                                  message.kind == MessageKind::hello || message.kind == MessageKind::hello_reply ? kInterfaceMinor : agreed_minor()); !s.ok()) return s;
     std::uint8_t header[kHeaderBytes] = {kMagic0, kMagic1, static_cast<std::uint8_t>(message.handle.valid() ? kFlagHandle : 0), 0};
     write_u32(header + 4, static_cast<std::uint32_t>(send_buf_.size()));
     auto fail_transport = [&](const Status& s) {

@@ -1218,6 +1218,13 @@ void SessionTranscript::append_tool_line(std::string text, bool peer) {
     entries_.push_back(std::move(e));
 }
 
+void SessionTranscript::append_sealed_ai(std::uint64_t turn_id, std::string text, bool continues) {
+    begin_ai_turn(turn_id);
+    append_streaming_ai(turn_id, text);
+    next_chunk_continues_ = continues;
+    finish_ai_turn(turn_id);
+}
+
 void SessionTranscript::append_peer_ai(std::string text, bool continues) {
     commit_shown_streaming_chunk(open_turn_id_ != 0);
     TranscriptEntry e;

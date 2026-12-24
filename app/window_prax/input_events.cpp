@@ -64,7 +64,7 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         out.pointer.button = static_cast<std::uint8_t>(std::min(input.button, 255u));
         out.pointer.primary = true;
         out.pointer.type = PrAppPointerType_Mouse;
-        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? 1u : 0u;
+        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? std::max(1u, input.clicks) : 0u;
         return true;
     };
     const PrStringView text(input.text.data(), input.text.size());
@@ -102,7 +102,11 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         }
         return true;
     case InputKind::focus:
-    case InputKind::resize: return false;
+    case InputKind::resize:
+    // The engine's own handling has these until piece P2 brings them to the elements.
+    case InputKind::paste:
+    case InputKind::drop:
+    case InputKind::pointer_leave: return false;
     }
     return false;
 }

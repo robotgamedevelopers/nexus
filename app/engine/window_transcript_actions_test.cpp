@@ -82,17 +82,17 @@ void quotes() {
     Rig r;
     r.show(1, 10);
     check(!r.does(R"({"do":"quote","clip":"c1"})"), "nothing was handed over");
-    r.edits.hand_over("c1", engine::WindowClip{"words", {}, nullptr, {}, {}, {}});
+    r.edits.hand_over("c1", engine::WindowClip{"words", {}, nullptr, {}, {}, {}, nullptr});
     auto& draft = r.shell.draft_for_session(10);
     draft.text = "Hi";
     check(r.does(R"({"do":"quote","clip":"c1"})") && draft.text == "Hi\n\n> words\n\n" &&
               draft.caret == draft.text.size() && draft.selection_anchor == draft.caret,
           "a quote goes to the draft's end, the caret under it: " + draft.text);
-    r.edits.hand_over("c2", engine::WindowClip{std::string(40000, 'x'), {}, nullptr, {}, {}, {}});
+    r.edits.hand_over("c2", engine::WindowClip{std::string(40000, 'x'), {}, nullptr, {}, {}, {}, nullptr});
     (void)r.does(R"({"do":"quote","clip":"c2"})");
     check(draft.text.size() == 32 * 1024, "a prompt holds 32 KiB");
     const auto bytes = std::make_shared<const std::string>(std::string("\x89PNG\r\n\x1a\n", 8) + "x");
-    r.edits.hand_over("c3", engine::WindowClip{"[Image]", {}, bytes, "image/png", "/a/b.png", "b"});
+    r.edits.hand_over("c3", engine::WindowClip{"[Image]", {}, bytes, "image/png", "/a/b.png", "b", nullptr});
     check(r.does(R"({"do":"quote","clip":"c3"})") && draft.quoted_images.size() == 1 &&
               draft.quoted_images[0].path == "/a/b.png" && draft.quoted_images[0].original_bytes.size() == bytes->size() &&
               draft.text.size() == 32 * 1024,
@@ -101,9 +101,9 @@ void quotes() {
     check(!locked.client_lock().draws_content(), "a window with a lock starts locked");
     r.edits.set_target(locked);
     check(r.edits.clip("c1") == nullptr, "the lock lets go of what was handed over");
-    r.edits.hand_over("c4", engine::WindowClip{"words", {}, nullptr, {}, {}, {}});
+    r.edits.hand_over("c4", engine::WindowClip{"words", {}, nullptr, {}, {}, {}, nullptr});
     check(r.edits.clip("c4") == nullptr, "and takes nothing while it holds");
-    check(!r.edits.copy(engine::WindowClip{"words", {}, nullptr, {}, {}, {}}), "nor copies");
+    check(!r.edits.copy(engine::WindowClip{"words", {}, nullptr, {}, {}, {}, nullptr}), "nor copies");
 }
 
 }  // namespace

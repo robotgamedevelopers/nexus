@@ -78,7 +78,6 @@ app_window_tlc(app_window_tlc_pressed_trace_faulty PressedLookTrace PressedLookT
 # The page's scroller (scroll_glide.h; v1.0.80 models/Glide.tla): the spec on its small instance, its reversed witnesses,
 # the code's traces, and two faulty scrollers whose traces no step of the spec reaches.
 app_window_tlc(app_window_tlc_glide MCGlide MCGlide.cfg pass)
-set_tests_properties(app_window_tlc_glide PROPERTIES LABELS "model;nightly" TIMEOUT 0)
 app_window_tlc(app_window_tlc_glide_jump_back WGlideJumpBack witnesses/WGlideJumpBack.cfg action PROPERTY NeverBack)
 app_window_tlc(app_window_tlc_glide_clamp_top WGlideClampTop witnesses/WGlideClampTop.cfg invariant PROPERTY InRange)
 app_window_tlc(app_window_tlc_glide_pad_keeps WGlidePadKeeps witnesses/WGlidePadKeeps.cfg action PROPERTY PadStops)
@@ -103,7 +102,7 @@ app_window_tlc(app_window_tlc_find_cursor FindCursor FindCursor.cfg pass)
 app_window_tlc(app_window_tlc_find_cursor_ordinal FindCursor witnesses/WFindOrdinal.cfg action PROPERTY Stable)
 foreach(seed 1 2 3)
     app_window_tlc(app_window_tlc_find_cursor_trace_${seed} FindCursorTrace FindCursorTrace.cfg pass
-                   WALK app_window_find_walk DATA FindCursorTraceData SEED ${seed} STEPS 400)
+                   WALK app_window_find_walk DATA FindCursorTraceData SEED ${seed} STEPS 600)
 endforeach()
 app_window_tlc(app_window_tlc_find_cursor_trace_faulty FindCursorTrace FindCursorTrace.cfg invariant
                PROPERTY TraceMatches WALK app_window_find_walk DATA FindCursorTraceData SEED 1 STEPS 400 FAULTY ordinal)

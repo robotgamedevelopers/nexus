@@ -986,6 +986,11 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             if (link_phase == sync::LinkPhase::Connected && (mark & 1u) == 0) shown.heard = sync_pass_;
             shown.mark = mark;
             if (auto tx_rec = win.get(sync::kKindSessionTranscript, sid)) {
+                // Older entries that came on request change no head: where the window starts is part of what it saw.
+                const std::uint64_t first = win.history_first(t.session_id);
+                for (unsigned shift = 0; shift < 64; shift += 8) {
+                    tx_rec->value.push_back(static_cast<std::uint8_t>(first >> shift));
+                }
                 auto prev = last_synced_transcript_raw_.find(t.session_id);
                 if (prev == last_synced_transcript_raw_.end() || prev->second != tx_rec->value) {
                     // The head moves whenever an entry record does (transcript_log.h), so
@@ -1004,9 +1009,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                 case sync::SyncedTranscriptKind::Ai:
                                     if (e.sealed) {
                                         const std::uint64_t tid = e.turn_id != 0 ? e.turn_id : 1u;
-                                        dst.begin_ai_turn(tid);
-                                        dst.append_streaming_ai(tid, e.text);
-                                        dst.finish_ai_turn(tid);
+                                        dst.append_sealed_ai(tid, e.text, e.continues);
                                     } else {
                                         const std::uint64_t tid = open_turn != 0 ? open_turn : (e.turn_id != 0 ? e.turn_id : 1u);
                                         dst.begin_ai_turn(tid);

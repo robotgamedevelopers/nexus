@@ -203,6 +203,24 @@ void test_moving(const char* repo_root) {
     type("x");
     require(desktop.shell().draft_for_session(desktop.shell().transcript_control().session()).text == "x",
             "and what is typed next is the prompt's");
+
+    // A double-click on a paragraph quotes it at the end of the draft.
+    const auto text = [&] { return desktop.shell().draft_for_session(desktop.shell().transcript_control().session()).text; };
+    const auto double_click = [&](float y) {
+        for (std::uint32_t clicks = 1; clicks <= 2; ++clicks) {
+            ci::Input in;
+            in.kind = ci::InputKind::pointer_down;
+            in.x = 80;
+            in.y = y;
+            in.clicks = clicks;
+            send(in);
+            in.kind = ci::InputKind::pointer_up;
+            in.clicks = 0;
+            send(in);
+        }
+    };
+    for (float y = 100; y < 380 && text() == "x"; y += 10) double_click(y);
+    require(text().rfind("x\n\n> ", 0) == 0, text().c_str());
 }
 
 }  // namespace

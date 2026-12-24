@@ -7,6 +7,7 @@
 //
 // Unit test: no clock, no socket, no network, no files but the game's scripts, read.
 #include "elements/box.h"
+#include "elements/clip_pixels.h"
 #include "elements/controls.h"
 #include "elements/element.h"
 #include "elements/label.h"
@@ -39,7 +40,7 @@ void check(bool passed, const std::string& what) {
     ++failures;
 }
 
-std::uint32_t press_clicks = 1;   // what the platform says of a press; core carries it with piece P2
+std::uint32_t press_clicks = 1;   // what the platform says of a press
 
 // ---- The column ----
 
@@ -90,9 +91,7 @@ public:
     }
     void laid_out(Frame& f) override { motion_->laid_out(f, *this); }
     bool event(Frame& f, const PrAppEvent& e) override {
-        PrAppEvent counted = e;
-        if (e.kind == PrAppEventKind_PointerDown) counted.pointer.clicks = press_clicks;
-        return motion_->event(f, *this, counted);
+        return motion_->event(f, *this, e);
     }
     bool wants_frame(double now) const override { return motion_->wants_frame(now); }
 
@@ -197,7 +196,7 @@ struct Edits final : engine::WindowEdits {
     std::map<std::string, engine::WindowClip> clips;
     engine::WindowClip copied;
     bool refuse = false;
-    bool copy_text(std::string_view text) override { return copy({std::string(text), {}, nullptr, {}, {}, {}}); }
+    bool copy_text(std::string_view text) override { return copy({std::string(text), {}, nullptr, {}, {}, {}, nullptr}); }
     bool copy(const engine::WindowClip& clip) override {
         if (!refuse) copied = clip;
         return !refuse;
@@ -271,6 +270,7 @@ struct Rig {
         in.y = y;
         in.dy = dy;
         in.button = button;
+        in.clicks = kind == core::interface::InputKind::pointer_down ? press_clicks : 0;
         const bool taken = window.offer(in);
         if (!taken) window.push(in);
         frame();
@@ -512,6 +512,45 @@ void a_drag_selects_and_copies() {
     check(!r.input(InputKind::scroll, 200, 150, 40) && !r.window.box("image-menu"), "a scroll closes it, and scrolls");
 }
 
+// 16 by 8, red left and blue right, with the orientation a phone held upright writes (EXIF 6: turned a quarter right).
+constexpr const char* kTurnedJpeg =
+    "ffd8ffe100224578696600004d4d002a00000008000101120003000000010006000000000000ffc0001108000800100301220002110103"
+    "1101ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b510000201030302040305050404000001"
+    "7d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a34353637"
+    "38393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4"
+    "a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4"
+    "001f0100030101010101010101010000000000000102030405060708090a0bffc400b51100020102040403040705040400010277000102"
+    "031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a"
+    "434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6"
+    "a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9faffdb00430004"
+    "04040404040604040609060606090c090909090c0f0c0c0c0c0c0f120f0f0f0f0f0f121212121212121215151515151519191919191c1c"
+    "1c1c1c1c1c1c1c1cffdb0043010405050707070c07070c1d1410141d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+    "1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1dffdd00040001ffda000c03010002110311003f00f17af21af5eaf21afd53c04ff9"
+    "997fdc2ffdc87ed5e35ffccbff00ee27fee33fffd9";
+// 9000 by 1: past the 8192 a side an image in a reply may be.
+constexpr const char* kWidePng =
+    "89504e470d0a1a0a0000000d49484452000023280000000108020000003c419212000000314944415478daedc1010d000000c2a0f74f6d"
+    "0e37a000000000000000000000000000000000000000000000000000004e0c69790001ad71de040000000049454e44ae426082";
+
+std::string unhex(std::string_view hex) {
+    const auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+    std::string out;
+    for (std::size_t i = 0; i + 1 < hex.size(); i += 2) out += static_cast<char>(digit(hex[i]) * 16 + digit(hex[i + 1]));
+    return out;
+}
+
+void a_copied_image_is_decoded_as_displayed() {
+    engine::ClipPixels out;
+    check(decode_for_clip(unhex(kTurnedJpeg), out) && out.width == 8 && out.height == 16, "at its full size, turned");
+    if (out.rgba.size() == 8u * 16u * 4u) {
+        const auto* top = &out.rgba[(2 * 8 + 4) * 4];
+        const auto* bottom = &out.rgba[(13 * 8 + 4) * 4];
+        check(top[0] > 200 && top[2] < 60 && bottom[2] > 200 && bottom[0] < 60, "its left is its top");
+    }
+    check(!decode_for_clip(unhex(kWidePng), out), "an image past the limits is not decoded");
+    check(!decode_for_clip("not an image", out), "nor what is none");
+}
+
 void the_layer_is_live() {
     Rig r;
     r.facts.add(1, "a word");
@@ -542,6 +581,7 @@ int main() {
     each_session_keeps_its_place();
     find_shows_each_match();
     a_drag_selects_and_copies();
+    a_copied_image_is_decoded_as_displayed();
     the_layer_is_live();
     if (failures == 0) std::cout << "app_window_prax_motion_test: all passed\n";
     return failures == 0 ? 0 : 1;

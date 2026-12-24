@@ -22,7 +22,14 @@ inline constexpr OwnerId kRescueOwner = 0;
 inline constexpr std::size_t kSurfaceRingCapacity = 3, kInputQueueCapacity = 256, kInputTextMaxBytes = 64, kMaxSurfaceDimension = 16384;
 
 enum class BackendKind : std::uint8_t { headless = 0, apple_cocoa, apple_uikit, linux_wayland, linux_shm, win32_dxgi, win32_gdi };
-enum class PixelFormat : std::uint8_t { rgba8 = 1, bgra8 = 2 };
+enum class PixelFormat : std::uint8_t { rgba8 = 1, bgra8 = 2, rgba16f = 3 };
+// The surface format a peer named (interface::surface_format); a number of no format is rgba8, as it always was.
+constexpr PixelFormat pixel_format(std::uint32_t format) noexcept {
+    return format == interface::surface_format::bgra8     ? PixelFormat::bgra8
+           : format == interface::surface_format::rgba16f ? PixelFormat::rgba16f
+                                                          : PixelFormat::rgba8;
+}
+constexpr std::uint32_t bytes_per_pixel(PixelFormat format) noexcept { return format == PixelFormat::rgba16f ? 8u : 4u; }
 enum class SlotState : std::uint8_t { free = 0, ready = 1, presented = 2 };
 enum class InputTarget : std::uint8_t { none = 0, application = 1, rescue = 2 };
 enum class TraceOp : std::uint8_t { init = 1, submit_surface, request_swap, commit_frame, owner_crash, rollback_owner, resize, input_event, exit_rescue };
@@ -79,6 +86,7 @@ struct SurfaceDesc {
     std::uint32_t stride = 0;
     PixelFormat format = PixelFormat::rgba8;
     TextCaret text_caret{};
+    std::uint32_t cursor = interface::cursor::arrow;
 };
 
 struct PresenterSnapshot {
