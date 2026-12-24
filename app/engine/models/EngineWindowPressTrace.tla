@@ -9,7 +9,8 @@ Do(r) ==
     CASE r.op = "down"   -> Down(r.taken, r.page)
       [] r.op = "move"   -> Move(r.taken, r.page)
       [] r.op = "up"     -> Up(r.taken, r.page)
-      [] r.op = "cancel" -> Cancel
+      [] r.op = "cancel" -> Cancel(FALSE)
+      [] r.op = "covered" -> Cancel(TRUE)
       [] r.op = "escape" -> Escape
       [] OTHER           -> FALSE
 

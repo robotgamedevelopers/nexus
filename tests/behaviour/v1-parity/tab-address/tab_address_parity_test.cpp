@@ -15,6 +15,7 @@
 #include "app/broker/json.h"
 #include "app/bus/traits.h"
 #include "app/engine/engine.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -192,18 +193,13 @@ bool check_recipient(engine::UnifiedServerEngine& eng, const JsonValue& spec, co
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "usage: %s <cases.json>\n", argv[0]);
-        return 2;
-    }
+    v1p::card("v1_parity_tab_address_test");
+    SETUP(argc >= 2, std::string("usage: ") + argv[0] + " <cases.json>");
     JsonValue fixture;
     std::string why;
-    if (!nexus::app::broker::parse_json(read_file(argv[1]), fixture, why) || !fixture.is_object()) {
-        std::fprintf(stderr, "cannot read fixture %s: %s\n", argv[1], why.c_str());
-        return 2;
-    }
+    SETUP(nexus::app::broker::parse_json(read_file(argv[1]), fixture, why) && fixture.is_object(),
+          std::string("cannot read fixture ") + argv[1] + ": " + why);
     std::int64_t clock_ms = 0;
     (void)fixture.get_int("clock_ms", clock_ms);
     bus::ManualClock clock(static_cast<std::uint64_t>(clock_ms));
@@ -212,46 +208,42 @@ int main(int argc, char** argv) {
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base, ec);
+    {
     engine::EngineConfig cfg;
     cfg.state_dir = base.string();
     cfg.clock_override = &clock;
     cfg.day1_bridge_nova_clis = false;   // no host nova CLIs: the native bus or nothing
     engine::UnifiedServerEngine eng(cfg);
-    if (const auto st = eng.open(); !st.ok()) {
-        std::fprintf(stderr, "engine open failed: %s\n", st.what.c_str());
-        return 2;
+    {
+        const auto st = eng.open();
+        SETUP(st.ok(), "engine open failed: " + st.what);
     }
 
     // The world (fixture "world"): AIs, the message bus roster, and the open tabs in v1's order.
     World w;
     const JsonValue* world = fixture.find("world");
-    int setup_fails = 0;
-    for (const JsonValue& ai : world->find("ais")->array_val)
-        if (const auto st = eng.bus().add_ai(ai.string_val); !st.ok) {
-            std::fprintf(stderr, "SETUP add_ai %s: %s\n", ai.string_val.c_str(), st.message.c_str());
-            ++setup_fails;
-        }
+    for (const JsonValue& ai : world->find("ais")->array_val) {
+        const auto st = eng.bus().add_ai(ai.string_val);
+        SETUP(st.ok, "add_ai " + ai.string_val + ": " + st.message);
+    }
     for (const auto& [ai, names] : world->find("roster")->object_val)
-        for (const JsonValue& name : names.array_val)
-            if (const auto st = eng.bus().add_outside_endpoint(ai, name.string_val); !st.ok) {
-                std::fprintf(stderr, "SETUP roster %s -> %s: %s\n", ai.c_str(), name.string_val.c_str(),
-                             st.message.c_str());
-                ++setup_fails;
-            }
+        for (const JsonValue& name : names.array_val) {
+            const auto st = eng.bus().add_outside_endpoint(ai, name.string_val);
+            SETUP(st.ok, "roster " + ai + " -> " + name.string_val + ": " + st.message);
+        }
     for (const JsonValue& t : world->find("tabs")->array_val) {
         std::int64_t tab = 0;
         (void)t.get_int("tab", tab);
         const std::string ai = str(t, "ai");
         std::uint64_t id = 0;
-        if (const auto st = eng.bus().open_session(ai, id); !st.ok) {
-            std::fprintf(stderr, "SETUP open_session %s: %s\n", ai.c_str(), st.message.c_str());
-            ++setup_fails;
+        {
+            const auto st = eng.bus().open_session(ai, id);
+            SETUP(st.ok, "open_session " + ai + ": " + st.message);
         }
         w.tabs[static_cast<int>(tab)] = id;
         w.tab_ai[static_cast<int>(tab)] = ai;
     }
 
-    int passed = 0, failed = 0;
     for (const JsonValue& step : fixture.find("steps")->array_val) {
         const std::string id = str(step, "id");
         if (const JsonValue* event = step.find("event")) {
@@ -266,8 +258,8 @@ int main(int argc, char** argv) {
                 const std::string state = str(*duty, "state");
                 const bus::Duty d = state == "off" ? bus::Duty::Off
                                   : state == "available" ? bus::Duty::Available : bus::Duty::On;
-                if (const auto st = eng.bus().set_duty(str(*duty, "ai"), d); !st.ok)
-                    std::fprintf(stderr, "EVENT %s: %s\n", id.c_str(), st.message.c_str());
+                const auto st = eng.bus().set_duty(str(*duty, "ai"), d);
+                SETUP(st.ok, "event " + id + ": set_duty: " + st.message);
             }
             continue;
         }
@@ -298,17 +290,11 @@ int main(int argc, char** argv) {
                     detail = std::string(key) + ": " + problem;
                 }
             }
-        if (ok) {
-            ++passed;
-            std::printf("PASS %s\n", id.c_str());
-        } else {
-            ++failed;
-            std::printf("FAIL %s\n    %s\n", id.c_str(), detail.c_str());
-        }
+        v1p::Case one(id);
+        CHECK_V1(ok, detail);
     }
     eng.close();
+    }  // the engine is torn down before the PARITY line
     fs::remove_all(base, ec);
-    std::printf("tab-address v1 parity: %d passed, %d failed, %d setup problems\n", passed, failed, setup_fails);
-    parity_line("v1_parity_tab_address_test", passed, failed);
-    return failed == 0 && setup_fails == 0 ? 0 : 1;
+    return v1p::finish();
 }

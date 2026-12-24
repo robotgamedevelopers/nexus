@@ -181,6 +181,7 @@ std::string dump_jv(const nexus::starlark::detail::JsonValue& v) {
     if (v.is_null()) return "null";
     if (const bool* b = std::get_if<bool>(&v.data)) return *b ? "true" : "false";
     if (const int64_t* i = std::get_if<int64_t>(&v.data)) return std::to_string(*i);
+    if (const uint64_t* u = std::get_if<uint64_t>(&v.data)) return std::to_string(*u);
     if (const double* d = std::get_if<double>(&v.data)) {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%.17g", *d);
@@ -2768,9 +2769,10 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 shell_.show_session_name_answer(sid, *result, unnamed);
             }
             auto& draft = shell_.draft_for_session(sid);
-            if (it->second.took_draft ? draft.text == *it->second.took_draft
-                                      : draft.text == it->second.text && draft.quoted_images.empty() &&
-                                            draft.quoted_text_blocks.empty()) {
+            if (it->second.took_draft) {
+                it->second.took_draft->leave(draft);
+            } else if (draft.text == it->second.text && draft.quoted_images.empty() &&
+                       draft.quoted_text_blocks.empty()) {
                 draft = window::DraftState{};
             }
         } else {
@@ -6161,6 +6163,12 @@ int run_unified_l6_side(
 // ---------------------------------------------------------------------------
 
 namespace {
+
+// An upload's chunk goes in one write, which the link refuses for ever when it is past its queue (session.cpp
+// write_channel): the chunk with its header (ids, session, name, sizes) must fit.
+static_assert(sync::kUploadChunkBytes + sync::kMaxUploadNameBytes + sync::kMaxUploadSessionBytes + 256u <=
+                  core::link::kDefaultTxQueueLimit,
+              "an upload chunk must fit the link's send queue");
 
 // Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
 class SspSyncBridge final : public sync::ChannelTransport {

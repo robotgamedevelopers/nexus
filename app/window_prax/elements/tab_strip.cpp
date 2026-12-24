@@ -195,13 +195,18 @@ public:
         const auto clicked = std::exchange(clicked_, {});
         if (!clicked.empty() && said_ != f.serial) say(f, "tab_clicked", clicked);
         // The keyboard never rests on a tab the tree does not select (v1: src/view.cpp keepFocusOnTheActiveTab), so the
-        // next key steps from the one it does; and on none, where the game says it is not the strip's (`keys`).
+        // next key steps from the one it does; and on none, where the game says it is not the strip's (`keys`). Not
+        // while a press is held, nor in the frame that says a choice: the kit gives the pressed tab the keyboard before
+        // its release chooses it, and the game's next tree is what judges that.
         const std::size_t focus = focused(f), at = spec_.selected();
-        if (focus >= nodes_.size()) return;
+        if (focus >= nodes_.size() || !press_.empty() || said_ == f.serial) return;
         if (!spec_.keys.value_or(true)) {
             prUiSetFocus(f.ui, kPrLayoutNodeNone);
         } else if (at < nodes_.size() && at != focus) {
+            // Prax takes a focus asked for at the end of its next round: run that round now, or the next key would still
+            // be routed from the tab before, and the next press's own focus replaced.
             prUiSetFocus(f.ui, nodes_[at]);
+            f.again();
         }
     }
 
@@ -241,7 +246,7 @@ public:
 
     // Left and Right alone, unmodified (caps lock aside): every other key goes on, and the strip keeps the keyboard.
     bool keyboard(const Frame& f, const PrAppEvent& e) const override {
-        return e.kind == PrAppEventKind_KeyDown && focused(f) < nodes_.size() && arrow(e);
+        return e.kind == PrAppEventKind_KeyDown && has_keys(f) && arrow(e);
     }
 
     bool wants_frame(double) const override {
@@ -256,6 +261,10 @@ private:
         if (focus == kPrLayoutNodeNone) return nodes_.size();
         return static_cast<std::size_t>(std::find(nodes_.begin(), nodes_.end(), focus) - nodes_.begin());
     }
+
+    // Whether the arrows are the strip's now: the game gives them to it, and one of its tabs has the keyboard. Asked of
+    // each key, not only after a frame: a click gives a tab the keyboard whatever the game says.
+    bool has_keys(const Frame& f) const { return spec_.keys.value_or(true) && focused(f) < nodes_.size(); }
 
     // The tab at a point, or their number for none, or where something lies over the strip.
     std::size_t tab_at(const Frame& f, PrVec2 p) const {
@@ -272,7 +281,7 @@ private:
     }
 
     bool key_down(Frame& f, const PrAppEvent& e) {
-        if (focused(f) >= nodes_.size() || !arrow(e)) return false;
+        if (!has_keys(f) || !arrow(e)) return false;
         if (e.keyboard.repeat) return true;
         // Where the kit stops, the game says where the key goes (window_tabs.star, tab_navigation_wrap).
         const bool left = e.keyboard.key == PrAppKey_Left;

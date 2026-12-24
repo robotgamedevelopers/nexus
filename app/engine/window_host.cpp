@@ -70,6 +70,13 @@ bool WindowHost::draw_with(const Context& c, const std::string& layer, Good& out
     return read_frame(json, out.theme, out.view, why) && painter_->show(out.theme, out.view, why);
 }
 
+void WindowHost::say(const char* what, const std::string& why) {
+    std::string line = std::string(what) + ": " + why;
+    if (line == said_) return;
+    std::fprintf(stderr, "nexus window: %s\n", line.c_str());
+    said_ = std::move(line);
+}
+
 bool WindowHost::refresh(const Context& c, std::string& error) {
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
@@ -105,9 +112,10 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         std::string again;
         if (last != layer_ && draw_with(c, last, made, again)) {
             ok = true;
-            std::fprintf(stderr, "nexus window: the settings layer is not drawn, the last good one is: %s\n", failure.c_str());
+            say("the settings layer is not drawn, the last good one is", failure);
         }
     }
+    if (ok && c.script_error.empty() && event_error_.empty() && failure.empty()) said_.clear();
     const bool covered = hand_drawn_covers(c.shell);
     if (ok) {
         failure = !c.script_error.empty() ? c.script_error : event_error_;
@@ -128,7 +136,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         error = failure_;
         return false;
     }
-    std::fprintf(stderr, "nexus window: the last good window is shown: %s\n", failure.c_str());
+    say("the last good window is shown", failure);
     std::string shown, why;
     if (!call(c, "with_error", "[" + good_.view + "," + jl::json_escape(failure) + "," + good_.layer + "]", shown) ||
         !painter_->show(good_.theme, shown, why)) {
@@ -176,7 +184,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     width_ = static_cast<float>(width_px) / ratio;
     height_ = static_cast<float>(height_px) / ratio;
     const bool drawable = refresh(c, error);
-    if (!drawable || hand_drawn_covers(c.shell)) painter_->cancel(c.time_s, true);
+    if (!drawable || hand_drawn_covers(c.shell)) painter_->cancel(c.time_s, true, true);
     if (!drawable) return false;
     WindowPaint paint;
     paint.facts = &facts_;
@@ -197,26 +205,28 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     using core::interface::InputKind;
     using HeaderInput = window::WindowShell::HeaderInput;
-    // First of all: nothing of the painter's runs with what a window that has locked since could read.
+    // First of all, the lock is asked for its time: a window idle past it locks now, before an element could write what
+    // was typed or copy what was selected. Then nothing of the painter's runs with what a locked window could read.
+    (void)c.shell.header_input(c.time_s, HeaderInput::Passing);
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
     if (input.kind == InputKind::resize) return false;
     if (input.kind == InputKind::focus) {
         // The window lost the focus: a press it held is cancelled (a drag goes back) and its hover leaves. The
         // hand-drawn window hears of it too.
-        if (!input.focused) painter_->cancel(c.time_s, false);
+        if (!input.focused) painter_->cancel(c.time_s, false, false);
         return false;
     }
     // Read live, not from the last frame: a hand-drawn menu, popup, question or dialog opened since, or the lock, has
     // every input (the painter lets go of a press it held). So has the hand-drawn window while it is what shows.
     std::string error;
     if (!painted_ || !c.shell.tab_header_input_clear() || !refresh(c, error)) {
-        painter_->cancel(c.time_s, !painted_ || hand_drawn_covers(c.shell));
+        painter_->cancel(c.time_s, true, !painted_ || hand_drawn_covers(c.shell));
         return false;
     }
     // Escape during a drag cancels the drag (the kit's own rule) and goes no further. A drag of the page's is the page's.
     if (input.kind == InputKind::key_down && is_escape(input) && painter_->holds_press()) {
-        painter_->cancel(c.time_s, false);
+        painter_->cancel(c.time_s, false, false);
         return true;
     }
 
@@ -244,7 +254,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     }
     // A lock that refuses it (idle too long) takes nothing the person chose, and a press asks to unlock.
     if (!c.shell.header_input(c.time_s, act_kind)) {
-        painter_->cancel(c.time_s, true);
+        painter_->cancel(c.time_s, false, true);
         return true;
     }
     dispatch(c, events);
