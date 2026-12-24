@@ -20,7 +20,7 @@ struct Turn {
     explicit Turn(Harness harness) : adapter(harness) {
         feed(harness == Harness::Muse
             ? R"({"jsonrpc":"2.0","id":1,"result":{"session":{"id":"s"}}})"
-            : R"({"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}})", 0);
+            : R"({"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}})", 0);
         adapter.begin_turn_context(2, "fixture", false, false, 1000);
     }
 
