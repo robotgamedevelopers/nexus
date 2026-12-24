@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -41,9 +42,9 @@ u32 read_be32(const u8* p) {
     return (u32{p[0]} << 24) | (u32{p[1]} << 16) | (u32{p[2]} << 8) | u32{p[3]};
 }
 
-u32 adler32(const u8* p, std::size_t n) {
-    u32 a = 1;
-    u32 b = 0;
+u32 adler32(const u8* p, std::size_t n, u32 sum = 1) { // `sum`: that of the bytes before
+    u32 a = sum & 0xffff;
+    u32 b = sum >> 16;
     while (n > 0) {
         const std::size_t run = std::min<std::size_t>(n, 5552); // the most before b can pass 32 bits
         for (std::size_t i = 0; i < run; ++i) {
@@ -67,16 +68,41 @@ std::array<u8, 288> fixed_lengths() {
 // ---------------------------------------------------------------------------------------------------------------------
 // Inflate.
 
+// The bodies of a file's IDAT chunks one after another, up to `end`, which the scan of the chunks has checked. Read
+// where they are: a file of thousands of chunks costs no memory.
+struct IdatWalk {
+    const u8* file = nullptr;
+    std::size_t at = 0;
+    std::size_t end = 0;
+
+    bool next(const u8*& p, const u8*& stop) { // the next one that is not empty
+        while (end - at >= 12) {
+            const std::size_t length = read_be32(file + at);
+            if (length > end - at - 12) break;
+            const u8* chunk = file + at;
+            at += 12 + length;
+            if (length == 0 || std::memcmp(chunk + 4, "IDAT", 4) != 0) continue;
+            p = chunk + 8;
+            stop = p + length;
+            return true;
+        }
+        at = end;
+        return false;
+    }
+};
+
 // Bits, the lowest of each byte first. `count` bits of `buf` are real; a caller checks it before it uses any, so the
 // end of the input is an error and never a read past it. (Above them `buf` may hold more of the next byte, which the
 // next refill puts there again.)
 struct BitReader {
-    const u8* p;
-    const u8* end;
+    IdatWalk idat;
+    const u8* p = nullptr;
+    const u8* end = nullptr;
     u64 buf = 0;
     unsigned count = 0;
 
     void refill() { // to at least 56 bits, or all there are
+        if (count >= 56) return;
         if (end - p >= 8) {
             u64 v = 0;
             for (unsigned i = 0; i < 8; ++i) v |= u64{p[i]} << (8 * i);
@@ -85,7 +111,7 @@ struct BitReader {
             p += bytes;
             count += bytes * 8;
         } else {
-            while (count <= 56 && p < end) {
+            while (count <= 56 && (p != end || idat.next(p, end))) {
                 buf |= u64{*p++} << count;
                 count += 8;
             }
@@ -102,10 +128,23 @@ struct BitReader {
         drop(n);
         return true;
     }
-    void to_byte() { // gives back the whole bytes not used
-        p -= count / 8;
+    void to_byte() { drop(count & 7); }
+    bool copy(u8* out, std::size_t n) { // whole bytes, after to_byte
+        for (; n > 0 && count >= 8; --n) {
+            *out++ = static_cast<u8>(buf);
+            drop(8);
+        }
+        if (n == 0) return true;
         buf = 0;
-        count = 0;
+        while (n > 0) {
+            if (p == end && !idat.next(p, end)) return false;
+            const std::size_t part = std::min(n, static_cast<std::size_t>(end - p));
+            std::memcpy(out, p, part);
+            p += part;
+            out += part;
+            n -= part;
+        }
+        return true;
     }
 };
 
@@ -227,96 +266,261 @@ bool read_dynamic_codes(BitReader& in, Decoder& literals, Decoder& distances) {
     return literals.build(lengths.data(), hlit, true) && distances.build(lengths.data() + hlit, hdist, true);
 }
 
-enum class Inflated {
-    Whole,   // the stream ended, its checksum right
-    Surplus, // `out` is full and the stream holds more: the rest is not read
-    Bad,
-};
-
-Inflated inflate_block(BitReader& in, const Decoder& literals, const Decoder& distances, u8* out, std::size_t cap,
-                       std::size_t& pos) {
-    for (;;) {
-        if (in.count < 48) in.refill(); // one length and distance with their extra bits: 15 + 5 + 15 + 13
-        const int symbol = literals.decode(in);
-        if (symbol < 0) return Inflated::Bad;
-        if (symbol < 256) {
-            if (pos == cap) return Inflated::Surplus;
-            out[pos++] = static_cast<u8>(symbol);
-            continue;
-        }
-        if (symbol == static_cast<int>(kEndOfBlock)) return Inflated::Whole;
-        const std::size_t l = static_cast<std::size_t>(symbol) - 257;
-        if (l >= kLenBase.size()) return Inflated::Bad;
-        unsigned extra = 0;
-        if (!in.take(kLenExtra[l], extra)) return Inflated::Bad;
-        std::size_t len = std::size_t{kLenBase[l]} + extra;
-        const int d = distances.decode(in);
-        if (d < 0 || static_cast<std::size_t>(d) >= kDistBase.size()) return Inflated::Bad;
-        if (!in.take(kDistExtra[static_cast<std::size_t>(d)], extra)) return Inflated::Bad;
-        const std::size_t dist = std::size_t{kDistBase[static_cast<std::size_t>(d)]} + extra;
-        if (dist > pos) return Inflated::Bad;
-        const bool surplus = len > cap - pos;
-        if (surplus) len = cap - pos;
-        u8* to = out + pos;
-        const u8* from = to - dist;
-        if (dist >= len) {
-            if (len > 0) std::memcpy(to, from, len);
-        } else if (dist == 1) {
-            std::memset(to, *from, len);
-        } else {
-            for (std::size_t i = 0; i < len; ++i) to[i] = from[i];
-        }
-        pos += len;
-        if (surplus) return Inflated::Surplus;
-    }
-}
-
-// Inflates a zlib stream (RFC 1950) into out[0, cap); `got` is how many bytes it gave.
-Inflated inflate_zlib(const u8* data, std::size_t size, u8* out, std::size_t cap, std::size_t& got) {
-    got = 0;
-    if (size < 2) return Inflated::Bad;
-    const unsigned cmf = data[0];
-    const unsigned flags = data[1];
-    // Deflate, a window of at most 32 KiB, the header's own check, no preset dictionary.
-    if ((cmf & 15) != 8 || (cmf >> 4) > 7 || (cmf * 256 + flags) % 31 != 0 || (flags & 0x20) != 0) return Inflated::Bad;
-    BitReader in{data + 2, data + size};
+struct FixedCodes {
     Decoder literals;
     Decoder distances;
-    unsigned last = 0;
-    while (last == 0) {
-        unsigned type = 0;
-        if (!in.take(1, last) || !in.take(2, type)) return Inflated::Bad;
-        if (type == 0) {
-            in.to_byte();
-            if (in.end - in.p < 4) return Inflated::Bad;
-            const std::size_t len = std::size_t{in.p[0]} | (std::size_t{in.p[1]} << 8);
-            const std::size_t inverse = std::size_t{in.p[2]} | (std::size_t{in.p[3]} << 8);
-            in.p += 4;
-            if ((len ^ inverse) != 0xffff || static_cast<std::size_t>(in.end - in.p) < len) return Inflated::Bad;
-            const std::size_t n = std::min(len, cap - got);
-            if (n > 0) std::memcpy(out + got, in.p, n);
-            got += n;
-            in.p += len;
-            if (n < len) return Inflated::Surplus;
-            continue;
-        }
-        if (type == 1) {
-            const std::array<u8, 288> l = fixed_lengths();
-            std::array<u8, 32> d{};
-            d.fill(5);
-            if (!literals.build(l.data(), l.size(), false) || !distances.build(d.data(), d.size(), false)) {
-                return Inflated::Bad;
-            }
-        } else if (type != 2 || !read_dynamic_codes(in, literals, distances)) {
-            return Inflated::Bad;
-        }
-        const Inflated block = inflate_block(in, literals, distances, out, cap, got);
-        if (block != Inflated::Whole) return block;
+    FixedCodes() {
+        const std::array<u8, 288> l = fixed_lengths();
+        std::array<u8, 32> d{};
+        d.fill(5);
+        literals.build(l.data(), l.size(), false);
+        distances.build(d.data(), d.size(), false);
     }
-    in.to_byte();
-    if (in.end - in.p < 4 || read_be32(in.p) != adler32(out, got)) return Inflated::Bad;
-    return Inflated::Whole;
+};
+
+const FixedCodes& fixed_codes() { // built once
+    static const FixedCodes codes;
+    return codes;
 }
+
+using Stop = std::function<bool()>;
+
+bool asked_to_stop(const Stop& stop) {
+    return stop && stop();
+}
+
+// A zlib stream (RFC 1950) read a piece at a time, at most `limit` bytes of it, keeping only deflate's window.
+class Inflater {
+public:
+    enum class State {
+        Running,
+        Whole,   // the stream ended, its checksum right
+        Surplus, // `limit` bytes are out and the stream holds more: the rest is not read
+        Bad,
+        Stopped,
+    };
+
+    Inflater(const IdatWalk& idat, u64 limit, const Stop& stop) : left_(limit), stop_(stop), buffer_(kBuffer) {
+        in_.idat = idat;
+        unsigned cmf = 0;
+        unsigned flags = 0;
+        // Deflate, a window of at most 32 KiB, the header's own check, no preset dictionary.
+        if (!in_.take(8, cmf) || !in_.take(8, flags) || (cmf & 15) != 8 || (cmf >> 4) > 7 ||
+            (cmf * 256 + flags) % 31 != 0 || (flags & 0x20) != 0) {
+            state_ = State::Bad;
+        }
+    }
+    Inflater(const Inflater&) = delete;
+    Inflater& operator=(const Inflater&) = delete;
+
+    State state() const { return state_; }
+
+    // The next `n` bytes, to `out` (null: passed over). False when the stream gives fewer; state() says why.
+    bool read(u8* out, std::size_t n) {
+        while (n > 0) {
+            if (read_ == pos_) {
+                if (state_ != State::Running) return false;
+                produce();
+                continue;
+            }
+            const std::size_t part = std::min(n, pos_ - read_);
+            if (out != nullptr) {
+                std::memcpy(out, buffer_.data() + read_, part);
+                out += part;
+            }
+            read_ += part;
+            n -= part;
+        }
+        return true;
+    }
+
+    // Once `limit` bytes are read: whether the stream ends there, and well, or holds more.
+    State finish() {
+        while (state_ == State::Running) produce();
+        return state_;
+    }
+
+private:
+    static constexpr std::size_t kWindow = 32768;
+    static constexpr std::size_t kMaxMatch = 258;
+    static constexpr std::size_t kBuffer = 4 * kWindow;
+    // Blocks that give nothing cost time and no bytes of picture. An encoder that flushes writes one or two after
+    // some output; more than that, past a first thousand, is no encoder's.
+    static constexpr u64 kEmptyBlocks = 1024;
+
+    enum class Phase { Header, Stored, Codes };
+
+    u64 total() const { return gone_ + pos_; }
+
+    // Makes more bytes: until the buffer is nearly full or the state changes. All made before have been read.
+    void produce() {
+        if (asked_to_stop(stop_)) {
+            state_ = State::Stopped;
+            return;
+        }
+        if (pos_ > kWindow) {
+            const std::size_t old = pos_ - kWindow;
+            std::memmove(buffer_.data(), buffer_.data() + old, kWindow);
+            gone_ += old;
+            pos_ = read_ = kWindow;
+        }
+        const std::size_t from = pos_;
+        cap_ = left_ > kBuffer ? kBuffer * 2 : pos_ + static_cast<std::size_t>(left_);
+        while (state_ == State::Running && pos_ + kMaxMatch <= kBuffer) {
+            switch (phase_) {
+            case Phase::Header:
+                if (last_ != 0) {
+                    sum(from);
+                    state_ = trailer() ? State::Whole : State::Bad;
+                    return;
+                }
+                if (asked_to_stop(stop_)) {
+                    state_ = State::Stopped;
+                } else if (!header()) {
+                    state_ = State::Bad;
+                }
+                block_start_ = total();
+                break;
+            case Phase::Stored: stored(); break;
+            case Phase::Codes: codes(); break;
+            }
+        }
+        sum(from);
+    }
+
+    void sum(std::size_t from) {
+        adler_ = adler32(buffer_.data() + from, pos_ - from, adler_);
+        left_ -= pos_ - from;
+    }
+
+    bool trailer() {
+        in_.to_byte();
+        u32 want = 0;
+        for (int i = 0; i < 4; ++i) {
+            unsigned v = 0;
+            if (!in_.take(8, v)) return false;
+            want = (want << 8) | v;
+        }
+        return want == adler_;
+    }
+
+    bool header() {
+        unsigned type = 0;
+        if (!in_.take(1, last_) || !in_.take(2, type)) return false;
+        if (type == 0) {
+            in_.to_byte();
+            unsigned len = 0;
+            unsigned inverse = 0;
+            if (!in_.take(16, len) || !in_.take(16, inverse) || (len ^ inverse) != 0xffff) return false;
+            stored_left_ = len;
+            phase_ = Phase::Stored;
+            return true;
+        }
+        phase_ = Phase::Codes;
+        if (type == 1) {
+            literals_ = &fixed_codes().literals;
+            distances_ = &fixed_codes().distances;
+            return true;
+        }
+        literals_ = &own_literals_;
+        distances_ = &own_distances_;
+        return type == 2 && read_dynamic_codes(in_, own_literals_, own_distances_);
+    }
+
+    void end_block() {
+        phase_ = Phase::Header;
+        if (total() == block_start_ && ++empty_ > kEmptyBlocks + 2 * total()) state_ = State::Bad;
+    }
+
+    void stored() {
+        const std::size_t n = std::min({stored_left_, kBuffer - pos_, cap_ - pos_});
+        if (!in_.copy(buffer_.data() + pos_, n)) {
+            state_ = State::Bad;
+            return;
+        }
+        pos_ += n;
+        stored_left_ -= n;
+        if (stored_left_ == 0) {
+            end_block();
+        } else if (pos_ == cap_) {
+            state_ = State::Surplus;
+        }
+    }
+
+    void codes() {
+        // Copies, which the bytes written cannot alias.
+        BitReader in = in_;
+        std::size_t pos = pos_;
+        const State state = codes(in, *literals_, *distances_, buffer_.data(), pos);
+        in_ = in;
+        pos_ = pos;
+        state_ = state;
+        if (state == State::Whole) {
+            state_ = State::Running;
+            end_block();
+        }
+    }
+
+    // Whole: the block's end. Running: the buffer is nearly full.
+    State codes(BitReader& in, const Decoder& literals, const Decoder& distances, u8* out, std::size_t& pos) const {
+        const std::size_t cap = cap_;
+        while (pos + kMaxMatch <= kBuffer) {
+            if (in.count < 48) in.refill(); // one length and distance with their extra bits: 15 + 5 + 15 + 13
+            const int symbol = literals.decode(in);
+            if (symbol < 0) return State::Bad;
+            if (symbol < 256) {
+                if (pos == cap) return State::Surplus;
+                out[pos++] = static_cast<u8>(symbol);
+                continue;
+            }
+            if (symbol == static_cast<int>(kEndOfBlock)) return State::Whole;
+            const std::size_t l = static_cast<std::size_t>(symbol) - 257;
+            if (l >= kLenBase.size()) return State::Bad;
+            unsigned extra = 0;
+            if (!in.take(kLenExtra[l], extra)) return State::Bad;
+            std::size_t len = std::size_t{kLenBase[l]} + extra;
+            const int d = distances.decode(in);
+            if (d < 0 || static_cast<std::size_t>(d) >= kDistBase.size()) return State::Bad;
+            if (!in.take(kDistExtra[static_cast<std::size_t>(d)], extra)) return State::Bad;
+            const std::size_t dist = std::size_t{kDistBase[static_cast<std::size_t>(d)]} + extra;
+            if (dist > pos) return State::Bad; // the buffer holds the whole window, or all there has been
+            const bool surplus = len > cap - pos;
+            if (surplus) len = cap - pos;
+            u8* to = out + pos;
+            const u8* from = to - dist;
+            if (dist >= len) {
+                if (len > 0) std::memcpy(to, from, len);
+            } else if (dist == 1) {
+                std::memset(to, *from, len);
+            } else {
+                for (std::size_t i = 0; i < len; ++i) to[i] = from[i];
+            }
+            pos += len;
+            if (surplus) return State::Surplus;
+        }
+        return State::Running;
+    }
+
+    State state_ = State::Running;
+    Phase phase_ = Phase::Header;
+    BitReader in_;
+    u64 left_;             // of `limit`, before this piece
+    std::size_t cap_ = 0;  // where in the buffer `limit` is, or further than this piece goes
+    const Stop& stop_;
+    std::vector<u8> buffer_;
+    std::size_t pos_ = 0;  // made up to here,
+    std::size_t read_ = 0; // and read up to here
+    u64 gone_ = 0;         // bytes made that are no longer in the buffer
+    u32 adler_ = 1;
+    unsigned last_ = 0;
+    std::size_t stored_left_ = 0;
+    u64 block_start_ = 0;
+    u64 empty_ = 0;
+    const Decoder* literals_ = nullptr;
+    const Decoder* distances_ = nullptr;
+    Decoder own_literals_;
+    Decoder own_distances_;
+};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The PNG's rows and pixels.
@@ -438,14 +642,26 @@ bool depth_allowed(unsigned colour, unsigned depth) {
     return (colour == 0 || colour == 3) && (depth == 1 || depth == 2 || depth == 4);
 }
 
-Status decode(const u8* data, std::size_t size, Rgba& out, u64 max_pixels) {
+// What the chunks say, checked.
+struct Layout {
+    Header header;
+    Pixels convert;
+    IdatWalk idat;
+    unsigned bits = 0; // a pixel
+    const Pass* passes = nullptr;
+    std::size_t pass_count = 0;
+
+    std::size_t stride(u64 pixels) const { return static_cast<std::size_t>((pixels * bits + 7) / 8); }
+};
+
+Status read_layout(const u8* data, std::size_t size, u64 max_pixels, Layout& out) {
     if (data == nullptr || size < 8 || std::memcmp(data, kSignature.data(), 8) != 0) return Status::refused("not a PNG");
     Header h;
     bool header = false;
     bool has_palette = false;
     Body palette;
     Body trns;
-    std::vector<u8> idat; // never more than the file
+    u64 idat = 0;
     std::size_t at = 8;
     while (size - at >= 8) {
         const std::size_t length = read_be32(data + at);
@@ -468,7 +684,7 @@ Status decode(const u8* data, std::size_t size, Rgba& out, u64 max_pixels) {
         } else if (is("tRNS")) {
             trns = body;
         } else if (is("IDAT")) {
-            idat.insert(idat.end(), body.p, body.p + length);
+            idat += length;
         } else if (is("IEND")) {
             break;
         }
@@ -491,29 +707,21 @@ Status decode(const u8* data, std::size_t size, Rgba& out, u64 max_pixels) {
     if (h.colour == 3 && !has_palette) return Status::refused("no palette");
     if (h.interlace > 1) return Status::refused("interlace method " + std::to_string(h.interlace));
 
-    const unsigned bits = channels * h.depth;
-    const std::size_t bpp = std::max(1u, bits / 8);
-    const Pass* passes = h.interlace == 1 ? kAdam7.data() : kPlain.data();
-    const std::size_t pass_count = h.interlace == 1 ? kAdam7.size() : kPlain.size();
-    const auto stride_of = [&](u64 pixels_wide) { return static_cast<std::size_t>((pixels_wide * bits + 7) / 8); };
-    std::size_t need = 0;
-    for (std::size_t i = 0; i < pass_count; ++i) {
-        const u64 pw = steps(h.width, passes[i].x0, passes[i].dx);
-        const u64 ph = steps(h.height, passes[i].y0, passes[i].dy);
-        if (pw > 0) need += static_cast<std::size_t>(ph) * (stride_of(pw) + 1);
+    out.header = h;
+    out.idat = IdatWalk{data, 8, at};
+    out.bits = channels * h.depth;
+    out.passes = h.interlace == 1 ? kAdam7.data() : kPlain.data();
+    out.pass_count = h.interlace == 1 ? kAdam7.size() : kPlain.size();
+    u64 need = 0;
+    for (std::size_t i = 0; i < out.pass_count; ++i) {
+        const Pass& pass = out.passes[i];
+        const u64 pw = steps(h.width, pass.x0, pass.dx);
+        if (pw > 0) need += steps(h.height, pass.y0, pass.dy) * (out.stride(pw) + 1);
     }
-    if (idat.size() < 2) return Status::refused("its pixels do not inflate");
-    if (need / kMaxInflateRatio > idat.size()) return Status::refused("its pixels end early");
+    if (idat < 2) return Status::refused("its pixels do not inflate");
+    if (need / kMaxInflateRatio > idat) return Status::refused("its pixels end early");
 
-    std::vector<u8> raw(need);
-    std::size_t got = 0;
-    if (inflate_zlib(idat.data(), idat.size(), raw.data(), need, got) == Inflated::Bad) {
-        return Status::refused("its pixels do not inflate");
-    }
-    if (got < need) return Status::refused("its pixels end early");
-    std::vector<u8>().swap(idat);
-
-    Pixels convert;
+    Pixels& convert = out.convert;
     convert.depth = h.depth;
     convert.colour = h.colour;
     convert.channels = channels;
@@ -527,33 +735,244 @@ Status decode(const u8* data, std::size_t size, Rgba& out, u64 max_pixels) {
         convert.keyed = true;
         for (std::size_t c = 0; c < channels; ++c) convert.key[c] = (unsigned{trns.p[c * 2]} << 8) | trns.p[c * 2 + 1];
     }
+    return Status::ok();
+}
 
-    Rgba image;
-    image.width = h.width;
-    image.height = h.height;
-    image.data.resize(static_cast<std::size_t>(pixels) * 4);
-    const std::vector<u8> zeros(stride_of(h.width));
-    u8* row = raw.data();
-    for (std::size_t i = 0; i < pass_count; ++i) {
-        const Pass& pass = passes[i];
-        const std::size_t pw = static_cast<std::size_t>(steps(h.width, pass.x0, pass.dx));
-        const std::size_t ph = static_cast<std::size_t>(steps(h.height, pass.y0, pass.dy));
-        if (pw == 0 || ph == 0) continue;
-        const std::size_t stride = stride_of(pw);
-        const u8* up = zeros.data();
-        for (std::size_t y = 0; y < ph; ++y) {
-            const unsigned filter = *row++;
-            if (!unfilter(filter, row, up, stride, bpp)) {
-                return Status::refused("a row filter the standard does not have");
-            }
-            const std::size_t first = ((pass.y0 + y * pass.dy) * h.width + pass.x0) * 4;
-            convert.write(row, pw, image.data.data() + first, std::size_t{pass.dx} * 4);
-            up = row;
-            row += stride;
+// The picture's rows as RGBA from the top, two raw rows and deflate's window in memory.
+//
+// Adam7 stores seven smaller pictures one after another, and a row needs up to four of them. Each has an Inflater of
+// its own that passes over what comes before it: seven windows in place of the whole picture, and about twice the
+// inflating, for the pictures before each are together about as long as the whole.
+class Rows {
+public:
+    Rows(const Layout& layout, const Stop& stop) : layout_(layout), stop_(stop) {
+        const Header& h = layout.header;
+        u64 at = 0;
+        for (std::size_t i = 0; i < layout.pass_count; ++i) {
+            const Pass& pass = layout.passes[i];
+            const u64 pw = steps(h.width, pass.x0, pass.dx);
+            const u64 ph = steps(h.height, pass.y0, pass.dy);
+            if (pw == 0 || ph == 0) continue;
+            Part& part = parts_[i];
+            part.width = static_cast<std::size_t>(pw);
+            part.skip = static_cast<std::size_t>(at);
+            const std::size_t stride = layout.stride(pw);
+            at += ph * (stride + 1);
+            part.row.resize(stride);
+            part.up.resize(stride);
+            part.in.emplace(layout.idat, at, stop);
+            last_ = &part;
         }
     }
-    out = std::move(image);
-    return Status::ok();
+    Rows(const Rows&) = delete;
+    Rows& operator=(const Rows&) = delete;
+
+    // The next row, width * 4 bytes at `out`. Not after the last.
+    Status next(u8* out) {
+        if (asked_to_stop(stop_)) return Status::refused("stopped");
+        for (std::size_t i = 0; i < layout_.pass_count; ++i) {
+            const Pass& pass = layout_.passes[i];
+            Part& part = parts_[i];
+            if (part.width == 0 || y_ < pass.y0 || (y_ - pass.y0) % pass.dy != 0) continue;
+            u8 filter = 0;
+            if (!part.in->read(nullptr, part.skip) || !part.in->read(&filter, 1) ||
+                !part.in->read(part.row.data(), part.row.size())) {
+                return why(part.in->state());
+            }
+            part.skip = 0;
+            // Told at the end, for a stream that is itself damaged says so first.
+            if (bad_filter_ || !unfilter(filter, part.row.data(), part.up.data(), part.row.size(),
+                                         std::max<std::size_t>(1, layout_.bits / 8))) {
+                bad_filter_ = true;
+                continue;
+            }
+            layout_.convert.write(part.row.data(), part.width, out + std::size_t{pass.x0} * 4, std::size_t{pass.dx} * 4);
+            part.row.swap(part.up);
+        }
+        ++y_;
+        return Status::ok();
+    }
+
+    // After the last row: whether all of it was sound.
+    Status finish() {
+        const Inflater::State end = last_->in->finish();
+        if (end == Inflater::State::Bad || end == Inflater::State::Stopped) return why(end);
+        if (bad_filter_) return Status::refused("a row filter the standard does not have");
+        return Status::ok();
+    }
+
+private:
+    struct Part {
+        std::size_t width = 0;
+        std::size_t skip = 0; // bytes of the pictures before it, not passed over yet
+        std::vector<u8> row;
+        std::vector<u8> up;
+        std::optional<Inflater> in;
+    };
+
+    static Status why(Inflater::State state) {
+        if (state == Inflater::State::Stopped) return Status::refused("stopped");
+        return Status::refused(state == Inflater::State::Bad ? "its pixels do not inflate" : "its pixels end early");
+    }
+
+    const Layout& layout_;
+    const Stop& stop_;
+    std::array<Part, 7> parts_;
+    Part* last_ = nullptr;
+    u32 y_ = 0;
+    bool bad_filter_ = false;
+};
+
+Status decode(const u8* data, std::size_t size, Rgba& out, u64 max_pixels, const Stop& stop) {
+    Layout layout;
+    Status s = read_layout(data, size, max_pixels, layout);
+    if (!s.is_ok()) return s;
+    Rows rows(layout, stop);
+    Rgba image;
+    image.width = layout.header.width;
+    image.height = layout.header.height;
+    const std::size_t stride = std::size_t{image.width} * 4;
+    image.data.resize(stride * image.height);
+    for (u32 y = 0; y < image.height; ++y) {
+        s = rows.next(image.data.data() + y * stride);
+        if (!s.is_ok()) return s;
+    }
+    s = rows.finish();
+    if (s.is_ok()) out = std::move(image);
+    return s;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Scaling.
+
+// `source` scaled into `out`, whose size is set: v1's scaleDown, in v1's order, so in its very numbers. row(y) gives
+// a source row or null, to give up. For a smaller picture the rows are asked for in order, but for one step back
+// where a pixel's edge is on a row's and the two sums of it differ in the last bit.
+template <class Row>
+bool scale_rows(u32 source_width, u32 source_height, Rgba& out, const Row& row) {
+    const u32 width = out.width;
+    const u32 height = out.height;
+    out.data.resize(std::size_t{width} * height * 4);
+    const double sx = static_cast<double>(source_width) / width;
+    const double sy = static_cast<double>(source_height) / height;
+
+    // The source columns each output column covers, and how much of each: the same for every row.
+    struct Span {
+        std::size_t first, count, weights;
+    };
+    std::vector<Span> spans(width);
+    std::vector<double> weights;
+    weights.reserve(std::size_t{source_width} + 2 * std::size_t{width});
+    for (u32 ox = 0; ox < width; ++ox) {
+        const double left = ox * sx;
+        const double right = left + sx;
+        const std::size_t end = std::min<std::size_t>(source_width, static_cast<std::size_t>(std::ceil(right)));
+        Span span{0, 0, weights.size()};
+        for (std::size_t x = static_cast<std::size_t>(left); x < end; ++x) {
+            const double at = static_cast<double>(x);
+            const double w = std::min(right, at + 1) - std::max(left, at);
+            if (w <= 0) continue;
+            if (span.count++ == 0) span.first = x;
+            weights.push_back(w);
+        }
+        spans[ox] = span;
+    }
+
+    struct Sum {
+        double r, g, b, a, weight;
+    };
+    std::vector<Sum> sums(width);
+    const auto byte = [](double v) { return static_cast<u8>(std::min(255L, std::lround(v))); };
+    for (u32 oy = 0; oy < height; ++oy) {
+        std::fill(sums.begin(), sums.end(), Sum{0, 0, 0, 0, 0});
+        const double top = oy * sy;
+        const double bottom = top + sy;
+        const std::size_t end = std::min<std::size_t>(source_height, static_cast<std::size_t>(std::ceil(bottom)));
+        for (std::size_t y = static_cast<std::size_t>(top); y < end; ++y) {
+            const double at = static_cast<double>(y);
+            const double wy = std::min(bottom, at + 1) - std::max(top, at);
+            if (wy <= 0) continue;
+            const u8* from = row(y);
+            if (from == nullptr) return false;
+            for (u32 ox = 0; ox < width; ++ox) {
+                const Span& span = spans[ox];
+                const u8* p = from + span.first * 4;
+                const double* wx = weights.data() + span.weights;
+                Sum s = sums[ox];
+                for (std::size_t i = 0; i < span.count; ++i, p += 4) {
+                    const double w = wy * wx[i];
+                    const double a = p[3] * w;
+                    s.r += p[0] * a;
+                    s.g += p[1] * a;
+                    s.b += p[2] * a;
+                    s.a += a;
+                    s.weight += w;
+                }
+                sums[ox] = s;
+            }
+        }
+        u8* o = out.data.data() + std::size_t{oy} * width * 4;
+        for (u32 ox = 0; ox < width; ++ox, o += 4) {
+            const Sum& s = sums[ox];
+            if (s.a <= 0) continue; // clear: all four stay 0
+            o[0] = byte(s.r / s.a);
+            o[1] = byte(s.g / s.a);
+            o[2] = byte(s.b / s.a);
+            o[3] = byte(s.a / s.weight);
+        }
+    }
+    return true;
+}
+
+// v1's fitted (images.ts): the longer side `side` at most, the ratio kept, no side under one pixel.
+u32 fitted(u32 length, u32 longer, u32 side) {
+    const double k = std::min(1.0, static_cast<double>(side) / longer);
+    return static_cast<u32>(std::max(1LL, std::llround(length * k)));
+}
+
+constexpr u32 kMaxScaledSide = 1000000;
+
+Status decode_scaled(const u8* data, std::size_t size, u32 side, Rgba& out, const Stop& stop, u64 max_pixels) {
+    Layout layout;
+    Status s = read_layout(data, size, max_pixels, layout);
+    if (!s.is_ok()) return s;
+    const u32 width = layout.header.width;
+    const u32 height = layout.header.height;
+    const u32 longer = std::max(width, height);
+    if (longer > kMaxScaledSide) {
+        return Status::refused(std::to_string(width) + " x " + std::to_string(height) + " pixels has a side past the " +
+                               std::to_string(kMaxScaledSide) + " scaled here");
+    }
+    Rgba image;
+    image.width = fitted(width, longer, side);
+    image.height = fitted(height, longer, side);
+    Rows rows(layout, stop);
+    std::array<std::vector<u8>, 2> kept; // the last two rows, by y % 2
+    for (std::vector<u8>& k : kept) k.resize(std::size_t{width} * 4);
+    std::size_t made = 0;
+    const auto row = [&](std::size_t y) -> const u8* {
+        for (; made <= y; ++made) {
+            s = rows.next(kept[made % 2].data());
+            if (!s.is_ok()) return nullptr;
+        }
+        return kept[y % 2].data();
+    };
+    if (!scale_rows(width, height, image, row) || row(height - 1) == nullptr) return s;
+    s = rows.finish();
+    if (s.is_ok()) out = std::move(image);
+    return s;
+}
+
+// `f`'s answer, or that memory ran out.
+template <class F>
+Status without_throwing(const F& f) {
+    try {
+        return f();
+    } catch (const std::bad_alloc&) {
+        return Status::failed("no memory for its pixels");
+    } catch (const std::length_error&) {
+        return Status::failed("no memory for its pixels");
+    }
 }
 
 bool well_formed(const Rgba& image) {
@@ -662,13 +1081,14 @@ struct Codes {
 
 class Deflater {
 public:
-    // Appends `n` bytes of `data` (n > 0) to `out` as a zlib stream.
-    static void zlib(const u8* data, std::size_t n, std::vector<u8>& out) {
+    // Appends `n` bytes of `data` (n > 0) to `out` as a zlib stream. False: stopped.
+    static bool zlib(const u8* data, std::size_t n, std::vector<u8>& out, const Stop& stop) {
         out.push_back(0x78);
         out.push_back(0x9c);
-        Deflater(data, n, out).run();
+        if (!Deflater(data, n, out).run(stop)) return false;
         const u32 sum = adler32(data, n);
         for (int shift = 24; shift >= 0; shift -= 8) out.push_back(static_cast<u8>(sum >> shift));
+        return true;
     }
 
 private:
@@ -758,12 +1178,17 @@ private:
         if (tokens_.size() == kBlockTokens && done_ < n_) end_block(false);
     }
 
-    void run() {
+    bool run(const Stop& stop) {
         std::size_t pos = 0;
         bool waiting = false; // the byte before pos is not written yet: a match there may give way to a longer one here
         std::size_t waiting_len = 0;
         std::size_t waiting_distance = 0;
+        std::size_t ask = 0;
         while (pos < n_) {
+            if (pos >= ask) {
+                if (asked_to_stop(stop)) return false;
+                ask = pos + kWindow;
+            }
             std::size_t len = 0;
             std::size_t distance = 0;
             if (n_ - pos >= kMinMatch) {
@@ -791,6 +1216,7 @@ private:
         }
         if (waiting) token(0, data_[n_ - 1], 1);
         end_block(true);
+        return true;
     }
 
     template <std::size_t L, std::size_t D>
@@ -971,14 +1397,14 @@ u64 filter_row(int f, const u8* row, const u8* up, std::size_t stride, std::size
 
 } // namespace
 
-Status decode_png(const std::uint8_t* data, std::size_t size, Rgba& out, std::uint64_t max_pixels) {
-    try {
-        return decode(data, size, out, max_pixels);
-    } catch (const std::bad_alloc&) {
-        return Status::failed("no memory for its pixels");
-    } catch (const std::length_error&) {
-        return Status::failed("no memory for its pixels");
-    }
+Status decode_png(const std::uint8_t* data, std::size_t size, Rgba& out, std::uint64_t max_pixels,
+                  const std::function<bool()>& stop) {
+    return without_throwing([&] { return decode(data, size, out, max_pixels, stop); });
+}
+
+Status decode_png_scaled(const std::uint8_t* data, std::size_t size, std::uint32_t side, Rgba& out,
+                         const std::function<bool()>& stop, std::uint64_t max_pixels) {
+    return without_throwing([&] { return decode_scaled(data, size, side, out, stop, max_pixels); });
 }
 
 Rgba scale_down(const Rgba& image, std::uint32_t width, std::uint32_t height) {
@@ -986,78 +1412,11 @@ Rgba scale_down(const Rgba& image, std::uint32_t width, std::uint32_t height) {
     if (!well_formed(image) || width == 0 || height == 0) return out;
     out.width = width;
     out.height = height;
-    out.data.resize(std::size_t{width} * height * 4);
-    const double sx = static_cast<double>(image.width) / width;
-    const double sy = static_cast<double>(image.height) / height;
-
-    // The source columns each output column covers, and how much of each: the same for every row.
-    struct Span {
-        std::size_t first, count, weights;
-    };
-    std::vector<Span> spans(width);
-    std::vector<double> weights;
-    weights.reserve(std::size_t{image.width} + 2 * std::size_t{width});
-    for (u32 ox = 0; ox < width; ++ox) {
-        const double left = ox * sx;
-        const double right = left + sx;
-        const std::size_t end = std::min<std::size_t>(image.width, static_cast<std::size_t>(std::ceil(right)));
-        Span span{0, 0, weights.size()};
-        for (std::size_t x = static_cast<std::size_t>(left); x < end; ++x) {
-            const double at = static_cast<double>(x);
-            const double w = std::min(right, at + 1) - std::max(left, at);
-            if (w <= 0) continue;
-            if (span.count++ == 0) span.first = x;
-            weights.push_back(w);
-        }
-        spans[ox] = span;
-    }
-
-    struct Sum {
-        double r, g, b, a, weight;
-    };
-    std::vector<Sum> sums(width);
-    const auto byte = [](double v) { return static_cast<u8>(std::min(255L, std::lround(v))); };
-    for (u32 oy = 0; oy < height; ++oy) {
-        std::fill(sums.begin(), sums.end(), Sum{0, 0, 0, 0, 0});
-        const double top = oy * sy;
-        const double bottom = top + sy;
-        const std::size_t end = std::min<std::size_t>(image.height, static_cast<std::size_t>(std::ceil(bottom)));
-        for (std::size_t y = static_cast<std::size_t>(top); y < end; ++y) {
-            const double at = static_cast<double>(y);
-            const double wy = std::min(bottom, at + 1) - std::max(top, at);
-            if (wy <= 0) continue;
-            const u8* row = image.data.data() + y * image.width * 4;
-            for (u32 ox = 0; ox < width; ++ox) {
-                const Span& span = spans[ox];
-                const u8* p = row + span.first * 4;
-                const double* wx = weights.data() + span.weights;
-                Sum s = sums[ox];
-                for (std::size_t i = 0; i < span.count; ++i, p += 4) {
-                    const double w = wy * wx[i];
-                    const double a = p[3] * w;
-                    s.r += p[0] * a;
-                    s.g += p[1] * a;
-                    s.b += p[2] * a;
-                    s.a += a;
-                    s.weight += w;
-                }
-                sums[ox] = s;
-            }
-        }
-        u8* o = out.data.data() + std::size_t{oy} * width * 4;
-        for (u32 ox = 0; ox < width; ++ox, o += 4) {
-            const Sum& s = sums[ox];
-            if (s.a <= 0) continue; // clear: all four stay 0
-            o[0] = byte(s.r / s.a);
-            o[1] = byte(s.g / s.a);
-            o[2] = byte(s.b / s.a);
-            o[3] = byte(s.a / s.weight);
-        }
-    }
+    scale_rows(image.width, image.height, out, [&](std::size_t y) { return image.data.data() + y * image.width * 4; });
     return out;
 }
 
-std::vector<std::uint8_t> encode_png(const Rgba& image) {
+std::vector<std::uint8_t> encode_png(const Rgba& image, const std::function<bool()>& stop) {
     std::vector<u8> out;
     constexpr u32 kMaxSide = 0x7fffffff;
     if (!well_formed(image) || image.width > kMaxSide || image.height > kMaxSide) return out;
@@ -1075,6 +1434,7 @@ std::vector<std::uint8_t> encode_png(const Rgba& image) {
     std::vector<u8> best(stride);
     const u8* p = image.data.data();
     for (u32 y = 0; y < image.height; ++y) {
+        if (asked_to_stop(stop)) return out;
         for (std::size_t o = 0; o < stride; o += bpp, p += 4) std::memcpy(row.data() + o, p, bpp);
         int best_filter = 0;
         u64 best_sum = std::numeric_limits<u64>::max();
@@ -1091,7 +1451,7 @@ std::vector<std::uint8_t> encode_png(const Rgba& image) {
         up.swap(row);
     }
     std::vector<u8> pixels;
-    Deflater::zlib(filtered.data(), filtered.size(), pixels);
+    if (!Deflater::zlib(filtered.data(), filtered.size(), pixels, stop)) return out;
 
     out.insert(out.end(), kSignature.begin(), kSignature.end());
     std::vector<u8> header;
