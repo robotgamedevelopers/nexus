@@ -1986,6 +1986,7 @@ Status UnifiedServerEngine::open_components(
             }
             if (drivers_) {
                 std::vector<std::string> own;
+                std::vector<std::string> own_work;
                 for (const std::string& sid : drivers_->session_ids()) {
                     const auto* snap = drivers_->session(sid);
                     if (snap == nullptr || snap->config.ai_name != seat_name) continue;
@@ -1993,17 +1994,20 @@ Status UnifiedServerEngine::open_components(
                          {snap->config.project_dir, snap->config.memory_dir, snap->config.account_home}) {
                         if (!d.empty()) own.push_back(d);
                     }
+                    if (!snap->config.project_dir.empty()) own_work.push_back(snap->config.project_dir);
                 }
                 for (const std::string& sid : drivers_->session_ids()) {
                     const auto* snap = drivers_->session(sid);
                     if (snap == nullptr || snap->config.ai_name.empty() || snap->config.ai_name == seat_name) {
                         continue;
                     }
-                    // A work directory that is this seat's too, or holds one of its own, is where the person's config
-                    // put them (two AIs on one project; the admin working above everyone): this seat keeps what is its
-                    // own there, as in v1. The seat whose directory holds another's is the one refused.
+                    // Another AI's work directory that is this seat's work directory too, or holds it, is where the
+                    // person's config put them (two AIs on one project): this seat keeps its own there, as in v1. The
+                    // admin, unwalled, may work above anything of this seat's. The walled seat whose directory holds
+                    // another's is the one refused.
                     const std::string& theirs = snap->config.project_dir;
-                    const bool holds_own = std::any_of(own.begin(), own.end(), [&theirs](const std::string& d) {
+                    const auto& mine = seat_is_admin(snap->config.ai_name) ? own : own_work;
+                    const bool holds_own = std::any_of(mine.begin(), mine.end(), [&theirs](const std::string& d) {
                         return PlatformWallEnforcer::directory_holds(theirs, d);
                     });
                     if (!holds_own) push_if_abs(theirs);
