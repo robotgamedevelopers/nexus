@@ -396,7 +396,7 @@ void enter_signs_in(const std::string& repo_root, const std::string& provider) {
         server.close();
         return;
     }
-    hub.sign_in_enrolled("acct-alpha", provider, started[1]);
+    hub.report_signed_in("acct-alpha", true);
     require(desktop.pump_until([&] { return !heard.empty() && heard.back() == window::sound_event::kAccountSignedIn; }), "the ready sound");
     require(desktop.pump_until([&] { return !desktop.window().sign_in_takes_send(); }), "Enter is the prompt's again");
     server.close();
