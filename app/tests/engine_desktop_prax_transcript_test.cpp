@@ -8,6 +8,7 @@
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_facts_reader.h"
 #include "app/engine/window_state.h"
+#include "app/sync/session_info.h"
 #include "app/window_prax/prax_painter.h"
 
 #include <chrono>
@@ -89,6 +90,11 @@ void test_conversation(const char* repo_root) {
     const auto state_now = [&] {
         return engine::window_state_json(engine::WindowStateInput{desktop.shell(), desktop.window_sync(), kW, kH});
     };
+    const auto said_state = [&] {   // the state's prompt section, as the window's own frame has it
+        engine::WindowStateInput in{desktop.shell(), desktop.window_sync(), kW, kH};
+        in.sending = desktop.window().shown_sending();
+        return engine::window_sections::prompt(in);
+    };
     const std::string state_before = state_now();
     engine::WindowFactsReader facts;
     const auto sealed = [&] {
@@ -148,6 +154,72 @@ void test_conversation(const char* repo_root) {
     layer(R"({"transcript_style":{"scanner_ink":"#ff00ff","idle_animations":false}})");
     require(magenta() > none + 100, ("the working light is in the page: " + std::to_string(none) + " then " +
                                      std::to_string(magenta())).c_str());
+    layer("{}");
+    // Its goal stands over the conversation while the server's record of it does, and goes with it.
+    const auto goal = [&](const std::string& text) {
+        auto tx = server.store().begin();
+        const auto key = std::to_string(alpha.session_id);
+        const bool written =
+            text.empty() ? tx->erase(sync::kKindSessionGoal, key).is_ok()
+                         : tx->put(sync::kKindSessionGoal, key, sync::encode_session_goal_record({alpha.session_id, text})).is_ok();
+        require(written && tx->commit().is_ok(), "write the goal's record");
+        desktop.pump(2);
+        draw();
+    };
+    layer(R"({"transcript_style":{"goal_fill":"#0a5a0a"}})");
+    require(near(0x0a, 0x5a, 0x0a) == 0, "no goal, nothing over the conversation");
+    goal("Keep the build green");
+    require(near(0x0a, 0x5a, 0x0a) > 2000, ("a goal is over the conversation: " + state_now()).c_str());
+    goal("");
+    require(near(0x0a, 0x5a, 0x0a) == 0, "and gone with its record");
+
+    // What the person says while the AI works is in the conversation from the press: held, on its way, waiting on the
+    // server, and then an entry, and in no frame between is it gone.
+    layer(R"({"transcript_style":{"fill":"#0a0a5a"}})");
+    const auto bubbles = [&] { return near(0x0a, 0x0a, 0x5a); };
+    require(bubbles() < 35000, ("the messages there are small: " + std::to_string(bubbles())).c_str());
+    const auto frame = [&] {   // the window's next frame, and nothing heard from the server before it
+        require(desktop.window()
+                    .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1000, kW, kH, rgba,
+                                         1.0f, nullptr, true)
+                    .ok(),
+                "render a frame");
+    };
+    const auto stands = [&](const std::string& when) {
+        if (bubbles() > 40000) return;
+        throw std::runtime_error("the message shows " + when + ": " + std::to_string(bubbles()) + " px, from " + said_state());
+    };
+    std::string long_words = "Look at this";
+    for (int i = 0; i < 12; ++i) long_words += " and then at the next one";
+    nexus::core::interface::Input words, enter;
+    words.kind = nexus::core::interface::InputKind::text;
+    words.text = long_words;
+    enter.kind = nexus::core::interface::InputKind::key_down;
+    enter.key_sym = 13;
+    desktop.window().route_input(words);
+    desktop.window().route_input(enter);
+    frame();
+    require(said_state().find("\"held\":\"Look at this") != std::string::npos, ("Enter holds it: " + said_state()).c_str());
+    stands("held, on the frame after Enter");
+    desktop.window().route_input(enter);
+    frame();
+    require(said_state().find("\"sending\":[\"Look at this") != std::string::npos, ("Enter sends it: " + said_state()).c_str());
+    stands("on its way, on the frame after Enter");
+    const auto is_entry = [&] {
+        const auto* seen = desktop.transcript(alpha.session_id);
+        if (seen == nullptr) return false;
+        for (const auto& e : seen->committed_entries())
+            if (e.text == long_words) return true;
+        return false;
+    };
+    for (int round = 0; round < 48 && !(is_entry() && said_state().find("[\"Look at this") == std::string::npos); ++round) {
+        require(desktop.window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+        desktop.pump(1);
+        frame();
+        stands("in round " + std::to_string(round));
+    }
+    require(is_entry() && said_state().find("Look at this") == std::string::npos,
+            ("it is an entry, and nothing else says it: " + said_state()).c_str());
     layer("{}");
     const auto file = game.path / "scripts" / "views" / "window_transcript.star";
     std::string source;

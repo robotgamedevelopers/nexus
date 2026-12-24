@@ -1,7 +1,6 @@
 #include "goal.h"
 
 #include "bubble.h"
-#include "kit_names.h"
 
 #include "pr/color_space.h"
 #include "pr/layout_query.h"
@@ -53,16 +52,15 @@ bool GoalBox::read(Reader& r, const JsonValue* node, const std::string& where) {
     if (node == nullptr) return true;
     if (node->as_object() == nullptr) return r.fail(where + " is not an object");
     Spec s;
-    std::optional<PrKitTextRole> role;
     std::optional<float> radius, padding, outline, top, rest, glow;
-    std::optional<double> wide, high, seconds, floor, dim, peak, strength;
+    std::optional<double> weight, wide, high, seconds, floor, dim, peak, strength;
     std::optional<PrColor> ink;
     std::optional<bool> still;
     std::optional<window::Motion> motion;
     const auto* lamp = Reader::field(*node, "lamp");
     if (lamp == nullptr || lamp->as_object() == nullptr) return r.fail(where + ".lamp is not an object");
     const std::string at = where + ".lamp";
-    if (!r.text(*node, "text", s.text, where) || !r.choice(*node, "role", kRoles, role, where) ||
+    if (!r.text(*node, "text", s.text, where) || !r.number(*node, "weight", 1, 1000, weight, where) ||
         !r.color(*node, "ink", s.ink, where) || !r.color(*node, "fill", s.fill, where) ||
         !r.length(*node, "radius", radius, where) || !r.length(*node, "padding", padding, where) ||
         !r.length(*node, "outline_width", outline, where) || !r.length(*node, "top", top, where) ||
@@ -76,7 +74,7 @@ bool GoalBox::read(Reader& r, const JsonValue* node, const std::string& where) {
         return false;
     }
     if (!ink || !seconds) return r.fail(at + " needs ink and seconds");
-    s.role = role.value_or(PrKitTextRole_Strong);
+    s.weight = static_cast<float>(weight.value_or(700.0));
     s.radius = radius.value_or(0.0f);
     s.padding = padding.value_or(0.0f);
     s.outline_width = outline.value_or(0.0f);
@@ -95,6 +93,25 @@ bool GoalBox::read(Reader& r, const JsonValue* node, const std::string& where) {
     s.lamp.glow_strength = strength.value_or(0.0);
     if (!s.text.empty()) next_ = std::move(s);
     return true;
+}
+
+PrTextFont* GoalBox::face(Frame& f) {
+    const PrTextFont* body = f.kit->fonts[PrKitTextRole_Body];
+    if (font_ && font_weight_ == spec_->weight && font_theme_ == f.theme) return font_.get();
+    if (body == nullptr) return nullptr;
+    PrFontStyle style = prTextFontStyle(body);
+    style.weight = spec_->weight;
+    PrTextFontDesc desc{};
+    desc.set = f.kit->theme.fonts;
+    desc.families = &f.kit->theme.ui;
+    desc.familyCount = 1;
+    desc.style = style;
+    desc.locale = prTextFontLocale(body);
+    font_.reset(prTextFontCreate(&desc));
+    font_weight_ = spec_->weight;
+    font_theme_ = f.theme;
+    fitted_.reset();
+    return font_.get();
 }
 
 // The goal whole when it wraps to at most `lines` lines, else the longest start of it that, ended with "…", does.
@@ -158,7 +175,8 @@ void GoalBox::declare(Frame& f, PrLayoutNode parent, PrLayoutNode area, bool flu
     const float edge = s.outline_width, inside = 2 * (edge + s.padding);
     const float max_width = extent.x * static_cast<float>(s.max_width), max_height = extent.y * static_cast<float>(s.max_height);
     const float line_height = f.kit->theme.types[PrKitTextRole_Body].lineHeight;
-    PrTextFont* font = f.kit->fonts[s.role];
+    PrTextFont* font = face(f);
+    if (font == nullptr) return;
     const int lines = std::max(1, static_cast<int>(std::floor((max_height - inside) / line_height)));
     const Fitted& fitted = fit(f, font, std::max(1.0f, max_width - inside), lines, line_height);
 
@@ -232,7 +250,7 @@ void GoalBox::declare(Frame& f, PrLayoutNode parent, PrLayoutNode area, bool flu
     untouched(hugged);
 
     PrKitTextStyle style{};
-    style.role = s.role;
+    style.role = PrKitTextRole_Body;
     style.wrap = PrKitWrap_Wrap;
     style.align = PrKitTextAlign_Center;
     style.preserve = true;

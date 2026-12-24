@@ -16,6 +16,7 @@
 #include <ctime>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace nexus::app::engine {
 
@@ -44,6 +45,8 @@ struct WindowStateInput {
     std::optional<WindowNotch> notch{};         // none: nothing covers the window
     const WindowSecrets* secrets = nullptr;   // null: no server, or a test without one
     std::string version{};                      // this nexus's own
+    std::string cut = {};                     // how much was cut from the shown draft, in the game's words
+    std::vector<std::string> sending = {};    // the shown session's messages on their way, oldest first
 };
 
 // Each returns one JSON object.
@@ -60,12 +63,12 @@ std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", 
                                                     // person moved a tab into another group
 std::string dashboard(const WindowStateInput& in);  // {"home", "reload"}: how often each was asked (app/window/dashboard_page.h)
 std::string text(const WindowStateInput& in);       // {"steps"}: the text scale the person chose, {} for none
-std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "credits":
+std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "goal", "credits":
                                                     // {"account", "resets"} while it is out of them}, {} for none
 // What the state cursor shows: the selected tab's session, {"session", "look": "none"|"grey"|"pulse"|"red"|"outline",
 // "agents", "nudges"}, and "others", every other session of the window's tabs, {"session", "look", "agents"}.
 std::string cursor(const WindowStateInput& in);
-std::string prompt(const WindowStateInput& in);     // {"empty", "held", "focused", "top"}
+std::string prompt(const WindowStateInput& in);     // {"empty", "focused", "held", "sending", "queued", "images"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ..., "sessions": [{"id", "name", "look", "shown"}]}: the selected AI tab's live
                                                     // sessions, newest first; look: "grey" | "pulse" | "red" | "outline"
 std::string modal(const WindowStateInput& in);      // {"open": "" | "help" | "secret" | "archive", "session": the archive question's}

@@ -594,11 +594,16 @@ public:
     void send_draft(bool after_files = false);
     void take_queue();
     void clear_prompt();
+    void clear_draft();
     void prompt_notice(const std::string& text);
+    void prompt_cut(const std::string& text);
+    // How much was cut from the shown draft, in the game's words, while it is as the cut left it.
+    [[nodiscard]] std::string shown_cut() const;
     // What this window sent and the state heard does not show yet.
     const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
     // The session's sending bubbles, oldest first, the one whose files are still going last.
     [[nodiscard]] std::vector<std::string> sending_bubbles(std::uint64_t session_id) const;
+    [[nodiscard]] std::vector<std::string> shown_sending() const { return sending_bubbles(shown_session()); }
     // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
     WindowSounds& sounds() noexcept { return *sounds_; }
     // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
@@ -697,14 +702,22 @@ private:
     bool checkpoint_blocked_ = false;
     bool awaiting_window_handover_ = false;
     window::SentPrompts sent_prompts_;
+    struct PromptCut {
+        std::uint64_t session = 0;
+        std::string draft, text;
+    } prompt_cut_;
     // prompt_keys.cpp
     std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     std::string prompt_key_name(const std::string& chord);
+    void read_prompt_chords();
+    // A key of the prompt's that depends on its draft: its history, and its newest image. Whether it was one here.
+    bool prompt_edit_key(const core::interface::Input& input);
     bool send_prompt(std::uint64_t session_id, std::string text, std::optional<std::size_t> slash_position);
     void settle_sent_prompts();
     void cancel_uploads();                   // the shown session's AI was stopped: what is still going is never sent
     std::map<std::uint64_t, window::DraftState> kept_drafts() const;
-    std::map<std::string, std::string> prompt_chords_;       // chord to the game's name for it
+    std::map<std::string, std::string> prompt_chords_, prompt_edit_chords_;     // chord to the game's name for it
+    std::set<std::string> prompt_repeats_;                   // those of the second a held key goes on with
     std::optional<std::pair<std::uint64_t, std::uint64_t>> prompt_chords_seen_;   // the scripts and layer they are of
     struct DraftUploadFile {
         std::string marker;

@@ -8,6 +8,7 @@
 #include "disconnected.h"
 #include "codec.h"
 #include "pressed_prompts.h"
+#include "prompt_history.h"
 #include "secret_dialog.h"
 #include "sound_events.h"
 #include "dashboard_page.h"
@@ -207,8 +208,6 @@ public:
     bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
-    // Where the shown tab's composer begins in the last frame, px from the window's top; none while none shows.
-    std::optional<float> composer_top() const noexcept;
     bool insert_committed_text(std::string_view text, double now_sec);
     bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
@@ -219,6 +218,14 @@ public:
 
     // Composer editing and submission end recall while preserving the visible draft.
     void end_prompt_history() noexcept;
+    // Up (`older`) or Down in the prompt: whether it was the history's, from an empty prompt or while one is browsed.
+    bool recall_prompt(bool older);
+    bool browsing_prompts() const noexcept { return prompt_recall_.browsing(); }
+    const PromptHistory& prompt_recall() const noexcept { return prompt_recall_; }
+    // What was sent in a session, newest first, a run of one text once.
+    std::vector<std::string> prompt_history(std::uint64_t session_id) const;
+    // Ends a browse that no longer stands, after anything but a key of its own changed the prompt.
+    void observe_prompt();
     std::size_t prompt_history_position(std::uint64_t session_id) const;
     void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text);
 
@@ -455,15 +462,9 @@ private:
     };
     std::map<std::uint64_t, PromptQueue> prompt_queues_;
     std::map<std::uint64_t, std::vector<SlashSubmission>> slash_submissions_;
-    std::vector<std::string> prompt_history(std::uint64_t session_id) const;
 
-    struct PromptRecall {
-        std::uint64_t tab_id;
-        std::uint64_t session_id;
-        std::vector<std::string> newest_first;
-        std::size_t index = 0;
-    };
-    std::optional<PromptRecall> prompt_recall_;
+    PromptHistory prompt_recall_;
+    PromptHistory::Place prompt_place() const;
     std::uint64_t composing_session_ = 0;
     std::size_t composing_caret_ = 0;
     std::string composing_text_;

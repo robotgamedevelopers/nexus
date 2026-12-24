@@ -143,6 +143,18 @@ inline std::string take(DraftState& draft) {
     return std::exchange(draft.held_text, {});
 }
 
+// The person takes away the newest image.
+inline void remove_newest_image(DraftState& draft) {
+    if (draft.quoted_images.empty()) return;
+    draft.quoted_images.pop_back();
+    std::uint64_t left = draft.quoted_images.size();
+    for (auto& message : draft.returned) {
+        message.images = std::min(message.images, left);
+        left -= message.images;
+    }
+    forget_sent(draft);
+}
+
 // The images a send takes with it.
 inline std::vector<QuotedImageRef> take_images(DraftState& draft) {
     for (auto& message : draft.returned) message.images = 0;

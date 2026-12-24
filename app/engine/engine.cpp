@@ -5905,6 +5905,16 @@ Status UnifiedWindowEngine::render_surface_rgba(
             std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
         }
         window_host_error_ = drawn ? std::string() : why;
+        // Where an input method's own window goes: the caret of the field the Prax window edits.
+        const auto asked = drawn ? window_host_->output() : WindowOutput{};
+        if (text_caret && asked.has_caret) {
+            const auto place = [scale](float at, std::uint32_t limit) {
+                return static_cast<std::uint32_t>(std::lround(std::clamp(at * scale, 0.0f, static_cast<float>(limit))));
+            };
+            const std::uint32_t x = place(asked.caret_x, width_px), y = place(asked.caret_y, height_px);
+            *text_caret = {x, y, std::max(1u, place(asked.caret_x + asked.caret_w, width_px) - x),
+                           std::max(1u, place(asked.caret_y + asked.caret_h, height_px) - y)};
+        }
     }
     return Status{};
 }
@@ -6033,7 +6043,12 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     // Before the window host: a drawn lock card takes every key there is.
     if (input.kind == InputKind::key_down && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
         !input.repeated && overlay_.lock_key(*starlark_, win_sync_.get(), key_chord(input))) return;
+    if (input.kind == InputKind::key_down && prompt_edit_key(input)) {
+        checkpoint_composers();
+        return;
+    }
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
+        checkpoint_composers();
         checkpoint_roster_selection();
         return;
     }
