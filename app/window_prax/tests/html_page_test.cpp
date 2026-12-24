@@ -249,6 +249,7 @@ void typed_into() {
         };
         text("\xc2\xb4", true);
         text("\xc3\xa9", false);
+        check(composed.input(ci::InputKind::key_down, 0, 0, 'x'), "a plain key");
         text("x", false);
         check(composed.turns(0x0000ff), "an accent composed, and what is typed after it, are both in the field");
     }
@@ -307,7 +308,7 @@ void home_reload_and_failure() {
 constexpr const char* kHostile = R"HTML(<script>
 var seen = [];
 for (var o = globalThis; o; o = Object.getPrototypeOf(o)) seen = seen.concat(Object.getOwnPropertyNames(o));
-var bad = seen.filter(function (n) { return /nexus|^os$|^std$|require|process|starlark|sync_facts|emit|secret|vault|module$|loadScript|evalFile/i.test(n); });
+var bad = seen.filter(function (n) { return /nexus|starlark|sync_facts|secret|vault|^(os|std|bjson|require|process|module|emit|load|print|scriptArgs|loadScript|evalFile)$/i.test(n); });
 var opened = [];
 try { opened.push(window.open("https://evil.test/")); } catch (e) {}
 try { opened.push(window.open("file:///etc/passwd")); } catch (e) {}

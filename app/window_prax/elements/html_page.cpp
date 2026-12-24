@@ -146,6 +146,16 @@ public:
         } else if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.composing) {
             end_composition({});
         }
+        // A page reads a printable key's value from its text, which core sends apart, after the press.
+        const PrAppKey key = e.keyboard.key;
+        if (e.kind == PrAppEventKind_KeyDown && e.keyboard.text.size == 0 && key > 0x20 && key < 0x7f) {
+            const bool letter = key >= 'A' && key <= 'Z';
+            const bool upper = ((e.modifiers & PrAppModifierFlag_Shift) != 0) != ((e.modifiers & PrAppModifierFlag_CapsLock) != 0);
+            const char value = static_cast<char>(letter && !upper ? key + 0x20 : key);
+            PrAppEvent said = e;
+            said.keyboard.text = PrStringView{&value, 1};
+            return page_->event(said);   // which keeps a copy of it
+        }
         return page_->event(e);
     }
 
