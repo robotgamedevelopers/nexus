@@ -230,6 +230,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_keys.cpp
         engine/window_state.h
         engine/window_state.cpp
+        engine/window_sections/cursor.cpp
         engine/window_sections/find.cpp
         engine/window_sections/link.cpp
         engine/window_sections/lock.cpp

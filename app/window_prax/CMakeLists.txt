@@ -48,7 +48,10 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/label.h elements/label.cpp
     elements/controls.h elements/controls.cpp
     elements/tab_strip.h elements/tab_strip.cpp
-    elements/legacy.h elements/legacy.cpp)
+    elements/legacy.h elements/legacy.cpp
+    elements/scanner.h elements/scanner.cpp
+    # The strips' state and the lamps' light, pure and with no other part of app/window: compiled in, not linked.
+    ../window/scanner_glow.h ../window/scanner_strip.h ../window/scanner_strip.cpp)
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
 # linked, so the window module holds no second copy of the engine.
 target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
@@ -96,6 +99,16 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_test COMMAND app_window_prax_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     set_tests_properties(app_window_prax_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # The knight rider bar (rows 4.6, 4.11).
+    add_executable(app_window_prax_scanner_test tests/scanner_test.cpp)
+    target_link_libraries(app_window_prax_scanner_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_compile_options(app_window_prax_scanner_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_scanner_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_scanner_test)
+    add_test(NAME app_window_prax_scanner_test COMMAND app_window_prax_scanner_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_scanner_test)
+    set_tests_properties(app_window_prax_scanner_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
     # The window against v1.0.80's own pictures (tools/window-reference/README.md): on Linux, where they were drawn, and in
     # the same fonts, whose files are checked first.

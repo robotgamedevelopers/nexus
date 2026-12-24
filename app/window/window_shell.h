@@ -252,6 +252,17 @@ public:
     PressedPrompts& pressed_for_session(std::uint64_t session_id) { return pressed_[session_id]; }
     // The person sent a prompt, as the command `id`: at work from this press on.
     void press_prompt(std::uint64_t session_id, std::uint64_t id);
+    const KnightRiderBar* find_cursor(std::uint64_t session_id) const noexcept {
+        const auto it = cursors_.find(session_id);
+        return it == cursors_.end() ? nullptr : &it->second;
+    }
+    // The nudge: the session's strip flashes, goes dark and sweeps from the left again (scanner_strip.h). Counted, so
+    // that the window's state changes with each.
+    void nudge_scanner(std::uint64_t session_id) { ++nudges_[session_id]; }
+    std::uint64_t scanner_nudges(std::uint64_t session_id) const noexcept {
+        const auto it = nudges_.find(session_id);
+        return it == nudges_.end() ? 0 : it->second;
+    }
     TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
     const TerminalTabView* find_terminal_for_tab(std::uint64_t tab_id) const noexcept;
     DraftState& draft_for_session(std::uint64_t session_id);
@@ -310,6 +321,7 @@ private:
 
     std::map<std::uint64_t, KnightRiderBar> cursors_;
     std::map<std::uint64_t, PressedPrompts> pressed_;
+    std::map<std::uint64_t, std::uint64_t> nudges_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;
