@@ -45,6 +45,7 @@
 #include <vector>
 
 namespace nexus::app::store {
+class Fs;
 class Store;
 }
 
