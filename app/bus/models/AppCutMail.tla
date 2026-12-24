@@ -16,8 +16,9 @@
 (*                                                                         *)
 (* Holds: a harness that takes no steer while it answers (Antigravity). A  *)
 (* message for its open turn is held by the session, unwritten, though the *)
-(* bus has it as delivered; it opens the next turn. A /stop moves it to    *)
-(* the session's own queue ("kept"), and from then it is there alone.      *)
+(* bus has it as delivered; when the harness has answered it is written,   *)
+(* and the turn goes on. A /stop moves it to the session's own queue       *)
+(* ("kept"), and from then it is there alone; it opens a turn of its own.  *)
 (*                                                                         *)
 (* A step is taken with the ticks that follow it: what can be given is     *)
 (* given (Settle).                                                         *)
@@ -86,11 +87,18 @@ Send(m) ==
     /\ Settle([stage EXCEPT ![m] = "queued"], again, open, stopped)
     /\ UNCHANGED <<stopped, restarts, twice, cuts>>
 
-\* What the session holds opens the next turn, unless the person stopped the AI.
+\* The harness has answered. What is held for the turn is written and the turn goes on; else the turn ends, and what a
+\* /stop kept opens the next, unless the AI is stopped still.
+GoesOn == In(stage, "held") # {}
 EndTurn ==
     /\ open
-    /\ Settle([m \in Msgs |-> IF stage[m] = "given" THEN "done"
-                             ELSE IF stage[m] \in {"held", "kept"} /\ ~stopped THEN "queued" ELSE stage[m]],
+    /\ IF GoesOn
+       THEN /\ stage' = [m \in Msgs |-> IF stage[m] = "held" THEN "given" ELSE stage[m]]
+            /\ writes' = [m \in Msgs |-> IF stage[m] = "held" THEN writes[m] + 1 ELSE writes[m]]
+            /\ marked' = [m \in Msgs |-> IF stage[m] = "held" THEN again[m] ELSE marked[m]]
+            /\ UNCHANGED <<steered, again, open, woken>>
+       ELSE Settle([m \in Msgs |-> IF stage[m] = "given" THEN "done"
+                             ELSE IF stage[m] = "kept" /\ ~stopped THEN "queued" ELSE stage[m]],
               again, FALSE, stopped)
     /\ UNCHANGED <<stopped, restarts, twice, cuts>>
 

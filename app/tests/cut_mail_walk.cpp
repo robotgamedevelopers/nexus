@@ -272,11 +272,15 @@ int main(int argc, char** argv) {
             proto::Done d;
             d.turn = s->open_turn;
             d.outcome = proto::Outcome::Ok;
-            over();
+            const std::uint64_t ending = s->open_turn;
+            const std::size_t written = w.prompts.size();
             w.host.enqueue_stdout_all(w.antigravity ? R"({"jsonrpc":"2.0","id":)" + w.prompt_id +
                                                           R"(,"result":{"stopReason":"end_turn"}})"
                                                     : proto::encode_driver_message(d));
             w.settle();
+            // Antigravity's turn goes on where a steer waited for its answer.
+            if (w.mgr->session(w.sid)->open_turn != ending)
+                w.prompts.insert(w.prompts.begin() + static_cast<std::ptrdiff_t>(written), "TURN-ENDED");
             record("end", 0);
         } else if (roll < 60) {
             if (!w.bus->stop_by_person("wren").ok || !w.mgr->blank_slate(w.sid).is_ok()) return 1;

@@ -369,6 +369,7 @@ void test_a_cut_turns_wake_is_not_given_again() {
     const auto from = box.host.writes().size();
     box.settle();
     CHECK(box.count_from(from, "OWN-WAKE") == 0);
+    for (std::size_t i = from; i < box.host.writes().size(); ++i) std::fprintf(stderr, "DBG %s\n", box.host.writes()[i].c_str());
 }
 
 // Stopped by the person in that turn: the mail waits for the person's prompt, through the restart.
