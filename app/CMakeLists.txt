@@ -719,7 +719,7 @@ if(NEXUS_UNIFIED_ENGINE)
         unset(target)
         # The window child's header drawn by the Prax window, and a click on it (row 4.3, part 2).
         if(TARGET nexus_app_window_prax)
-            foreach(scenario prax_window prax_transcript)
+            foreach(scenario prax_window prax_transcript prax_find)
                 set(target app_engine_desktop_${scenario}_test)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
