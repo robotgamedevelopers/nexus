@@ -2443,9 +2443,8 @@ Status UnifiedServerEngine::open_components(
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
-    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, [this] {
-        return friend_facts_ ? friend_facts_->read(engine_now_ms()) : std::vector<bus::FriendStatus>{};
-    });
+    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_,
+        [this](const std::string& caller, const std::string& asked) { return who(caller, asked); });
     bcfg.duty_host = duty_host_.get();
 
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);

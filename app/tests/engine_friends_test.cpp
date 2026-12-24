@@ -6,7 +6,6 @@
 // Before this the engine never read its drivers for the bus: every one of these was silent.
 #include "friends_rig.h"
 
-#include "app/broker/mcp_server.h"
 #include "app/engine/engine.h"
 
 #include <filesystem>
@@ -116,15 +115,6 @@ struct World {
         }
         return false;
     }
-    std::string who(const std::string& caller) {
-        broker::CallerContext c;
-        c.ai_name = caller;
-        c.owner = "made-up-owner";
-        c.workspace_org = "example-org";
-        c.session_id = id(caller);
-        return eng->broker().handle_json(c, R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":)"
-                                            R"("nexus_bus_status","arguments":{"action":"who"}}})");
-    }
 };
 
 void a_friend_whose_driver_fails() {
@@ -146,9 +136,11 @@ void a_friend_whose_driver_fails() {
     check(!w.in_conversation("ada", "friend status") && w.in_conversation("ada", "second"),
           "the notes are never in the conversation");
     w.done("ada");
-    const std::string who = w.who("ada");
-    check(has(who, "bo\\toffline\\tdriver down since "), "who says bo is offline and why", who);
-    check(who.find("ada\\tidle") < who.find("bo\\toffline"), "who lists the online AIs first", who);
+    const std::string who = w.eng->who("ada", {});
+    check(has(who, "\nbo\toffline\tdriver down since ") && has(who, "Z: its driver failed: ") && has(who, "\tlast online 2026-12-01T"),
+          "who says bo is offline, why and when he was last online", who);
+    check(who.find("\nada\tidle") < who.find("\nbo\toffline"), "who lists the online AIs first", who);
+    check(!has(w.eng->who("ada", "live"), "\nbo\t") && !has(w.eng->who("ada", "offline"), "\nada\t"), "live and offline give one half");
     check(!has(w.person("ada", "third"), "offline"), "told once");
 }
 
@@ -233,6 +225,66 @@ void a_new_ai_wakes_its_friends() {
     check(has(w.since("bo", bo), "New AI joined: cy"), "bo hears it once his turn is over", w.since("bo", bo));
 }
 
+// who <name>: every line v1 gave (src/sync/hub.cpp:1108-1206).
+void who_tells_one_ai_in_full() {
+    World w("friends_who");
+    w.add("ada");
+    w.add("bo");
+    w.run();
+    bus::SendRequest mail;
+    mail.from_session = w.sid.at("ada");
+    mail.to = "bo";
+    mail.subject = "Results";
+    mail.body = "the numbers";
+    const auto first = w.eng->bus().send(mail);
+    w.run();
+    drivers::proto::Tool tool;
+    tool.turn = w.snap("bo").open_turn;
+    tool.name = "Bash";
+    tool.summary = "cat /work/private.txt";
+    w.says("bo", tool);
+    drivers::proto::ChildAgents children;
+    children.count = 4;
+    children.labels = {"review the diff", "", "review the diff", ""};
+    w.says("bo", children);
+    drivers::proto::Quota quota;
+    quota.minutes = 300;
+    quota.used_percent = 37;
+    w.says("bo", quota);
+    w.eng->bus().set_said("bo", {"the parser", "busy"});
+    check(w.eng->bus().set_duty("bo", bus::Duty::Available).ok, "bo goes available");
+    const auto second = w.eng->bus().send(mail);
+    w.run(5'000);
+    const std::string who = w.eng->who("ada", "bo");
+    const std::string id = w.id("bo");
+    for (const std::string& line : std::vector<std::string>{
+             "\nbo\tworking\tpips 5\tfor ", "\tavailable\n", "\nbo\tgoal\tnone\n", "\nbo\tmodel\topus\teffort default\n",
+             "\nbo\tsession\tnexus-bo-" + id + "\tmain\tmodel opus\teffort default\tpip blue since ",
+             "\nbo\taccount\tnone\tcredits 5h 63% left\n", "\nbo\ttool\tBash\tfor ",
+             "\nbo\twaiting\t1 messages from other AIs\n", "\nbo\trestarts today\t0\n",
+             "\nbo\tlast driver end\tnone since this server started\n", "\nbo\tsays\tthe parser\tbusy for new work\n",
+             "\nbo\tseat\tadmin\n", "\nbo\tsub-agents\tat most 1024 at once\t4 children running now\n",
+             "\nbo\tfrom you\t" + second.message_id + "\tsent ", "; held by Nexus, not yet given to bo's driver; not yet in a turn\n",
+             "\nbo\tfrom you\t" + first.message_id + "\tsent ", "; delivered in a turn at ",
+             "\nbo\tchild\treview the diff (2 running)\tin nexus-bo-" + id + "\n",
+             "\nbo\tchild\t2 unlabelled: background programs, or sub-agents their harness gave no label\tin nexus-bo-" + id}) {
+        check(has(who, line), "who bo has: " + line.substr(1), who);
+    }
+    check(!has(who, "private.txt"), "never a tool's arguments");
+    check(w.eng->who("ada", "zed") ==
+              "No AI named zed is in this nexus or your message bus roster. nexus_bus_status who lists them.", "an unknown name");
+    // Its driver ends with work open, and the next start recovers it.
+    w.log("bo").exits = 9;
+    w.run();
+    w.start("bo");
+    (void)w.person("bo", "again");
+    w.run();
+    const std::string after = w.eng->who("ada", "bo");
+    check(has(after, "\nbo\trestarts today\t1\n") &&
+              has(after, "\nbo\tlast driver end\texited with status 9: it ended by itself, with nobody ending it\n"),
+          "how the last driver ended, and the restart", after);
+}
+
 void a_kind_turned_off_stays_off() {
     World w("friends_notify");
     w.add("ada");
@@ -258,6 +310,7 @@ int main() {
     out_of_credits_and_back();
     a_message_that_is_stuck();
     a_new_ai_wakes_its_friends();
+    who_tells_one_ai_in_full();
     a_kind_turned_off_stays_off();
     std::printf("engine_friends_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

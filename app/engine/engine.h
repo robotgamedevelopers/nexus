@@ -329,6 +329,8 @@ public:
     AttentionFacts& attention() noexcept { return *attention_; }
     // What is known of each AI and its accounts (app/engine/ai_facts.h).
     AiFacts& ai_facts() noexcept { return *ai_facts_; }
+    // nexus_bus_status who, as `caller` reads it: asked is "", "live", "offline" or an AI's name (engine_friends.cpp).
+    [[nodiscard]] std::string who(const std::string& caller, const std::string& asked);
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }

@@ -9,6 +9,15 @@
 #include <utility>
 
 namespace nexus::app::engine {
+namespace {
+
+std::uint64_t session_number(const std::string& id) {
+    std::uint64_t sid = 0;
+    const auto parsed = std::from_chars(id.data(), id.data() + id.size(), sid);
+    return parsed.ec == std::errc{} && parsed.ptr == id.data() + id.size() ? sid : 0;
+}
+
+}  // namespace
 
 void UnifiedServerEngine::open_friend_facts(const migration::V1Registry& registry,
                                             const std::vector<RosterAiSettings>& settings) {
@@ -67,9 +76,7 @@ bool UnifiedServerEngine::read_friends(std::uint64_t now_ms) {
         // The first reading tells nothing of what it finds, so it must find everyone.
         for (const auto& id : drivers_->session_ids()) {
             const auto* snap = drivers_->session(id);
-            std::uint64_t sid = 0;
-            const auto parsed = std::from_chars(id.data(), id.data() + id.size(), sid);
-            if (parsed.ec != std::errc{} || parsed.ptr != id.data() + id.size()) sid = 0;
+            const auto sid = session_number(id);
             if (snap != nullptr && sid != 0) see_friend(*snap, sid, now_ms);
         }
         friends_seeded_ = true;
@@ -96,6 +103,17 @@ std::size_t UnifiedServerEngine::wake_friends() {
         ++opened;
     }
     return opened;
+}
+
+std::string UnifiedServerEngine::who(const std::string& caller, const std::string& asked) {
+    std::map<std::uint64_t, bus::BusEngine::TabSettings> settings;
+    for (const auto& id : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(id);
+        const auto sid = session_number(id);
+        if (snap != nullptr && sid != 0) settings[sid] = {snap->config.model, snap->config.effort, {}};
+    }
+    const std::string text = bus_->who_for(caller, asked, friend_facts_->read(engine_now_ms()), settings);
+    return shared_redactor_ ? shared_redactor_->scrub(text) : text;
 }
 
 }  // namespace nexus::app::engine
