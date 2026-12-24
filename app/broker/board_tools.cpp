@@ -161,9 +161,9 @@ struct CopyOut {
 bool plan_copy_out(const BrokerDirectory& dir, const CallerContext& caller, const BoardNoteInfo& n,
                    const std::vector<BoardFileInfo>& files, std::vector<CopyOut>& out, std::string& why) {
     for (const BoardFileInfo& f : files) {
-        if (f.in_store) {
-            why = f.name + " cannot be copied yet: the server could not move it out of its store when it started. The "
-                  "note stays as it is; ask the person to free disk space and start the server again.";
+        if (!f.stuck.empty()) {
+            why = f.name + " cannot be copied: the server could not move it out of its store when it started (" + f.stuck +
+                  "). The note stays as it is; tell the person.";
             return false;
         }
         Landing l;

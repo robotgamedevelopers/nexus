@@ -23,12 +23,18 @@ namespace nexus::app::broker {
 
 // Copies the regular file at <root>/<rel> into staged_path (created new, 0600). rel is '/'-separated, relative,
 // without '.', '..' or empty components; root is the canonical root the path check matched.
+// At most the size the source had when it was opened is copied (a file that keeps growing ends too). `cancel`, when
+// given, ends the copy (false). With `keep_mode` the staged file gets the source's permission bits (never setuid,
+// setgid or sticky), as v1's copy_out_of_home; else it is 0600. A source over `most` bytes is refused unread, and
+// `too_large` says so.
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
-                            std::string& why);
+                            std::string& why, const std::atomic<bool>* cancel = nullptr, bool keep_mode = false,
+                            std::uint64_t most = UINT64_MAX, bool* too_large = nullptr);
 
 // Writes the bytes of staged_path into <root>/<rel>, creating it (0600) or truncating a regular one-link file.
+// `cancel`, when given and set before the destination is opened, leaves it untouched; later, it ends the copy (false).
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
-                               std::string& why);
+                               std::string& why, const std::atomic<bool>* cancel = nullptr);
 
 struct ConfinedCopy {
     std::uint64_t size = 0;  // the bytes copied; with too_large, the size the file had
@@ -41,7 +47,7 @@ struct ConfinedCopy {
 // Copies the regular one-link file at <from_root>/<from_rel> to a new file (0600) at <to_root>/<to_rel>, both reached as
 // above, in pieces: no more than a piece is ever in memory. Never over anything there nor through a link, never more
 // than max_bytes, and synced before it is a success. With want_sha256, bytes that hash to anything else are a refusal.
-// A refused or cancelled copy leaves no file. The source's refusals: no such file, goes through a symbolic link, is not
+// A refused or cancelled copy leaves no file (unless its directory can no longer be opened to remove it). The source's refusals: no such file, goes through a symbolic link, is not
 // a regular file, has other hard links, is over the limit.
 bool confined_copy_new(const std::string& from_root, const std::string& from_rel, std::uint64_t max_bytes,
                        const std::string& to_root, const std::string& to_rel, const std::string& want_sha256,

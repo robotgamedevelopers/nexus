@@ -31,7 +31,8 @@ EXTENDS Integers, Sequences, FiniteSets
 CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, MaxAsides, Mode, Tabs, FinishFaults
 
 Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop", "skipnotice",
-          "finishforget", "postbeforefiles", "uncertainasrefused", "probebyliveness", "evidenceisproof"}
+          "finishforget", "postbeforefiles", "uncertainasrefused", "probebyliveness", "evidenceisproof",
+          "dispatchbehind", "revivebehind"}
 DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
@@ -77,12 +78,13 @@ VARIABLES
                             \* (drivers::kBusGivenKind, written in the transaction of the record that holds it)
     sendLog,                \* ghost sequence of [told, slot] for each failed send: what its sender was told, and
                             \* the message slot it landed in (0: nothing landed)
-    stopped                 \* BOOLEAN: the engine failed stop on a failed commit; only a restart (Crash) follows
+    stopped,                \* BOOLEAN: the engine failed stop on a failed commit; only a restart (Crash) follows
+    msgBatch                \* history [1..MaxMsgs -> SUBSET 1..MaxMsgs]: the batch a pending message was taken in, else {}
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
           archived, closed, legacyBlob, lostOnMigrate, asideFrom, asideOwed, asideNotice, unrecorded, noteFiles,
-          driverHas, sendLog, stopped>>
+          driverHas, sendLog, stopped, msgBatch>>
 asideVars == <<asideFrom, asideOwed, asideNotice>>
 \* sendLog rides in both groups: only the failed sends, MigrateLegacy and Crash name it apart. stopped is Next's.
 tabVars == <<archived, closed, legacyBlob, lostOnMigrate, sendLog>>
@@ -115,6 +117,7 @@ TypeOK ==
     /\ driverHas \subseteq 1..MaxMsgs
     /\ \A i \in 1..Len(sendLog) : sendLog[i].told \in {"refused", "uncertain"} /\ sendLog[i].slot \in 0..MaxMsgs
     /\ stopped \in BOOLEAN
+    /\ msgBatch \in [1..MaxMsgs -> SUBSET (1..MaxMsgs)]
 
 Init ==
     /\ duty = [a \in AIs |-> "on"]
@@ -143,6 +146,7 @@ Init ==
     /\ driverHas = {}
     /\ sendLog = <<>>
     /\ stopped = FALSE
+    /\ msgBatch = [m \in 1..MaxMsgs |-> {}]
 
 SendClean(s) ==
     /\ msgCount < MaxMsgs
@@ -203,13 +207,18 @@ SendUncertain(s) ==
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
                  midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
+\* The messages of session s taken in a batch whose turn is not yet confirmed (TakenPending).
+Unconfirmed(s) == {m \in 1..msgCount : msgTo[m] = s /\ msgState[m] = "pending"}
+
 \* The take commit (dispatch_session's first mutate). The code's take guard: nothing new is taken for a session
 \* while a batch of it is taken and not finished ("Keep each session's next batch behind its unconfirmed batch").
 DispatchSet(s, M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
     /\ \A m \in M : msgTo[m] = s /\ msgState[m] \in {"queued", "wake_failed"}
-    /\ \A m \in 1..msgCount : ~(msgTo[m] = s /\ msgState[m] = "pending")
+    \* BusEngine::dispatch_session: "Keep each session's next batch behind its unconfirmed batch" (bus_test
+    \* "FIFO newer batch waits behind pending delivery"). Mode "dispatchbehind" is its reversed witness.
+    /\ (Unconfirmed(s) = {} \/ Mode = "dispatchbehind")
     /\ LET a == Owner[s]
            isOff == duty[a] = "off"
            isMidAvail == (duty[a] = "available" /\ turn[s])
@@ -553,8 +562,13 @@ NoticeAside ==
 
 \* A build that can read the record restores it at load (decode_keyed_snapshot) and the next commit drops its
 \* quarantine copy: it comes back in the stage its stored record holds, the stage it had when it was set aside.
+\* One set aside while pending comes back pending, its attempt unconfirmed: it waits in bus.quarantine while its
+\* session holds any unconfirmed batch (decode_keyed_snapshot), as DispatchSet waits, so the session never holds two
+\* (OneUnconfirmedBatch). Mode "revivebehind" is its reversed witness: a rollback build sets aside a taken batch and
+\* dispatches new mail, and the newer build then revives the old batch beside the new one.
 Revive(m) ==
     /\ msgState[m] = "set_aside"
+    /\ (asideFrom[m] # "pending" \/ Unconfirmed(msgTo[m]) = {} \/ Mode = "revivebehind")
     /\ msgState' = [msgState EXCEPT ![m] = asideFrom[m]]
     /\ asideFrom' = [asideFrom EXCEPT ![m] = "unused"]
     /\ asideOwed' = asideOwed \ {m}
@@ -564,12 +578,26 @@ Revive(m) ==
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount,
                    boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
+\* msgBatch is a history variable: no action reads it. The step that makes messages pending names their batch by
+\* the set it took, and a message no longer pending goes back to {}. The name is unique among live batches: a
+\* message named S is in S, so a later batch with the same set S retook every one of them (a least-message name
+\* was not: take {1,2}, requeue 1, take {1}, and both live batches were named 1). The name adds states only where a
+\* batch was partly settled; most of what this guard's change added to the state space is Next's multi-message
+\* DispatchSet, as it should be. It is set here, beside Next, so that no action carries it.
+NewlyTaken == {m \in 1..MaxMsgs : msgState[m] # "pending" /\ msgState'[m] = "pending"}
+BatchStep ==
+    msgBatch' = [m \in 1..MaxMsgs |->
+                    IF msgState'[m] # "pending" THEN {}
+                    ELSE IF m \in NewlyTaken THEN NewlyTaken
+                    ELSE msgBatch[m]]
+
 Live ==
     \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s)
     \/ \E m \in 1..MaxMsgs : Dispatch(m) \/ DeliverPending(m) \/ WakeFail(m) \/ ReconcileNegative(m) \/ MarkUnknown(m)
                               \/ FinishFails(m) \/ RecordFinish(m) \/ ReconcilePositive(m)
     \/ \E m \in 1..MaxMsgs : SetAside(m) \/ Revive(m)
     \/ NoticeAside
+    \/ \E s \in Sessions, M \in SUBSET (1..MaxMsgs) : DispatchSet(s, M)
     \/ \E a \in AIs, d \in Duties : SetDuty(a, d)
     \/ \E a \in AIs, k \in Keys : Schedule(a, k) \/ CancelScheduled(a, k)
     \/ \E n \in BoardNotes : BoardPost(n) \/ MoveFiles(n) \/ \E a \in AIs : BoardCheck(a, n) \/ BoardTake(a, n)
@@ -587,7 +615,7 @@ Next ==
     \/ Crash /\ stopped' = FALSE
     \/ Stutter
 
-Spec == Init /\ [][Next]_vars
+Spec == Init /\ [][Next /\ BatchStep]_vars
 
 NeverSilentlyLost == \A m \in 1..MaxMsgs : (m <= msgCount) => msgState[m] # "lost"
 \* A set-aside message is never lost: it is a sent message, and the stage its kept record holds is one Revive can
@@ -614,5 +642,7 @@ OpenNoteHasFiles == \A n \in BoardNotes : boardOpen[n] => noteFiles[n]
 RefusedMeansAbsent ==
     \A i \in 1..Len(sendLog) :
         sendLog[i].told = "refused" => (sendLog[i].slot = 0 \/ msgState[sendLog[i].slot] = "unused")
+\* At most one unconfirmed batch per session: every message of a session awaiting confirmation was taken together.
+OneUnconfirmedBatch == \A s \in Sessions : \A m, k \in Unconfirmed(s) : msgBatch[m] = msgBatch[k]
 
 =============================================================================

@@ -903,6 +903,39 @@ void test_outdated_files_are_removed_off_the_loop() {
     CHECK(!w.host->doom_outdated());
 }
 
+// The engine's own wiring of that: a tick that drops a note submits one job, which removes its directory, and the next
+// such tick submits another.
+void test_engine_removes_outdated_files() {
+    const fs::path root = fs::current_path() / "engine-clean";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+    bus::ManualClock clock{1796000000000ULL};
+    engine::EngineConfig cfg;
+    cfg.state_dir = root.string();
+    cfg.clock_override = &clock;
+    cfg.async_jobs_manual_executor = true;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open(false).ok());
+    CHECK(eng.bus().add_ai("emma").ok);
+    for (const char* dir : {"f-one", "f-two"}) {
+        write_file(root / "notes" / "files" / dir / "a.txt", "bytes");
+        const auto rc = eng.bus().board_post(
+            bus::BoardPostRequest{"emma", {}, "x", {bus::NoteAttachment{"a.txt", std::string(dir) + "/a.txt", 5, "00"}}});
+        CHECK(rc.status.ok);
+        CHECK(eng.bus().board_take("emma", rc.id).status.ok);
+        clock.advance(bus::kTakenKeptMs + 1);
+        (void)eng.tick_bus();
+        (void)eng.tick_bus();  // while the job waits, no second one
+        CHECK(fs::exists(root / "notes" / "files" / dir));
+        CHECK(eng.async_jobs().running_job_count() == 1);
+        CHECK(eng.async_jobs().run_next_manual_work());
+        CHECK(!fs::exists(root / "notes" / "files" / dir));
+        CHECK(eng.async_jobs().drain_completions() == 1);
+    }
+    eng.close();
+}
+
 // A file whose bytes are not the ones posted is not handed on, and nothing is left of it in the work directory.
 void test_damaged_file_is_not_given() {
     World w(fs::current_path() / "damaged", true);
@@ -951,6 +984,7 @@ int main() {
     test_damaged_file_is_not_given();
     test_files_of_a_note_set_aside_stay();
     test_outdated_files_are_removed_off_the_loop();
+    test_engine_removes_outdated_files();
     test_uncertain_post_is_not_told_nothing();
     std::printf("app_engine_board_mcp_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

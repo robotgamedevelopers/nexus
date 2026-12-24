@@ -245,9 +245,16 @@ struct MeterUpdate {
 
 struct Ready {};
 
+// What the harness said of its own goal for the session (v1.0.80 drivers/claude/src/protocol.ts, kind "goal"): "set"
+// with its text, or "cleared" (met, stopped, or none held).
+struct Goal {
+    std::string state;
+    std::string text;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, Usage, Quota, ChildAgents, Done,
                                    Error, AskSecret, Queue, Settled, BusQuery, Wake, Busy, BusSend, MeterUpdate, Ready,
-                                   Unknown>;
+                                   Goal, Unknown>;
 
 std::string encode_server_message(const ServerMessage& msg);
 std::string encode_driver_message(const DriverMessage& msg);

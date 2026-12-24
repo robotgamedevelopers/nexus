@@ -7,8 +7,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
-#include <set>
 #include <string>
 
 #include "app/broker/board_tools.h"
@@ -51,7 +51,7 @@ private:
     store::Store& store_;
     OwnTempFn own_temp_;
     std::shared_ptr<BoardFiles> files_;
-    std::set<std::string> in_store_;  // places open_files could not move
+    std::map<std::string, std::string> stuck_;  // places open_files could not move, and why
 };
 
 }  // namespace nexus::app::broker

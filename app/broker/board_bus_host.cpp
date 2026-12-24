@@ -69,7 +69,8 @@ bool BusBoardHost::visible(const std::string& ai, std::vector<BoardNoteInfo>& ou
     for (const bus::BoardNote& n : st.board) {
         if (!bus::board_can_see(n, ai)) continue;
         out.push_back(info_of(n));
-        for (BoardFileInfo& f : out.back().files) f.in_store = in_store_.count(f.place) != 0;
+        for (BoardFileInfo& f : out.back().files)
+            if (const auto s = stuck_.find(f.place); s != stuck_.end()) f.stuck = s->second;
     }
     // Posting order. The bus orders by time, then by id as text, so of notes posted in one millisecond nb-...-10 came
     // before nb-...-2; here the id's epoch and then its number, as numbers, break the tie.
@@ -112,7 +113,7 @@ bool BusBoardHost::open_files(const std::string& root, std::string& why) {
     const bool aside = std::any_of(st.quarantined.begin(), st.quarantined.end(),
                                    [](const bus::QuarantinedRecord& q) { return q.kind == "board"; });
     // Out of the store: each written whole and synced first, so a cut between leaves it in both, and is done again.
-    in_store_.clear();
+    stuck_.clear();
     std::set<std::string> places;
     const auto erase = [&](const std::string& key) {
         (void)store_.transact([&](store::Transaction& tx) { return tx.erase(kAttachmentKind, key); });
@@ -128,7 +129,7 @@ bool BusBoardHost::open_files(const std::string& root, std::string& why) {
                 erase(place);
                 continue;
             }
-            in_store_.insert(place);
+            stuck_[place] = reason;
             why = "a file of the note " + n.id + " stays in the store: " + reason;
         }
     }

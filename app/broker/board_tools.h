@@ -31,7 +31,7 @@ struct BoardFileInfo {
     std::uint64_t size = 0;
     std::string sha256;
     std::string place;  // in BoardFiles
-    bool in_store = false;  // the start could not move it there (BusBoardHost::open_files): it cannot be copied out
+    std::string stuck;  // why the start could not move it there (BusBoardHost::open_files): it cannot be copied out
 };
 
 struct BoardNoteInfo {

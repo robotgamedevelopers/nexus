@@ -107,7 +107,24 @@ int main() {
             "\"fn\":\"api_apply\",\"args\":[{\"actor\":\"ada\",\"profile\":\"health\",\"run_id\":\"r2\"}]}");
         CHECK(play_still.find("forbidden") != std::string::npos);
 
+        // The commit guard's people are set through the verb by an AI with the capability only, whoever the request says.
+        const auto set_people = [&](const char* who, const char* req) {
+            return eng.handle_rpc(who, std::string("{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/orchestrator.star\","
+                                                   "\"fn\":\"api_set_guard_people\",\"args\":[") + req + "]}");
+        };
+        CHECK(set_people("mallory", R"({"people":["orla@example.com"]})").find("forbidden") != std::string::npos);
+        CHECK(set_people("mallory", R"({"actor":"quinn","people":["orla@example.com"]})").find("forbidden") !=
+              std::string::npos);
+        CHECK(!eng.store().get("fleet_commit_guard", "owner").has_value());
+
         CHECK(eng.grant_capability("quinn", "admin").ok());
+        CHECK(set_people("quinn", R"({"people":[]})").find("no_guarded_person") != std::string::npos);
+        CHECK(set_people("quinn", R"({"people":["orla@example.com"],"dry_run":true})").find("\"ok\":true") !=
+              std::string::npos);
+        CHECK(!eng.store().get("fleet_commit_guard", "owner").has_value());
+        CHECK(set_people("quinn", R"({"people":["Orla@Example.com"],"reason":"set up"})").find("orla@example.com") !=
+              std::string::npos);
+        CHECK(eng.store().get("fleet_commit_guard", "owner").has_value());
         CHECK(eng.has_grant("quinn", "fleet.run"));
         CHECK(eng.has_grant("quinn", "registry.machine.add"));
         CHECK(!eng.has_grant("mallory", "registry.machine.add"));
@@ -174,14 +191,17 @@ int main() {
         // The cutover records the same owner on the seats it migrates; one already given stays, a bad config refuses.
         nexus::app::migration::HandoverOptions handover;
         handover.v1.v1_server_dir = mas_dir;
-        CHECK(!engine::give_handover_owner(handover).ok() && handover.owner.empty());
+        CHECK(!engine::give_handover_owner(handover).ok() && handover.owner.empty() && handover.mas_owner.empty());
         CHECK(load_with("\"owner\":\"orla\",\"mas_owner\":\"orla\",", named).ok());
-        CHECK(engine::give_handover_owner(handover).ok() && handover.owner == "orla");
+        CHECK(engine::give_handover_owner(handover).ok() && handover.owner == "orla" && handover.mas_owner == "orla");
         handover.owner = "ives";
-        CHECK(engine::give_handover_owner(handover).ok() && handover.owner == "ives");
+        handover.mas_owner.clear();
+        CHECK(engine::give_handover_owner(handover).ok() && handover.owner == "ives" && handover.mas_owner == "orla");
+        handover.mas_owner = "ives";
+        CHECK(engine::give_handover_owner(handover).ok() && handover.owner == "ives" && handover.mas_owner == "ives");
         nexus::app::migration::HandoverOptions no_config;
         no_config.v1.v1_server_dir = mas_dir + "/none";
-        CHECK(engine::give_handover_owner(no_config).ok() && no_config.owner.empty());
+        CHECK(engine::give_handover_owner(no_config).ok() && no_config.owner.empty() && no_config.mas_owner.empty());
         engine::EngineConfig cfg;
         cfg.state_dir = mas_dir;
         cfg.repo_root = NEXUS_REPO_ROOT;

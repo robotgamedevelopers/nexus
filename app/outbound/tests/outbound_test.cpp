@@ -537,6 +537,13 @@ void test_vault_source() {
     CHECK_MSG(has(why, "DISCORD_TOKEN") && !has(why, kToken), why);
     CHECK(!source.lease("nobody", "DISCORD_TOKEN", out, why));
     CHECK(has(why, "nobody"));
+    CHECK(!source.lease("", "DISCORD_TOKEN", out, why) && out.empty());
+    // A seat the registry records as another AI's: the caller is who the connection names, so it is refused.
+    v::PqIdentity swapped;
+    CHECK(store.create_seat_identity("iris", "someone-else", v::Owner{"made-up-owner"}, swapped).ok());
+    CHECK(store.accept_secret("iris", "DISCORD_TOKEN", v::SecretBytes(std::string_view(kToken)), swapped).ok());
+    CHECK(!source.lease("iris", "DISCORD_TOKEN", out, why) && out.empty());
+    CHECK_MSG(has(why, "cannot access vault seat") && !has(why, kToken), why);
     std::filesystem::remove_all(root, ec);
 }
 

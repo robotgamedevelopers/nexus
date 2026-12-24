@@ -5,9 +5,14 @@
 # build-ci-provenance H1). Now:
 #
 #   the build directory  $RUNNER_WORKSPACE/v2-build/NAME, kept between jobs: beside the checkout, never inside it, and
-#                        this runner's own ($RUNNER_WORKSPACE is per runner). A build compiles what changed since the
-#                        last job on this runner. A runner runs one job at a time and git writes every file it changes
-#                        at checkout, so a changed source is always newer than the objects built before it.
+#                        this runner's own ($RUNNER_WORKSPACE is per runner). A build compiles what changed since this
+#                        directory last built: the sources get the times this directory last saw them with, and a file
+#                        changed since gets the time now (.github/source-times.sh own, its record in the directory).
+#                        Git's own times are not enough: every job of the runner shares the one checkout, and a
+#                        fleet-build job sets every file's time by its own directory's record. On 2026-12-24 (run
+#                        51630137296, amd-3-1) one did so before app-edges, a changed header was then older than the
+#                        test objects another branch had left here, and they were linked unrebuilt. That run failed to
+#                        link; a change that still links would have been a false pass (tests/ci/v2-build-env-test.sh).
 #   ccache               the machine's nexus-ci cache (the one fleet-build uses), through CMAKE_<LANG>_COMPILER_LAUNCHER,
 #                        so a runner whose directory is new compiles little
 #   JOBS, TEST_JOBS      nexus's share of the machine (.github/job-cores.sh nexus and nexus-tests: NEXUS_JOB_CORES from
@@ -49,6 +54,8 @@ if [ -f "$build/.nexus-ci-runner" ] && [ "$(cat "$build/.nexus-ci-runner")" != "
   echo "::error::$build belongs to runner $(cat "$build/.nexus-ci-runner"), not $RUNNER_NAME" >&2
   exit 1
 fi
+foreign=0
+if [ "$build/.nexus-ci-runner" -nt "$build/.nexus-ci-times" ]; then foreign=1; fi
 echo "$RUNNER_NAME" > "$build/.nexus-ci-runner"
 # One build directory per job name, kept: the other names' directories unused for NEXUS_BUILD_KEEP_DAYS (2) go.
 bash "$here/build-prune.sh" "$RUNNER_WORKSPACE/v2-build" "$name"
@@ -78,6 +85,15 @@ if [ "$(uname -s)" = Darwin ]; then
     esac
   done
 fi
+# Before any build in this directory; stdout is eval'd, so what it says goes to the step's log. A branch whose copy of
+# this script is from before 2026-12-24 builds here too and writes no record: its objects can be newer than the times
+# the record would give back. It does write .nexus-ci-runner, as every job does before its record; so when that file, as
+# this job found it, is newer than the record, the record is dropped and every source is new.
+if [ "$foreign" = 1 ]; then
+  echo "v2-build-env.sh: a job that keeps no source times built in $build last; its record is dropped" >&2
+  rm -f "$build/.nexus-ci-times"
+fi
+bash "$here/source-times.sh" own "$build/.nexus-ci-times" >&2
 vars=(
   "V2_BUILD=$build"
   "CCACHE_DIR=$caches/ccache"

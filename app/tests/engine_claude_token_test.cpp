@@ -456,12 +456,19 @@ void test_walled_start_keeps_the_descriptor() {
     engine::UnifiedServerEngine eng(engine_config(base.path, host));
     CHECK(eng.open().ok());
     CHECK(!eng.seat_is_admin("noor"));
+    // No shell guard is registered with it: they are the admin's, whom no wall holds.
+    bool guards_registered = false;
+    host.set_reply_handler([&guards_registered](std::string_view line) {
+        if (line.find("nexus_admin_guards") != std::string_view::npos) guards_registered = true;
+        return std::vector<std::string>{};
+    });
 
     unsigned freed = 0;
     const auto scfg = session(base.path, "s-walled", "noor", drv::Harness::Claude, "acct-shared");
     const drv::Status st = start(eng, host, scfg, kSharedToken, freed);
     if (!st.is_ok()) std::fprintf(stderr, "walled start: %s\n", st.message().c_str());
     CHECK(st.is_ok());
+    CHECK(!guards_registered);
     const Handed h = host.last;
     CHECK(h.spawned);
     CHECK(h.env_fd >= 3);
@@ -563,6 +570,65 @@ void test_token_in_an_unassigned_seat_is_not_used() {
     CHECK(st.message().rfind("no-credential: ", 0) == 0);
     CHECK(!host.last.spawned);
     eng.close();
+}
+
+// A seat that cannot be read (here its key is gone) does not end the search: noor's start passes over noor's own
+// seat and emma's, and finds the shared account's token in zed's. With no readable seat holding it, the refusal is the
+// first broken seat's, by name, never "is not logged in".
+void test_unreadable_seat_does_not_end_the_search() {
+    for (const bool zed_holds_it : {true, false}) {
+        Scratch base("nexus-claude-token-unreadable");
+        CHECK(!base.path.empty());
+        const auto ids = make_seats(base.path, {{"emma", true, {"acct-shared"}}, {"noor", false, {"acct-shared"}},
+                                                {"zed", false, {"acct-shared"}}});
+        if (zed_holds_it) store_token(base.path, "zed", ids[2], "acct-shared", kSharedToken);
+        vault::VaultStore store((base.path / "vault").string());
+        CHECK(store.load().ok());
+        for (const char* broken : {"noor", "emma"}) {
+            CHECK(fs::remove(base.path / "vault" / "keys" / (std::string(broken) + ".nxkey")));
+        }
+        vault::SecretBytes token;
+        bool found = !zed_holds_it;
+        const vault::Status fs_st =
+            engine::find_claude_token(store, "noor", "acct-shared", {"emma", "noor", "zed"}, token, found);
+        CHECK(found == zed_holds_it);
+        CHECK(fs_st.ok() == zed_holds_it);
+        CHECK(token.view_utf8() == (zed_holds_it ? std::string_view(kSharedToken) : std::string_view{}));
+        if (zed_holds_it) continue;
+        CHECK(fs_st.code == vault::ErrorCode::missing_key);
+        CHECK(fs_st.message.find("'noor'") != std::string::npos);
+        // A key damaged since the vault was read is named by its seat too.
+        const fs::path zed_key = base.path / "vault" / "keys" / "zed.nxkey";
+        if (FILE* f = std::fopen(zed_key.c_str(), "w")) {
+            std::fputs("damaged\n", f);
+            std::fclose(f);
+        }
+        const vault::Status damaged = engine::find_claude_token(store, "zed", "acct-shared", {}, token, found);
+        CHECK(!damaged.ok());
+        CHECK(!found);
+        CHECK(damaged.message.find("'zed'") != std::string::npos);
+
+        const auto source = engine::make_claude_token_source(
+            store,
+            [](std::string_view) {
+                engine::ClaudeAccountRoster known;
+                known.holders = {"emma", "noor", "zed"};
+                known.accounts = {"acct-shared"};
+                return known;
+            },
+            nullptr);
+        drv::SessionConfig scfg;
+        scfg.session_id = "s-unreadable";
+        scfg.ai_name = "noor";
+        scfg.harness = drv::Harness::Claude;
+        scfg.account = "acct-shared";
+        int fd = -1;
+        const drv::Status st = source(scfg, fd);
+        CHECK(!st.is_ok());
+        CHECK(fd == -1);
+        CHECK(st.message().find("could not be read from the vault") != std::string::npos);
+        CHECK(st.message().find("is not logged in") == std::string::npos);
+    }
 }
 
 // Account names the vault name folds together (work.1 and work-1 are both ACCT_WORK_1_OAUTH_TOKEN, by the migration's
@@ -788,6 +854,7 @@ int main() {
     test_padded_token_is_handed_trimmed();
     test_no_token_refuses_the_start();
     test_token_in_an_unassigned_seat_is_not_used();
+    test_unreadable_seat_does_not_end_the_search();
     test_colliding_accounts_are_refused_by_the_source();
     test_colliding_accounts_never_start();
     test_migration_refuses_colliding_names();
