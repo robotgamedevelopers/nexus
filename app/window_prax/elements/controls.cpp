@@ -50,7 +50,13 @@ public:
 
     // Enter and Space press it; every other key goes on, whatever was clicked last.
     bool keyboard(const Frame& f, const PrAppEvent& e) const override {
-        return f.has_keyboard(node_) && (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) &&
+        if (!f.has_keyboard(node_)) return false;
+        // The text a key types comes after it, as an input of its own: the space that pressed the button types nothing.
+        if (e.kind == PrAppEventKind_Text) {
+            const std::string_view typed(e.input.text.data, e.input.text.size);
+            return typed == " " || typed == "\r" || typed == "\n";
+        }
+        return (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) &&
                (e.keyboard.key == PrAppKey_Enter || e.keyboard.key == ' ');
     }
 
