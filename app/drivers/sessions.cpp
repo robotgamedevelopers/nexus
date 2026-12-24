@@ -1234,6 +1234,8 @@ Status DriverSessionManager::forget_conversations(const std::string& ai_name, Ha
         if (rt.snap.vendor_session_id.empty()) continue;
         SessionSnapshot next = rt.snap;
         next.vendor_session_id.clear();
+        next.vendor_session_dir.clear();
+        next.summary_owed = next.summary_owed || (next.next_turn > 1 && !next.transcript.empty());  // as v1 (supervisor.cpp:2208)
         next.instructions_owed = false;  // the next start's conversation owes them as a new one does
         next.instructions_carried = false;
         if (Status ps = persist_session(next); !ps.is_ok()) return ps;
