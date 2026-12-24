@@ -2,8 +2,8 @@
 
 The game's half of the window: what the strip shows, in what order, in which words, and every size, colour and choice it
 is drawn with, down to the kit's control size, the label's wrap and the root's overflow. The engine
-(app/window_prax/prax_window.cpp) only declares what this returns through Prax's kit, one kit call per node; it holds no
-word, colour, size or choice of its own, and refuses a value it does not know.
+(app/window_prax/elements/) only declares what this returns through Prax's kit, one kit call per node; it holds no word,
+colour, size or choice of its own, and refuses a value it does not know.
 
 v1.0.80 is the specification: the strip is src/view.cpp's strip() and its theme is windowTheme() (src/view.cpp), with
 the values of policy/rules/config.json. Every value comes from the settings layer over the defaults here and in
@@ -210,15 +210,18 @@ def _tab(tab, index, selected, tabs, layer):
             result["background"] = _with_opacity(tabs["selected_fill"], tabs["selected_opacity"])
     return result
 
-def tab_view(state, layer = {}):
-    """The window's header: its tabs (`state`, the window's own: {"tabs": [{"id", "kind", "ai", "title"}],
-    "selected": id}) in the strip's order. A tab shows no dot for work or unread messages: v1's strip has none (v1.0.80
-    src/view.cpp strip); work shows in the knight rider bar."""
+def header(state, layer = {}):
+    """The window's header: its tabs (`state`, the window's `tabs` section: {"tabs": [{"id", "kind", "ai", "title"}],
+    "selected": id}) in the strip's order, and the line under them. A tab shows no dot for work or unread messages: v1's
+    strip has none (v1.0.80 src/view.cpp strip); work shows in the knight rider bar."""
     theme = _theme(layer)
     tabs = theme["tab_style"]
+    colors = _section(layer, "ui_colors", V1_UI_COLORS)
+    colors.update(theme["ui_colors"])
     selected = state.get("selected", "")
     shown = state.get("tabs", [])
     reorder = layer.get("reorder_tabs", V1_REORDER_TABS) if type(layer) == "dict" else V1_REORDER_TABS
+    row_height = tabs["height"] + theme["strip_border_height"]
     strip = {
         "kind": "tab_strip",
         "key": "ai_tabs",
@@ -226,10 +229,24 @@ def tab_view(state, layer = {}):
         "direction": "row",
         "flex": "fixed",
         "reorderable": reorder == True,
-        "height": tabs["height"] + theme["strip_border_height"],
+        "height": row_height,
         "grow": True,
         "tabs": [_tab(tab, i, tab["id"] == selected, tabs, layer) for i, tab in enumerate(shown)],
     }
+    return {"kind": "column", "key": "header", "flex": "fixed", "children": [
+        # The strip's fill reaches across the window (v1: Part::StripRow).
+        {"kind": "row", "key": "header_row", "flex": "fixed", "height": row_height, "align": "start",
+         "fill": _with_opacity(tabs["fill"], tabs.get("opacity", 1.0)), "children": [strip]},
+        # The kit's strip is a px taller than its row, so its own rule lies over the line's top, but only as far as the
+        # tabs reach: the line draws that rule as its own top, so that it is one line across the window (v1:
+        # src/view.cpp strips, Part::TabDivider).
+        {"kind": "row", "key": "header_line", "flex": "fixed", "height": theme["tab_divider_height"],
+         "fill": tabs["divider"],
+         "border": {"top": {"width": theme["strip_border_height"], "color": colors["control_divider"]}}},
+    ]}
+
+def window_panel(children):
+    """The window itself: the canvas, with `children` down it."""
     return {
         "kind": "panel",
         "key": "window",
@@ -237,17 +254,53 @@ def tab_view(state, layer = {}):
         "overflow": "clip",
         "width_percent": 100,
         "height_percent": 100,
-        "children": [{"kind": "row", "key": "header", "children": [strip]}],
+        "children": children,
     }
 
+def view(state, layer = {}):
+    """This view's part of the window: its nodes, for window.star."""
+    return [header(state.get("tabs", {}), layer)]
+
+def tab_view(state, layer = {}):
+    """A window of the header alone."""
+    return window_panel([header(state, layer)])
+
+# Left on a strip's first tab and Right on its last step round to the other end, as the window's tab_navigation binding
+# does, unless tab_navigation_wrap is false (v1.0.80: src/view.cpp, the strip's arrows at its ends;
+# policy/rules/client/window.star select_tab, tab_navigation_wrap default true). Where the kit stops, the strip says
+# strip_end and the game answers here.
+V1_TAB_NAVIGATION_WRAP = True
+
+def _strip_end(tabs, key, layer):
+    wrap = layer.get("tab_navigation_wrap", V1_TAB_NAVIGATION_WRAP) if type(layer) == "dict" else V1_TAB_NAVIGATION_WRAP
+    ids = [t["id"] for t in tabs.get("tabs", [])]
+    if wrap != True or not ids:
+        return []
+    return [{"do": "select_tab", "id": ids[-1] if key == "left" else ids[0]}]
+
+def event(state, event, layer = {}):
+    """What the strip's events do (app/window_prax/elements/tab_strip.h); [] for another's event."""
+    kind = event["kind"]
+    if kind == "tab_chosen":
+        return [{"do": "select_tab", "id": event["id"]}]
+    if kind == "tab_moved":
+        return [{"do": "move_tab", "id": event["id"], "to": event["to"], "strip": event["order"]}]
+    if kind == "tab_clicked":
+        # A click on the selected tab opens its session menu (v1: src/view.cpp routeSessionMenu).
+        return [{"do": "open_session_menu"}]
+    if kind == "strip_end":
+        return _strip_end(state.get("tabs", {}), event["key"], layer)
+    return []
+
 def with_error(view, error, layer = {}):
-    """`view`, the last good one, with one line naming a script that failed to compile or to run."""
+    """`view`, the last good one, with one line under its header naming a script that failed to compile or to run."""
     palette = resolve_theme(layer if type(layer) == "dict" else {})
     if not palette["ok"]:
         palette = resolve_theme({})
     first = error.split("\n")[0]
     out = dict(view)
-    out["children"] = list(view.get("children", [])) + [{
+    children = list(view.get("children", []))
+    out["children"] = children[:1] + [{
         "kind": "label",
         "key": "script_error",
         "text": SCRIPT_ERROR_PREFIX + first + SCRIPT_ERROR_SUFFIX,
@@ -256,13 +309,13 @@ def with_error(view, error, layer = {}):
         "wrap": "auto",
         "preserve": True,
         "ink": palette["theme"]["palette"]["danger"],
-    }]
+    }] + children[1:]
     return out
 
 def test_tab_view_selects_and_orders():
     view = tab_view({"tabs": [{"id": "2", "kind": "ai", "ai": "ada"}, {"id": "3", "kind": "ai", "ai": "bo"},
                               {"id": "1", "kind": "dashboard", "title": "sprint"}], "selected": "3"})
-    strip = view["children"][0]["children"][0]
+    strip = view["children"][0]["children"][0]["children"][0]
     if [t["id"] for t in strip["tabs"]] != ["2", "3", "1"]:
         fail("tabs out of order")
     if strip["tabs"][0]["selected"] or not strip["tabs"][1]["selected"]:
@@ -276,3 +329,20 @@ def test_palette_overrides_come_last():
     theme = kit_theme({"ui_palette": {"bg1": "#123456"}})
     if theme["palette"]["bg1"] != "#123456":
         fail("a person's ui_palette is overwritten by the surface settings")
+
+def test_strip_events():
+    state = {"tabs": {"tabs": [{"id": "1"}, {"id": "2"}, {"id": "3"}], "selected": "1"}}
+    if event(state, {"kind": "tab_chosen", "id": "2"}) != [{"do": "select_tab", "id": "2"}]:
+        fail("a tab chosen is selected")
+    if event(state, {"kind": "tab_moved", "id": "1", "to": 2, "order": ["1", "2", "3"]}) != [
+        {"do": "move_tab", "id": "1", "to": 2, "strip": ["1", "2", "3"]},
+    ]:
+        fail("a tab dragged is moved")
+    if event(state, {"kind": "strip_end", "key": "left"}) != [{"do": "select_tab", "id": "3"}]:
+        fail("Left on the first tab steps round to the last")
+    if event(state, {"kind": "strip_end", "key": "right"}) != [{"do": "select_tab", "id": "1"}]:
+        fail("Right on the last tab steps round to the first")
+    if event(state, {"kind": "strip_end", "key": "left"}, {"tab_navigation_wrap": False}) != []:
+        fail("tab_navigation_wrap false stops at the ends")
+    if event(state, {"kind": "key", "chord": "A", "repeat": False}) != []:
+        fail("another view's event is not the strip's")

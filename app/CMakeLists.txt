@@ -219,8 +219,27 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/window_facts.h
-        engine/window_band.h
-        engine/window_band.cpp
+        engine/window_actions.h
+        engine/window_actions.cpp
+        engine/window_element_facts.h
+        engine/window_facts_reader.h
+        engine/window_facts_reader.cpp
+        engine/window_host.h
+        engine/window_host.cpp
+        engine/window_keys.h
+        engine/window_keys.cpp
+        engine/window_state.h
+        engine/window_state.cpp
+        engine/window_sections/find.cpp
+        engine/window_sections/link.cpp
+        engine/window_sections/lock.cpp
+        engine/window_sections/menu.cpp
+        engine/window_sections/modal.cpp
+        engine/window_sections/prompt.cpp
+        engine/window_sections/session.cpp
+        engine/window_sections/tabs.cpp
+        engine/window_sections/terminal.cpp
+        engine/window_sections/window.cpp
         engine/window_module.h
         engine/window_module.cpp
         engine/window_painter.h

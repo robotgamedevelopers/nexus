@@ -1,0 +1,301 @@
+// The contract every element of the Prax window is written against (docs/ui-customization.md; roadmap row 4.3).
+//
+// The game (scripts/views/window.star frame) returns a tree of nodes, JSON objects with a "kind". Each kind is one class
+// here, an Element: one file pair elements/<kind>.{h,cpp}, and one line in elements/registry.cpp. No other shared C++
+// file is edited to add a kind. An element holds no word, colour, size, key or choice of its own: those are fields of
+// its node, which the game fills. A field the game leaves out is Prax's own default, never one of ours.
+//
+// The life of a tree:
+//   1. A new tree: every node's element is found by (kind, key), or made, and its read() fills a PENDING spec. If any
+//      node is refused, the whole tree is, with the reason: the elements it made are dropped, and what is drawn stays.
+//   2. The whole tree was good: commit() is called on every element, and those no longer in the tree are destroyed.
+//   3. Each frame, and each input: declare() is called on the root in every one of Prax's rounds (up to four), and the
+//      containers call it on their children. After the rounds, laid_out() on every element, parents first.
+//   4. Each input, before Prax's kit sees it: event(), the last declared (the topmost) first, until one takes it.
+//
+// Two promises every element keeps: a refused node leaves the last good window on screen; and no tree, however broken or
+// hostile, crashes it or makes it allocate without bound.
+#pragma once
+
+#include "app/engine/window_element_facts.h"
+
+#include "json_lite.h"
+
+#include "pr/app_event.h"
+#include "pr/color.h"
+#include "pr/font_set.h"
+#include "pr/hash.h"
+#include "pr/image.h"
+#include "pr/kit.h"
+#include "pr/layout_style.h"
+#include "pr/layout_tree.h"
+#include "pr/text.h"
+#include "pr/text_layout.h"
+#include "pr/texture_cache.h"
+#include "pr/ui.h"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace nexus::app::window_prax {
+
+namespace jl = nexus::starlark::detail;
+using jl::JsonValue;
+
+class Element;
+class ElementTree;
+class Frame;
+
+// The ranges a value must be in to be drawn: validity, not taste. A length is logical px.
+inline constexpr double kMaxLength = 100000.0;
+inline constexpr double kMaxTextSize = 1000.0;
+
+// "#rrggbb" or "#rrggbbaa", sRGB, straight alpha.
+std::optional<PrColor> parse_color(std::string_view hex);
+
+// The kit's key for a name of the game's.
+inline PrUiKey key_of(std::string_view key) { return prHashString(PrStringView(key.data(), key.size()), 0); }
+
+inline PrStringView view_of(std::string_view s) { return PrStringView(s.data(), s.size()); }
+
+// Reads the game's values into typed ones, keeping the first error. Each call returns false once something was refused.
+// A field that is not there leaves `out` as it was; one of the wrong type, not finite or out of its range is refused.
+class Reader {
+public:
+    explicit Reader(ElementTree& tree) : tree_(tree) {}
+
+    std::string error;
+
+    bool fail(std::string why) {
+        if (error.empty()) error = std::move(why);
+        return false;
+    }
+
+    // The node's field, or null.
+    static const JsonValue* field(const JsonValue& node, const char* name);
+
+    bool number(const JsonValue& node, const char* name, double lo, double hi, std::optional<double>& out,
+                const std::string& where);
+    bool number(const JsonValue& node, const char* name, double lo, double hi, std::optional<float>& out,
+                const std::string& where);
+    // A length in logical px, 0 to kMaxLength unless `lo` says less.
+    bool length(const JsonValue& node, const char* name, std::optional<float>& out, const std::string& where,
+                double lo = 0.0);
+    bool flag(const JsonValue& node, const char* name, std::optional<bool>& out, const std::string& where);
+    bool color(const JsonValue& node, const char* name, std::optional<PrColor>& out, const std::string& where);
+    bool text(const JsonValue& node, const char* name, std::string& out, const std::string& where);
+
+    // An optional name from `table`; an unknown one is refused.
+    template <typename T, std::size_t N>
+    bool choice(const JsonValue& node, const char* name, const std::pair<std::string_view, T> (&table)[N],
+                std::optional<T>& out, const std::string& where) {
+        const auto* value = field(node, name);
+        if (value == nullptr) return true;
+        const auto* s = value->as_string();
+        if (s != nullptr) {
+            for (const auto& [n, v] : table) {
+                if (n == *s) {
+                    out = v;
+                    return true;
+                }
+            }
+        }
+        return fail(where + "." + name + " '" + (s != nullptr ? *s : std::string("?")) + "' is not one the kit has");
+    }
+
+    // The element of a nested node, read; null once something was refused.
+    Element* child(const JsonValue& node, const std::string& where);
+    // The elements of the node's "children", in order; none when it has no such field.
+    bool children(const JsonValue& node, std::vector<Element*>& out, const std::string& where);
+
+private:
+    ElementTree& tree_;
+};
+
+// What an element draws with, and the helpers it shares with the others. One a window; its public fields are set before
+// each round.
+class Frame {
+public:
+    PrKit* kit = nullptr;
+    PrUi* ui = nullptr;
+    PrLayoutTree* tree = nullptr;
+    PrFontSet* fonts = nullptr;
+    PrTextShaper* shaper = nullptr;
+    PrTextureCache* textures = nullptr;           // the kit's, on the device that draws the window
+    const PrImageCodecSet* images = nullptr;      // decodes an image's bytes
+    double time_s = 0.0;                          // the window's clock, in real seconds: the same in every round
+    float scale = 1.0f;                           // device px per logical px
+    float width = 0.0f, height = 0.0f;            // the window, logical px
+    std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
+    engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
+    std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
+
+    // The synced data. Never null: a window with none has facts that answer nothing.
+    const engine::WindowFacts& facts() const { return *facts_; }
+
+    // Tells the game something happened: a JSON object with a "kind", which goes to window.star event(). From declare(),
+    // laid_out() or event(). Said again in a later round of the same frame, it is one event.
+    void emit(std::string event_json);
+
+    // Declares a child under `parent`, as a container does with each of its own.
+    void declare(Element& child, PrLayoutNode parent);
+
+    // Names a node the round made, so that its box, and the text it shows, can be asked for by key.
+    void remember(const std::string& key, PrLayoutNode node, std::string shown = {});
+
+    // After laid_out: runs the rounds once more before the frame is drawn, for what depends on where a node came to be.
+    // Once a frame: a layout that never settles is drawn as it is.
+    void again() { again_ = true; }
+
+    // A node's whole style record, read, changed by `edit` and set again, as v1's view changes what the kit made
+    // (src/view.cpp strip). For one group, `restyle_box` and the others below.
+    template <typename Edit>
+    void restyle(PrLayoutNode node, Edit&& edit) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        edit(record);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+    template <typename Edit>
+    void restyle_box(PrLayoutNode node, Edit&& edit) {
+        restyle(node, [&](PrLayoutStyle& record) {
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            edit(box);
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        });
+    }
+    template <typename Edit>
+    void restyle_decoration(PrLayoutNode node, Edit&& edit) {
+        restyle(node, [&](PrLayoutStyle& record) {
+            auto decoration = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
+            edit(decoration);
+            record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+        });
+    }
+    template <typename Edit>
+    void restyle_flex(PrLayoutNode node, Edit&& edit) {
+        restyle(node, [&](PrLayoutStyle& record) {
+            auto flex = prLayoutFlexStyleRecord(tree, record.groups[PrLayoutGroup_Flex]);
+            edit(flex);
+            record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
+        });
+    }
+    template <typename Edit>
+    void restyle_color(PrLayoutNode node, Edit&& edit) {
+        restyle(node, [&](PrLayoutStyle& record) {
+            auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+            edit(colors);
+            record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+        });
+    }
+
+    void set_ink(PrLayoutNode node, PrColor ink);
+    // The left and right padding and border of a node, in px (v1: src/view.cpp strip, `sides`).
+    float sides(PrLayoutNode node);
+    // The advance of `text` in the kit's font of `role`, whole px (v1: src/view.cpp tabAdvance).
+    float advance(std::string_view text, PrKitTextRole role);
+
+    // The box of a node as last laid out, logical px from the window's top left.
+    PrRect bounds(PrLayoutNode node) const;
+
+    ~Frame();
+    Frame() = default;
+    Frame(const Frame&) = delete;
+    Frame& operator=(const Frame&) = delete;
+
+private:
+    friend class PraxWindow;
+    struct Keyed {
+        std::string key;
+        PrLayoutNode node;
+        std::string shown;
+    };
+    const engine::WindowFacts* facts_ = nullptr;
+    PrTextLayout* measure_ = nullptr;
+    std::vector<Keyed> keyed_;            // the last round's
+    std::vector<std::string> events_;     // this frame's
+    bool again_ = false;
+};
+
+// The state of ONE keyed node, kept across frames by (kind, key).
+class Element {
+public:
+    virtual ~Element() = default;
+
+    // Reads the game's node into a pending spec, replacing what an earlier refused tree left pending. False with
+    // r.error set: the whole tree is refused, and the last stays.
+    virtual bool read(Reader& r, const JsonValue& node, const std::string& where) = 0;
+    // The whole tree was good: the pending spec is now the one drawn.
+    virtual void commit() = 0;
+    // Each Prax round: creates this node, and its children, under `parent`.
+    virtual void declare(Frame& f, PrLayoutNode parent) = 0;
+    // After the rounds: measure, reveal, scroll.
+    virtual void laid_out(Frame& f) { (void)f; }
+    // An input, before Prax's kit has it. True: taken, and nothing else sees it.
+    virtual bool event(Frame& f, const PrAppEvent& e) {
+        (void)f;
+        (void)e;
+        return false;
+    }
+    // Whether an animation of this element is running.
+    virtual bool wants_frame(double now_s) const {
+        (void)now_s;
+        return false;
+    }
+
+    // The node's key, or, for a node with none, its place in the tree.
+    const std::string& key() const noexcept { return key_; }
+    // Its key for the kit: 0 for a node the game gave none, which Prax then knows by its place.
+    PrUiKey ui_key() const noexcept { return ui_key_; }
+    // The key the game gave, empty for none: what Frame::remember takes.
+    const std::string& given_key() const noexcept { return given_key_; }
+
+private:
+    friend class ElementTree;
+    std::string key_, given_key_;
+    PrUiKey ui_key_ = 0;
+};
+
+using MakeElement = std::unique_ptr<Element> (*)();
+
+// The maker of a kind, or null for one the engine does not draw (elements/registry.cpp).
+MakeElement find_element_kind(std::string_view kind);
+
+// The elements of the tree in force, and those of the tree being read.
+class ElementTree {
+public:
+    // Reads a tree; false with the reason, and the one in force stays. Its root is a panel.
+    bool read(std::string_view view_json, std::string& error);
+    // What read() last accepted is now the tree in force.
+    void commit();
+    // Forgets what read() last accepted.
+    void discard();
+
+    Element* root() const noexcept { return live_.empty() ? nullptr : live_.front(); }
+    // The tree in force, parents before their children.
+    const std::vector<Element*>& elements() const noexcept { return live_; }
+    // How many elements of a kind are held.
+    std::size_t count(std::string_view kind) const;
+
+private:
+    friend class Reader;
+    using Id = std::pair<std::string, std::string>;   // kind, key
+
+    Element* obtain(const std::string& kind, const std::string& key, const std::string& given, std::string& why);
+
+    std::map<Id, std::unique_ptr<Element>> held_;     // the tree in force's
+    std::map<Id, std::unique_ptr<Element>> made_;     // made for the tree being read
+    std::vector<Element*> live_, next_;
+    std::map<Id, bool> seen_;                         // in the tree being read
+    bool ready_ = false;
+};
+
+}  // namespace nexus::app::window_prax
