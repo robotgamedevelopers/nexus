@@ -17,6 +17,7 @@ using nexus::core::window::WindowEvent;
     bool compositionEvent_;
     bool commandEvent_;
     bool discarding_;
+    std::uint64_t lastPlace_;
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -47,6 +48,24 @@ using nexus::core::window::WindowEvent;
 
 - (void)queueInput:(const WindowEvent&)event { input_.push_back(event); }
 
+- (bool)holding { return !input_.empty() && input_.front().pending != 0; }
+
+- (void)dropInput { input_.clear(); }
+
+- (std::uint64_t)holdPlace {
+    WindowEvent place{};
+    place.pending = ++lastPlace_;
+    input_.push_back(place);
+    return lastPlace_;
+}
+
+- (void)fillPlace:(std::uint64_t)place with:(const WindowEvent*)event {
+    const auto at = std::find_if(input_.begin(), input_.end(), [&](const WindowEvent& e) { return e.pending == place; });
+    if (at == input_.end()) return;
+    if (event != nullptr) *at = *event;
+    else input_.erase(at);
+}
+
 - (void)setTextCaretFraction:(NSRect)caret {
     if (NSEqualRects(caret, textCaretFraction_)) return;
     textCaretFraction_ = caret;
@@ -54,7 +73,7 @@ using nexus::core::window::WindowEvent;
 }
 
 - (bool)popInput:(WindowEvent&)event {
-    if (input_.empty()) return false;
+    if (input_.empty() || input_.front().pending != 0) return false;
     event = input_.front();
     input_.pop_front();
     return true;
@@ -81,10 +100,16 @@ using nexus::core::window::WindowEvent;
     if (discarding_) return;
 
     NSString* string = [value isKindOfClass:[NSAttributedString class]] ? [value string] : value;
-    [self queueText:string composing:false caret:0];
+    [self queueText:string composing:false caret:0 selected:0];
 }
 
-- (void)queueText:(NSString*)string composing:(bool)composing caret:(std::size_t)caret {
+// The byte offset, in UTF-8, of a UTF-16 index of `string`, never inside a surrogate pair.
+static std::size_t utf8Offset(NSString* string, NSUInteger index) {
+    if (index > 0 && index < string.length && CFStringIsSurrogateLowCharacter([string characterAtIndex:index])) --index;
+    return [[string substringToIndex:index] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+}
+
+- (void)queueText:(NSString*)string composing:(bool)composing caret:(std::size_t)caret selected:(std::size_t)selected {
     NSData* utf8 = [string dataUsingEncoding:NSUTF8StringEncoding];
     const auto* bytes = static_cast<const unsigned char*>(utf8.bytes);
     for (std::size_t start = 0; start < utf8.length;) {
@@ -97,6 +122,8 @@ using nexus::core::window::WindowEvent;
         if (composing) {
             text.key_code = static_cast<std::uint32_t>(start);
             text.key_sym = static_cast<std::uint32_t>(caret);
+            text.selection_start = static_cast<std::uint32_t>(selected);
+            text.selection_end = static_cast<std::uint32_t>(caret);
         }
         text.text_len = static_cast<std::uint8_t>(end - start);
         std::memcpy(text.text, bytes + start, text.text_len);
@@ -127,13 +154,8 @@ using nexus::core::window::WindowEvent;
     const NSUInteger start = std::min(selectedRange.location, markedText_.length);
     markedSelection_ = NSMakeRange(start, std::min(selectedRange.length, markedText_.length - start));
     NSString* string = markedText_.string;
-    NSUInteger caret = NSMaxRange(markedSelection_);
-    if (caret > 0 && caret < string.length) {
-        const unichar unit = [string characterAtIndex:caret];
-        if (CFStringIsSurrogateLowCharacter(unit)) --caret;
-    }
-    const auto byteCaret = [[string substringToIndex:caret] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    [self queueText:string composing:true caret:byteCaret];
+    [self queueText:string composing:true caret:utf8Offset(string, NSMaxRange(markedSelection_))
+           selected:utf8Offset(string, markedSelection_.location)];
 }
 
 - (void)unmarkText {

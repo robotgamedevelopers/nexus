@@ -69,6 +69,7 @@ public:
         return has_keyboard;
     }
     bool draws_menus() const override { return menus; }
+    bool keeps_text() const override { return keeps; }
     bool holds_press() const override { return holds; }
     void cancel(double, bool, bool) override {
         ++cancels;
@@ -86,7 +87,7 @@ public:
 
     std::string shown;
     Events says;
-    bool takes = false, has_keyboard = false, holds = false, fails = false, writes = false;
+    bool takes = false, has_keyboard = false, keeps = false, holds = false, fails = false, writes = false;
     bool menus = false;
     const engine::WindowFacts* facts = nullptr;
     engine::WindowEdits* edits = nullptr;
@@ -184,8 +185,9 @@ struct Rig {
         if (why != nullptr) *why = error;
         return drawn;
     }
-    bool key(std::uint32_t sym, std::uint32_t modifiers = 0) {
+    bool key(std::uint32_t sym, std::uint32_t modifiers = 0, bool repeated = false) {
         ci::Input e;
+        e.repeated = repeated;
         e.kind = ci::InputKind::key_down;
         e.key_sym = sym;
         e.modifiers = modifiers;
@@ -267,6 +269,41 @@ void failures_keep_the_window() {
     }
 }
 
+// Two failures that last together, the settings layer's and the script's, are each said once however often the window
+// changes meanwhile, and again when one comes back.
+void failures_said_once() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    rig.tab(2, "bo");
+    (void)rig.shell.select_tab(1, 0.0);
+    check(rig.paint() && rig.host.lines_said() == 0, "a good window says nothing");
+    rig.layer = R"({"unresolved":true})";
+    rig.write("def broken(:");
+    rig.compile();
+    for (int i = 0; i < 6; ++i) {
+        (void)rig.shell.select_tab(i % 2 == 0 ? 2 : 1, 0.0);
+        check(rig.paint(), "the last good window through both");
+    }
+    check(rig.host.lines_said() == 2, "one line each: " + std::to_string(rig.host.lines_said()));
+    rig.layer = "{}";
+    check(rig.paint() && rig.host.lines_said() == 2, "the layer is mended, and the script's failure is not said again");
+    rig.layer = R"({"unresolved":true})";
+    check(rig.paint() && rig.host.lines_said() == 3, "a layer that fails anew is said again");
+    rig.layer = "{}";
+    rig.write(kGame);
+    rig.compile();
+    check(rig.paint() && rig.host.lines_said() == 3, "all mended");
+    // A broken edit waits while the script in force fails on one tab alone: the edit is said once through all of it.
+    rig.write("def broken(:");
+    rig.compile();
+    check(rig.paint() && rig.host.lines_said() == 4, "the edit");
+    rig.tab(3, "crash");
+    check(rig.shell.tab_strip().move_tab(3, 0).is_ok() && rig.paint() && rig.host.lines_said() == 5, "and a frame that fails");
+    check(rig.shell.tab_strip().move_tab(3, 2).is_ok() && rig.paint() && rig.host.lines_said() == 5, "not the edit again");
+}
+
 void events_and_actions() {
     Rig rig;
     rig.write(kGame);
@@ -333,6 +370,53 @@ void events_and_actions() {
     check(done.done == 2 && done.refused.size() == 1 && rig.shell.active_tab_menu() == window::TabMenuKind::None &&
               rig.shell.tab_strip().active_tab()->session_id == 11,
           "a session of the tab's is shown, and no other");
+
+    // The text of a key that pressed a button is dropped, though the button and its keyboard are gone by then; one
+    // text, that key's: the next goes where the keyboard is.
+    const auto type = [&rig](const char* text = " ", bool composing = false) {
+        ci::Input e;
+        e.kind = ci::InputKind::text;
+        e.text = text;
+        e.composing = composing;
+        return rig.host.input(rig.context(), e);
+    };
+    rig.painter->takes = false;
+    rig.painter->keeps = true;
+    check(rig.key(' '), "Space on a button");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    const int offered = rig.painter->inputs;
+    check(type() && rig.painter->inputs == offered, "its text is dropped, and no element sees it");
+    check(!type(), "text after that is the composer's");
+    // Held, it repeats: the button is gone, and neither the repeats nor what they type reach the composer.
+    rig.painter->has_keyboard = rig.painter->keeps = true;
+    check(rig.key(' '), "Space on a button, held");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    check(type(), "its text");
+    for (int i = 0; i < 3; ++i) check(rig.key(' ', 0, true) && type(), "a repeat and its text go nowhere");
+    ci::Input up;
+    up.kind = ci::InputKind::key_up;
+    up.key_sym = ' ';
+    (void)rig.host.input(rig.context(), up);
+    check(!rig.key(' ') && !type(), "let go and pressed again, it is the composer's space");
+    rig.painter->has_keyboard = rig.painter->keeps = true;
+    check(rig.key(' '), "Space on a button");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    check(type("\xE3\x80\x80"), "a wide space is a space");
+    // Enter types nothing, and a paste or a composition has no key before it: neither is ever lost.
+    rig.painter->has_keyboard = rig.painter->keeps = true;
+    check(rig.key(0xFF0D), "Enter on a button");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    check(!type("a paste of words"), "a paste before Enter is let go is the composer's");
+    rig.painter->has_keyboard = rig.painter->keeps = true;
+    check(rig.key(' '), "Space on a button");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    check(!type(" ", true), "and so is a composition's first text");
+    rig.painter->has_keyboard = rig.painter->keeps = true;
+    check(rig.key(' '), "Space on a button again");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    check(!rig.key('q') && !type(), "another key's text is never dropped for it");
+    rig.painter->has_keyboard = true;
+    check(rig.key('q') && type("q"), "a text field's key and text both reach it");
 
     // Escape cancels a press the window holds, and no other: a drag of the page's is the page's.
     rig.painter->takes = false;
@@ -582,6 +666,31 @@ void clock_and_notch() {
     check(now && now->year == 2025 && now->month == 12 && now->minute < 60, "a time is a date in the person's zone");
 }
 
+// The Disconnected card holds its tab, a failing script or not: a stop goes on, and what is typed does not.
+void lost() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    (void)rig.shell.select_tab(1, 0.0);
+    check(rig.paint(), "painted");
+    rig.shell.set_link_refusal("update the server");
+    check(rig.shell.disconnected_holds() && rig.paint(), "held");
+    ci::Input text;
+    text.kind = ci::InputKind::text;
+    text.text = "typed";
+    check(rig.host.input(rig.context(), text), "text goes nowhere");
+    std::string failing = kGame;
+    failing.replace(failing.find("    if event[\"kind\"] == \"pick\":"), 0, "    fail(\"no event\")\n");
+    rig.write(failing);
+    rig.compile();
+    check(rig.paint(), "a script whose events fail");
+    check(rig.key(13) && rig.key('q') && rig.key('v', kCommand) && rig.host.input(rig.context(), text), "holds the tab all the same");
+    check(!rig.key(27, kCommand) && !rig.key(27), "and lets a stop and Escape by");
+    rig.shell.set_link_refusal({});
+    check(rig.paint() && !rig.shell.disconnected_holds(), "heard again");
+}
+
 void actions() {
     window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
     for (std::uint64_t id = 1; id <= 4; ++id) {
@@ -608,6 +717,36 @@ void actions() {
         r = engine::run_window_actions(context, bad);
         check(r.asked == 1 && r.done == 0 && r.refused.size() == 1, std::string("refused: ") + bad);
     }
+    // The dashboard: chosen again it goes home, reload asks once more, and only while one shows.
+    check(shell.select_tab(2, 0.0).is_ok(), "an AI's tab shows");
+    r = engine::run_window_actions(context, R"([{"do":"reload_dashboard"},{"do":"select_tab","id":"1"}])");
+    check(r.done == 1 && r.refused.size() == 1 && shell.dashboard_page().home == 0 && shell.dashboard_page().reload == 0,
+          "no reload with no dashboard showing, and choosing one is not going home");
+    r = engine::run_window_actions(context, R"([{"do":"reload_dashboard"},{"do":"select_tab","id":"1"}])");
+    check(r.done == 2 && shell.dashboard_page().home == 1 && shell.dashboard_page().reload == 1, "both are asked");
+
+    // A link: only a web address, only with something to open it, and never while the window is locked.
+    std::vector<std::string> opened;
+    const engine::OpenUrl open = [&](const std::string& url) {
+        opened.push_back(url);
+        return true;
+    };
+    engine::WindowActionContext browsing{shell, 0.0, nullptr, nullptr, nullptr, &open};
+    check(engine::run_window_actions(browsing, R"([{"do":"open_link","url":"https://a.test/x"}])").done == 1 &&
+              opened == std::vector<std::string>{"https://a.test/x"},
+          "a web address is opened");
+    for (const char* bad : {"file:///etc/passwd", "javascript:1", "-g https://a.test/", "https://", "https://a.test/ b",
+                            "nexus-test:open", "https://a.test/<x>", "", "//a.test/"}) {
+        r = engine::run_window_actions(browsing, std::string(R"([{"do":"open_link","url":")") + bad + "\"}]");
+        check(r.done == 0 && r.refused.size() == 1 && opened.size() == 1, std::string("never opened: ") + bad);
+    }
+    check(engine::run_window_actions(context, R"([{"do":"open_link","url":"https://a.test/x"}])").refused.size() == 1,
+          "a window with no browser says so");
+    shell.client_lock() = window::ClientLock(60.0, true);
+    check(engine::run_window_actions(browsing, R"([{"do":"open_link","url":"https://a.test/x"}])").done == 0 && opened.size() == 1,
+          "nor while the window is locked");
+    shell.client_lock() = window::ClientLock(60.0, false);
+
     check(engine::run_window_actions(context, "null").asked == 0 && engine::run_window_actions(context, "[]").refused.empty(),
           "no actions are none");
     check(engine::run_window_actions(context, "{}").refused.size() == 1 &&
@@ -621,10 +760,12 @@ int main() {
     still_window();
     failures_keep_the_window();
     bad_settings();
+    failures_said_once();
     events_and_actions();
     locked();
     clock_and_notch();
     cards();
+    lost();
     actions();
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";
