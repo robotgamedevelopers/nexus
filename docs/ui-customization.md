@@ -57,10 +57,14 @@ there. Long data (a transcript's text, an image's bytes) is not in it: the eleme
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`), `open_session_menu`. One the engine does not know is refused with a line in the log, and the rest go on.
+`to`, `strip`, `select`), `open_session_menu`. One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.
+
+What an element must keep while its node is out of the tree goes in `Frame::kept` (nothing of the conversation: it outlives
+the lock). Long text or an image that an element gives to an action goes through `WindowEdits::hand_over`, never through
+Starlark: the event and the action name it (`"clip"`).
 
 To add a kind of node: one file pair in `app/window_prax/elements/`, its line in `elements/registry.cpp`, and its files in
 `app/window_prax/CMakeLists.txt`. To add an action or a section of the state: one function and its line in the table.
@@ -81,6 +85,7 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | as above |
 | The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
 | `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
+| Moving in the transcript: its scroll and find keys, the find bar's layout, what a copy sounds like, what a double-click does, the menu on an image | `scripts/views/window_find.star`; its colours, words, sizes and chords are the layer's (`ui_colors.find_match`, `ui_text.find_*`, `ui_style.scroll_page_fraction`, `find_keys`, `transcript_scroll_keys`, ...). The wheel and the trackpad are never the game's: nothing here can hold the person's scroll | the next frame, once the transcript is ported |
 | How the text of a message looks: its colours, widths, the space between blocks, code, tables, quotes, lists, images | `scripts/views/window_reply.star` (`reply_look`, one look a kind of bubble; `reply_types`, its text roles) and the layer's `transcript_style`, `quote_style`, `ui_style`, `ui_colors` | the next frame |
 | What the place of an image says while it is not shown | the layer's `ui_text` (`image_*`), and `scripts/views/reply_images.star` (`REFUSALS`) for the server's reasons | the next frame |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
@@ -106,9 +111,9 @@ The window watches `scripts/`. When a `.star` file changes, the window compiles 
 - If it compiles but the view fails when it runs, or the engine refuses the tree it returns, or `event` fails, the last
   good view is drawn with that line too.
 
-A change to the settings layer is drawn on the next frame. If a layer does not resolve, the view refuses it, and the window keeps
-drawing with the last good layer, not the defaults. For example, a `tab_style.tab_height` above `tab_style.height`
-does not resolve.
+A change to the settings layer is drawn on the next frame. If a layer does not resolve (a `tab_style.tab_height` above
+`tab_style.height`), or gives what the engine refuses (a `ui_style.body_size` of 5000), the window goes on with the last
+layer that drew, or with v1's own settings if none has yet.
 
 The script-error line's words are in `window_tabs.star` for the Prax window. The hand-drawn window's panels still have
 their own copy in `app/engine/engine.cpp`. That copy goes when the hand-drawn window does (row 4.3, part 3).
@@ -125,8 +130,10 @@ a broken layer, on every build.
 Ported so far: the AI tab strip, as v1.0.80 draws it (`src/view.cpp`, `strip`). The window child draws it over the
 hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp`). It covers:
 - its titles, order and selection, with a click that selects;
-- its keys: once a click gave a tab the keyboard, Left and Right step between tabs, on the press only (a held key's repeats change nothing); at an end, Left or Right goes round to the other end unless
-  `tab_navigation_wrap` is false; any other key, or a press outside the header, takes the keyboard from the strip;
+- its keys, on a dashboard's tab alone (an AI's tab has a prompt and a terminal's a shell, which hold the keyboard): once
+  a click gave the tab the keyboard, Left and Right step between tabs, on the press only (a held key's repeats change
+  nothing); at an end, Left or Right goes round to the other end unless `tab_navigation_wrap` is false; any other key goes
+  on and leaves the strip the keyboard, and a press outside the header takes it;
 - the selected pill: fill, radius, no rule, its pulse and its flash (SDR);
 - reserved widths, so the tabs do not move when the selection does;
 - reorderable when `reorder_tabs` is on: a drag moves the tab in the window's order;

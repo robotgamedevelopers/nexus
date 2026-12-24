@@ -794,7 +794,7 @@ void ReplyDrawer::Draw::image(PrLayoutNode parent, const ChatParagraph& p, std::
         return;
     }
     const auto facts = f.facts().reply_image(m.session, p.image, p.alt);
-    using State = engine::ReplyImageFacts::State;
+    using State = engine::ReplyImageHeld::State;
     if (facts.state == State::Asking || (facts.state == State::Shown && (facts.data == nullptr || facts.height_px == 0))) {
         d.asking_ = true;
         place_line(parent, fill_words(at.waiting, {{"image", named}}), at.waiting_ink);

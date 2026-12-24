@@ -33,7 +33,7 @@ struct TranscriptFacts {
 };
 
 // An image a reply names by its path, as the window has it so far.
-struct ReplyImageFacts {
+struct ReplyImageHeld {
     enum class State : std::uint8_t { Asking, Shown, Refused };
     State state = State::Asking;
     std::string refusal;                   // refused: the server's code (and detail), which the game words
@@ -41,6 +41,13 @@ struct ReplyImageFacts {
     std::size_t size = 0;
     std::uint64_t version = 0;             // shown: another when its bytes came again, as from a rewritten file
     std::uint32_t width_px = 0, height_px = 0;
+};
+
+// A session's draft as its composer holds it: its typed text, and the caret and the selection's other end, in bytes.
+struct WindowDraft {
+    std::string text;
+    std::size_t caret = 0;
+    std::size_t anchor = 0;
 };
 
 class WindowFacts {
@@ -67,15 +74,30 @@ public:
     virtual bool blob(std::string_view blob_id, const BytesFn& read) const { (void)blob_id; (void)read; return false; }
     // Why the server refused a blob (a code, which the game words); empty for no refusal.
     virtual std::string blob_refusal(std::string_view blob_id) const { (void)blob_id; return {}; }
-    // The one thing that goes the other way: text or an image for the clipboard or the draft (window_clip.h), under the
-    // id the element's event names it by. Kept until that event's actions are done.
-    virtual void hand_over(const std::string& id, WindowClip clip) const { (void)id; (void)clip; }
     // The image a reply of `session_id` names by `path`. Asking is what has the server asked: call it for each image
     // drawn, in every frame that draws it, and one no frame has drawn for a while may be let go.
-    virtual ReplyImageFacts reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const {
+    virtual ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const {
         (void)session_id; (void)path; (void)alt;
         return {};
     }
+    // A session's draft; false when it has none.
+    virtual bool draft(std::uint64_t session_id, WindowDraft& out) const { (void)session_id; (void)out; return false; }
+};
+
+// What an element writes itself, on the input that asks for it: what is too long, or comes too often, for the game (a
+// keystroke must not call Starlark). Everything else an element does is an event the game answers (Frame::emit). Each
+// returns false, and does nothing, while the window is locked.
+class WindowEdits {
+public:
+    virtual ~WindowEdits() = default;
+
+    // The session's draft is now this; its caret and anchor are held within its text. Its quoted images and blocks stay.
+    virtual bool set_draft(std::uint64_t session_id, const WindowDraft& draft) { (void)session_id; (void)draft; return false; }
+    // Puts plain text on the system's clipboard; false where the window cannot yet.
+    virtual bool copy_text(std::string_view text) { (void)text; return false; }
+    // Text or an image for an action to put on the clipboard or into the draft (window_clip.h), under the id the
+    // element's event names it by; kept until that event's actions are done.
+    virtual bool hand_over(const std::string& id, WindowClip clip) { (void)id; (void)clip; return false; }
 };
 
 // The part of the window that is still drawn by hand (app/window/widget_renderer.*), whole, as RGBA8 in the frame's own
