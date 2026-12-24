@@ -15,19 +15,28 @@
 #include <utility>
 #include <vector>
 
+#include "interface/interface.h"
 #include "window/overlay_rules.h"
 #include "window/toggle_motion.h"
 
 namespace nexus::core::window {
 
-// v1.0.80's shipped values (policy/rules/config.json). They stand until the application can send its settings layer's.
+// The application's to choose (scripts/views/window_overlay.star). These are v1.0.80's shipped values
+// (policy/rules/config.json), which stand when it sends none.
 struct OverlaySettings {
     ToggleTiming timing{};
     double key_check_seconds = 0.5;    // src/main.cpp kKeyCheckSeconds
     bool protect_focus = true;         // ui_flags.protect_overlay_focus
     bool foreground_priority = true;   // ui_flags.foreground_priority
     std::vector<std::string> hide_when_apps_open{"com.blacktree.Quicksilver"};
+    // The hotkey: a physical key by its W3C code name, and interface::mod bits.
+    std::string hotkey_code = "Backquote";
+    std::uint32_t hotkey_modifiers = interface::mod::super;
+    bool accessory = true;             // ui_flags.overlay_accessory: no Dock icon
 };
+
+// What the application is told of: each is one happening, not a state. `launched`: the hotkey is registered.
+enum class OverlayNotice : std::uint8_t { launched = 1, shown, hidden };
 
 enum class OverlayOp : std::uint8_t { hotkey = 0, present, escape, switched, observe, key_check, restore, reveal, motion };
 
@@ -60,6 +69,8 @@ public:
     virtual void yield_focus() = 0;
     // A show or hide begins: the system may be asked to hurry it.
     virtual void transition(bool foreground_priority) = 0;
+    // The person sees the overlay come or go.
+    virtual void noticed(OverlayNotice notice) { (void)notice; }
     virtual void stepped(const OverlayStep& step) { (void)step; }
 };
 

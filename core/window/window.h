@@ -65,6 +65,8 @@ struct WindowOptions {
     bool global_overlay_hotkey = false;
     // The hotkey overlay's timings and what hides it.
     OverlaySettings overlay_settings{};
+    // The application sends its own (Presenter::configure_overlay): no hotkey is registered before it does.
+    bool overlay_settings_follow = false;
 };
 
 struct WindowEvent {
@@ -164,6 +166,12 @@ public: explicit Presenter(TraceObserver* observer = nullptr);
     bool native_close_requested() const noexcept;
     // False while an overlay is hidden: its owner is asked for no frame, and for one at once when a show begins.
     bool wants_frames() const noexcept;
+    // For an overlay with a hotkey; nothing for any other window. `hand_off`: the keyboard goes to another program.
+    void configure_overlay(const OverlaySettings& settings);
+    void hide_overlay(bool hand_off);
+    void show_overlay();
+    // The next thing to tell the application, oldest first; false when there is none.
+    bool take_overlay_notice(OverlayNotice& out);
     const WindowGeometry& geometry() const noexcept { return geom_; }
     PresenterSnapshot snapshot() const noexcept;
 

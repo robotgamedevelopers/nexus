@@ -194,7 +194,7 @@ target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 # ---- Layer 8: OS window, input, surface presenter & frame-boundary switch ----
 
 set(window_sources window/window.h window/internal.h window/shared_scratch.h window/frame_pacer.h window/presenter.cpp window/headless.cpp
-    window/overlay.h window/overlay.cpp window/overlay_rules.h window/overlay_rules.cpp window/toggle_motion.h window/toggle_motion.cpp)
+    window/overlay.h window/overlay.cpp window/overlay_launch.h window/overlay_rules.h window/overlay_rules.cpp window/toggle_motion.h window/toggle_motion.cpp)
 if(APPLE)
     list(APPEND window_sources window/apple.mm window/apple_clipboard.mm)
     if(NOT IOS)

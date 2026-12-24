@@ -239,6 +239,14 @@ bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, st
     return true;
 }
 
+// {"do": "hide_window"}: the overlay hides, and a browse through the prompt's history ends, its text staying the draft
+// (v1.0.80 src/view.cpp:10436). A window that is no overlay stays.
+bool hide_window(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    c.shell.end_prompt_history();
+    if (c.engine != nullptr) c.engine->overlay().hide();
+    return true;
+}
+
 // {"do": "sound", "cue"}: a cue of the layer's `sounds` (app/engine/window_sounds.h).
 bool sound(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto* cue = text_field(action, "cue");
@@ -271,6 +279,7 @@ constexpr Action kActions[] = {
     {"select_session", select_session},
     {"archive_lit", archive_lit},
     {"hide_mode", hide_mode},
+    {"hide_window", hide_window},
     {"none", none, true},
     {"show_help", show_help},
     {"card_accept", card_accept},

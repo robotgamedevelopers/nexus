@@ -4,10 +4,12 @@
 #include "app/engine/engine.h"
 #include "app/engine/macos_travel.h"
 #include "app/engine/composer_caret_channel.h"
+#include "app/engine/overlay_channel.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
 #include "core/window/frame_pacer.h"
 #include "core/window/internal.h"
+#include "core/window/overlay_launch.h"
 
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
@@ -162,8 +164,13 @@ cp::Status child_status(ci::Side side, cp::Status status) {
     return status;
 }
 
+namespace oc = nexus::app::engine::overlay_channel;
+
 class LocalApplicationPair {
 public:
+    // `overlay`: the window is one with a hotkey, whose settings are the application's.
+    explicit LocalApplicationPair(bool overlay) : overlay_(overlay) {}
+
     cp::Status start(const EngineConfig& cfg, const std::string& dylib_path) {
         std::string exe;
         if (auto st = cp::self_path(exe); !st.ok()) return st;
@@ -186,6 +193,9 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }
+
+    // The application is gone: whether the overlay still needs the shipped settings, for the rescue view to show in.
+    bool overlay_falls_back() { return overlay_wait_.fall_back(seconds(), true); }
 
     bool exchanged_sync() const { return forwarded_window_sync_ && forwarded_server_sync_; }
 
@@ -224,6 +234,14 @@ public:
     // Sends the person's input, at once, and then asks for a frame if the display is ready for one.
     cp::Status step(cr::DisplayRuntime& display, const ci::FrameTick& tick) {
         auto& presenter = display.presenter();
+        if (overlay_ && overlay_wait_.ask(seconds())) {
+            if (auto st = tell_overlay(oc::encode(oc::FromCore::ask)); !st.ok()) return st;
+        }
+        if (overlay_ && overlay_wait_.fall_back(seconds(), false)) presenter.configure_overlay({});
+        for (cw::OverlayNotice notice{}; presenter.take_overlay_notice(notice);) {
+            if (auto st = tell_overlay(oc::encode(notice)); !st.ok()) return st;
+        }
+
         for (int i = 0; i < 64; ++i) {
             ci::Message input;
             cw::OwnerId target = cw::kRescueOwner;
@@ -283,6 +301,19 @@ private:
         if (pair_channel(message)) {
             if (auto st = server_.send(message); !st.ok()) return child_status(ci::Side::server, st);
             forwarded_window_sync_ |= sync_state_data(message);
+            return {};
+        }
+        if (message.kind == ci::MessageKind::channel && message.channel.name == oc::kToCore) {
+            oc::ToCore what{};
+            oc::OverlaySettings settings;
+            if (!oc::decode(message.channel, what, settings))
+                return {cp::Code::invalid, 0, "application window sent an overlay message that cannot be read"};
+            switch (what) {
+                case oc::ToCore::settings: presenter.configure_overlay(settings); overlay_wait_.configured(); break;
+                case oc::ToCore::hide: presenter.hide_overlay(false); break;
+                case oc::ToCore::hide_hand_off: presenter.hide_overlay(true); break;
+                case oc::ToCore::show: presenter.show_overlay(); break;
+            }
             return {};
         }
         namespace caret = nexus::app::engine::composer_caret;
@@ -359,6 +390,17 @@ private:
     Clock::time_point beat_timeout_{};
     cw::TextCaret window_caret_{};
     cw::FramePacer pacer_{std::chrono::nanoseconds(kFrameBudget).count()};
+    cp::Status tell_overlay(ci::Channel said) {
+        ci::Message message;
+        message.kind = ci::MessageKind::channel;
+        message.channel = std::move(said);
+        return child_status(ci::Side::window, window_.send(message));
+    }
+
+    static double seconds() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
+
+    bool overlay_ = false;
+    cw::OverlaySettingsWait overlay_wait_;
     std::uint64_t window_beat_ = 0;  // the heartbeat the window has not answered; 0 for none
     bool window_beat_due_ = false;
     Clock::time_point window_beat_deadline_{};
@@ -449,6 +491,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     opts.headless = headless;
     opts.overlay = overlay;
     opts.global_overlay_hotkey = overlay && !headless;
+    opts.overlay_settings_follow = true;
     opts.title = "Nexus";
     opts.initial.width_px = cfg.viewport_w;
     opts.initial.height_px = cfg.viewport_h;
@@ -470,7 +513,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     }
     if (auto st = presenter.activate_initial(kWindowOwner); !st.ok()) return failure(st);
 
-    auto pair = std::make_unique<LocalApplicationPair>();
+    auto pair = std::make_unique<LocalApplicationPair>(opts.global_overlay_hotkey);
     auto status = pair->start(cfg, dylib_path);
     const auto once_deadline = Clock::now() + kFrameBudget;
     std::vector<cp::native_handle> connections = pair->connections();
@@ -481,6 +524,8 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
                 if (headless) return 1;
                 presenter.unwatch();
                 connections.clear();
+                // The hotkey still has to show the rescue view, though the application never sent its settings.
+                if (pair->overlay_falls_back()) presenter.configure_overlay({});
                 pair.reset();
                 if (auto st = show_window_failure(display, status); !st.ok()) return failure(st);
                 status = {};
