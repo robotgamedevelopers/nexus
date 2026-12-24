@@ -25,8 +25,15 @@
    Claude's own turn (own) begins here only while the person has the AI stopped and a child agent ends: the turn that
    opens then keeps its prompt back until the own turn ends, and a stop before that drops it, unsent.
 
+   v1 ends a driver whose login was refused at once (supervisor.cpp, the
+   NoCredential error); v2 keeps it until the next turn opens, and its child
+   agents run until then. The model has v2's timing.
+
    Not modelled: the size of a line, past which a join leaves the rest for the
-   next (tests/take_queue_test.cpp).
+   next (tests/take_queue_test.cpp); and what else keeps another AI's prompt from
+   a down driver: a credits hold, three failed starts in a row, and the wait for
+   the person after a /restart (await_person). Here only the person's stop and a
+   missing login do.
 
    Fault, for the reversed witnesses:
      drop        the empty Enter discards the queue
@@ -78,8 +85,8 @@ Taken(x) == IF Joins(x) THEN Ids(Persons(x.q)) ELSE Head(x.q).ids
 Left(x) == IF Joins(x) THEN Peers(x.q) ELSE Tail(x.q)
 Opened(x, turn, q) ==
     [x EXCEPT !.phase = "working", !.turn = turn, !.q = q, !.slated = FALSE, !.into = <<>>,
-              !.join = x.join /\ Persons(q) # <<>>, !.unsent = x.own,
-              !.agents = IF x.stale THEN 0 ELSE @, !.stale = FALSE]
+              !.join = x.join /\ Persons(q) # <<>>, !.unsent = x.own /\ ~x.stale,
+              !.own = @ /\ ~x.stale, !.agents = IF x.stale THEN 0 ELSE @, !.stale = FALSE]
 \* `w` is the history of what was given to the driver before this step's turn.
 Drain(x, w, a) ==
     IF CanDrain(x)
