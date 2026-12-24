@@ -60,6 +60,11 @@ std::string HarnessAdapter::take_grok_wake() {
     return wake_summary(std::exchange(grok_wake_results_, {}), std::exchange(grok_wake_count_, 0));
 }
 
+bool HarnessAdapter::grok_own_apart(const JsonValue& params) const {
+    return grok_own_ids_.count(params.get_str("promptId").value_or("")) != 0 &&
+           (claude_own_turn_quelled_ || claude_own_ends_ > 0 || !claude_own_turn_lines_.empty());
+}
+
 bool HarnessAdapter::grok_own_line(std::string_view line, std::string_view method, const JsonValue& params,
                                    std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out) {
     if (vendor_sid_.empty() || params.get_str("sessionId") != vendor_sid_) return false;
@@ -156,13 +161,25 @@ void HarnessAdapter::end_grok_own_turn(const JsonValue& update, std::uint64_t ac
     (void)seal_text_block(active_turn, events_out);
     turn_active_ = false;
     active_mcp_calls_.clear();
+    proto::Usage used;
+    const JsonValue* counts = update.get("usage");
+    const bool counted = counts && counts->is_object() && acp_prompt_usage(*counts, used);
+    if (auto refused = std::exchange(grok_completion_refusal_, std::nullopt)) {
+        // Its completion said the account is out or throttled (v1 acp_update, which reads an adopted turn's too).
+        if (counted) {
+            proto::MeterUpdate meter;
+            meter.usage = used;
+            meter.prompt_ended = true;
+            events_out.push_back(std::move(meter));
+        }
+        refused->turn = active_turn;
+        if (!hold_grok_refusal(*refused, nullptr, claude_fed_ms_)) events_out.push_back(std::move(*refused));
+        return;
+    }
     proto::Done done;
     done.turn = active_turn;
     done.outcome = update.get_str("stop_reason") == "cancelled" ? proto::Outcome::Stopped : proto::Outcome::Ok;
-    if (const JsonValue* usage = update.get("usage"); usage && usage->is_object()) {
-        proto::Usage u;
-        if (acp_prompt_usage(*usage, u)) done.usage = u;
-    }
+    if (counted) done.usage = used;
     events_out.push_back(std::move(done));
 }
 
@@ -188,17 +205,21 @@ void HarnessAdapter::end_dropped_turn_wait(std::uint64_t active_turn, std::uint6
     // The open turn waits only so long for the end of an own turn that was dropped and told to stop. Its prompt is then
     // written: Grok queues prompts itself, so the worst of it is that it is answered after that turn. A turn stopped
     // before its prompt was written has nothing to wait for, and ends.
-    if (active_turn == 0 || !claude_own_turn_quelled_ || (!claude_prompt_waits_ && !claude_quelled_ends_turn_)) {
+    const bool dropped = claude_own_turn_quelled_ && (claude_prompt_waits_ || claude_quelled_ends_turn_);
+    if (active_turn == 0 || !(dropped || grok_stopped_unsent_)) {
         grok_waits_since_ms_.reset();
         return;
     }
     if (!grok_waits_since_ms_ || now_ms < *grok_waits_since_ms_) grok_waits_since_ms_ = now_ms;
     if (now_ms - *grok_waits_since_ms_ < kDroppedTurnWaitMs) return;
     grok_waits_since_ms_.reset();
-    claude_own_turn_quelled_ = false;
     claude_prompt_waits_ = false;
-    grok_own_ids_.clear();
-    if (std::exchange(claude_quelled_ends_turn_, false)) {
+    claude_quelled_ends_turn_ = false;
+    const bool stopped = std::exchange(grok_stopped_unsent_, false);
+    // One that was shown until the stop may still end: until it does, it is a dropped one like any other.
+    claude_own_turn_quelled_ = stopped && !dropped;
+    if (!claude_own_turn_quelled_) grok_own_ids_.clear();
+    if (stopped) {
         turn_active_ = false;
         events_out.push_back(proto::Done{active_turn, proto::Outcome::Stopped, std::nullopt, std::nullopt});
     }

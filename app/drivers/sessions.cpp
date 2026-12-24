@@ -453,10 +453,18 @@ const char* terminal_error_code(proto::ErrorCode code) {
 
 // The harness's own requests, answered by its adapter as it read them (swap row 2.4): written at once, so no turn
 // waits on an answer that never comes. A failed write is said; the driver's end is found as it always is.
-void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter, ProcessHandle* proc) {
+void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter, ProcessHandle* proc,
+                         const std::function<std::string(std::string_view)>& redacted) {
     if (!adapter.has_agent_replies()) return;
     for (const auto& said : adapter.take_agent_request_log()) {
-        std::fprintf(stderr, "nexus drivers[%s]: %s\n", session_id.c_str(), said.c_str());
+        std::string line = redacted(said);
+        constexpr std::size_t kMost = 2000;
+        if (line.size() > kMost) {
+            std::size_t end = kMost;
+            while (end > 0 && (static_cast<unsigned char>(line[end]) & 0xc0) == 0x80) --end;
+            line.resize(end);
+        }
+        std::fprintf(stderr, "nexus drivers[%s]: %s\n", session_id.c_str(), line.c_str());
     }
     for (const auto& reply : adapter.take_agent_replies()) {
         if (!proc) return;
@@ -1619,7 +1627,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         }
         std::vector<proto::DriverMessage> evs;
         const Status fed = rt.adapter->feed_vendor_line(line, 0, evs, now_ms);
-        write_agent_replies(rt.snap.config.session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(rt.snap.config.session_id, *rt.adapter, rt.proc.get(),
+                            [this](std::string_view said) { return scrub_text(said); });
         if (fed.is_ok()) {
             for (const auto& ev : evs) {
                 Status as = apply_driver_message(rt, ev, now_ms);
@@ -2205,6 +2214,8 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         }
         rt.unsent_peer_text.clear();
     }
+    // The prompt is refused and only the reason is awaited: nothing more goes into it. The turn's end gives it back.
+    if (rt.adapter->grok_refusal_waits()) return Status::ok();
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy) {
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
@@ -3365,7 +3376,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
-        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get(),
+                            [this](std::string_view said) { return scrub_text(said); });
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
@@ -3403,12 +3415,23 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (!rt.proc) return Status::ok();
     }
     if (observe_pending_restart(rt, session_id, now_ms, says_up, ex)) return Status::ok();
+    if (rt.snap.open_turn != 0 && rt.closing_since_ms && rt.adapter->grok_refusal_waits()) {
+        // The process is going and its billing's answer with it: the turn fails as it was refused, before its end is read.
+        std::vector<proto::DriverMessage> refused;
+        rt.adapter->check_grok_refusal(rt.snap.open_turn, now_ms, /*last=*/true, refused);
+        for (const auto& ev : refused) {
+            Status as = apply_driver_message(rt, ev, now_ms);
+            if (!as.is_ok()) return as;
+        }
+        if (!rt.proc) return Status::ok();
+    }
     if (rt.snap.open_turn != 0 && !rt.closing_since_ms) {
         rt.adapter->advance_clock(now_ms);
         std::vector<proto::DriverMessage> timeout_evs;
         rt.adapter->check_claude_steer_timeout(rt.snap.open_turn, now_ms, timeout_evs);
-        rt.adapter->check_grok_refusal(now_ms, timeout_evs);
-        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
+        rt.adapter->check_grok_refusal(rt.snap.open_turn, now_ms, /*last=*/false, timeout_evs);
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get(),
+                            [this](std::string_view said) { return scrub_text(said); });
         for (const auto& ev : timeout_evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
@@ -3559,6 +3582,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.closing_polls = 0;
     rt.upgrade_ending = false;
     rt.stopped_for_oversized_line = false;
+    rt.ended_after_failure = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
     seal_growing_internal(rt, false);
@@ -3896,7 +3920,8 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         }
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
-        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get(),
+                            [this](std::string_view said) { return scrub_text(said); });
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());

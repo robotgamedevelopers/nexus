@@ -1830,6 +1830,7 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
     turn_active_ = true;
     p0_req_id_ = p0_req_id;
     grok_stop_said_ = false;
+    grok_stopped_unsent_ = false;
     grok_waits_since_ms_.reset();
     agy_reply_.turn_opened();
     grok_refusal_.reset();
@@ -1973,6 +1974,7 @@ void HarnessAdapter::own_turn_ends_open_turn() {
     claude_own_ends_ = 0;
     claude_prompt_waits_ = false;
     claude_quelled_ends_turn_ = claude_own_turn_quelled_;
+    grok_stopped_unsent_ = harness_ == Harness::Grok;
 }
 
 std::vector<HarnessAdapter::UntakenSteer> HarnessAdapter::take_untaken_steers() {
@@ -3124,8 +3126,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
 
     if (harness_ == Harness::Grok && method.empty() && grok_billing_answered(doc, events_out)) return Status::ok();
     if (harness_ == Harness::Grok && active_turn != 0 && method == "_x.ai/session/prompt_complete" && params &&
-        params->is_object() && params->get_str("sessionId") == vendor_sid_ &&
-        grok_own_ids_.count(params->get_str("promptId").value_or("")) == 0) {
+        params->is_object() && params->get_str("sessionId") == vendor_sid_ && !grok_own_apart(*params)) {
         grok_completion_refusal_ = grok_completion_refusal(*params, active_turn);
     }
     if (harness_ == Harness::Grok && params && params->is_object() && !method.empty() &&
@@ -3169,7 +3170,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                         prompt_generating_ = false;
                     }
                     if (!ahead_ && in_flight_steers_.empty() && !has_pending_steers_) {
-                        (void)seal_text_block(active_turn, events_out);
+                        if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
                         clear_antigravity_turn_children(&events_out);
                         turn_active_ = false;
                         active_mcp_calls_.clear();
@@ -3191,6 +3192,8 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
 
             if (is_silent_turn_error_obj(*error_obj) &&
                 (tools_used_ || (turn_is_wake_or_peer_ && !had_person_steer_))) {
+                // What a step kept back is told first: words, or the notice that explains it (v1 update.release()).
+                if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
                 ahead_ = false;
                 proto::Usage u;
                 const bool got_u = extract_error_usage(*error_obj, u);
@@ -3222,6 +3225,10 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 return Status::ok();
             }
         }
+        if (harness_ == Harness::Antigravity && active_turn != 0 && doc.get_u64("id") == p0_req_id_ &&
+            end_agy_step(active_turn, now_ms, events_out)) {
+            return Status::ok();
+        }
         proto::Error err = provider_refusal(harness_, *error_obj, 0, now_ms);
         // Row 2.10, as v1's rpc driver matches every answer to its call (drivers/rpc/nexus_rpc/backends.py:2706): an
         // error that answers a call other than the turn's own prompt is that call's, not the turn's; it names no turn.
@@ -3236,8 +3243,10 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         if (active_turn > 0 && !other_call) err.turn = active_turn;
         if (error_obj->get_i64("code") == -32029) err.code = proto::ErrorCode::UsageLimit;
         if (const JsonValue* data = error_obj->get("data"); data && !err.resets_at) err.resets_at = data->get_u64("resetsAt");
-        if (harness_ == Harness::Grok && err.turn && answered == p0_req_id_ && hold_grok_refusal(err, now_ms)) {
-            return Status::ok();
+        if (harness_ == Harness::Grok && err.turn && answered == p0_req_id_) {
+            // A limit its completion told already is the reason, whatever this answer says (v1 raises it there).
+            if (grok_completion_refusal_) err = *std::exchange(grok_completion_refusal_, std::nullopt);
+            if (hold_grok_refusal(err, error_obj, now_ms)) return Status::ok();
         }
         events_out.push_back(std::move(err));
         return Status::ok();
@@ -3370,10 +3379,17 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 if (refused) {
                     refused->turn = active_turn;
                     (void)seal_text_block(active_turn, events_out);
-                    if (!hold_grok_refusal(*refused, now_ms)) events_out.push_back(std::move(*refused));
+                    if (has_usage) {
+                        proto::MeterUpdate used;
+                        used.usage = parsed_usage;
+                        used.prompt_ended = true;
+                        events_out.push_back(std::move(used));
+                    }
+                    if (!hold_grok_refusal(*refused, nullptr, now_ms)) events_out.push_back(std::move(*refused));
                     return Status::ok();
                 }
             }
+            if (harness_ == Harness::Grok) grok_used_up_.reset();  // answered: the credits are back
             if (harness_ == Harness::Antigravity && end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
             if (harness_ == Harness::Antigravity) {
                 const auto steer_id = extract_steer_id_from_doc(doc);

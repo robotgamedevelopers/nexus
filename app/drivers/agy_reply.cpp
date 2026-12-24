@@ -296,6 +296,11 @@ std::optional<Verification> verification_in(std::string_view words) {
     return std::nullopt;
 }
 
+bool wants_verification(std::string_view low) {
+    return low.find("validation_required") != std::string_view::npos ||
+           low.find("verify your account to continue") != std::string_view::npos;
+}
+
 AgyReply::Said verification_failure(std::string notice, std::uint64_t turn) {
     AgyReply::Said out;
     out.notice = std::move(notice);
@@ -306,6 +311,15 @@ AgyReply::Said verification_failure(std::string notice, std::uint64_t turn) {
     error.fix = "Open the Verify your account link shown in this tab, finish the verification in the browser, then send "
                 "your message again.";
     out.error = std::move(error);
+    return out;
+}
+
+// The executor's error can itself be Google's demand (agy logs "... Verify your account to continue."), with the
+// sign-in link in it: then it is that, and its words go nowhere.
+AgyReply::Said executor_said(std::string_view said, std::uint64_t turn) {
+    if (wants_verification(lower(said))) return verification_failure(agy_verification_text(nullptr, said), turn);
+    AgyReply::Said out;
+    out.error = executor_failure(said, turn);
     return out;
 }
 
@@ -337,10 +351,7 @@ std::optional<AgyReply::Said> agy_verification_error(const JsonValue& error, std
     const JsonValue* data = error.get("data");
     const std::string message = error.get_str("message").value_or("");
     const std::string low = lower(message + " " + (data ? data->dump() : std::string()));
-    if (low.find("validation_required") == std::string::npos &&
-        low.find("verify your account to continue") == std::string::npos) {
-        return std::nullopt;
-    }
+    if (!wants_verification(low)) return std::nullopt;
     const std::string* data_words = data ? data->as_string() : nullptr;
     return verification_failure(
         agy_verification_text(data, data_words ? *data_words : verification_in(message) ? message
@@ -352,7 +363,7 @@ AgyReply::Said AgyReply::release(std::uint64_t turn, std::uint64_t now_ms) {
     std::string text = std::exchange(held_, {});
     holding_ = false;
     if (starts(text, kExecutorError)) {
-        out.error = executor_failure(text, turn);
+        return executor_said(text, turn);
     } else if (verification_notice(text)) {
         return verification_failure(agy_verification_text(nullptr, text), turn);
     } else if (whole_quota_notice(text)) {
@@ -373,7 +384,7 @@ AgyReply::Said AgyReply::chunk(std::string_view piece, std::uint64_t turn, std::
     }
     held_ += piece;
     if (starts(held_, kExecutorError)) {
-        if (refused_tool(held_) || toolbox_line(held_)) out.error = executor_failure(std::exchange(held_, {}), turn);
+        if (refused_tool(held_) || toolbox_line(held_)) return executor_said(std::exchange(held_, {}), turn);
         return out;
     }
     if (starts(kExecutorError, held_) || may_be_notice(held_)) return out;

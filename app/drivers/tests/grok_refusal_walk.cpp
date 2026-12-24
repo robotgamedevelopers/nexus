@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
         bool open, waiting, asked;
     };
     std::vector<Record> trace;
-    bool out = false;
+    bool out = false, stopped = false;
     int turns = 0;
     std::size_t billed = 0;       // questions seen in r.written
     std::deque<std::string> ids;  // not answered, oldest first; the last is the one the code waits for, if it waits
@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
         const bool open = r.snap().open_turn != 0;
         const bool waits = adapter().grok_refusal_waits();
         const std::size_t given_up = ids.size() - (adapter().grok_billing_asked() ? 1 : 0);
-        switch (roll(7)) {
+        switch (roll(10)) {
             case 0:
                 out = !out;
                 op = "provider";
@@ -68,6 +68,7 @@ int main(int argc, char** argv) {
                 if (open) break;
                 good = r.submit("turn " + std::to_string(++turns)) && r.snap().open_turn != 0;
                 op = "open";
+                stopped = false;
                 break;
             case 2:
                 if (!open || waits || roll(3) != 0) break;
@@ -76,12 +77,23 @@ int main(int argc, char** argv) {
                 break;
             case 3:
                 if (!open || waits) break;
-                good = r.refuse(R"({"code":-32603,"message":"Internal error"})");
-                op = "refused";
+                if (roll(3) == 0) {
+                    good = r.answer(R"({"stopReason":"cancelled","_meta":{"errorKind":"usage_limit_reached"}})");
+                    op = "limited";
+                } else {
+                    good = r.refuse(R"({"code":-32603,"message":"Internal error"})");
+                    op = "refused";
+                }
                 break;
             case 4: {
                 if (!adapter().grok_billing_asked() || roll(2) != 0) break;
                 const std::string id = ids.back();
+                if (faulty == "late" && waits && given_up > 0) {
+                    ids.pop_front();
+                    good = answer(id);
+                    op = "late";
+                    break;
+                }
                 ids.pop_back();
                 good = answer(id);
                 op = "answered";
@@ -101,6 +113,19 @@ int main(int argc, char** argv) {
                 good = r.poll();
                 op = "tick";
                 break;
+            case 7:
+                if (!waits || roll(3) != 0) break;
+                r.host.exit_all(1);
+                for (int i = 0; i < 4 && good; ++i) good = r.poll();
+                ids.clear();
+                op = "exit";
+                break;
+            case 8:
+                if (!waits || roll(2) != 0) break;
+                good = r.mgr->blank_slate("s").is_ok() && r.poll();
+                op = "stop";
+                stopped = true;
+                break;
         }
         if (!good) {
             std::fprintf(stderr, "step %s failed\n", op ? op : "?");
@@ -110,7 +135,7 @@ int main(int argc, char** argv) {
         see_questions();
         const SessionSnapshot& s = r.snap();
         trace.push_back({op,
-                         !s.last_turn_errored ? "ok" : s.last_error_code == "usage-limit" ? "out" : "failed",
+                         stopped ? "stopped" : !s.last_turn_errored ? "ok" : s.last_error_code == "usage-limit" ? "out" : "failed",
                          s.open_turn != 0, adapter().grok_refusal_waits(), adapter().grok_billing_asked()});
     }
 

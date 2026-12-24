@@ -9,6 +9,12 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <utility>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -214,6 +220,9 @@ void groks_internal_error_is_out_of_credits_when_the_billing_says_so() {
         CHECK(r.snap().open_turn == 0 && r.snap().last_error_code == "usage-limit");
         CHECK(r.snap().credits.out() && r.snap().credits.reset_at() == kPeriodEnd);
         CHECK(r.wrote("and this after") == 0 && r.snap().queue.size() == 1);
+        // While that stands the billing is not asked again (Glenn: "once").
+        CHECK(r.submit("the person tries") && r.refuse(kInternal) && r.snap().last_error_code == "usage-limit");
+        CHECK(r.wrote("_x.ai/billing") == 2);
     }
     for (const std::string& says : {billing(40), billing(100, true), std::string(R"({"subscription_tier":"SuperGrok"})")}) {
         Rig r(Harness::Grok, says);
@@ -266,7 +275,162 @@ void the_wait_words_give_a_time() {
 
 } // namespace
 
+// The rest of a refusal that waits, and what a cold reader found around it.
+constexpr const char* kInternalError = R"({"code":-32603,"message":"Internal error"})";
+
+void a_refusal_that_waits_ends_its_turn_once() {
+    {
+        // A message given while it waits is not written into the prompt that is over: it is the next one.
+        Rig r;
+        CHECK(r.ok && r.submit("work") && r.refuse(kInternalError));
+        CHECK(r.mgr->steer_open_turn("s", "and this", true, nullptr, r.now).is_ok() && r.poll());
+        CHECK(r.wrote("_x.ai/interject") == 0 && r.snap().open_turn != 0);
+        r.now += HarnessAdapter::kGrokBillingWaitMs;
+        CHECK(r.poll() && r.poll() && r.snap().last_error_code != "driver_exit");
+        CHECK(r.prompts.size() == 1 && r.wrote("and this") == 1);
+    }
+    for (const bool typed : {false, true}) {
+        // Grok ends by itself meanwhile: the refusal is told, never a crash, and a limit still holds the account.
+        Rig r;
+        CHECK(r.ok && r.submit("work"));
+        CHECK(typed ? r.answer(R"({"stopReason":"cancelled","_meta":{"errorKind":"usage_limit_reached"}})")
+                    : r.refuse(kInternalError));
+        r.host.exit_all(1);
+        for (int i = 0; i < 4; ++i) CHECK(r.poll());
+        CHECK(r.snap().last_error_code == (typed ? "usage-limit" : "driver_turn_failed"));
+        CHECK(r.snap().return_owed == 0 && !r.snap().driver_down && r.snap().credits.out() == typed);
+    }
+    {
+        Rig r;  // the person stops: that is how the turn ended
+        CHECK(r.ok && r.submit("work") && r.refuse(kInternalError) && r.mgr->blank_slate("s").is_ok() && r.poll());
+        CHECK(r.snap().open_turn == 0 && r.snap().last_error_code.empty());
+    }
+    {
+        // Its completion told the limit; the answer is then only "Internal error".
+        Rig r;
+        CHECK(r.ok && r.submit("work"));
+        CHECK(r.say(notification("_x.ai/session/prompt_complete",
+                                 R"({"sessionId":"grok-session","promptId":"mine","errorKind":"rate_limited"})")));
+        CHECK(r.refuse(kInternalError) && r.snap().last_error_code == "rate-limit");
+    }
+    std::printf("  PASS a_refusal_that_waits_ends_its_turn_once\n");
+}
+
+void groks_own_turn_can_be_refused_too() {
+    for (const char* kind : {"usage_limit_reached", "rate_limited"}) {
+        Rig r(Harness::Grok, billing(100));
+        CHECK(r.ok && r.submit("work") && r.say(spawned("c")) && r.answer(kEnd) && r.say(finished("c", "x")));
+        CHECK(r.say(runs("subagent-completed-c")) && r.snap().open_turn_is_wake);
+        CHECK(r.say(notification("_x.ai/session/prompt_complete",
+                                 R"({"sessionId":"grok-session","promptId":"subagent-completed-c","errorKind":")" +
+                                     std::string(kind) + R"("})")));
+        CHECK(r.say(turn_completed("subagent-completed-c", "cancelled")) && r.poll() && r.snap().open_turn == 0);
+        const bool out = std::string(kind) == "usage_limit_reached";
+        CHECK(r.snap().last_error_code == (out ? "usage-limit" : "rate-limit") && r.snap().credits.out() == out);
+    }
+    {
+        // One that begins and ends while a refusal waits is shown as soon as the refusal is told.
+        Rig r;
+        CHECK(r.ok && r.submit("work") && r.say(spawned("c")) && r.say(finished("c", "x")) && r.refuse(kInternalError));
+        CHECK(r.say(runs("subagent-completed-c")) && r.say(text(kSid, "OWN.")) && r.say(turn_completed("subagent-completed-c")));
+        r.now += HarnessAdapter::kGrokBillingWaitMs;
+        CHECK(r.poll() && r.ai_text().find("OWN.") != std::string::npos);
+    }
+    std::printf("  PASS groks_own_turn_can_be_refused_too\n");
+}
+
+// backends.py 2708-2719 (update.release()) and 2631-2638.
+void what_agy_kept_back_is_not_lost() {
+    constexpr const char* kSilent =
+        R"({"code":-32603,"message":"Agent executor error: model output must contain either output text or tool calls"})";
+    const std::string tool = update("session/update", kSid,
+                                    R"({"sessionUpdate":"tool_call","toolCallId":"t","title":"look","status":"completed"})");
+    Rig out(Harness::Antigravity);
+    CHECK(out.ok && out.submit("work") && out.say(tool) && out.say(text(kSid, kQuota)) && out.refuse(kSilent));
+    CHECK(out.snap().last_error_code == "usage-limit" && out.snap().credits.out() && out.ai_text().empty());
+    Rig words(Harness::Antigravity);
+    const std::string said = "Verify your account to continue is the page's title.";
+    CHECK(words.ok && words.submit("work") && words.say(tool) && words.say(text(kSid, said)) && words.refuse(kSilent));
+    CHECK(words.ai_text().find(said) != std::string::npos && words.snap().last_error_code.empty());
+    // agy's executor can fail on Google's demand itself: the link is for the tab, never for an error or a log.
+    Rig link(Harness::Antigravity);
+    CHECK(link.ok && link.submit("work"));
+    CHECK(link.say(text(kSid, "agent executor error: generating and executing: transport error (PermissionDenied, HTTP 403): "
+                              "Verify your account to continue.: https://accounts.google.com/v3/signin/continue?plt=ONCE")));
+    if (link.snap().open_turn != 0) CHECK(link.answer(kEnd));
+    CHECK(link.snap().last_error_code == "account-verification");
+    CHECK(link.snap().last_error_message.find("ONCE") == std::string::npos);
+    CHECK(link.ai_text().find("](https://accounts.google.com/v3/signin/continue?plt=ONCE)") != std::string::npos);
+    std::printf("  PASS what_agy_kept_back_is_not_lost\n");
+}
+
+void a_periods_end_with_an_offset() {
+    Rig r(Harness::Grok, R"({"on_demand_enabled":false,"config":{"creditUsagePercent":100,"currentPeriod":)"
+                         R"({"start":"2026-12-01T00:00:00-08:00","end":"2026-12-08T00:00:00-08:00"}}})");
+    CHECK(r.ok && r.submit("work") && r.refuse(kInternalError) && r.poll());
+    CHECK(r.snap().credits.reset_at() == kPeriodEnd + 8 * 3600);
+    std::printf("  PASS a_periods_end_with_an_offset\n");
+}
+
+// driver.py 1399-1400: what Grok said goes to the server's log redacted, as everything the session keeps is.
+void a_refusal_is_logged_redacted() {
+    struct Hide final : TurnStreamRedactor {
+        std::string all;
+        std::string feed(std::string_view s) override {
+            all += s;
+            return {};
+        }
+        std::string finish() override {
+            const std::string key = "sk-proj-SECRET";
+            for (auto at = all.find(key); at != std::string::npos; at = all.find(key)) all.replace(at, key.size(), "[key]");
+            return std::exchange(all, {});
+        }
+        bool mark_cut() override { return false; }
+        std::vector<std::size_t> take_cuts() override { return {}; }
+        bool holds_input() const override { return !all.empty(); }
+    };
+    Rig r;
+    r.mgr->set_turn_redactor_factory([] { return std::make_unique<Hide>(); });
+    CHECK(r.ok && r.submit("work"));
+#if !defined(_WIN32)
+    std::fflush(stderr);
+    const int kept = ::dup(2);
+    const char* path = "acp-refusals-stderr.txt";
+    const int file = ::open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    CHECK(kept >= 0 && file >= 0 && ::dup2(file, 2) == 2);
+#endif
+    const bool refused = r.refuse(R"({"code":-32603,"message":"Incorrect API key sk-proj-SECRET","data":"sk-proj-SECRET"})");
+#if !defined(_WIN32)
+    std::fflush(stderr);
+    CHECK(::dup2(kept, 2) == 2 && ::close(kept) == 0 && ::close(file) == 0);
+    std::ifstream in(path);
+    std::stringstream log;
+    log << in.rdbuf();
+    std::remove(path);
+    CHECK(log.str().find("grok refused session/prompt: Incorrect API key [key]; code -32603; data \"[key]\"") != std::string::npos);
+    CHECK(log.str().find("SECRET") == std::string::npos);
+#endif
+    CHECK(refused);
+    std::printf("  PASS a_refusal_is_logged_redacted\n");
+}
+
+// Not met yet: with no link in agy's own words, v1 asks Cloud Code for it (tell_verification, backends.py 355-370). v2
+// makes no such request, so the person is told how to find it, without the link. Expected to fail at that one check.
+void the_link_cloud_code_gives() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.ok && r.submit("work") && r.say(text(kSid, "\xe2\x9a\xa0 Verification Required")) && r.answer(kEnd));
+    CHECK(r.snap().last_error_code == "account-verification");
+    if (r.ai_text().find("[Verify your account](https://accounts.google.com") == std::string::npos) {
+        std::printf("ACP_REFUSALS cloud_code_link V1-NOT-MET\n");
+        std::exit(1);
+    }
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "cloud_code_link") {
+        the_link_cloud_code_gives();
+        return 0;
+    }
     // Every case, or the one named.
     const std::pair<const char*, void (*)()> cases[] = {
         {"wait_words", the_wait_words_give_a_time},
@@ -277,6 +441,11 @@ int main(int argc, char** argv) {
         {"model_quota", one_models_quota_is_only_a_failed_turn},
         {"executor", an_executor_error_ends_the_turn_and_the_process},
         {"grok_internal", groks_internal_error_is_out_of_credits_when_the_billing_says_so},
+        {"waits", a_refusal_that_waits_ends_its_turn_once},
+        {"own_turn", groks_own_turn_can_be_refused_too},
+        {"kept_back", what_agy_kept_back_is_not_lost},
+        {"log", a_refusal_is_logged_redacted},
+        {"offset", a_periods_end_with_an_offset},
         {"grok_cancelled", a_grok_limit_inside_a_cancelled_answer_is_a_limit},
     };
     for (const auto& [name, run] : cases) {

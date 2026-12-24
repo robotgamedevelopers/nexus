@@ -7,7 +7,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, GrokRefusalTraceData
 
-VARIABLES out, turn, turns, waiting, waited, question, late, told, truth, i
+VARIABLES out, up, turn, turns, waiting, limit, waited, question, late, known, told, truth, i
 
 M == INSTANCE GrokRefusal WITH MaxTurns <- TraceMaxTurns, Wait <- 2, Fault <- "none"
 
@@ -17,7 +17,10 @@ Step(r) ==
     CASE r.op = "provider" -> M!Provider
       [] r.op = "open"     -> M!Open
       [] r.op = "works"    -> M!Works
-      [] r.op = "refused"  -> M!Refused
+      [] r.op = "refused"  -> M!Refused(FALSE)
+      [] r.op = "limited"  -> M!Refused(TRUE)
+      [] r.op = "exit"     -> M!Exit
+      [] r.op = "stop"     -> M!Stop
       [] r.op = "answered" -> M!Answered
       [] r.op = "late"     -> M!LateAnswer
       [] r.op = "tick"     -> M!Tick
@@ -28,7 +31,7 @@ TraceMatches ==
              /\ (turn # 0) = r.open /\ waiting = r.waiting /\ (question # "none") = r.asked
              /\ (turn = 0 /\ turns > 0) => told = r.told
 
-traceVars == <<out, turn, turns, waiting, waited, question, late, told, truth, i>>
+traceVars == <<out, up, turn, turns, waiting, limit, waited, question, late, known, told, truth, i>>
 
 TraceInit == M!Init /\ out = FALSE /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
@@ -39,4 +42,5 @@ Bounded == M!Bounded
 AskedWhileWaiting == M!AskedWhileWaiting
 OutOnlyWhenSaid == M!OutOnlyWhenSaid
 QuestionForWaiting == M!QuestionForWaiting
+RefusalTold == M!RefusalTold
 =============================================================================

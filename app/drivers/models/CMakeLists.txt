@@ -181,7 +181,9 @@ app_drivers_tlc(app_drivers_tlc_grok_refusal_forever GrokRefusal witnesses/WGrok
                 PROPERTY Bounded NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_grok_refusal_late GrokRefusal witnesses/WGrokRefusalLate.cfg invariant
                 PROPERTY QuestionForWaiting NODEADLOCK)
-foreach(seed 1 2 3)
+app_drivers_tlc(app_drivers_tlc_grok_refusal_crash GrokRefusal witnesses/WGrokRefusalCrash.cfg invariant
+                PROPERTY RefusalTold NODEADLOCK)
+foreach(seed 1 2 3 4)
     app_drivers_tlc(app_drivers_tlc_grok_refusal_trace_${seed} GrokRefusalTrace GrokRefusalTrace.cfg pass
                     WALK app_drivers_grok_refusal_walk DATA GrokRefusalTraceData SEED ${seed} STEPS 120)
 endforeach()
@@ -189,5 +191,5 @@ endforeach()
 foreach(fault late mute)
     app_drivers_tlc(app_drivers_tlc_grok_refusal_trace_faulty_${fault} GrokRefusalTrace GrokRefusalTrace.cfg invariant
                     PROPERTY TraceMatches
-                    WALK app_drivers_grok_refusal_walk DATA GrokRefusalTraceData SEED 1 STEPS 120 FAULTY ${fault})
+                    WALK app_drivers_grok_refusal_walk DATA GrokRefusalTraceData SEED 2 STEPS 500 FAULTY ${fault})
 endforeach()

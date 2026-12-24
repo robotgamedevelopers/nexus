@@ -123,6 +123,11 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_acp_refusals_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_acp_refusals COMMAND app_drivers_acp_refusals_test)
     set_tests_properties(app_drivers_acp_refusals PROPERTIES LABELS unit TIMEOUT 60)
+    # v1's read of the verification link from Cloud Code, not in v2 yet: expected to fail at that check alone.
+    add_test(NAME app_drivers_acp_refusals_cloud_code_link COMMAND app_drivers_acp_refusals_test cloud_code_link)
+    set_tests_properties(app_drivers_acp_refusals_cloud_code_link PROPERTIES LABELS unit TIMEOUT 60
+                         PASS_REGULAR_EXPRESSION "ACP_REFUSALS cloud_code_link V1-NOT-MET"
+                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
     # The turns Grok begins itself, on its recorded traffic (grok_own_turn.cpp).
     add_executable(app_drivers_grok_own_turn_test grok_own_turn_test.cpp)
