@@ -14,6 +14,7 @@
 #include "dashboard_page.h"
 #include "terminal_audio.h"
 #include "prompt_notes.h"
+#include "sent_pictures.h"
 #include "transcript_control.h"
 #include "transcript.h"
 #include "widget_renderer.h"
@@ -287,6 +288,8 @@ public:
     const TranscriptControl& transcript_control() const noexcept { return transcript_control_; }
     PromptNotes& prompt_notes() noexcept { return prompt_notes_; }
     const PromptNotes& prompt_notes() const noexcept { return prompt_notes_; }
+    SentPictures& sent_pictures() noexcept { return sent_pictures_; }
+    const SentPictures& sent_pictures() const noexcept { return sent_pictures_; }
     // `given` bytes were to go into the session's draft and `kept` did: the conversation says so at its end, and goes there.
     void prompt_was_cut(std::uint64_t session_id, std::size_t given, std::size_t kept) {
         prompt_notes_.cut(session_id, given, kept, draft_for_session(session_id).text);
@@ -429,6 +432,7 @@ private:
     std::optional<TranscriptFindBar> transcript_find_;
     TranscriptControl transcript_control_;
     PromptNotes prompt_notes_;
+    SentPictures sent_pictures_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;

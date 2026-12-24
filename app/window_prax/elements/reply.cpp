@@ -881,12 +881,21 @@ bool draw_picture(Frame& f, PrLayoutNode parent, const PictureLoads::Picture* pi
     return true;
 }
 
+PictureLoads::Handle ReplyDrawer::sent_picture(Frame& f, const std::shared_ptr<const std::string>& bytes) {
+    auto& held = sent_[bytes.get()];
+    if (!held.picture) held = {bytes, loads_.want(bytes, f.images, f.textures)};
+    loads_.poll();
+    return held.picture;
+}
+
 // ---- The drawer -----------------------------------------------------------------------------------------------------
 
 ReplyDrawer::ReplyDrawer() = default;
 ReplyDrawer::~ReplyDrawer() = default;
 
 void ReplyDrawer::begin(Frame& f) {
+    // A sent image's picture is kept as long as the window keeps the image: this and the picture alone have its bytes then.
+    std::erase_if(sent_, [](const auto& held) { return held.second.bytes.use_count() <= 2; });
     links_.clear();
     asking_ = false;
     loads_.poll();

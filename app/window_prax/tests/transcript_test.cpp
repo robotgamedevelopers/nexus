@@ -28,12 +28,14 @@
 #include "pr/layout_value.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace nexus::app::window_prax {
@@ -63,7 +65,7 @@ struct Box {
     bool drawn = false;
     PrRect at{};
 };
-Box bar, goal;           // the state's lights, and the outline round the goal
+Box bar, goal, sent;     // the state's lights, the outline round the goal, and the first picture of a sent message
 
 // The adapter supplies only mouse events. Exercise both device types at the transcript element boundary.
 Element* transcript_element = nullptr;
@@ -84,7 +86,7 @@ public:
         drawn.clear();
         nodes = 0;
         walk(f, prLayoutTreeRoot(f.tree));
-        for (const auto& [name, out] : {std::pair{"scanner", &bar}, {"active-goal", &goal}}) {
+        for (const auto& [name, out] : {std::pair{"scanner", &bar}, {"active-goal", &goal}, {"sent_picture", &sent}}) {
             const auto node = f.find(name);
             *out = node == kPrLayoutNodeNone ? Box{} : Box{true, f.bounds(node)};
         }
@@ -151,6 +153,9 @@ struct Facts final : engine::WindowFacts {
         if (found == sessions.end()) return std::nullopt;
         return engine::TranscriptFacts{revision, open_turn, &found->second};
     }
+    window::SentPictures pictures;
+    const window::SentPicture* sent_picture(std::uint64_t id, std::string_view line) const override { return pictures.find(id, line); }
+    std::string_view sent_message(std::uint64_t id, const std::string& text) const override { return pictures.shown(id, text); }
 };
 
 struct Rig {
@@ -160,6 +165,7 @@ struct Rig {
     Facts facts;
     std::string session = "7", extra, layer = "{}";
     std::string cursor;    // the state's lights; none for no such section
+    std::string prompt;    // the state's prompt section; none for no such section
     std::string under;     // the nodes of what the person said that is no entry yet
     bool hide = true;
     double time = 1000.0;
@@ -198,7 +204,7 @@ struct Rig {
                                   "\"link\":{\"ready\":true},\"modal\":{\"open\":\"\",\"covers\":false},\"tabs\":{\"tabs\":[],"
                                   "\"selected\":\"\"},\"session\":{\"id\":\"" + session + "\",\"hide\":" +
                                   (hide ? "true" : "false") + extra + "}" +
-                                  (cursor.empty() ? "" : ",\"cursor\":" + cursor) + "}";
+                                  (cursor.empty() ? "" : ",\"cursor\":" + cursor) + (prompt.empty() ? "" : ",\"prompt\":" + prompt) + "}";
         const auto frame = game.call("scripts/views/window.star", "frame", "[" + state + "," + layer + "]");
         const auto view = game.call("scripts/views/window_transcript.star", "view", "[" + state + "," + layer + ",[" + under + "]]");
         check(frame.ok && view.ok, "the game answers: " + frame.error + view.error);
@@ -968,6 +974,169 @@ void a_goal_stands_over_the_conversation() {
     check(!goal.drawn, "no goal, no outline");
 }
 
+// A PNG of w by h pixels, one colour, its data stored and not deflated.
+std::shared_ptr<const std::string> png(std::uint32_t w, std::uint32_t h) {
+    const auto be = [](std::uint32_t v) {
+        return std::string{static_cast<char>(v >> 24), static_cast<char>(v >> 16), static_cast<char>(v >> 8), static_cast<char>(v)};
+    };
+    const auto chunk = [&](const std::string& type, const std::string& data) {
+        std::uint32_t crc = 0xffffffffu;
+        for (const unsigned char c : type + data) {
+            crc ^= c;
+            for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+        return be(static_cast<std::uint32_t>(data.size())) + type + data + be(crc ^ 0xffffffffu);
+    };
+    std::string rows;
+    for (std::uint32_t y = 0; y < h; ++y) rows += std::string(1, '\0') + std::string(w, static_cast<char>(0xc0));
+    std::string z = "\x78\x01";
+    for (std::size_t at = 0; at < rows.size(); at += 65535) {
+        const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(65535, rows.size() - at));
+        z += static_cast<char>(at + n >= rows.size() ? 1 : 0);
+        for (const std::uint32_t v : {n, ~n}) z += {static_cast<char>(v), static_cast<char>(v >> 8)};
+        z += rows.substr(at, n);
+    }
+    std::uint32_t a = 1, b = 0;
+    for (const unsigned char c : rows) b = (b + (a = (a + c) % 65521)) % 65521;
+    z += be((b << 16) | a);
+    return std::make_shared<const std::string>("\x89PNG\r\n\x1a\n" + chunk("IHDR", be(w) + be(h) + std::string("\x08\0\0\0\0", 5)) +
+                                               chunk("IDAT", z) + chunk("IEND", ""));
+}
+
+void sent_pictures_stand_above_their_message() {
+    Rig r;
+    r.hide = false;
+    const std::string marker = "[plot.png (9 bytes) #1]", path = "incoming/abc/plot.png";
+    r.facts.pictures.keep(7, marker, png(300, 200), 300, 200);
+    const auto until_drawn = [&] {
+        for (int i = 0; i < 200 && !sent.drawn; ++i) {
+            r.frames(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));   // the decode is on a thread of its own
+        }
+        r.frames(3);
+    };
+    // On its way: the image above the words, and its line is not in them.
+    r.under = R"({"kind":"bubble","key":"sending.0","session":"7","look":{"side":"end","fill":"#333333","image_gap":28,)"
+              R"("max_width_percent":50,"text":{"image":{"max_height":480,"radius":25,"corner_share":0.25}}},"text":")" + marker + R"(\nwhat is this?"})";
+    r.look();
+    until_drawn();
+    check(sent.drawn && near(sent.at.right - sent.at.left, 300) && near(sent.at.bottom - sent.at.top, 200), "at its own size");
+    check(find("what is this?") != nullptr && !shows("plot.png"), "its line is taken out of the words");
+    const float above = need("what is this?").bubble.top - sent.at.bottom;
+    check(near(above, 28), "one spacing above them: " + std::to_string(above));
+    const PrRect on_its_way = sent.at;
+    // An entry now: named by its path, and it stands where it did.
+    r.facts.pictures.keep(7, path, png(300, 200), 300, 200);
+    r.facts.pictures.label(7, path + "\nwhat is this?", marker + "\nwhat is this?");
+    r.under.clear();
+    r.add(Kind::Person, path + "\nwhat is this?");
+    r.look();
+    until_drawn();
+    check(sent.drawn && near(sent.at.right - sent.at.left, 300) && !shows("plot.png"), "the entry shows it too");
+    check(near(sent.at.bottom - sent.at.top, on_its_way.bottom - on_its_way.top), "at the same size");
+    // A large one is no wider than a message; an image alone has no bubble.
+    r.facts.pictures.keep(7, "incoming/big.png", png(2000, 500), 2000, 500);
+    r.facts.sessions[7].clear();
+    r.add(Kind::Person, "incoming/big.png");
+    sent = {};
+    r.look();
+    until_drawn();
+    check(sent.drawn && sent.at.right - sent.at.left < 500 && sent.at.right <= kRight + 30, "no wider than a message at its widest");
+    check(drawn.empty(), "an image alone has no words");
+    // One this window no longer holds is named as it was sent; one it never held, by its path.
+    r.facts.sessions[7].clear();
+    r.facts.pictures = {};
+    r.facts.pictures.label(7, path, marker);
+    r.add(Kind::Person, path);
+    r.add(Kind::Person, "incoming/other.png");
+    r.look();
+    check(shows("[plot.png (9 bytes) #1]") && shows("incoming/other.png"), "a picture not held is named");
+}
+
+void a_message_just_sent_lights_up() {
+    Rig r;
+    r.hide = false;
+    const auto sending = [&](const std::string& texts) { r.prompt = "{\"sending\":[" + texts + "]}"; };
+    r.layer = R"({"transcript_style":{"person_flash_peak":2,"person_flash_seconds":0.5}})";
+    r.add(Kind::Person, "before");
+    sending("\"old\"");
+    r.look();
+    r.frames(120);
+    Pixels pixels;
+    std::string error;
+    check(r.window.render(pixels, error) && !r.window.wants_frame(r.time), "what was on its way as the session came to show is old");
+    sending("\"old\",\"now\"");
+    r.look();
+    check(r.window.wants_frame(r.time), "a message just sent has a light that fades");
+    // It is an entry at once: brighter than the one before it, on a display that can, and less so with time.
+    r.window.set_display(4, 4);
+    r.add(Kind::Person, "now");
+    r.frames(1);
+    const float bright = need("now").ink.r, plain = need("before").ink.r;
+    check(bright > plain * 1.05f, "its words are lit: " + std::to_string(bright) + " beside " + std::to_string(plain));
+    r.frames(12);
+    check(need("now").ink.r < bright && need("now").ink.r > plain, "and fade: " + std::to_string(need("now").ink.r));
+    r.frames(60);
+    check(near(need("now").ink.r, plain, 0.001f), "to the ink of every other");
+    r.window.set_display(1, 1);
+    r.frames(60);
+    check(r.window.render(pixels, error) && !r.window.wants_frame(r.time), "and is over in its time");
+    r.set_layer("{}");
+    sending("\"old\",\"now\",\"next\"");
+    r.look();
+    r.frames(120);
+    check(r.window.render(pixels, error) && !r.window.wants_frame(r.time), "as shipped, it has none");
+}
+
+// v1's own case (sentBalanceMeasuresOnce) and the reply's: what is drawn again is not set again.
+void a_still_frame_sets_no_text() {
+    Rig r;
+    r.hide = false;
+    std::string words;
+    for (int i = 0; i < 4; ++i) words += "alpha bravo charlie delta ";
+    for (int i = 0; i < 6; ++i) {
+        r.add(Kind::Person, words + std::to_string(i));
+        r.add(Kind::Ai, "First " + words + "\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | " + words + " |").sealed = true;
+    }
+    r.cursor = R"({"session":"7","look":"pulse","agents":90,"nudges":0,"others":[]})";
+    r.extra = R"(,"goal":"Keep the build green")";
+    r.look();
+    r.frames(30);
+    const auto settled = r.window.shapings();
+    check(settled > 0, "text is set and measured");
+    r.extra.clear();
+    r.cursor.clear();
+    r.look();
+    r.frames(30);
+    const auto still = r.window.shapings();
+    r.frames(60);
+    check(r.window.shapings() == still, "sixty still frames set none: " + std::to_string(r.window.shapings() - still));
+    // A reply that grows sets what grew, however much stands above it: a word on a short paragraph costs the same at the
+    // end of a long reply as at the end of a short one.
+    const auto cost = [&](int paragraphs) {
+        Rig g;
+        g.hide = false;
+        std::string text;
+        for (int i = 0; i < paragraphs; ++i) text += words + std::to_string(i) + "\n\n";
+        auto& entry = g.add(Kind::Ai, text + "The end");
+        entry.sealed = false;
+        g.facts.open_turn = 1;
+        g.look();
+        g.frames(30);
+        const auto before = g.window.shapings();
+        for (int i = 0; i < 20; ++i) {
+            g.facts.sessions[7].back().text += " word";
+            ++g.facts.revision;
+            g.frames(2);
+        }
+        return g.window.shapings() - before;
+    };
+    const auto few = cost(2), many = cost(40);
+    check(few >= 20, "each word is set: " + std::to_string(few));
+    check(many <= few + 20, "twenty words more cost " + std::to_string(many) + " settings under forty paragraphs, " +
+                                std::to_string(few) + " under two");
+}
+
 void a_long_conversation_costs_what_is_in_sight() {
     Rig r;
     for (int i = 0; i < 40; ++i) r.add(i % 2 != 0 ? Kind::Ai : Kind::Person, "entry " + std::to_string(i));
@@ -1086,6 +1255,9 @@ int main() {
     run(a_live_edit_is_on_the_next_frame, "a_live_edit_is_on_the_next_frame");
     run(the_lights_stand_on_the_last_line, "the_lights_stand_on_the_last_line");
     run(a_goal_stands_over_the_conversation, "a_goal_stands_over_the_conversation");
+    run(sent_pictures_stand_above_their_message, "sent_pictures_stand_above_their_message");
+    run(a_message_just_sent_lights_up, "a_message_just_sent_lights_up");
+    run(a_still_frame_sets_no_text, "a_still_frame_sets_no_text");
     run(a_long_conversation_costs_what_is_in_sight, "a_long_conversation_costs_what_is_in_sight");
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

@@ -71,7 +71,8 @@ sync::SessionInfoRecord session_info_facts(const drivers::SessionSnapshot& snap,
     return rec;
 }
 
-sync::SessionCreditsRecord session_credits_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+sync::SessionCreditsRecord session_credits_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                                 const AccountTexts& accounts) {
     sync::SessionCreditsRecord rec;
     rec.session_id = sid;
     rec.out = snap.credits.out();
@@ -79,6 +80,10 @@ sync::SessionCreditsRecord session_credits_facts(const drivers::SessionSnapshot&
     if (rec.out) {
         rec.reset_at = snap.credits.reset_at();
         rec.account = snap.credits.out_account();
+        if (const auto known = accounts.find(rec.account); known != accounts.end()) {
+            rec.account_email = known->second.email;
+            rec.account_label = known->second.label;
+        }
     }
     return rec;
 }
@@ -91,13 +96,14 @@ sync::SessionGoalRecord session_goal_facts(const drivers::SessionSnapshot& snap,
 }
 
 store::Status publish_session_facts(store::Store& store, sync::SessionCursorEngine& cursor,
-                                    const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+                                    const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                    const AccountTexts& accounts) {
     // A session the cursor has closed keeps no info (close_session erases it): write only for an open one.
     if (cursor.is_open(sid)) {
         const auto key = std::to_string(sid);
         const std::pair<const char*, store::Bytes> records[] = {
             {sync::kKindSessionInfo, sync::encode_session_info_record(session_info_facts(snap, sid))},
-            {sync::kKindSessionCredits, sync::encode_session_credits_record(session_credits_facts(snap, sid))},
+            {sync::kKindSessionCredits, sync::encode_session_credits_record(session_credits_facts(snap, sid, accounts))},
         };
         for (const auto& record : records) {
             const char* const kind = record.first;
@@ -113,6 +119,13 @@ store::Status publish_session_facts(store::Store& store, sync::SessionCursorEngi
         if (goal.goal.empty() ? held.has_value() : !held || held->value != value) {
             const auto put = store.transact([&](store::Transaction& tx) {
                 return value.empty() ? tx.erase(sync::kKindSessionGoal, key) : tx.put(sync::kKindSessionGoal, key, value);
+            });
+            if (!put.is_ok()) return put;
+        }
+        if (snap.compacting != store.get(sync::kKindSessionCompacting, key).has_value()) {
+            const auto put = store.transact([&](store::Transaction& tx) {
+                return snap.compacting ? tx.put(sync::kKindSessionCompacting, key, sync::encode_session_compacting_record(sid))
+                                       : tx.erase(sync::kKindSessionCompacting, key);
             });
             if (!put.is_ok()) return put;
         }

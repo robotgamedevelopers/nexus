@@ -120,12 +120,17 @@ void test_conversation(const char* repo_root) {
     }
 
     host.enqueue_stdout("alpha", R"({"type":"system","subtype":"status","status":"compacting"})");
+    desktop.pump();
+    draw();
+    require(state_now().find("\"compacting\":true") != std::string::npos && near(0x14, 0x79, 0xb0) > 2000,
+            ("a compaction under way is said while it runs: " + state_now()).c_str());
     host.enqueue_stdout("alpha", R"({"type":"system","subtype":"status","status":null,"compact_result":"success"})");
     test::enqueue_completion(host, "alpha", "Done.", "Done.");
     desktop.pump();
     draw();
     const std::size_t blue = near(0x14, 0x79, 0xb0);
     require(blue > 2000, "a compaction is a light blue bubble");
+    require(state_now().find("\"compacting\"") == std::string::npos, "and is over once it ended");
 
     require(sealed() != whole, "an entry that came did");
 
@@ -271,6 +276,12 @@ void test_conversation(const char* repo_root) {
     draw();
 
     require(near(0x25, 0x25, 0x25) > 8000 && near(0x15, 0x17, 0x1b) > 100000, "the conversation is in sight");
+    desktop.shell().sent_pictures().keep(alpha.session_id, "incoming/a.png", std::make_shared<const std::string>("bytes"), 4, 3);
+    desktop.shell().sent_pictures().label(alpha.session_id, "incoming/a.png", "[a.png]");
+    const std::string sent_line = "incoming/a.png";
+    facts.set_source(desktop.window_sync(), desktop.shell());
+    require(facts.sent_picture(alpha.session_id, sent_line) != nullptr && facts.sent_message(alpha.session_id, sent_line) == "[a.png]",
+            "a sent picture and its name are there to draw");
     desktop.shell().client_lock() = window::ClientLock(60.0, true);
     desktop.shell().set_authenticator(window::make_platform_authenticator(
         window::PlatformAuthKind::LinuxPamPolkit, [](std::uint64_t attempt, window::LockAuthenticator::Callback cb) {
@@ -281,6 +292,8 @@ void test_conversation(const char* repo_root) {
             "locked, nothing of the conversation is drawn: no message, no panel");
     const auto before = sealed();
     require(before == 0, "nor read");
+    require(facts.sent_picture(alpha.session_id, sent_line) == nullptr && facts.sent_message(alpha.session_id, sent_line) == sent_line,
+            "nor a picture it was sent with, nor its name");
     desktop.shell().client_lock() = window::ClientLock(600.0, false);
     require(sealed() > whole + 1, "what is read after the lock never has a revision from before it");
 }

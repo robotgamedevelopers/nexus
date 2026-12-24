@@ -11,6 +11,7 @@
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
 #include "app/engine/ai_facts.h"
+#include "app/engine/session_facts.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/committed_definition.h"
@@ -227,6 +228,7 @@ struct ConfiguredRoster {
     std::vector<std::string> ais;
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
+    AccountTexts account_texts;      // every account of accounts.json, by name
     std::vector<std::string> account_providers;
     std::string admin_name;
     // Row 1.16: each AI's settings from ais.json and accounts.json (app/engine/roster_settings.h), by index as ais.
@@ -656,6 +658,7 @@ private:
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
     std::vector<std::string> roster_account_names_;
+    AccountTexts account_texts_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,
@@ -826,6 +829,8 @@ private:
         std::string marker;
         std::string name;
         std::vector<std::uint8_t> bytes;
+        std::shared_ptr<const std::string> shown;   // the same bytes, as the message's picture has them
+        std::uint32_t width_px = 0, height_px = 0;
     };
     struct DraftUpload {
         std::uint64_t order = 0;     // when it was pressed (composer.h pressed_after)

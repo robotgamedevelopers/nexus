@@ -244,6 +244,7 @@ public:
     // The advance of `text` in the kit's font of `role`, whole px (v1: src/view.cpp tabAdvance).
     float advance(std::string_view text, PrKitTextRole role) { return advance(text, kit->fonts[role]); }
     float advance(std::string_view text, PrTextFont* font);
+    std::uint64_t advances() const { return advances_; }   // texts measured by advance() so far
 
     // Whether the topmost thing at a point that takes the pointer is `node` or inside it, as last laid out: false
     // where a layer or a later node covers it.
@@ -273,6 +274,7 @@ private:
     const engine::WindowFacts* facts_ = nullptr;
     engine::WindowEdits* edits_ = nullptr;
     PrTextLayout* measure_ = nullptr;
+    std::uint64_t advances_ = 0;
     std::map<std::string, std::shared_ptr<void>> kept_;
     std::vector<Keyed> keyed_;            // the last round's
     std::vector<std::string> events_;     // this frame's
@@ -322,6 +324,10 @@ public:
         (void)now_s;
         return false;
     }
+
+    // The text layouts it has made of its own, to measure and to set text (v1: View::typesetLayouts): a round that draws
+    // what the last one did makes none.
+    virtual std::uint64_t shapings() const { return 0; }
 
     // The node's key, or, for a node with none, its place in the tree.
     const std::string& key() const noexcept { return key_; }

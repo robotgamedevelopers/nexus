@@ -17,6 +17,8 @@
 //              {"left", "right", "bottom", "glow"}}. It has a line of its own under the AI's text; when the last thing is
 //              the person's, it shares that line, as long as it is not too wide for it
 //   goal       goal.h, over the conversation
+//   flash      {"peak", "seconds", "sending": [text, ...]}: a message just sent is brighter for a moment, where it
+//              stands as an entry, on a display with room above SDR white. `sending` is what is on its way now
 //   compacting the harness compacts the AI's context now: one bubble at the foot, never beside another compaction's
 //   column     panel, width_percent, fill, radius, outline_width, outline_ink, margin_top, padding_top, padding_right,
 //              padding_bottom, padding_left, inset_top (the panel at rest), flush_top (what the panel leaves above its

@@ -302,6 +302,11 @@ void UnifiedWindowEngine::settle_sent_prompts() {
     std::set<std::uint64_t> sessions;
     for (const auto& sent : sent_prompts_.all()) sessions.insert(sent.session);
     for (const auto sid : sessions) sent_prompts_.settle(sid, shell_.pressed_for_session(sid).outgoing());
+    shell_.sent_pictures().settle([&](std::uint64_t sid, const std::string& marker) {
+        for (const auto& text : sending_bubbles(sid))
+            if (text.find(marker) != std::string::npos) return true;
+        return false;
+    });
 }
 
 std::vector<std::string> UnifiedWindowEngine::sending_bubbles(std::uint64_t session_id) const {

@@ -155,6 +155,14 @@ bool WindowFactsReader::draft_image(std::uint64_t session_id, std::size_t index,
     return true;
 }
 
+const window::SentPicture* WindowFactsReader::sent_picture(std::uint64_t session_id, std::string_view line) const {
+    return shell_ != nullptr ? shell_->sent_pictures().find(session_id, line) : nullptr;
+}
+
+std::string_view WindowFactsReader::sent_message(std::uint64_t session_id, const std::string& text) const {
+    return shell_ != nullptr ? shell_->sent_pictures().shown(session_id, text) : std::string_view(text);
+}
+
 std::string_view WindowFactsReader::secret_text() const {
     if (shell_ == nullptr || !shell_->secret_dialog_covers()) return {};
     return shell_->secret_dialog().card().pill.secret_bytes;

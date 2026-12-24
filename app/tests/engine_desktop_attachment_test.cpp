@@ -118,6 +118,12 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(desktop.window().draft_upload_pending(alpha), "the image is uploading");
         require(desktop.shell().draft_for_session(alpha).text.empty() &&
                     desktop.window().sending_bubbles(alpha).size() == 1, "the message left the prompt on the press");
+        // Its bubble has the image from the press, by the line that names it, in the image's own bytes and size.
+        const std::string bubble = desktop.window().sending_bubbles(alpha)[0];
+        const auto* sent = desktop.shell().sent_pictures().find(alpha, bubble.substr(0, bubble.find('\n')));
+        const auto png = one_pixel_png();
+        require(sent != nullptr && *sent->bytes == std::string(png.begin(), png.end()) && sent->width_px == 1 && sent->height_px == 1,
+                "the message shows the image it was sent with");
         const auto look = [&] { return desktop.shell().cursor_for_session(alpha).state().look; };
         require(look() == sync::CursorLook::Pulse, "the AI is shown at work from the press, its file still on the way");
         desktop.pump();
@@ -158,6 +164,21 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                     return false;
                 }),
                 "alpha's driver got the prompt with the image's path, the quote and the words");
+        // And its entry, which names the image by its path, still has it; without it, it would read as it did when sent.
+        std::string entry;
+        require(desktop.pump_until([&] {
+                    const auto* transcript = desktop.transcript(alpha);
+                    if (transcript == nullptr) return false;
+                    for (const auto& e : transcript->committed_entries())
+                        if (e.text.find(path) != std::string::npos) entry = e.text;
+                    return !entry.empty();
+                }),
+                "the message is an entry");
+        require(!entry.empty() && desktop.shell().sent_pictures().find(alpha, entry.substr(0, entry.find('\n'))) != nullptr,
+                ("the entry's first line is the image's: " + entry).c_str());
+        require(desktop.shell().sent_pictures().shown(alpha, entry) == bubble, "and it reads as its bubble did");
+        require(desktop.pump_until([&] { return desktop.shell().sent_pictures().find(alpha, bubble.substr(0, bubble.find('\n'))) == nullptr; }),
+                "the name it had on its way holds no picture any more");
         require(entries(bravo_work) == 0, "nothing reached bravo's directory");
     }
 

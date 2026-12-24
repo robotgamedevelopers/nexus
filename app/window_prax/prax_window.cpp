@@ -131,6 +131,14 @@ struct PraxWindow::Impl {
         prFontSystemDestroy(system);
     }
 
+    // The texts Prax shaped in the layout of the round just over: its own counts are of the last layout alone.
+    void count_layout() {
+        if (laid_out) inlines_shaped += prLayoutTreeStats(tree).inlinesShaped;
+        laid_out = false;
+    }
+    std::uint64_t inlines_shaped = 0;
+    bool laid_out = false;
+
     void build() {
         frame->keyed_.clear();
         frame->legacy_nodes.clear();
@@ -203,6 +211,12 @@ bool PraxWindow::ready() const noexcept {
     const Impl& w = *impl_;
     return w.system != nullptr && w.fonts != nullptr && w.shaper != nullptr && w.tree != nullptr && w.ui != nullptr &&
            w.kit != nullptr && w.renderer != nullptr;
+}
+
+void PraxWindow::set_display(float headroom, float potential_headroom) {
+    // As Prax's app reports a display: 1 for one that shows nothing brighter than white.
+    impl_->display.headroom = headroom > 1.0f ? headroom : 1.0f;
+    impl_->display.potentialHeadroom = potential_headroom > 1.0f ? potential_headroom : 1.0f;
 }
 
 bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
@@ -386,7 +400,14 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
 #else
         desc.maxRounds = 4;
 #endif
-        prUiFrame(w.ui, &desc, [](void* context, PrUi*, const PrUiRound*) { static_cast<Impl*>(context)->build(); }, &w);
+        w.laid_out = false;
+        prUiFrame(w.ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
+            auto& impl = *static_cast<Impl*>(context);
+            impl.count_layout();
+            impl.build();
+            impl.laid_out = true;   // Prax lays it out once this returns
+        }, &w);
+        w.count_layout();
         for (Element* element : w.elements->elements()) element->laid_out(f);
         if (!f.again_) break;
     }
@@ -537,6 +558,12 @@ bool PraxWindow::on_legacy(float x, float y) const {
         if (w.frame->inside(top, page)) return true;
     }
     return false;
+}
+
+std::uint64_t PraxWindow::shapings() const {
+    std::uint64_t made = impl_->frame->advances() + impl_->inlines_shaped;
+    for (const Element* element : impl_->elements->elements()) made += element->shapings();
+    return made;
 }
 
 std::size_t PraxWindow::count(std::string_view kind) const { return impl_->elements->count(kind); }

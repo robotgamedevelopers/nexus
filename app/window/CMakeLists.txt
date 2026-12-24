@@ -42,6 +42,7 @@ add_library(nexus_app_window_motion STATIC
     clip_content.cpp
     image_menu.h
     prompt_notes.h
+    sent_pictures.h
     quote_text.h
     prompt_quotes.h
     pending_dash.h
