@@ -217,13 +217,16 @@ public:
     void take_up(Frame& f) override {
         keep_places(f);
         read_place(f, shown_);
-        // A wheel's turn off the end has moved nothing yet: it has left the end all the same.
+        // A wheel's turn off the end has moved nothing yet, nor has a page key: it has left the end all the same.
         PrLayoutScrollInfo info{};
         PrLayoutVec target{};
         leaving_ = false;
         if (laid_at_ && prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
             prUiScrollTarget(f.ui, scroller_, &target);
-            leaving_ = target.y.raw < info.range.bottom.raw;
+            leaving_ = target.y.raw < info.range.bottom.raw ||
+                       std::any_of(requests_.begin(), requests_.end(), [&](const Request& asked) {
+                           return asked.session == shown_ && (asked.what == "page_up" || asked.what == "page_down");
+                       });
         }
     }
 
@@ -248,6 +251,7 @@ public:
         scroller_ = scroller;
         shown_ = session;
         const bool stood = std::exchange(moved_, false) && !came;
+        shift_ = 0;
         asides_.clear();
         selection_.begin(f.tree, session, column.generation());
 
@@ -381,6 +385,7 @@ private:
             PrLayoutVec target{};
             prUiScrollTarget(f.ui, scroller_, &target);
             travelled = live - *laid_at_;
+            shift_ = kept->second - *laid_at_;
             left = std::clamp(prLayoutUnitToPx(target.y), prLayoutUnitToPx(info.range.top), prLayoutUnitToPx(info.range.bottom)) - live;
         }
         kept->second = std::max(0.0f, kept->second + travelled);
@@ -405,16 +410,18 @@ private:
         if (what == "page_up" || what == "page_down" || what == "top" || what == "bottom") {
             PrLayoutScrollInfo info{};
             if (!prLayoutNodeScrollInfo(f.tree, scroller_, &info) || !info.scrollContainer) return;
-            const std::int64_t from = at.at_end ? info.range.bottom.raw : prLayoutUnitFromPx(at.offset).raw;
+            // The range is the last layout's: what came above the view since makes it as much longer.
+            const std::int64_t end = std::int64_t(info.range.bottom.raw) + prLayoutUnitFromPx(shift_).raw;
+            const std::int64_t from = at.at_end ? end : prLayoutUnitFromPx(at.offset).raw;
             const auto page = static_cast<std::int64_t>(info.portExtent.y.raw * set_.page_fraction);
             const std::int64_t to = what == "top"       ? info.range.top.raw
-                                    : what == "bottom"  ? info.range.bottom.raw
+                                    : what == "bottom"  ? end
                                     : what == "page_up" ? from - page
                                                         : from + page;
             const auto raw = static_cast<std::int32_t>(
-                std::clamp<std::int64_t>(to, info.range.top.raw, info.range.bottom.raw));
+                std::clamp<std::int64_t>(to, info.range.top.raw, std::max<std::int64_t>(end, info.range.top.raw)));
             reveal_ = false;
-            at.at_end = raw >= info.range.bottom.raw;
+            at.at_end = raw >= end;
             at.offset = at.at_end ? 0 : prLayoutUnitToPx(PrLayoutUnit{raw});
             // The end is past what the last layout had: more may stand there by the time this round is laid out.
             if (at.at_end) {
@@ -719,9 +726,10 @@ private:
     std::shared_ptr<ScrollPlaces> places_ = std::make_shared<ScrollPlaces>();
     std::uint64_t shown_ = 0;
     bool moved_ = false;
+    float shift_ = 0;                       // px the column moved the view this round, for what came above it
     float glide_left_ = 0;                  // px of a wheel's glide to go on with once this frame is laid out
     std::optional<float> laid_at_;          // where the last layout left the shown session, at its end too
-    bool leaving_ = false;                  // at its end, with a wheel's glide off it that has moved nothing yet
+    bool leaving_ = false;                  // at its end, with a glide or a page key off it that has moved nothing yet
     PrLayoutNode scroller_ = kPrLayoutNodeNone;
     double now_ = 0;
 

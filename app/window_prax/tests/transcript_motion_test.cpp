@@ -514,6 +514,33 @@ void the_keys_scroll() {
     check(r.seen(81), "to the newest, whatever came with the key, and following");
 }
 
+// A page key pressed as history arrives goes a page from what the person sees.
+void history_leaves_the_page_keys_right() {
+    const auto after = [](bool at_end, const char* key, bool with_history) {
+        Rig r;
+        lines(r.facts, 1, 80);
+        r.tree();
+        r.frame();
+        if (!at_end) {
+            (void)r.input(InputKind::scroll, 200, 150, 900);
+            r.frame();
+        }
+        const float from = r.top(40);
+        if (with_history) history(r.facts, 1, 60);
+        r.ask(key);
+        r.frame();
+        return r.top(with_history ? 100 : 40) - from;
+    };
+    for (const bool at_end : {true, false}) {
+        for (const char* key : {"page_up", "page_down"}) {
+            const float alone = after(at_end, key, false), with = after(at_end, key, true);
+            check(std::fabs(with - alone) < 1.0f && (at_end && key[5] == 'd' ? alone == 0 : std::fabs(alone) > 100),
+                  std::string(key) + (at_end ? " at the end" : " scrolled up") + " moves " + std::to_string(with) + ", not " +
+                      std::to_string(alone));
+        }
+    }
+}
+
 void each_session_keeps_its_place() {
     Rig r;
     lines(r.facts, 1, 80);
@@ -800,6 +827,7 @@ int main() {
     history_above_takes_no_scroll();
     history_takes_nothing_from_leaving_the_end();
     the_keys_scroll();
+    history_leaves_the_page_keys_right();
     each_session_keeps_its_place();
     find_shows_each_match();
     a_find_with_no_match_pulls_nothing_later();

@@ -94,7 +94,11 @@ void on_a_board() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const bool board = argc > 1 && std::string_view(argv[1]) == "--board";
+    const bool board = argc == 2 && std::string_view(argv[1]) == "--board";
+    if (argc > 1 && !board) {
+        std::fprintf(stderr, "usage: core_apple_clipboard_test [--board]\n");
+        return 2;
+    }
     @autoreleasepool {
         board ? on_a_board() : what_a_copy_holds();
     }

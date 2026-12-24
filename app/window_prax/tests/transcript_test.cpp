@@ -457,39 +457,53 @@ void entries_that_come_between_move_nothing() {
 }
 
 // A page of history that comes in the frame a scroll leaves the end: only the scroll moves the view, though the page's
-// heights are guesses.
+// heights are guesses, and whatever stands at the view's top: short replies, a long one cut into pieces, one still growing.
 void history_as_a_scroll_leaves_the_end_moves_nothing() {
-    for (const bool wheel : {false, true}) {
-        const auto top_after = [&](bool with_history) {
-            Rig r;
-            for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
-            for (auto& e : r.facts.sessions[7]) e.entry_seq += 1000;
-            r.look();
-            r.scroll(700, 8);     // every reply is laid out once: a guess put right under the glide is not what is asked here
-            r.scroll(-700, 10);
-            core::interface::Input up;
-            up.kind = core::interface::InputKind::scroll;
-            up.x = 500;
-            up.y = 300;
-            up.dy = wheel ? 3 * core::interface::kScrollLinePoints : 90;
-            up.scroll_lines = wheel;
-            r.window.push(up);
-            if (with_history) {
-                std::vector<Entry> page(40);
-                for (std::size_t i = 0; i < page.size(); ++i) {
-                    page[i].entry_seq = 900 + i;
-                    page[i].text = "older " + std::to_string(i) + (i % 3 == 0 ? std::string(900, 'w') + " and\n\nmore" : "");
-                }
-                auto& entries = r.facts.sessions[7];
-                entries.insert(entries.begin(), page.begin(), page.end());
-                ++r.facts.revision;
+    enum class Last { Short, Long, Growing };
+    const auto top_after = [&](bool wheel, Last last, bool with_history) {
+        Rig r;
+        for (int i = 0; i < 60; ++i) r.add(i == 59 ? Kind::Person : Kind::Ai, "answer " + std::to_string(i));
+        if (last != Last::Short) {
+            std::string text;
+            for (int i = 0; i < 60; ++i) {
+                text += (i != 0 ? "\n\n" : "") + std::string("part ") + std::to_string(i) + (i % 2 != 0 ? std::string(300, 'w') : "");
             }
-            r.frames(60);
-            return need("answer 52").at.top;
-        };
-        const float alone = top_after(false), with = top_after(true);
-        check(near(alone, with, 1.5f) && alone > 170, std::string(wheel ? "a wheel" : "a trackpad") + ": the reply stands at " +
-                                           std::to_string(with) + ", without history at " + std::to_string(alone));
+            r.add(Kind::Ai, text).sealed = last == Last::Long;
+        }
+        for (auto& e : r.facts.sessions[7]) e.entry_seq += 1000;
+        r.look();
+        r.scroll(700, 12);     // every reply is laid out once: a guess put right under the glide is not what is asked here
+        r.scroll(-700, 14);
+        const std::string mark = last == Last::Short ? "answer 52" : "part 54";
+        const float from = need(mark).at.top;
+        core::interface::Input up;
+        up.kind = core::interface::InputKind::scroll;
+        up.x = 500;
+        up.y = 300;
+        up.dy = wheel ? 3 * core::interface::kScrollLinePoints : 90;
+        up.scroll_lines = wheel;
+        r.window.push(up);
+        if (with_history) {
+            std::vector<Entry> page(40);
+            for (std::size_t i = 0; i < page.size(); ++i) {
+                page[i].entry_seq = 900 + i;
+                page[i].text = "older " + std::to_string(i) + (i % 3 == 0 ? std::string(900, 'w') + " and\n\nmore" : "");
+            }
+            auto& entries = r.facts.sessions[7];
+            entries.insert(entries.begin(), page.begin(), page.end());
+            ++r.facts.revision;
+        }
+        r.frames(60);
+        return need(mark).at.top - from;
+    };
+    for (const bool wheel : {false, true}) {
+        for (const Last last : {Last::Short, Last::Long, Last::Growing}) {
+            const float alone = top_after(wheel, last, false), with = top_after(wheel, last, true);
+            check(near(alone, with, 1.5f) && alone > 50,
+                  std::string(wheel ? "a wheel" : "a trackpad") + " over " +
+                      (last == Last::Short ? "short replies" : last == Last::Long ? "a long reply" : "a growing reply") +
+                      " moves the view " + std::to_string(with) + ", without history " + std::to_string(alone));
+        }
     }
 }
 
