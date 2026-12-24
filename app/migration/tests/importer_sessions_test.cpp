@@ -391,8 +391,9 @@ drivers::SessionSnapshot session_of(const std::string& to, const std::string& id
     opts.create_if_missing = false;
     opts.read_only = true;
     check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the v2 store opens");
-    const auto rec = v2 ? drivers::whole_session_record(*v2, id) : std::nullopt;
-    check(rec && drivers::decode_session_record(store::ByteSpan(rec->value), snap).is_ok(), "session " + id + " reads back");
+    const auto rec = v2 ? v2->get(std::string(drivers::DriverSessionManager::kSessionKind), id) : std::nullopt;
+    bool move_over = false;
+    check(rec && drivers::SessionRecords(*v2).load(*rec, snap, move_over).is_ok(), "session " + id + " reads back");
     return snap;
 }
 

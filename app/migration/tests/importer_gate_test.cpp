@@ -194,6 +194,18 @@ void gate() {
         check(st.ok(), "the import succeeds: " + st.message);
     }
     const auto imported = records_of(to);
+    std::map<std::string, store::Bytes> whole_imported;  // each session with its transcript in it, before the release
+    {
+        auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> v2;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        opts.read_only = true;
+        check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the import's store opens");
+        for (const char* id : {"1", "2"}) {
+            if (const auto rec = drivers::whole_session_record(*v2, id)) whole_imported[id] = rec->value;
+        }
+    }
     check(imported.count(std::string(kV1GatedWakeKind) + "\t" + kTimerId) == 1 &&
               imported.count(std::string(kV1PendingKind) + "\t2") == 1,
           "the import held the timer and birch's owed work back");
@@ -279,8 +291,7 @@ void gate() {
     drivers::SessionSnapshot birch, birch_imported, alder;
     check(snap_of("2", birch), "birch's record decodes");
     {
-        const std::string& raw = imported.at(std::string(drivers::DriverSessionManager::kSessionKind) + "\t2");
-        const store::Bytes b(raw.begin(), raw.end());
+        const store::Bytes& b = whole_imported.at("2");
         check(drivers::decode_session_record(store::ByteSpan(b), birch_imported).is_ok(),
               "the imported record decodes");
     }
@@ -309,8 +320,7 @@ void gate() {
           "alder's queued prompt is first in its queue, not shown");
     drivers::SessionSnapshot alder_imported;
     {
-        const std::string& raw = imported.at(std::string(drivers::DriverSessionManager::kSessionKind) + "\t1");
-        const store::Bytes b(raw.begin(), raw.end());
+        const store::Bytes& b = whole_imported.at("1");
         check(drivers::decode_session_record(store::ByteSpan(b), alder_imported).is_ok() &&
                   alder.transcript.size() + 1 == alder_imported.transcript.size() &&
                   std::none_of(alder.transcript.begin(), alder.transcript.end(),
