@@ -150,6 +150,16 @@ private: std::vector<unsigned char> user_;
 // (handoff.h), the receiving process (to know when it has died) and the threadpool wait that settles the entry when the
 // ACK is set or its deadline passes. Exactly one caller removes an entry from the pool, under the pool's lock, and that
 // caller alone closes what it holds (retire): the staged duplicate is closed by its owner, once.
+// Residuals, known and kept:
+// - "The receiver is alive" (SenderView::receiver_alive) asks about the pipe's original client process (or the pinned
+//   inherited peer), the process send_handle saw at the other end; a process that took the pipe end over later is not
+//   what is asked about.
+// - A threadpool wait must not outlive the module its callback is in: SetThreadpoolCallbackLibrary only keeps the
+//   module loaded while a callback runs, not while a wait is armed. A module that is unloaded with entries still staged
+//   would leave an armed wait pointing at freed code; core and the application module stay loaded for the process's
+//   life.
+// - arm_if_staged finds its entry by the PTP_WAIT address: if the entry was retired and a new entry's wait got the same
+//   address in between, it re-arms that other entry, which at worst moves that entry's deadline (60 s from now).
 struct Staged { native_handle channel, handle; HANDLE claim, ack, peer; PTP_WAIT wait; };
 struct StagedPool { CRITICAL_SECTION cs; std::atomic<std::size_t> count; Staged* items; std::size_t size, cap; };
 StagedPool* make_staged_pool() {
