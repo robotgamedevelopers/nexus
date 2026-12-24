@@ -21,8 +21,11 @@ using namespace nexus::app::test;
 namespace ci = nexus::core::interface;
 namespace fs = std::filesystem;
 
+#if defined(__APPLE__)
 constexpr std::uint32_t kCommand = ci::mod::super;
+#else
 constexpr std::uint32_t kCommand = ci::mod::alt;
+#endif
 constexpr std::uint32_t kEnter = 13;
 
 // Keeps the view the game made, draws the hand-drawn picture and takes no input.
