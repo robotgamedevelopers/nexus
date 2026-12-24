@@ -2026,6 +2026,7 @@ if(NEXUS_UNIFIED_ENGINE)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_earlymail invariant 2 100 earlymail)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_deadready invariant 2 100 deadready)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_oldalive invariant 1 100 oldalive)
+            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_startsunrenewed invariant 2 300 startsunrenewed)
         endif()
 
         add_executable(app_engine_restart_stop_test tests/engine_restart_stop_test.cpp)

@@ -74,7 +74,9 @@
 (* restart that becomes ready ends the hold as a prompt does. "DeadReady": the  *)
 (* fresh driver is dead and the restart is called ready. "OldLive": the old     *)
 (* driver outlives the restart. The walk has the same three faults in code      *)
-(* (--faulty-KIND), which AppRestartTrace must reject.                          *)
+(* (--faulty-KIND), which AppRestartTrace must reject. "StartsUnrenewed": a     *)
+(* start does not wait for its login (also in the walk). "StopKeepsStart": a    *)
+(* /stop leaves the start a /restart still owes.                                *)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS CodexAIs, Actors, QMax, MailMax, Defects, Fault
@@ -133,6 +135,13 @@ vars == <<tab, busStop, busAwait, curStop, out, last, ghost>>
 (*            that ended before they finished a turn, and whether nexus stopped *)
 (*            starting it after three (app/drivers/peer_start.h).               *)
 (*   fin      Runtime::finished_since_start: this driver finished a turn.       *)
+(*   lw       a start waits: the login of the tab's AI is being renewed, so no *)
+(*            driver of it starts till the answer (restart.cpp start_waits,     *)
+(*            sign_in.cpp waits_for_login; set for every tab of the AI at once). *)
+(*            One that runs goes on. Only a harness that does not boot has such *)
+(*            a login (Claude).                                                 *)
+(*   ow       a /restart ended the old driver and owes the tab its fresh one    *)
+(*            (Runtime::start_owed), which waits for the login.                 *)
 (*   tr       messages the bus has offered the driver at least once            *)
 (*            (BusMessage::turn): only a new one tries a held start again.     *)
 TabState == [proc : {"live", "none"}, boot : {"ready", "init", "thread"},
@@ -141,7 +150,8 @@ TabState == [proc : {"live", "none"}, boot : {"ready", "init", "thread"},
              pending : BOOLEAN, seen : BOOLEAN, wait : BOOLEAN, down : BOOLEAN,
              wr : {"ok", "closed", "full"}, closing : BOOLEAN, stale : 0..1, said : BOOLEAN,
              bh : SUBSET Ids, bq : SUBSET Ids, w : SUBSET Ids,
-             fs : 0..3, sh : BOOLEAN, fin : BOOLEAN, tr : SUBSET Ids]
+             fs : 0..3, sh : BOOLEAN, fin : BOOLEAN, tr : SUBSET Ids,
+             lw : BOOLEAN, ow : BOOLEAN]
 
 Answers == {"none", "ready", "starting", "failed", "waiting", "started"}
 
@@ -193,7 +203,7 @@ Write(C, t, S) ==
 \* start_driver: a fresh process; a Codex one starts its boot.
 Spawn(C, t) ==
     [C EXCEPT !.s[t].proc = "live", !.s[t].boot = IF Codex(t) THEN "init" ELSE "ready",
-              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].down = FALSE, !.s[t].fin = FALSE,
+              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].down = FALSE, !.s[t].fin = FALSE, !.s[t].ow = FALSE,
               !.o.spawned[t] = @ + 1]
 
 \* The process ends and the session is reset (the handle's end, then reset_dead_driver).
@@ -201,6 +211,9 @@ Kill(C, t) ==
     [C EXCEPT !.s[t].proc = "none", !.s[t].boot = "ready", !.s[t].turn = "none", !.s[t].intr = "no",
               !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].closing = FALSE,
               !.s[t].stale = IF Fault = "OldLive" THEN @ ELSE 0]
+
+\* No driver of the tab may start now: its login is being renewed.
+Waits(x) == x.lw /\ x.proc # "live" /\ Fault # "StartsUnrenewed"
 
 \* open_turn_internal with a prompt of the person's (S = {}) or one carrying the messages S. "open": written to
 \* the driver. "queued": a Codex driver still boots, so the prompt waits in the queue. "fail": the write failed and
@@ -215,10 +228,12 @@ OpenTurn(C, t, S) ==
                r |-> "open"]
 
 \* drain_queue_internal: the queue's oldest prompt opens a turn, unless the session is stopped, down, in a turn,
-\* waits on a restart (v2's restart_pending), or waits for the person with another AI's prompt at the front.
+\* waits on a restart (v2's restart_pending), waits for its login to start, or waits for the person with another AI's
+\* prompt at the front.
 Drain(C, t) ==
     LET x == C.s[t] IN
-    IF x.closing \/ x.wait \/ x.q = <<>> \/ x.turn # "none" \/ x.down \/ x.sh \/ x.stopped THEN [c |-> C, ok |-> TRUE]
+    IF x.closing \/ x.wait \/ x.q = <<>> \/ x.turn # "none" \/ x.down \/ x.sh \/ x.stopped
+       \/ Waits(x) THEN [c |-> C, ok |-> TRUE]
     ELSE IF x.awaitP /\ Head(x.q) # {} THEN [c |-> C, ok |-> TRUE]
     ELSE LET C1 == IF Codex(t) /\ x.proc # "live" THEN Spawn(C, t) ELSE C IN
          IF C1.s[t].boot # "ready" THEN [c |-> C1, ok |-> TRUE]
@@ -243,7 +258,7 @@ SubmitPerson(C00, t) ==
         ELSE [c |-> [C EXCEPT !.s[t].q = Append(@, {})], ok |-> TRUE, wrote |-> FALSE]
     ELSE
         LET C1 == [C EXCEPT !.s[t].down = FALSE] IN
-        IF x.q # <<>> /\ (~first \/ Codex(t)) THEN
+        IF Waits(x) \/ (x.q # <<>> /\ (~first \/ Codex(t))) THEN
             LET C2 == IF first THEN [Clear(C1) EXCEPT !.s[t].q = <<{}>> \o @]
                       ELSE [C1 EXCEPT !.s[t].q = Append(@, {})]
                 D == Drain(C2, t)
@@ -273,6 +288,7 @@ BlankSlate(C, t) ==
     LET x == C.s[t]
         sent == x.proc = "live" /\ x.wr = "ok"
     IN [C EXCEPT !.s[t].stopped = TRUE, !.s[t].awaitP = FALSE, !.s[t].q = PeersOf(@),
+                 !.s[t].ow = Fault = "StopKeepsStart" /\ @,
                  !.s[t].intr = IF x.turn = "none" THEN @ ELSE IF sent \/ @ = "sent" THEN "sent" ELSE "unsent"]
 
 \* restart_end_and_start (v2): the old driver ended, a fresh one started, then the queue tried (which a stop holds).
@@ -369,6 +385,8 @@ BusDispatch(C, t, k) ==
             \* of S is new.
             ELSE IF (x.proc # "live" /\ ~x.closing) \/ x.down THEN
                  IF x.sh /\ S \subseteq x.tr THEN C1
+                 \* Its login is awaited: the driver session takes the message, and it goes once a driver may start.
+                 ELSE IF Waits(x) THEN [Retry(C1, t) EXCEPT !.s[t].down = FALSE, !.s[t].q = Append(@, S), !.s[t].bq = {}]
                  \* One that boots is started, and the message stays the bus's until it takes a prompt.
                  ELSE IF Codex(t) /\ ~Is("QueuedIsBusy") THEN Spawn([Retry(C1, t) EXCEPT !.s[t].down = FALSE], t)
                  ELSE LET C2 == [Retry(C1, t) EXCEPT !.s[t].down = FALSE] IN
@@ -408,8 +426,10 @@ ExitReset(C, t) ==
 
 \* poll_session with nothing to read: a Codex restart's fresh driver whose boot is done is seen alive (#2144); a
 \* restart that waited for its stopped turn ends the old driver once the turn is over (v2 restart_step); a waiting
-\* queue is tried again. A session a #2144 restart still waits on is left alone.
+\* queue is tried again. A driver a restart still owes the tab starts once its login is there (start_after_old_driver);
+\* nothing else is done of the tab in that poll. A session a #2144 restart still waits on is left alone.
 PollTab(C, t) ==
+    IF C.s[t].ow THEN (IF Waits(C.s[t]) THEN C ELSE Spawn(C, t)) ELSE
     LET C1 == IF Codex(t) /\ C.s[t].pending /\ C.s[t].proc = "live" /\ C.s[t].boot = "ready"
                 THEN Seen(C, t) ELSE C
         x == C1.s[t]
@@ -487,7 +507,7 @@ RestartRule(C, t) ==
                      K == [Kill(B, u) EXCEPT !.s[u].pending = FALSE, !.s[u].seen = FALSE, !.s[u].down = FALSE,
                                              !.s[u].fs = 0, !.s[u].sh = FALSE,
                                              !.s[u].stale = IF Fault = "OldLive" /\ old THEN 1 ELSE @]
-                 IN Fresh(K, u)
+                 IN IF Waits(K.s[u]) THEN [K EXCEPT !.s[u].ow = TRUE] ELSE Fresh(K, u)
         C1 == OverTabs(One, BusStopAi(C, a), a)
         \* A fresh Codex driver boots. One of any other harness is, by the rule, starting until its first line is
         \* read (ReadyAtFork: #2144 calls it ready at once). (Fault DeadReady: and ready all the same.)
@@ -555,13 +575,21 @@ DoTimeout(C) ==
     LET Tab(D, t) == IF D.s[t].wait THEN EndStart(D, t) ELSE IF Unseen(C, t) THEN BootFail(D, t) ELSE D
     IN OverAll(Tab, C)
 
+\* The login of the tab's AI: the server begins to renew it, or has the answer (sign_in.cpp login_free: every tab's queue
+\* is tried; a start still owed follows at the poll). However long it takes, the wait is no failed start.
+FreeTab(x) == [x EXCEPT !.lw = FALSE]
+WaitTab(x) == [x EXCEPT !.lw = TRUE]
+DrainC(C, t) == Drain(C, t).c
+DoRenew(C, t) == EachTab(WaitTab, C, AiOf[t])
+DoFree(C, t) == OverTabs(DrainC, EachTab(FreeTab, C, AiOf[t]), AiOf[t])
+
 DoWr(C, t, w) == [C EXCEPT !.s[t].wr = w]
 
 -----------------------------------------------------------------------------
 (* One step: the operation, then the engine's ticks.                          *)
 
 Ops == {"prompt", "stop", "restart", "mail", "out", "done", "exit", "bootok", "booterr", "timeout",
-        "stdinclose", "queuefull", "queuedrain"}
+        "stdinclose", "queuefull", "queuedrain", "renew", "free"}
 
 \* What the outside world can do in a state. The walk offers an operation only when this holds.
 Can(C, op, t) ==
@@ -581,6 +609,9 @@ Can(C, op, t) ==
          [] op = "stdinclose" -> up /\ x.wr # "closed"
          [] op = "queuefull"  -> up /\ x.wr = "ok"
          [] op = "queuedrain" -> up /\ x.wr = "full"
+         \* (An event of the AI: named by its first tab.)
+         [] op = "renew"      -> t # "a2" /\ ~Codex(t) /\ ~x.lw
+         [] op = "free"       -> t # "a2" /\ x.lw
 
 Do(C, op, t) ==
     CASE op = "prompt"     -> DoPrompt(C, t)
@@ -596,6 +627,8 @@ Do(C, op, t) ==
       [] op = "stdinclose" -> DoWr(C, t, "closed")
       [] op = "queuefull"  -> DoWr(C, t, "full")
       [] op = "queuedrain" -> DoWr(C, t, "ok")
+      [] op = "renew"      -> DoRenew(C, t)
+      [] op = "free"       -> DoFree(C, t)
 
 \* A message written and no longer held, waiting or queued anywhere is gone, and its id free again.
 Forget(x) == [x EXCEPT !.w = x.w \cap Live(x), !.tr = @ \cap Live(x)]
@@ -667,12 +700,13 @@ GhostNext(g, op, t, C, N) ==
         Lost(a) ==
             OutstandingAi(C, a) + (IF op = "mail" /\ a = me THEN 1 ELSE 0) # OutstandingAi(N, a) + GaveAi(N, a)
         \* (A restart the person asked for that still waits for its stopped turn may start its driver later: that
-        \* start is the person's. A /stop or a prompt since ends that.)
+        \* start is the person's. A /stop or a prompt since ends that. The same for one whose driver waits for its login.)
         Woke(a) ==
             /\ g.stopOwed[a]
             /\ ~(person /\ a = me)
             /\ g.rs[a] # "waiting"
-            /\ \E u \in TabsOf(a) : N.o.spawned[u] > 0 \/ (C.s[u].turn = "none" /\ N.s[u].turn # "none")
+            /\ \E u \in TabsOf(a) : \/ N.o.spawned[u] > 0 /\ ~(g.rs[a] = "starting" /\ C.s[u].ow)
+                                    \/ C.s[u].turn = "none" /\ N.s[u].turn # "none"
         Touched(a) ==
             /\ op \in {"stop", "restart"} /\ a # me
             /\ \/ \E u \in TabsOf(a) : N.s[u] # C.s[u] \/ N.o.spawned[u] > 0 \/ N.o.gave[u] > 0
@@ -690,7 +724,8 @@ GhostNext(g, op, t, C, N) ==
 Tab0(t) == [proc |-> "live", boot |-> IF Codex(t) THEN "init" ELSE "ready", turn |-> "none",
             intr |-> "no", q |-> <<>>, stopped |-> FALSE, awaitP |-> FALSE, pending |-> FALSE,
             seen |-> FALSE, wait |-> FALSE, down |-> FALSE, wr |-> "ok", closing |-> FALSE, stale |-> 0,
-            said |-> FALSE, bh |-> {}, bq |-> {}, w |-> {}, fs |-> 0, sh |-> FALSE, fin |-> FALSE, tr |-> {}]
+            said |-> FALSE, bh |-> {}, bq |-> {}, w |-> {}, fs |-> 0, sh |-> FALSE, fin |-> FALSE, tr |-> {},
+            lw |-> FALSE, ow |-> FALSE]
 
 Init ==
     /\ tab = [a1 |-> Tab0("a1"), a2 |-> Tab0("a2"), b1 |-> Tab0("b1")]
@@ -752,15 +787,18 @@ RestartAnswerTrueOf(C, g, l) ==
                                     /\ C.busStop[a]
 
 \* R1. A restart ends in exactly one of two ways. While it is starting, some tab is pending; a pending tab waits on
-\* a live fresh driver and is still stopped. So "starting" can only end ready or failed, and (RestartEnds) it does.
+\* a live fresh driver, or on its login to start one, and is still stopped. So "starting" can only end ready or failed, and (RestartEnds) it does.
 RestartPendingIsRealOf(C, g, l) ==
     /\ \A a \in AIs : g.rs[a] = "starting" => AnyPending(C, a)
-    /\ \A t \in Tabs : C.s[t].pending => C.s[t].proc = "live" /\ C.s[t].stopped /\ ~C.s[t].awaitP
+    /\ \A t \in Tabs : C.s[t].pending => (C.s[t].proc = "live" \/ (C.s[t].ow /\ C.s[t].lw)) /\ C.s[t].stopped /\ ~C.s[t].awaitP
 
 \* R1. Ready means a fresh driver that is ready: in the state where a restart has become ready, every tab of the AI
 \* is on a live driver that has booted and has been seen alive (a line of its output was read).
 ReadyIsSeenAliveOf(C, g, l) ==
     \A a \in AIs : g.fresh[a] => \A u \in TabsOf(a) : C.s[u].proc = "live" /\ C.s[u].boot = "ready" /\ C.s[u].said
+
+\* No driver starts while its login is being renewed: neither a restart's nor one for a prompt or a message.
+NoStartUnrenewedOf(C, g, l) == \A t \in Tabs : C.s[t].lw => C.o.spawned[t] = 0
 
 \* R1. The fresh driver is the only one: no driver started before the AI's latest /restart still runs.
 NoOldDriverOf(C, g, l) == \A t \in Tabs : C.s[t].stale = 0
@@ -800,6 +838,7 @@ RestartAnswerTrue == RestartAnswerTrueOf(Cur, ghost, last)
 RestartPendingIsReal == RestartPendingIsRealOf(Cur, ghost, last)
 ReadyIsSeenAlive == ReadyIsSeenAliveOf(Cur, ghost, last)
 NoOldDriver == NoOldDriverOf(Cur, ghost, last)
+NoStartUnrenewed == NoStartUnrenewedOf(Cur, ghost, last)
 BlankSlateHolds == BlankSlateOf(Cur, ghost, last)
 OnlyThatAi == OnlyThatAiOf(Cur, ghost, last)
 HeldMailAfterPerson == HeldMailAfterPersonOf(Cur, ghost, last)
@@ -809,7 +848,8 @@ MailNeverLost == MailNeverLostOf(Cur, ghost, last)
 StopStays == StopStaysOf(Cur, ghost, last)
 NothingStartsStopped == NothingStartsStoppedOf(Cur, ghost, last)
 
-\* R1, liveness: a restart that is starting ends, ready or failed (under FairSpec: the boot budget passes).
+\* R1, liveness: a restart that is starting ends, ready or failed (under FairSpec: the boot budget passes;
+\* AppRestartLive.cfg's AI boots, so none of its starts waits for a login).
 RestartEnds == \A a \in AIs : (ghost.rs[a] = "starting") ~> (ghost.rs[a] # "starting")
 
 =============================================================================

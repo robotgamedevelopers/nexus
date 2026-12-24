@@ -32,13 +32,18 @@
 //
 // usage: app_engine_restart_walk SEED STEPS OUT.tla [--faulty-KIND] [--script=op:tab,op:tab,...]
 // A script replaces the seeded choice with the operations given (for one finding's shortest sequence); the
-// operations are prompt, stop, restart, mail, out, done, exit, bootok, booterr, timeout, stdinclose, queuefull and
-// queuedrain, the tabs a1, a2 and b1.
+// operations are prompt, stop, restart, mail, out, done, exit, bootok, booterr, timeout, stdinclose, queuefull,
+// queuedrain, renew and free, the tabs a1, a2 and b1.
 //
-// The three --faulty-KIND switches make this build do one wrong thing a real bug would, in the walk only (the
+// renew and free are the login of the AI that has Claude: the server begins to renew it, and has the answer. A start that
+// falls between them waits (restart.cpp start_waits); a driver that runs goes on. The walk answers for the engine's own
+// renewals (set_login_renewer), whose book has its own model and walk (engine/models/ClaudeRenewals.tla).
+//
+// The four --faulty-KIND switches make this build do one wrong thing a real bug would, in the walk only (the
 // product has no switch for them): earlymail (a /restart ends the hold as a prompt does, so held mail is given
 // before the person prompts), deadready (the fresh driver of a /restart is dead and its death is not reported),
-// oldalive (the old driver ignores the end a /restart gives it).
+// oldalive (the old driver ignores the end a /restart gives it), startsunrenewed (a start is let go while its login is
+// being renewed).
 #include "app/bus/tests/walk.h"
 #include "app/drivers/hook_calls.h"
 #include "app/drivers/protocol.h"
@@ -81,6 +86,7 @@ constexpr std::array<const char*, kTabs> kTabLabel = {"a1", "a2", "b1"};
 constexpr std::array<int, kTabs> kTabAi = {0, 0, 1};
 constexpr std::array<const char*, 2> kAiLabel = {"a", "b"};
 constexpr std::array<const char*, 2> kAiName = {"ada", "bo"};
+constexpr const char* kAccount = "made-up";  // of the AI that has Claude
 // The model's bounds (AppRestart.cfg QMax and MailMax): the walk offers a prompt or a message only inside them.
 constexpr std::size_t kQueueMax = 2;
 constexpr int kMailMax = 2;
@@ -362,7 +368,7 @@ private:
 };
 
 enum class Op {
-    Prompt, Stop, Restart, Mail, Out, Done, Exit, BootOk, BootErr, Timeout, StdinClose, QueueFull, QueueDrain
+    Prompt, Stop, Restart, Mail, Out, Done, Exit, BootOk, BootErr, Timeout, StdinClose, QueueFull, QueueDrain, Renew, Free
 };
 
 const char* op_name(Op op) {
@@ -380,6 +386,8 @@ const char* op_name(Op op) {
     case Op::StdinClose: return "stdinclose";
     case Op::QueueFull: return "queuefull";
     case Op::QueueDrain: return "queuedrain";
+    case Op::Renew: return "renew";
+    case Op::Free: return "free";
     }
     return "?";
 }
@@ -469,6 +477,7 @@ struct Walk {
     int next_mail = 1;
     int next_person = 1;
     std::string fault;
+    bool renewing = false;  // the login of the Claude AI is being renewed
 
     ~Walk() {
         if (eng) eng->close();
@@ -515,6 +524,11 @@ struct Walk {
         eng->drivers().set_claude_token_source([](const dr::SessionConfig&, int& fd) {
             return engine::claude_token_pipe("made-up-sign-in-not-real", fd);
         });
+        eng->drivers().set_login_renewer(
+            {[this](const dr::SessionConfig&, const dr::DriverSessionManager::LoginRenewer::Turn& turn) {
+                 return !renewing || !turn.starting || fault == "startsunrenewed";
+             },
+             [](const std::string&) { return false; }});
         for (int a = 0; a < 2; ++a) {
             vault::PqIdentity id;
             if (!eng->vault().create_seat_identity(kAiName[a], kAiName[a], vault::Owner{"made-up-owner"}, id, true, false).ok())
@@ -543,6 +557,7 @@ struct Walk {
                 c.include_project_tools = false;
             } else if (host.claude[t]) {
                 c.harness = dr::Harness::Claude;
+                c.account = kAccount;
             } else {
                 c.harness = dr::Harness::Mock;
             }
@@ -720,6 +735,9 @@ struct Walk {
         case Op::StdinClose: return running && x.wr != "closed";
         case Op::QueueFull: return running && x.wr == "ok";
         case Op::QueueDrain: return running && x.wr == "full";
+        // An event of the AI, named by its first tab.
+        case Op::Renew: return t != 1 && host.claude[t] && !renewing;
+        case Op::Free: return t != 1 && host.claude[t] && renewing;
         }
         return false;
     }
@@ -871,6 +889,13 @@ struct Walk {
         case Op::QueueDrain:
             p->wr = Wr::Ok;
             break;
+        case Op::Renew:
+            renewing = true;
+            break;
+        case Op::Free:
+            renewing = false;
+            eng->drivers().login_free(kAccount, clock.now_ms());
+            break;
         }
         settle();
         // The person's prompt of this step was accepted: it was written to the tab's driver, or it waits in its queue.
@@ -905,11 +930,11 @@ struct Choice {
 
 // By weight; an operation that is not possible in the state is drawn again. Done and BootOk are the heaviest, so that
 // turns end and boots finish often enough for mail to flow between the stops and restarts.
-constexpr std::array<Choice, 13> kChoices = {{
+constexpr std::array<Choice, 15> kChoices = {{
     {Op::Prompt, 8, true},   {Op::Stop, 3, true},      {Op::Restart, 5, true},    {Op::Mail, 8, true},
     {Op::Out, 3, true},      {Op::Done, 20, true},     {Op::Exit, 2, true},       {Op::BootOk, 16, true},
     {Op::BootErr, 1, true},  {Op::Timeout, 1, false},  {Op::StdinClose, 1, true}, {Op::QueueFull, 2, true},
-    {Op::QueueDrain, 4, true},
+    {Op::QueueDrain, 4, true}, {Op::Renew, 3, true},   {Op::Free, 4, true},
 }};
 
 }  // namespace
@@ -918,7 +943,7 @@ int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
     if (!args.faulty.empty() && args.faulty != "earlymail" && args.faulty != "deadready" &&
-        args.faulty != "oldalive") {
+        args.faulty != "oldalive" && args.faulty != "startsunrenewed") {
         std::fprintf(stderr, "restart walk: unknown fault %s\n", args.faulty.c_str());
         return 2;
     }

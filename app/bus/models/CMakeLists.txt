@@ -145,6 +145,10 @@ app_bus_tlc(app_bus_tlc_restart_deadready AppRestart witnesses/WAppRestartDeadRe
             PROPERTY RestartAnswerTrue)
 app_bus_tlc(app_bus_tlc_restart_oldlive AppRestart witnesses/WAppRestartOldLive.cfg invariant
             PROPERTY NoOldDriver)
+app_bus_tlc(app_bus_tlc_restart_startsunrenewed AppRestart witnesses/WAppRestartStartsUnrenewed.cfg invariant
+            PROPERTY NoStartUnrenewed)
+app_bus_tlc(app_bus_tlc_restart_stopkeepsstart AppRestart witnesses/WAppRestartStopKeepsStart.cfg invariant
+            PROPERTY NothingStartsStopped)
 # v2's defects before /restart was the stop path.
 app_bus_tlc(app_bus_tlc_restart_noseengate AppRestart witnesses/WAppRestartNoSeenGate.cfg invariant
             PROPERTY RestartAnswerTrue)

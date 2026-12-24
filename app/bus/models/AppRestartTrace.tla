@@ -11,7 +11,8 @@
 (* A record the model cannot reach that way is rejected, and TLC prints which *)
 (* fields differ. The model's state the code does not show (a restart's       *)
 (* pending and seen marks, the hold for the person, a closing session, v2's   *)
-(* restart_pending) follows from the steps, as the code's must.               *)
+(* restart_pending, a login awaited, a start owed) follows from the steps, as *)
+(* the code's must.                                                           *)
 (*                                                                            *)
 (* The rules along the trace (AppRestartObserved.cfg, and the survey cfg that *)
 (* prints every record that breaks one): AppRestart's invariants, of the      *)
@@ -126,6 +127,7 @@ Matches ==
 ObsRestartAnswerTrue == RestartAnswerTrue
 ObsRestartPendingIsReal == RestartPendingIsReal
 ObsReadyIsSeenAlive == ReadyIsSeenAlive
+ObsNoStartUnrenewed == NoStartUnrenewed
 ObsNoOldDriver == NoOldDriver /\ \A t \in Tabs : Trace[cursor].s[t].strays = 0
 ObsBlankSlateHolds == BlankSlateHolds
 ObsOnlyThatAi == OnlyThatAi
@@ -144,6 +146,7 @@ FalseNames(ps) == IF ps = <<>> THEN <<>> ELSE (IF Head(ps)[2] THEN <<>> ELSE <<H
 ObsBroken ==
     LET all == << <<"RestartAnswerTrue", ObsRestartAnswerTrue>>, <<"RestartPendingIsReal", ObsRestartPendingIsReal>>,
                   <<"ReadyIsSeenAlive", ObsReadyIsSeenAlive>>, <<"NoOldDriver", ObsNoOldDriver>>,
+                  <<"NoStartUnrenewed", ObsNoStartUnrenewed>>,
                   <<"BlankSlateHolds", ObsBlankSlateHolds>>, <<"OnlyThatAi", ObsOnlyThatAi>>,
                   <<"HeldMailAfterPerson", ObsHeldMailAfterPerson>>, <<"HoldOnlyWhileOwed", ObsHoldOnlyWhileOwed>>,
                   <<"HeldMailOnce", ObsHeldMailOnce>>, <<"MailNeverLost", ObsMailNeverLost>>,
