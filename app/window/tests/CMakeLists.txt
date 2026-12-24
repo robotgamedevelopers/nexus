@@ -77,3 +77,12 @@ target_link_libraries(app_transcript_search_test PRIVATE nexus_app_window)
 target_compile_options(app_transcript_search_test PRIVATE ${app_window_warnings})
 add_test(NAME app_transcript_search_test COMMAND app_transcript_search_test)
 set_tests_properties(app_transcript_search_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
+# The knight rider bar (roadmap rows 4.6, 4.11): its lamps' light, v1.0.80's own cases, and the strip's state.
+foreach(part scanner_glow scanner_strip)
+    add_executable(app_window_${part}_test ${part}_test.cpp)
+    target_link_libraries(app_window_${part}_test PRIVATE nexus_app_window)
+    target_compile_options(app_window_${part}_test PRIVATE ${app_window_warnings})
+    add_test(NAME app_window_${part}_test COMMAND app_window_${part}_test)
+    set_tests_properties(app_window_${part}_test PROPERTIES LABELS "unit" TIMEOUT 60)
+endforeach()
