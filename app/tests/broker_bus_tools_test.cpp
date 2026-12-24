@@ -317,7 +317,7 @@ void test_native_bus_tools() {
     auto notes = call(srv, emma, "nexus_bus_status", obj2("action", "notify", "off", "working"));
     CHECK(!notes.first && has(notes.second, "Off: working"));
     auto bad = call(srv, emma, "nexus_bus_status", obj2("action", "notify", "off", "nope"));
-    CHECK(bad.first && has(bad.second, std::string("No kind named ") + quote + "nope" + quote) &&
+    CHECK(!bad.first && has(bad.second, std::string("No kind named ") + quote + "nope" + quote) &&
           has(bad.second, "working"));
 
     auto agents = call(srv, emma, "nexus_bus_status", obj1("action", "show agents"));
@@ -331,7 +331,7 @@ void test_native_bus_tools() {
     CHECK(!wake.first && has(wake.second, "Active turn"));
 
     auto cleared = call(srv, emma, "nexus_bus_status", obj2("action", "name", "text", "clear"));
-    CHECK(cleared.first && cleared.second == "Give the name as some words.");
+    CHECK(!cleared.first && cleared.second == "Give the name as some words.");
     auto menu = call(srv, emma, "nexus_bus_status", obj2("action", "name", "text", "Design Review"));
     const std::string menu_line =
         std::string("This session is named ") + quote + "design review" + quote +

@@ -303,8 +303,10 @@ BrokerInfraResult handle_status(const CallerContext& caller, const JsonValue& ar
         bool blank = true;
         for (const char ch : text) if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') blank = false;
         if (blank) return refuse(kStatusRefusal);
-        // v1 refuses the word clear from the first line, before a session manager is required.
-        if (session_name_key(text) == "clear") return refuse("Give the name as some words.");
+        // v1 (src/sync/hub.cpp:944) answers the word clear with this, an answer and no error.
+        if (session_name_key(text) == "clear") {
+            return answer(caller, true, "Give the name as some words.", cap, "", action);
+        }
     } else if (action == "show sessions") {
         if (!only_keys(args, {"action", "name", "after"})) return refuse(kStatusRefusal);
         if (args.find("name") != nullptr) {

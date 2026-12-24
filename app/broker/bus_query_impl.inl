@@ -207,7 +207,7 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
                 const std::string kind = list.substr(at, comma - at);
                 const auto parsed = bus::kind_named(kind);
                 if (!parsed) {
-                    return {false, "No kind named \"" + kind + "\". The kinds: " + bus_kind_list() + "."};
+                    return {true, "No kind named \"" + kind + "\". The kinds: " + bus_kind_list() + "."};
                 }
                 named |= bus::bit(*parsed);
                 if (comma == list.size()) break;
@@ -296,7 +296,7 @@ public:
 
     DutyAnswer name_session(const CallerContext& caller, const std::string& text) override {
         const std::string name = bus::ascii_lower(bus_short_name(text));
-        if (name.empty() || name == "clear") return {false, "Give the name as some words."};
+        if (name.empty() || name == "clear") return {true, "Give the name as some words."};
         bool parsed = false;
         const std::uint64_t session = bus_parse_u64(caller.session_id, parsed);
         if (caller.session_id == "0") return {false, kSeatUnbound};
