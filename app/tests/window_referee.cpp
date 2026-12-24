@@ -15,11 +15,8 @@
 #include "app/sync/session_cursor.h"
 #include "app/sync/session_info.h"
 #include "app/sync/transcript_log.h"
+#include "app/tests/window_referee_png.h"
 #include "app/window_prax/prax_painter.h"
-
-#include "pr/compress_select.h"
-#include "pr/image.h"
-#include "pr/image_select.h"
 
 #include <algorithm>
 #include <chrono>
@@ -41,6 +38,7 @@ namespace fs = std::filesystem;
 namespace ci = nexus::core::interface;
 namespace jl = nexus::starlark::detail;
 using namespace nexus::app;
+using nexus::app::test::Picture;
 
 constexpr std::uint32_t kWidth = 1000, kHeight = 780;
 constexpr int kTile = 20;   // places nearer than this are one
@@ -150,43 +148,6 @@ void put_facts(store::Store& st, const jl::JsonValue& facts) {
         return store::Status::ok();
     });
     if (!status.is_ok()) std::fprintf(stderr, "referee: the facts were not stored: %s\n", status.message().c_str());
-}
-
-struct Codecs {
-    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
-    PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
-};
-
-struct Picture {
-    std::uint32_t w = 0, h = 0;
-    std::vector<std::uint8_t> rgba;
-};
-
-bool decode(const Codecs& codecs, const std::string& png, Picture& out) {
-    PrImageDecoder* decoder = prImageDecoderCreate(codecs.images);
-    PrImageSource source{};
-    source.memory = PrByteView{reinterpret_cast<const std::uint8_t*>(png.data()), png.size()};
-    bool good = prImageDecoderOpen(decoder, source, nullptr) == PrStatus_Ok;
-    if (good) {
-        const PrUVec2 extent = prImageDecoderInfo(decoder)->extent;
-        out.w = extent.x;
-        out.h = extent.y;
-        out.rgba.assign(static_cast<std::size_t>(out.w) * out.h * 4u, 0);
-        good = prImageDecoderReadRgba8(decoder, 0, PrImageAlpha_Straight, PrImageOrientation_Identity,
-                                       PrPixels{out.rgba.data(), static_cast<std::size_t>(out.w) * 4u, extent}) == PrStatus_Ok;
-    }
-    prImageDecoderDestroy(decoder);
-    return good;
-}
-
-void write_png(const Codecs& codecs, const Picture& p, const fs::path& path) {
-    const PrPixelView view{p.rgba.data(), static_cast<std::size_t>(p.w) * 4u, PrUVec2{p.w, p.h}};
-    std::size_t size = 0;
-    (void)prImageCodecSetEncode(codecs.images, {"image/png", 9}, view, nullptr, 0, &size);
-    std::vector<std::uint8_t> png(size);
-    if (prImageCodecSetEncode(codecs.images, {"image/png", 9}, view, png.data(), png.size(), &size) != PrStatus_Ok) return;
-    fs::create_directories(path.parent_path());
-    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(size));
 }
 
 // v2's window, driven as tools/window-reference/shot.cpp drives v1's: the same steps, and as many frames for each.
@@ -394,7 +355,6 @@ int main(int argc, char** argv) {
     const std::string repo = argv[1];
     const fs::path states = argv[2], v1 = argv[3], out = argv[4];
     const std::set<std::string> only(argv + 5, argv + argc);
-    const Codecs codecs;
     std::ifstream scenes(fs::path(repo) / "tools/window-reference/scenes.txt");
     std::string line;
     int drawn = 0, same = 0;
@@ -426,12 +386,12 @@ int main(int argc, char** argv) {
             bool stepped = true;
             for (std::size_t i = 2; i < parts.size() && stepped; ++i) stepped = w.step(parts[i]);
             Picture want;
-            if (!stepped || !decode(codecs, read_file(v1 / parts[0] / (std::to_string(scale) + "x.png")), want) ||
+            if (!stepped || !test::read_png(read_file(v1 / parts[0] / (std::to_string(scale) + "x.png")), want) ||
                 want.rgba.size() != w.picture.rgba.size()) {
                 std::printf("%s%s\n", what.c_str(), stepped ? "v1's picture is not there, or of another size" : "a step could not be done");
                 continue;
             }
-            write_png(codecs, w.picture, out / parts[0] / (std::to_string(scale) + "x.png"));
+            test::write_png(w.picture, (out / parts[0] / (std::to_string(scale) + "x.png")).string());
             std::size_t differing = 0, far = 0;
             int worst = 0;
             std::vector<std::uint8_t> wrong(static_cast<std::size_t>(want.w) * want.h);

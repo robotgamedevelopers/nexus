@@ -758,8 +758,12 @@ if(NEXUS_UNIFIED_ENGINE)
             # The referee: every driven scene against v1.0.80's own picture of it (tools/window-reference/README.md).
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 add_executable(app_window_referee tests/window_referee.cpp)
-                target_link_libraries(app_window_referee PRIVATE nexus_app_engine nexus_app_window_prax
-                    prax::image prax::image_select prax::compress prax::compress_select)
+                add_library(app_window_referee_png STATIC tests/window_referee_png.cpp)
+                set_target_properties(app_window_referee_png PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+                target_compile_options(app_window_referee_png PRIVATE ${app_warnings})
+                target_link_libraries(app_window_referee_png PRIVATE prax::image prax::image_select prax::compress
+                    prax::compress_select)
+                target_link_libraries(app_window_referee PRIVATE nexus_app_engine nexus_app_window_prax app_window_referee_png)
                 target_compile_options(app_window_referee PRIVATE ${app_warnings})
             endif()
         endif()
