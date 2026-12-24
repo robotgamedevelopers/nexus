@@ -131,6 +131,8 @@ constexpr std::string_view kSprintCoordinateGrant = "sprint.coordinate";
 // A sprint reservation claim's entry in the seat's owned ledger (nexus_own list shows it), and how it is found
 // again to be released: by both texts, so an entry the AI declared itself is never taken.
 constexpr std::string_view kSprintClaimWhat = "sprint card ";
+static std::uint64_t numeric_session_id(std::string_view sid);
+
 constexpr std::string_view kSprintClaimHowToStop = "sprint release";
 
 // Releases every sprint claim entry the seat holds in the owned ledger. Empty when all went; otherwise the
@@ -1938,6 +1940,17 @@ Status UnifiedServerEngine::open_components(
     } else if (is_restart_recovery) {
         if (const auto recovery = bus_->simulate_restart_recovery(); !recovery.ok) {
             return Status{Code::os, 0, "A9 BusEngine::simulate_restart_recovery failed: " + recovery.message};
+        }
+    }
+    // Mail in a turn that a server's end cut waits again. After the recovery above, which settles what was half given.
+    for (const auto& sid : drivers_->session_ids()) {
+        const auto cut = drivers_->cut_gives(sid);
+        if (cut.empty()) continue;
+        if (const auto again = bus_->give_cut_turn_again(numeric_session_id(sid), cut); !again.ok) {
+            return Status{Code::os, 0, "A9 BusEngine::give_cut_turn_again failed: " + again.message};
+        }
+        if (const auto told = drivers_->cut_gives_requeued(sid); !told.is_ok()) {
+            return Status{Code::os, 0, "DriverSessionManager::cut_gives_requeued failed: " + told.message()};
         }
     }
     {

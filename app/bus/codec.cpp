@@ -462,6 +462,7 @@ void write_msg_record(Writer& w, const BusMessage& m) {
     w.u(m.attempt); w.u(m.turn); w.s(m.vendor_turn); w.u(static_cast<std::uint64_t>(m.stage));
     w.s(m.hold_reason); w.s(m.wake_error);
     w.b(m.from_timer); w.b(m.own_moved); w.b(m.stuck_told); w.b(m.unknown_told_to_ai);
+    if (m.given_again) w.b(true);  // only where it is so: every other record reads and writes as before
 }
 
 void write_wake_record(Writer& w, const ScheduledWake& wk) {
@@ -489,6 +490,8 @@ bool read_msg_fields(Reader& r, BusMessage& m) {
         return false;
     }
     m.stage = static_cast<MessageStage>(stg);
+    m.given_again = false;
+    (void)r.b(m.given_again);  // absent in every record but one given again
     return true;
 }
 

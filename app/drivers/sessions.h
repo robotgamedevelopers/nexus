@@ -106,8 +106,13 @@ struct SessionSnapshot {
         std::string text;
         bool is_peer = false;
         bool is_wake = false;
+        std::uint64_t give = 0;  // the bus attempt that brought it (bus_given.h), 0 for none
     };
     std::deque<QueuedPrompt> queue;
+    // The bus attempts whose messages the open turn holds: what opened it and what was steered into it (v1
+    // DriverState::turnMail). Of a turn a server's end cut they move to cut_gives, until the bus has them again.
+    std::vector<std::uint64_t> turn_gives;
+    std::vector<std::uint64_t> cut_gives;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
@@ -310,6 +315,10 @@ public:
                              std::uint64_t* turn_out = nullptr, bool is_peer = true);
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give);
     BusGiven bus_given(std::uint64_t bus_session) const;
+    // The bus attempts of the turns that a server's end cut, and that the bus has queued them again. Told only after the
+    // bus's own commit; a server that ends between the two asks the bus again, which finds nothing left to do.
+    std::vector<std::uint64_t> cut_gives(const std::string& session_id) const;
+    Status cut_gives_requeued(const std::string& session_id);
 
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
@@ -466,6 +475,8 @@ private:
         std::string unsent_prompt;
         // That prompt's own words when another AI's: they go back to the queue if the line is never written.
         std::string unsent_peer_text;
+        std::uint64_t opening_give = 0;  // the queued prompt being opened: its bus attempt
+        std::map<std::string, std::uint64_t> steer_gives;  // the bus attempt of each peer steer of the open turn, by text
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
@@ -524,7 +535,10 @@ private:
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     // Another AI's prompt that never reached the harness is the queue's first again.
-    static void give_back_unsent_peer(std::string text, std::deque<SessionSnapshot::QueuedPrompt>& queue);
+    static void give_back_unsent_peer(std::string text, std::uint64_t give,
+                                      std::deque<SessionSnapshot::QueuedPrompt>& queue);
+    // A peer steer given back to the queue keeps the attempt that brought it.
+    static void tag_given_back(Runtime& rt, std::deque<SessionSnapshot::QueuedPrompt>& queue);
     // Gives the open turn the lines a turn the harness began itself has said.
     Status replay_own_lines(Runtime& rt, const std::vector<std::string>& lines, std::uint64_t now_ms);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);

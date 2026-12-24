@@ -97,12 +97,20 @@ struct Box {
         cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         cfg.clock_override = &clock;
         cfg.driver_process_host_override = &host;
+        config = cfg;
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
     }
     ~Box() {
         if (eng) eng->close();
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
+    }
+    engine::EngineConfig config;
+    // The server ends and the next one opens the same home; its drivers went with it.
+    bool restart_server() {
+        eng->close();
+        eng = std::make_unique<engine::UnifiedServerEngine>(config);
+        return eng->open().ok();
     }
     bool open_engine() { return eng && !dir.empty() && eng->open().ok(); }
     bool add_ai(const std::string& name) {
@@ -286,6 +294,91 @@ void test_restart_delivers_held_mail_once() {
     CHECK(box.count_from(from, "HELD-BUS-MAIL") == 1);
 }
 
+constexpr const char* kAgain = "this message is given to you again. A restart of nexus cut the turn";
+
+// v1 Hub::cutTurnMail (hub.cpp:2175-2216): mail in the turn a restart cut is given once more, saying so, with nobody
+// prompting; its sender reads that it waits again, not DELIVERED. Mail of a turn that ended is never given again.
+void test_a_cut_turns_mail_is_given_again() {
+    Box box("cutmail", false);
+    if (!box.open_engine()) { CHECK(false); return; }
+    CHECK(box.add_ai("wren"));
+    CHECK(box.add_ai("ivy"));
+    const std::string a = box.open_session("wren", "main", (box.dir / "wren").string());
+    CHECK(!box.open_session("ivy", "main", (box.dir / "ivy").string()).empty());
+    const auto send = [&](const char* body) {
+        const std::string sent = box.eng->handle_rpc(
+            "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"hello","body":")") + body + R"("})");
+        box.settle();
+        return mid_of(sent);
+    };
+    const auto status = [&](const std::string& id) {
+        return box.eng->handle_rpc("ivy", R"({"op":"bus.status","message_id":")" + id + R"("})");
+    };
+    const std::string ended = send("MAIL-OF-AN-ENDED-TURN");
+    CHECK(box.count_from(0, "MAIL-OF-AN-ENDED-TURN") == 1);
+    box.done(box.eng->drivers().session(a)->open_turn);
+    box.settle();
+    CHECK(box.eng->drivers().session(a)->open_turn == 0);
+    const std::string opened = send("MAIL-THAT-OPENED");
+    const std::string steered = send("MAIL-STEERED-IN");
+    CHECK(box.eng->drivers().session(a)->open_turn != 0);
+    CHECK(box.count_from(0, "MAIL-THAT-OPENED") == 1 && box.count_from(0, "MAIL-STEERED-IN") == 1);
+    CHECK(status(opened).find("DELIVERED") != std::string::npos);
+
+    CHECK(box.restart_server());
+    for (const auto& id : {opened, steered}) {
+        CHECK(status(id).find("QUEUED") != std::string::npos && status(id).find("nexus gives it again") != std::string::npos);
+    }
+    CHECK(status(ended).find("DELIVERED") != std::string::npos);
+    const auto from = box.host.writes().size();
+    box.settle();
+    CHECK(box.count_from(from, "MAIL-THAT-OPENED") == 1 && box.count_from(from, "MAIL-STEERED-IN") == 1);
+    CHECK(box.count_from(from, kAgain) >= 1 && box.count_from(0, kAgain) == box.count_from(from, kAgain));
+    CHECK(box.count_from(from, "MAIL-OF-AN-ENDED-TURN") == 0);
+    CHECK(status(opened).find("DELIVERED") != std::string::npos);
+
+    // Cut again before it ended: given again; ended, then a restart: not.
+    CHECK(box.restart_server());
+    const auto second = box.host.writes().size();
+    box.settle();
+    CHECK(box.count_from(second, "MAIL-THAT-OPENED") == 1);
+    for (int i = 0; i < 4 && box.eng->drivers().session(a)->open_turn != 0; ++i) {
+        box.done(box.eng->drivers().session(a)->open_turn);
+        box.settle();
+    }
+    CHECK(box.restart_server());
+    const auto third = box.host.writes().size();
+    box.settle();
+    CHECK(box.count_from(third, "MAIL-") == 0);
+}
+
+// Stopped by the person in that turn: the mail waits for the person's prompt, through the restart.
+void test_a_stopped_ais_cut_mail_waits() {
+    Box box("cutstop", false);
+    if (!box.open_engine()) { CHECK(false); return; }
+    CHECK(box.add_ai("wren"));
+    CHECK(box.add_ai("ivy"));
+    const std::string a = box.open_session("wren", "main", (box.dir / "wren").string());
+    CHECK(!box.open_session("ivy", "main", (box.dir / "ivy").string()).empty());
+    CHECK(!mid_of(box.eng->handle_rpc(
+        "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"MAIL-STOPPED"})")).empty());
+    box.settle();
+    CHECK(box.count_from(0, "MAIL-STOPPED") == 1);
+    CHECK(submit_window_prompt(*box.eng, box.seq, a, "/stop"));
+    box.settle();
+    CHECK(box.restart_server());
+    box.settle();
+    CHECK(box.count_from(0, "MAIL-STOPPED") == 1 && !box.eng->drivers().session(a)->driver_alive);
+    const auto from = box.host.writes().size();
+    CHECK(submit_window_prompt(*box.eng, box.seq, a, "go on"));
+    for (int i = 0; i < 4; ++i) {
+        box.settle();
+        if (const auto t = box.eng->drivers().session(a)->open_turn; t != 0) box.done(t);
+    }
+    box.settle();
+    CHECK(box.count_from(from, "MAIL-STOPPED") == 1 && box.count_from(from, "go on") == 1);
+}
+
 // v1 hub.cpp:586-596, 6030-6040: "/stop all" is the blank slate of every session of the AI: both tabs stopped, their
 // queued prompts gone, another AI untouched.
 void test_stop_all_stops_every_tab() {
@@ -419,6 +512,8 @@ int main() {
     test_partial_start_keeps_the_bus_stopped();
     test_restart_delivers_held_mail_once();
     test_stop_all_stops_every_tab();
+    test_a_cut_turns_mail_is_given_again();
+    test_a_stopped_ais_cut_mail_waits();
     test_codex_boot_queue_is_accepted_once();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_engine_restart_stop: %d checks, %d failed\n", g_checks, g_failed);

@@ -26,6 +26,44 @@ void advance_delivered_timer(BusState& st, const BusMessage& message, std::uint6
     }
 }
 
+constexpr std::string_view kGivenAgainNote =
+    "\n\n(From nexus: this message is given to you again. A restart of nexus cut the turn it was first given in, so you "
+    "may already have read it and acted on it. Check what you did before you act on it again, above all before anything "
+    "that goes outside nexus.)";
+
+// What its sender reads of a message a restart puts back, while it waits (v1 Hub::busDelivery, hub.cpp:2340-2342).
+std::string again_line(const BusMessage& m) {
+    if (!m.given_again) return {};
+    return " A restart of nexus cut the turn it was written in, so " + m.to_ai + " may not have read it; nexus gives it "
+           "again.";
+}
+
+// A message its tab's driver does not have waits again: for that tab, for the AI's next live one, or held where it has
+// none; to an AI no longer of this nexus it is returned.
+void wait_again(BusState& st, BusMessage& m, const SessionEndpoint& origin, std::uint64_t now_ms, const char* removed) {
+    const auto* ai = find_ai(st, m.to_ai);
+    if (!ai || ai->removed) {
+        m.stage = MessageStage::Returned;
+        m.hold_reason = removed;
+        return;
+    }
+    m.attempt = 0;
+    if (origin.archived) {
+        const auto cont = continuing_session_id(st, ai->ai_uid);
+        if (!cont) {
+            m.to_session = 0;
+            m.stage = MessageStage::Held;
+            m.hold_reason = "held, no session after reconcile";
+            return;
+        }
+        m.to_session = *cont;
+        m.moved_to = *cont;
+        m.moved_at_ms = now_ms;
+    }
+    m.stage = MessageStage::Queued;
+    m.given_at_ms = 0;
+}
+
 // Measure at dispatch, since a timely tick can still leave a wake queued for
 // hours. Use the occurrence ID's exact due millisecond, not the rounded UTC
 // display or the time tick() created the message. Do not rewrite the stored
@@ -1327,9 +1365,10 @@ std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_v
                 return "DELIVERED " + utc_time(m.delivered_at_ms) + ": " + m.to_ai + " was given it in turn " +
                        std::to_string(m.turn) + ".";
             case MessageStage::Held:
-                return "QUEUED since " + utc_time(m.sent_at_ms) + ": nexus holds it. " + m.hold_reason;
+                return "QUEUED since " + utc_time(m.sent_at_ms) + ": nexus holds it. " + m.hold_reason + again_line(m);
             case MessageStage::Queued:
-                return "QUEUED " + utc_time(m.sent_at_ms) + ": waiting in inbox for " + m.to_address;
+                return "QUEUED " + utc_time(m.sent_at_ms) + ": waiting in inbox for " + m.to_address +
+                       (m.given_again ? "." : "") + again_line(m);
             case MessageStage::TakenPending: {
                 std::string line = "QUEUED " + utc_time(m.given_at_ms) + ": awaiting confirmation from " + m.to_address;
                 if (st.stopped.count(ascii_lower(m.to_ai)) != 0) {
@@ -2090,6 +2129,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     std::string rendered;
                     if (o.first->own_moved) rendered = "[nexus: your own message, moved]\n";
                     rendered.append(prompt);
+                    if (o.first->given_again) rendered.append(kGivenAgainNote);
                     items.emplace_back(o.second, std::move(rendered));
                 }
                 scratch.combined += overdue_prompt(items, now_ms);
@@ -2101,6 +2141,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     if (i > 0) scratch.combined += "\n\n";
                     if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
                     append_delivery_prompt(scratch.combined, *m, now_ms, batch.size() == 1);
+                    if (m->given_again) scratch.combined += kGivenAgainNote;
                 }
                 if (m->turn == 0) scratch.req.new_mail = true;  // never given to the sink before
                 if (!m->from_timer) scratch.req.peer_mail = true;
@@ -2411,27 +2452,7 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
                 m.stage = MessageStage::Returned;
                 continue;
             }
-            const auto* ai = find_ai(st, m.to_ai);
-            if (!ai || ai->removed) {
-                m.stage = MessageStage::Returned;
-                m.hold_reason = "reconciled negative after recipient AI removed";
-            } else if (!origin->archived) {
-                m.stage = MessageStage::Queued;
-                m.attempt = 0;
-                m.given_at_ms = 0;
-            } else if (const auto cont = continuing_session_id(st, ai->ai_uid)) {
-                m.to_session = *cont;
-                m.moved_to = *cont;
-                m.moved_at_ms = now_ms;
-                m.stage = MessageStage::Queued;
-                m.attempt = 0;
-                m.given_at_ms = 0;
-            } else {
-                m.to_session = 0;
-                m.stage = MessageStage::Held;
-                m.hold_reason = "held, no session after reconcile";
-                m.attempt = 0;
-            }
+            wait_again(st, m, *origin, now_ms, "reconciled negative after recipient AI removed");
         }
     }
     return Status::Ok();
@@ -2474,6 +2495,27 @@ Status BusEngine::simulate_restart_recovery() {
             }
         }
         release_held_if_ready_locked(st, now_ms);
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::give_cut_turn_again(std::uint64_t session_id, const std::vector<std::uint64_t>& attempts) {
+    if (attempts.empty()) return Status::Ok();
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        const auto* origin = find_session(st, session_id);
+        if (!origin) return Status::Ok();
+        for (auto& m : st.messages) {
+            if (m.origin_session != session_id || m.stage != MessageStage::Delivered || m.attempt == 0 ||
+                std::find(attempts.begin(), attempts.end(), m.attempt) == attempts.end()) {
+                continue;
+            }
+            m.given_again = true;
+            m.delivered_at_ms = 0;
+            m.vendor_turn.clear();
+            wait_again(st, m, *origin, now_ms, "a restart cut the turn it was given in, and its AI is no longer here");
+        }
         return Status::Ok();
     });
 }

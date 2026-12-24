@@ -221,10 +221,11 @@ struct BusMessage {
     bool own_moved = false;
     bool stuck_told = false;
     bool unknown_told_to_ai = false;
+    bool given_again = false;  // a restart of nexus cut the turn it was given in (give_cut_turn_again)
     bool operator==(const BusMessage& o) const {
         return seq == o.seq && id == o.id && stage == o.stage && to_session == o.to_session &&
                attempt == o.attempt && turn == o.turn && vendor_turn == o.vendor_turn &&
-               hold_reason == o.hold_reason && wake_error == o.wake_error;
+               hold_reason == o.hold_reason && wake_error == o.wake_error && given_again == o.given_again;
     }
 };
 
