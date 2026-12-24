@@ -13,6 +13,7 @@
 //   3. Window B submits Turn 2 -> both windows observe stream & settle (5 entries,
 //      sends == 2, spawned_specs == 1), and full server + desktop reopen preserves
 //      all 5 entries verbatim with zero replay (sends == 2, spawned_specs == 1).
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <cstddef>
@@ -127,7 +128,7 @@ void verify_turn1_entries(const window::SessionTranscript* tx,
                           const char* label) {
     check(tx != nullptr, label);
     check(tx->streaming_text().empty(), label);
-    const auto& entries = tx->committed_entries();
+    const auto& entries = nexus::app::test::spoken(*tx);
     check(entries.size() == 3u, label);
     check(entries[0].kind == window::TranscriptEntryKind::Person && entries[0].text == p1, label);
     check(entries[1].kind == window::TranscriptEntryKind::Ai && entries[1].closed && entries[1].text == pre_tool, label);
@@ -143,7 +144,7 @@ void verify_all_five_entries(const window::SessionTranscript* tx,
                              const char* label) {
     check(tx != nullptr, label);
     check(tx->streaming_text().empty(), label);
-    const auto& entries = tx->committed_entries();
+    const auto& entries = nexus::app::test::spoken(*tx);
     check(entries.size() == 5u, label);
     check(entries[0].kind == window::TranscriptEntryKind::Person && entries[0].text == p1, label);
     check(entries[1].kind == window::TranscriptEntryKind::Ai && entries[1].closed && entries[1].text == pre_tool, label);
@@ -298,10 +299,10 @@ void run_two_windows_tool_call_test(const char* repo_root) {
             return drv && drv->open_turn == 1 &&
                    win_a.cursor_look(alpha_sid) == sync::CursorLook::Pulse &&
                    win_b.cursor_look(alpha_sid) == sync::CursorLook::Pulse &&
-                   ta && ta->streaming_text().empty() && ta->committed_entries().size() == 2u &&
-                   ta->committed_entries()[1].text == pre_tool &&
-                   tb && tb->streaming_text().empty() && tb->committed_entries().size() == 2u &&
-                   tb->committed_entries()[1].text == pre_tool;
+                   ta && ta->streaming_text().empty() && nexus::app::test::spoken(*ta).size() == 2u &&
+                   nexus::app::test::spoken(*ta)[1].text == pre_tool &&
+                   tb && tb->streaming_text().empty() && nexus::app::test::spoken(*tb).size() == 2u &&
+                   nexus::app::test::spoken(*tb)[1].text == pre_tool;
         }), "ToolCall sealed pre-tool text on both windows while keeping open_turn == 1");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
@@ -344,8 +345,8 @@ void run_two_windows_tool_call_test(const char* repo_root) {
             return drv && drv->open_turn == 0 && drv->next_turn == 2 &&
                    win_a.cursor_look(alpha_sid) == sync::CursorLook::Grey &&
                    win_b.cursor_look(alpha_sid) == sync::CursorLook::Grey &&
-                   ta && ta->streaming_text().empty() && ta->committed_entries().size() == 3u &&
-                   tb && tb->streaming_text().empty() && tb->committed_entries().size() == 3u;
+                   ta && ta->streaming_text().empty() && nexus::app::test::spoken(*ta).size() == 3u &&
+                   tb && tb->streaming_text().empty() && nexus::app::test::spoken(*tb).size() == 3u;
         }), "both windows settled Turn 1 cleanly (3 entries, open_turn == 0, CursorLook::Grey)");
 
         verify_turn1_entries(win_a.transcript(alpha_sid), p1, pre_tool, post_full,
@@ -377,8 +378,8 @@ void run_two_windows_tool_call_test(const char* repo_root) {
             return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                    win_a.cursor_look(alpha_sid) == sync::CursorLook::Grey &&
                    win_b.cursor_look(alpha_sid) == sync::CursorLook::Grey &&
-                   ta && ta->streaming_text().empty() && ta->committed_entries().size() == 5u &&
-                   tb && tb->streaming_text().empty() && tb->committed_entries().size() == 5u;
+                   ta && ta->streaming_text().empty() && nexus::app::test::spoken(*ta).size() == 5u &&
+                   tb && tb->streaming_text().empty() && nexus::app::test::spoken(*tb).size() == 5u;
         }), "both windows settled Turn 2 cleanly (5 total entries)");
 
         verify_all_five_entries(win_a.transcript(alpha_sid), p1, pre_tool, post_full, p2, r2_full,
@@ -415,7 +416,7 @@ void run_two_windows_tool_call_test(const char* repo_root) {
                                 "reopened desktop transcript preserves all 5 entries verbatim");
         const auto* durable = reopened_server.drivers().session(std::to_string(alpha_sid));
         check(durable && durable->open_turn == 0 && durable->next_turn == 3 &&
-                  durable->transcript.size() == 5u,
+                  nexus::app::test::spoken(durable->transcript).size() == 5u,
               "reopened driver store preserved all 5 transcript items");
         reopened.verify_render_clean();
 

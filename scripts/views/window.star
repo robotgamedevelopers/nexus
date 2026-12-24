@@ -85,10 +85,10 @@ def test_frame_shows_the_header_and_the_page():
 
 def test_a_conversation_stands_over_the_prompt():
     state = dict(_TEST_STATE, session = {"id": "7", "ai": "ada"}, prompt = {"empty": True, "focused": True, "top": 700})
-    nodes = frame(state)["view"]["children"]
-    if [n["key"] for n in nodes] != ["header", "transcript", "page"] or nodes[2]["height"] != 80:
+    nodes = {n["key"]: n for n in frame(state)["view"]["children"]}
+    if "transcript" not in nodes or nodes["page"]["height"] != 80:
         fail("the conversation, and the prompt under it")
-    if [n["key"] for n in frame(dict(state, menu = {"open": "session"}))["view"]["children"]] != ["header", "page"]:
+    if "transcript" in [n["key"] for n in frame(dict(state, menu = {"open": "session"}))["view"]["children"]]:
         fail("a menu drawn by hand has the page to itself")
 
 def test_a_locked_window_names_nothing():

@@ -263,6 +263,42 @@ void each_kind_has_its_bubble() {
           "another AI's message, its sender above it, in one ink");
 }
 
+// v1.0.80's values as the game gives them, which its own tests leave alone so that a shipped value can be edited live.
+void the_shipped_looks_are_v1s() {
+    Rig r;
+    const auto field = [&](const char* fn, const char* args, const char* path) {
+        const auto out = r.game.call("scripts/views/window_transcript.star", fn, args);
+        jl::JsonValue value;
+        std::string error;
+        check(out.ok && jl::parse_json(out.result_json, value, error), std::string(fn) + ": " + out.error + error);
+        for (std::string_view rest = path; !rest.empty();) {
+            const auto dot = rest.find('.');
+            const auto* object = value.as_object();
+            const auto at = object != nullptr ? object->find(std::string(rest.substr(0, dot))) : jl::JsonObject::const_iterator{};
+            if (object == nullptr || at == object->end()) return std::string("none");
+            value = jl::JsonValue(at->second);
+            rest = dot == rest.npos ? std::string_view{} : rest.substr(dot + 1);
+        }
+        return jl::json_dump(value);
+    };
+    const auto look = [&](const char* kind, const char* path) {
+        return field("entry_look", ("[\"" + std::string(kind) + "\"]").c_str(), path);
+    };
+    const auto is_text = [&](const std::string& got, const std::string& want) {
+        check(got == "\"" + want + "\"", want + ", not " + got);
+    };
+    check(look("person", "max_width_percent") == "50" && look("tool", "lines") == "3", "half the column; three lines");
+    check(look("tool", "chevron") == "none", "no chevron");
+    is_text(look("tool", "previews.Read"), "Read {filename}");
+    is_text(look("tool", "prompts.Bash"), "$ ");
+    is_text(look("bus", "label"), "message from {sender}");
+    is_text(look("compaction", "words.running"), "Compacting…");
+    is_text(look("compaction", "words.closed_all"), "Closed all");
+    const char* node = R"([{"window":{"platform":"linux"},"session":{"id":"7"}}])";
+    check(field("transcript_node", node, "column.width_percent") == "98", "the panel is the prompt's width");
+    check(field("transcript_node", node, "rules.kinds") == R"(["tool","bus"])", "hide mode's kinds");
+}
+
 void a_switch_and_a_compaction_are_blue() {
     Rig r;
     r.add(Kind::CommandNotice, "Usage limit reached.");
@@ -357,10 +393,11 @@ void hide_mode_keeps_the_place() {
         if (!r.window.offer(wheel)) r.window.push(wheel);
         r.frames(30);
     }
+    // The reply across the view's top edge: the entry the view is held by, whatever hides under it.
     const auto top_reply = [&] {
         const Drawn* best = nullptr;
         for (const auto& d : drawn) {
-            if (d.text.rfind("answer ", 0) == 0 && d.at.top >= 60 && (best == nullptr || d.at.top < best->at.top)) best = &d;
+            if (d.text.rfind("answer ", 0) == 0 && d.at.top <= 0 && (best == nullptr || d.at.top > best->at.top)) best = &d;
         }
         return best != nullptr ? *best : Drawn{};
     };
@@ -578,6 +615,7 @@ void run(void (*test)(), const char* name) {
 int main() {
     using namespace nexus::app::window_prax;
     run(each_kind_has_its_bubble, "each_kind_has_its_bubble");
+    run(the_shipped_looks_are_v1s, "the_shipped_looks_are_v1s");
     run(a_switch_and_a_compaction_are_blue, "a_switch_and_a_compaction_are_blue");
     run(compacting_is_one_bubble, "compacting_is_one_bubble");
     run(out_of_credits_and_the_foot, "out_of_credits_and_the_foot");

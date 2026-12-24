@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <iostream>
@@ -190,9 +191,9 @@ void test_dual_peer_steers_in_one_open_turn(const char* repo_root) {
                     const auto* view = desktop.transcript(alpha_id);
                     return drv && drv->open_turn == 1 && cs.look == sync::CursorLook::Pulse &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 2 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kTurn1Full;
+                           nexus::app::test::spoken(*view).size() == 2 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kTurn1Full;
                 }),
                 "pre-steer boundary kept turn 1 open awaiting both steer acks");
         desktop.verify_render_clean();
@@ -239,10 +240,10 @@ void test_dual_peer_steers_in_one_open_turn(const char* repo_root) {
                     return drv && drv->open_turn == 0 && drv->next_turn == 2 &&
                            cs.look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 3 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kTurn1Full &&
-                           view->committed_entries()[2].text == kSteerReplyFull;
+                           nexus::app::test::spoken(*view).size() == 3 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kTurn1Full &&
+                           nexus::app::test::spoken(*view)[2].text == kSteerReplyFull;
                 }),
                 "Turn 1 settled cleanly after both peer steers acked and completed");
         desktop.verify_render_clean();
@@ -269,18 +270,18 @@ void test_dual_peer_steers_in_one_open_turn(const char* repo_root) {
                     return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                            cs.look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 5 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kTurn1Full &&
-                           view->committed_entries()[2].text == kSteerReplyFull &&
-                           view->committed_entries()[3].text == kTurn2Prompt &&
-                           view->committed_entries()[4].text == kTurn2Full;
+                           nexus::app::test::spoken(*view).size() == 5 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kTurn1Full &&
+                           nexus::app::test::spoken(*view)[2].text == kSteerReplyFull &&
+                           nexus::app::test::spoken(*view)[3].text == kTurn2Prompt &&
+                           nexus::app::test::spoken(*view)[4].text == kTurn2Full;
                 }),
                 "turn 2 settled cleanly after dual-steer turn");
         const auto* beta_view = desktop.transcript(beta_id);
         const auto* gamma_view = desktop.transcript(gamma_id);
-        require((!beta_view || (beta_view->committed_entries().empty() && beta_view->streaming_text().empty())) &&
-                    (!gamma_view || (gamma_view->committed_entries().empty() && gamma_view->streaming_text().empty())) &&
+        require((!beta_view || (nexus::app::test::spoken(*beta_view).empty() && beta_view->streaming_text().empty())) &&
+                    (!gamma_view || (nexus::app::test::spoken(*gamma_view).empty() && gamma_view->streaming_text().empty())) &&
                     beta_sends == 0u && gamma_sends == 0u,
                 "zero cross-session bleed onto beta or gamma");
         desktop.verify_render_clean();
@@ -307,19 +308,19 @@ void test_dual_peer_steers_in_one_open_turn(const char* repo_root) {
         const auto* view = desktop.transcript(alpha_id);
         const auto* status = desktop.shell().session_status_for(alpha_id);
         require(view && view->streaming_text().empty() &&
-                    view->committed_entries().size() == 5 &&
-                    view->committed_entries()[0].text == kTurn1Prompt &&
-                    view->committed_entries()[1].text == kTurn1Full &&
-                    view->committed_entries()[2].text == kSteerReplyFull &&
-                    view->committed_entries()[3].text == kTurn2Prompt &&
-                    view->committed_entries()[4].text == kTurn2Full &&
+                    nexus::app::test::spoken(*view).size() == 5 &&
+                    nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                    nexus::app::test::spoken(*view)[1].text == kTurn1Full &&
+                    nexus::app::test::spoken(*view)[2].text == kSteerReplyFull &&
+                    nexus::app::test::spoken(*view)[3].text == kTurn2Prompt &&
+                    nexus::app::test::spoken(*view)[4].text == kTurn2Full &&
                     desktop.shell().cursor_for_session(alpha_id).state().look != sync::CursorLook::Pulse &&
                     (!status || !status->has_terminal_error),
                 "reopen preserved settled history verbatim");
         const auto* beta_view = desktop.transcript(beta_id);
         const auto* gamma_view = desktop.transcript(gamma_id);
-        require((!beta_view || (beta_view->committed_entries().empty() && beta_view->streaming_text().empty())) &&
-                    (!gamma_view || (gamma_view->committed_entries().empty() && gamma_view->streaming_text().empty())),
+        require((!beta_view || (nexus::app::test::spoken(*beta_view).empty() && beta_view->streaming_text().empty())) &&
+                    (!gamma_view || (nexus::app::test::spoken(*gamma_view).empty() && gamma_view->streaming_text().empty())),
                 "reopen kept beta and gamma clean with zero bleed");
         require(alpha_human_sends == 2u && alpha_peer1_steers == 1u && alpha_peer2_steers == 1u &&
                     beta_sends == 0u && gamma_sends == 0u && host.spawned_specs().size() == 1u,
