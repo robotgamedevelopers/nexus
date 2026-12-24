@@ -120,7 +120,9 @@ struct Rig {
             fs::create_directories(s.account_home);
             fs::create_directories(s.project_dir);
             CHECK(eng.drivers().create_or_update_session(s).is_ok());
-            CHECK(eng.drivers().start_driver(s.session_id).is_ok());
+            const auto started = eng.drivers().start_driver(s.session_id);
+            if (!started.is_ok()) std::fprintf(stderr, "%s's driver did not start: %s\n", ai, started.message().c_str());
+            CHECK(started.is_ok());
             drivers::DriverSessionManager::SeatMcpBinding child;
             CHECK(eng.drivers().acquire_child_seat_mcp(s.session_id, child).is_ok());
         }
