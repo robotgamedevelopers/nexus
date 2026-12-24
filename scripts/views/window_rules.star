@@ -712,7 +712,9 @@ _CARRIED_OUT = ["select_tab", "move_tab", "hide_mode"]
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
 _HAND_DRAWN = {
-    "Command+H": "hide_mode", "Command+Shift+H": "hide_mode", "Control+H": "hide_mode", "Control+Shift+H": "hide_mode",
+    command + option + control + shift + "H": "hide_mode"
+    for command in ["Command+", ""] for option in ["Option+", ""] for control in ["Control+", ""] for shift in ["Shift+", ""]
+    if command or control
 }
 
 def _rules_state(state):
@@ -744,6 +746,8 @@ def event(state, event, layer = {}):
     config = client_config(layer)
     chord = event["chord"]
     binding = _bound(_tab_bindings(rules, config), chord, rules["platform"]) if chord else None
+    if binding != None and rules["tab"] == "ai" and binding[1] in ["step_session", "stop"]:
+        return []   # session_key's, which the engine asks next
     if chord in _HAND_DRAWN and (binding == None or binding[1] != _HAND_DRAWN[chord]):
         return [{"do": "none"}]
     if binding == None or binding[1] not in _CARRIED_OUT:
@@ -909,6 +913,8 @@ def test_event():
             fail(chord + ": " + str(got) + ", not " + str(want))
     if event(state, {"kind": "key", "chord": "Command+H", "repeat": False}, dict(layer, hide_mode_keys = [])) != [{"do": "none"}]:
         fail("a key unbound from hide mode does nothing, the hand-drawn window's own too")
+    if event(state, {"kind": "key", "chord": "Control+H", "repeat": False}, dict(layer, window_keys = {"Control+H": "stop"})) != []:
+        fail("a stop on one of the hand-drawn keys is the stop")
     if event(dict(state, menu = {"open": "session"}), {"kind": "key", "chord": "Command+3", "repeat": False}, layer) != []:
         fail("an open menu's keys are not these")
 
