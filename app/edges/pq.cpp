@@ -10,6 +10,7 @@
 #include <poll.h>
 #endif
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 
 namespace nexus::app::edges {
@@ -419,6 +420,7 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
         if (st.ok()) return true;
         if (!nexus::app::jobs::audit_gate::is_done_unrecorded(st)) return false;
         out.audit_failure = st.what;
+        std::fprintf(stderr, "nexus edges: %s\n", st.what.c_str());  // said here, whatever a caller does with it
         return true;
     };
 

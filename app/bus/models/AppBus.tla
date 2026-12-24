@@ -23,7 +23,7 @@
 (* kept answer, or falls between that commit and the write (GiveCutSet);   *)
 (* the probe then answers from that record: an attempt it does not name    *)
 (* was never taken (ReconcileNegative), one it names may have been         *)
-(* (MarkUnknown: the AI is shown it once more, said to be so). Never by    *)
+(* (MarkUnknown: the AI is told of it, said to be so). Never by            *)
 (* liveness, and never told delivered on the record alone.                 *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
@@ -343,7 +343,7 @@ ReconcilePosSet(M) ==
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* The driver's record names the attempt (EngineBusWakeSink::probe_attempt, MayHaveAccepted), or the tab has no
-\* authoritative probe: the message may have been read. The AI is shown it once more, said to be so.
+\* authoritative probe: the message may have been read. The AI is told of it, said to be so (not modelled here).
 MarkUnknownSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
