@@ -9,10 +9,9 @@ TraceNext == IF cursor < Len(Trace)
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 Matches ==
     LET r == Trace[cursor] IN
-    /\ r.asleep = asleep
-    /\ r.recovering = (delay > 0)
-    /\ r.retry = (~asleep /\ delay > 0 /\ left = 0)
-    /\ r.frame = (~asleep /\ frame = 0)
-    /\ r.beat = (~asleep /\ beat = 0)
-    /\ r.window = (~asleep /\ window = 0)
+    /\ r.recovering = recovering
+    /\ r.retry = (recovering /\ left = 0)
+    /\ r.frame = (frame = 0)
+    /\ r.beat = (beat = 0)
+    /\ r.window = (window = 0)
 =====================================================================

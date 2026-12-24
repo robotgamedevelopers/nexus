@@ -8,66 +8,76 @@
 using nexus::app::engine::RescueTime;
 using namespace std::chrono_literals;
 
-#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "failed: %s\n", #x); return 1; } } while (false)
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "line %d failed: %s\n", __LINE__, #x); return 1; } } while (false)
 
-int main(int argc, char** argv) {
+namespace {
+int unit() {
     RescueTime timers;
     RescueTime::Time now{};
-    if (argc == 1) {
-        CHECK(!timers.retry_due(now));
-        timers.arm_beat(now);
-        timers.arm_frame(now + 1s);
-        CHECK(timers.beat_expired(now + 5s));
-        CHECK(!timers.frame_expired(now + 5s));
-        timers.arm_window(now + 2s);
-        timers.arm_beat(now + 6s);
-        CHECK(!timers.window_expired(now + 6999ms) && timers.window_expired(now + 7s));
-        timers.suspend();
-        now += 12h;
-        CHECK(!timers.frame_expired(now) && !timers.beat_expired(now) && !timers.window_expired(now));
-        timers.wake(now);
-        CHECK(!timers.frame_expired(now + 4999ms) && !timers.beat_expired(now + 4999ms));
-        CHECK(!timers.window_expired(now + 4999ms) && timers.window_expired(now + 5s));
-        CHECK(timers.frame_expired(now + 5s) && timers.beat_expired(now + 5s));
+    CHECK(!timers.recovering() && !timers.retry_due(now + 1h));
+    timers.arm_beat(now);
+    timers.arm_frame(now + 1s);
+    timers.arm_window(now + 2s);
+    CHECK(!timers.beat_expired(now + 4999ms) && timers.beat_expired(now + 5s));
+    CHECK(!timers.frame_expired(now + 5999ms) && timers.frame_expired(now + 6s));
+    CHECK(!timers.window_expired(now + 6999ms) && timers.window_expired(now + 7s));
 
-        for (auto delay : {1s, 2s, 4s, 8s, 16s, 30s, 30s}) {
-            timers.failed(now);
-            now += delay;
-            CHECK(!timers.retry_due(now - 1ms));
-            CHECK(timers.retry_due(now));
-        }
-        timers.suspend();
-        CHECK(!timers.retry_due(now));
-        timers.wake(now);
-        CHECK(timers.retry_due(now));
-        timers.recovered();
-        CHECK(!timers.retry_due(now + 1h) && !timers.recovering());
+    // Pairs that never show a surface.
+    for (auto delay : {1s, 2s, 4s, 8s, 16s, 30s, 30s}) {
         timers.failed(now);
-        CHECK(timers.retry_due(now + 1s));
-        return 0;
+        CHECK(timers.recovering());
+        now += delay;
+        CHECK(!timers.retry_due(now - 1ms));
+        CHECK(timers.retry_due(now));
     }
+    timers.surfaced(now);
+    CHECK(!timers.recovering() && !timers.retry_due(now + 1h));
+    // One that dies soon after its first surface, however many it showed, does not start the delays again.
+    now += 29s;
+    timers.surfaced(now);
+    timers.failed(now);
+    CHECK(!timers.retry_due(now + 29999ms) && timers.retry_due(now + 30s));
+    // One that settled does.
+    timers.surfaced(now);
+    now += 30s;
+    timers.failed(now);
+    CHECK(!timers.retry_due(now + 999ms) && timers.retry_due(now + 1s));
+    return 0;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc == 1) return unit();
 
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
     walk::Random random(args.seed);
+    RescueTime timers;
+    RescueTime::Time now{};
     std::vector<std::string> records;
+    // Runs of failures reach the longest delay, and quiet runs let a pair settle.
+    int failing = 0, quiet = 0;
     for (int i = 0; i <= args.steps; ++i) {
         std::string op = "init";
         if (i > 0) {
-            switch (random.below(15)) {
-                case 0: op = "suspend"; timers.suspend(); break;
-                case 1: op = "wake"; timers.wake(now); break;
-                case 2: op = "fail"; timers.failed(now); break;
-                case 3: op = "recover"; timers.recovered(); break;
-                case 4: op = "frame"; timers.arm_frame(now); break;
-                case 5: op = "beat"; timers.arm_beat(now); break;
-                case 6: op = "window"; timers.arm_window(now); break;
+            if (failing == 0 && quiet == 0) {
+                if (random.below(40) == 0) failing = 7;
+                else if (random.below(40) == 0) quiet = 32;
+            }
+            const auto pick = failing > 0 ? 0u : quiet > 0 ? 9u : random.below(15);
+            if (failing > 0) --failing;
+            if (quiet > 0) --quiet;
+            switch (pick) {
+                case 0: op = "fail"; timers.failed(now); break;
+                case 1: case 2: op = "surface"; timers.surfaced(now); break;
+                case 3: op = "frame"; timers.arm_frame(now); break;
+                case 4: op = "beat"; timers.arm_beat(now); break;
+                case 5: op = "window"; timers.arm_window(now); break;
                 default: op = "tick"; now += 1s; break;
             }
         }
         const bool frame = timers.frame_expired(now);
-        records.push_back("[op |-> \"" + op + "\", asleep |-> " + walk::boolean(timers.asleep()) +
-                          ", recovering |-> " + walk::boolean(timers.recovering()) +
+        records.push_back("[op |-> \"" + op + "\", recovering |-> " + walk::boolean(timers.recovering()) +
                           ", retry |-> " + walk::boolean(timers.retry_due(now)) +
                           ", frame |-> " + walk::boolean(i == 5 && args.faulty == "frame" ? !frame : frame) +
                           ", beat |-> " + walk::boolean(timers.beat_expired(now)) +

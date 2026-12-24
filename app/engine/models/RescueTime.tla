@@ -1,26 +1,40 @@
 ------------------------- MODULE RescueTime -------------------------
+\* The desktop's timers (app/engine/rescue_time.h), in seconds awake. A sleep
+\* of the machine is no step here: AwakeClock does not move in it.
 EXTENDS Naturals
-CONSTANT Fault
-VARIABLES asleep, delay, left, frame, beat, window, last
-vars == <<asleep, delay, left, frame, beat, window, last>>
-Init == /\ asleep = FALSE /\ delay = 0 /\ left = 0
-        /\ frame = 0 /\ beat = 0 /\ window = 0 /\ last = "init"
+CONSTANTS Fault, Settled  \* the code settles after 30; the walk is replayed with that
+VARIABLES recovering, lived, up, delay, left, frame, beat, window, age, last
+vars == <<recovering, lived, up, delay, left, frame, beat, window, age, last>>
+\* up counts the seconds since the first surface; age those since a frame was asked for.
+Init == /\ recovering = FALSE /\ lived = FALSE /\ up = 0 /\ delay = 0 /\ left = 0
+        /\ frame = 0 /\ beat = 0 /\ window = 0 /\ age = 5 /\ last = "init"
 
-Ops == {"suspend", "wake", "fail", "recover", "frame", "beat", "window", "tick"}
+Ops == {"fail", "surface", "frame", "beat", "window", "tick"}
 Decay(t) == IF t > 0 THEN t - 1 ELSE 0
-Backoff == IF delay = 0 THEN 1 ELSE IF delay >= 16 THEN 30 ELSE 2 * delay
+Grow(t, most) == IF t < most THEN t + 1 ELSE most
+Base == IF Fault # "forever" /\ lived /\ up = Settled THEN 0
+        ELSE IF Fault = "eager" /\ lived THEN 0 ELSE delay
+Backoff == IF Base = 0 THEN 1 ELSE IF Base >= 16 THEN 30 ELSE 2 * Base
 Step(op) ==
-    /\ last' = op
-    /\ asleep' = CASE op = "suspend" -> TRUE [] op = "wake" -> FALSE [] OTHER -> asleep
-    /\ delay' = CASE op = "fail" -> Backoff [] op = "recover" -> 0 [] OTHER -> delay
+    /\ last' = IF op = "fail" THEN op ELSE "other"
+    /\ recovering' = CASE op = "fail" -> TRUE [] op = "surface" -> FALSE [] OTHER -> recovering
+    /\ lived' = CASE op = "fail" -> FALSE [] op = "surface" -> TRUE [] OTHER -> lived
+    /\ up' = CASE op = "fail" -> 0 [] op = "tick" /\ lived -> Grow(up, Settled) [] OTHER -> up
+    /\ delay' = IF op = "fail" THEN Backoff ELSE delay
     /\ left' = CASE op = "fail" -> IF Fault = "immediate" THEN 0 ELSE Backoff
-                 [] op = "recover" -> 0 [] op = "tick" -> Decay(left) [] OTHER -> left
-    /\ frame' = CASE op = "frame" \/ (op = "wake" /\ Fault # "stale") -> 5
+                 [] op = "tick" -> Decay(left) [] OTHER -> left
+    /\ frame' = CASE op = "frame" \/ (op = "window" /\ Fault = "shared") -> 5
                   [] op = "tick" -> Decay(frame) [] OTHER -> frame
-    /\ beat' = CASE op \in {"beat", "wake"} -> 5 [] op = "tick" -> Decay(beat) [] OTHER -> beat
-    /\ window' = CASE op \in {"window", "wake"} -> 5 [] op = "tick" -> Decay(window) [] OTHER -> window
+    /\ age' = CASE op = "frame" -> 0 [] op = "tick" -> Grow(age, 5) [] OTHER -> age
+    /\ beat' = CASE op = "beat" -> 5 [] op = "tick" -> Decay(beat) [] OTHER -> beat
+    /\ window' = CASE op = "window" -> 5 [] op = "tick" -> Decay(window) [] OTHER -> window
 Next == \E op \in Ops : Step(op)
 Spec == Init /\ [][Next]_vars
-Rearmed == last = "wake" => frame = 5 /\ beat = 5 /\ window = 5 /\ ~asleep
+
 Delayed == last = "fail" => left = delay /\ delay \in {1,2,4,8,16,30}
+\* A frame's budget is its own: no other answer adds to it.
+Own == frame = 5 - age
+\* A pair that dies soon after its first surface does not start the delays again; one that settled does.
+Patient == [][last' = "fail" /\ lived =>
+                 delay' = (IF up = Settled \/ delay = 0 THEN 1 ELSE IF delay >= 16 THEN 30 ELSE 2 * delay)]_vars
 =====================================================================
