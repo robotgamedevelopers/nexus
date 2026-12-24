@@ -70,7 +70,7 @@ Say ==
     /\ wait # <<>>
     /\ wait' = Tail(wait) /\ told' = TRUE
     /\ held' = IF Head(wait) = "clear" THEN "" ELSE Head(wait)
-    /\ LET late == (stopped \/ (owed /\ cut)) /\ Fault # "believe"
+    /\ LET late == (stopped \/ cut) /\ Fault # "believe"
        IN IF held' = "" THEN shown' = "" /\ owed' = FALSE
           ELSE IF late THEN shown' = "" /\ owed' = TRUE
           ELSE shown' = held' /\ owed' = FALSE

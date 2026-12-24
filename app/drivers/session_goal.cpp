@@ -28,8 +28,8 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         // The harness holds none: nothing is owed there any more.
         if (std::exchange(rt.snap.goal_clear_owed, false) && rt.snap.goal.empty()) return persist_session(rt.snap);
     } else if (rt.snap.stopped_by_person ||
-               (rt.snap.goal_clear_owed && (rt.discard_steers_for_turn == rt.snap.open_turn || rt.settings.goal_turn == 0 ||
-                                            rt.settings.goal_clears))) {
+               (rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn) ||
+               (rt.snap.goal_clear_owed && (rt.settings.goal_turn == 0 || rt.settings.goal_clears))) {
         // Ended by the person's stop: what is said of it until its clear shows nothing.
         if (std::exchange(rt.snap.goal_clear_owed, true)) return Status::ok();
         return persist_session(rt.snap);
