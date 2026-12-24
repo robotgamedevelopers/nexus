@@ -312,6 +312,39 @@ void run(const char* repo_root) {
         p.press(kEnter);
         require(p.press(kEnter, kCommand) == nudge && desk.pump_until([&] { return said.size() == 4; }), "before its echo");
         require(said.back() == "fifth", "the AI is given it");
+#if defined(__linux__)
+        // Keys faster than the frames: what is recalled is what the next letter edits, and what the next Backspace does,
+        // though no frame has shown it yet.
+        {
+            constexpr std::uint32_t kUp = 0xff52;
+            const auto older = [&](int times, bool drawn) {
+                for (int i = 0; i < times; ++i) {
+                    p.press(kUp);
+                    if (drawn || i == 0) desk.render_once();
+                }
+            };
+            const auto afresh = [&] {
+                desk.shell().end_prompt_history();
+                desk.shell().draft_for_session(sid) = window::DraftState{};
+                desk.render_once();
+            };
+            afresh();
+            older(3, true);
+            const std::string third = draft().text;
+            afresh();
+            older(1, true);
+            require(!third.empty() && third != draft().text, "three prompts to go back over");
+            afresh();
+            older(3, false);
+            p.type("x");
+            require(draft().text == third + "x", ("two Ups and a letter in one frame: " + draft().text).c_str());
+            afresh();
+            older(3, false);
+            p.press(kBackspace);
+            require(draft().text == third.substr(0, third.size() - 1), ("and a Backspace: " + draft().text).c_str());
+            afresh();
+        }
+#endif
 
         // Text held, with a new draft, Command-Enter: the full send.
         p.type("sixth");
