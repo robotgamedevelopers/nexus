@@ -2,6 +2,8 @@
 
 #include "place.h"
 
+#include "pr/kit_box.h"
+
 #include "app/terminals/terminal_view.h"
 
 #include "pr/process_backend.h"
@@ -61,7 +63,7 @@ ServerShell make_shell() {
         ServerShell::of(p).resized = true;
     };
     s.process.idFn = [](const PrProcess*) { return std::uint32_t{0}; };
-    s.process.terminalForegroundInfoFn = [](const PrProcess*, PrProcessInfoFlags, PrProcessInfo* out) {
+    s.process.terminalForegroundInfoFn = [](const PrProcess*, PrProcessInfoFlags, PrProcessInfo* out) -> PrStatus {
         *out = PrProcessInfo{};
         return PrStatus_NotSupported;
     };
@@ -76,7 +78,7 @@ class Terminal final : public Element {
 public:
     Terminal() : shell_(make_shell()) {
         launcher_.launcher.destroyFn = [](PrProcessLauncher*) {};
-        launcher_.launcher.launchFn = [](PrProcessLauncher* l, const PrProcessDesc* desc, PrProcess** out) {
+        launcher_.launcher.launchFn = [](PrProcessLauncher* l, const PrProcessDesc* desc, PrProcess** out) -> PrStatus {
             ServerShell& s = *reinterpret_cast<ServerLauncher*>(l)->shell;
             s.receive = desc->receive;
             s.context = desc->receiveContext;
@@ -194,10 +196,16 @@ private:
 
     void set_font(Frame& f) {
         font_due_ = false;
-        const PrFontFamily family{.name = view_of(spec_.family), .generic = PrFontGeneric_Monospace};
+        PrFontFamily family{};
+        family.name = view_of(spec_.family);
+        family.generic = PrFontGeneric_Monospace;
         PrFontStyle style = prFontStyleDefault();
         if (spec_.size) style.size = *spec_.size;
-        const PrTextFontDesc font{.set = f.fonts, .families = &family, .familyCount = 1, .style = style, .locale = {}};
+        PrTextFontDesc font{};
+        font.set = f.fonts;
+        font.families = &family;
+        font.familyCount = 1;
+        font.style = style;
         if (view_ != nullptr) {
             prTerminalSetFont(view_, &font);
             return;
