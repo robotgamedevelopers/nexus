@@ -1,8 +1,8 @@
 // Mail is a prompt: mail for an AI whose driver is not running starts it, as a person's prompt does (v1.0.80: a message
 // for a recipient that can take it opens a turn, src/sync/hub.cpp:1811-1818; a session with no driver gets one on its
-// next prompt, src/server/drivers.cpp:1105-1130). Mail for an AI whose driver is down is not delivered and does not
-// start it: it waits, as before. No upgrade is involved (swap row 3.10 pins the wake sink, app/engine/engine.cpp,
-// EngineBusWakeSink::deliver).
+// next prompt, src/server/drivers.cpp:1105-1130). Mail for an AI whose driver is down after a
+// crash starts it too (row 2.6; v1 src/server/supervisor.cpp:2173). No upgrade is involved (swap row 3.10 pins the wake
+// sink, app/engine/bus_wake_sink.cpp, EngineBusWakeSink::deliver).
 //
 // Unit test: in-memory window link, a fake process host, a manual clock, a state directory under the test's own
 // working directory.
@@ -100,7 +100,7 @@ void test_mail_starts_a_driver(const char* repo_root) {
         require(stage_of(server, "mail-starts-driver") == bus::MessageStage::Delivered && mail_sends == 1u,
                 "the mail was delivered once");
 
-        // A driver that is down is not started by mail: the mail waits.
+        // A driver that is down after a crash is started for the mail, once.
         require(server.drivers().handle_driver_crash(beta_sid, "test: down").is_ok(), "beta's driver is down");
         require(server.drivers().session(beta_sid)->driver_down, "beta is down");
         mail.subject = "mail-to-down";
@@ -110,8 +110,8 @@ void test_mail_starts_a_driver(const char* repo_root) {
             (void)server.tick_bus();
             desktop.pump(2);
         }
-        require(down_sends == 0u && spawns_for(host, "beta") == 1u, "mail does not start a driver that is down");
-        require(stage_of(server, "mail-to-down") != bus::MessageStage::Delivered, "the mail waits");
+        require(down_sends == 1u && spawns_for(host, "beta") == 2u, "mail starts a driver that is down, once");
+        require(stage_of(server, "mail-to-down") == bus::MessageStage::Delivered, "the mail was delivered");
     }
     fs::remove_all(dir, ec);
 }

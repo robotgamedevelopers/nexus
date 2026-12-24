@@ -91,18 +91,24 @@ struct L6Server {
     }
 };
 
+// Names the step of check_l6_handover that did not hold, so a failure says which one.
+bool l6_step_failed(int line) {
+    std::fprintf(stderr, "engine_bridge_test.cpp:%d: l6 handover step did not hold\n", line);
+    return false;
+}
+
 bool check_l6_handover(const fs::path& state) {
     ae::EngineConfig cfg;
     cfg.state_dir = state.string();
     L6Server original, replacement;
     ci::Message reply{};
     if (!original.start(cfg, false) || !original.receive(ci::MessageKind::ready, reply) ||
-        !replacement.start(cfg, true)) return false;
+        !replacement.start(cfg, true)) return l6_step_failed(__LINE__);
 
     // A replacement can negotiate while the incumbent still owns the writer.
     ae::UnifiedServerEngine probe(cfg);
     const auto blocked = probe.open();
-    if (blocked.ok() || blocked.what.find("locked by another writer") == std::string::npos) return false;
+    if (blocked.ok() || blocked.what.find("locked by another writer") == std::string::npos) return l6_step_failed(__LINE__);
 
     ci::Message drain{};
     drain.kind = ci::MessageKind::channel;
@@ -112,59 +118,60 @@ bool check_l6_handover(const fs::path& state) {
     if (!original.session.send(original.core_end, drain).ok() ||
         !original.receive(ci::MessageKind::channel, reply) ||
         reply.channel.op != ci::ChannelOp::close || reply.channel.name != drain.channel.name ||
-        reply.channel.id != drain.channel.id || reply.channel.reason.empty() || probe.open().ok()) return false;
+        reply.channel.id != drain.channel.id || reply.channel.reason.empty() || probe.open().ok()) return l6_step_failed(__LINE__);
     ci::Message heartbeat{};
     heartbeat.kind = ci::MessageKind::heartbeat;
     heartbeat.heartbeat = {ci::Side::server, 42};
     if (!original.session.send(original.core_end, heartbeat).ok() ||
-        !original.receive(ci::MessageKind::heartbeat, reply) || reply.heartbeat.round != 42) return false;
+        !original.receive(ci::MessageKind::heartbeat, reply) || reply.heartbeat.round != 42) return l6_step_failed(__LINE__);
     drain.channel.payload.clear();
     ci::Message handover{};
     if (!original.session.send(original.core_end, drain).ok() ||
         !original.receive(ci::MessageKind::handover, handover) ||
-        handover.handover.payload.empty() || handover.handover.generation != 1) return false;
+        handover.handover.payload.empty() || handover.handover.generation != 1) return l6_step_failed(__LINE__);
 
     // Deliberately do not join the original before delivering its frame.
     if (!replacement.session.send(replacement.core_end, handover).ok() ||
-        !replacement.receive(ci::MessageKind::ready, reply)) return false;
+        !replacement.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
     original.finish();
-    if (original.result != 0) return false;
+    if (original.result != 0) return l6_step_failed(__LINE__);
 
     // A stale frame cannot displace the new writer. A refused candidate
     // must report why the transfer failed and never acknowledge readiness.
     L6Server stale;
     if (!stale.start(cfg, true) || !stale.session.send(stale.core_end, handover).ok() ||
-        stale.receive(ci::MessageKind::ready, reply)) return false;
+        stale.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
     stale.finish();
     const std::string error = stale.options.error_buf;
     if (stale.result == 0 || error.find("could not adopt writer") == std::string::npos ||
-        error.find("locked by another writer") == std::string::npos) return false;
+        error.find("locked by another writer") == std::string::npos) return l6_step_failed(__LINE__);
 
     ci::Message next{};
     if (!replacement.session.send(replacement.core_end, drain).ok() ||
         !replacement.receive(ci::MessageKind::handover, next) ||
-        next.handover.generation != 2 || next.handover.payload.empty()) return false;
+        next.handover.generation != 2 || next.handover.payload.empty()) return l6_step_failed(__LINE__);
     replacement.finish();
-    if (replacement.result != 0) return false;
+    if (replacement.result != 0) return l6_step_failed(__LINE__);
 
     // Crash recovery has no predecessor snapshot. Only an explicitly empty
     // frame allows recovery from the store. Corrupt snapshots still fail.
     L6Server corrupt;
     next.handover.payload = {1};
     if (!corrupt.start(cfg, true) || !corrupt.session.send(corrupt.core_end, next).ok() ||
-        corrupt.receive(ci::MessageKind::ready, reply)) return false;
+        corrupt.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
     corrupt.finish();
     if (corrupt.result == 0 ||
-        std::string(corrupt.options.error_buf).find("cursor handover too short") == std::string::npos) return false;
+        std::string(corrupt.options.error_buf).find("cursor handover too short") == std::string::npos) return l6_step_failed(__LINE__);
 
     L6Server recovery;
     next.handover.payload.clear();
     if (!recovery.start(cfg, true) || !recovery.session.send(recovery.core_end, next).ok() ||
         !recovery.receive(ci::MessageKind::ready, reply) || probe.open().ok() ||
         !recovery.session.send(recovery.core_end, drain).ok() ||
-        !recovery.receive(ci::MessageKind::handover, reply) || reply.handover.payload.empty()) return false;
+        !recovery.receive(ci::MessageKind::handover, reply) || reply.handover.payload.empty()) return l6_step_failed(__LINE__);
     recovery.finish();
-    return recovery.result == 0 && probe.open().ok();
+    if (recovery.result != 0 || !probe.open().ok()) return l6_step_failed(__LINE__);
+    return true;
 }
 
 void check_driver_handover(nexus::app::engine::UnifiedServerEngine& before,
@@ -197,8 +204,11 @@ done
     session.harness = drivers::Harness::Mock;
     session.binary = child.string();
     session.project_dir = config.state_dir;
-    if (!before.drivers().create_or_update_session(session).is_ok() ||
-        !before.drivers().start_driver(session.session_id).is_ok()) {
+    const auto created = before.drivers().create_or_update_session(session);
+    const auto started = created.is_ok() ? before.drivers().start_driver(session.session_id) : created;
+    if (!created.is_ok() || !started.is_ok()) {
+        std::fprintf(stderr, "engine_bridge_test.cpp: %s refused: %s\n",
+                     created.is_ok() ? "start_driver" : "create_or_update_session", started.message().c_str());
         CHECK(false && "start real driver as the configured admin");
         return;
     }
@@ -206,13 +216,29 @@ done
     const auto complete_turn = [&](drivers::DriverSessionManager& manager, const char* prompt, const char* reply) {
         const auto* snapshot = manager.session(session.session_id);
         if (!snapshot) return false;
-        if (!manager.submit_prompt(session.session_id, prompt, nullptr, false).is_ok()) return false;
+        // On failure, say what the session looked like, so a flake names its cause.
+        const auto said = [&](const char* what, const std::string& why) {
+            std::fprintf(stderr, "engine_bridge_test.cpp: turn \"%s\": %s%s%s; open_turn %llu, alive %d, down %d, "
+                         "exit %d, error \"%s\", transcript:", prompt, what, why.empty() ? "" : ": ", why.c_str(),
+                         static_cast<unsigned long long>(snapshot->open_turn), snapshot->driver_alive ? 1 : 0,
+                         snapshot->driver_down ? 1 : 0, snapshot->last_exit_status.value_or(-1),
+                         snapshot->last_error_message.c_str());
+            for (const auto& item : snapshot->transcript) std::fprintf(stderr, " [%s]", item.text.c_str());
+            std::fprintf(stderr, "\n");
+            return false;
+        };
+        const auto submitted = manager.submit_prompt(session.session_id, prompt, nullptr, false);
+        if (!submitted.is_ok()) return said("submit refused", submitted.message());
         for (int i = 0; i < 50 && snapshot->open_turn != 0; ++i) {
-            if (!manager.poll_session(session.session_id, 50, clock.now_ms()).is_ok()) return false;
+            const auto polled = manager.poll_session(session.session_id, 50, clock.now_ms());
+            if (!polled.is_ok()) return said("poll refused", polled.message());
         }
-        return snapshot->open_turn == 0 &&
-            std::count_if(snapshot->transcript.begin(), snapshot->transcript.end(),
-                          [&](const auto& item) { return item.text == reply; }) == 1;
+        if (snapshot->open_turn != 0) return said("no answer in 50 polls", "");
+        if (std::count_if(snapshot->transcript.begin(), snapshot->transcript.end(),
+                          [&](const auto& item) { return item.text == reply; }) != 1) {
+            return said("reply not once in the transcript", reply);
+        }
+        return true;
     };
     if (!complete_turn(before.drivers(), "before handover", "driver reply 1")) {
         CHECK(false && "receive first real driver reply");
@@ -329,12 +355,14 @@ int main() {
     auto call_bridge_async = [](nexus::app::engine::UnifiedServerEngine& eng,
                                 nexus::app::engine::AsyncConnectionTag conn,
                                 const std::string& caller,
-                                std::string_view req_json) -> std::string {
+                                std::string_view req_json,
+                                std::chrono::milliseconds wait = std::chrono::seconds(5)) -> std::string {
         std::optional<std::string> async_reply;
         const std::string imm = eng.handle_rpc_async(
             caller, req_json, conn, [&](std::string r) { async_reply = std::move(r); });
         if (!imm.empty()) return imm;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        // The wait outlasts the engine's bridge bound, so the bridge's own answer (a timeout included) is read.
+        const auto deadline = std::chrono::steady_clock::now() + wait;
         while (!async_reply.has_value() && std::chrono::steady_clock::now() < deadline) {
             eng.wait_for_async_wakeup(10);
             (void)eng.check_async_deadlines();
@@ -399,9 +427,28 @@ int main() {
         CHECK(hung.find("\"ok\":false") != std::string::npos);
         CHECK(hung.find("\"timed_out\":true") != std::string::npos);
         CHECK(ms < 2500);
+        eng.close();
+    }
 
-        // 3. Leader exits immediately after spawning a sleeping grandchild in the same process group:
-        //    bridge MUST kill the whole process group on exit so the grandchild does not survive!
+    // 3. Leader exits immediately after spawning a sleeping grandchild in the same process group:
+    //    bridge MUST kill the whole process group on exit so the grandchild does not survive!
+    //    The leader exits at once, so the deadline is only a bound: 500 ms (above) was shorter than a
+    //    loaded macOS runner takes to start the shell, which then was killed by the deadline before it
+    //    wrote the grandchild's pid. The answer must not be a timeout: that kill is not the one tested.
+    //    10 s stays well inside ctest's 30 s TIMEOUT, so a hang still prints what the bridge answered.
+    {
+        write_bridge_roster(state_dir / "s3");
+        BridgeCaps caps;
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = (state_dir / "s3").string();
+        cfg.day1_bridge_nova_clis = true;
+        cfg.nova_bin_dir = bin_dir.string();
+        cfg.bridge_caps = &caps;
+        cfg.bridge_deadline_ms = 10'000;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        const auto conn = eng.open_async_connection(3);
+
         const fs::path gc_pid_file = root / "grandchild.pid";
         const fs::path fake_gc_tool = bin_dir / "nova-cairn";
         {
@@ -414,8 +461,10 @@ int main() {
         ::chmod(fake_gc_tool.c_str(), 0755);
 
         const std::string gc_resp = call_bridge_async(
-            eng, conn, "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":[]})");
+            eng, conn, "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":[]})",
+            std::chrono::seconds(12));
         CHECK(gc_resp.find("\"bridged_tool\":\"nova-cairn\"") != std::string::npos);
+        CHECK(gc_resp.find("\"timed_out\":false") != std::string::npos);
 
         pid_t gc_pid = 0;
         {
@@ -423,6 +472,7 @@ int main() {
             long long raw_pid = 0;
             if (in >> raw_pid) gc_pid = static_cast<pid_t>(raw_pid);
         }
+        if (gc_pid <= 1) std::fprintf(stderr, "engine_bridge_test.cpp: no grandchild pid; bridge answered %s\n", gc_resp.c_str());
         CHECK(gc_pid > 1);
         bool gc_dead = false;
         for (int i = 0; i < 40; ++i) {

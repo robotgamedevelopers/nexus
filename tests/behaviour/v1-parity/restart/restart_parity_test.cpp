@@ -197,7 +197,9 @@ void restart_in(World& w, const std::string& sid, const std::string& input, Actu
     const auto* before = w.eng().drivers().session(sid);
     const auto entries = before ? before->transcript.size() : 0;
     a.status_ok = parity::submit_window_prompt(w.eng(), w.command_seq, sid, input);
-    if (input == "/restart") {
+    const auto first = input.find_first_not_of(" \t\r\n");
+    const auto last = input.find_last_not_of(" \t\r\n");
+    if (first != std::string::npos && input.substr(first, last - first + 1) == "/restart") {
         // The fresh drivers' first line: v2 says "It is ready for your next prompt." only once it has read one.
         proto::Hello hello;
         hello.harness = "mock";

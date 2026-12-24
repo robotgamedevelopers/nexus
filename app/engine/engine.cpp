@@ -83,6 +83,7 @@ std::string dump_jv(const nexus::starlark::detail::JsonValue& v) {
     if (v.is_null()) return "null";
     if (const bool* b = std::get_if<bool>(&v.data)) return *b ? "true" : "false";
     if (const int64_t* i = std::get_if<int64_t>(&v.data)) return std::to_string(*i);
+    if (const uint64_t* u = std::get_if<uint64_t>(&v.data)) return std::to_string(*u);
     if (const double* d = std::get_if<double>(&v.data)) {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%.17g", *d);
