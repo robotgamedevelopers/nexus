@@ -85,7 +85,9 @@ void run_suite() {
     write_file(conf / "accounts.json",
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
                R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
-    write_file(conf / "ais.json", R"({"version":2,"ais":[{"name":"bo","accounts":["fixture"],"admin":false}]})");
+    write_file(conf / "ais.json",
+               R"({"version":2,"ais":[{"name":"bo","accounts":["fixture"],"admin":false},)"
+               R"({"name":"ada","accounts":["fixture"],"admin":true}]})");
     write_file(conf / "nova-registry.json", R"({"dsn":"postgres://reader@db.fixture.test/fleet"})");
     write_file(state / "broker" / "runs" / "bo-left00" / "payload", "a dead server's copy");
     CHECK(::chmod((state / "broker").c_str(), 0700) == 0);
