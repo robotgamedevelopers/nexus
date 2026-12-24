@@ -118,7 +118,7 @@ bool DriverSessionManager::starts_again_first(const std::string& session_id) con
         return false;
     }
     return launch_key(rt.snap.config) != rt.started_key || start_refused(rt.snap.config) || owes_unread_definition(rt) ||
-           (setting_needs_new_driver(rt) && rt.snap.child_count == 0);
+           (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->own_turn_running());
 }
 
 bool DriverSessionManager::start_waits(const std::string& session_id) const {

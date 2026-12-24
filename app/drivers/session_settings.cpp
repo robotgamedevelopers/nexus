@@ -14,7 +14,8 @@
 //   - Grok and Antigravity are never given a model or an effort in v2, at their start or later: v1 set both on the
 //     session through the options the harness lists (drivers/rpc/nexus_rpc/backends.py acp_select). Until the adapter
 //     does (roadmap row 1.16), the choice is kept and shown, and does not reach them.
-// A driver is never ended for a setting while a child agent runs in it: the setting waits for the first turn without one.
+// A driver is never ended for a setting while a child agent, or a turn Claude began itself, runs in it: the setting waits
+// for the first turn without one.
 #include "sessions.h"
 
 #include "json.h"
@@ -67,7 +68,8 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     auto& used = rt.settings;
     if (used.model == cfg.model && used.effort == cfg.effort) return Status::ok();
     if (setting_needs_new_driver(rt)) {
-        if (rt.snap.child_count == 0) stop_for_wall_change(rt);     // idle: nothing is cut, and none is owed a notice
+        // Idle, and Claude in no turn of its own: nothing is cut, and none is owed a notice.
+        if (rt.snap.child_count == 0 && !rt.adapter->own_turn_running()) stop_for_wall_change(rt);
         return Status::ok();
     }
     if (cfg.harness == Harness::Claude) {
