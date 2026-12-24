@@ -191,10 +191,10 @@ void test_conversation(const char* repo_root) {
     };
     std::string long_words = "Look at this";
     for (int i = 0; i < 12; ++i) long_words += " and then at the next one";
-    core::interface::Input words, enter;
-    words.kind = core::interface::InputKind::text;
+    nexus::core::interface::Input words, enter;
+    words.kind = nexus::core::interface::InputKind::text;
     words.text = long_words;
-    enter.kind = core::interface::InputKind::key_down;
+    enter.kind = nexus::core::interface::InputKind::key_down;
     enter.key_sym = 13;
     desktop.window().route_input(words);
     desktop.window().route_input(enter);
