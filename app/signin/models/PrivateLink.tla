@@ -111,14 +111,12 @@ WinState ==
        ELSE UNCHANGED <<wphase, up, pend>>
     /\ UNCHANGED <<wgen, nums, said, sgen, sphase, taken, cuts, dirty>>
 
-NotNum(n) == LAMBDA a : a.n # n
-
 WinAnswer ==
     /\ down # <<>> /\ Head(down).t = "answer"
     /\ down' = Tail(down)
     /\ LET n == Head(down).n IN
        IF wphase # "open" /\ Head(down).g = wgen /\ \E i \in DOMAIN pend : pend[i].n = n
-       THEN pend' = SelectSeq(pend, NotNum(n)) /\ said' = [said EXCEPT ![n] = "taken"]
+       THEN pend' = SelectSeq(pend, LAMBDA a : a.n # n) /\ said' = [said EXCEPT ![n] = "taken"]
        ELSE UNCHANGED <<pend, said>>
     /\ UNCHANGED <<up, wgen, wphase, nums, sgen, sphase, taken, cuts, dirty>>
 
