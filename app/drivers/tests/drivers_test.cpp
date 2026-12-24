@@ -5385,7 +5385,12 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->adapter("h3-agy")->p0_req_id() == 3);
     }
 
-    // 6. [Item 3] Failed rollback persist_session (after retry) quarantines driver (driver_down == true)!
+    // 6. [Item 3] An open whose commit fails. Row 3.8 (DRV-1) changed this block: the open turn is now stored BEFORE its
+    //    line is written, so (b) no longer writes then quarantines the driver; it writes nothing and the driver runs.
+    //    (a) is a write that fails while the store breaks at the same moment: the record put back after the failed
+    //    write cannot be stored, so the store keeps the open turn it committed first and recovery owes a RETURNED for
+    //    it (the prompt in the transcript), where before nothing of it was stored. The common case, a failed write on
+    //    a healthy store, still leaves the store as it was (block 5 above: reload has next_turn 1).
     {
         class AlwaysFailWriteHandle final : public ProcessHandle {
         public:
@@ -5412,8 +5417,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         public:
             st::MemFs* mem_fs = nullptr;
             Status write_line(std::string_view) override {
-                // Arms MemFs write failures as write_line fails. The write-failure path does not persist, so
-                // these armed failures are never reached; (a) shows only that nothing reached the store.
+                // Arms MemFs write failures as write_line fails: the open's own commit has already landed, and the
+                // put-back of the record before it is the write these armed failures refuse.
                 if (mem_fs) mem_fs->fail_next_write(4);
                 return Status::failed("simulated EPIPE");
             }
@@ -5453,7 +5458,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         CHECK(mgr->start_driver("h3-q").is_ok());
 
-        // (a) Failed write_line while store is also failing: store must NEVER hold a phantom open turn on reload!
+        // (a) Failed write_line while the store also starts failing: memory is rolled back; the store keeps the open turn
+        //     it committed before the write, and recovery turns it into a RETURNED owed with the prompt in the transcript.
         const Status wst = mgr->submit_prompt("h3-q", "trigger failed write while store failing");
         CHECK(!wst.is_ok());
         CHECK(mgr->session("h3-q")->open_turn == 0);
@@ -5468,17 +5474,22 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         std::unique_ptr<DriverSessionManager> mgr_reloaded;
         CHECK(open_test_mgr(*store2, reload_host, "srv-h3", "/state", mgr_reloaded).is_ok());
         CHECK(mgr_reloaded->session("h3-q")->open_turn == 0);
-        CHECK(mgr_reloaded->session("h3-q")->next_turn == 1);
-        CHECK(mgr_reloaded->session("h3-q")->transcript.empty());
-        // driver_down here comes from restart recovery (durable_live from start_driver), not a quarantine.
+        CHECK(mgr_reloaded->session("h3-q")->next_turn == 2);
+        CHECK(mgr_reloaded->session("h3-q")->transcript.size() == 1);
+        CHECK(mgr_reloaded->session("h3-q")->return_owed == 1);
+        // driver_down here comes from restart recovery (the stored open turn), not a quarantine.
         CHECK(mgr_reloaded->session("h3-q")->driver_down);
 
-        // (b) Succeeded write_line followed by persist_session failure: driver is terminated & quarantined,
-        //     and reload from store has no phantom open turn and driver_down=true (EndedWork preserved).
+        // (b) The open's commit fails: nothing is written to the driver, which keeps running with no turn open, and
+        //     reload from store has no phantom open turn (driver_down=true there from durable_live, EndedWork).
         st::MemFs mem_p;
         std::unique_ptr<st::Store> store_p;
         CHECK(st::Store::open(mem_p, "/h3-persist-quarantine", st::OpenOptions{}, store_p).is_ok());
-        MockProcessHost host_p;
+        std::vector<std::string> writes_p;
+        MockProcessHost host_p([&](std::string_view line) {
+            writes_p.emplace_back(line);
+            return std::vector<std::string>{};
+        });
         std::unique_ptr<DriverSessionManager> mgr_p;
         CHECK(open_test_mgr(*store_p, host_p, "srv-h3", "/state", mgr_p).is_ok());
         CHECK(mgr_p->create_or_update_session(cfg).is_ok());
@@ -5486,10 +5497,12 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         mem_p.fail_next_write(4);
         const Status pst = mgr_p->submit_prompt("h3-q", "write ok then persist fail");
         CHECK(!pst.is_ok());
-        CHECK(pst.message().find("quarantined") != std::string::npos);
-        CHECK(mgr_p->session("h3-q")->driver_down);
-        CHECK(!mgr_p->session("h3-q")->driver_alive);
+        CHECK(writes_p.empty());
+        CHECK(!mgr_p->session("h3-q")->driver_down);
+        CHECK(mgr_p->session("h3-q")->driver_alive);
         CHECK(mgr_p->session("h3-q")->open_turn == 0);
+        CHECK(mgr_p->session("h3-q")->next_turn == 1);
+        CHECK(mgr_p->session("h3-q")->transcript.empty());
 
         mem_p.fail_next_write(0);
         (void)store_p->close();
@@ -5500,8 +5513,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr_p2->session("h3-q")->open_turn == 0);
         CHECK(mgr_p2->session("h3-q")->next_turn == 1);
         CHECK(mgr_p2->session("h3-q")->transcript.empty());
-        // As in (a), reload's driver_down comes from durable_live restart recovery; the quarantine itself is
-        // shown in memory above (driver_down, !driver_alive, the "quarantined" status).
+        // Reload's driver_down comes from durable_live restart recovery (the server stopped with the driver up).
         CHECK(mgr_p2->session("h3-q")->driver_down);
     }
     std::printf("  [PASS] test_h3_large_prompt_and_write_failure_rollback\n");

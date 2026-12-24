@@ -137,6 +137,10 @@ public:
 
     TurnContextSnapshot snapshot_turn_context() const;
     void restore_turn_context(const TurnContextSnapshot& snap);
+    // Puts back what a turn's end (set_turn_active(false), take_untaken_steers) changed, from a snapshot taken before
+    // it, when that end could not be stored (row 3.8, DRV-4). Unlike restore_turn_context it keeps the turn's other
+    // records (child agents, MCP calls); the parent tool calls set_turn_active(false) cleared stay cleared.
+    void undo_turn_end(const TurnContextSnapshot& snap);
     bool turn_active() const { return turn_active_; }
     std::uint64_t p0_req_id() const { return p0_req_id_; }
 

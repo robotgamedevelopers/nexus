@@ -4,9 +4,11 @@
 #include "app/engine/bus_set_aside_notice.h"
 #include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
+#include "app/engine/bus_wake_sink.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/store_health.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
@@ -67,118 +69,6 @@ public:
                    std::chrono::system_clock::now().time_since_epoch())
             .count();
     }
-};
-
-class EngineBusWakeSink final : public bus::WakeSink {
-public:
-    EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock)
-        : drivers_(drivers), clock_(clock) {}
-
-    bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
-        bus::WakeDeliveryOutcome out;
-        const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
-        if (sid.empty()) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-            out.detail = "no driver session for " + req.recipient_ai + "." + std::to_string(req.session_id);
-            return out;
-        }
-        const drivers::SessionSnapshot* snap = drivers_.session(sid);
-        // A waiting person goes first at the next turn boundary. A peer can still steer a
-        // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
-        if (snap && (snap->stopped_by_person || snap->await_person ||
-                     (snap->open_turn == 0 && !snap->queue.empty() &&
-                      !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "waiting for the person's prompt: " + sid;
-            return out;
-        }
-        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-            out.detail = "driver session offline: " + sid;
-            return out;
-        }
-        if (snap->open_turn != 0) {
-            if (req.is_turn_open_steer) {
-                const auto st = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false);
-                if (st.is_ok()) {
-                    out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-                    out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
-                    out.detail = "steered open driver turn " + sid;
-                    return out;
-                }
-                out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-                out.detail = st.message();
-                return out;
-            }
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "driver turn already open: " + sid;
-            return out;
-        }
-        if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "driver session held for credits: " + sid;
-            return out;
-        }
-        if (drivers_.driver_not_ready(sid)) {
-            // Its driver is starting or ending: the message stays in the bus, where the person's stop finds it and its
-            // receipt is true, and is given once the driver takes a prompt.
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "the driver is not ready yet: " + sid;
-            return out;
-        }
-        std::uint64_t turn_id = 0;
-        const auto st = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk);
-        if (st.is_ok()) {
-            // Taken: written now, or (turn 0) behind what the session's queue holds. The bus is done with it either way;
-            // offered again, the queue would take a copy at every dispatch (AppRestart.tla QueuedIsBusy).
-            out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-            if (turn_id != 0) {
-                out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
-                out.detail = "delivered to driver session " + sid;
-            } else {
-                out.detail = "queued in driver session " + sid;
-            }
-            return out;
-        }
-        if (st.code() == drivers::Status::Code::Conflict) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = st.message().empty() ? "driver busy" : st.message();
-            return out;
-        }
-        out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-        out.detail = st.message();
-        return out;
-    }
-
-    ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t, const std::string&) override {
-        const std::string sid = std::to_string(session_id);
-        const drivers::SessionSnapshot* snap = drivers_.session(sid);
-        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
-            return ReconcileProbe::ConfirmedNotAccepted;
-        }
-        return ReconcileProbe::StillPending;
-    }
-
-private:
-    std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const {
-        if (session_id != 0) {
-            const std::string exact = std::to_string(session_id);
-            if (drivers_.session(exact) != nullptr) return exact;
-        }
-        const std::string target_low = bus::ascii_lower(recipient_ai);
-        std::string fallback;
-        for (const auto& id : drivers_.session_ids()) {
-            const drivers::SessionSnapshot* snap = drivers_.session(id);
-            if (snap == nullptr) continue;
-            if (bus::ascii_lower(snap->config.ai_name) != target_low) continue;
-            if (snap->driver_alive && !snap->driver_down) return id;
-            if (fallback.empty()) fallback = id;
-        }
-        return fallback;
-    }
-
-    drivers::DriverSessionManager& drivers_;
-    bus::Clock& clock_;
 };
 
 store::Bytes str_to_bytes(std::string_view sv) {
@@ -1181,13 +1071,7 @@ bus::Status A2StoreBusBackend::commit(std::uint64_t expected_version, const bus:
             str_to_bytes(next.encoded_bytes),
             expected_version);
     });
-    if (!st.is_ok()) {
-        if (st.code() == store::Status::Code::Conflict) {
-            return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
-        }
-        return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
-    }
-    return bus::Status::Ok();
+    return bus_status_from_store(st);
 }
 
 bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
@@ -1289,13 +1173,7 @@ bus::Status A2StoreBusBackend::commit_keyed(
         }
         return stage ? stage(tx) : store::Status::ok();
     });
-    if (!st.is_ok()) {
-        if (st.code() == store::Status::Code::Conflict) {
-            return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
-        }
-        return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
-    }
-    return bus::Status::Ok();
+    return bus_status_from_store(st);
 }
 
 // ---------------------------------------------------------------------------
@@ -1720,10 +1598,14 @@ Status UnifiedServerEngine::open_components(
     }
 
     // A2: Durable Transactional Store
-    fs_ = store::make_os_fs();
+    store::Fs* store_fs = cfg_.store_fs_override;
+    if (store_fs == nullptr) {
+        fs_ = store::make_os_fs();
+        store_fs = fs_.get();
+    }
     store::OpenOptions store_opts;
     store_opts.create_if_missing = true;
-    const store::Status st_open = store::Store::open(*fs_, cfg_.state_dir + "/store", store_opts, store_);
+    const store::Status st_open = store::Store::open(*store_fs, cfg_.state_dir + "/store", store_opts, store_);
     if (!st_open.is_ok()) {
         return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
     }
@@ -3132,8 +3014,10 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             }
             result.ok = submitted.is_ok() && cursor_cleared;
             // A failed write or persistence error may follow an actual send.
-            if (submitted.code() == drivers::Status::Code::Failed || !cursor_cleared)
+            if (submitted.code() == drivers::Status::Code::Failed ||
+                submitted.code() == drivers::Status::Code::Uncertain || !cursor_cleared) {
                 result.error_code = "dispatch_uncertain";
+            }
             if (is_prompt && submitted.is_ok()) {
                 // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
                 resume_ai_async_jobs(seat_ai);
@@ -4361,9 +4245,17 @@ std::string first_error_line(const std::string& err) {
 
 } // namespace
 
+Status UnifiedServerEngine::fail_stop() const {
+    const char* health = store_ ? store_health(*store_) : "ok";
+    if (std::string_view(health) == "ok") return Status{};
+    return Status{Code::os, 0, health};
+}
+
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     std::string reply = handle_rpc_inner(caller_ai, request_json, default_async_conn_, {});
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
         return shared_redactor_->scrub(reply);
@@ -4375,12 +4267,13 @@ std::string UnifiedServerEngine::handle_rpc_async(
     const std::string& caller_ai, std::string_view request_json,
     AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     const AsyncConnectionTag resolved =
         (conn.connection_id == 0 && conn.generation == 0) ? default_async_conn_ : conn;
     broker::McpServer::Reply wrapped;
     if (on_reply) {
         wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
-            if (!open_) return;
+            if (!open_ || !fail_stop().ok()) return;  // fail stop: a late answer is never sent
             late = attach_starlark_error(std::move(late), starlark_last_error());
             if (shared_redactor_ && !late.empty()) {
                 late = shared_redactor_->scrub(late);
@@ -4389,6 +4282,7 @@ std::string UnifiedServerEngine::handle_rpc_async(
         };
     }
     std::string reply = handle_rpc_inner(caller_ai, request_json, resolved, std::move(wrapped));
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     if (!reply.empty()) {
         reply = attach_starlark_error(std::move(reply), starlark_last_error());
         if (shared_redactor_) {
@@ -5731,11 +5625,18 @@ public:
         return eng_.restore_handover(payload);
     }
 
+    // Fail stop (row 3.8, ENG-4): once the store has failed, nothing more is sent (no reply, ack or heartbeat) and
+    // the handler's error ends run_unified_l6_side with Code::os, so the server exits and core restarts it
+    // (Supervisor::step, Phase::running: an exited last_good is restarted) and its open recovers the store.
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
         if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
         (void)eng_.tick_bus();
-        return l6_sync_status(eng_.server_sync()->tick());
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+        const Status synced = l6_sync_status(eng_.server_sync()->tick());
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+        return synced;
     }
 
     bool has_deferred_replies() const noexcept {
@@ -5745,6 +5646,7 @@ public:
     Status flush_deferred_replies() {
         (void)eng_.check_async_deadlines();
         (void)eng_.drain_async_completions();
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         while (deferred_replies_ && !deferred_replies_->empty()) {
             core::interface::Channel reply = std::move(deferred_replies_->front());
             deferred_replies_->pop_front();
@@ -5754,11 +5656,14 @@ public:
     }
 
     Status on_channel(const core::interface::Channel& ch) override {
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
-            if (Status st = l6_sync_status(eng_.server_sync()->tick()); !st.ok()) return st;
+            const Status synced = l6_sync_status(eng_.server_sync()->tick());
+            if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+            if (!synced.ok()) return synced;
             (void)eng_.tick_bus();
-            return Status{};
+            return eng_.fail_stop();
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
@@ -5798,6 +5703,7 @@ public:
                     deferred.payload.assign(late_resp.begin(), late_resp.end());
                     outbox->push_back(std::move(deferred));
                 });
+            if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
             if (resp_str.empty()) {
                 return flush_deferred_replies();
             }
@@ -6451,6 +6357,13 @@ int run_ssp_server_loop(
         } else {
             (void)engine.tick_bus();
         }
+        // Fail stop (row 3.8, ENG-4): checked after every piece of engine work below, before anything is written.
+        const auto stopped = [&engine]() {
+            const auto stop = engine.fail_stop();
+            if (!stop.ok()) std::fprintf(stderr, "nexus-engine ssp-server: store %s, exiting\n", stop.what.c_str());
+            return !stop.ok();
+        };
+        if (stopped()) return static_cast<int>(Code::os);
 
         if (!text_session.empty()) {
             // Dedicated text listeners never serve the test control or MCP channels.
@@ -6467,7 +6380,11 @@ int run_ssp_server_loop(
                 live_mcp_cids.insert(cid);
                 if (st.readable_bytes > 0) {
                     // A line past the limit is answered there and passed over; the channel stays open (v1.0.80).
+                    // Fail stop (row 3.8, ENG-4): once the store has failed no answer is written, and no later line
+                    // of this read is handled.
+                    bool fail_stopped = false;
                     read_line_channel(session, cid, rx_lines, [&](std::string_view line) {
+                        if (fail_stopped) return;
                         const auto tag = engine.ensure_async_connection(cid);
                         std::string resp = engine.handle_rpc_async(
                             engine.transport_caller(), line, tag,
@@ -6476,11 +6393,16 @@ int run_ssp_server_loop(
                                 late_resp.push_back('\n');
                                 ssp_deferred_outbox->emplace_back(cid, std::move(late_resp));
                             });
+                        if (stopped()) {
+                            fail_stopped = true;
+                            return;
+                        }
                         if (!resp.empty()) {
                             resp.push_back('\n');
                             (void)session.write_channel(cid, resp.data(), resp.size());
                         }
                     });
+                    if (fail_stopped) return static_cast<int>(Code::os);
                 }
             } else if (st.name == "nexus.control" && st.readable_bytes > 0) {
                 std::string cmd;
@@ -6502,6 +6424,7 @@ int run_ssp_server_loop(
         }
         (void)engine.check_async_deadlines();
         (void)engine.drain_async_completions();
+        if (stopped()) return static_cast<int>(Code::os);
         while (!ssp_deferred_outbox->empty()) {
             auto [out_cid, payload] = std::move(ssp_deferred_outbox->front());
             ssp_deferred_outbox->pop_front();
