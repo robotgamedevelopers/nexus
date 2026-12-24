@@ -40,10 +40,15 @@ void Overlay::frame(double now) {
     carry_out(OverlayOp::observe, rules_.observe(visible(), active()), now);
     if (!key_check_at_ || now < *key_check_at_) return;
     key_check_at_.reset();
-    const OverlayAct act = rules_.key_check(visible(), active());
-    if (act == OverlayAct::hide)
+    OverlayAct act = rules_.key_check(visible(), active());
+    if (act == OverlayAct::hide && !hotkey_registered_) {
+        act = OverlayAct::none;
+        std::fprintf(stderr, "nexus: the overlay did not get the keyboard within %.1f s of showing. It stays, since it has "
+            "no hotkey to bring it back; click it to type\n", settings_.key_check_seconds);
+    } else if (act == OverlayAct::hide) {
         std::fprintf(stderr, "nexus: the overlay did not get the keyboard within %.1f s of showing, so it is hidden "
             "rather than cover other apps without it; press the hotkey again\n", settings_.key_check_seconds);
+    }
     carry_out(OverlayOp::key_check, act, now);
 }
 

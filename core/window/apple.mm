@@ -765,23 +765,4 @@ private: bool native_display_ = false, has_presented_ = false;
 
 std::unique_ptr<BackendHost> make_backend_host() { return std::make_unique<AppleHost>(); }
 
-bool write_native_clipboard_text(std::string_view text) {
-#if !TARGET_OS_IPHONE
-    @autoreleasepool {
-        NSString* value = [[NSString alloc] initWithBytes:text.data() length:text.size()
-                                                 encoding:NSUTF8StringEncoding];
-        NSPasteboardItem* item = [[NSPasteboardItem alloc] init];
-        if (value.length > 0 && [item setString:value forType:NSPasteboardTypeString]) {
-            NSPasteboard* board = NSPasteboard.generalPasteboard;
-            [board clearContents];
-            if ([board writeObjects:@[item]]) return true;
-        }
-        NSLog(@"nexus: clipboard write failed. Try copying the selection again.");
-    }
-#else
-    (void)text;
-#endif
-    return false;
-}
-
 }  // namespace nexus::core::window

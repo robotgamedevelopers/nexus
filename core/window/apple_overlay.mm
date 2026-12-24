@@ -276,6 +276,7 @@ void AppleOverlay::start() {
     if (const OSStatus status = register_hotkey(); status != noErr) {
         std::fprintf(stderr, "nexus: could not register Command-backtick (macOS error %d), so the overlay is shown now. "
                              "Free the shortcut and relaunch nexus to enable it.\n", static_cast<int>(status));
+        overlay_.set_hotkey(false);
         overlay_.present(now());
     }
 }
