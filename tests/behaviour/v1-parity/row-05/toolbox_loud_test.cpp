@@ -7,7 +7,8 @@
 // (app/drivers/sessions.cpp). No real time, sockets, network or harness binaries.
 //
 // Usage: v1_parity_row05_test [path/to/cases.json]. Exit 0 when every case passes, 1 when any fails, 2 when the
-// fixture cannot be read. Each case prints PASS or FAIL with what differed.
+// fixture cannot be read or the rig does not open (common/v1_check.h SETUP). Each case is one check,
+// <section>/<name> with the name's spaces as dashes; a failed one says what differed.
 
 #include "adapters.h"
 #include "json.h"
@@ -18,6 +19,7 @@
 #include "wall_spec.h"
 #include "store/fs.h"
 #include "store/store.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -41,17 +43,11 @@ using namespace nexus::app::drivers;
 namespace st = nexus::app::store;
 namespace fs = std::filesystem;
 
-int g_pass = 0;
-int g_fail = 0;
-
 void report(const std::string& section, const std::string& name, const std::string& problem) {
-    if (problem.empty()) {
-        ++g_pass;
-        std::printf("PASS [%s] %s\n", section.c_str(), name.c_str());
-    } else {
-        ++g_fail;
-        std::printf("FAIL [%s] %s: %s\n", section.c_str(), name.c_str(), problem.c_str());
-    }
+    std::string id = section + "/";
+    for (const char c : name) id.push_back(c == ' ' || c == '\t' || c == '\n' ? '-' : c);
+    v1p::Case k(id);
+    CHECK_V1(problem.empty(), name + ": " + problem);
 }
 
 std::string str_or(const JsonValue* v, std::string fallback = {}) {
@@ -100,7 +96,7 @@ const char* code_name(proto::ErrorCode c) {
 void codex_startup_status(const JsonValue& fx) {
     const std::string fix = str_or(fx.get("codex_fix"));
     const auto* cases = fx.get("codex_startup_status") ? fx.get("codex_startup_status")->as_array() : nullptr;
-    if (!cases) return report("codex_startup_status", "fixture", "section missing");
+    SETUP(cases, "codex_startup_status: fixture section missing");
     for (const JsonValue& c : *cases) {
         const std::string name = str_or(c.get("name"));
         HarnessAdapter adapter(Harness::Codex);
@@ -113,10 +109,8 @@ void codex_startup_status(const JsonValue& fx) {
             JsonValue answer = JsonValue::object();
             (*answer.as_object_mut())["id"] = 2;
             (*answer.as_object_mut())["result"] = std::move(result);
-            if (!adapter.feed_vendor_line(answer.dump(), 0, evs).is_ok() || adapter.vendor_session_id() != *root) {
-                report("codex_startup_status", name, "could not make the root thread known");
-                continue;
-            }
+            SETUP(adapter.feed_vendor_line(answer.dump(), 0, evs).is_ok() && adapter.vendor_session_id() == *root,
+                  "codex_startup_status " + name + ": could not make the root thread known");
             evs.clear();
         }
         // The turn is open and its turn/start unanswered (active turn 1): the failure must not wait for it.
@@ -147,13 +141,12 @@ void codex_startup_status(const JsonValue& fx) {
 void other_harnesses_ignore(const JsonValue& fx) {
     const JsonValue* sec = fx.get("other_harnesses_ignore_codex_status");
     if (!sec || !sec->get("harnesses") || !sec->get("harnesses")->as_array())
-        return report("other_harnesses", "fixture", "section missing");
+        SETUP(false, "other_harnesses: fixture section missing");
     for (const JsonValue& hn : *sec->get("harnesses")->as_array()) {
         const std::string name = str_or(&hn);
         const auto h = harness_from(name);
         if (!h) {
-            report("other_harnesses", name, "unknown harness");
-            continue;
+            SETUP(false, "other_harnesses " + name + ": unknown harness");
         }
         HarnessAdapter adapter(*h);
         std::vector<proto::DriverMessage> evs;
@@ -209,7 +202,7 @@ std::vector<proto::DriverMessage> agy_feed(const std::string& message, std::size
 void antigravity_executor_error(const JsonValue& fx) {
     const auto* cases = fx.get("antigravity_executor_error") ? fx.get("antigravity_executor_error")->as_array()
                                                              : nullptr;
-    if (!cases) return report("antigravity_executor_error", "fixture", "section missing");
+    SETUP(cases, "antigravity_executor_error: fixture section missing");
     for (const JsonValue& c : *cases) {
         const std::string name = str_or(c.get("name"));
         const std::string message = str_or(c.get("message"));
@@ -255,7 +248,7 @@ void antigravity_executor_error(const JsonValue& fx) {
 // ---- codex_launch: startup bounded on its own, the tool deadline left unbounded.
 void codex_launch(const JsonValue& fx) {
     const JsonValue* sec = fx.get("codex_launch");
-    if (!sec) return report("codex_launch", "fixture", "section missing");
+    SETUP(sec, "codex_launch: fixture section missing");
     const std::uint64_t floor = sec->get_u64("tool_deadline_not_below_seconds").value_or(0);
     for (const JsonValue& adm : *sec->get("admin_variants")->as_array()) {
         const bool admin = adm.as_bool().value_or(false);
@@ -309,22 +302,16 @@ struct TempDir {
 
 void held_turn(const JsonValue& fx) {
     const auto* cases = fx.get("held_turn") ? fx.get("held_turn")->as_array() : nullptr;
-    if (!cases) return report("held_turn", "fixture", "section missing");
+    SETUP(cases, "held_turn: fixture section missing");
     int n = 0;
     for (const JsonValue& c : *cases) {
         const std::string name = str_or(c.get("name"));
         const auto h = harness_from(str_or(c.get("harness")));
-        if (!h) {
-            report("held_turn", name, "unknown harness");
-            continue;
-        }
+        SETUP(h.has_value(), "held_turn " + name + ": unknown harness");
         const TempDir tmp("held" + std::to_string(n++));
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
-        if (!st::Store::open(mem, "r5", st::OpenOptions{}, store).is_ok()) {
-            report("held_turn", name, "store did not open");
-            continue;
-        }
+        SETUP(st::Store::open(mem, "r5", st::OpenOptions{}, store).is_ok(), "held_turn " + name + ": store did not open");
         const JsonValue* reply_to = c.get("reply_to");
         // The harness answers only what the case says (session/new, say); initialize, thread/start, turn/start
         // and session/prompt are never answered, so the harness call stays held.
@@ -340,10 +327,8 @@ void held_turn(const JsonValue& fx) {
             return {answer.dump()};
         });
         std::unique_ptr<DriverSessionManager> mgr;
-        if (!DriverSessionManager::open(*store, host, "g-row05", tmp.path.string(), mgr).is_ok() || !mgr) {
-            report("held_turn", name, "session manager did not open");
-            continue;
-        }
+        SETUP(DriverSessionManager::open(*store, host, "g-row05", tmp.path.string(), mgr).is_ok() && mgr,
+              "held_turn " + name + ": session manager did not open");
         mgr->set_wall_wrapper(pass_through_wall);
         SessionConfig cfg;
         cfg.session_id = "s-row05";
@@ -354,8 +339,8 @@ void held_turn(const JsonValue& fx) {
         cfg.project_dir = (tmp.path / "work").string();
         cfg.include_project_tools = false;
         std::uint64_t turn = 0;
-        if (!mgr->create_or_update_session(cfg).is_ok() ||
-            !mgr->submit_prompt(cfg.session_id, "hello", &turn, false, 1000).is_ok() || turn == 0) {
+        SETUP(mgr->create_or_update_session(cfg).is_ok(), "held_turn " + name + ": session not created");
+        if (!mgr->submit_prompt(cfg.session_id, "hello", &turn, false, 1000).is_ok() || turn == 0) {
             report("held_turn", name, "turn did not open");
             continue;
         }
@@ -396,24 +381,19 @@ void held_turn(const JsonValue& fx) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row05");
     const std::string path = argc > 1 ? argv[1] : ROW05_FIXTURE;
     std::ifstream in(path, std::ios::binary);
     std::stringstream buf;
     buf << in.rdbuf();
     JsonValue fx;
-    if (!in || !parse_json(buf.str(), fx).is_ok() || !fx.is_object()) {
-        std::fprintf(stderr, "cannot read fixture %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(in && parse_json(buf.str(), fx).is_ok() && fx.is_object(), "cannot read fixture " + path);
     std::srand(static_cast<unsigned>(fs::file_size(path)));
     codex_startup_status(fx);
     other_harnesses_ignore(fx);
     antigravity_executor_error(fx);
     codex_launch(fx);
-    held_turn(fx);
-    std::printf("v1 parity row 5: %d passed, %d failed\n", g_pass, g_fail);
-    parity_line("v1_parity_row05", g_pass, g_fail);
-    return g_fail == 0 ? 0 : 1;
+    held_turn(fx);  // each case's store, manager and temp dir end inside held_turn, before finish()
+    return v1p::finish();
 }

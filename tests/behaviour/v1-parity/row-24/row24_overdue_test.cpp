@@ -14,6 +14,7 @@
 //   prompt.absent   no line may appear in any timed prompt
 // Fixture text escapes: \n is a line break, \\ a backslash. No real time, sockets or network.
 #include "bus.h"
+#include "../common/v1_check.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -31,16 +32,7 @@ using namespace nexus::app::bus;
 
 constexpr std::uint64_t kT0 = 1796148000000ull; // 2026-12-01T18:00:00Z, every fixture's `posted`
 
-int g_checks = 0;
-int g_failed = 0;
-
-void check(bool ok, const std::string& what) {
-    ++g_checks;
-    if (!ok) {
-        ++g_failed;
-        std::fprintf(stderr, "FAIL: %s\n", what.c_str());
-    }
-}
+void check(bool ok, const std::string& what) { CHECK_V1(ok, what); }
 
 bool readFile(const std::string& path, std::string& out) {
     std::ifstream in(path, std::ios::binary);
@@ -104,10 +96,11 @@ void runCase(const std::string& dir, const std::string& name) {
     } sink;
     BusEngine bus(store, clock, scanner, sink);
     const std::string c = name + ": ";
-    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, c + "init_home");
-    check(bus.add_ai("ada").ok, c + "add ada");
+    v1p::Case kase(name);
+    SETUP(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, c + "init_home");
+    SETUP(bus.add_ai("ada").ok, c + "add ada");
     std::uint64_t sid = 0;
-    check(bus.open_session("ada", sid, {}, "local", true).ok, c + "open ada's session");
+    SETUP(bus.open_session("ada", sid, {}, "local", true).ok, c + "open ada's session");
 
     std::map<std::string, std::string> ids; // "{id1}" -> the bus's id
     for (int n = 1;; ++n) {
@@ -115,7 +108,7 @@ void runCase(const std::string& dir, const std::string& name) {
         std::string probe;
         if (!readFile(path, probe)) break;
         auto w = env(path);
-        check(parse_utc(w["posted"]).value_or(0) == kT0, c + "fixture posted time is kT0");
+        SETUP(parse_utc(w["posted"]).value_or(0) == kT0, c + "fixture posted time is kT0");
         const ScheduleReceipt r =
             bus.schedule(ScheduleRequest{sid, w["from"], w["to"], w["subject"], w["body"], "", w["in"], w["every"], w["key"]});
         check(r.status.ok, c + "schedule wake " + std::to_string(n) + ": " + r.status.message);
@@ -123,7 +116,7 @@ void runCase(const std::string& dir, const std::string& name) {
     }
     const auto nowLines = lines(dir + "/now");
     const auto now = nowLines.empty() ? std::nullopt : parse_utc(nowLines.front());
-    check(now.has_value(), c + "fixture `now` parses");
+    SETUP(now.has_value(), c + "fixture `now` parses");
     clock.set(now.value_or(kT0));
     (void)bus.tick();
 
@@ -162,12 +155,9 @@ void runCase(const std::string& dir, const std::string& name) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <tests/fixtures/v1-parity/row-24>\n", argv[0]);
-        return 2;
-    }
+    v1p::card("v1_parity_row_24");
+    SETUP(argc == 2, std::string("usage: ") + argv[0] + " <tests/fixtures/v1-parity/row-24>");
     const std::string root = argv[1];
     std::vector<std::string> cases;
     std::error_code ec;
@@ -176,16 +166,8 @@ int main(int argc, char** argv) {
         if (e.is_directory() && !n.empty() && n[0] >= '0' && n[0] <= '9') cases.push_back(n);
     }
     std::sort(cases.begin(), cases.end());
-    if (cases.empty()) {
-        std::fprintf(stderr, "no cases under %s\n", root.c_str());
-        return 2;
-    }
-    for (const auto& name : cases) {
-        const int before = g_failed;
-        runCase(root + "/" + name, name);
-        std::printf("%s %s\n", g_failed == before ? "PASS" : "FAIL", name.c_str());
-    }
-    std::printf("v1_parity_row_24: %d checks, %d failed, %zu cases\n", g_checks, g_failed, cases.size());
-    parity_line("v1_parity_row_24", g_checks - g_failed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    SETUP(!cases.empty(), "no cases under " + root);
+    // Each case's bus and store live in runCase, so all are torn down before finish().
+    for (const auto& name : cases) runCase(root + "/" + name, name);
+    return v1p::finish();
 }
