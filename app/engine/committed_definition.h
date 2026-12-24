@@ -8,6 +8,9 @@
 // walled AI. Each run's answer is kept, and the reader is run again over the answers so far: it either asks for the
 // next git command or finishes, so the reader stays the one statement of v1's rules and the loop never waits.
 //
+// load_from_registry() is v1's whole resolve: the AI's row first, asked of nova-config through `registry` (off the loop
+// too), then the git runs for the home and files it names. The registry's run counts as one of the load's runs.
+//
 // One load per session at a time. A new load for a session supersedes the one before (its runs' answers are dropped
 // when they land); forget() drops a session's load. The state machine is app/engine/models/CommittedLoad.tla, bound
 // to this code by app/tests/committed_definition_walk.cpp.
@@ -31,6 +34,12 @@ namespace nexus::app::engine {
 inline constexpr std::uint64_t kCommittedGitTimeoutMs = 10000;
 // The most git runs one load makes: two rev-parse, then three per file for at most 32 files (v1 resolve's bound).
 inline constexpr std::size_t kCommittedMaxRuns = 2 + 3 * 32;
+
+// Asks nova-config for `ai`'s row off the loop and gives its answer on the loop, once: ok with what it printed, or why
+// it could not. A refusal returned here is a run that never went out, and `landed` is not called.
+using RegistryLanded = std::function<void(bool ok, std::string answer_or_why)>;
+using RegistryRead = std::function<core::platform::Status(const std::string& session_id, const std::string& ai,
+                                                          RegistryLanded landed)>;
 
 struct CommittedLoadConfig {
     // git's absolute path, found at engine open (find_git_program). Empty: every load is refused, saying so.
@@ -65,12 +74,16 @@ using CommittedLoadConnection = std::function<AsyncConnectionTag(const std::stri
 class CommittedDefinitionLoader {
 public:
     CommittedDefinitionLoader(WalledProcessRunner& runner, CommittedLoadConnection conn, CommittedLoadConfig config,
-                              CommittedLoadDone done, drivers::RealpathFn realpath_fn = nullptr);
+                              CommittedLoadDone done, drivers::RealpathFn realpath_fn = nullptr,
+                              RegistryRead registry = nullptr);
 
     // Starts (or supersedes) the load for `session_id`, whose AI is `def.ai_name`, run as that AI's seat. Returns the
     // load's generation. A load refused before any run (no git, a run the wall refuses) is finished at once, through
     // `done`, before this returns.
     std::uint64_t load(const std::string& session_id, drivers::CommittedInstructionsRequest def);
+
+    // The same with the definition read from the registry first, for the AI whose configured driver is `harness`.
+    std::uint64_t load_from_registry(const std::string& session_id, const std::string& ai, const std::string& harness);
 
     // Drops the session's load; an answer still out is dropped when it lands.
     void forget(const std::string& session_id);
@@ -85,8 +98,14 @@ private:
         CommittedLoadPhase phase = CommittedLoadPhase::Waiting;
         std::size_t runs = 0;
         bool in_flight = false;
+        bool registry_owed = false;  // def names only the AI and its driver's harness until the registry answers
     };
 
+    std::uint64_t begin(const std::string& session_id, Load fresh);
+    void ask_registry(const std::string& session_id, Load& load);
+    void registry_landed(const std::string& session_id, std::uint64_t generation, bool ok, std::string answer);
+    // Drops an answer that belongs to a superseded or forgotten load; true when it did.
+    bool drop_stale(const std::string& session_id, std::uint64_t generation);
     void advance(const std::string& session_id);
     void finish(const std::string& session_id, Load& load, const drivers::Status& status,
                 const drivers::CommittedInstructionsResult& result);
@@ -98,6 +117,7 @@ private:
     CommittedLoadConfig config_;
     CommittedLoadDone done_;
     drivers::RealpathFn realpath_fn_;
+    RegistryRead registry_;
     std::map<std::string, Load> loads_;
     std::map<std::string, std::uint64_t> stale_in_flight_;
     std::uint64_t next_generation_ = 1;

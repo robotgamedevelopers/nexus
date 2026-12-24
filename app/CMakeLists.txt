@@ -942,7 +942,7 @@ if(NEXUS_UNIFIED_ENGINE)
         # Each mode in its own working directory: the scratch state, homes and old homes are made there, never in
         # the login's temporary directories (where v1 refuses an old home).
         foreach(roster_mode IN ITEMS settings acp_model keep_out_wall startup_text committed_definition
-                                   committed_first_start committed_restart committed_refused)
+                                   committed_first_start committed_refused committed_registry)
             file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_${roster_mode}_test)
         endforeach()
         add_test(NAME app_engine_roster_settings_test COMMAND app_engine_roster_settings_test
@@ -961,22 +961,14 @@ if(NEXUS_UNIFIED_ENGINE)
                  COMMAND app_engine_roster_settings_test committed-definition
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_committed_definition_test)
         set_tests_properties(app_engine_roster_committed_definition_test PROPERTIES LABELS functional TIMEOUT 60)
-        # The part still open: a first start before the definition lands goes without it (v1 never does). It prints
-        # its one line only at that point; any other failure (the rig, a crash, a sanitizer) prints nothing matching.
-        add_test(NAME app_engine_roster_committed_first_start_test
-                 COMMAND app_engine_roster_settings_test committed-first-start
-                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_committed_first_start_test)
-        set_tests_properties(app_engine_roster_committed_first_start_test PROPERTIES LABELS functional TIMEOUT 60
-            PASS_REGULAR_EXPRESSION "ROSTER committed-first-start V1-NOT-MET"
-            FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
-        # And the two others v1 answers by resolving at every start: a newer commit, and a definition that is refused.
-        foreach(committed_case IN ITEMS restart refused)
-            add_test(NAME app_engine_roster_committed_${committed_case}_test
+        # Each start's own definition: the first start has it, one that cannot be read refuses the start, and the
+        # registry's row asked as v1 asks it.
+        foreach(committed_case IN ITEMS first-start refused registry)
+            string(REPLACE "-" "_" committed_name ${committed_case})
+            add_test(NAME app_engine_roster_committed_${committed_name}_test
                      COMMAND app_engine_roster_settings_test committed-${committed_case}
-                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_committed_${committed_case}_test)
-            set_tests_properties(app_engine_roster_committed_${committed_case}_test PROPERTIES LABELS functional
-                TIMEOUT 60 PASS_REGULAR_EXPRESSION "ROSTER committed-${committed_case} V1-NOT-MET"
-                FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_committed_${committed_name}_test)
+            set_tests_properties(app_engine_roster_committed_${committed_name}_test PROPERTIES LABELS functional TIMEOUT 60)
         endforeach()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME app_engine_roster_keep_out_wall_test COMMAND app_engine_roster_settings_test real-wall

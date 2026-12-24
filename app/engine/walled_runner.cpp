@@ -1195,7 +1195,18 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
 
         std::vector<VerifiedRoot> rw_and_ro_verified = rw_verified;
         std::vector<std::string> effective_ro;
-        for (const std::string& raw_ro : seat.ro_roots) {
+        std::vector<std::string> read_roots = seat.ro_roots;
+        for (const std::string& named : req.server_ro_roots) {
+            // One the seat already reaches adds nothing (and would nest a read grant in a write grant).
+            const std::string canon = canonical_or_weak(named);
+            const bool reached = std::any_of(rw_verified.begin(), rw_verified.end(), [&](const VerifiedRoot& r) {
+                return is_same_or_under(canon, r.canonical);
+            }) || std::any_of(seat.ro_roots.begin(), seat.ro_roots.end(), [&](const std::string& r) {
+                return is_same_or_under(canon, canonical_or_weak(r));
+            });
+            if (!reached) read_roots.push_back(named);
+        }
+        for (const std::string& raw_ro : read_roots) {
             if (raw_ro.empty() || has_nul(raw_ro) || !fs::path(raw_ro).is_absolute()) {
                 return Status{Code::invalid, 0, "wall refused: seat ro_root must be absolute"};
             }

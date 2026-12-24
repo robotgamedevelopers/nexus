@@ -543,6 +543,7 @@ void DriverSessionManager::shutdown() {
     closed_ = true;
     set_wall_wrapper(nullptr);
     set_admin_authority(nullptr);
+    set_definition_required(nullptr);
     set_turn_redactor_factory(nullptr);
     sessions_.clear();
     // Handles SIGKILL and remember. This drain is the close path; poll_exit is not running.
@@ -1193,6 +1194,15 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
                                "never runs unwalled");
     }
 
+    // Row 1.16: the start's own definition first (set_definition_required), before anything is written or spawned.
+    if (needs_definition(rt)) {
+        if (rt.definition != DefinitionWait::Fresh) {
+            if (rt.definition == DefinitionWait::None) rt.definition = DefinitionWait::Wanted;
+            return Status::ok();
+        }
+        rt.definition = DefinitionWait::None;
+    }
+
     HarnessLaunchOptions lopts;
     lopts.harness = rt.snap.config.harness;
     lopts.binary = rt.snap.config.binary;
@@ -1361,6 +1371,51 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     return Status::ok();
 }
 
+bool DriverSessionManager::needs_definition(const Runtime& rt) const {
+    return definition_required_ && rt.snap.config.harness != Harness::Mock && definition_required_(rt.snap.config.ai_name);
+}
+
+DriverSessionManager::DefinitionWait DriverSessionManager::definition_wait(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    return it == sessions_.end() ? DefinitionWait::None : it->second.definition;
+}
+
+std::vector<std::string> DriverSessionManager::take_wanted_definitions() {
+    std::vector<std::string> out;
+    for (auto& [id, rt] : sessions_) {
+        if (rt.definition != DefinitionWait::Wanted) continue;
+        rt.definition = DefinitionWait::Loading;
+        out.push_back(id);
+    }
+    return out;
+}
+
+Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
+    rt.definition = DefinitionWait::None;
+    rt.snap.driver_down = true;
+    rt.snap.last_turn_errored = true;
+    rt.snap.last_error_code = "driver_start";
+    rt.snap.last_error_message = scrub_text(reason);
+    Status ps = persist_session(rt.snap);
+    return ps.is_ok() ? Status::refused(std::move(reason)) : ps;
+}
+
+Status DriverSessionManager::definition_landed(const std::string& session_id, const Status& read,
+                                               const CommittedInstructionsResult& result, std::uint64_t now_ms) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    // A stop, a restart or a reset since: this answer is for a start nobody waits on.
+    if (rt.definition != DefinitionWait::Loading) return Status::ok();
+    if (!read.is_ok()) return refuse_start(rt, read.message());
+    if (Status as = apply_committed_instructions(session_id, result); !as.is_ok()) return refuse_start(rt, as.message());
+    rt.definition = DefinitionWait::Fresh;
+    Status ss = start_driver(session_id);
+    if (!ss.is_ok()) return refuse_start(rt, ss.message());
+    rt.definition = DefinitionWait::None;
+    return drain_queue_internal(rt, now_ms);
+}
+
 bool DriverSessionManager::reap_failed_codex_boot(Runtime& rt) {
     if (!rt.codex_boot_reaping) return true;
     if (rt.proc && !rt.proc->poll_exit().exited) return false;
@@ -1481,13 +1536,19 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (!ss.is_ok()) return ss;
     }
 
-    if (rt.codex_boot != Runtime::CodexBoot::Ready) {
+    if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_for_definition(rt)) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
+        const bool wake_was_pending = rt.snap.wake_pending;
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, is_wake});
+        // Queued is taken: a wake that waits here is not sent again at the next pass.
+        if (is_wake && waits_for_definition(rt)) rt.snap.wake_pending = false;
         if (turn_out) *turn_out = 0;
         Status ps = persist_session(rt.snap);
-        if (!ps.is_ok()) rt.snap.queue.pop_back();
+        if (!ps.is_ok()) {
+            rt.snap.queue.pop_back();
+            rt.snap.wake_pending = wake_was_pending;
+        }
         return ps;
     }
 
@@ -1686,10 +1747,11 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
                                            rt.snap.config.account_has_fallback)) {
             return Status::ok();
         }
-        if (rt.snap.config.harness == Harness::Codex) {
+        // The prompt stays at the front while the driver is not ready for it.
+        if (rt.snap.config.harness == Harness::Codex || needs_definition(rt)) {
             Status ss = start_driver(rt.snap.config.session_id);
             if (!ss.is_ok()) return ss;
-            if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
+            if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_for_definition(rt)) return Status::ok();
         }
         // Pop in memory BEFORE open_turn_internal's single persist_session() so open_turn and the
         // popped queue commit atomically (zero duplicate-send crash window); restore on failure.
@@ -1797,7 +1859,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         rt.snap.driver_down = false;
         cleared_down = true;
     }
-    if (!rt.snap.queue.empty() && (!person_first || rt.snap.config.harness == Harness::Codex)) {
+    if (!rt.snap.queue.empty() && (!person_first || rt.snap.config.harness == Harness::Codex || needs_definition(rt))) {
         // A Codex bootstrap may need to queue this prompt until the thread is ready. Put the
         // person who resumed a stopped session ahead of held work even across that wait.
         std::string scrubbed = scrub_text(prompt);
@@ -2072,6 +2134,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     auto previous_steers = std::move(rt.snap.pending_steers);
     // The stop first: nothing below, and nothing after, opens a turn until the person prompts.
     rt.snap.stopped_by_person = true;
+    rt.definition = DefinitionWait::None;  // a start still waiting for its definition is stopped too
     // What waits: another AI's prompt is kept (held); the person's queued prompts, wakes and the driver's own wake
     // are dropped (stop_rule.h keptByStop). Steers not yet written into the stopped turn: the person's are dropped,
     // another AI's are kept as its prompts, behind the queue.

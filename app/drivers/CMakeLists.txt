@@ -56,6 +56,8 @@ add_library(nexus_app_drivers_base STATIC
     rooms.cpp
     memory_loader.h
     memory_loader.cpp
+    registry_definition.h
+    registry_definition.cpp
     startup_text.h
     startup_text.cpp
     codex_images.h

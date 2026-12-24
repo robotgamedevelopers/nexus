@@ -52,6 +52,8 @@ struct Rig {
     std::optional<engine::WalledProcessRunner> runner;
     std::optional<engine::CommittedDefinitionLoader> loader;
     std::vector<Done> done;
+    std::vector<std::string> asked;    // the AIs whose row was asked of the registry
+    engine::RegistryLanded pending;    // the registry run out
     bool admin = false;
     bool seat_known = true;
     std::map<std::string, engine::AsyncConnectionTag> conns;
@@ -100,7 +102,13 @@ struct Rig {
             },
             lcfg,
             [this](const std::string& s, std::uint64_t g, const drv::Status& st,
-                   const drv::CommittedInstructionsResult& r) { done.push_back(Done{s, g, st, r}); });
+                   const drv::CommittedInstructionsResult& r) { done.push_back(Done{s, g, st, r}); },
+            nullptr,
+            [this](const std::string&, const std::string& ai, engine::RegistryLanded landed) {
+                asked.push_back(ai);
+                pending = std::move(landed);
+                return nexus::core::platform::Status{};
+            });
     }
     ~Rig() {
         loader.reset();
@@ -292,6 +300,39 @@ void a_home_through_a_link() {
     for (const auto& a : r.backend->argvs) CHECK(a.size() > 6 && a[6] == r.home.string());
 }
 
+// v1's whole resolve: the registry's row, then its home. The row's home need not be where the AI works; the wall reads
+// it for the run. An answer for a superseded load is dropped, and a registry that fails is the load's refusal.
+void from_the_registry() {
+    Rig r("registry");
+    const fs::path away = r.root / "away";
+    fs::create_directories(away);
+    rig::Checkout k = r.backend->checkouts.at(r.home.string());
+    k.top = fs::canonical(away).string();
+    r.backend->checkouts[k.top] = k;
+    const std::string row = R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{"name":"nova",)"
+                            R"("harness":"codex","enabled":true,"note":"","startup":{"home":")" + k.top +
+                            R"(","prefix":"P","files":["README.md"]}}}]})";
+    (void)r.loader->load_from_registry("7", "nova", "codex");
+    CHECK(r.asked == std::vector<std::string>{"nova"} && r.done.empty() && r.backend->argvs.empty());
+    const auto stale = r.pending;
+    (void)r.loader->load_from_registry("7", "nova", "codex");
+    CHECK(r.loader->view("7")->stale_in_flight == 1);
+    stale(false, "late");
+    CHECK(r.done.empty() && r.loader->view("7")->stale_in_flight == 0);
+    r.pending(true, row);
+    CHECK(r.run_all() == 5);
+    CHECK(r.done.size() == 1 && r.done[0].status.is_ok());
+    if (r.done.empty()) return;
+    if (!r.done[0].status.is_ok()) std::fprintf(stderr, "registry: %s\n", r.done[0].status.message().c_str());
+    CHECK(r.done[0].result.prompt_text == "P\n\nHome checkout: " + k.top +
+          "\n\nnova-config friend: {\"name\": \"nova\", \"harness\": \"codex\", \"note\": \"\"}\n\n"
+          "# README.md\n\n# Nova\nCommitted words.\n");
+    (void)r.loader->load_from_registry("7", "nova", "codex");
+    r.pending(false, "it exited 1");
+    CHECK(r.done.size() == 2 && !r.done[1].status.is_ok() &&
+          r.done[1].status.message() == "nova-config could not read nova's definition: it exited 1");
+}
+
 void no_git_program() {
     Rig r("no-git", "");
     (void)r.loader->load("7", r.def());
@@ -338,6 +379,7 @@ int main() {
     superseded_and_forgotten();
     every_refusal();
     a_home_through_a_link();
+    from_the_registry();
     no_git_program();
     admin_runs_unwalled_as_in_v1();
     std::printf("app_engine_committed_definition_unit_test: %d checks, %d failed\n", g_checks, g_fails);
