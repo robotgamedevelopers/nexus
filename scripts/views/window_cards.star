@@ -1,0 +1,232 @@
+"""The window's cards: a value asked for (a secret, a sign-in's code), a question, and the lock.
+
+Every one is the same card (v1.0.80 src/view.cpp modalCard): centred on the whole window, over the page dimmed from the
+tab strip down, with the breathing outline; one title, the lines and the field its declaration asks for (window_rules.star
+_modals, the layer's `modals`), and nothing else: no buttons. Return answers it, and Escape or a press outside backs out.
+
+view(state, layer) gives the card that shows, [] for none; lock_view(state, layer) the only thing a locked window shows.
+What is typed is never here: the field's node names no value, and the state holds none (app/engine/window_state.h).
+"""
+
+load("scripts/views/secret_words.star", "own_words")
+load("scripts/views/window_config.star", "client_config", "normal_chord", "ui_keys")
+load("scripts/views/window_rules.star", "modals")
+load("scripts/views/window_words.star", "fill")
+
+# What v1.0.80 kept in its code: a value the layer may still give (src/ui_settings.h, window_accounts.star).
+HEADING_GAP = 0.8
+PULSE = {"scanner_curve": [[0, 0], [0.5, 1], [1, 0]], "scanner_motion": "ease", "scanner_seconds": 1.5, "scanner_pulse_floor": 0.12, "scanner_peak": 3}
+
+_NAMES = {"archive": "archive_session", "secret": "secret"}
+
+def _outline(config, still = False):
+    """The ring of a card that has the person's input: the prompt's caret, breathing slower (src/view.cpp modalOutline)."""
+    transcript = dict(PULSE)
+    transcript.update(config["transcript_style"])
+    return {
+        "width": transcript["modal_outline_width"],
+        "ink": config["prompt_style"]["caret_ink"],
+        "still": still or not transcript["idle_animations"],
+        "curve": transcript["scanner_curve"],
+        "motion": transcript["scanner_motion"],
+        "seconds": transcript["scanner_seconds"] * max(1, transcript["modal_pulse_slowdown"]),
+        "floor": transcript["scanner_pulse_floor"],
+        "dim": config["ui_style"]["scanner_dim_gain"],
+        "peak": max(1, transcript["scanner_peak"]),
+    }
+
+def _hex2(value):
+    digits = "0123456789abcdef"
+    return digits[value // 16] + digits[value % 16]
+
+def _card(config, state, key, children, wide = False, modal = True, still = False):
+    message = config["message_card"]
+    ui = config["ui_style"]
+    card = {
+        "kind": "card",
+        "key": key,
+        "modal": modal,
+        "width": (message["ask_width_em"] if wide else message["selector_width_em"]) * ui["body_size"],
+        "margin": ui["dialog_margin"],
+        "padding_x": ui["bubble_padding_x"],
+        "padding_y": ui["bubble_padding_y"],
+        "fill": message["fill"],
+        "radius": message["radius"],
+        "outline": _outline(config, still),
+        "children": children,
+    }
+    card["dim"] = {"color": "#000000" + _hex2(int(message["backdrop_opacity"] * 255 + 0.5)), "top": state["window"].get("header_height", 0)}
+    return card
+
+def _line(text, role, align = "center"):
+    return {"kind": "label", "text": text, "role": role, "tone": "inverse", "wrap": "wrap", "align": align}
+
+def ask_line(ask):
+    """What an ask's card says: its reason, else what it is for; an AI's name before it (src/view.cpp askLine)."""
+    if ask["kind"] == "code":
+        return ""
+    line = ask["why"] or own_words(ask["own"], ask["account"], ask["what"])
+    if not line:
+        line = ask["account"] + ": " + ask["what"] if ask["account"] else ask["what"]
+    return ask["asker"] + ": " + line if ask["asker"] else line
+
+def _pill(config):
+    ui = config["ui_style"]
+    prompt = config["prompt_style"]
+    return {
+        "kind": "secret_field",
+        "key": "secret-value",
+        "height": ui["line_pitch"] + ui["bubble_padding_y"],
+        "margin_top": config["message_card"].get("heading_gap", HEADING_GAP) * ui["line_pitch"],
+        "fill": prompt["fill"],
+        "border": {"width": ui["prompt_border_width"], "color": prompt["border"]},
+    }
+
+def view(state, layer = {}):
+    """The card that shows, as a list of one node; [] for none."""
+    modal = state.get("modal", {})
+    if not modal.get("open"):
+        return []
+    config = client_config(layer)
+    declared = modals(config)[_NAMES[modal["open"]]]
+    fields = {}
+    if modal["open"] == "secret":
+        ask = state.get("secrets", {}).get("ask") or {
+            "kind": "secret", "account": modal.get("account", ""), "what": modal.get("what", ""), "asker": "", "why": "", "own": "",
+        }
+        fields["ask"] = config["ui_text"]["sign_in_code_hint"] if ask["kind"] == "code" else ask_line(ask)
+        fields.update({"account": ask["account"], "what": ask["what"], "why": ask["why"]})
+    else:
+        fields["session"] = modal["session"] or config["ui_text"].get("session_unnamed", "session")
+    align = "center" if declared["title_align"] == "center" else "start"
+    children = [_line(fill(declared["title"], **fields), "display" if declared["title_size"] == "large" else "body", align)]
+    for line in declared["lines"]:
+        text = fill(line, **fields)
+        if text:
+            children.append(_line(text, "body", align))
+    has_field = bool(declared["fields"])
+    if modal["open"] == "secret":
+        children.append(_pill(config))
+    return [_card(config, state, modal["open"], children, wide = has_field)]
+
+def lock_message(lock, text, platform):
+    """What the lock's card says under its title: why it is locked and what to do (src/client_lock.cpp lockMessage)."""
+    method = text.get("lock_method_" + platform, text["lock_method_macos"])
+    if lock.get("prompting"):
+        return fill(text["lock_prompting"], method = method)
+    again = fill(text["lock_again_key"], method = method)
+    detail = fill(text["lock_detail"], detail = lock["detail"]) if lock.get("detail") else ""
+    words = {
+        "sleep": "lock_sleep",
+        "screen": "lock_screen_lock",
+        "switch": "lock_session_switch",
+        "background": "lock_background",
+        "idle": "lock_idle",
+        "failed": "lock_failed",
+        "cancelled": "lock_cancelled",
+        "unavailable": "lock_unavailable",
+    }.get(lock.get("reason"))
+    if words == None:
+        return again
+    return fill(text[words], method = method, detail = detail, again = again, retry = text["lock_retry_key"])
+
+def lock_view(state, layer = {}):
+    """The locked window's one card. It reads the lock, the window's size and the settings, and nothing else is there."""
+    config = client_config(layer)
+    lock = state["lock"]
+    text = config["ui_text"]
+    card = _card(config, state, "lock", [
+        _line(text["lock_title_prompting"] if lock.get("prompting") else text["lock_title"], "display"),
+        _line(lock_message(lock, text, state["window"].get("platform", "macos")), "body_small"),
+    ])
+    card.pop("dim")
+    card.pop("width")
+    card["margin"] = 0
+    card["pressable"] = True
+    return [card]
+
+def _is_key(chord, name, config, platform):
+    own = normal_chord(ui_keys(config, platform).get(name, ""), platform)
+    return own != "" and own == chord
+
+def event(state, event, layer = {}):
+    """The actions of an input while a card shows, [] for one that is not a card's.
+
+    A key the card does not have does nothing in the window: the engine gives it to the card's field, if it has one, and
+    to nothing else."""
+    locked = state["lock"]["locked"]
+    if not locked and not state.get("modal", {}).get("open"):
+        return []
+    platform = state["window"].get("platform", "macos")
+    if locked:
+        if event["kind"] == "card_pressed":
+            return [{"do": "ask_unlock"}]
+        if event["kind"] == "key" and not event["repeat"] and _is_key(event["chord"], "confirm", client_config(layer), platform):
+            return [{"do": "ask_unlock"}]
+        return [{"do": "none"}]
+    if event["kind"] == "card_outside":
+        return [{"do": "card_dismiss"}]
+    if event["kind"] != "key":
+        return []
+    config = client_config(layer)
+    for name, action in [("confirm", "card_accept"), ("dismiss", "card_dismiss")]:
+        if _is_key(event["chord"], name, config, platform):
+            return [{"do": "none" if event["repeat"] else action}]
+    return []
+
+_ASK = {"kind": "secret", "id": "4", "account": "acct-a", "what": "oauth-token", "asker": "ada", "why": "to sign in", "own": "", "provider": ""}
+
+def _state(modal, ask = None, lock = {"locked": False}):
+    return {
+        "window": {"width": 1000, "height": 780, "platform": "macos"},
+        "lock": lock,
+        "modal": modal,
+        "secrets": {"ask": ask},
+    }
+
+def test_an_ask_says_who_and_why():
+    if ask_line(_ASK) != "ada: to sign in":
+        fail(ask_line(_ASK))
+    if ask_line(dict(_ASK, why = "")) != "ada: acct-a: oauth-token":
+        fail("with no reason, the account and the name")
+    if ask_line(dict(_ASK, asker = "", why = "", own = "vault-entry", what = "EXAMPLE_KEY")) != "Enter value for EXAMPLE_KEY (acct-a)":
+        fail("a vault entry has nexus's words")
+
+def test_the_secret_card_has_its_field():
+    card = view(_state({"open": "secret"}, _ASK))[0]
+    if [c["kind"] for c in card["children"]] != ["label", "secret_field"] or card["children"][0]["text"] != "ada: to sign in":
+        fail("a title and a field")
+    if view(_state({"open": "secret", "account": "acct-a", "what": "EXAMPLE_KEY"}))[0]["children"][0]["text"] != "acct-a: EXAMPLE_KEY":
+        fail("a dialog no request opened says what it is for")
+    if view(_state({"open": "secret"}, _ASK), {"modals": {"secret": {"title": "PASTE {ask}"}}})[0]["children"][0]["text"] != "PASTE ada: to sign in":
+        fail("the layer's own words")
+
+def test_a_question_has_no_buttons():
+    card = view(_state({"open": "archive", "session": "tidy up"}))[0]
+    if [c["kind"] for c in card["children"]] != ["label"] or card["children"][0]["text"] != "Archive tidy up?":
+        fail("the question alone")
+
+def test_card_keys():
+    state = _state({"open": "secret"}, _ASK)
+    def key(chord, repeat = False):
+        return event(state, {"kind": "key", "chord": chord, "repeat": repeat})
+    if key("Enter") != [{"do": "card_accept"}] or key("Escape") != [{"do": "card_dismiss"}] or key("Enter", True) != [{"do": "none"}]:
+        fail("Return and Escape, on the press")
+    if key("A") != [] or key("Command+T") != []:
+        fail("the rest is the field's")
+    if event(state, {"kind": "card_outside", "card": "secret"}) != [{"do": "card_dismiss"}]:
+        fail("a press outside backs out")
+    if event(_state({"open": ""}), {"kind": "key", "chord": "Enter", "repeat": False}) != []:
+        fail("with no card, nothing is a card's")
+
+def test_the_lock_says_why_and_only_asks():
+    locked = {"window": {"width": 1000, "height": 780, "platform": "macos"}, "lock": {"locked": True, "prompting": False, "reason": "failed", "detail": "no match"}, "link": {"ready": True}}
+    card = lock_view(locked)[0]
+    said = card["children"][1]["text"]
+    if not said.startswith("Not unlocked: Touch ID or your password did not confirm you (no match).") or "dim" in card:
+        fail(said)
+    if event(locked, {"kind": "key", "chord": "Enter", "repeat": False}) != [{"do": "ask_unlock"}]:
+        fail("Return asks the system")
+    for other in [{"kind": "key", "chord": "Command+1", "repeat": False}, {"kind": "tab_chosen", "strip": "ai_tabs", "id": "1"}]:
+        if event(locked, other) != [{"do": "none"}]:
+            fail("a locked window does nothing else")

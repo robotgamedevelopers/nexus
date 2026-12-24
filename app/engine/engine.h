@@ -619,7 +619,7 @@ private:
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);
     void show_secret_ask();
-    std::uint64_t shown_secret_ = 0;
+    std::string shown_secret_;      // the ask the dialog holds, empty for none
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;

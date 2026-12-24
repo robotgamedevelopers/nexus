@@ -374,11 +374,26 @@ void locked() {
               rig.shell.draft_for_session(10).text == "typed",
           "a locked window's elements read and write nothing, from the first call on");
     const std::string state = engine::window_state_json(engine::WindowStateInput{rig.shell, nullptr, 10.0f, 10.0f});
-    check(has(state, R"("lock":{"locked":true})") && !has(state, "ada") && !has(state, "tabs") && !has(state, "session"),
+    check(has(state, R"("lock":{"locked":true,"prompting":false,"reason":"launch","detail":""})") && !has(state, "ada") && !has(state, "tabs") && !has(state, "session"),
           "a locked window's state names nothing: " + state);
     check(rig.paint() && has(rig.painter->shown, "locked") && !has(rig.painter->shown, "ada"),
           "the game draws the lock: " + rig.painter->shown);
-    check(!rig.press(), "and takes no input");
+    // Its own press and keys go to the game, which may only ask the system to unlock: nothing else it answers is done,
+    // and nothing of a locked window's input reaches the hand-drawn one.
+    rig.tab(2, "bo");
+    rig.painter->takes = true;
+    rig.painter->says = {R"({"kind":"pick","id":"2"})"};
+    check(rig.press() && rig.shell.tab_strip().active_tab_id() == 1, "a locked window's game selects no tab");
+    rig.painter->says.clear();
+    check(rig.key('q') && rig.shell.draft_for_session(10).text == "typed", "a key goes no further");
+    check(rig.shell.client_lock().state() == window::LockState::Locked, "and nothing it did asked to unlock");
+    const engine::WindowActionContext shut{rig.shell, 1.0, nullptr, nullptr, true};
+    auto r = engine::run_window_actions(shut, R"([{"do":"select_tab","id":"2"},{"do":"card_accept"},{"do":"hide_mode"}])");
+    check(r.done == 0 && r.refused.size() == 3, "every action but the lock's own is refused");
+    r = engine::run_window_actions(shut, R"([{"do":"ask_unlock"}])");
+    check(r.done == 1 && rig.shell.client_lock().state() == window::LockState::Prompting &&
+              !rig.shell.client_lock().draws_content(),
+          "asking to unlock asks the system, and unlocks nothing");
     // A game that fails while locked: never the last window, which names a tab.
     std::string failing = kGame;
     failing.replace(failing.find("        return {\"theme\": {}, \"view\": {\"kind\": \"panel\", \"key\": \"locked\"}}"), 8,

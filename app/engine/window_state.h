@@ -16,23 +16,27 @@
 
 namespace nexus::app::engine {
 
+class WindowSecrets;
+
 struct WindowStateInput {
     const window::WindowShell& shell;
     const sync::WindowSync* sync = nullptr;   // null: no server yet
     float width = 0.0f;                       // the window's size, logical px
     float height = 0.0f;
+    const WindowSecrets* secrets = nullptr;   // null: no server, or a test without one
 };
 
 // Each returns one JSON object.
 namespace window_sections {
 std::string window(const WindowStateInput& in);     // {"width", "height", "platform": "macos"|"linux"|"windows"}
-std::string lock(const WindowStateInput& in);       // {"locked"}
+std::string lock(const WindowStateInput& in);       // {"locked"}, and while it is {"prompting", "reason", "detail"}
 std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai"}, {} for none
 std::string prompt(const WindowStateInput& in);     // {"empty", "focused"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}
-std::string modal(const WindowStateInput& in);      // {"open": "" | "secret" | "archive", "covers": it is hand-drawn and covers all}
+std::string modal(const WindowStateInput& in);      // {"open": "" | "secret" | "archive", "session": the archive question's}
+std::string secrets(const WindowStateInput& in);    // what the server asks for and the sign-ins (window_secrets.h facts_json)
 std::string find(const WindowStateInput& in);       // {"open"}
 std::string terminal(const WindowStateInput& in);   // {}
 }  // namespace window_sections

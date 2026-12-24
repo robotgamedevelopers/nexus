@@ -84,6 +84,9 @@ public:
     // R240: Paste populates centered masked pill WITHOUT closing before Enter.
     [[nodiscard]] Status paste(std::string_view text);
     [[nodiscard]] Status type_char(char ch);
+    // The field now holds `text`, as a text field with a caret of its own gives it: all of it, empty too. A line end at
+    // its end goes, as in a paste; one inside it, or more than the field holds, is refused and nothing changes.
+    [[nodiscard]] Status set_typed(std::string_view text);
     void backspace();
 
     // R240: Enter saves; success closes immediately with zero confirmation popup;

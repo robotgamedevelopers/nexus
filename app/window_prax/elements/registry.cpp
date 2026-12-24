@@ -1,5 +1,6 @@
 // The kinds of node the engine draws: one line each, and its header above.
 #include "box.h"
+#include "card.h"
 #include "controls.h"
 #include "element.h"
 #include "label.h"
@@ -27,6 +28,8 @@ constexpr Kind kKinds[] = {
     {"image", make_image},
     {"tab_strip", make_tab_strip},
     {"legacy", make_legacy},
+    {"card", make_card},
+    {"secret_field", make_secret_field},
 };
 
 }  // namespace

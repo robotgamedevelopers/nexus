@@ -61,6 +61,10 @@ public:
     virtual bool blob(std::string_view blob_id, const BytesFn& read) const { (void)blob_id; (void)read; return false; }
     // Why the server refused a blob (a code, which the game words); empty for no refusal.
     virtual std::string blob_refusal(std::string_view blob_id) const { (void)blob_id; return {}; }
+    // What is typed so far in the open secret dialog, for its field alone (elements/card.h secret_field): the dialog's own
+    // bytes, borrowed until the next edit. Empty while locked, and when no dialog is open. Never copied, logged or given
+    // to the game.
+    virtual std::string_view secret_text() const { return {}; }
     // A session's draft; false when it has none.
     virtual bool draft(std::uint64_t session_id, WindowDraft& out) const { (void)session_id; (void)out; return false; }
 };
@@ -74,6 +78,8 @@ public:
 
     // The session's draft is now this; its caret and anchor are held within its text. Its quoted images and blocks stay.
     virtual bool set_draft(std::uint64_t session_id, const WindowDraft& draft) { (void)session_id; (void)draft; return false; }
+    // What is typed in the open secret dialog is now this; false, and unchanged, when it cannot hold it.
+    virtual bool set_secret(std::string_view text) { (void)text; return false; }
     // Puts plain text on the system's clipboard; false where the window cannot yet.
     virtual bool copy_text(std::string_view text) { (void)text; return false; }
 };

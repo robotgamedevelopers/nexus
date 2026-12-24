@@ -139,6 +139,13 @@ public:
     using ArchiveSubmitFn = std::function<bool(std::uint64_t, std::uint64_t)>;
     void set_session_archive_handlers(ArchiveTargetFn target, ArchiveSubmitFn submit);
     bool archive_question_open() const noexcept;
+    // The question's words and the session it names (empty for an unnamed one); empty when none is open.
+    std::string archive_question_label() const;
+    // The window's painter draws the cards (the secret dialog, the archive question) and has their input: the hand-drawn
+    // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
+    // sees (app/engine/window_host.h).
+    void set_painter_cards(bool drawn);
+    bool painter_cards() const noexcept { return painter_cards_; }
 
     // R248: Per-tab menus, pickers & popups suppress prompt caret/selection while open and restore on dismissal:
     [[nodiscard]] Status open_tab_menu(std::uint64_t tab_id, TabMenuKind kind);
@@ -342,11 +349,13 @@ private:
         std::uint64_t tab_id = 0;
         std::uint64_t session_id = 0;
         std::string title;
+        std::string label;      // the session's own name, empty for one with none
     };
 
     ArchiveTargetFn archive_target_;
     ArchiveSubmitFn archive_submit_;
     std::optional<PendingArchive> pending_archive_;
+    bool painter_cards_ = false;
 
 
     struct PromptQueue {

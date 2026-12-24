@@ -241,6 +241,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/lock.cpp
         engine/window_sections/menu.cpp
         engine/window_sections/modal.cpp
+        engine/window_sections/secrets.cpp
         engine/window_sections/prompt.cpp
         engine/window_sections/session.cpp
         engine/window_sections/tabs.cpp

@@ -1,14 +1,19 @@
 #include "app/engine/window_state.h"
 
+#include "app/starlark/json_lite.h"
+
 namespace nexus::app::engine::window_sections {
 
-// "covers": the open dialog is still drawn by hand, over the header too, so the game shows the hand-drawn picture alone
-// (window.star). False once piece W7 draws the cards.
 std::string modal(const WindowStateInput& in) {
-    const bool secret = in.shell.secret_dialog_covers();
-    const bool archive = in.shell.archive_question_open();
-    return std::string("{\"open\":\"") + (secret ? "secret" : archive ? "archive" : "") + "\",\"covers\":" +
-           (secret || archive ? "true" : "false") + "}";
+    if (in.shell.secret_dialog_covers()) {
+        // What it is for, for a dialog no request opened (state["secrets"]["ask"] says more of one that a request did).
+        const auto& card = in.shell.secret_dialog().card();
+        return "{\"open\":\"secret\",\"account\":" + nexus::starlark::detail::json_escape(card.account) +
+               ",\"what\":" + nexus::starlark::detail::json_escape(card.pill.key_name) + "}";
+    }
+    if (!in.shell.archive_question_open()) return "{\"open\":\"\"}";
+    return "{\"open\":\"archive\",\"session\":" +
+           nexus::starlark::detail::json_escape(in.shell.archive_question_label()) + "}";
 }
 
 }  // namespace nexus::app::engine::window_sections
