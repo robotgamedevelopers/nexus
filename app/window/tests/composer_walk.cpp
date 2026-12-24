@@ -23,6 +23,7 @@
 namespace {
 
 using namespace nexus::app::window;
+namespace sync = nexus::app::sync;
 
 constexpr std::uint64_t kSession = 7;
 
