@@ -3414,7 +3414,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
                                            [&](const auto& s) { return s.text == *uit; });
             const bool peer = sent != rt.snap.peer_steers_sent.end();
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{
-                std::move(*uit), peer, false, peer ? shown_already(*sent) : std::nullopt});
+                std::move(*uit), peer, false, false, peer ? shown_already(*sent) : std::nullopt});
         }
         settle_ended_turn(rt);
         Status ps = persist_session(rt.snap);
