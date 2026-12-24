@@ -257,6 +257,7 @@ inline std::size_t break_in_list(Ahead& t, std::size_t p) noexcept {
     if (n == 0) return 0;
     const std::size_t line = p + n + next_item(t, p + n);
     const std::size_t end = end_of_base64(t, line);
+    if (t.at(end) == '"' && t.at(end + 1) == ':') return 0;  // a field's name
     if (end - line >= 24 || ends_key(line)) return line - p;
     const std::size_t last = end > line ? next_item(t, end) : 0;
     return last > 0 && ends_key(end + last) ? line - p : 0;
@@ -285,7 +286,8 @@ inline KeyLine key_line(Ahead& t, bool run) noexcept {
     }
     const auto line_break = [&t](std::size_t p) {
         const std::size_t n = break_at(t, p);
-        return n > 0 ? n : break_in_list(t, p);
+        if (n == 0) return break_in_list(t, p);
+        return t.at(p) == '\\' ? n + break_in_list(t, p + n) : n;  // a list whose lines keep their own breaks
     };
     if (const std::size_t n = line_break(from); n > 0) return {KeyLine::blank, from + n};
     const std::size_t end = end_of_base64(t, from);

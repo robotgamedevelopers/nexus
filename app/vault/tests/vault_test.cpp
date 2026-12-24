@@ -1035,7 +1035,7 @@ void test_stream_redactor_random_against_the_whole_text() {
         CHECK(contains(kept, "Version: 1\"},{\"b\":\"two\\nlines\"}]}"));
     }
     // A key as a JSON list of its lines, cut anywhere; a list that only names the marker keeps its other items.
-    for (const std::string sep : {"\",\"", "\", \"", "\",\n  \"", "\\\",\\\""}) {
+    for (const std::string sep : {"\",\"", "\", \"", "\",\n  \"", "\\\",\\\"", "\\n\",\""}) {
         Redactor plain;
         const std::string body(64, 'M');
         const std::string key = "-----BEGIN PGP PRIVATE KEY BLOCK-----" + sep + sep + body + sep + body + sep + "QUJD=" + sep + "-----END PGP PRIVATE KEY BLOCK-----";
@@ -1056,6 +1056,8 @@ void test_stream_redactor_random_against_the_whole_text() {
     }
     {
         Redactor plain;
+        CHECK(plain.scrub("{\"text\":\"-----BEGIN PRIVATE KEY-----\",\"someVeryLongPropertyNameOfMore\":5}") ==
+              "{\"text\":\"[REDACTED:PRIVATE_KEY]\",\"someVeryLongPropertyNameOfMore\":5}");
         CHECK(contains(plain.scrub("\"k\": \"-----BEGIN PRIVATE KEY-----\\nVersion: 1\"\n}"), "Version: 1\"\n}"));
         CHECK(!contains(plain.scrub("-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: \"mine\"\n\nlQOYsecret\n"), "lQOYsecret"));
     }
