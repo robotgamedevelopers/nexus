@@ -85,6 +85,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["binary"] = s.config.binary;
     o["account_home"] = s.config.account_home;
     o["project_dir"] = s.config.project_dir;
+    if (!s.config.instance.empty()) o["instance"] = s.config.instance;
     o["memory_dir"] = s.config.memory_dir;
     o["memory_off"] = s.config.memory_off;
     o["model"] = s.config.model;
@@ -221,6 +222,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.config.binary = doc.get_str("binary").value_or("");
     out.config.account_home = doc.get_str("account_home").value_or("");
     out.config.project_dir = doc.get_str("project_dir").value_or("");
+    out.config.instance = doc.get_str("instance").value_or("");
     out.config.memory_dir = doc.get_str("memory_dir").value_or("");
     out.config.memory_off = doc.get_bool("memory_off").value_or(false);
     out.config.model = doc.get_str("model").value_or("");
