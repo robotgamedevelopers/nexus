@@ -28,6 +28,8 @@
 #include "app/store/store.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/terminals/terminal_link.h"
+#include "app/terminals/terminal_screen.h"
 #include "app/ui_kit/ui_reconciler.h"
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/vault.h"
@@ -145,6 +147,11 @@ struct EngineConfig {
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
+    // The server's terminals' emulator (app/terminals/terminal_screen.h), given by the application module's server side
+    // when the build has it (engine/engine_entry.cpp). Null: a terminal says this build has none.
+    terminals::ScreenFactory terminal_screens;
+    // A test's shells in place of real ones.
+    std::function<std::unique_ptr<terminals::TerminalHost>()> terminal_host_override;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -321,6 +328,10 @@ public:
     void stop_sync_channel();
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
+    // The server's terminals (engine/terminals_engine.cpp): reads and sends what is due on the link's own channel,
+    // never waiting; and a descriptor that is readable while a shell has something new (-1: none runs).
+    void tick_terminals();
+    [[nodiscard]] int terminals_ready_fd() const;
     std::size_t tick_bus();
     DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
 
@@ -529,6 +540,9 @@ private:
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
+    void open_terminals(sync::ChannelTransport& transport);
+    std::unique_ptr<terminals::TerminalCentre> terminals_;
+    std::unique_ptr<terminals::TerminalServerLink> terminal_link_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
 
@@ -620,6 +634,8 @@ public:
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // This window's end of the server's terminals; null without a server.
+    terminals::TerminalWindowLink* window_terminals() noexcept { return terminal_link_.get(); }
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
@@ -706,6 +722,7 @@ private:
     void send_composed_draft(std::uint64_t session_id, TakenDraft taken, const std::string& text);
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    std::unique_ptr<terminals::TerminalWindowLink> terminal_link_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
@@ -835,5 +852,9 @@ struct UnifiedCutoverConfig {
 [[nodiscard]] core::platform::Status run_unified_rollback(
     const UnifiedCutoverConfig& cfg,
     std::string_view reason);
+
+// Waits until the server child has something to read or a shell has something to show (`shells`, terminals_ready_fd),
+// at most `timeout_ms` (-1: no limit): false for a shell alone, true for a message or for nothing in time.
+[[nodiscard]] bool message_before_shells(const core::platform::Handle& connection, int shells, int timeout_ms);
 
 }  // namespace nexus::app::engine

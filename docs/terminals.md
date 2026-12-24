@@ -170,3 +170,25 @@ Windows' WSL2 terminal and a window with no server keep the local terminal in ev
 
 - Scrollback: the window shows the screen; what scrolled off is the server's emulator's, which keeps none.
 - Images and notifications from the program.
+
+## nexus 2
+
+`app/terminals` carries the server's half of the above into nexus 2, whose windows have no shells of their own: the
+desktop's terminal tabs are to be the server's too (roadmap row 4.19; no window draws one yet). What differs, and why:
+
+| nexus 1 | nexus 2 |
+| --- | --- |
+| At most 16 terminals | No count bound: the desktop's terminals, which these now are, never had one |
+| The shells are served in the server's one loop | On a thread of their own (`terminal_runner.h`): the engine's loop starts no program and waits for none; it waits on the thread's descriptor beside the link, so output is sent as it comes |
+| Actions are mosh's, counted in the store | Actions and screens are on a channel of their own (`terminal_link.h`), in memory at both ends: sync's commands are kept in the window's checkpoint file until answered, and its records in the store, and nothing typed or shown may be in a file |
+| The count of each window's applied actions outlives a restart | It is the run's, as the terminals are. The epoch tells both ends of a new run, and a window never sends an action to a run it was not made for |
+| A refused action is a line in the server's log; how a shell ended is a line the server writes on its screen | The window is told both as codes, and its game words them |
+| A link that is not the owner's gets no shell | It is shown no terminal either |
+| `nexus-server` links Prax's `lib/vterm` | The application module holds no Prax: the emulator is a module of its own inside it, loaded at the first terminal (`vterm/vterm_module.h`) |
+
+A terminal ends with the server's engine: its shell is that engine's child. A window's link that drops and comes back
+finds it as it was; but core replaces the server and the window of its own machine together when either ends, so there a
+window that crashes takes the terminals with it, until core holds their shells (docs/design/nexus-2.md, held processes).
+Only the link core makes on the server's own machine is the owner's; a window on another machine is served no terminal
+until its link carries whose it is. The model is
+`app/terminals/models/AppTerminals.tla`, bound to the code by `tests/terminals_walk.cpp`.
