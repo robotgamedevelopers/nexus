@@ -270,11 +270,11 @@ void imported_memory() {
     fs::create_directories(brought, ec);
     const auto put = [](const fs::path& p, const char* t) { std::ofstream(p) << t; };
     put(brought / "MEMORY.md", "one\n");
-    std::vector<std::string> notes;
+    std::vector<std::string> notes, others;
     const auto where = [&](const fs::path& h, bool may_move = true,
                            engine::ImportedMemoryStop stop = engine::ImportedMemoryStop::None) {
         notes.clear();
-        return engine::imported_memory_dir(state.string(), "ivy", h.string(), may_move, &notes, stop);
+        return engine::imported_memory_dir(state.string(), "ivy", h.string(), may_move, &notes, stop, others);
     };
     CHECK(where(home).empty() && fs::exists(brought));                      // no import left a mark: not ours to move
     put(state / "ais/ivy" / engine::kImportedMemoryMark, "");
@@ -348,6 +348,18 @@ void imported_memory() {
     put(moved_to / "MEMORY.md", "jan's\n");
     put(state / "ais/jan" / engine::kImportedMemoryMark, (moved_to.string() + "\n").c_str());
     CHECK(where(moved) == (other / "working-memory").string());
+    // With her own home gone too, still not: jan's stays jan's, and this start is refused.
+    fs::rename(other, root / "other.off", ec);
+    CHECK(where(moved) == (other / "working-memory").string() && !fs::exists(other) && notes.size() == 1);
+    fs::rename(root / "other.off", other, ec);
+    // Where jan's was before is not jan's.
+    put(state / "ais/jan" / engine::kImportedMemoryMark, ((root / "jan").string() + "\n" + moved_to.string() + "\n").c_str());
+    // An earlier place of ivy's, in a home ais.json gives another AI now.
+    others = {moved.string()};
+    CHECK(where(other) == (other / "working-memory").string() && notes.empty());
+    others = {moved_to.string()};
+    CHECK(where(other) == (other / "working-memory").string() && notes.empty());
+    others = {(root / "move").string(), (moved_to / "deeper").string()};    // neither is that place, or holds it
     fs::remove_all(state / "ais/jan", ec);
 #if !defined(_WIN32)
     if (::geteuid() != 0) {
