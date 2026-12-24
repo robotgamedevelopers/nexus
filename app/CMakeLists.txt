@@ -1620,6 +1620,15 @@ if(NEXUS_UNIFIED_ENGINE)
                              app_engine_claude_renewals_walk_test
                              PROPERTIES LABELS unit TIMEOUT 60)
 
+        # A login refused while its provider cannot be reached, through the engine.
+        add_executable(app_engine_login_reach_test tests/engine_login_reach_test.cpp)
+        target_link_libraries(app_engine_login_reach_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_login_reach_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_login_reach_test)
+        add_test(NAME app_engine_login_reach_test COMMAND app_engine_login_reach_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_login_reach_test)
+        set_tests_properties(app_engine_login_reach_test PROPERTIES LABELS unit TIMEOUT 60)
+
         # The board's MCP verbs end to end: McpServer -> handle_board -> BusBoardHost -> BusEngine over the engine's
         # A2StoreBusBackend and a real A2 store on disk, callers bound as the server binds them.
         add_executable(app_engine_board_mcp_test tests/engine_board_mcp_test.cpp)
