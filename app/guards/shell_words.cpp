@@ -243,7 +243,7 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
     };
     auto end = [&]() {
         flush();
-        if (!words.empty()) out.push_back(SimpleCommand{words});
+        if (!words.empty()) out.push_back(SimpleCommand{words, {}});
         words.clear();
     };
     for (size_t i = 0; i < line.size(); ++i) {

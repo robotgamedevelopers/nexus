@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -534,20 +535,20 @@ void test_landing_reader_cases() {
     CHECK(judge("env a.b=1 ssh root@h").kind == Kind::ssh_identity);
     // Lines inside the line that its shell runs: a here-document's substitutions when its delimiter has no quote, its whole
     // body when a shell reads it, sh -c's and eval's words, env -S's. A body that is data stays data.
-    for (const auto& [text, kind] : {std::pair<std::string, Kind>{"pkill -f codex", Kind::kill}, {"ssh root@h", Kind::ssh_identity}}) {
-        for (const std::string& line : {
+    for (const auto& [text, kind] : std::vector<std::pair<std::string, Kind>>{{"pkill -f codex", Kind::kill}, {"ssh root@h", Kind::ssh_identity}}) {
+        for (const std::string& line : std::vector<std::string>{
                  "cat <<EOF\n$(" + text + ")\nEOF", "cat <<EOF\nx `" + text + "` y\nEOF", "cat <<-EOF\n\t$(echo $(" + text + "))\n\tEOF\nls",
                  "cat <<A <<B\n$(" + text + ")\nA\nb\nB", "cat <<EOF\n$(" + text, "bash <<EOF\n" + text + "\nEOF",
                  "bash -s x <<'EOF'\n" + text + "\nEOF", "cat <<'EOF' | sudo sh\n" + text + "\nEOF", "sh /dev/stdin <<'EOF'\n" + text + "\nEOF",
                  "bash -c '" + text + "'", "bash -lc '" + text + "'", "sh -c -o errexit '" + text + "' x", "zsh -c \"bash -c '" + text + "'\"",
                  "eval '" + text + "'", "eval " + text, "sudo -n bash -c '" + text + "'", "env -S '" + text + "'",
-                 "env -iS '" + text + "'", "env --split-string='" + text + "'", "/usr/bin/env -S" + quoted_line({text}, 0),
+                 "env -iS '" + text + "'", "env --split-string='" + text + "'", "/usr/bin/env -S" + g::quoted_line({text}, 0),
                  "echo $[1<<A]\n" + text + "\nA", "echo $[ (2<<A) + [3] ]; " + text,
                  "sudo --made-up v " + text, "time -o f " + text, "time -f %e " + text, "xargs --process-slot-var N " + text,
                  "sudo --made-up v -n " + text, "nice --made-up v env X=1 " + text, "timeout --made-up v 5 " + text}) {
             CHECK_DETAIL(judge(line).kind == kind, line);
         }
-        for (const std::string& line : {"cat <<'EOF'\n$(" + text + ")\nEOF", "cat <<EOF\n" + text + "\nEOF",
+        for (const std::string& line : std::vector<std::string>{"cat <<'EOF'\n$(" + text + ")\nEOF", "cat <<EOF\n" + text + "\nEOF",
                                         "cat <<\\EOF\n`" + text + "`\nEOF", "cat <<EOF\n\\$(" + text + ")\nEOF",
                                         "bash script.sh <<EOF\n" + text + "\nEOF"}) {
             CHECK_DETAIL(judge(line).kind == Kind::allow, line);
@@ -560,7 +561,7 @@ void test_landing_reader_cases() {
     }
     // However it is nested, a line costs a bounded number of readings.
     std::string deep = "true";
-    for (int i = 0; i < 14; ++i) deep = "bash -c " + quoted_line({"echo \"$(" + deep + ")\""}, 0);
+    for (int i = 0; i < 14; ++i) deep = "bash -c " + g::quoted_line({"echo \"$(" + deep + ")\""}, 0);
     (void)judge(deep);
     std::string wide;
     for (int i = 0; i < 3000; ++i) wide += "eval x;";
