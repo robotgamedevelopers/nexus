@@ -368,7 +368,7 @@ if(APP_DRIVERS_TESTS)
         grok_billing_answers
         failed_check_ends_the_driver
         account_check_never_answered
-        restart_waits_for_an_unanswered_check
+        restart_while_a_check_waits
         nothing_is_read_after_a_failed_check)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
