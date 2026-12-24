@@ -11,6 +11,7 @@
 
 #include "app/engine/app_keeper.h"
 #include "app/engine/awake_clock.h"
+#include "app/engine/window_link.h"
 #include "core/interface/interface.h"
 #include "core/platform/platform.h"
 #include "core/rescue/rescue.h"
@@ -18,6 +19,7 @@
 #include "core/window/overlay_launch.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string>
@@ -56,6 +58,7 @@ public:
     // ---- What the person asked ----
 
     void restart_window();
+    // Both ends wait, a few seconds at most, for what was typed while one window followed another to reach the new one.
     void quit_window();
     void open_window();     // nexus opened again: a window where there is none, else the one there is shown
     void quit();
@@ -96,6 +99,10 @@ private:
     void beat_server();
     void beat_window(std::uint64_t round);
     void new_window();
+    void take_input();
+    void send_held_input();
+    void leave_when_due();
+    void leave_now();
     void show_failure(Child child);
     void draw_rescue(const std::string& message);
 
@@ -109,7 +116,12 @@ private:
     std::string why_;
 
     bool server_synced_ = false, window_synced_ = false;
-    bool link_ending_ = false;                      // the server was told its window is gone, and has not said so yet
+    WindowLink link_;
+    // What the person did while there was no window to take it, in order: the pointer's moves are one, the last.
+    std::deque<core::interface::Message> held_input_;
+    AppKeeper::Goal leave_ = AppKeeper::Goal::run;  // what was asked, and waits for them
+    double leave_by_ = 0;
+    std::string restart_why_;                       // window_words.star RESTART_FAILED_WHY's name for it
     // The window's frames.
     core::window::OwnerId owner_ = 0, owners_ = 0;
     bool recovering_ = false;                       // the rescue view shows for a lost child, until a frame is there

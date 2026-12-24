@@ -88,6 +88,12 @@ ACCOUNT_PICKER_OPEN = "Close the open picker first, then press Enter on {command
 TAKES_NOTHING = "{command} takes nothing after it."
 RESTART_TAKES_NOTHING = "Use /restart on its own to restart this AI's driver, or /restart window to restart this window."
 RESTART_FAILED = "Restart failed: {why}. This window keeps running."
+RESTART_FAILED_WHY = {
+    "not_started": "the new window could not be started",
+    "ended": "the new window ended before it was up",
+    "late": "the new window was not up in time",
+    "unsaved": "this window could not save what it holds",
+}
 MERGE_TAKES_NOTHING = "Use /merge on its own: it merges every session of this AI into one."
 LOGOUT_NEEDS_ENTER = "Press Enter to log out of the selected account."
 
@@ -223,11 +229,11 @@ HELP_PC_SHIFTED = {"?": "/", "+": "="}
 
 def restart_failed(why):
     """The window's restart did not come off, and the window stays."""
-    return fill(RESTART_FAILED, why = why)
+    return fill(RESTART_FAILED, why = RESTART_FAILED_WHY.get(why, why))
 
 def test_restart_failed():
-    if restart_failed("it did not answer") != "Restart failed: it did not answer. This window keeps running.":
-        fail(restart_failed("it did not answer"))
+    if restart_failed("late") != "Restart failed: the new window was not up in time. This window keeps running.":
+        fail(restart_failed("late"))
 
 def test_say_fills_placeholders_once():
     config = {"ui_text": {"x": "{a} of {b}, {c}"}}

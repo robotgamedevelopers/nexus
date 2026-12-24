@@ -117,17 +117,23 @@ int main(int argc, char** argv) {
         const Life life = keeper.life(child);
         switch (rng.below(12)) {
             case 0: case 1: case 2: case 3:
-                if (life != Life::starting || (child != Child::server && child != Child::window)) break;
+                if (child != Child::server && child != Child::window) break;
+                if (life != Life::starting && rng.below(8) != 0) break;     // out of turn, now and then
                 keeper.ready(child, now);
                 record(std::string("ready_") + name(child));
                 break;
             case 4: case 5:
-                if (keeper.life(Child::next) != Life::starting || keeper.asked()) break;
+                if ((keeper.life(Child::next) != Life::starting || keeper.asked()) && rng.below(8) != 0) break;
                 keeper.hello(Child::next, now);
                 record("hello");
                 break;
             case 6: case 7:
-                if (!keeper.asked()) break;
+                if (!keeper.asked() && rng.below(8) != 0) break;
+                if (rng.below(4) == 0) {
+                    keeper.handover_refused(now);
+                    record("handover_refused");
+                    break;
+                }
                 keeper.handed_over(now);
                 record("handed_over");
                 break;
@@ -158,8 +164,9 @@ int main(int argc, char** argv) {
         }
     }
     for (const char* op : {"handed_over", "lost_server", "lost_window", "window_starts", "server_starts", "server_let_go",
-                           "restart", "quit_window", "open_window", "quit", "give_handover", "refused", "end_link"}) {
-        if (args.steps >= 500 && args.faulty.empty() && seen.count(op) == 0) {
+                           "restart", "handover_refused", "server_late", "window_late", "next_late", "old_late",
+                           "lost_next", "lost_old", "quit_window", "open_window", "quit", "give_handover", "refused", "end_link"}) {
+        if (args.steps >= 5000 && args.faulty.empty() && seen.count(op) == 0) {
             std::fprintf(stderr, "app_keeper_walk: seed %u never came to %s\n", args.seed, op);
             return 1;
         }

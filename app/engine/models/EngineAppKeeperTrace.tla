@@ -5,11 +5,15 @@ EXTENDS EngineAppKeeper, EngineAppKeeperTraceData
 VARIABLE cursor
 allVars == <<cursor, vars>>
 
+\* What a child says out of turn changes nothing.
+Said(A) == IF ENABLED A THEN A ELSE did' = <<>> /\ UNCHANGED <<server, window, next, old, goal, asked, linked>>
+
 Do(r) ==
-    CASE r.op = "hello"          -> Hello
-      [] r.op = "ready_server"   -> ReadyServer
-      [] r.op = "ready_window"   -> ReadyWindow
-      [] r.op = "handed_over"    -> HandedOver
+    CASE r.op = "hello"          -> Said(Hello)
+      [] r.op = "ready_server"   -> Said(ReadyServer)
+      [] r.op = "ready_window"   -> Said(ReadyWindow)
+      [] r.op = "handed_over"    -> Said(HandedOver)
+      [] r.op = "handover_refused" -> Said(HandoverRefused)
       [] r.op = "lost_server"    -> LostServer
       [] r.op = "lost_window"    -> LostWindow
       [] r.op = "lost_next"      -> LostNext

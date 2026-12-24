@@ -176,9 +176,13 @@ public: explicit Presenter(TraceObserver* observer = nullptr);
     // The window goes from the screen and gives its hotkey back, its process staying; or it is there again, an overlay
     // hidden, as at a launch, until its settings come.
     void set_there(bool there);
+    // Where a rescue view the person opened goes back to, when another owner took the place of the one before.
+    void set_rescue_return(OwnerId owner) noexcept { if (rescue_active_ && owner != kRescueOwner) pre_rescue_owner_ = owner; }
     // The person opened the app again (its icon, or `open`), once each time.
     bool take_reopened();
-    // Called when the system or the menu asks the app to quit; it may do so at once after the call returns.
+    // The person asked the app to quit, by its menu, the Dock or another program: the caller's loop does it.
+    bool take_quit_asked();
+    // Called when the session ends (a log-out, a restart), which waits for the app: it is gone once the call returns.
     void on_terminate(std::function<void()> prepare);
     // The next thing to tell the application, oldest first; false when there is none.
     bool take_overlay_notice(OverlayNotice& out);

@@ -6824,6 +6824,7 @@ Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& da
     restore_roster_selection_ = false;
     roster_selection_ready_ = false;
     awaiting_window_handover_ = false;
+    sounds_->read_again();      // the window before this one may have been told /quiet since this one started
     checkpoint_composers();
     return {};
 }
@@ -7250,15 +7251,23 @@ public:
             return host_.send_channel(conn_, reply);
         }
         if (ch.name == "nexus.runtime.drain") {
+            // Saved, and found to fit, before the drain begins: a refusal leaves this window as it was, holding it all.
+            const auto refuse = [&](const std::string& reason) {
+                return host_.send_channel(conn_, {core::interface::ChannelOp::close, ch.id, ch.name, reason, {}});
+            };
+            core::interface::Message frame{};
+            frame.kind = core::interface::MessageKind::handover;
+            frame.handover.side = core::interface::Side::window;
+            frame.handover.generation = last_gen_ + 1;
+            auto& ho = frame.handover.payload;
+            if (!ch.payload.empty()) ho = ch.payload;
+            else if (Status st = win_.save_handover(ho); !st.ok()) return refuse(st.what);
+            std::vector<std::uint8_t> encoded;
+            if (Status st = core::interface::encode_message(frame, host_.config().limits.max_frame_bytes, encoded);
+                !st.ok()) return refuse(st.what);
             if (Status ds = host_.begin_drain(); !ds.ok()) return ds;
             if (Status fs = host_.flush_channels(conn_); !fs.ok()) return fs;
-            std::vector<std::uint8_t> ho;
-            if (!ch.payload.empty()) {
-                ho = ch.payload;
-            } else {
-                if (Status st = win_.save_handover(ho); !st.ok()) return st;
-            }
-            return host_.emit_handover(conn_, last_gen_ + 1, ho);
+            return host_.emit_handover(conn_, frame.handover.generation, ho);
         }
         return Status{};
     }

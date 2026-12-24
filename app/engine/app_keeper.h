@@ -98,6 +98,17 @@ public:
         linked_ = true;
         order(Act::give_handover, Child::window);
     }
+    // The window could not save what it holds, so it did not end (v1.0.80 src/client_restart.h: a save that fails stops the
+    // restart). One that is to end is let go all the same.
+    void handover_refused(double now) {
+        if (window_.life == Life::up && asked_) {
+            drop_next();
+            order(Act::refused, Child::next);
+        } else if (window_.life == Life::leaving) {
+            order(Act::let_go, Child::window);
+            window_.deadline = now + kWindowEndSeconds;
+        }
+    }
     // The child is gone, or was given up on (and is ended): it exited, broke its connection or stopped answering.
     void lost(Child child, double now) {
         const Life was = slot(child).life;

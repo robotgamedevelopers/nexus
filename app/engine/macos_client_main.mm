@@ -185,6 +185,11 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     presenter.on_terminate([&pair] { pair.quit_and_wait(); });
     std::signal(SIGTERM, [](int) { asked_to_end = 1; });
     pair.begin();
+    // The window itself cannot go on: the children still end in order, with what they hold saved.
+    const auto give_up = [&](const cp::Status& st) {
+        pair.quit_and_wait();
+        return failure(st);
+    };
 
     const auto once_deadline = std::chrono::steady_clock::now() + kOnceBudget;
     for (;;) {
@@ -192,20 +197,20 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
             // Nothing here sleeps: the loop turns when the display is ready for a frame, the person did something, or a
             // side sent something, and what came is shown or sent on in the same turn.
             cw::FrameWake wake;
-            if (auto st = presenter.wait(pair.connections(), wake); !st.ok()) return failure(st);
+            if (auto st = presenter.wait(pair.connections(), wake); !st.ok()) return give_up(st);
             if (wake.display_ticked) pair.display_ticked(wake.present_at_ns);
-            if (auto st = pair.receive(); !st.ok()) return failure(st);
-            if (asked_to_end) pair.quit();
+            if (auto st = pair.receive(); !st.ok()) return give_up(st);
+            if (asked_to_end || presenter.take_quit_asked()) pair.quit();
             if (pair.done()) return 0;
             ci::FrameTick tick;
-            if (auto st = presenter.tick_frame(tick); !st.ok()) return failure(st);
+            if (auto st = presenter.tick_frame(tick); !st.ok()) return give_up(st);
             // The window's close button ends the window, as /quit does: the server and every AI go on.
             if (presenter.native_close_requested()) pair.quit_window();
             if (presenter.take_reopened()) pair.open_window();
             if (once) {
-                if (!pair.last_failure().empty()) return failure({cp::Code::closed, 0, pair.last_failure()});
+                if (!pair.last_failure().empty()) return give_up({cp::Code::closed, 0, pair.last_failure()});
                 if (std::chrono::steady_clock::now() >= once_deadline)
-                    return failure({cp::Code::closed, 0, "local application pair did not complete sync and render"});
+                    return give_up({cp::Code::closed, 0, "local application pair did not complete sync and render"});
                 if (pair.exchanged_sync() && presenter.snapshot().presented_owner == pair.window_owner()) {
                     std::uint32_t w = 0, h = 0;
                     std::vector<std::uint8_t> pixels;
@@ -219,7 +224,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
                     return 0;
                 }
             }
-            if (auto st = pair.step(tick); !st.ok()) return failure(st);
+            if (auto st = pair.step(tick); !st.ok()) return give_up(st);
         }
     }
 }

@@ -27,6 +27,7 @@ namespace {
 // same). It holds the loop that long, so it is short; a child that is only slow has the socket's room before it.
 constexpr int kWriteMs = 2000;
 // A window that owes a frame or a heartbeat this long has hung. The server's is longer: ending it ends every AI's turn.
+constexpr double kHeldInputSeconds = 5;
 constexpr double kWindowBudget = 5, kServerBudget = 30, kServerBeatEvery = 1;
 
 std::uint64_t nanoseconds(double seconds) { return static_cast<std::uint64_t>(seconds * 1e9); }
@@ -112,7 +113,10 @@ void ApplicationPair::start(Child child, bool handover) {
         st = cp::Process::spawn(spawn, p->process);
     }
     at(child) = std::move(p);
-    if (!st.ok()) lose(child, "it could not be started: " + st.what);
+    if (!st.ok()) {
+        lose(child, "it could not be started: " + st.what);
+        restart_why_ = "not_started";
+    }
 }
 
 void ApplicationPair::close(Child child) {
@@ -129,6 +133,7 @@ void ApplicationPair::lose(Child child, const std::string& why) {
         why_ = std::string(name_of(child)) + ": " + why;
         std::fprintf(stderr, "nexus: %s\n", why_.c_str());
     }
+    if (child == Child::next) restart_why_ = "ended";
     close(child);
     at(child).reset();
     keeper_.lost(child, AwakeClock::seconds());
@@ -161,7 +166,7 @@ void ApplicationPair::carry_out() {
                     break;
                 case Act::recover:
                     held_.clear();
-                    link_ending_ = false;
+                    link_.new_server();
                     server_synced_ = false;
                     server_beat_ = 0;
                     next_server_beat_ = 0;
@@ -189,7 +194,7 @@ void ApplicationPair::carry_out() {
                     held_.clear();
                     window_synced_ = false;
                     if (server_ && server_->can_take()) {
-                        link_ending_ = true;
+                        link_.told();
                         to_server(channel(cc::link_ended()));
                     }
                     break;
@@ -200,7 +205,7 @@ void ApplicationPair::carry_out() {
                     break;
                 case Act::failed: show_failure(order.child); break;
                 case Act::refused:
-                    to_window(cc::restart_failed(why_));
+                    to_window(cc::restart_failed(restart_why_));
                     break;
             }
         }
@@ -209,6 +214,7 @@ void ApplicationPair::carry_out() {
         if (turn == AppKeeper::Turn::nothing) return;
         const char* late = turn == AppKeeper::Turn::server_late ? "the application server"
             : turn == AppKeeper::Turn::window_late || turn == AppKeeper::Turn::next_late ? "the application window" : nullptr;
+        if (turn == AppKeeper::Turn::next_late) restart_why_ = "late";
         if (late != nullptr) {
             why_ = std::string(late) + " did not answer in time";
             std::fprintf(stderr, "nexus: %s, so it is ended\n", why_.c_str());
@@ -223,6 +229,8 @@ void ApplicationPair::new_window() {
     owner_ = ++owners_;
     const auto st = owner_ == 1 ? presenter.activate_initial(owner_) : presenter.request_swap(owner_);
     if (!st.ok() && display_status_.ok()) display_status_ = st;
+    // The way out of a rescue view the person opened leads to this window now.
+    presenter.set_rescue_return(owner_);
     pacer_ = cw::FramePacer(nanoseconds(kWindowBudget));
     pacer_.display_ticked(0);
     caret_ = {};
@@ -344,10 +352,10 @@ cp::Status ApplicationPair::read(Child child) {
 
 cp::Status ApplicationPair::from_server(ci::Message& m) {
     if (m.kind == ci::MessageKind::channel && cc::is_link(m.channel, ci::ChannelOp::open)) {
-        link_ending_ = false;
+        link_.answered();
     } else if (pair_channel(m)) {
         // What it still says to a window that is gone is nobody's.
-        if (link_ending_ || !keeper_.linked() || !window_ || !window_->can_take()) return {};
+        if (!link_.passes() || !keeper_.linked() || !window_ || !window_->can_take()) return {};
         server_synced_ |= sync_state(m);
         if (const auto st = window_->send(m); !st.ok()) lose(Child::window, st.what);
     } else if (m.kind == ci::MessageKind::heartbeat && m.heartbeat.side == ci::Side::server &&
@@ -382,6 +390,13 @@ cp::Status ApplicationPair::from_window(ci::Message& m) {
     if (pair_channel(m)) {
         window_synced_ |= sync_state(m);
         to_server(std::move(m));
+        return {};
+    }
+    if (m.kind == ci::MessageKind::channel && m.channel.name == "nexus.runtime.drain" &&
+        m.channel.op == ci::ChannelOp::close) {
+        std::fprintf(stderr, "nexus: the window could not save what it holds: %s\n", m.channel.reason.c_str());
+        restart_why_ = "unsaved";
+        keeper_.handover_refused(AwakeClock::seconds());
         return {};
     }
     // A window on its way out has its last words passed on, and shows and asks nothing more.
@@ -451,8 +466,7 @@ cp::Status ApplicationPair::frame(ci::Message& m) {
 cp::Status ApplicationPair::step(const ci::FrameTick& tick) {
     auto& presenter = display_.presenter();
     const double now = AwakeClock::seconds();
-    const bool up = keeper_.life(Child::window) == Life::up;
-    if (up && options_.overlay) {
+    if (keeper_.life(Child::window) == Life::up && options_.overlay) {
         if (overlay_wait_.ask(now)) to_window(oc::encode(oc::FromCore::ask));
         if (!overlay_configured_ && overlay_wait_.fall_back(now, false)) {
             overlay_configured_ = true;
@@ -460,25 +474,9 @@ cp::Status ApplicationPair::step(const ci::FrameTick& tick) {
         }
         for (cw::OverlayNotice notice{}; presenter.take_overlay_notice(notice);) to_window(oc::encode(notice));
     }
-    // What the person types while one window follows another waits for the new one, and for its first frame: a prompt
-    // takes text once it has been drawn.
-    const bool undrawn = up && presenter.wants_frames() && !pacer_.has_surface();
-    const bool changing = keeper_.asked() || (!recovering_ && (undrawn || keeper_.life(Child::window) == Life::starting));
-    for (int i = 0; i < 64 && !changing; ++i) {
-        ci::Message input;
-        cw::OwnerId target = cw::kRescueOwner;
-        bool rescue_toggle = false;
-        const bool received = presenter.pop_input(input, target, rescue_toggle);
-        if (rescue_toggle) {
-            if (presenter.snapshot().rescue_active) draw_rescue("Press the rescue shortcut again to return to Nexus.\r\n");
-            continue;
-        }
-        if (!received) break;
-        if (target == cw::kRescueOwner || !up || !window_ || !ci::input_for_minor(input, window_->session.agreed_minor())) continue;
-        // An input larger than a frame holds was not sent, and the window goes on without it.
-        if (const auto st = window_->send(input); !st.ok() && st.code != cp::Code::too_long) lose(Child::window, st.what);
-    }
-    if (up && window_ && !keeper_.asked()) {
+    take_input();
+    send_held_input();
+    if (keeper_.life(Child::window) == Life::up && window_ && !keeper_.asked()) {
         // One frame is in flight at a time (core/window/frame_pacer.h): a slow application cannot queue up obsolete
         // frames or stall the window's next events with writes.
         if (pacer_.overdue(nanoseconds(now))) {
@@ -496,8 +494,42 @@ cp::Status ApplicationPair::step(const ci::FrameTick& tick) {
             }
         }
     }
+    leave_when_due();
     carry_out();
     return display_status_;
+}
+
+// Reads the person's input at once, whatever the children do: the rescue shortcut is in it.
+void ApplicationPair::take_input() {
+    auto& presenter = display_.presenter();
+    for (int i = 0; i < 256; ++i) {
+        ci::Message input;
+        cw::OwnerId target = cw::kRescueOwner;
+        bool rescue_toggle = false;
+        const bool received = presenter.pop_input(input, target, rescue_toggle);
+        if (rescue_toggle) {
+            if (presenter.snapshot().rescue_active) draw_rescue("Press the rescue shortcut again to return to Nexus.\r\n");
+            continue;
+        }
+        if (!received) return;
+        if (target == cw::kRescueOwner || keeper_.goal() != AppKeeper::Goal::run) continue;
+        const bool moves = input.input.kind == ci::InputKind::pointer_move;
+        if (moves && !held_input_.empty() && held_input_.back().input.kind == ci::InputKind::pointer_move) held_input_.pop_back();
+        held_input_.push_back(std::move(input));
+    }
+}
+
+// To the window, unless one is only coming: its prompt takes text once it has been drawn.
+void ApplicationPair::send_held_input() {
+    if (keeper_.life(Child::window) != Life::up || keeper_.asked() || recovering_) return;
+    if (display_.presenter().wants_frames() && !pacer_.has_surface()) return;
+    while (window_ && !held_input_.empty()) {
+        const auto input = std::move(held_input_.front());
+        held_input_.pop_front();
+        if (!ci::input_for_minor(input, window_->session.agreed_minor())) continue;
+        // An input larger than a frame holds was not sent, and the window goes on without it.
+        if (const auto st = window_->send(input); !st.ok() && st.code != cp::Code::too_long) return lose(Child::window, st.what);
+    }
 }
 
 // One in flight, as with frames.
@@ -540,10 +572,31 @@ void ApplicationPair::restart_window() {
 }
 
 void ApplicationPair::quit_window() {
-    if (keeper_.goal() != AppKeeper::Goal::run) return;
-    keeper_.quit_window(AwakeClock::seconds());
-    overlay_configured_ = false;    // the next window's settings are a launch's
-    if (native_window) native_window(false);
+    if (keeper_.goal() != AppKeeper::Goal::run || leave_ != AppKeeper::Goal::run) return;
+    leave_ = AppKeeper::Goal::no_window;
+    leave_by_ = AwakeClock::seconds() + kHeldInputSeconds;
+}
+
+void ApplicationPair::quit() {
+    if (leave_ == AppKeeper::Goal::quit || keeper_.goal() == AppKeeper::Goal::quit) return;
+    leave_ = AppKeeper::Goal::quit;
+    leave_by_ = AwakeClock::seconds() + kHeldInputSeconds;
+}
+
+void ApplicationPair::leave_when_due() {
+    if (leave_ != AppKeeper::Goal::run && (held_input_.empty() || AwakeClock::seconds() >= leave_by_)) leave_now();
+}
+
+void ApplicationPair::leave_now() {
+    const auto goal = std::exchange(leave_, AppKeeper::Goal::run);
+    held_input_.clear();
+    if (goal == AppKeeper::Goal::quit) {
+        keeper_.quit(AwakeClock::seconds());
+    } else {
+        keeper_.quit_window(AwakeClock::seconds());
+        overlay_configured_ = false;    // the next window's settings are a launch's
+        if (native_window) native_window(false);
+    }
     carry_out();
 }
 
@@ -555,13 +608,18 @@ void ApplicationPair::open_window() {
     carry_out();
 }
 
-void ApplicationPair::quit() {
-    keeper_.quit(AwakeClock::seconds());
-    carry_out();
-}
-
 void ApplicationPair::quit_and_wait() {
+    // No frame is drawn from here on, so what is held goes to the window as it is, if there is one to take it.
+    take_input();
+    if (keeper_.life(Child::window) == Life::up && !keeper_.asked()) {
+        while (window_ && !held_input_.empty()) {
+            const auto input = std::move(held_input_.front());
+            held_input_.pop_front();
+            if (ci::input_for_minor(input, window_->session.agreed_minor())) (void)window_->send(input);
+        }
+    }
     quit();
+    leave_now();
     while (!done()) {
         (void)receive();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

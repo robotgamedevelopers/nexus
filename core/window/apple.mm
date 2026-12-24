@@ -45,6 +45,7 @@
 @interface NexusAppDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic, readonly) NSHashTable<NSWindow*>* windows;     // the ones a click on the Dock's icon brings back
 @property(nonatomic) BOOL reopened;
+@property(nonatomic) BOOL quitAsked;
 @property(nonatomic, copy) void (^prepareToQuit)(void);
 @end
 
@@ -68,10 +69,16 @@
     return NO;
 }
 
-// The menu's Quit, the Dock's, another program's and the log-out's: what has to be saved is saved first, before the
+// The menu's Quit, the Dock's and another program's are the loop's to carry out, in its own order. A log-out, a restart
+// and a shutdown name a reason, and an app that says no stops them: there what has to be saved is saved before the
 // answer, for the app is gone once it is given.
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)app {
     (void)app;
+    NSAppleEventDescriptor* event = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+    if (![event attributeDescriptorForKeyword:kAEQuitReason] && self.prepareToQuit) {
+        self.quitAsked = YES;
+        return NSTerminateCancel;
+    }
     if (self.prepareToQuit) self.prepareToQuit();
     return NSTerminateNow;
 }
@@ -220,12 +227,12 @@ namespace nexus::core::window { namespace {
 constexpr std::uint32_t kPixelBgra32 = 0x42475241u;
 [[maybe_unused]] constexpr std::uint32_t kPixelRgbaHalf = 0x52476841u;  // 'RGhA', kCVPixelFormatType_64RGBAHalf
 
-struct AppleBacking final : public SurfaceBacking { IOSurfaceRef io_surface = nullptr; std::uint64_t imported_token = 0; std::uint32_t width_px = 0, height_px = 0, stride = 0;
+struct AppleBacking final : public SurfaceBacking { IOSurfaceRef io_surface = nullptr; std::string imported_from; std::uint32_t width_px = 0, height_px = 0, stride = 0;
     interface::SurfaceKind kind = interface::SurfaceKind::iosurface; platform::Handle handle; std::uint32_t color_space = 0; std::vector<std::uint8_t> shm_rgba; CGColorSpaceRef cs = nullptr;
     CGContextRef cg_ctx = nullptr; ~AppleBacking() override { release_resources(); } void release_resources() noexcept {
         if (cg_ctx) { CGContextRelease(cg_ctx); cg_ctx = nullptr; }
         if (cs) { CGColorSpaceRelease(cs); cs = nullptr; }
-        if (io_surface) { CFRelease(io_surface); io_surface = nullptr; } imported_token = 0; }
+        if (io_surface) { CFRelease(io_surface); io_surface = nullptr; } imported_from.clear(); }
 };
 
 #if !TARGET_OS_IPHONE
@@ -356,6 +363,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 const bool hotkey_overlay = opts.overlay && opts.global_overlay_hotkey;
                 window_ = hotkey_overlay ? make_overlay_panel(content)
                     : [[NSWindow alloc] initWithContentRect:content styleMask:mask backing:NSBackingStoreBuffered defer:NO];
+                // v1's window opens in the middle of the display; an overlay covers it.
+                if (!opts.overlay) [window_ center];
                 window_.releasedWhenClosed = NO; window_.title = opts.title.empty() ? @"nexus" : [NSString stringWithUTF8String:opts.title.c_str()]; if (opts.overlay && !hotkey_overlay) {
                     window_.level = NSStatusWindowLevel;
                     window_.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary; }
@@ -418,7 +427,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 window_ = nil;
             }
             close_delegate_ = nil;
-            for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first = 0; }
+            for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first.clear(); }
             buttons_ = {};
 #endif
             layer_.contents = nil; layer_ = nil; native_display_ = false; has_presented_ = false; } }
@@ -437,15 +446,17 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 if (!rgba_pixels && ext_fd >= 0) { AppleIoCap cap{};
                     if (::pread(ext_fd, &cap, sizeof(cap), 0) != sizeof(cap) || cap.magic != 0x4F49584Eu || cap.token == 0 || cap.name[47] != '\0')
                         return Status{Code::invalid, 0, "apple surface: invalid NXIO handle"};
-                    if (b->imported_token != cap.token || !b->io_surface || recreate) { IOSurfaceRef found = nullptr;
-                        for (const auto& sl : imported_) if (sl.first == cap.token) { found = sl.second; break; }
+                    // A token is its process's own count, and another window's process counts from the same number.
+                    const std::string from = std::string(cap.name) + ":" + std::to_string(cap.token);
+                    if (b->imported_from != from || !b->io_surface || recreate) { IOSurfaceRef found = nullptr;
+                        for (const auto& sl : imported_) if (sl.first == from) { found = sl.second; break; }
                         if (!found) { if (!(found = import_mach_iosurface(cap))) return Status{Code::os, 0, "IOSurfaceLookupFromMachPort failed"};
                             auto& dst_sl = imported_[import_cursor_++ % imported_.size()];
                             if (dst_sl.second) CFRelease(dst_sl.second);
-                            dst_sl = {cap.token, found}; } if (IOSurfaceGetWidth(found) != desc.width_px || IOSurfaceGetHeight(found) != desc.height_px)
+                            dst_sl = {from, found}; } if (IOSurfaceGetWidth(found) != desc.width_px || IOSurfaceGetHeight(found) != desc.height_px)
                             return Status{Code::invalid, 0, "apple surface: IOSurface dimension mismatch"};
                         if (!holds_format(found, desc.format)) return Status{Code::invalid, 0, "apple surface: the IOSurface is not of the format named"};
-                        b->release_resources(); CFRetain(found); b->io_surface = found; b->imported_token = cap.token;
+                        b->release_resources(); CFRetain(found); b->io_surface = found; b->imported_from = from;
                         b->width_px = desc.width_px; b->height_px = desc.height_px;
                         b->stride = static_cast<std::uint32_t>(IOSurfaceGetBytesPerRow(found)); b->kind = desc.kind; b->color_space = 0; }
                     // Each time, not only for a surface new to the slot: the format is the application's word.
@@ -453,7 +464,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                     if (b->color_space != desc.color_space) { tag_color_space(b->io_surface, desc.color_space); b->color_space = desc.color_space; }
                     b->handle = std::move(native_handle); return Status{}; }
 #endif
-                IOSurfaceRef target = (!recreate && b->io_surface && b->imported_token == 0) ? b->io_surface : nullptr; const bool fresh = (target == nullptr); if (fresh) {
+                IOSurfaceRef target = (!recreate && b->io_surface && b->imported_from.empty()) ? b->io_surface : nullptr; const bool fresh = (target == nullptr); if (fresh) {
                     NSDictionary* props = @{(__bridge NSString*)kIOSurfaceWidth : @(desc.width_px), (__bridge NSString*)kIOSurfaceHeight : @(desc.height_px),
                         (__bridge NSString*)kIOSurfaceBytesPerElement : @4, (__bridge NSString*)kIOSurfaceBytesPerRow : @(row_bytes), (__bridge NSString*)kIOSurfacePixelFormat : @(kPixelBgra32)};
                     target = IOSurfaceCreate((__bridge CFDictionaryRef)props);
@@ -550,6 +561,11 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
     bool take_reopened() override {
         if (!app_delegate_.reopened) return false;
         app_delegate_.reopened = NO;
+        return true;
+    }
+    bool take_quit_asked() override {
+        if (!app_delegate_.quitAsked) return false;
+        app_delegate_.quitAsked = NO;
         return true;
     }
     void on_terminate(std::function<void()> prepare) override {
@@ -807,7 +823,7 @@ private: bool native_display_ = false, has_presented_ = false;
     NexusForegroundPriority* priority_ = nil;
     interface::RescueChord rescue_chord_{};
     bool intercept_rescue_ = true;
-    std::array<std::pair<std::uint64_t, IOSurfaceRef>, 6> imported_{}; std::size_t import_cursor_ = 0;
+    std::array<std::pair<std::string, IOSurfaceRef>, 6> imported_{}; std::size_t import_cursor_ = 0;
     MacButtons buttons_{};
     bool scroll_began_inside_ = false;
     NSWindow* window_ = nil;
