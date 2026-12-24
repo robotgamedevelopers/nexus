@@ -267,6 +267,16 @@ public:
         if (lookup) flying_.erase(account);
         if (verdict == CreditVerdict::Unknown || account.empty()) return changed;
         if (verdict != CreditVerdict::Out || resetAt > kMaxResetAt || arrived(resetAt, nowMs)) resetAt = 0;
+        // Rotation uses only turn evidence. A meter may update the bubble but must neither create
+        // a refusal nor renew its deadline. Keep a turn's own reset separate from the display cache.
+        if (!lookup) {
+            if (verdict == CreditVerdict::Out) {
+                const auto prior = turnLimit(account, nowMs);
+                limits_[account] = Known{verdict, resetAt ? resetAt : prior.resetAt, nowMs};
+            } else {
+                limits_.erase(account);
+            }
+        }
         // The reset time, once known, stays with the Out answer until a newer one gives another (ResetKept).
         const auto was = known_.find(account);
         if (verdict == CreditVerdict::Out && resetAt == 0 && was != known_.end() &&
@@ -320,6 +330,7 @@ public:
     std::vector<SessionId> forget(const std::string& account) {
         std::vector<SessionId> changed;
         known_.erase(account);
+        limits_.erase(account);
         excused_.erase(account);
         for (auto it = watch_.begin(); it != watch_.end();) {
             if (it->second == account) {
@@ -353,10 +364,15 @@ public:
     // Whether `account` is known to be out now, for the server's own choice of account at a limit: out until the reset
     // time it gave, or, with none, for the reuse time.
     bool knownOut(const std::string& account, std::uint64_t nowMs) const {
-        const auto it = known_.find(account);
-        if (it == known_.end() || it->second.verdict != CreditVerdict::Out) return false;
-        if (it->second.resetAt != 0) return !arrived(it->second.resetAt, nowMs);
-        return nowMs < it->second.atMs || nowMs - it->second.atMs < reuseMs_;
+        return turnLimit(account, nowMs).verdict == CreditVerdict::Out;
+    }
+    Known turnLimit(const std::string& account, std::uint64_t nowMs) const {
+        const auto it = limits_.find(account);
+        if (it == limits_.end()) return {};
+        const auto& limit = it->second;
+        const bool expired = limit.resetAt ? arrived(limit.resetAt, nowMs)
+            : nowMs >= limit.atMs && nowMs - limit.atMs >= reuseMs_;
+        return expired ? Known{} : limit;
     }
 
     // As held, for the walk and the tests: nothing here is checked against the time.
@@ -403,6 +419,7 @@ private:
     }
 
     std::uint64_t reuseMs_ = kDefaultReuseMs;
+    std::map<std::string, Known> limits_;               // actual turn refusals, independent of lookup results
     std::map<std::string, Known> known_;                // by account: the answer that stands
     std::map<std::string, std::uint64_t> lookedAt_;     // by account: when its last lookup started
     std::set<std::string> excused_;                     // a reset time arrived since: the next lookup is let through

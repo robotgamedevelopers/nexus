@@ -72,9 +72,9 @@ export function fmtCost(usd: number): string {
 
 function quotaText(minutes: number, model: string, usedPercent: number): string {
     const span = minutes % 1440 === 0 ? `${Math.floor(minutes / 1440)}d` : minutes % 60 === 0 ? `${Math.floor(minutes / 60)}h` : `${minutes}m`;
-    const pct = Math.max(0, Math.min(100, Math.floor(usedPercent + 0.5)));
+    const pct = Math.max(0, Math.floor(usedPercent + 0.5));
     const label = model ? `${span} ${model}` : span;
-    return `${label} ${100 - pct}% left`;
+    return pct > 100 ? `${label} ${pct}% used` : `${label} ${100 - pct}% left`;
 }
 
 /** Render the one-line Meter readout from observed telemetry without inventing absent fields. */

@@ -1057,7 +1057,7 @@ public:
     using NativeService = std::function<std::string(const std::string&)>;
     void registerService(std::string name, NativeService handler) { services_[std::move(name)] = std::move(handler); }
     // Preview the policy's next signed-in subscription, skipping payers already tried on this turn.
-    // `knownOut` gets the accounts passed over because they are known to be out of credits (credit_checks.h).
+    // `knownOut` gets the accounts passed over because a turn reached its usage limit (credit_checks.h).
     std::string nextSubscription(SessionId id, const std::vector<std::string>& exhausted, std::string& reason,
                                  const std::string& provider = {}, std::vector<std::string>* knownOut = nullptr) const;
     // Commit an automatic move. noEligible distinguishes a settled refusal from a failed store write.

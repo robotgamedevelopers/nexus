@@ -25,7 +25,7 @@ def codex_reading(snapshot):
         for key in ("primary", "secondary"):
             row = limits.get(key) or {}
             used = row.get("usedPercent")
-            if type(used) is int and 0 <= used <= 100:
+            if type(used) is int and 0 <= used <= 2147483647:
                 values[row.get("windowDurationMins")] = used
                 at = row.get("resetsAt")
                 if used >= 100 and type(at) is int and 0 < at <= 2**53 and at > resets:

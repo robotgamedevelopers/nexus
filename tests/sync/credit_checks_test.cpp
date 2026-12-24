@@ -197,7 +197,7 @@ void an_out_answer_ends_at_its_reset_time() {
     // At resetAt - 1 s: reused, the bubble at once, no lookup.
     c.switched(1, "a", true, true, reset * 1000 - 1000);
     CHECK(c.shown(1, "a", reset * 1000 - 1000) == (CreditChecks::Shown{"a", reset}) && c.takeAsked().empty());
-    CHECK(c.fresh("a", reset * 1000 - 1) && c.knownOut("a", reset * 1000 - 1));
+    CHECK(c.fresh("a", reset * 1000 - 1) && !c.knownOut("a", reset * 1000 - 1));
     // At resetAt: the bubble is gone without a switch, ticked or not, and the answer stands no more.
     CHECK(!c.shown(1, "a", reset * 1000));
     CHECK(c.tick(reset * 1000) == Ids{1});
@@ -222,7 +222,7 @@ void an_out_answer_ends_at_its_reset_time() {
     plain.switched(1, "a", true, true, kNow);
     plain.takeAsked();
     plain.answered("a", CreditVerdict::Out, 0, kNow + 100, true);
-    CHECK(plain.tick(kNow + 100 + kFive - 1).empty() && plain.knownOut("a", kNow + 100 + kFive - 1));
+    CHECK(plain.tick(kNow + 100 + kFive - 1).empty() && !plain.knownOut("a", kNow + 100 + kFive - 1));
     CHECK(!plain.knownOut("a", kNow + 100 + kFive));
     plain.switched(1, "b", true, false, kNow + 200);
     plain.switched(1, "a", true, true, kNow + kFive - 1);
@@ -359,6 +359,10 @@ void hub_extra_usage_is_not_zero_credit() {
     CHECK(w.credits(1) == Credits{});
     CHECK(!w.hub.friends()[0].leastLeft.has_value());
     CHECK(w.hub.friends()[0].offline.empty());
+    // A scoped overage on another model says nothing about the general allowance.
+    w.hub.usageLooked("two", readUsage("100 -1 20 0 0\nbucket 10080 112 Fable"));
+    CHECK(w.credits(1).out);
+    CHECK(w.hub.friends()[0].leastLeft == 0);
 }
 
 // The person's switch asks for the new account's credits: ready while the lookup runs, ready when it has credits.
@@ -575,8 +579,18 @@ void hub_rotation_skips_accounts_known_out() {
     CHECK(w.hub.apply(act(ActionKind::SetAccount, 2, kAutoAccountTarget)));
     CHECK(w.store.find(2)->info.autoAccount && w.store.find(2)->info.account == "one");
     w.hub.takeUsageAsked();
+    // Even a fresh lookup at the included limit cannot pass over an eligible account.
+    w.hub.usageLooked("two", UsageReading{100, -1, 100, false, kReset});
+    std::string reason;
+    CHECK(w.hub.nextSubscription(2, {}, reason) == "two");
+    w.hub.reportLimit("two", kReset);
+    CHECK(w.hub.nextSubscription(2, {}, reason).empty());
+    w.hub.reportAnswered(1, "two");
+    CHECK(w.hub.nextSubscription(2, {}, reason) == "two");
     // two is known out (ada's turn reached its limit): bea's rotation from one finds no account.
     w.hub.reportLimit("two", kReset + 600);
+    // A later meter update cannot erase the turn's refusal or change its reset time.
+    w.hub.usageLooked("two", UsageReading{10, -1, 10, false, 0});
     w.hub.reportLimit("one", kReset);
     std::string why;
     bool noEligible = false;
@@ -594,6 +608,7 @@ void hub_rotation_skips_accounts_known_out() {
     // With no reset time, an account known out is passed over for the reuse time, then tried again.
     w.hub.reportLimit("one", 0);
     CHECK(!w.hub.rotate(2, &why, {}, &noEligible));
+    w.hub.usageLooked("one", UsageReading{100, -1, 100, false, kReset + 3000});
     w.now += kFive;
     CHECK(w.hub.rotate(2, &why, {}, &noEligible) && w.store.find(2)->info.account == "one");
 }
