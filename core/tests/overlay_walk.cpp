@@ -60,6 +60,9 @@ int main(int argc, char** argv) {
     port.grant = [&] { return rng.below(3) != 0; };
     port.recover = [&] { return rng.below(2) == 0; };
     win::Overlay overlay(port);
+    // Each third seed is a copy of nexus that did not get the hotkey: it is shown by other means.
+    const bool has_hotkey = args.seed % 3 != 0;
+    overlay.set_hotkey(has_hotkey);
     Reached reached;
     std::vector<std::string> records;
 
@@ -117,6 +120,7 @@ int main(int argc, char** argv) {
         overlay.begin_tick(++tick);
         switch (rng.below(20)) {
             case 0: case 1: case 2:
+                if (!has_hotkey) { overlay.present(now); break; }
                 reached.cancelled += overlay.veiled();
                 reached.reversed += overlay.motion().hiding();
                 overlay.hotkey(now);
@@ -169,7 +173,7 @@ int main(int argc, char** argv) {
     }
     // A walk that never did one of these checks too little, and a planted fault must have fired.
     if (args.faulty == "switchkept" && reached.switched == 0) return 1;
-    if (args.faulty.empty() && (reached.reveals == 0 || reached.stale == 0 || reached.fades == 0 || reached.cancelled == 0 ||
+    if (args.faulty.empty() && has_hotkey && (reached.reveals == 0 || reached.stale == 0 || reached.fades == 0 || reached.cancelled == 0 ||
                                 reached.reversed == 0 || reached.refused == 0 || reached.restored == 0 || reached.lost == 0 ||
                                 reached.switched == 0)) {
         std::fprintf(stderr, "overlay_walk: seed %u reached too little: reveals %d, stale frames %d, fades %d, cancelled %d, "
@@ -178,5 +182,5 @@ int main(int argc, char** argv) {
                      reached.switched);
         return 1;
     }
-    return walk::write(args.out, module, records, "") ? 0 : 1;
+    return walk::write(args.out, module, records, motion_trace ? "" : "TraceHasHotkey == " + walk::boolean(has_hotkey)) ? 0 : 1;
 }

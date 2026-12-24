@@ -162,6 +162,23 @@ void a_refused_show_is_hidden_after_the_check() {
     CHECK(w.gone() && w.port.keyboard == Port::Keyboard::prior);
 }
 
+// Another copy of nexus has the hotkey: this one shows itself, gets no keyboard, and must not hide for good.
+void with_no_hotkey_a_refused_show_stays() {
+    World w;
+    w.overlay.set_hotkey(false);
+    w.port.grant = [] { return false; };
+    w.overlay.begin_tick(++w.tick);
+    w.overlay.present(w.now);
+    for (int i = 0; i < 100; ++i) w.frame();
+    CHECK(w.overlay.visible() && !w.overlay.active() && !w.overlay.key_check_pending() && w.port.alpha == 1);
+    // A click gives it the keyboard, and it is an overlay like any other from there.
+    w.port.keyboard = Port::Keyboard::overlay;
+    w.frame();
+    CHECK(w.overlay.visible() && w.overlay.keyed());
+    w.overlay.dismiss(w.now);
+    CHECK(w.gone());
+}
+
 void only_the_hotkey_moves() {
     World w;
     w.overlay.begin_tick(++w.tick);
@@ -263,6 +280,7 @@ int main() {
     escape_hides_at_once_and_gives_the_keyboard_back();
     the_app_switcher_hides_and_gives_nothing_back();
     a_refused_show_is_hidden_after_the_check();
+    with_no_hotkey_a_refused_show_stays();
     only_the_hotkey_moves();
     a_press_during_the_fade_brings_it_back_unbroken();
     it_tells_of_each_show_and_hide_once();

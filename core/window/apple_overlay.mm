@@ -320,6 +320,7 @@ void AppleOverlay::configure(const OverlaySettings& next) {
             settings.hotkey_modifiers = modifiers;
             (void)register_hotkey(code, modifiers);
         }
+        overlay_.set_hotkey(hotkey_ != nullptr);
     }
     if (first || settings.accessory != overlay_.settings().accessory)
         [NSApp setActivationPolicy:settings.accessory ? NSApplicationActivationPolicyAccessory

@@ -90,6 +90,10 @@ public:
     // The app switcher or a listed launcher: noted here, carried out by the next frame.
     void note_switched_away() noexcept { switched_ = true; }
 
+    // Whether a press can bring it back once hidden. Without one a show that got no keyboard stays, since hidden it would
+    // be gone for good (v1.0.80 hid it, and only a relaunch showed it again).
+    void set_hotkey(bool registered) noexcept { hotkey_registered_ = registered; }
+
     // A tick begins; frames asked for from here on answer it or a later one.
     void begin_tick(std::uint64_t tick) noexcept { tick_ = tick; }
     // After the tick's events: the motion's step, the focus, the loss of the keyboard and the key check.
@@ -119,7 +123,7 @@ private:
     ToggleMotion motion_;
     std::optional<double> key_check_at_;
     std::uint64_t tick_ = 0, veiled_at_tick_ = 0;
-    bool switched_ = false;
+    bool switched_ = false, hotkey_registered_ = true;
 };
 
 }  // namespace nexus::core::window

@@ -22,6 +22,8 @@
 (***************************************************************************)
 EXTENDS TLC
 
+CONSTANT HasHotkey   \* FALSE: another program has the hotkey, so no press can bring a hidden overlay back
+
 VARIABLES visible, active, keyed, armed, veiled, fading, prior, last
 
 vars == <<visible, active, keyed, armed, veiled, fading, prior, last>>
@@ -72,9 +74,10 @@ Hide(fades) == HideWith(fades, TRUE)
 
 \* The hotkey (Overlay::hotkey): a press while a show waits for its frame cancels it.
 Hotkey ==
-    LET a == IF veiled \/ (visible /\ active) THEN "Hide" ELSE "Show" IN
-    /\ IF a = "Hide" THEN Hide(TRUE) ELSE Show
-    /\ Did("hotkey", a)
+    /\ HasHotkey
+    /\ LET a == IF veiled \/ (visible /\ active) THEN "Hide" ELSE "Show" IN
+       /\ IF a = "Hide" THEN Hide(TRUE) ELSE Show
+       /\ Did("hotkey", a)
 
 \* A show that is not the hotkey's (Overlay::present).
 Present ==
@@ -97,10 +100,10 @@ Observe ==
           THEN Hide(FALSE) /\ Did("observe", "Hide")
           ELSE keyed' = active /\ UNCHANGED <<visible, active, armed, veiled, fading, prior>> /\ Did("observe", "None")
 
-\* The check fires once per show.
+\* The check fires once per show. With no hotkey a refused show stays: hidden, it would be gone for good.
 KeyCheck ==
     /\ armed
-    /\ IF visible /\ ~active
+    /\ IF visible /\ ~active /\ HasHotkey
           THEN Hide(FALSE) /\ Did("keycheck", "Hide")
           ELSE /\ armed' = FALSE /\ keyed' = (visible /\ active)
                /\ UNCHANGED <<visible, active, veiled, fading, prior>>
@@ -158,7 +161,7 @@ NoKeyWhileHidden == active => visible
 NoKeyWhileVeiled == veiled => visible /\ ~active
 FadingIsHidden == fading => ~visible
 OneKeyboard == ~(active /\ prior)
-UnkeyedIsChecked == visible /\ ~keyed => armed \/ veiled
+UnkeyedIsChecked == HasHotkey /\ visible /\ ~keyed => armed \/ veiled
 SwitchedIsHidden == last.op = "switch" => ~visible
 
 HotkeyShows == [][last'.op = "hotkey" /\ ~(visible /\ active) /\ ~veiled => visible' /\ last'.act = "Show"]_vars
@@ -167,7 +170,8 @@ EscapeHides == [][last'.op = "escape" => ~visible']_vars
 NoHideWhileActive == [][last'.op \in {"observe", "keycheck"} /\ active => visible' = visible]_vars
 NoHideBeforeKey == [][last'.op = "observe" /\ ~keyed => visible' = visible]_vars
 LossHides == [][last'.op = "observe" /\ visible /\ keyed /\ ~active => ~visible']_vars
-RefusedShowHides == [][last'.op = "keycheck" /\ visible /\ ~active => ~visible']_vars
+RefusedShowHides == [][last'.op = "keycheck" /\ visible /\ ~active /\ HasHotkey => ~visible']_vars
+RefusedShowStays == [][last'.op = "keycheck" /\ ~HasHotkey => visible' = visible]_vars
 \* A hide of the overlay that has the keyboard gives it back to the app from before, with no click. Not the switcher's.
 HideReturnsKeyboard == [][last'.act = "Hide" /\ last'.op # "switch" /\ active => prior']_vars
 SwitchKeepsKeyboard == [][last'.op = "switch" => prior' = prior]_vars
@@ -175,5 +179,5 @@ SwitchKeepsKeyboard == [][last'.op = "switch" => prior' = prior]_vars
 HideKeepsOthers == [][last'.act = "Hide" /\ ~active => prior' = prior]_vars
 
 \* The overlay never stands over other apps without the keyboard for good.
-NeverStranded == (visible /\ ~active) ~> (~visible \/ active)
+NeverStranded == (HasHotkey /\ visible /\ ~active) ~> (~visible \/ active)
 =============================================================================
