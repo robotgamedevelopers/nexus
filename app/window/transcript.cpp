@@ -19,10 +19,6 @@ std::uint32_t read_be32(const std::uint8_t* p) noexcept {
            (static_cast<std::uint32_t>(p[2]) << 8) | static_cast<std::uint32_t>(p[3]);
 }
 
-std::uint16_t read_le16(const std::uint8_t* p) noexcept {
-    return static_cast<std::uint16_t>(p[0] | (static_cast<std::uint16_t>(p[1]) << 8));
-}
-
 std::string base64_encode(const std::vector<std::uint8_t>& bytes) {
     static constexpr char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
