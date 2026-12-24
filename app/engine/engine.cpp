@@ -879,7 +879,6 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.project_dir = (root / "work" / ai).string();
         const auto* existing = manager.session(config.session_id);
         if (existing != nullptr) {
-            if (existing->next_account) continue;       // its turn's end takes it there, with that account's settings
             // The person may have put the session on another of the AI's accounts (session_life.cpp): it stays there.
             const auto& links = i < roster.account_lists.size() ? roster.account_lists[i] : roster.accounts;
             const auto chosen = std::find_if(roster.account_records.begin(), roster.account_records.end(),
@@ -896,8 +895,10 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                         (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
                 }
             }
-            if (existing->config.ai_name != ai || existing->config.account != config.account ||
-                existing->config.harness != config.harness) {
+            // One whose turn goes on over this open takes its chosen account at the turn's end.
+            if (existing->config.ai_name != ai ||
+                (!existing->next_account && (existing->config.account != config.account ||
+                                             existing->config.harness != config.harness))) {
                 return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
             }
             // Keep what the session holds (its model, effort and history); complete the launch settings it lacks
@@ -3261,7 +3262,10 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         if (const auto* like = drivers_->session(std::to_string(row.template_id)); like && like->next_account) {
             // Its account is chosen and not taken yet: the new session starts on it.
             const auto& next = *like->next_account;
-            if (config.harness != next.harness) config.model = config.effort = "";
+            if (config.harness != next.harness) {
+                config.model = next.model;
+                config.effort = next.effort;
+            }
             config.account = next.account;
             config.harness = next.harness;
             config.binary = next.binary;

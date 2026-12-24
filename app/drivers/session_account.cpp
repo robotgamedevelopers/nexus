@@ -126,7 +126,12 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         rt.codex_boot_reaping) {
         return Status::ok();
     }
-    if (rt.proc && rt.snap.driver_alive && rt.snap.child_count != 0 && !rt.snap.credits.out()) return Status::ok();
+    if (rt.proc && rt.snap.driver_alive && rt.snap.child_count != 0) {
+        // Out of credits, unless the account pays for more by itself: then nothing on it can go on.
+        const bool out = rt.snap.credits.out() &&
+                         !account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
+        if (!out) return Status::ok();
+    }
     if (rt.proc) {
         const bool agents = rt.snap.child_count != 0;
         stop_for_wall_change(rt);
@@ -169,6 +174,12 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     if (!snap.config.binary.empty()) updater_.use(std::string(harness_name(snap.config.harness)), snap.config.binary);
     log_line("nexus drivers[" + snap.config.session_id + "]: account: " + snap.config.account);
     return persist_session(snap);
+}
+
+Status DriverSessionManager::take_chosen_account(const std::string& session_id) {
+    const auto it = sessions_.find(session_id);
+    return it == sessions_.end() ? Status::not_found("unknown session: " + session_id)
+                                 : apply_next_account(it->second, last_now_ms_);
 }
 
 Status DriverSessionManager::take_back_session(const std::string& session_id) {
@@ -227,9 +238,14 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         for (const auto& text : unsent) said += "\n\u2022 " + text;
         snap.transcript.push_back(Item{Item::Kind::Notice, 0, std::move(said)});
     }
-    // Done again after a crash, the mail may have been handed on already and not opened a turn yet.
+    // Done again after a crash, the mail may have been handed on already and not opened a turn yet. A session that cannot
+    // start now keeps what it was given, and holds up nobody's close.
     const auto hand_on = [&] {
-        return heir == sessions_.end() ? Status::ok() : drain_queue_internal(heir->second, last_now_ms_);
+        if (heir == sessions_.end()) return Status::ok();
+        const Status opened = drain_queue_internal(heir->second, last_now_ms_);
+        if (opened.is_ok() || store_.failed()) return opened;
+        log_line("nexus drivers[" + carry_to + "]: what session " + session_id + " handed on waits: " + opened.message());
+        return Status::ok();
     };
     if (carried == 0) {
         const Status kept = persist_session(snap);
