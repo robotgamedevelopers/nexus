@@ -219,6 +219,9 @@ void good_window(Child& server, const char* what) {
             }
             return shown.find("The AI goes on.") != std::string::npos;
         })) {
+        for (const auto& answer : window.take_command_results()) {
+            shown += (answer.accepted ? "taken " : "refused ") + std::string(answer.payload.begin(), answer.payload.end()) + "\n";
+        }
         for (char& c : shown) if (static_cast<unsigned char>(c) < 32 && c != '\n') c = '.';
         throw std::runtime_error(std::string(what) + ": its AI does not answer; there is\n" + shown);
     }

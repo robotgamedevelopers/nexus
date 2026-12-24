@@ -182,7 +182,7 @@ void spoilt(const char* repo_root) {
             if (done()) return;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        throw std::runtime_error(what);
+        throw std::runtime_error(std::string(what) + "; it had said " + said);
     };
     const auto add = [&](const std::string& machine) {
         said.clear();
