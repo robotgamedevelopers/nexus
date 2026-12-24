@@ -204,7 +204,7 @@ int this_machines_tool() {
     be32(0);
     read.images.push_back({"incoming/x/hostile.png", "image/png", std::move(hostile), 1, 1});
     const auto began = image_fitter_steady_ms();
-    const auto fitted = drivers::fit_prompt_images(std::move(read), scale);
+    const auto fitted = drivers::fit_prompt_images(std::move(read), [](drivers::PromptImage&) { return true; }, scale);
     const auto took = image_fitter_steady_ms() - began;
     CHECK(!fitted.images.empty() && fitted.images[0].width == 2000 && fitted.images[0].height == 1500);
     CHECK(took < 40'000);

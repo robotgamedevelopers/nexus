@@ -1932,7 +1932,7 @@ std::shared_ptr<const PromptImages> HarnessAdapter::images_for(std::string_view 
     // Not read yet: this line is only measured, or the manager reads them first (images_first).
     if (images_first_) return nullptr;
     return std::make_shared<const PromptImages>(
-        fit_prompt_images(read_prompt_images(text, image_scope_.cwd), png_scaler()));
+        fit_prompt_images(read_prompt_images(text, image_scope_.cwd), image_loader(image_scope_.cwd), png_scaler()));
 }
 
 std::string HarnessAdapter::text_with_images(std::string_view text, std::shared_ptr<const PromptImages>& given,

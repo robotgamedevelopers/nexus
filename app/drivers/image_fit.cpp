@@ -139,154 +139,173 @@ bool image_kind_and_extent(const ImageBytes& d, std::string& mime, std::uint32_t
 
 bool names_incoming(std::string_view prompt) { return !incoming_names(prompt).empty(); }
 
+namespace {
+
+struct Named {
+    std::size_t where = 0;  // where the prompt names it
+    std::string folder;     // the 24 hex digits
+    std::string file;
+    std::string relative() const { return "incoming/" + folder + "/" + file; }
+};
+
+// The place in `source` that names this file whole, if one does.
+bool named_at(std::string_view source, const std::vector<std::size_t>& starts, const std::string& relative, std::size_t& where) {
+    for (const std::size_t at : starts) {
+        if (source.substr(at, relative.size()) == relative) {
+            where = at;
+            return true;
+        }
+    }
+    return false;
+}
+
+#if !defined(_WIN32)
+// Opened through no link below the working directory, one folder at a time and never inherited by a child: a prompt can
+// name any number of folders, and this runs beside the loop's own spawns.
+int open_folder(const std::string& root, const std::string& folder) {
+    int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    for (const char* part : {"incoming", folder.c_str()}) {
+        if (fd < 0) break;
+        const int next = ::openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        ::close(fd);
+        fd = next;
+    }
+    return fd;
+}
+
+// Each file in `folder`, until `seen` says no more.
+void list_folder(const std::string& root, const std::string& folder, const std::function<bool(const std::string&)>& seen) {
+    const int fd = open_folder(root, folder);
+    if (fd < 0) return;
+    DIR* dir = ::fdopendir(fd);
+    if (!dir) {
+        ::close(fd);
+        return;
+    }
+    while (const struct dirent* entry = ::readdir(dir)) {
+        if (entry->d_name[0] != '.' && !seen(entry->d_name)) break;
+    }
+    ::closedir(dir);
+}
+
+// A regular file of one name, its first `cap` bytes; false when it is not one or cannot be read whole.
+bool read_named(const std::string& root, const Named& file, std::size_t cap, ImageBytes& bytes, std::uint64_t& size) {
+    const int folder = open_folder(root, file.folder);
+    if (folder < 0) return false;
+    const int fd = ::openat(folder, file.file.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    ::close(folder);
+    if (fd < 0) return false;
+    struct stat st{};
+    bool whole = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1;
+    size = whole ? static_cast<std::uint64_t>(st.st_size) : 0;
+    bytes.clear();
+    std::uint8_t piece[16384];
+    while (whole && bytes.size() < cap) {
+        const ssize_t n = ::read(fd, piece, std::min<std::size_t>(sizeof(piece), cap - bytes.size()));
+        if (n < 0 && errno == EINTR) continue;
+        whole = n >= 0;
+        if (n <= 0) break;
+        bytes.insert(bytes.end(), piece, piece + n);
+    }
+    ::close(fd);
+    return whole;
+}
+#else
+namespace fs = std::filesystem;
+
+void list_folder(const std::string& root, const std::string& folder, const std::function<bool(const std::string&)>& seen) {
+    std::error_code ec;
+    const fs::path incoming = fs::path(root) / "incoming";
+    const fs::path place = incoming / folder;
+    if (fs::is_symlink(incoming, ec) || ec || fs::is_symlink(place, ec) || ec || !fs::is_directory(place, ec) || ec) return;
+    for (fs::directory_iterator it(place, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (!name.empty() && name[0] != '.' && !seen(name)) return;
+    }
+}
+
+bool read_named(const std::string& root, const Named& file, std::size_t cap, ImageBytes& bytes, std::uint64_t& size) {
+    std::error_code ec;
+    const fs::path path = fs::path(root) / "incoming" / file.folder / file.file;
+    if (fs::is_symlink(path, ec) || ec || !fs::is_regular_file(path, ec) || ec) return false;
+    size = fs::file_size(path, ec);
+    if (ec) return false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return false;
+    bytes.clear();
+    char piece[16384];
+    while (bytes.size() < cap && in.good()) {
+        in.read(piece, static_cast<std::streamsize>(std::min<std::size_t>(sizeof(piece), cap - bytes.size())));
+        const std::streamsize n = in.gcount();
+        if (n <= 0) break;
+        bytes.insert(bytes.end(), reinterpret_cast<const std::uint8_t*>(piece), reinterpret_cast<const std::uint8_t*>(piece) + n);
+    }
+    return !in.bad();
+}
+#endif
+
+constexpr const char* kNoTime = "there was no time to read the rest of the files pasted with this prompt";
+
+} // namespace
+
 PromptImages read_prompt_images(std::string_view source, std::string_view cwd, const StopFn& stop) {
     PromptImages out;
     if (cwd.empty()) return out;
     const auto starts = incoming_names(source);
-    if (starts.empty()) return out;
-
-    struct Candidate {
-        std::size_t where = 0;
-        std::string relative;
-        std::string hex_name;
-        std::string file_name;
-    };
-    const auto accept_image_bytes = [&](const std::string& relative, ImageBytes buf, std::uint64_t reported_size) {
+    const std::string root(cwd);
+    const auto time_is_up = [&stop] { return stop && stop(); };
+    bool ended = false;
+    std::vector<Named> named;
+    for (const auto& [folder, places] : starts) {
+        if (ended || (ended = time_is_up())) break;
+        list_folder(root, folder, [&, &folder = folder, &places = places](const std::string& name) {
+            if ((ended = time_is_up())) return false;
+            Named file{0, folder, name};
+            if (named_at(source, places, file.relative(), file.where)) named.push_back(std::move(file));
+            return true;
+        });
+    }
+    std::sort(named.begin(), named.end(), [](const Named& a, const Named& b) {
+        return a.where != b.where ? a.where < b.where : a.relative() < b.relative();
+    });
+    ImageBytes bytes;
+    for (const Named& file : named) {
+        if (ended || (ended = time_is_up())) break;
+        // Past the count a prompt gives, enough to know a picture by. Its bytes are read again when its turn comes
+        // (fit_prompt_images): all of them are never held at once.
+        const std::size_t cap = out.images.size() < kImageCount ? kPasteBytes + 1u : 64u;
+        std::uint64_t size = 0;
+        if (!read_named(root, file, cap, bytes, size)) continue;
         PromptImage image;
+        image.relative = file.relative();
         bool known = false;
-        const bool sized = image_kind_and_extent(buf, image.kind, image.width, image.height, known);
-        if (!known) return;  // a pasted text, or a file of another kind: only its path is given
-        if (buf.size() > kPasteBytes) {
-            out.refused.push_back(relative + " is " + std::to_string(reported_size) + " bytes, past the " +
+        const bool sized = image_kind_and_extent(bytes, image.kind, image.width, image.height, known);
+        if (!known) continue;  // a pasted text, or a file of another kind: only its path is given
+        if (bytes.size() > kPasteBytes) {
+            out.refused.push_back(image.relative + " is " + std::to_string(size) + " bytes, past the " +
                                   std::to_string(kPasteBytes) + " a pasted file may be");
         } else if (out.images.size() >= kImageCount) {
-            out.refused.push_back(relative + " is past the " + std::to_string(kImageCount) + " images one prompt gives");
+            out.refused.push_back(image.relative + " is past the " + std::to_string(kImageCount) + " images one prompt gives");
         } else if (!sized) {
-            out.refused.push_back(relative + " is a damaged " + kind_name(image.kind) + ": no size could be read");
+            out.refused.push_back(image.relative + " is a damaged " + kind_name(image.kind) + ": no size could be read");
         } else {
-            image.relative = relative;
-            image.bytes = std::move(buf);
             out.images.push_back(std::move(image));
         }
-    };
-#if !defined(_WIN32)
-    // Opened through no link below the working directory, one folder at a time and never inherited by a child: a prompt
-    // can name any number of folders, and this runs beside the loop's own spawns.
-    const std::string root(cwd);
-    const auto open_folder = [&root](const std::string& hex_name) {
-        int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        for (const char* part : {"incoming", hex_name.c_str()}) {
-            if (fd < 0) break;
-            const int next = ::openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            ::close(fd);
-            fd = next;
-        }
-        return fd;
-    };
-    std::vector<Candidate> named;
-    for (const auto& [hex_name, positions] : starts) {
-        if (stop && stop()) return out;
-        const int fd = open_folder(hex_name);
-        if (fd < 0) continue;
-        DIR* dp = ::fdopendir(fd);
-        if (!dp) {
-            ::close(fd);
-            continue;
-        }
-        while (const struct dirent* de = ::readdir(dp)) {
-            if (de->d_name[0] == '.') continue;
-            const std::string rel = "incoming/" + hex_name + "/" + de->d_name;
-            for (const std::size_t at : positions) {
-                if (source.substr(at, rel.size()) == rel) {
-                    named.push_back(Candidate{at, rel, hex_name, de->d_name});
-                    break;
-                }
-            }
-        }
-        ::closedir(dp);
     }
-    std::sort(named.begin(), named.end(), [](const Candidate& a, const Candidate& b) {
-        return a.where != b.where ? a.where < b.where : a.relative < b.relative;
-    });
-    for (const auto& c : named) {
-        if (stop && stop()) return out;
-        const int folder = open_folder(c.hex_name);
-        if (folder < 0) continue;
-        const int ffd = ::openat(folder, c.file_name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-        ::close(folder);
-        if (ffd < 0) continue;
-        struct stat st{};
-        if (::fstat(ffd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
-            ::close(ffd);
-            continue;
-        }
-        ImageBytes buf;
-        // Past the count a prompt gives, enough to know a picture by.
-        const std::size_t cap = out.images.size() < kImageCount ? kPasteBytes + 1u : 64u;
-        std::uint8_t tmp[16384];
-        bool whole = true;
-        while (buf.size() < cap) {
-            const ssize_t nr = ::read(ffd, tmp, std::min<std::size_t>(sizeof(tmp), cap - buf.size()));
-            if (nr < 0 && errno == EINTR) continue;
-            whole = nr >= 0;
-            if (nr <= 0) break;
-            buf.insert(buf.end(), tmp, tmp + nr);
-        }
-        ::close(ffd);
-        if (whole) accept_image_bytes(c.relative, std::move(buf), static_cast<std::uint64_t>(st.st_size));
-    }
-#else
-    namespace fs = std::filesystem;
-    std::vector<Candidate> named;
-    std::error_code ec;
-    const fs::path inc_p = fs::path(std::string(cwd)) / "incoming";
-    if (!fs::is_symlink(inc_p, ec) && !ec && fs::is_directory(inc_p, ec) && !ec) {
-        for (const auto& [hex_name, positions] : starts) {
-            const fs::path hex_p = inc_p / hex_name;
-            if (fs::is_symlink(hex_p, ec) || ec || !fs::is_directory(hex_p, ec) || ec) continue;
-            std::vector<std::string> names;
-            for (const auto& entry : fs::directory_iterator(hex_p, ec)) {
-                if (ec) break;
-                const std::string nm = entry.path().filename().string();
-                if (!nm.empty() && nm[0] != '.') names.push_back(nm);
-            }
-            std::sort(names.begin(), names.end());
-            for (const auto& nm : names) {
-                const std::string rel = "incoming/" + hex_name + "/" + nm;
-                for (std::size_t st_pos : positions) {
-                    if (source.substr(st_pos).rfind(rel, 0) == 0) {
-                        named.push_back(Candidate{st_pos, rel, hex_name, nm});
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    std::sort(named.begin(), named.end(), [](const Candidate& a, const Candidate& b) {
-        return a.where != b.where ? a.where < b.where : a.relative < b.relative;
-    });
-    for (const auto& c : named) {
-        const fs::path fp = inc_p / c.hex_name / c.file_name;
-        if (fs::is_symlink(fp, ec) || ec || !fs::is_regular_file(fp, ec) || ec) continue;
-        const std::uintmax_t fsz = fs::file_size(fp, ec);
-        if (ec) continue;
-        std::ifstream in(fp, std::ios::binary);
-        if (!in.is_open()) continue;
-        std::vector<std::uint8_t> buf;
-        const std::size_t cap = kPasteBytes + 1u;
-        char tmp[16384];
-        while (buf.size() < cap && in.good()) {
-            const std::size_t want = std::min<std::size_t>(sizeof(tmp), cap - buf.size());
-            in.read(tmp, static_cast<std::streamsize>(want));
-            const std::streamsize got = in.gcount();
-            if (got <= 0) break;
-            buf.insert(buf.end(), reinterpret_cast<const std::uint8_t*>(tmp),
-                       reinterpret_cast<const std::uint8_t*>(tmp) + got);
-        }
-        accept_image_bytes(c.relative, std::move(buf), static_cast<std::uint64_t>(fsz));
-    }
-#endif
+    if (ended) out.refused.push_back(kNoTime);
     return out;
+}
+
+ImageLoader image_loader(std::string cwd) {
+    return [cwd = std::move(cwd)](PromptImage& image) {
+        constexpr std::size_t folder = sizeof("incoming/") - 1;
+        const Named file{0, image.relative.substr(folder, 24), image.relative.substr(folder + 25)};
+        std::uint64_t size = 0;
+        bool known = false;
+        // Read anew, so looked at anew: the AI may have changed it meanwhile.
+        return read_named(cwd, file, kPasteBytes + 1u, image.bytes, size) && image.bytes.size() <= kPasteBytes &&
+               image_kind_and_extent(image.bytes, image.kind, image.width, image.height, known);
+    };
 }
 
 ImageScaler png_scaler(StopFn stop) {
@@ -343,11 +362,20 @@ std::variant<PromptImage, std::string> fit_image(const PromptImage& image, std::
     return "it could not be made as small as " + std::to_string(budget) + " bytes";
 }
 
-PromptImages fit_prompt_images(PromptImages read, const ImageScaler& scaler, const StopFn& stop) {
+PromptImages fit_prompt_images(PromptImages read, const ImageLoader& load, const ImageScaler& scaler, const StopFn& stop) {
     PromptImages out;
     out.refused = std::move(read.refused);
     const std::size_t budget = std::min(kImageBytes, kPromptImageBytes / std::max<std::size_t>(1, read.images.size()));
-    for (PromptImage& image : read.images) {
+    for (PromptImage& turn : read.images) {
+        PromptImage image = std::move(turn);  // its bytes go when its turn ends, given or refused
+        if (stop && stop()) {
+            out.refused.push_back(image.relative + " could not be given as an image: there was no time to read it");
+            continue;
+        }
+        if (!load(image)) {
+            out.refused.push_back(image.relative + " could not be given as an image: it could not be read again");
+            continue;
+        }
         auto fit = fit_image(image, budget, scaler, stop);
         if (const auto* why = std::get_if<std::string>(&fit)) {
             out.refused.push_back(image.relative + " could not be given as an image: " + *why);
@@ -361,7 +389,6 @@ PromptImages fit_prompt_images(PromptImages read, const ImageScaler& scaler, con
                                  std::to_string(given.height) + " (" + kind_name(given.kind) + ", " +
                                  std::to_string(given.bytes.size()) + " bytes), and the file is the original");
         }
-        image.bytes = ImageBytes{};
         out.images.push_back(std::move(given));
     }
     return out;

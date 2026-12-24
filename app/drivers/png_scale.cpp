@@ -154,8 +154,9 @@ public:
     // single one-bit code or none at all (whose use is then an error) where `may_be_incomplete`.
     bool build(const u8* lengths, std::size_t n, bool may_be_incomplete) {
         counts_.fill(0);
-        for (std::size_t i = 0; i < n; ++i) ++counts_[lengths[i]];
-        counts_[0] = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (lengths[i] != 0) ++counts_[lengths[i]]; // most are 0, and one counter bumped over and over is slow
+        }
         int left = 1;
         unsigned longest = 0;
         for (unsigned len = 1; len <= kMaxBits; ++len) {
@@ -260,7 +261,8 @@ bool read_dynamic_codes(BitReader& in, Decoder& literals, Decoder& distances) {
             repeat += 11;
         }
         if (repeat > total - n) return false;
-        for (; repeat > 0; --repeat) lengths[n++] = value;
+        std::memset(lengths.data() + n, value, repeat);
+        n += repeat;
     }
     if (lengths[kEndOfBlock] == 0) return false;
     return literals.build(lengths.data(), hlit, true) && distances.build(lengths.data() + hlit, hdist, true);
@@ -300,7 +302,8 @@ public:
         Stopped,
     };
 
-    Inflater(const IdatWalk& idat, u64 limit, const Stop& stop) : left_(limit), stop_(stop), buffer_(kBuffer) {
+    Inflater(const IdatWalk& idat, u64 limit, const Stop& stop)
+        : left_(limit), stop_(stop), buffer_(static_cast<std::size_t>(std::min<u64>(limit, kBuffer))) {
         in_.idat = idat;
         unsigned cmf = 0;
         unsigned flags = 0;
@@ -508,7 +511,7 @@ private:
     u64 left_;             // of `limit`, before this piece
     std::size_t cap_ = 0;  // where in the buffer `limit` is, or further than this piece goes
     const Stop& stop_;
-    std::vector<u8> buffer_;
+    std::vector<u8> buffer_; // kBuffer long, or `limit` where that is less: nothing is written past `limit`
     std::size_t pos_ = 0;  // made up to here,
     std::size_t read_ = 0; // and read up to here
     u64 gone_ = 0;         // bytes made that are no longer in the buffer

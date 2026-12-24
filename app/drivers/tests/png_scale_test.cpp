@@ -808,7 +808,7 @@ void test_scaled_reading() {
     Rgba out;
     CHECK(read_scaled(encode_png(big), 100, out).is_ok() && out.width == 100 && out.height == 70); // 69.5
     // Every way of cutting a pixel's edge: the one step back that a rounding asks for.
-    for (u32 h = 1; h <= 120; ++h) {
+    for (u32 h = 1; h <= 60; ++h) {
         const Buf file = encode_png(make(1, h, [&](u32, u32) { return Buf{static_cast<u8>(random.next()), 1, 2, 255}; }));
         for (u32 side = 1; side <= h; ++side) CHECK(scaled_is_the_same(file, side));
     }

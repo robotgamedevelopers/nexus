@@ -1746,7 +1746,8 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
     full_prompt += prompt;
     const std::string line = turn_line(rt, full_prompt, proto::kMaxTurn, proto::kMaxInteger, false, is_peer);
     // Its pictures are not in that line while they are still to be read: they may take all a prompt's may.
-    const std::size_t pictures = image_fitter_ && !rt.images && names_incoming(prompt) ? kPromptImageBytes / 3 * 4 : 0;
+    const bool here = rt.images && prompt.find(rt.images_prompt) != std::string_view::npos;
+    const std::size_t pictures = image_fitter_ && !here && names_incoming(prompt) ? kPromptImageBytes / 3 * 4 : 0;
     return line.size() + pictures <= max_write_line_bytes(rt.snap.config.harness);
 }
 
@@ -2382,7 +2383,9 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
                                              rt.snap.vendor_session_id, text);
             rt.adapter->forget_unsent_steer(probe_id);
         }
-        if (probe.size() > max_write_line_bytes(rt.snap.config.harness)) {
+        // Its pictures are not in the probe: they may take all a prompt's may.
+        const std::size_t pictures = image_fitter_ && names_incoming(text) ? kPromptImageBytes / 3 * 4 : 0;
+        if (probe.size() + pictures > max_write_line_bytes(rt.snap.config.harness)) {
             return Status::refused(std::string(kSteerLineTooLarge));
         }
     }
@@ -2512,7 +2515,9 @@ Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id)
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     // Commit the removal before interrupting. Done can immediately drain the queue.
-    if (!rt.snap.queue.empty() || rt.snap.wake_pending || !rt.snap.held_wake.empty()) {
+    if (!rt.snap.queue.empty() || rt.snap.wake_pending || !rt.snap.held_wake.empty() || !rt.snap.pending_steers.empty()) {
+        auto steers = std::move(rt.snap.pending_steers);
+        rt.snap.pending_steers.clear();
         decltype(rt.snap.queue) saved;
         saved.swap(rt.snap.queue);
         const bool wake = rt.snap.wake_pending;
@@ -2524,6 +2529,7 @@ Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id)
             saved.swap(rt.snap.queue);
             rt.snap.wake_pending = wake;
             rt.snap.held_wake = std::move(held);
+            rt.snap.pending_steers = std::move(steers);
             return status;
         }
     }

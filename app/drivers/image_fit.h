@@ -46,8 +46,12 @@ struct PromptImages {
 
 // Whether the prompt names a file in an incoming folder at all; it reads nothing.
 bool names_incoming(std::string_view prompt);
-// The pictures as they are on disk (at most kPasteBytes each), and those that cannot be read as one.
+// The pictures the prompt names, each with its kind and size and none of its bytes, and those that cannot be read as
+// one (at most kPasteBytes each).
 PromptImages read_prompt_images(std::string_view prompt, std::string_view cwd, const StopFn& stop = {});
+// Reads one picture's bytes, and its kind and size anew; false when it is not one any more.
+using ImageLoader = std::function<bool(PromptImage& image)>;
+ImageLoader image_loader(std::string cwd);
 
 // Makes a picture smaller: its longer side `side` pixels, encoded as `to` (a JPEG at quality 85). Empty: it cannot.
 using ImageScaler =
@@ -58,8 +62,9 @@ ImageScaler png_scaler(StopFn stop = {});
 // The picture within kImageFitSide a side and `budget` bytes, or why it cannot be.
 std::variant<PromptImage, std::string> fit_image(const PromptImage& image, std::size_t budget, const ImageScaler& scaler,
                                                  const StopFn& stop = {});
-// Every picture fitted to its share of kPromptImageBytes. With no scaler, one past a limit is refused.
-PromptImages fit_prompt_images(PromptImages read, const ImageScaler& scaler, const StopFn& stop = {});
+// Every picture loaded, fitted to its share of kPromptImageBytes and let go, one after another. With no scaler, one past
+// a limit is refused.
+PromptImages fit_prompt_images(PromptImages read, const ImageLoader& load, const ImageScaler& scaler, const StopFn& stop = {});
 
 // The prompt as the AI reads it: as typed, then a line for each picture given smaller and each not given. `open_it`: how
 // this harness's AI can look at one it was not given.

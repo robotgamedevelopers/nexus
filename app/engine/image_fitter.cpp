@@ -162,6 +162,7 @@ drivers::DriverSessionManager::ImageFitter make_image_fitter(std::weak_ptr<Async
                 return cancel.load() || image_fitter_steady_ms() >= deadline;
             };
             *result = drivers::fit_prompt_images(drivers::read_prompt_images(job.prompt, job.cwd, stop),
+                                                 drivers::image_loader(job.cwd),
                                                  host_image_scaler(config, deadline, cancel), stop);
             return std::string("read");
         };

@@ -101,15 +101,16 @@ void a_picture_is_made_to_fit() {
 }
 
 void a_prompts_pictures_share_its_bytes() {
+    const ImageLoader held = [](PromptImage&) { return true; };
     PromptImages read;
     for (int i = 0; i < 5; ++i) read.images.push_back(image("image/jpeg", 1000, 1000, 3'500'000));
-    const auto out = fit_prompt_images(read, fake(20, true));
+    const auto out = fit_prompt_images(read, held, fake(20, true));
     std::size_t together = 0;
     for (const auto& im : out.images) together += im.bytes.size();
     CHECK(out.images.size() == 5 && out.refused.empty() && out.scaled.size() == 5 && together <= kPromptImageBytes);
     CHECK(together / 3 * 4 + 100'000 < max_write_line_bytes(Harness::Codex));
     CHECK(out.scaled[0].find("is 1000 x 1000 pixels and 3500000 bytes; it was attached scaled to") != std::string::npos);
-    const auto none = fit_prompt_images(PromptImages{{image("image/png", 9000, 3000)}, {}, {}}, {});
+    const auto none = fit_prompt_images(PromptImages{{image("image/png", 9000, 3000)}, {}, {}}, held, {});
     CHECK(none.images.empty() && none.refused.size() == 1);
     std::printf("  PASS a_prompts_pictures_share_its_bytes\n");
 }
@@ -141,6 +142,14 @@ void what_is_read_and_what_is_refused() {
     CHECK(names_incoming(prompt) && !names_incoming("see incoming/short/x"));
     const auto got = read_prompt_images(prompt, room.path.string());
     CHECK(got.images.size() == 2 && got.images[0].kind == "image/png" && got.images[1].kind == "image/jpeg");
+    // None of its bytes is held until its turn; one changed or gone meanwhile is refused by name.
+    CHECK(got.images[0].bytes.empty());
+    const auto load = image_loader(room.path.string());
+    PromptImage a = got.images[0];
+    CHECK(load(a) && a.bytes == picture("image/png", 10, 10));
+    fs::remove(room.path / "incoming" / kHex / "a.png");
+    const auto given = fit_prompt_images(got, load, {});
+    CHECK(given.images.size() == 1 && given.images[0].kind == "image/jpeg" && given.refused.size() == 2);
     CHECK(got.refused.size() == 1 && got.refused[0].find("c.png is a damaged PNG: no size could be read") != std::string::npos);
     std::string many;
     for (int i = 10; i < 32; ++i) many += room.put(std::to_string(i) + ".png", picture("image/png", 5, 5));
@@ -276,6 +285,11 @@ void any_number_of_folders_takes_one_descriptor() {
     CHECK(got.images.size() == 1);
     int asked = 0;
     CHECK(read_prompt_images(prompt, room.path.string(), [&asked] { return ++asked > 3; }).images.empty() && asked == 4);
+    // Out of time while a folder is listed: said, never only silent.
+    for (int i = 0; i < 50; ++i) (void)room.put("x" + std::to_string(i), ImageBytes{'x'});
+    asked = 0;
+    const auto cut = read_prompt_images(prompt, room.path.string(), [&asked] { return ++asked > 10; });
+    CHECK(asked == 11 && cut.images.empty() && cut.refused.size() == 1);
     std::printf("  PASS any_number_of_folders_takes_one_descriptor\n");
 }
 #endif
