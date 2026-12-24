@@ -2923,7 +2923,12 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     }
 
     // nexus_fleet secrets: each named value in the play's environment; whoever runs it gives its output back with each
-    // as <NAME>.
+    // as <NAME>. A sub-agent's play is handed none, and is told so before the store is read.
+    if (!secret_names.empty() && caller.is_child) {
+        for (auto& kv : secret_env) wipe_secret(kv.second);
+        return immediate(make_refusal(policy_action, bin_name, dec.capability, dec.domain, secret_names,
+                                      std::string(tool_name) + ": a sub-agent's play is handed no secrets"));
+    }
     if (!secret_names.empty()) {
         std::vector<std::pair<std::string, std::string>> handed;
         std::string missing;

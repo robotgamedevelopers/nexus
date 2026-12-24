@@ -3012,7 +3012,8 @@ Status UnifiedServerEngine::open_components(
         // No credential of the server's enters a seat's wall: a helper there runs with the seat's own HOME and files, and
         // those can choose what it starts (nova-fleet looks for programs in ~/.local/bin, git reads ~/.gitconfig). v1
         // ran such a helper on the host; until the broker's own run is in v2, only the admin's seat, which has no wall,
-        // is served.
+        // is served. This holds for the helpers of these tools: the admin AI's sub-agent may still run a command with named
+        // secrets by nexus_secrets exec, as in v1.
         if (!prep.secret_env.empty() && (!caller.is_admin || caller.is_child)) {
             for (auto& [k, v] : prep.secret_env) vault::wipe_memory(v.data(), v.size());
             broker::BrokerInfraResult no;
