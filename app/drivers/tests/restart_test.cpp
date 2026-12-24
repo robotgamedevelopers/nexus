@@ -318,7 +318,8 @@ void test_person_restart_lifts_a_sign_in_hold() {
         CHECK(r.host.spawned_specs().size() == 2);
         CHECK(r.mgr->session("si")->driver_alive);
         CHECK(!r.mgr->session("si")->sign_in_held);
-        CHECK(notice.rfind("Restarting si's driver: it ", 0) == 0);
+        CHECK(notice.rfind("Restarting si's driver: a fresh driver is starting.", 0) == 0);
+        CHECK(r.seen({"si"}, 2001).rfind("Restarting si's driver: it ", 0) == 0);
     }
     std::printf("  PASS test_person_restart_lifts_a_sign_in_hold\n");
 }
