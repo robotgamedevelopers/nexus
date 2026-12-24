@@ -673,6 +673,12 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_import_release_test COMMAND app_engine_import_release_test
                  WORKING_DIRECTORY "${import_release_dir}")
         set_tests_properties(app_engine_import_release_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # Row 6.3 offline only: two imports, work and returns to the same made-up v1.
+        set(rehearsal_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_rehearsal")
+        file(MAKE_DIRECTORY "${rehearsal_dir}")
+        add_test(NAME app_engine_import_rehearsal COMMAND app_engine_import_release_test --rehearsal
+                 WORKING_DIRECTORY "${rehearsal_dir}")
+        set_tests_properties(app_engine_import_rehearsal PROPERTIES LABELS "functional" TIMEOUT 60)
         # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
         add_test(NAME nexus_engine_import_cli
                  COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"
