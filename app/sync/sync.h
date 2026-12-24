@@ -367,7 +367,10 @@ public:
     // The acks themselves (the model's srvLastCmd - drained), and the links dropped at that bound.
     std::size_t held_acks(const std::string& client_id) const;
     std::uint64_t unreported_ack_drops() const;
+    // Times an ask for older entries waited because the link took no more of the changes its page stands on.
     std::uint64_t history_ask_stalls() const;
+    // Frames of sync.state waiting in the outbox, a snapshot's apart: never more than two (send_delta_range).
+    std::size_t stream_frames_waiting() const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
     std::uint64_t sends_deferred() const;
     // Bytes waiting in the outbox now; links dropped because it passed max_outbox_bytes.

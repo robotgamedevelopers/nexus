@@ -803,6 +803,15 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_channel_lines_test COMMAND app_engine_channel_lines_test)
         set_tests_properties(app_engine_channel_lines_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        # A state and single frames larger than the UDP link's send queue, over the link's own Session and SspSyncBridge.
+        add_executable(app_engine_ssp_sync_test tests/engine_ssp_sync_test.cpp)
+        target_link_libraries(app_engine_ssp_sync_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_ssp_sync_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_ssp_sync_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_ssp_sync_test COMMAND app_engine_ssp_sync_test)
+        set_tests_properties(app_engine_ssp_sync_test PROPERTIES LABELS unit TIMEOUT 60)
+
         # The line buffer itself: v1.0.80's 1 MiB line one byte under, at and over, every chunking at a limit of 3, a
         # peer with no newline, and the -32600 answer with the id v1 reads from the head.
         add_executable(engine_line_buffer_test engine/line_buffer_test.cpp)

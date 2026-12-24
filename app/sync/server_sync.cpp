@@ -783,7 +783,8 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         wc.u64(snap_seq);
         wc.u32(idx);
         wc.u32(static_cast<std::uint32_t>(chunks[idx].size()));
-        for (const auto& rec : chunks[idx]) {
+        const std::vector<store::Record> chunk = std::move(chunks[idx]);  // freed as it goes: a state may be large
+        for (const auto& rec : chunk) {
             ++total_recs;
             wc.str(rec.kind);
             wc.str(rec.key);
@@ -931,7 +932,7 @@ Status ServerSync::send_events(ClientSession& client, std::vector<store::WatchEv
                 w.bytes(ev.value);
             }
         }
-        if (w.out().size() + kFrameHeadBytes > kMaxFrameBytes) {
+        if (w.out().size() + wire::kFrameHeadBytes > kMaxFrameBytes) {
             // One transaction of many large records: a batch is one frame, a snapshot is as many as it needs.
             in_snapshot = true;
             return send_snapshot(client);
@@ -1129,6 +1130,14 @@ std::size_t ServerSync::held_acks(const std::string& client_id) const {
     std::lock_guard<std::mutex> g(mu_);
     const auto it = clients_.find(client_id);
     return it == clients_.end() ? 0 : it->second.recent_acks.size() + it->second.spillover_acks.size();
+}
+
+std::size_t ServerSync::stream_frames_waiting() const {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto it = outbox_.find(kChannelState);
+    if (it == outbox_.end()) return 0;
+    return static_cast<std::size_t>(std::count_if(it->second.begin(), it->second.end(),
+                                                  [](const store::Bytes& f) { return !is_snapshot_frame(f); }));
 }
 
 std::uint64_t ServerSync::history_ask_stalls() const {
@@ -1430,17 +1439,15 @@ Status ServerSync::pump_channel(const std::string& ch) {
         if (!hs.is_ok()) return hs;
     }
     for (int iter = 0; iter < 64; ++iter) {
-        // Frames left unread behind a stall stay in fb; never read past one frame's worth.
-        if (fb.size() + sizeof(scratch) > kMaxFrameBytes + 64u) break;
+        // Never more than one frame's worth is held: the rest waits on the link, behind a stall as behind a frame
+        // of the largest size.
+        const std::size_t room = kMaxFrameBytes + 64u - std::min(fb.size(), kMaxFrameBytes + 64u);
+        if (room == 0) break;
         std::size_t got = 0;
-        Status rs = transport_.receive(ch, scratch, sizeof(scratch), got);
+        Status rs = transport_.receive(ch, scratch, std::min(sizeof(scratch), room), got);
         if (!rs.is_ok()) return rs;
         if (got == 0) break;
         fb.insert(fb.end(), scratch, scratch + got);
-        if (fb.size() > kMaxFrameBytes + 64u) {
-            fb.clear();
-            return Status::make(Code::Failed, "rx frame buffer exceeded limit");
-        }
     }
 
     for (;;) {

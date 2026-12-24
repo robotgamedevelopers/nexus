@@ -1,9 +1,10 @@
 // Seeded walk over the real store, ServerSync and WindowSync while a window takes a transcript's newest entries and asks
 // for the older ones, written as a TLA+ trace module for app/sync/models/AppTranscriptHistoryTrace.tla (piece D1).
 //
-//   app_transcript_history_walk SEED STEPS OUT.tla [--faulty-below]
+//   app_transcript_history_walk SEED STEPS OUT.tla [--faulty-below | --faulty-unpaced]
 //
-// --faulty-below records the window as if it had kept an entry before its first: the trace check must refuse it.
+// --faulty-below records the window as if it had kept an entry before its first, --faulty-unpaced as if three frames
+// waited for the link: the trace check must refuse either.
 #include "transcript_log.h"
 
 #include <cstdio>
@@ -44,7 +45,24 @@ std::string tla(const std::vector<unsigned long>& v) {
     return s + ">>";
 }
 
-int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_below) {
+// The link as the server sees it: while narrow it takes nothing (its queue is full).
+class NarrowLink final : public sync_ns::ChannelTransport {
+public:
+    explicit NarrowLink(sync_ns::ChannelTransport& to) : to_(to) {}
+    bool narrow = false;
+    sync_ns::Status send(const std::string& channel, const void* data, std::size_t size) override {
+        if (narrow) return sync_ns::Status::make(sync_ns::Code::Busy, "queue full");
+        return to_.send(channel, data, size);
+    }
+    sync_ns::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& got) override {
+        return to_.receive(channel, data, capacity, got);
+    }
+
+private:
+    sync_ns::ChannelTransport& to_;
+};
+
+int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_below, bool faulty_unpaced) {
     std::mt19937 rng(seed);
     auto below = [&](unsigned n) { return static_cast<unsigned>(rng() % n); };
     store_ns::MemFs fs;
@@ -54,7 +72,10 @@ int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_
     if (!store_ns::Store::open(fs, "history-walk", opts, store).is_ok()) return 1;
     sync_ns::TranscriptLog log;
     sync_ns::MemoryChannelPair pair;
-    sync_ns::ServerSync srv(*store, pair.server_side());
+    NarrowLink link(pair.server_side());
+    sync_ns::ServerSync srv(*store, link);
+    std::uint64_t link_id = 1;
+    srv.set_active_connection(link_id);
     if (!srv.start().is_ok()) return 1;
     sync_ns::WindowOptions wo;
     wo.history_on_request = true;
@@ -86,7 +107,9 @@ int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_
         if (faulty_below && win.history_first(kSid) > 1) held[0] = 1;
         records.push_back(std::string("[op |-> \"") + op + "\", seq |-> " + std::to_string(store->seq()) +
                           ", store |-> " + tla(stored) + ", at |-> " + std::to_string(win.applied_seq()) +
-                          ", first |-> " + std::to_string(win.history_first(kSid)) + ", win |-> " + tla(held) + "]");
+                          ", first |-> " + std::to_string(win.history_first(kSid)) + ", waiting |-> " +
+                          std::to_string(faulty_unpaced ? 3 : srv.stream_frames_waiting()) + ", win |-> " + tla(held) +
+                          "]");
         return true;
     };
     // The first snapshot, its asks still unanswered.
@@ -95,7 +118,7 @@ int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_
 
     auto& entries = in.transcript_entries;
     for (int s = 0; s < steps; ++s) {
-        const unsigned op = faulty_below ? 10u : below(16);
+        const unsigned op = faulty_below || faulty_unpaced ? 10u : below(18);
         const char* name = "take";
         if (op < 4 && entries.size() < kCap) {
             entries.push_back(fresh());
@@ -125,6 +148,8 @@ int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_
                 for (const char* ch : {sync_ns::kChannelState, sync_ns::kChannelCmd, sync_ns::kChannelBlob})
                     pair.drop_channel_queues(ch);
                 pair.set_outage(false);
+                srv.unbind_connection(link_id);
+                srv.set_active_connection(++link_id);
                 win.on_link_reconnected();
                 up = true;
                 name = "back";
@@ -132,7 +157,11 @@ int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_
         } else if (op < 15) {
             if (!store->compact().is_ok()) return 1;
             name = "compact";
+        } else if (op < 17) {
+            link.narrow = !link.narrow;
+            name = "narrow";
         } else if (up) {
+            link.narrow = false;
             for (int i = 0; i < 64; ++i) {
                 if (!win.tick().is_ok() || !srv.tick().is_ok()) return 1;
             }
@@ -150,6 +179,11 @@ int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_
     }
     std::fprintf(f, ">>\n====\n");
     if (std::fclose(f) != 0) return 1;
+    // What the walk is for must have happened in it.
+    if (!faulty_below && !faulty_unpaced && srv.history_ask_stalls() == 0) {
+        std::fprintf(stderr, "no ask waited for the changes before its page: another seed\n");
+        return 3;
+    }
     std::printf("records %zu\n", records.size() - 1);
     return 0;
 }
@@ -158,14 +192,15 @@ int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::fprintf(stderr, "usage: app_transcript_history_walk SEED STEPS OUT.tla [--faulty-below]\n");
+        std::fprintf(stderr, "usage: app_transcript_history_walk SEED STEPS OUT.tla [--faulty-below | --faulty-unpaced]\n");
         return 2;
     }
-    bool faulty_below = false;
+    bool faulty_below = false, faulty_unpaced = false;
     for (int i = 4; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-below") == 0) faulty_below = true;
+        else if (std::strcmp(argv[i], "--faulty-unpaced") == 0) faulty_unpaced = true;
         else return 2;
     }
     return run(static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10)), std::atoi(argv[2]), argv[3],
-               faulty_below);
+               faulty_below, faulty_unpaced);
 }

@@ -18,6 +18,10 @@ set_tests_properties(app_sync_unit PROPERTIES LABELS unit TIMEOUT 60)
 add_test(NAME app_sync_functional COMMAND app_sync_test --functional WORKING_DIRECTORY ${run_dir})
 set_tests_properties(app_sync_functional PROPERTIES LABELS functional TIMEOUT 60)
 
+# More conversation than the server's outbox bound (300 MiB): some 2 GB of memory, so nightly.
+add_test(NAME app_sync_large_state COMMAND app_sync_test --large WORKING_DIRECTORY ${run_dir})
+set_tests_properties(app_sync_large_state PROPERTIES LABELS "functional;nightly" TIMEOUT 600)
+
 add_executable(app_sync_walk sync_walk.cpp)
 target_compile_definitions(app_sync_walk PRIVATE ${test_defs})
 target_link_libraries(app_sync_walk PRIVATE nexus_app_sync)

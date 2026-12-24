@@ -1,6 +1,8 @@
 #include "wire.h"
 #include "session_info.h"
 #include "dashboards.h"
+#include "frame_pieces.h"
+#include "transcript_log.h"
 
 #include <atomic>
 #include <cstdio>
@@ -904,6 +906,40 @@ public:
 private:
     sync_ns::ChannelTransport& to_;
     std::size_t limit_;
+};
+
+// The UDP link as the server sees it: a queue of `limit` bytes a channel, which takes a write whole or not at all, and
+// empties when the test says so. Frames go through FramePieces, as engine's SspSyncBridge sends them.
+class QueueLink final : public sync_ns::ChannelTransport {
+public:
+    QueueLink(sync_ns::ChannelTransport& to, std::size_t limit) : to_(to), limit_(limit) {}
+    sync_ns::Status send(const std::string& channel, const void* data, std::size_t len) override {
+        return pieces_.send(channel, data, len, writer(channel));
+    }
+    sync_ns::Status receive(const std::string& channel, void* data, std::size_t capacity,
+                            std::size_t& out_got) override {
+        (void)pieces_.flush(channel, writer(channel));
+        return to_.receive(channel, data, capacity, out_got);
+    }
+    void deliver() {
+        for (auto& [channel, q] : queued_) {
+            CHECK(to_.send(channel, q.data(), q.size()).is_ok());
+            q.clear();
+        }
+    }
+
+private:
+    auto writer(const std::string& channel) {
+        return [this, &q = queued_[channel]](const std::uint8_t* bytes, std::size_t n) {
+            if (n > limit_ || q.size() > limit_ - n) return false;
+            q.insert(q.end(), bytes, bytes + n);
+            return true;
+        };
+    }
+    sync_ns::ChannelTransport& to_;
+    std::size_t limit_;
+    sync_ns::FramePieces pieces_;
+    std::map<std::string, store_ns::Bytes> queued_;
 };
 
 void test_upload_fits_a_bounded_link() {
@@ -3692,12 +3728,19 @@ void review_r5_refused_state_hellos_keep_outbox_bounded() {
     r.srv->stop();
 }
 
-// Past max_outbox_bytes the server drops the link with the reason, forgets what it held for it,
-// and a window on the next link gets everything.
+// A snapshot is not counted against max_outbox_bytes: a window is never dropped for having much to show. Past the bound
+// in anything else (here blobs the server pushes) the server drops the link with the reason, forgets what it held for
+// it, and a window on the next link gets everything.
 void review_r5_outbox_past_cap_drops_link() {
     r5::StuckReader r("r5-outbox-cap", 64u * 1024u);
     r.hello();
-    const sync_ns::Status st = r.srv->tick();
+    CHECK(r.srv->tick().is_ok());
+    CHECK(r.srv->outbox_bytes() > 200u * 1024u);  // the whole snapshot, past the bound
+    CHECK(r.srv->links_dropped() == 0);
+    r.flaky->refuse_all[sync_ns::kChannelBlob] = true;
+    const sync_ns::Status fits = r.srv->put_blob("b1", bytes_of(std::string(40000, 'b')));
+    CHECK(fits.is_ok() && r.srv->links_dropped() == 0);
+    const sync_ns::Status st = r.srv->put_blob("b2", bytes_of(std::string(40000, 'b')));
     CHECK(st.code == sync_ns::Code::Closed);
     CHECK(st.message.find("max_outbox_bytes=65536") != std::string::npos);
     CHECK(st.message.find("dropping the link") != std::string::npos);
@@ -3705,11 +3748,253 @@ void review_r5_outbox_past_cap_drops_link() {
     CHECK(r.srv->links_dropped() == 1);
     CHECK(r.ch.links_dropped() == 1 && r.ch.last_drop_reason() == st.message);
     r.flaky->refuse_all[sync_ns::kChannelState] = false;
+    r.flaky->refuse_all[sync_ns::kChannelBlob] = false;
     sync_ns::WindowSync win(r.ch.window_side());
     pump(*r.srv, win);
     for (int i = 0; i < 50; ++i) CHECK(win.get("cards", "c" + std::to_string(i)).has_value());
     CHECK(r.srv->links_dropped() == 1);
     r.srv->stop();
+}
+
+// A window whose state is many times what the server may otherwise hold for it, over a link that takes at most 256 KiB
+// at a time: all of it arrives and the link is never dropped. One record is larger than the link's whole queue.
+void test_state_past_the_outbox_bound_is_synced() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "large-state", store_ns::OpenOptions{}, store).is_ok());
+    for (int i = 0; i < 64; ++i) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put("cards", "c" + std::to_string(i), bytes_of(std::string(32768, static_cast<char>('a' + i % 26))));
+        }).is_ok());
+    }
+    const std::string whole(1000003, 'w');
+    CHECK(store->transact([&](store_ns::Transaction& tx) { return tx.put("cards", "whole", bytes_of(whole)); }).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    QueueLink link(ch.server_side(), 256u * 1024u);
+    sync_ns::ServerOptions so;
+    so.max_outbox_bytes = 128u * 1024u;
+    sync_ns::ServerSync srv(*store, link, so);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.tick().is_ok());
+    int rounds = 0;
+    for (; rounds < 200 && win.applied_seq() != store->seq(); ++rounds) {
+        CHECK(srv.tick().is_ok());
+        link.deliver();
+        CHECK(win.tick().is_ok());
+    }
+    CHECK(rounds > 5);  // it did go a queue at a time
+    CHECK(srv.links_dropped() == 0 && srv.snapshots_sent() == 1);
+    CHECK(srv.outbox_bytes() == 0);
+    CHECK(win.list("cards").size() == 65);
+    CHECK(str_of(win.get("cards", "whole")->value) == whole);
+
+    // The same record changed while the window looks on: one batch larger than the queue.
+    const std::string again(1000003, 'v');
+    CHECK(store->transact([&](store_ns::Transaction& tx) { return tx.put("cards", "whole", bytes_of(again)); }).is_ok());
+    for (int i = 0; i < 20 && win.applied_seq() != store->seq(); ++i) {
+        CHECK(srv.tick().is_ok());
+        link.deliver();
+        CHECK(win.tick().is_ok());
+    }
+    CHECK(str_of(win.get("cards", "whole")->value) == again);
+    CHECK(srv.snapshots_sent() == 1);
+    srv.stop();
+}
+
+// A window that stops reading while the store goes on: the server holds one change for it, not all of them, and when
+// it reads again every change comes, in order, with no snapshot. The bound is smaller than what it missed.
+void test_a_slow_window_costs_one_change() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "slow-window", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    FlakyTransport link(ch.server_side());
+    sync_ns::ServerOptions so;
+    so.max_outbox_bytes = 16u * 1024u;
+    sync_ns::ServerSync srv(*store, link, so);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    pump(srv, win);
+    CHECK(win.ready());
+    std::vector<std::uint64_t> seen;
+    win.watch({}, [&](const store_ns::WatchBatch& b) { seen.push_back(b.tx_seq); });
+    link.refuse_all[sync_ns::kChannelState] = true;
+    const std::uint64_t from = store->seq();
+    for (int i = 0; i < 100; ++i) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put("cards", "c" + std::to_string(i % 7), bytes_of(std::to_string(i) + std::string(4096, 'x')));
+        }).is_ok());
+        CHECK(srv.tick().is_ok());
+        CHECK(srv.outbox_bytes() < 5000 && srv.stream_frames_waiting() == 1);
+    }
+    // A handover now keeps the place: the new server goes on from the same change.
+    store_ns::Bytes ho;
+    CHECK(srv.save_handover(ho).is_ok());
+    srv.stop();
+    sync_ns::ServerSync next(*store, link, so);
+    CHECK(next.start().is_ok());
+    CHECK(next.restore_handover(ho).is_ok());
+    link.refuse_all[sync_ns::kChannelState] = false;
+    pump(next, win);
+    CHECK(seen.size() == 100);
+    for (std::size_t i = 0; i < seen.size(); ++i) CHECK(seen[i] == from + 1 + i);
+    CHECK(next.snapshots_sent() == 0 && srv.links_dropped() == 0 && next.links_dropped() == 0);
+    CHECK(win.applied_seq() == store->seq());
+    next.stop();
+}
+
+// An ask for older entries read while the link takes only one of the changes its page stands on: it waits for the rest,
+// through a handover as well, and is answered once.
+void test_an_ask_waits_for_the_changes_before_its_page() {
+    constexpr std::uint64_t kSid = 5;
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "ask-waits", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::TranscriptLog log;
+    sync_ns::SessionProjectionInput in;
+    in.session_id = kSid;
+    in.driver_alive = true;
+    const auto add = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            sync_ns::SyncedTranscriptEntry e;
+            e.turn_id = 1;
+            e.text = "line " + std::to_string(in.transcript_entries.size() + 1);
+            in.transcript_entries.push_back(e);
+        }
+        CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    };
+    add(40);
+    sync_ns::MemoryChannelPair ch;
+    FlakyTransport link(ch.server_side());
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, link);
+    CHECK(srv->start().is_ok());
+    sync_ns::WindowOptions wo;
+    wo.history_on_request = true;
+    sync_ns::WindowSync win(ch.window_side(), wo);
+    pump(*srv, win);
+    CHECK(win.ready() && win.history_first(kSid) > 1);
+
+    win.want_history(kSid);
+    CHECK(win.tick().is_ok());  // asks
+    link.refuse_all[sync_ns::kChannelState] = true;
+    add(1);
+    add(1);
+    add(1);
+    CHECK(srv->tick().is_ok());
+    CHECK(srv->history_ask_stalls() == 1);
+    CHECK(srv->tick().is_ok());
+    CHECK(srv->history_ask_stalls() == 1);  // read once, not again and again
+    CHECK(srv->stream_frames_waiting() == 1);
+    store_ns::Bytes ho;
+    CHECK(srv->save_handover(ho).is_ok());
+    srv->stop();
+    srv = std::make_unique<sync_ns::ServerSync>(*store, link);
+    CHECK(srv->start().is_ok() && srv->restore_handover(ho).is_ok());
+    link.refuse_all[sync_ns::kChannelState] = false;
+    pump(*srv, win);
+    CHECK(win.history_first(kSid) == 1);
+    std::uint64_t open = 0;
+    std::vector<sync_ns::SyncedTranscriptEntry> got;
+    CHECK(sync_ns::read_session_transcript(win, kSid, open, got) && got.size() == 43);
+    for (std::size_t i = 0; i < got.size(); ++i) CHECK(got[i].text == "line " + std::to_string(i + 1));
+    CHECK(srv->snapshots_sent() == 0);
+    srv->stop();
+}
+
+// The size itself (nightly, app_sync_large_state): 300 MiB of conversation, past the default outbox bound of 256 MiB,
+// through a link of 256 KiB to a window that takes whole transcripts; then one transaction of more than a frame holds,
+// which goes as a snapshot; then a window that comes back after missing more than the bound again.
+void test_three_hundred_megabytes() {
+    constexpr std::size_t kRecord = 1u << 20;
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "three-hundred", store_ns::OpenOptions{}, store).is_ok());
+    const auto text = [](int i, char c) { return bytes_of(std::to_string(i) + std::string(kRecord, c)); };
+    const auto fill = [&](char c) {
+        for (int i = 0; i < 300; ++i) {
+            CHECK(store->transact([&](store_ns::Transaction& tx) {
+                return tx.put("conversation", std::to_string(i), text(i, c));
+            }).is_ok());
+        }
+    };
+    fill('a');
+    sync_ns::MemoryChannelPair ch;
+    QueueLink link(ch.server_side(), 256u * 1024u);
+    sync_ns::ServerSync srv(*store, link);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    const auto settle = [&] {
+        CHECK(win.tick().is_ok());
+        for (int i = 0; i < 20000 && win.applied_seq() != store->seq(); ++i) {
+            CHECK(srv.tick().is_ok());
+            link.deliver();
+            CHECK(win.tick().is_ok());
+        }
+        CHECK(win.applied_seq() == store->seq());
+        CHECK(srv.links_dropped() == 0 && srv.outbox_bytes() == 0);
+    };
+    const auto holds = [&](char c) {
+        for (int i = 0; i < 300; ++i) {
+            const auto rec = win.get("conversation", std::to_string(i));
+            if (!rec || rec->value != text(i, c)) return false;
+        }
+        return true;
+    };
+    settle();
+    CHECK(srv.snapshots_sent() == 1 && holds('a'));
+
+    CHECK(store->transact([&](store_ns::Transaction& tx) {
+        for (int i = 0; i < 80; ++i) {
+            const auto st = tx.put("conversation", std::to_string(i), text(i, 'b'));
+            if (!st.is_ok()) return st;
+        }
+        return store_ns::Status::ok();
+    }).is_ok());
+    settle();
+    CHECK(srv.snapshots_sent() == 2);
+    CHECK(win.get("conversation", "79")->value == text(79, 'b') && win.get("conversation", "80")->value == text(80, 'a'));
+
+    fill('c');  // more than the bound, while the window reads nothing
+    settle();
+    CHECK(holds('c'));
+    srv.stop();
+    std::printf("sync large state: 300 MiB synced twice, links dropped 0\n");
+}
+
+// FramePieces alone: a frame past the link's queue goes in pieces, in order, and nothing newer on the channel passes it;
+// a refused first piece leaves the frame with its sender; a new link gets no half frame.
+void test_frame_pieces() {
+    sync_ns::FramePieces pieces;
+    std::string out;
+    std::size_t room = 0;
+    const auto write = [&](const std::uint8_t* p, std::size_t n) {
+        if (n > room) return false;
+        room -= n;
+        out.append(reinterpret_cast<const char*>(p), n);
+        return true;
+    };
+    std::string frame(100000, 'f');
+    for (std::size_t i = 0; i < frame.size(); ++i) frame[i] = static_cast<char>('a' + i / 7 % 26);
+    CHECK(pieces.send("s", frame.data(), frame.size(), write).code == sync_ns::Code::Busy);
+    CHECK(out.empty() && pieces.flush("s", write));  // nothing taken, nothing kept
+    room = 40000;
+    CHECK(pieces.send("s", frame.data(), frame.size(), write).is_ok());
+    CHECK(out.size() == 32768);
+    CHECK(pieces.send("s", "next", 4, write).code == sync_ns::Code::Busy);
+    std::size_t other = 0;
+    CHECK(pieces.send("other", "o", 1, [&](const std::uint8_t*, std::size_t n) { other += n; return true; }).is_ok());
+    CHECK(other == 1);
+    room = 70000;
+    CHECK(pieces.send("s", "next", 4, write).is_ok());
+    CHECK(out == frame + "next");
+    room = 32768;
+    CHECK(pieces.send("s", frame.data(), frame.size(), write).is_ok());
+    pieces.clear();
+    out.clear();
+    room = 100;
+    CHECK(pieces.send("s", "new", 3, write).is_ok());
+    CHECK(out == "new");
 }
 
 // Stop and stay stopped, the grey pip (app/common/stop_rule.h pendingShowsWork; v1 #1295, models/StopGrey.tla): once
@@ -3865,6 +4150,10 @@ int main(int argc, char** argv) {
         std::string a = argv[1];
         if (a == "--unit") do_func = false;
         else if (a == "--functional") do_unit = false;
+        else if (a == "--large") {
+            test_three_hundred_megabytes();
+            return 0;
+        }
     }
     if (do_unit) {
         test_initial_snapshot_chunking_and_live_deltas();
@@ -3922,6 +4211,10 @@ int main(int argc, char** argv) {
         review_r4_wire1_window_steps_through_dedup_only_txs();
         review_r5_refused_state_hellos_keep_outbox_bounded();
         review_r5_outbox_past_cap_drops_link();
+        test_state_past_the_outbox_bound_is_synced();
+        test_a_slow_window_costs_one_change();
+        test_an_ask_waits_for_the_changes_before_its_page();
+        test_frame_pieces();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

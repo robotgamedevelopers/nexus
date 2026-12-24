@@ -805,15 +805,14 @@ Status WindowSync::pump_channel(const std::string& ch) {
     std::uint8_t scratch[kRxScratchBytes];
     auto& buf = rx_frames_[ch];
     for (int iter = 0; iter < 64; ++iter) {
+        // Never more than one frame's worth is held: the rest waits on the link.
+        const std::size_t room = kMaxFrameBytes + 64u - std::min(buf.size(), kMaxFrameBytes + 64u);
+        if (room == 0) break;
         std::size_t got = 0;
-        Status rs = transport_.receive(ch, scratch, sizeof(scratch), got);
+        Status rs = transport_.receive(ch, scratch, std::min(sizeof(scratch), room), got);
         if (!rs.is_ok()) return rs;
         if (got == 0) break;
         buf.insert(buf.end(), scratch, scratch + got);
-        if (buf.size() > kMaxFrameBytes + 64u) {
-            buf.clear();
-            return Status::make(Code::Failed, "window rx buffer exceeded limit");
-        }
     }
 
     for (;;) {

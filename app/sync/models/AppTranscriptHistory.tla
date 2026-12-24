@@ -13,6 +13,12 @@
    transaction up to that moment; the window takes a page only if it still starts where it did when it asked.
    A dropped link loses what was on it; the window comes back at its position and asks again.
 
+   The link takes Room frames. A frame it refuses waits in the server's outbox (send_frame_unlocked), and while one
+   waits the server sends no further transaction and reads no ask or hello (send_delta_range, pump_channel). An ask it
+   has read while there are transactions left to send waits for them, and its page follows the last. So at most two
+   frames wait, however far the window is behind: the last transaction and the page. wire is what the link holds and
+   what waits, in order.
+
    The arithmetic is the code's: positions from 1, first in 1..n+1, a page of before-Page..before-1.
    Cap is 3, Newest and Page are 1.
 
@@ -20,6 +26,7 @@
      Held     the window holds exactly the entries first..n of the store as it was at the window's
               position, and nothing before first
      Bounds   first is never past the entry after the last
+     Paced    no more than two frames wait for the link
    Liveness:
      Whole    once the transcript and the link rest, a window that wants the history has all of it
    Reversed witnesses (witnesses/WAppTranscriptHistory*.cfg), each refused by the property named:
@@ -27,10 +34,12 @@
      keepbelow   the window keeps a put below its first                            Held
      shrinkstays first is left where it was when the transcript became shorter     Bounds
      stalepage   a page is taken wherever the window starts by then                Held
-     lostask     a dropped link leaves the ask waiting for its answer              Whole *)
+     lostask     a dropped link leaves the ask waiting for its answer              Whole
+     unpaced     the transactions are all sent, whether or not the link takes them Paced
+     askdropped  an ask read while transactions are left to send is forgotten      Whole *)
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Cap, Vals, Newest, Page, MaxTx, MaxDrops, MaxSnaps, Bug
+CONSTANTS Cap, Vals, Newest, Page, MaxTx, MaxDrops, MaxSnaps, Room, Bug
 
 Pos == 1..Cap
 None == "-"
@@ -79,8 +88,11 @@ Shorter(n, v) ==
     /\ n < Store.n
     /\ Commit([n |-> n, e |-> [i \in Pos |-> IF i > n THEN None ELSE IF i = 1 THEN v ELSE Store.e[i]]])
 
+Waits == Len(wire) > Room    \* a frame waits in the outbox
+
 Stream ==
     /\ sent < Len(log)
+    /\ ~Waits \/ Bug = "unpaced"
     /\ wire' = Append(wire, Delta(sent + 1))
     /\ sent' = sent + 1
     /\ UNCHANGED <<log, asks, win, drops, snaps>>
@@ -88,6 +100,7 @@ Stream ==
 \* The window is too far behind, or its view changed.
 SendSnapshot ==
     /\ snaps < MaxSnaps
+    /\ ~Waits
     /\ snaps' = snaps + 1
     /\ wire' = Append(wire, Snap)
     /\ sent' = Len(log)
@@ -100,14 +113,21 @@ Ask ==
     /\ win' = [win EXCEPT !.asked = win.first]
     /\ UNCHANGED <<log, sent, wire, drops, snaps>>
 
+\* The ask is at the head of what the server reads. Stream brings the window up to the store; the page goes behind the
+\* last transaction, in the same step as it even if the link refused that one.
 Answer ==
     /\ asks # <<>>
+    /\ sent = Len(log) \/ Bug = "pageahead"
+    /\ Len(wire) <= Room + 1
     /\ asks' = SubSeq(asks, 2, Len(asks))
-    /\ IF Bug = "pageahead"
-       THEN wire' = Append(wire, PageOf(Head(asks))) /\ UNCHANGED sent
-       ELSE /\ wire' = Append(wire \o [i \in 1..(Len(log) - sent) |-> Delta(sent + i)], PageOf(Head(asks)))
-            /\ sent' = Len(log)
-    /\ UNCHANGED <<log, win, drops, snaps>>
+    /\ wire' = Append(wire, PageOf(Head(asks)))
+    /\ UNCHANGED <<log, sent, win, drops, snaps>>
+
+ForgetAsk ==
+    /\ Bug = "askdropped"
+    /\ asks # <<>> /\ sent < Len(log) /\ Waits
+    /\ asks' = SubSeq(asks, 2, Len(asks))
+    /\ UNCHANGED <<log, sent, wire, win, drops, snaps>>
 
 TakeDelta(m) ==
     LET s == log[m.at]
@@ -151,7 +171,7 @@ Next ==
     \/ \E v \in Vals : AddLine(v)
     \/ \E i \in Pos, v \in Vals : Edit(i, v)
     \/ \E n \in 0..Cap, v \in Vals : Shorter(n, v)
-    \/ Stream \/ SendSnapshot \/ Ask \/ Answer \/ Take \/ Drop
+    \/ Stream \/ SendSnapshot \/ Ask \/ Answer \/ ForgetAsk \/ Take \/ Drop
     \/ UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars
@@ -162,6 +182,7 @@ Held ==
     /\ win.n = s.n
     /\ \A i \in Pos : win.e[i] = IF i >= win.first THEN s.e[i] ELSE None
 Bounds == win.first >= 1 /\ win.first <= win.n + 1
+Paced == Len(wire) <= Room + 2
 
 Whole == <>[](win.first = 1 /\ win.e = Store.e)
 =============================================================================

@@ -226,6 +226,10 @@ app_sync_tlc(app_transcript_history_tlc_stalepage AppTranscriptHistory witnesses
              PROPERTY Held)
 app_sync_tlc(app_transcript_history_tlc_lostask AppTranscriptHistory witnesses/WAppTranscriptHistoryLostAsk.cfg liveness
              PROPERTY Whole)
+app_sync_tlc(app_transcript_history_tlc_unpaced AppTranscriptHistory witnesses/WAppTranscriptHistoryUnpaced.cfg invariant
+             PROPERTY Paced)
+app_sync_tlc(app_transcript_history_tlc_askdropped AppTranscriptHistory witnesses/WAppTranscriptHistoryAskDropped.cfg liveness
+             PROPERTY Whole)
 foreach(seed 1 2 3)
     app_sync_tlc(app_transcript_history_trace_${seed} AppTranscriptHistoryTrace AppTranscriptHistoryTrace.cfg pass
                  WALK app_transcript_history_walk DATA AppTranscriptHistoryTraceData SEED ${seed} STEPS 200)
@@ -233,3 +237,6 @@ endforeach()
 app_sync_tlc(app_transcript_history_trace_faulty AppTranscriptHistoryTrace AppTranscriptHistoryTrace.cfg invariant
              PROPERTY Matches NODEADLOCK WALK app_transcript_history_walk DATA AppTranscriptHistoryTraceData SEED 1
              STEPS 3 FAULTY below)
+app_sync_tlc(app_transcript_history_trace_faulty_unpaced AppTranscriptHistoryTrace AppTranscriptHistoryTrace.cfg invariant
+             PROPERTY Matches NODEADLOCK WALK app_transcript_history_walk DATA AppTranscriptHistoryTraceData SEED 1
+             STEPS 3 FAULTY unpaced)
