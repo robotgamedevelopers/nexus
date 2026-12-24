@@ -128,9 +128,11 @@ def kit_theme(layer = {}):
     card = theme.get("message_card", {})
     fonts = _section(layer, "ui_fonts", {"ui": "", "mono": ""})
     shipped = client_config(layer)["ui_style"]
+    # What nothing below sets stays the kit's own dark palette, as v1's does (a scroll bar's line3, the accents); a mode
+    # v1 does not have draws from the theme's.
     palette = {}
     for slot in KIT_PALETTE_SLOTS:
-        value = theme["palette"].get(slot)
+        value = theme["palette"].get(slot) if theme["theme_mode"] != "dark" else None
         if value != None:
             palette[slot] = value
 
@@ -598,3 +600,15 @@ def test_strip_events():
         fail("of two keys on the arrow, the first says how far it steps")
     if event(state, {"kind": "key", "chord": "A", "repeat": False}) != []:
         fail("another view's event is not the strip's")
+
+def test_a_slot_v1_does_not_set_stays_the_kits():
+    palette = kit_theme({})["palette"]
+    for slot in ["line3", "accent", "accentWeak", "bg3"]:
+        if slot in palette:
+            fail(slot + " is Prax's own in v1.0.80 (src/view.cpp windowTheme): " + str(palette[slot]))
+    if palette["line2"] == None or palette["text1"] == None:
+        fail("what windowTheme sets is set")
+    if kit_theme({"ui_palette": {"line3": "#123456"}})["palette"].get("line3") != "#123456":
+        fail("the person's own slot is last")
+    if "line3" not in kit_theme({"theme_mode": "high_contrast"})["palette"]:
+        fail("a mode v1.0.80 has not draws from the theme's palette")

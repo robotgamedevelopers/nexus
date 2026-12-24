@@ -107,6 +107,8 @@ public:
 
     // How often the game has been called, for the tests of cost.
     std::uint64_t frame_calls() const noexcept { return frame_calls_; }
+    // Whether the last frame was the painter's, not the hand-drawn picture alone.
+    bool painted() const noexcept { return painted_; }
     std::uint64_t event_calls() const noexcept { return event_calls_; }
     // The lines written to stderr of what failed: one a cause, however often the window is
     // drawn while it lasts; one that was over (a frame drew) and comes back is said again.
