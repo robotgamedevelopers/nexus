@@ -48,16 +48,22 @@ PrLayoutStyleIndex style_of(PrLayoutTree* tree, const PrLayoutBoxStyle& box) {
     return prLayoutStyleIntern(tree, &style);
 }
 
-// The refusal's words: the code's, or a code with a detail's (its key ends in a space), or those of any other.
+// The refusal's words: its own, whole; or a code with any detail's, whose key ends in a space; or the code's; or those of
+// any other (scripts/views/reply_images.star reply_image_refusal_text, the same rule).
 std::string refusal_words(const ReplyLook::Image& look, const std::string& refusal, const std::string& path) {
     const auto space = refusal.find(' ');
     const std::string code = refusal.substr(0, space);
     const std::string detail = space == std::string::npos ? std::string() : refusal.substr(space + 1);
-    auto found = detail.empty() ? look.refusals.end() : look.refusals.find(code + " ");
+    const auto x = detail.find('x');
+    auto found = look.refusals.find(refusal);
+    if (found == look.refusals.end() && !detail.empty()) found = look.refusals.find(code + " ");
     if (found == look.refusals.end()) found = look.refusals.find(code);
     if (found == look.refusals.end()) found = look.refusals.find("");
     return found == look.refusals.end() ? refusal
-                                        : fill_words(found->second, {{"path", path}, {"detail", detail}});
+                                        : fill_words(found->second, {{"path", path}, {"detail", detail},
+                                                                  {"width", std::string_view(detail).substr(0, x)},
+                                                                  {"height", x == std::string::npos ? std::string_view()
+                                                                                 : std::string_view(detail).substr(x + 1)}});
 }
 
 }  // namespace

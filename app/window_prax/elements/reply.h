@@ -141,6 +141,9 @@ public:
     // The parse the drawing uses, kept for the last 32 texts. Good until the next call.
     const ChatMarkdown& markdown(std::string_view source, bool keep_breaks) { return parses_.get(source, keep_breaks); }
 
+    // Adds a leaf the caller drew itself (a tool line's) to the links event() opens, until the next begin().
+    void link(PrLayoutNode leaf, const std::string& url) { links_.push_back({leaf, url}); }
+
     // A press and a release on one link opens it (v1: src/chat_selection.cpp linkAt), with nothing selected between:
     // the caller says whether something is. `slop` is how far the pointer may move, px. Never takes the event: the
     // press is the selection's too.
