@@ -140,7 +140,8 @@ private:
     }
 
     std::vector<const char*> enabled() const {
-        if (snap().sign_in_held) return {"signedin", "take", snap().queue.empty() ? "signedin" : "peer"};
+        // Another AI's prompt is refused while the login is missing: its sender keeps it (sign_in.cpp).
+        if (snap().sign_in_held) return {"signedin", "take", "signedin"};
         std::vector<const char*> ops = {"take", "take"};
         const bool open = snap().open_turn != 0;
         if (own_) ops.push_back("own-");

@@ -103,8 +103,8 @@ Send == /\ ids < Prompts /\ s.phase # "signin" /\ ids' = ids + 1 /\ mine' = mine
                 [] OTHER -> Drain([up EXCEPT !.q = Append(@, Entry(i, FALSE))], written, asked)
         /\ UNCHANGED <<dropped, killed>>
 
-\* Another AI's prompt (never to a down driver with nothing queued: the bus holds that).
-Peer == /\ ids < Prompts /\ (s.phase \notin {"down", "signin"} \/ s.q # <<>>)
+\* Another AI's prompt (never to a down driver with nothing queued, nor while the login is missing: the bus holds that).
+Peer == /\ ids < Prompts /\ s.phase # "signin" /\ (s.phase # "down" \/ s.q # <<>>)
         /\ ids' = ids + 1
         /\ LET i == ids + 1 IN
            IF s.phase = "idle" /\ ~s.held /\ s.q = <<>>
