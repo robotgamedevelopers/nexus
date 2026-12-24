@@ -1213,6 +1213,25 @@ void test_job_reply_keeps_the_last_byte() {
                   "bench1]\n" + tail);
 }
 
+// The script is v1.0.80's byte for byte: its template read from the v1 tree as data (never compiled). Here, in the
+// unified build, because the app's own legs check out no v1 tree.
+void test_the_script_is_v1s() {
+    std::ifstream in(std::string(NEXUS_REPO_ROOT) + "/drivers/rpc/nexus_rpc/broker_tools.py", std::ios::binary);
+    const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string open = "JOB_SCRIPT_TEMPLATE = r\"\"\"";
+    const std::size_t at = src.find(open);
+    CHECK(at != std::string::npos);
+    if (at == std::string::npos) return;
+    const std::size_t end = src.find("\"\"\"", at + open.size());
+    std::string v1 = src.substr(at + open.size(), end - at - open.size());
+    for (const auto& [k, v] : std::vector<std::pair<std::string, std::string>>{{"@OUT_CAP@", "1073741824"},
+                                                                              {"@DRAIN_SECONDS@", "5"}}) {
+        for (std::size_t p = v1.find(k); p != std::string::npos; p = v1.find(k)) v1.replace(p, k.size(), v);
+    }
+    CHECK(v1 == ssh_job::job_script());
+    CHECK(contains(src, "OUT_CAP = 1 << 30") && contains(src, "DRAIN_SECONDS = 5"));
+}
+
 void test_copy_to_makes_missing_folder() {
     CHECK(copy_remote_folder("d/f.txt") == "d");
     CHECK(copy_remote_folder("~/d/e/f.txt") == "d/e");
@@ -1456,6 +1475,7 @@ int main() {
     test_ssh_run_key_is_callers_only();
     test_ssh_run_key_refusals();
     test_runner_key_rules();
+    test_the_script_is_v1s();
     test_job_words_as_v1();
     test_job_reply_keeps_the_last_byte();
     test_copy_to_makes_missing_folder();

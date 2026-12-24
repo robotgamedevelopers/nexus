@@ -83,8 +83,7 @@ set_tests_properties(app_ui_tool_test PROPERTIES LABELS "unit" TIMEOUT 60)
 # app/models/SshJob.tla (app/models/CMakeLists.txt). The script is POSIX sh, run on the fleet's machines: the two
 # that run it are not built for Windows.
 add_executable(app_broker_ssh_job_test ssh_job_test.cpp)
-target_compile_definitions(app_broker_ssh_job_test PRIVATE ${test_definitions}
-    NEXUS_REPO_ROOT="${PROJECT_SOURCE_DIR}/..")
+target_compile_definitions(app_broker_ssh_job_test PRIVATE ${test_definitions})
 target_link_libraries(app_broker_ssh_job_test PRIVATE nexus_app_broker)
 target_include_directories(app_broker_ssh_job_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_broker_ssh_job_test PRIVATE ${test_warnings})

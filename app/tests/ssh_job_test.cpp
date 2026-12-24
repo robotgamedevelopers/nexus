@@ -6,10 +6,7 @@
 #include "tests/check.h"
 
 #include <cstdio>
-#include <fstream>
-#include <iterator>
 #include <string>
-#include <utility>
 #include <vector>
 
 using namespace nexus::app::broker;
@@ -77,24 +74,6 @@ void test_the_script_carries_its_cap_and_drain() {
     CHECK(has(s, "tail -c 131072 \"$d/out\" 2>/dev/null") && has(s, "\ntail -c 131072 \"$d/out\"\n"));
     CHECK(has(s, "echo \"nexus-job-exit $2 $(cat \"$d/exit\") $(wc -c < \"$d/out\")$(capped)\""));
     CHECK(s.rfind("set -u\n", 0) == 0);
-}
-
-// The script is v1.0.80's byte for byte: its template read from the v1 tree as data (never compiled).
-void test_the_script_is_v1s() {
-    std::ifstream in(std::string(NEXUS_REPO_ROOT) + "/drivers/rpc/nexus_rpc/broker_tools.py", std::ios::binary);
-    const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const std::string open = "JOB_SCRIPT_TEMPLATE = r\"\"\"";
-    const std::size_t at = src.find(open);
-    CHECK(at != std::string::npos);
-    if (at == std::string::npos) return;
-    const std::size_t end = src.find("\"\"\"", at + open.size());
-    std::string v1 = src.substr(at + open.size(), end - at - open.size());
-    for (const auto& [k, v] : std::vector<std::pair<std::string, std::string>>{{"@OUT_CAP@", "1073741824"},
-                                                                              {"@DRAIN_SECONDS@", "5"}}) {
-        for (std::size_t p = v1.find(k); p != std::string::npos; p = v1.find(k)) v1.replace(p, k.size(), v);
-    }
-    CHECK(v1 == job_script());
-    CHECK(has(src, "OUT_CAP = 1 << 30") && has(src, "DRAIN_SECONDS = 5"));
 }
 
 void test_job_ids() {
@@ -289,7 +268,6 @@ void test_timed_out_words() {
 
 int main() {
     test_the_script_carries_its_cap_and_drain();
-    test_the_script_is_v1s();
     test_job_ids();
     test_quoting_is_shlex_and_round_trips();
     test_the_call_is_checked_before_anything_runs();
