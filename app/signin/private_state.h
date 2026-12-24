@@ -69,6 +69,7 @@ enum class PrivateActionKind : std::uint8_t {
     VaultSet = 10,      // `secret` into the entry `name`
 };
 constexpr PrivateActionKind kLastPrivateActionKind = PrivateActionKind::VaultSet;
+constexpr const char* kNoVault = "no-vault";    // an answer: this server opens no vault for a window
 constexpr bool asks_vault(PrivateActionKind kind) { return kind >= PrivateActionKind::VaultNames; }
 
 struct PrivateAction {

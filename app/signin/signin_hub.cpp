@@ -102,6 +102,9 @@ std::string SignInHub::act_sign_in(const std::string& window, const PrivateActio
         case PrivateActionKind::SignInCallback:
             do_sign_ins(signIns_.callback(action.request, window, action.secret));
             return {};
+        case PrivateActionKind::VaultNames:
+        case PrivateActionKind::VaultShow:
+        case PrivateActionKind::VaultSet:
         case PrivateActionKind::SecretAnswer:
         case PrivateActionKind::SecretCancel:
             break;

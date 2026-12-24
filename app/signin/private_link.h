@@ -55,7 +55,6 @@ namespace nexus::app::signin {
 
 inline constexpr const char* kPrivateChannel = "sync.private";
 constexpr const char* kTooLarge = "too-large";
-constexpr const char* kNoVault = "no-vault";    // this server opens no vault for a window
 constexpr const char* kLinkLost = "link-lost";  // an action's answer when its link ended before the server's
 
 enum class PrivateFrame : std::uint8_t { Hello = 1, Open = 2, Key = 3, Keyed = 4, Action = 5, State = 6, Answer = 7 };
