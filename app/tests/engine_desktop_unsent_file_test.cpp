@@ -6,6 +6,7 @@
 #include "desktop_test_harness.h"
 
 #include "app/engine/composer_checkpoint.h"
+#include "app/sync/session_action.h"
 
 #include <algorithm>
 #include <cstdint>
