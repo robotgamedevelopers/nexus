@@ -618,7 +618,7 @@ void each_session_keeps_its_place() {
     // Hide mode is changed on every tab: a view scrolled up is held by its entry though its tab was not the one in front.
     r.add(Kind::Ai, "the last");
     auto& entries = r.facts.sessions[7];
-    for (std::size_t i = 0; i < 20; ++i) {
+    for (std::size_t i = 0; i < 60; ++i) {
         Entry bus;
         bus.entry_seq = entries[2 * i].entry_seq + 5;
         bus.kind = Kind::Bus;
