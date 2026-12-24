@@ -70,6 +70,9 @@ std::optional<std::string> script_in_words(const std::vector<std::string>& words
  *  among those words. */
 std::optional<std::string> env_split_line(const std::vector<std::string>& words, size_t upto);
 
+/** The words without their redirections and those's targets (`2>/dev/null`, `> f`, `&>f`). */
+std::vector<std::string> without_redirections(const std::vector<std::string>& words);
+
 /** The words as a line that reads back as them. */
 std::string quoted_line(const std::vector<std::string>& words, size_t from);
 

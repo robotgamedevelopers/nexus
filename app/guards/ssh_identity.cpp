@@ -793,7 +793,7 @@ MaybeFrames line_refusal(const std::string& line, Shell& sh, const Ctx& ctx) {
         } else if (name == "rsync") {
             why = rsync_refusal(e.argv, env, sh, ctx);
         } else if (name == "git") {
-            why = git_refusal(e.argv, env, sh, ctx);
+            why = git_refusal(without_redirections(e.argv), env, sh, ctx);
         }
         if (why) return refusal(e.argv, std::move(*why));
     }

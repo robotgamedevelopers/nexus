@@ -586,6 +586,17 @@ void test_landing_reader_cases() {
     CHECK(judge("K='" + key + "'; bash <<'EOF'\nssh $K root@h\nEOF").kind == Kind::ssh_identity);
     CHECK(judge("K='" + key + "'; bash <<EOF\nssh $K root@h\nEOF").kind == Kind::allow);
     CHECK(judge("cat <<'EOF' | bash\nK='" + key + "'\nssh $K root@h\nEOF").kind == Kind::allow);
+    // A redirection is no operand, pattern or pid, however it is joined to one.
+    for (const char* line : {"git push &>/dev/null", "git push >/dev/null", "git push > /dev/null 2>&1", "git push 2>/dev/null",
+                             "git push>/dev/null"}) {
+        CHECK_DETAIL(judge(line).kind == Kind::ssh_identity, line);
+    }
+    for (const char* line : {"pkill -f codex&>/dev/null", "pkill -f codex>/dev/null", "kill 90&>/dev/null", "kill 90 >/dev/null",
+                             "kill -9 90 2>/dev/null", "cat <<'EOF' |& bash\npkill -f codex\nEOF"}) {
+        CHECK_DETAIL(judge(line).kind == Kind::kill, line);
+    }
+    CHECK(judge("git status >/dev/null 2>&1").kind == Kind::allow);
+    CHECK(judge("echo a>b; [ 1 -lt 2 ] && echo $((3>2))").kind == Kind::allow);
     // However it is nested, a line costs a bounded amount of reading, and one past it is refused.
     std::string chain;
     for (int i = 0; i < 250; ++i) chain += "env -S x ";

@@ -433,6 +433,13 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
                    (c == '&' && i + 1 < line.size() && line[i + 1] == '>')) {
             // 2>&1, <&3, >|f and &>f: part of the redirection, and no end of the command. An escaped or quoted > is a
             // word's own.
+            if (c == '&' && i + 1 < line.size() && line[i + 1] == '>' && line[i - (i > 0 ? 1 : 0)] != '>') flush();
+            word += c;
+            in_word = true;
+        } else if ((c == '>' || c == '<') && in_word && word != "&" && word.back() != '>' && word.back() != '<' &&
+                   word.front() != '{' && !std::all_of(word.begin(), word.end(), [](char d) { return d >= '0' && d <= '9'; })) {
+            // A redirection starts a word of its own (codex>/dev/null), but for the descriptor before it.
+            flush();
             word += c;
             in_word = true;
         } else if (c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '\n') {
@@ -449,6 +456,7 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
             end();
             const bool doubled = i + 1 < line.size() && line[i + 1] == c;
             if (c == '|' && !doubled) {
+                if (i + 1 < line.size() && line[i + 1] == '&') ++i;  // |&, one pipe
                 ++pipes;
             } else if (c != '(' && c != ')') {
                 if (c == '|') ++i;  // ||
@@ -736,6 +744,16 @@ std::vector<size_t> command_starts(const std::vector<std::string>& words) {
         if (todo.size() > 256) throw std::length_error("prefix options");
         const size_t at = start_from(words, next.first, next.second, nullptr, nullptr, &todo);
         if (at < words.size() && std::find(out.begin(), out.end(), at) == out.end()) out.push_back(at);
+    }
+    return out;
+}
+
+std::vector<std::string> without_redirections(const std::vector<std::string>& words) {
+    std::vector<std::string> out;
+    for (size_t i = 0; i < words.size(); ++i) {
+        bool alone = false;
+        if (!is_redirection(words[i], alone)) out.push_back(words[i]);
+        else if (alone) ++i;
     }
     return out;
 }
