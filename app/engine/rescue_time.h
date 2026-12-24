@@ -9,6 +9,7 @@ namespace nexus::app::engine {
 // the machine sleeps, so a sleep must spend none of its budget: with this clock
 // it does not, and no notice of a sleep or a wake is needed (one may never come).
 // The desktop's main defines now(). Tests pass times and never read it.
+// Core's own limit on one message (interface.h io_timeout_ms) still counts sleep.
 struct AwakeClock {
     using duration = std::chrono::nanoseconds;
     using rep = duration::rep;

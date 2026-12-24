@@ -37,9 +37,11 @@ int unit() {
     timers.surfaced(now);
     timers.failed(now);
     CHECK(!timers.retry_due(now + 29999ms) && timers.retry_due(now + 30s));
-    // One that settled does.
+    // One that settled does, counted from its first surface and not from its last.
     timers.surfaced(now);
-    now += 30s;
+    now += 15s;
+    timers.surfaced(now);
+    now += 15s;
     timers.failed(now);
     CHECK(!timers.retry_due(now + 999ms) && timers.retry_due(now + 1s));
     return 0;
