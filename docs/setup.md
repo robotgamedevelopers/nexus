@@ -213,7 +213,7 @@ On a desktop, the window's libraries too (Wayland, the keyboard, fonts, and a Vu
 already has):
 
 ```sh
-sudo apt install pkg-config libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libdecor-0-plugin-1-gtk libfontconfig-dev mesa-vulkan-drivers
+sudo apt install pkg-config libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libdecor-0-plugin-1-gtk libfontconfig-dev mesa-vulkan-drivers xdg-utils
 ```
 
 Everything else goes in your home, with no root: Rust, Go (1.26 or newer), Node (20.19 or newer) and uv. On arm64,
@@ -259,6 +259,8 @@ as the server's login item. On a desktop it also:
 
 - writes and enables the window's login item, `nexus-window.service`, which starts nexus hidden in each Wayland session,
   and now if the person is logged in;
+- links the window as `~/.local/bin/nexus`, beside `nexus-server`, so `nexus` in a terminal of the session starts it
+  (run anywhere else, over ssh or on a machine with no desktop, it says there is no Wayland session and exits 1);
 - binds the hotkey. No Wayland program can take a key by itself, so the desktop's own shortcut runs
   `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
   "switch windows of an application", which keeps Super-\`; it also takes Alt-Escape, nexus's stop key, from GNOME's
