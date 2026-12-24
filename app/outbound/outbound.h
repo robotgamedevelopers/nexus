@@ -66,6 +66,29 @@ inline constexpr std::uint64_t kDefaultTimeoutMs = 25000;
 // v1's Bluesky bound on one answer (bsky_call.cpp MAX_BYTES = 262144); Discord's is 1 MiB (discord_call.cpp MAX_RESP).
 inline constexpr std::size_t kDefaultMaxResponseBytes = 262144;
 
+enum class Io : std::uint8_t { ok, closed, timed_out, cancelled, failed };
+
+struct IoResult {
+    Io io = Io::failed;
+    std::size_t bytes = 0;
+    std::string error;
+};
+
+// The connection before its TLS handshake, for a protocol's plain words ahead of it (SMTP's STARTTLS on port 587).
+// Nothing secret is ever written to it.
+class PlainStream {
+public:
+    virtual ~PlainStream() = default;
+    virtual IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t deadline_ms,
+                           const std::atomic<bool>& cancel) = 0;
+    virtual IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t deadline_ms,
+                          const std::atomic<bool>& cancel) = 0;
+};
+
+// Run by the backend on the plain connection before the handshake; false (with why) ends the connection.
+using BeforeTls = std::function<bool(PlainStream& plain, std::uint64_t deadline_ms, const std::atomic<bool>& cancel,
+                                     std::string& why)>;
+
 // What a backend dials: the host, the groups and suites to offer, and when to give up.
 struct TlsDial {
     std::string host;
@@ -74,14 +97,7 @@ struct TlsDial {
     std::vector<std::string> ciphers;
     std::uint64_t deadline_ms = 0;  // on the client's clock
     const std::atomic<bool>* cancel = nullptr;
-};
-
-enum class Io : std::uint8_t { ok, closed, timed_out, cancelled, failed };
-
-struct IoResult {
-    Io io = Io::failed;
-    std::size_t bytes = 0;
-    std::string error;
+    BeforeTls before_tls;  // empty: TLS from the first byte
 };
 
 // One TLS connection, handshake done.
@@ -99,14 +115,17 @@ public:
                           const std::atomic<bool>& cancel) = 0;
 };
 
-// A TLS library: connects, completes the handshake offering only `dial.groups` and `dial.ciphers`, and verifies the
-// peer's chain against the system's roots.
+// A TLS library: connects, runs `dial.before_tls` on the plain connection if there is one, completes the handshake
+// offering only `dial.groups` and `dial.ciphers`, and verifies the peer's chain against the system's roots.
 class TlsBackend {
 public:
     virtual ~TlsBackend() = default;
     virtual const char* name() const = 0;
     // Null, with why, when it cannot connect or the handshake fails.
     virtual std::unique_ptr<TlsStream> connect(const TlsDial& dial, std::string& why) = 0;
+    // A connection without TLS, as v1's mail client made toward a local bridge (tls=false). The client asks for one
+    // only toward the loopback address (127.0.0.1 or ::1) and refuses every other host itself.
+    virtual std::unique_ptr<TlsStream> connect_plain(const TlsDial& dial, std::string& why) = 0;
 };
 
 // The TLS library this build links, or null (with why) when it links none.

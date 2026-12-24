@@ -10,7 +10,15 @@ option(NEXUS_OUTBOUND_MODELS "Register the OutboundCall TLA+ model, its witnesse
 
 add_library(nexus_app_outbound STATIC
     outbound.h
+    connection.h
+    connection.cpp
     https_client.cpp
+    cram_md5.h
+    cram_md5.cpp
+    mail.h
+    mail_session.cpp
+    mime.h
+    mime.cpp
     transport.cpp
     vault_secrets.cpp
     no_tls_backend.cpp)
