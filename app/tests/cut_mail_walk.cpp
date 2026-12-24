@@ -189,7 +189,11 @@ int main(int argc, char** argv) {
                 const auto at = p.find(body(i));
                 if (at == std::string::npos) continue;
                 ++n;
-                said = p.compare(at + body(i).size(), 13, "\n\n(From nexus") == 0;
+                // Behind this message and before the next one's own text.
+                const auto note = p.find("(From nexus: this message is given to you again", at);
+                std::size_t next = std::string::npos;
+                for (std::size_t j = 0; j < kMsgs; ++j) next = std::min(next, j == i ? next : p.find(body(j), at));
+                said = note != std::string::npos && note < next;
             }
             stages += std::string(i ? ", " : "") + "\"" + stage + "\"";
             writes += (i ? ", " : "") + std::to_string(n);
