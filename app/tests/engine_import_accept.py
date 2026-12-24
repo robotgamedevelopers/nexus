@@ -540,7 +540,7 @@ def main():
             elif native and applied.get(b"nexus:held:" + at) and not applied.get(b"nexus:mail:" + at):
                 left = applied.get(b"nexus:merge-moved:" + at, 0) % 2 or applied.get(b"nexus:merge-mail-back:" + at)
                 became = "elsewhere" if left else "held"
-            elif native and s.ai in gone and s.driver.turn and mid in s.driver.mail and applied.get(b"nexus:mail:" + at):
+            elif native and s.ai in gone and not s.info.closed and s.driver.turn and mid in s.driver.mail and applied.get(b"nexus:mail:" + at):
                 became = "returned"
             if became == "delivered" and any(w.startswith(prompt) for w in kept_back(sid, sessions[sid])):
                 became = "held"

@@ -73,7 +73,7 @@ public:
         V1Source* client = v1.client();
         if (client == nullptr) {
             notices_.push_back("v1's window directory was not given (--client), so unsent text, the order of the tabs, the "
-                               "selected tab and the text size are not carried");
+                               "selected tab, the text size and the /quiet choices are not carried");
             return Status::Ok();
         }
         V1StoreState store;
