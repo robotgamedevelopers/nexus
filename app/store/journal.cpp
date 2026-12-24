@@ -231,6 +231,76 @@ Status Journal::fail_unsynced(Status cause) {
     return cause;
 }
 
+Status Journal::check_snapshot(Fs& fs, const std::string& dir, std::uint16_t reader_major, bool accept_bad_major,
+                               Recovery& out) {
+    std::unique_ptr<ReadFile> file;
+    Status rs = fs.open_read(dir + "/snapshot", file);
+    if (!rs.is_ok()) {
+        return rs;
+    }
+    const std::uint64_t file_bytes = file->size();
+    std::array<std::uint8_t, kSnapshot3HeaderBytes> head{};
+    std::size_t head_got = 0;
+    Status rh = read_exact(*file, 0, head.data(), head.size(), head_got);
+    if (!rh.is_ok()) {
+        return rh;
+    }
+    SnapshotHeader sh;
+    bool truncated = false;
+    if (!decode_snapshot_header(ByteSpan(head.data(), head_got), sh, truncated)) {
+        if (sh.newer_format) {
+            return Status::refused("snapshot in " + dir + " was written by a newer build (format SNA" +
+                                   std::string(1, sh.format_letter) +
+                                   "); roll forward to a build that reads it, and do not restore an old backup");
+        }
+        if (truncated) {
+            return Status::failed("journal " + dir + ": corrupt snapshot (header truncated at " +
+                                  std::to_string(head_got) + " bytes); restore snapshot from backup");
+        }
+        return Status::failed("journal " + dir + ": corrupt snapshot header or CRC mismatch; restore from backup");
+    }
+    if (sh.min_reader_major > reader_major && !accept_bad_major) {
+        return Status::refused("snapshot in " + dir + " requires reader major " +
+                               std::to_string(sh.min_reader_major) + ", build supports major " +
+                               std::to_string(reader_major));
+    }
+    if (sh.payload_bytes > file_bytes || file_bytes - sh.payload_bytes != sh.header_bytes) {
+        return Status::failed("journal " + dir + ": corrupt snapshot size (expected " +
+                              std::to_string(sh.header_bytes + sh.payload_bytes) + " bytes, got " +
+                              std::to_string(file_bytes) + "); restore from backup");
+    }
+    std::uint32_t crc = 0;
+    {
+        Bytes piece(static_cast<std::size_t>(std::min<std::uint64_t>(kSnapshotPieceBytes, sh.payload_bytes)));
+        for (std::uint64_t at = 0; at < sh.payload_bytes;) {
+            const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(piece.size(), sh.payload_bytes - at));
+            std::size_t got = 0;
+            Status rp = read_exact(*file, sh.header_bytes + at, piece.data(), want, got);
+            if (!rp.is_ok()) {
+                return rp;
+            }
+            if (got != want) {
+                return Status::failed("journal " + dir + ": corrupt snapshot size (expected " +
+                                      std::to_string(sh.header_bytes + sh.payload_bytes) + " bytes, got " +
+                                      std::to_string(sh.header_bytes + at + got) + "); restore from backup");
+            }
+            crc = crc32c(ByteSpan(piece.data(), got), crc);
+            at += got;
+        }
+    }
+    if (crc != sh.payload_crc) {
+        return Status::failed("journal " + dir + ": corrupt snapshot payload CRC mismatch; restore from backup");
+    }
+    out.snapshot_seq = sh.seq;
+    out.snapshot_min_reader_major = sh.min_reader_major;
+    out.snapshot_payload_offset = sh.header_bytes;
+    out.snapshot_payload_bytes = sh.payload_bytes;
+    out.snapshot_payload_crc = sh.payload_crc;
+    out.snapshot_wide = sh.sna3;
+    out.snapshot_file = std::move(file);
+    return Status::ok();
+}
+
 Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) {
     out = Recovery{};
     log_.reset();
@@ -267,71 +337,10 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     // 1. Verify the durable snapshot if present: its header, its size, and its payload's CRC, a piece at a time. Store
     //    reads the payload from out.snapshot_file afterwards, again a piece at a time.
     if (has_name(names, "snapshot")) {
-        std::unique_ptr<ReadFile> file;
-        Status rs = fs_.open_read(path("snapshot"), file);
-        if (!rs.is_ok()) {
-            return rs;
+        Status cs = check_snapshot(fs_, dir_, reader_major, fault_ == Fault::AcceptBadMajor, out);
+        if (!cs.is_ok()) {
+            return cs;
         }
-        const std::uint64_t file_bytes = file->size();
-        std::array<std::uint8_t, kSnapshot3HeaderBytes> head{};
-        std::size_t head_got = 0;
-        Status rh = read_exact(*file, 0, head.data(), head.size(), head_got);
-        if (!rh.is_ok()) {
-            return rh;
-        }
-        SnapshotHeader sh;
-        bool truncated = false;
-        if (!decode_snapshot_header(ByteSpan(head.data(), head_got), sh, truncated)) {
-            if (sh.newer_format) {
-                return Status::refused("snapshot in " + dir_ + " was written by a newer build (format SNA" +
-                                       std::string(1, sh.format_letter) +
-                                       "); roll forward to a build that reads it, and do not restore an old backup");
-            }
-            if (truncated) {
-                return Status::failed("journal " + dir_ + ": corrupt snapshot (header truncated at " +
-                                      std::to_string(head_got) + " bytes); restore snapshot from backup");
-            }
-            return Status::failed("journal " + dir_ + ": corrupt snapshot header or CRC mismatch; restore from backup");
-        }
-        if (sh.min_reader_major > reader_major && fault_ != Fault::AcceptBadMajor) {
-            return Status::refused("snapshot in " + dir_ + " requires reader major " +
-                                   std::to_string(sh.min_reader_major) + ", build supports major " +
-                                   std::to_string(reader_major));
-        }
-        if (sh.payload_bytes > file_bytes || file_bytes - sh.payload_bytes != sh.header_bytes) {
-            return Status::failed("journal " + dir_ + ": corrupt snapshot size (expected " +
-                                  std::to_string(sh.header_bytes + sh.payload_bytes) + " bytes, got " +
-                                  std::to_string(file_bytes) + "); restore from backup");
-        }
-        std::uint32_t crc = 0;
-        {
-            Bytes piece(static_cast<std::size_t>(std::min<std::uint64_t>(kSnapshotPieceBytes, sh.payload_bytes)));
-            for (std::uint64_t at = 0; at < sh.payload_bytes;) {
-                const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(piece.size(), sh.payload_bytes - at));
-                std::size_t got = 0;
-                Status rp = read_exact(*file, sh.header_bytes + at, piece.data(), want, got);
-                if (!rp.is_ok()) {
-                    return rp;
-                }
-                if (got != want) {
-                    return Status::failed("journal " + dir_ + ": corrupt snapshot size (expected " +
-                                          std::to_string(sh.header_bytes + sh.payload_bytes) + " bytes, got " +
-                                          std::to_string(sh.header_bytes + at + got) + "); restore from backup");
-                }
-                crc = crc32c(ByteSpan(piece.data(), got), crc);
-                at += got;
-            }
-        }
-        if (crc != sh.payload_crc) {
-            return Status::failed("journal " + dir_ + ": corrupt snapshot payload CRC mismatch; restore from backup");
-        }
-        out.snapshot_seq = sh.seq;
-        out.snapshot_min_reader_major = sh.min_reader_major;
-        out.snapshot_payload_offset = sh.header_bytes;
-        out.snapshot_payload_bytes = sh.payload_bytes;
-        out.snapshot_payload_crc = sh.payload_crc;
-        out.snapshot_wide = sh.sna3;
-        out.snapshot_file = std::move(file);
     }
 
     // A durable snapshot replaces all history through its sequence, even if
@@ -527,8 +536,9 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         durable_bytes_ = log.size();
     }
 
-    needs_floor_ = !read_only_ && fault_ == Fault::None && !out.batches.empty() &&
-                   last_seq_ > floor_seq;
+    publish_durable_bytes();
+    needs_floor_ = !read_only_ && (fault_ == Fault::None || fault_ == Fault::DropCompactionTail) &&
+                   !out.batches.empty() && last_seq_ > floor_seq;
     open_ = true;
     return Status::ok();
 }
@@ -605,6 +615,7 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
     durable_seq_ = seq;
     log_bytes_ += batch_scratch_.size();
     durable_bytes_ = log_bytes_;
+    publish_durable_bytes();
     return Status::ok();
 }
 
@@ -636,31 +647,8 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
     if (!size.is_ok()) return size;
 
     const bool sna3 = wide || payload_bytes > max_payload_;
-    const Bytes header = encode_snapshot_header(min_reader_major, seq, payload_bytes, payload_crc, sna3);
-    Status wn = fs_.write_new_streamed(path("snapshot.tmp"), [&](const PieceSink& sink) {
-        Status wh = sink(header);
-        if (!wh.is_ok()) return wh;
-        std::uint64_t given = 0;
-        std::uint32_t crc = 0;
-        Status made = produce([&](ByteSpan piece) {
-            given += piece.size();
-            if (given > payload_bytes) {
-                return Status::failed("journal " + dir_ + ": snapshot payload is longer than the " +
-                                      std::to_string(payload_bytes) + " bytes measured");
-            }
-            crc = crc32c(piece, crc);
-            return sink(piece);
-        });
-        if (!made.is_ok()) return made;
-        if (given != payload_bytes || crc != payload_crc) {
-            // The payload differs from the pass that measured it: never published.
-            return Status::failed("journal " + dir_ + ": snapshot payload changed while written (" +
-                                  std::to_string(given) + " of " + std::to_string(payload_bytes) + " bytes)");
-        }
-        return Status::ok();
-    });
+    Status wn = write_snapshot_tmp(fs_, dir_, seq, min_reader_major, payload_bytes, payload_crc, sna3, produce);
     if (!wn.is_ok()) {
-        (void)fs_.remove(path("snapshot.tmp"));
         return wn;
     }
     Status rn = fs_.rename(path("snapshot.tmp"), path("snapshot"));
@@ -704,6 +692,207 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
     }
     log_bytes_ = opened_size;
     durable_bytes_ = opened_size;
+    publish_durable_bytes();
+    return Status::ok();
+}
+
+// ---- Compaction off the owner's thread (store's compaction.cpp holds the design) ----
+
+Status Journal::mark_compaction(std::uint64_t& marked_seq, std::uint64_t& marked_bytes) {
+    Status cw = check_writable();
+    if (!cw.is_ok()) return cw;
+    if (marked_) {
+        return Status::refused("journal " + dir_ + ": a compaction is already marked");
+    }
+    marked_ = true;
+    mark_seq_ = durable_seq_;
+    mark_bytes_ = durable_bytes_;
+    marked_seq = durable_seq_;
+    marked_bytes = durable_bytes_;
+    return Status::ok();
+}
+
+Status Journal::read_compaction_base(Fs& fs, const std::string& dir, std::uint16_t reader_major,
+                                     std::uint64_t marked_bytes, Recovery& out) {
+    out = Recovery{};
+    std::vector<std::string> names;
+    Status ls = fs.list(dir, names);
+    if (!ls.is_ok()) return ls;
+
+    if (has_name(names, "snapshot")) {
+        // As open checks it, a piece at a time, SNA2 or SNA3: the caller reads the payload from out.snapshot_file.
+        Status cs = check_snapshot(fs, dir, reader_major, false, out);
+        if (!cs.is_ok()) return cs;
+    }
+
+    Bytes log;
+    if (has_name(names, "log")) {
+        Status rl = fs.read_range(dir + "/log", 0, marked_bytes, log);
+        if (!rl.is_ok()) return rl;
+    }
+    // The log only grows past the mark while the compaction is marked: its first marked_bytes bytes are what the
+    // store had when it began.
+    if (log.size() < marked_bytes) {
+        return Status::failed("compaction of " + dir + ": log is " + std::to_string(log.size()) +
+                              " bytes, shorter than the " + std::to_string(marked_bytes) + " marked");
+    }
+    std::size_t pos = 0;
+    std::uint64_t expected_seq = 0;
+    while (pos < marked_bytes) {
+        if (marked_bytes - pos < kBatchHeaderBytes) {
+            return Status::failed("compaction of " + dir + ": marked log ends inside a batch header");
+        }
+        const ParsedHeader bh = parse_header(log.data() + pos, kBatchMagic);
+        if (!bh.header_ok || bh.min_reader_major > reader_major || bh.seq == 0 ||
+            (expected_seq != 0 && bh.seq != expected_seq + 1) ||
+            bh.payload_bytes > marked_bytes - pos - kBatchHeaderBytes) {
+            return Status::failed("compaction of " + dir + ": marked log does not check at byte " +
+                                  std::to_string(pos));
+        }
+        const ByteSpan body(log.data() + pos + kBatchHeaderBytes, bh.payload_bytes);
+        if (crc32c(body) != bh.payload_crc) {
+            return Status::failed("compaction of " + dir + ": batch " + std::to_string(bh.seq) + " CRC mismatch");
+        }
+        expected_seq = bh.seq;
+        if (bh.seq > out.snapshot_seq) {
+            if (out.batches.empty() && bh.seq != out.snapshot_seq + 1) {
+                return Status::failed("compaction of " + dir + ": log skips from snapshot seq " +
+                                      std::to_string(out.snapshot_seq) + " to " + std::to_string(bh.seq));
+            }
+            Batch b;
+            b.seq = bh.seq;
+            b.format_major = bh.format_major;
+            b.min_reader_major = bh.min_reader_major;
+            b.op_count = bh.aux;
+            b.payload.assign(body.begin(), body.end());
+            out.batches.push_back(std::move(b));
+        }
+        pos += kBatchHeaderBytes + bh.payload_bytes;
+    }
+    return Status::ok();
+}
+
+Status Journal::write_snapshot_tmp(Fs& fs, const std::string& dir, std::uint64_t seq,
+                                   std::uint16_t min_reader_major, std::uint64_t payload_bytes,
+                                   std::uint32_t payload_crc, bool sna3, const PieceProducer& produce) {
+    const std::string tmp = dir + "/snapshot.tmp";
+    const Bytes header = encode_snapshot_header(min_reader_major, seq, payload_bytes, payload_crc, sna3);
+    Status wn = fs.write_new_streamed(tmp, [&](const PieceSink& sink) {
+        Status wh = sink(header);
+        if (!wh.is_ok()) return wh;
+        std::uint64_t given = 0;
+        std::uint32_t crc = 0;
+        Status made = produce([&](ByteSpan piece) {
+            given += piece.size();
+            if (given > payload_bytes) {
+                return Status::failed("journal " + dir + ": snapshot payload is longer than the " +
+                                      std::to_string(payload_bytes) + " bytes measured");
+            }
+            crc = crc32c(piece, crc);
+            return sink(piece);
+        });
+        if (!made.is_ok()) return made;
+        if (given != payload_bytes || crc != payload_crc) {
+            // The payload differs from the pass that measured it: never published.
+            return Status::failed("journal " + dir + ": snapshot payload changed while written (" +
+                                  std::to_string(given) + " of " + std::to_string(payload_bytes) + " bytes)");
+        }
+        return Status::ok();
+    });
+    if (!wn.is_ok()) (void)fs.remove(tmp);
+    return wn;
+}
+
+Status Journal::fail_sticky(Status cause) {
+    // As v1.0.80 (src/store/store.cpp:876-878): what is on disk is unknown after this, so every later write is
+    // refused until the store is reopened from what is durable.
+    failed_ = true;
+    log_.reset();
+    return Status::failed(cause.message() + "; compaction left the store's files unknown: reopen the store");
+}
+
+Status Journal::publish_compaction(std::uint64_t seq, std::uint64_t copied_until) {
+    // Every state below opens to the same records: the snapshot at seq is durable (the worker synced it), the old log
+    // keeps every batch until the new one, holding every batch after seq, is durable and named.
+    Status cw = check_writable();
+    if (!cw.is_ok()) {
+        clear_compaction_mark();
+        return cw;
+    }
+    if (!marked_ || mark_seq_ != seq || copied_until < mark_bytes_ || copied_until > durable_bytes_) {
+        clear_compaction_mark();
+        return Status::refused("journal " + dir_ + ": no compaction is marked at seq " + std::to_string(seq));
+    }
+    const std::uint64_t from = mark_bytes_;
+    const std::uint64_t last = durable_seq_;
+    clear_compaction_mark();
+    Status size = check_log_size();
+    if (!size.is_ok()) return size;
+
+    // 1. log.new holds the log from the mark to copied_until (the worker's copy); the batches since follow it.
+    std::unique_ptr<AppendFile> fresh;
+    std::uint64_t fresh_size = 0;
+    Status on = fs_.open_append(path("log.new"), fresh, &fresh_size);
+    if (!on.is_ok()) return on;
+    if (fresh_size != copied_until - from) {
+        fresh.reset();
+        return Status::failed("journal " + dir_ + ": log.new is " + std::to_string(fresh_size) +
+                              " bytes, not the " + std::to_string(copied_until - from) + " copied");
+    }
+    if (durable_bytes_ > copied_until && fault_ != Fault::DropCompactionTail) {
+        Bytes since;
+        Status rr = fs_.read_range(path("log"), copied_until, durable_bytes_ - copied_until, since);
+        if (!rr.is_ok()) return rr;
+        if (since.size() != durable_bytes_ - copied_until) {
+            return Status::failed("journal " + dir_ + ": the log ends before its durable length");
+        }
+        Status ap = fresh->append(since);
+        if (!ap.is_ok()) return ap;
+        fresh_size += since.size();
+    }
+    if (fault_ == Fault::DropCompactionTail) {
+        // Test-only (the trace walk's reversed witness): the new log is published empty.
+        fresh.reset();
+        Status wn = fs_.write_new(path("log.new"), {});
+        if (!wn.is_ok()) return wn;
+        fresh_size = 0;
+    } else {
+        Status sy = fresh->sync();
+        if (!sy.is_ok()) return sy;
+        fresh.reset();
+    }
+
+    // 2. The floor names the old log's length: it goes, durably, before the log it names is replaced.
+    if (has_floor_) {
+        Status removed = fs_.remove(floor_path_);
+        if (!removed.is_ok()) return fail_sticky(removed);
+        has_floor_ = false;
+    }
+    Status sd2 = fs_.sync_dir(dir_);
+    if (!sd2.is_ok()) return fail_sticky(sd2);
+
+    // 3. log.new becomes the log.
+    log_.reset();
+    Status rl = fs_.rename(path("log.new"), path("log"));
+    if (!rl.is_ok()) return fail_sticky(rl);
+    Status sd3 = fs_.sync_dir(dir_);
+    if (!sd3.is_ok()) return fail_sticky(sd3);
+    std::uint64_t opened_size = 0;
+    Status oa = fs_.open_append(path("log"), log_, &opened_size);
+    if (!oa.is_ok()) return fail_sticky(oa);
+    if (opened_size != fresh_size) {
+        return fail_sticky(Status::failed("journal " + dir_ + ": new log is " + std::to_string(opened_size) +
+                                          " bytes, not the " + std::to_string(fresh_size) + " written"));
+    }
+    log_bytes_ = opened_size;
+    durable_bytes_ = opened_size;
+    publish_durable_bytes();
+
+    // 4. A floor protects the new log's committed length again, as every commit's does.
+    if (opened_size > 0) {
+        Status pf = publish_floor(last, durable_bytes_);
+        if (!pf.is_ok()) return failed_ ? pf : fail_sticky(pf);
+    }
     return Status::ok();
 }
 

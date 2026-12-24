@@ -331,7 +331,7 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
             watchers_copy.clear();
         }
         need_compact = store_.opts_.auto_compact_bytes > 0 &&
-                       store_.journal_.log_bytes() >= store_.opts_.auto_compact_bytes;
+                       store_.journal_.log_bytes() >= std::max(store_.opts_.auto_compact_bytes, store_.compact_at_);
     }
 
     if (!watchers_copy.empty() && !watch_events.empty()) {
@@ -340,7 +340,8 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
 
     if (need_compact) {
         // Optional post-commit auto-compaction failure never invalidates an already-durable transaction commit.
-        (void)store_.compact();
+        // With a compaction runner set, the snapshot is built off this thread (compaction.cpp).
+        (void)store_.auto_compact();
     }
     return Status::ok();
 }
@@ -387,26 +388,10 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
         return jo;
     }
 
-    if (rec.snapshot_file != nullptr && rec.snapshot_payload_bytes > 0) {
-        // The payload a piece at a time: what is held is one piece and the field being read, not the snapshot.
-        ReadFile& file = *rec.snapshot_file;
-        std::uint64_t at = rec.snapshot_payload_offset;
-        StreamReader r(
-            [&file, &at](std::uint8_t* buf, std::size_t cap, std::size_t& got) {
-                Status rs = file.read_at(at, buf, cap, got);
-                if (rs.is_ok()) at += got;
-                return rs;
-            },
-            rec.snapshot_payload_bytes);
-        Status ds = s->read_snapshot_payload(r, rec.snapshot_wide);
-        if (!ds.is_ok()) {
-            return r.status().is_ok() ? ds : r.status();
-        }
-        if (r.crc() != rec.snapshot_payload_crc) {
-            return Status::failed("journal " + s->dir_ + ": corrupt snapshot payload CRC mismatch; restore from backup");
-        }
+    Status ls = s->load_snapshot(rec);
+    if (!ls.is_ok()) {
+        return ls;
     }
-    rec.snapshot_file.reset();
     s->seq_ = rec.snapshot_seq;
     Status mr = s->opts_.manifest.check_readable(rec.snapshot_min_reader_major, s->disk_kinds_);
     if (!mr.is_ok()) {
@@ -443,6 +428,11 @@ Status Store::close() {
     std::lock_guard<std::mutex> g(mu_);
     if (closed_) {
         return Status::ok();
+    }
+    if (compaction_ != nullptr) {
+        // A build never takes the store's lock: ask it to stop and let it end before the files are let go.
+        if (!compaction_->abandon()) compaction_->wait_until_not_building();
+        compaction_.reset();
     }
     closed_ = true;
     watchers_.clear();
@@ -605,6 +595,9 @@ Status Store::compact() {
     if (opts_.read_only) {
         return Status::refused("store " + dir_ + " is read-only");
     }
+    if (!reclaim_compaction_unlocked()) {
+        return Status::refused("store " + dir_ + ": a compaction is already running");
+    }
     if (lock_ != nullptr) {
         Status al = lock_->alive();
         if (!al.is_ok()) {
@@ -613,40 +606,72 @@ Status Store::compact() {
         }
     }
 
-    std::uint16_t min_reader = opts_.manifest.min_reader_major;
-    for (const auto& [k, v] : disk_kinds_) {
-        (void)k;
-        min_reader = std::max(min_reader, v.min_reader_major);
-    }
-    // The snapshot is never held whole: a first pass measures its length and CRC (the header carries both), the second
-    // hands it to the journal a piece at a time. SNA3, with 64-bit counts, only when SNA2 cannot hold it.
-    constexpr std::size_t kNarrow = std::numeric_limits<std::uint32_t>::max();
-    bool wide = disk_kinds_.size() > kNarrow || records_.size() > kNarrow || history_.size() > kNarrow ||
-                floor_records_.size() > kNarrow;
-    std::uint64_t payload_bytes = 0;
-    std::uint32_t payload_crc = 0;
-    auto measure = [&] {
-        StreamWriter probe{PieceSink{}};
-        write_snapshot_payload(probe, wide);
-        (void)probe.finish();  // no sink: nothing to fail
-        payload_bytes = probe.written();
-        payload_crc = probe.crc();
-    };
-    measure();
-    if (!wide && payload_bytes > journal_.max_payload()) {
-        wide = true;
-        measure();
-    }
-    Status cs = journal_.compact_streamed(seq_, min_reader, payload_bytes, payload_crc, wide,
-                                          [this, wide](const PieceSink& sink) {
-                                              StreamWriter w(sink);
-                                              write_snapshot_payload(w, wide);
-                                              return w.finish();
-                                          });
+    const SnapshotPlan plan = plan_snapshot(journal_.max_payload());
+    Status cs = journal_.compact_streamed(seq_, plan.min_reader, plan.payload_bytes, plan.payload_crc, plan.wide,
+                                          snapshot_producer(plan.wide));
     if (!cs.is_ok() && journal_.failed()) {
         failed_ = true;
     }
     return cs;
+}
+
+Status Store::load_snapshot(Journal::Recovery& rec) {
+    if (rec.snapshot_file != nullptr && rec.snapshot_payload_bytes > 0) {
+        // The payload a piece at a time: what is held is one piece and the field being read, not the snapshot.
+        ReadFile& file = *rec.snapshot_file;
+        std::uint64_t at = rec.snapshot_payload_offset;
+        StreamReader r(
+            [&file, &at](std::uint8_t* buf, std::size_t cap, std::size_t& got) {
+                Status rs = file.read_at(at, buf, cap, got);
+                if (rs.is_ok()) at += got;
+                return rs;
+            },
+            rec.snapshot_payload_bytes);
+        Status ds = read_snapshot_payload(r, rec.snapshot_wide);
+        if (!ds.is_ok()) {
+            return r.status().is_ok() ? ds : r.status();
+        }
+        if (r.crc() != rec.snapshot_payload_crc) {
+            return Status::failed("journal " + dir_ + ": corrupt snapshot payload CRC mismatch; restore from backup");
+        }
+    }
+    rec.snapshot_file.reset();
+    return Status::ok();
+}
+
+Store::SnapshotPlan Store::plan_snapshot(std::uint64_t max_payload) const {
+    SnapshotPlan plan;
+    plan.min_reader = opts_.manifest.min_reader_major;
+    for (const auto& [k, v] : disk_kinds_) {
+        (void)k;
+        plan.min_reader = std::max(plan.min_reader, v.min_reader_major);
+    }
+    // The snapshot is never held whole: a first pass measures its length and CRC (the header carries both), the second
+    // hands it to the journal a piece at a time. SNA3, with 64-bit counts, only when SNA2 cannot hold it.
+    constexpr std::size_t kNarrow = std::numeric_limits<std::uint32_t>::max();
+    plan.wide = disk_kinds_.size() > kNarrow || records_.size() > kNarrow || history_.size() > kNarrow ||
+                floor_records_.size() > kNarrow;
+    auto measure = [&] {
+        StreamWriter probe{PieceSink{}};
+        write_snapshot_payload(probe, plan.wide);
+        (void)probe.finish();  // no sink: nothing to fail
+        plan.payload_bytes = probe.written();
+        plan.payload_crc = probe.crc();
+    };
+    measure();
+    if (!plan.wide && plan.payload_bytes > max_payload) {
+        plan.wide = true;
+        measure();
+    }
+    return plan;
+}
+
+PieceProducer Store::snapshot_producer(bool wide) const {
+    return [this, wide](const PieceSink& sink) {
+        StreamWriter w(sink);
+        write_snapshot_payload(w, wide);
+        return w.finish();
+    };
 }
 
 Status Store::apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
