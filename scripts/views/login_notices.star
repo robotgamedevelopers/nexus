@@ -7,6 +7,7 @@ with a value in it, and puts the answer into the account's sessions.
 
 _WHY = {
     "no-settings": "the installed Claude Code does not say how to renew a login. Update or reinstall Claude Code",
+    "deferred": "the login service has not answered yet. nexus keeps trying, and what waits goes when it has",
     "unusable": "the stored login cannot be read. Sign in to the account again",
     "other-email": "the stored login is of another email than the account's. Sign in with the account's own",
 }
@@ -29,5 +30,9 @@ def test_renewal_notice():
     if said != ("nexus cannot renew work's login: the stored login is of another email than the account's. " +
                 "Sign in with the account's own."):
         fail("other email: " + said)
-    if renewal_notice("work", "deferred") != "":
-        fail("a renewal put off says nothing")
+    said = renewal_notice("work", "deferred")
+    if said != ("nexus cannot renew work's login: the login service has not answered yet. nexus keeps trying, and what " +
+                "waits goes when it has."):
+        fail("deferred: " + said)
+    if renewal_notice("work", "renewed") != "":
+        fail("a renewal that was made says nothing")
