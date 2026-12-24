@@ -249,7 +249,7 @@ bool WindowHost::locked_input(const Context& c, const core::interface::Input& in
 bool WindowHost::rescue_key(const Context& c, const core::interface::Input& input) {
     const std::string chord = key_chord(input);
     if (chord == "Escape" || chord == "Command+Escape") return true;
-    return keys_.session_key(c.game, c.sync, chord, input.repeated, false, false).what == SessionKeyAction::Do::Stop;
+    return keys_.session_key(c.game, layer_, chord, input.repeated, false, false).what == SessionKeyAction::Do::Stop;
 }
 
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
