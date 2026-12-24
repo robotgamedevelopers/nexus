@@ -186,7 +186,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     const bool drawable = refresh(c, error);
     // What the page held (a press, the keyboard) goes when something comes over it; a card of the game's keeps its own.
     const bool covered = hand_drawn_covers(c.shell);
-    if (!drawable || (covered && (!covered_ || !c.shell.painter_cards()))) painter_->cancel(c.time_s, true);
+    if (!drawable || (covered && (!covered_ || !c.shell.painter_cards()))) painter_->cancel(c.time_s, true, true);
     covered_ = covered;
     if (!drawable) return false;
     WindowPaint paint;
@@ -214,7 +214,7 @@ bool WindowHost::locked_input(const Context& c, const core::interface::Input& in
     std::string error;
     const bool drawn = refresh(c, error) && painted_locked_;
     if (!drawn) {
-        painter_->cancel(c.time_s, true);
+        painter_->cancel(c.time_s, true, true);
         return false;
     }
     WindowPainter::Events events;
@@ -239,7 +239,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (input.kind == InputKind::focus) {
         // The window lost the focus: a press it held is cancelled (a drag goes back) and its hover leaves. The
         // hand-drawn window hears of it too.
-        if (!input.focused) painter_->cancel(c.time_s, false);
+        if (!input.focused) painter_->cancel(c.time_s, false, false);
         return false;
     }
     // Read live, not from the last frame: a hand-drawn menu, popup, question or dialog opened since, or the lock, has
@@ -247,14 +247,14 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     std::string error;
     if (!c.shell.client_lock().draws_content()) return locked_input(c, input);
     if (!painted_ || !c.shell.tab_header_input_clear() || !refresh(c, error)) {
-        painter_->cancel(c.time_s, !painted_ || hand_drawn_covers(c.shell));
+        painter_->cancel(c.time_s, true, !painted_ || hand_drawn_covers(c.shell));
         return false;
     }
     // Under one of the game's cards nothing else of the window has input: what the card leaves goes nowhere.
     const bool card = hand_drawn_covers(c.shell) && c.shell.painter_cards();
     // Escape during a drag cancels the drag (the kit's own rule) and goes no further. A drag of the page's is the page's.
     if (input.kind == InputKind::key_down && is_escape(input) && painter_->holds_press()) {
-        painter_->cancel(c.time_s, false);
+        painter_->cancel(c.time_s, false, false);
         return true;
     }
 
@@ -283,7 +283,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     }
     // A lock that refuses it (idle too long) takes nothing the person chose, and a press asks to unlock.
     if (!c.shell.header_input(c.time_s, act_kind)) {
-        painter_->cancel(c.time_s, true);
+        painter_->cancel(c.time_s, false, true);
         return true;
     }
     dispatch(c, events);

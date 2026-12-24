@@ -68,7 +68,7 @@ public:
         return has_keyboard;
     }
     bool holds_press() const override { return holds; }
-    void cancel(double, bool) override {
+    void cancel(double, bool, bool) override {
         ++cancels;
         if (facts != nullptr) seen_in_cancel = facts->version("session_transcript", "10");
         engine::WindowDraft draft;
