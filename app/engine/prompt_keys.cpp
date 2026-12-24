@@ -240,6 +240,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 sent.session, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(reason) + "]"));
             continue;
         }
+        std::fprintf(stderr, "DEBUG sent slash=%d signin=%d secrets=%d\n", int(sent.slash_position.has_value()), int(asks_for_sign_in(starlark_.get(), sent.text)), int(secrets_ != nullptr));
         if (!sent.slash_position) continue;
         shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
         // /signin was the person's press for the account of this tab: this window signs it in.
