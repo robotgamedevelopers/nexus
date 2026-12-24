@@ -71,6 +71,7 @@ private:
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
                          std::string& out, std::vector<std::size_t>* cuts = nullptr) const;
     std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;
+    std::size_t whole_cut_with(const NeedleTable& tbl, std::string_view text, std::size_t cut) const;
 
     mutable std::mutex mu_;
     RedactorConfig cfg_;

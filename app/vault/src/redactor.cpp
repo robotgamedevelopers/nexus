@@ -57,6 +57,38 @@ void replace_exact_all_into(std::string_view text, std::string_view needle, std:
     map.copy_through(text.size());
 }
 
+// The longest token, authorization header or URL held back whole at the end of the text.
+constexpr std::size_t kMaxTokenHold = 16384;
+
+// How much of the end of `tail` may be the beginning of a token, an authorization header or a URL with a password.
+std::size_t structural_holdback(std::string_view tail) {
+    // Hold back trailing active structural token characters so split tokens/JWTs/Discord/Bearer aren't sliced
+    std::size_t tok_tail = tail.size();
+    while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
+    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space
+    if (tok_tail > 0 && tail[tok_tail - 1] == ' ') {
+        for (std::string_view scheme : {"bearer", "basic"}) {
+            if (tok_tail >= scheme.size() + 1 && ci_match(tail, tok_tail - 1 - scheme.size(), scheme)) {
+                tok_tail -= (scheme.size() + 1);
+                break;
+            }
+        }
+    }
+    const std::size_t tok_len = tail.size() - tok_tail;
+    std::size_t hold = std::min(tok_len, kMaxTokenHold);
+
+    std::size_t url_tail = tail.size();
+    while (url_tail > 0 && static_cast<unsigned char>(tail[url_tail - 1]) > ' ' &&
+           tail[url_tail - 1] != '"' && tail[url_tail - 1] != '\'' &&
+           tail[url_tail - 1] != '<' && tail[url_tail - 1] != '>') --url_tail;
+    const std::string_view u = tail.substr(url_tail);
+    if (u.find("://") != std::string_view::npos || (!u.empty() && u.back() == ':') ||
+        (u.size() >= 2 && u.substr(u.size() - 2) == ":/")) {
+        hold = std::max(hold, std::min(u.size(), kMaxTokenHold));
+    }
+    return hold;
+}
+
 } // namespace
 
 Redactor::NeedleTable::~NeedleTable() { for (auto& r : rules) wipe_str(r.needle); }
@@ -184,32 +216,26 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
         }
     }
     check_prefix("-----BEGIN ");
+    return std::min(std::max(hold, structural_holdback(tail)), tail.size());
+}
 
-    // Hold back trailing active structural token characters so split tokens/JWTs/Discord/Bearer aren't sliced
-    std::size_t tok_tail = tail.size();
-    while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
-    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space
-    if (tok_tail > 0 && tail[tok_tail - 1] == ' ') {
-        for (std::string_view scheme : {"bearer", "basic"}) {
-            if (tok_tail >= scheme.size() + 1 && ci_match(tail, tok_tail - 1 - scheme.size(), scheme)) {
-                tok_tail -= (scheme.size() + 1);
-                break;
-            }
+// Moves `cut`, the point up to which `text` is let go, back until it falls inside no registered secret that is there
+// whole and inside no token, authorization header or URL: what is held back for one secret must not split another.
+std::size_t Redactor::whole_cut_with(const NeedleTable& tbl, std::string_view text, std::size_t cut) const {
+    for (std::size_t before = text.size() + 1; cut > 0 && cut < text.size() && cut != before;) {
+        before = cut;
+        for (const auto& rule : tbl.rules) {
+            const std::size_t reach = rule.needle.size() - 1;
+            const std::size_t from = cut - std::min(cut, reach);
+            const std::size_t at = text.substr(from, cut - from + reach).find(rule.needle);
+            if (at != std::string_view::npos) cut = from + at;
         }
+        if (!cfg_.scrub_structural_keys) continue;
+        // A token too long to hold is feed()'s: it drops the rest of one.
+        const std::size_t back = structural_holdback(text.substr(cut - std::min(cut, kMaxTokenHold), std::min(cut, kMaxTokenHold)));
+        if (text.size() - cut + back <= kMaxTokenHold) cut -= back;
     }
-    const std::size_t tok_len = tail.size() - tok_tail;
-    if (tok_len > 0) hold = std::max(hold, std::min<std::size_t>(tok_len, 16384));
-
-    std::size_t url_tail = tail.size();
-    while (url_tail > 0 && static_cast<unsigned char>(tail[url_tail - 1]) > ' ' &&
-           tail[url_tail - 1] != '"' && tail[url_tail - 1] != '\'' &&
-           tail[url_tail - 1] != '<' && tail[url_tail - 1] != '>') --url_tail;
-    const std::string_view u = tail.substr(url_tail);
-    if (u.find("://") != std::string_view::npos || (!u.empty() && u.back() == ':') ||
-        (u.size() >= 2 && u.substr(u.size() - 2) == ":/")) {
-        hold = std::max(hold, std::min<std::size_t>(u.size(), 16384));
-    }
-    return std::min(hold, tail.size());
+    return cut;
 }
 
 StreamRedactor::StreamRedactor(const Redactor& redactor) : redactor_(redactor) {}
@@ -238,6 +264,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), window);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
     std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view);
+    emit_len = redactor_.whole_cut_with(*tbl, buffer_, emit_len);
     bool forced = false;
     if (emit_len == 0) {
         if (buffer_.size() < window) return {};
