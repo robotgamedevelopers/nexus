@@ -89,7 +89,8 @@ one slot whatever the surface settings say, set it in `ui_palette`.
 The rules module answers for every key and every card, and is checked against v1.0.80's own recorded answers. Today the
 window's keys that go through it are the tab keys, hide mode, the session menu's keys and the stop; the hand-drawn window
 still decides the rest. A piece that adds an action to `app/engine/window_actions.cpp` adds its name to `_CARRIED_OUT`
-there, and its keys follow the rules from then on. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+there, and its keys follow the rules from then on. `nexus_ui set` still refuses `tab_navigation`,
+`tab_navigation_wrap`, `repeating_keys` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
 
 ## What happens on an edit
 
