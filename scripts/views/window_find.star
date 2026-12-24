@@ -187,9 +187,9 @@ def event(state, event, layer = {}):
     if kind == "transcript_selection":
         return [{"do": "transcript_selected", "selected": event["selected"]}]
     if kind == "copied":
-        return [{"do": "copy", "clip": event["clip"]}, {"do": "sound", "cue": COPIED_CUE}]
+        return [{"do": "sound", "cue": COPIED_CUE}]
     if kind == "image_copied":
-        return [{"do": "copy", "clip": event["clip"]}, {"do": "sound", "cue": IMAGE_COPIED_CUE}]
+        return [{"do": "sound", "cue": IMAGE_COPIED_CUE}]
     if kind == "image_menu_moved":
         return [{"do": "sound", "cue": MENU_STEP_CUE}]
     if kind in ["quoted", "image_quoted"]:
@@ -285,7 +285,7 @@ def test_events():
         ({"kind": "text_changed", "key": "find-field", "text": "a"}, {"do": "find", "what": "query", "text": "a"}),
         ({"kind": "pressed", "key": "find-previous"}, {"do": "find", "what": "previous"}),
         ({"kind": "find_count", "session": "7", "current": 1, "total": 2, "capped": False}, {"do": "find", "what": "count", "session": "7", "current": 1, "total": 2, "capped": False}),
-        ({"kind": "copied", "clip": "c"}, {"do": "copy", "clip": "c"}),
+        ({"kind": "copied"}, {"do": "sound", "cue": COPIED_CUE}),
         ({"kind": "quoted", "clip": "c"}, {"do": "quote", "clip": "c"}),
     ]:
         if event(s, given)[0] != want:
