@@ -6,7 +6,8 @@
 // port and a key. The window then speaks UDP to that port, and ssh is not used again.
 //
 //   - Who may ask: the person's own login on this machine, which is who ssh made the window (platform::Listener takes no
-//     other user). An AI's wall lets it reach no socket in this directory (app/wall/policy.cpp). A session carries no
+//     other user). The wall of an AI that is not the admin lets it reach no socket in this directory (app/wall/policy.cpp);
+//     the admin AI runs as the person, without one, and can do here what the person can. A session carries no
 //     name of a person or an AI and no grant: what it may do is what core's own window may.
 //   - A session is one window's: a key of its own, made here, held in memory alone and said once on that line; a port
 //     of its own, bound on the one address the window will send to, never on every interface.

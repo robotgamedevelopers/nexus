@@ -2,6 +2,7 @@
 
 #include "app/engine/window_door.h"
 #include "app/sync/session_cursor.h"
+#include "core/crypto/pq_sign.h"
 #include "core/platform/platform.h"
 
 #include <algorithm>
@@ -25,6 +26,9 @@ namespace cl = core::link;
 namespace {
 
 constexpr int kLongestWaitMs = 250;
+// A session counts as one that reached its server only when it has lasted this long. One the server ends sooner leaves
+// the backoff growing: a server that takes the window in and puts it out is not asked again and again at once.
+constexpr std::int64_t kProvedMs = 3000;
 constexpr std::int64_t kGoodbyeMs = 2000;   // v1.0.80 src/link/client.cpp kShutdownWait
 
 std::string_view trimmed(std::string_view s) {
@@ -84,6 +88,14 @@ ServerChoice load_server_choice(const std::string& state_dir) {
     std::ifstream in(std::filesystem::path(state_dir) / "client" / "config", std::ios::binary);
     if (!in) return {};
     return read_server_choice(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+}
+
+std::string server_folder(const std::string& host) {
+    std::string name;
+    for (const char c : host.substr(0, 40)) {
+        name.push_back((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ? c : '_');
+    }
+    return name + "-" + core::crypto::sha256_hex(reinterpret_cast<const std::uint8_t*>(host.data()), host.size()).substr(0, 16);
 }
 
 std::string default_link_command() {
@@ -162,7 +174,8 @@ void RemoteLink::wait(int ms) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const Live* const newest = next_ ? next_.get() : live_.get();
-        if (newest != nullptr) socket = newest->udp.native_handle();
+        // One that ended is read no more, so what still comes on its socket must not wake this.
+        if (newest != nullptr && !redial_.serverEnded()) socket = newest->udp.native_handle();
     }
     // Only this thread closes a socket (a session let go of is destroyed on it, or by connection_id() after its
     // successor was made): the newest one's stays open for the wait.
@@ -204,10 +217,11 @@ void RemoteLink::run() {
     const auto now = [this] { return static_cast<sync::RedialMs>(std::max<std::int64_t>(0, clock_.now_ms())); };
     bool said_lost = false;
     while (!stop_) {
+        ++turns_;
         bool due = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            due = redial_.due(now());
+            due = !stop_asking_ && redial_.due(now());
             if (due && (live_ || next_) && !std::exchange(said_lost, true)) {
                 std::fprintf(stderr, "nexus window: the link to %s: %s; asking for a new session\n",
                              options_.bootstrap.target.c_str(),
@@ -223,6 +237,7 @@ void RemoteLink::run() {
                 gone = std::move(next_);    // one the window never took
                 next_ = std::move(made);
                 redial_.dialed(now());
+                made_at_ = static_cast<std::int64_t>(now());
                 failed_ = false;
                 problem_.clear();
                 ++made_;
@@ -244,13 +259,18 @@ void RemoteLink::run() {
                 if (newest->session->rx_highest_seq() != newest->heard_seq) {
                     newest->heard_seq = newest->session->rx_highest_seq();
                     heard_at_ = static_cast<std::int64_t>(now());
-                    redial_.heard(now());
-                    said_lost = false;
+                    if (heard_at_ - made_at_ >= kProvedMs) {
+                        redial_.heard(now());
+                        refusal_.clear();
+                        said_lost = false;
+                    }
                 }
                 if (newest->ended()) redial_.ended();
                 ms = newest->pending() ? 2 : 50;    // its pacing and its sending again; else its heartbeat's
             }
-            ms = static_cast<int>(std::min<sync::RedialMs>(static_cast<sync::RedialMs>(ms), redial_.waitMs(now())));
+            if (!stop_asking_) {
+                ms = static_cast<int>(std::min<sync::RedialMs>(static_cast<sync::RedialMs>(ms), redial_.waitMs(now())));
+            }
         }
         wait(ms);
     }
@@ -305,6 +325,19 @@ void RemoteLink::drop_link(const std::string& why) {
     nudge();
 }
 
+void RemoteLink::refused(const std::string& why) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (refusal_ == why && redial_.serverEnded()) return;
+        std::fprintf(stderr, "nexus window: the link to %s: %s\n", options_.bootstrap.target.c_str(), why.c_str());
+        refusal_ = one_line(why);
+        // Only a newer window can link to a server that says so. A server too old is asked on, for the day it is updated.
+        stop_asking_ = why.rfind("The window is too old", 0) == 0;
+        redial_.ended();
+    }
+    nudge();
+}
+
 std::optional<sync::ChannelTransport::Standing> RemoteLink::standing() const {
     std::lock_guard<std::mutex> lock(mutex_);
     Standing s;
@@ -313,7 +346,9 @@ std::optional<sync::ChannelTransport::Standing> RemoteLink::standing() const {
     const Live* const newest = next_ ? next_.get() : live_.get();
     s.connected = newest != nullptr && newest->heard_seq != 0 && !redial_.lost(now);
     if (s.connected) s.heard_ms_ago = now - static_cast<std::uint64_t>(heard_at_);
+    s.connected = s.connected && refusal_.empty();
     if (failed_) s.problem = problem_;
+    if (!refusal_.empty()) s.problem = refusal_;
     s.host = options_.bootstrap.target;
     return s;
 }

@@ -145,3 +145,7 @@ set_tests_properties(app_sync_redial_test PROPERTIES LABELS unit TIMEOUT 30)
 add_executable(app_sync_reconnect_walk reconnect_walk.cpp)
 target_link_libraries(app_sync_reconnect_walk PRIVATE nexus_app_sync)
 target_compile_options(app_sync_reconnect_walk PRIVATE ${app_sync_warnings})
+
+add_executable(app_sync_window_claim_walk window_claim_walk.cpp)
+target_link_libraries(app_sync_window_claim_walk PRIVATE nexus_app_sync)
+target_compile_options(app_sync_window_claim_walk PRIVATE ${app_sync_warnings})

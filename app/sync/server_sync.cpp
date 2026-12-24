@@ -194,6 +194,14 @@ Status ServerSync::handle_upload_chunk(store::ByteSpan body) {
     UploadArriving& up = it->second;
     if (data.size() > up.total - up.bytes.size()) return refuse("malformed-upload");
     up.bytes.insert(up.bytes.end(), data.begin(), data.end());
+    std::size_t arriving = 0;
+    for (const auto& [other, file] : uploads_arriving_) arriving += file.bytes.size() + 1024u;
+    if (opts_.max_arriving_bytes != 0 && arriving > opts_.max_arriving_bytes) {
+        uploads_arriving_.clear();
+        const std::string why = "the window began more files than it sends";
+        transport_.drop_link(why);
+        return Status::make(Code::Closed, why);
+    }
     if (up.bytes.size() < up.total) {
         return send_upload_answer_unlocked(id, wire::kUploadMore, up.bytes.size(), std::string());
     }
@@ -270,6 +278,15 @@ Status ServerSync::check_and_bind_connection_unlocked(const std::string& client_
             emit_sync_error(Code::Refused, "client_id already bound to another live connection");
             return Status::make(Code::Refused, "client_id already bound to another live connection");
         }
+    } else if (opts_.claim) {
+        if (!opts_.claim(client_id)) {
+            emit_sync_error(Code::Refused, "client_id belongs to another window");
+            return Status::make(Code::Refused, "client_id belongs to another window");
+        }
+        // Another ServerSync may have run this window's commands since this one read their record.
+        clients_.erase(client_id);
+        if (stream_client_ == client_id) stream_client_.clear();
+        load_durable_dedup_unlocked();
     }
     conn_to_client_[conn_id] = client_id;
     live_client_to_conn_[client_id] = conn_id;
@@ -1265,7 +1282,12 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
             res = CommandResult{};
             res.cmd_seq = cmd.cmd_seq;
             if (cmd_handler_) {
-                store::Status hst = cmd_handler_(cmd, tx, res);
+                SyncCommand named = cmd;
+                if (opts_.public_name) {
+                    named.client_id = opts_.public_name(cmd.client_id, client.client_epoch);
+                    named.client_epoch = 0;
+                }
+                store::Status hst = cmd_handler_(named, tx, res);
                 res.cmd_seq = cmd.cmd_seq;
                 if (!hst.is_ok()) return hst;
             } else {

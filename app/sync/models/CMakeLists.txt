@@ -254,3 +254,14 @@ foreach(fault cached no-reset)
     app_sync_tlc(app_sync_reconnect_trace_faulty_${fault} ReconnectTrace ReconnectTrace.cfg deadlock
                  WALK app_sync_reconnect_walk DATA ReconnectTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
+
+# One window's id on several links, each with a ServerSync of its own (window_claims.h): its commands run once.
+app_sync_tlc(app_sync_window_claim_tlc_model WindowClaim WindowClaim.cfg pass)
+app_sync_tlc(app_sync_window_claim_tlc_no_reload WindowClaim witnesses/WWindowClaimNoReload.cfg invariant PROPERTY AtMostOnce)
+app_sync_tlc(app_sync_window_claim_tlc_no_end WindowClaim witnesses/WWindowClaimNoEnd.cfg invariant PROPERTY AtMostOnce)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_window_claim_trace_${seed} WindowClaimTrace WindowClaimTrace.cfg pass
+                 WALK app_sync_window_claim_walk DATA WindowClaimTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_sync_tlc(app_sync_window_claim_trace_faulty WindowClaimTrace WindowClaimTrace.cfg deadlock
+             WALK app_sync_window_claim_walk DATA WindowClaimTraceData SEED 1 STEPS 200 FAULTY both)

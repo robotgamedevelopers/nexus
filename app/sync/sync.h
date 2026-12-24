@@ -120,6 +120,8 @@ public:
     // The server gives up on this link (its outbox passed ServerOptions::max_outbox_bytes): a
     // transport that can closes it, so the window reconnects and says hello anew. why is one line.
     virtual void drop_link(const std::string& why) { (void)why; }
+    // The two ends speak versions of the sync that do not go together (version_refusal): why, in one line.
+    virtual void refused(const std::string& why) { (void)why; }
     // How the link to the server stands, for a transport that knows: one to another machine (app/engine/remote_link.h).
     // Core's own two children are one pair on one machine: their transport says nothing, and is never quiet.
     struct Standing {
@@ -273,6 +275,17 @@ struct ServerOptions {
     std::function<bool(std::string_view)> expose_kind;
     // Optional dedicated text listener, scoped by the server to one conversation.
     std::string text_session;
+    // Several windows on one store, each with a ServerSync of its own. A client_id is the window's own secret: who says it
+    // is that window, and its commands are answered from its durable record. Asked once a link, before the first hello or
+    // command of an id is taken, with this ServerSync's lock held: false refuses the link; true says no other ServerSync
+    // speaks for the id from here on, and what the last one recorded is then read again from the store.
+    std::function<bool(const std::string& client_id)> claim;
+    // The name a command handler is given for a window in place of its client_id and epoch, for what it writes where
+    // every window reads. Unset: the client_id itself.
+    std::function<std::string(const std::string& client_id, std::uint64_t client_epoch)> public_name;
+    // Files on their way from one link at once, by bytes, each with an allowance for its names. A window sends one file at
+    // a time (at most kMaxUploadBytes), so this is met only by one that begins files and leaves them: its link is dropped.
+    std::size_t max_arriving_bytes = 2u * kMaxUploadBytes;
 };
 
 class ServerSync {

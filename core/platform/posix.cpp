@@ -1193,6 +1193,18 @@ Status Listener::accept(Handle& out) {
 #if !defined(__linux__) && !defined(__FreeBSD__)
     if (set_cloexec(fd) < 0) return from_errno("accept " + name_ + ": close-on-exec");
 #endif
+    // The socket's mode keeps other users out; its peer is asked all the same, as v1.0.80's server asked.
+    uid_t peer = 0;
+#if defined(__linux__)
+    struct ucred who {};
+    socklen_t size = sizeof who;
+    if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &size) != 0) return from_errno("accept " + name_ + ": peer");
+    peer = who.uid;
+#else
+    gid_t group = 0;
+    if (::getpeereid(fd, &peer, &group) != 0) return from_errno("accept " + name_ + ": peer");
+#endif
+    if (peer != ::geteuid()) return refuse(Code::exists, 0, "accept " + name_ + ": a caller of another user");
 #if defined(SO_NOSIGPIPE)
     int one = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);

@@ -415,6 +415,12 @@ Status Session::apply_diff(const WireDiff& diff, std::uint64_t pkt_state) {
     if (!diff.opens.empty() || !diff.chunks.empty() || !diff.closes.empty()) rx_needs_ack_ = true;
     for (const auto& op : diff.opens) {
         if (op.id == 0 || op.name.empty() || op.name.size() > kMaxChannelNameBytes || channels_.count(op.id) || is_retired(op.id)) continue;
+        if (!opts_.peer_channels.empty()) {
+            bool may = std::find(opts_.peer_channels.begin(), opts_.peer_channels.end(), op.name) != opts_.peer_channels.end();
+            // This side may have opened one of the same name at the same moment: that is another id's parity.
+            for (const auto& kv : channels_) may = may && !(kv.second.name == op.name && (kv.first & 1u) == (op.id & 1u));
+            if (!may) return Status{Code::protocol, 0, "the peer opened a channel it may not"};
+        }
         Channel ch;
         ch.id = op.id; ch.name = op.name;
         ch.open_local = ch.open_sent = ch.open_acked = ch.close_sent = ch.close_acked = true;

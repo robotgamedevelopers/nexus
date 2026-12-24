@@ -14,7 +14,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -96,6 +98,7 @@ struct World {
             (void)server->tick_bus();
             door->pump();
         }
+        if (beside) beside();
         if (window) {
             std::vector<std::uint8_t> rgba;
             require(window->render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", ++frame, 320,
@@ -166,6 +169,7 @@ struct World {
     std::unique_ptr<engine::WindowDoor> door;
     std::unique_ptr<engine::RemoteLink> link;
     std::unique_ptr<engine::UnifiedWindowEngine> window;
+    std::function<void()> beside;       // what else a turn does
     std::uint64_t frame = 0;
 };
 
@@ -184,6 +188,14 @@ void link_life(const char* repo_root) {
     sync::ServerOptions options;
     options.expose_kind = engine::local_window_record_kind;
     require(w.server->start_sync_channel(near.server_side(), std::move(options)).ok(), "core's own window");
+    engine::EngineConfig near_config;
+    near_config.game_dir = w.config.game_dir;
+    auto own = std::make_unique<engine::UnifiedWindowEngine>(near_config);
+    require(own->open(&near.window_side()).ok(), "core's own window opens");
+    w.beside = [&] {
+        w.server->pump_sync();
+        (void)own->tick_window_sync();
+    };
     require(w.until([&] { return w.connected() && w.session() != 0; }), "the window finds the server and shows its AI");
     require(w.link->standing()->problem.empty() && w.door->windows() == 1, "one window, and no problem left");
     const auto identity = w.window->window_sync()->get(engine::kServerIdentityKind, engine::kServerIdentityKey);
@@ -195,6 +207,29 @@ void link_life(const char* repo_root) {
     require(w.until([&] { return w.sent.size() == 1; }), "the AI has the prompt");
     enqueue_completion(w.host, "alpha", "Glad you called.", "Glad you called.");
     require(w.until([&] { return w.shows("Glad you called."); }), "the reply shows");
+
+    // Beside core's own window, each with its own channel for secrets.
+    require(w.until([&] { return own->window_sync()->ready() && w.window->secrets()->linked() && own->secrets()->linked(); }),
+            "both windows are there, and each can be asked for a secret");
+
+    // A file it sends is answered here, whatever became of it, and so are three at once.
+    std::vector<std::uint64_t> files(3);
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        const store::Bytes bytes(300000, static_cast<std::uint8_t>(i));
+        require(w.window->window_sync()->send_upload(std::to_string(w.session()), "notes" + std::to_string(i) + ".txt", bytes,
+                                                     &files[i]).is_ok(),
+                "a file is taken to be sent");
+    }
+    require(w.until([&] {
+                (void)w.server->drain_async_completions();
+                for (const auto id : files) {
+                    const auto answer = w.window->window_sync()->upload_answer(id);
+                    if (!answer) return false;
+                    if (!answer->placed) throw std::runtime_error("a file was refused: " + answer->text);
+                }
+                return true;
+            }),
+            "each file is put in its AI's folder, and this window told where");
 
     // An image of its AI's folder, asked for by this window and not by core's own: it is given here.
     const auto picture = w.state.path / "work" / "alpha" / "plot.png";
@@ -217,6 +252,8 @@ void link_life(const char* repo_root) {
     // The server goes: told at once, not after a silence. The transcript stays, and what is sent waits.
     const auto first = w.link->connection_id();
     require(w.link->sessions_made() == 1, "one session so far");
+    w.beside = {};
+    own.reset();
     w.server->stop_sync_channel();
     w.stop_server();
     const auto gone = std::chrono::steady_clock::now();
@@ -294,7 +331,231 @@ void door(const char* repo_root) {
     w.stop_server();
 }
 
+// A server of this test's own, one session at a time, so that it can do what a good one never does.
+class OddServer final : public cl::CommandRunner {
+public:
+    cl::Status run(const std::vector<std::string>& argv, std::int64_t, cl::Clock&, int& code, std::string& output) override {
+        code = 0;
+        if (argv.size() > 1 && argv[1] == "-G") {
+            output = std::string("hostname 127.0.0.1\nkexalgorithms ") + cl::kPqKexAlgorithms + "\nciphers " + cl::kPqSshCiphers + "\n";
+            return {};
+        }
+        ++asked;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (refuses) {
+            code = 255;
+            output = "some banner\nHost key verification failed.\n";
+            return {};
+        }
+        bridge.reset();
+        session.reset();
+        const std::vector<std::uint8_t> key(cl::kAes256KeyBytes, static_cast<std::uint8_t>(asked.load()));
+        cl::Status st = cl::Aes256OcbCipher::create(key, cipher);
+        udp.close();
+        if (st.ok()) st = udp.open_bound("127.0.0.1", 0);
+        if (!st.ok()) return st;
+        epochs = std::make_unique<cl::MemoryEpochStore>();
+        cl::SessionOptions options;
+        options.role = cl::Role::server;
+        options.pacing_ms = 1;
+        options.epochs = epochs.get();
+        session = std::make_unique<cl::Session>(options, cipher, udp, cl::system_clock());
+        bridge = std::make_unique<engine::SspSyncBridge>(*session);
+        output = cl::format_connect_line(udp.local_port(), key);
+        return {};
+    }
+    std::mutex mutex;
+    std::atomic<int> asked{0};
+    bool refuses = false;
+    cl::Aes256OcbCipher cipher;
+    cl::UdpSocket udp;
+    std::unique_ptr<cl::MemoryEpochStore> epochs;
+    std::unique_ptr<cl::Session> session;
+    std::unique_ptr<engine::SspSyncBridge> bridge;
+};
+
+std::unique_ptr<engine::RemoteLink> link_to(OddServer& server) {
+    engine::RemoteLink::Options options;
+    options.bootstrap.target = "studio";
+    options.runner = &server;
+    return std::make_unique<engine::RemoteLink>(std::move(options));
+}
+
+template <class Done>
+bool within(int ms, Done&& done) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > end) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return true;
+}
+
+// ssh's own last words reach the window, and a server that puts the window out is not asked without end.
+void odd_servers() {
+    {
+        OddServer server;
+        server.refuses = true;
+        const auto link = link_to(server);
+        require(within(5000, [&] { return !link->standing()->problem.empty(); }), "ssh failed");
+        const auto problem = link->standing()->problem;
+        require(problem.find("Host key verification failed.") != std::string::npos &&
+                    problem.find("check that `ssh studio` works") != std::string::npos,
+                "the window says what ssh said, and what to do");
+    }
+    {
+        // Heard, and ended at once, each time; and after the end one more datagram, which nobody will read.
+        OddServer server;
+        const auto link = link_to(server);
+        const auto began = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - began < std::chrono::milliseconds(2500)) {
+            {
+                std::lock_guard<std::mutex> lock(server.mutex);
+                if (server.session) {
+                    (void)server.session->tick();
+                    if (server.session->connected() && server.session->channels().empty()) {
+                        cl::ChannelId id = 0;
+                        (void)server.session->open_channel("sync.state", id);
+                        (void)server.session->close_channel(id);
+                        for (int i = 0; i < 20; ++i) {
+                            (void)server.session->tick();
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        }
+                        const std::uint8_t late[4] = {1, 2, 3, 4};
+                        (void)server.udp.send(server.session->peer(), late, sizeof late);
+                    }
+                }
+            }
+            (void)link->connection_id();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        require(server.asked >= 2, "it asks again");
+        require(server.asked <= 5, "but later each time");
+        require(link->turns() < 2500, "and its thread rests between");
+    }
+    {
+        // A server whose sync the window cannot read: said in the window, which stays, and not asked again.
+        OddServer server;
+        const auto link = link_to(server);
+        store::MemFs fs;
+        std::unique_ptr<store::Store> kept;
+        require(store::Store::open(fs, "odd", store::OpenOptions{}, kept).is_ok(), "a store");
+        engine::UnifiedWindowEngine window{engine::EngineConfig{}};
+        require(window.open(link.get()).ok(), "the window opens");
+        std::unique_ptr<sync::ServerSync> sync;
+        require(within(8000, [&] {
+                    std::lock_guard<std::mutex> lock(server.mutex);
+                    if (server.session) {
+                        (void)server.bridge->tick_link();
+                        if (server.session->connected() && !sync) {
+                            sync::ServerOptions options;
+                            options.version.min_reader_major = 99;
+                            sync = std::make_unique<sync::ServerSync>(*kept, *server.bridge, std::move(options));
+                            (void)sync->start();
+                        }
+                        if (sync) (void)sync->tick();
+                    }
+                    (void)window.tick_window_sync();
+                    return link->standing()->problem.find("update the window") != std::string::npos;
+                }),
+                "the window says which side to update");
+        require(!link->standing()->connected, "and is not linked");
+        const int asked = server.asked;
+        for (int i = 0; i < 100; ++i) {
+            (void)window.tick_window_sync();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        require(server.asked == asked, "it does not ask again");
+        sync.reset();
+    }
+}
+
+// A linked window that is no good one: only its own link ends.
+void hostile(const char* repo_root) {
+    World w(repo_root);
+    w.start_server();
+    const auto attach = [&](const std::string& name, cl::Aes256OcbCipher& cipher, cl::UdpSocket& udp, cl::MemoryEpochStore& epochs) {
+        cl::ConnectInfo to;
+        require(cl::parse_connect(ask(w, "LINK 127.0.0.1 " + name + "\n"), to).ok(), "a session");
+        require(cl::Aes256OcbCipher::create(to.key, cipher).ok() && udp.open_client().ok(), "the window's end");
+        cl::SessionOptions options;
+        options.peer = {"127.0.0.1", to.port};
+        options.pacing_ms = 1;
+        options.epochs = &epochs;
+        return std::make_unique<cl::Session>(options, cipher, udp, cl::system_clock());
+    };
+    cl::Aes256OcbCipher c1, c2, c3;
+    cl::UdpSocket u1, u2, u3;
+    cl::MemoryEpochStore e1, e2, e3;
+    const auto good = attach("window-good", c1, u1, e1), odd = attach("window-odd", c2, u2, e2), twice = attach("window-twice", c3, u3, e3);
+    cl::ChannelId id = 0;
+    require(good->open_channel("sync.state", id).ok() && odd->open_channel("anything", id).ok(), "channels");
+    require(twice->open_channel("sync.state", id).ok() && twice->open_channel("sync.state", id).ok(), "one name twice");
+    require(w.door->windows() == 3, "three windows");
+    require(within(5000, [&] {
+                (void)good->tick();
+                (void)odd->tick();
+                (void)twice->tick();
+                w.door->pump();
+                return w.door->windows() == 1 && good->connected();
+            }),
+            "the two that open what they may not are let go of, and the good one stays");
+    w.stop_server();
+}
+
+// Two links that say they are one window: the newer has it, and each command ran once. What others may read of a
+// window's commands does not tell its id.
+void one_window(const char* repo_root) {
+    World w(repo_root);
+    w.start_server();
+    sync::MemoryChannelPair first, second, own;
+    std::uint64_t a = 0, b = 0;
+    require(w.server->attach_window(first.server_side(), a).ok() && w.server->attach_window(second.server_side(), b).ok(), "two links");
+    sync::WindowOptions same;
+    same.client_id = "window-secret-id";
+    same.client_epoch = 0x1234567890abcdefull;
+    sync::WindowSync one(first.window_side(), same), again(second.window_side(), same);
+    const auto turn = [&](sync::WindowSync& window, std::uint64_t name) {
+        for (int i = 0; i < 6; ++i) {
+            (void)window.tick();
+            if (auto* sync = w.server->window_sync(name)) (void)sync->tick();
+            (void)w.server->tick_bus();
+        }
+    };
+    const std::string ai = "alpha";
+    const store::ByteSpan payload(reinterpret_cast<const std::uint8_t*>(ai.data()), ai.size());
+    const auto made = [&] { return w.server->store().list("roster", "created:").size() + w.server->store().list("roster", "failed:").size(); };
+    require(one.send_command(sync::kCmdSessionCreate, payload).is_ok(), "a command");
+    turn(one, a);
+    require(made() == 1, "it ran");
+    require(again.send_command(sync::kCmdSessionCreate, payload).is_ok(), "the same one, said again on the new link");
+    turn(again, b);
+    require(made() == 1, "it did not run twice");
+    require(w.server->window_sync(a) == nullptr && w.server->window_sync(b) != nullptr, "and the old link has ended");
+    for (const auto& row : w.server->store().list("roster")) {
+        require(row.key.find("secret") == std::string::npos && row.key.find("1234567890abcdef") == std::string::npos,
+                "no row every window reads tells a window's id");
+    }
+    sync::ServerOptions options;
+    require(w.server->start_sync_channel(own.server_side(), std::move(options)).ok(), "core's own window");
+    sync::WindowOptions mine;
+    mine.client_id = "own";
+    mine.client_epoch = 5;
+    sync::WindowSync home(own.window_side(), mine);
+    turn(home, 0);
+    sync::MemoryChannelPair third;
+    std::uint64_t c = 0;
+    require(w.server->attach_window(third.server_side(), c).ok(), "a third link");
+    sync::WindowSync claims_home(third.window_side(), mine);
+    turn(claims_home, c);
+    require(home.ready() && !claims_home.ready(), "core's own window is put out by nobody");
+    w.stop_server();
+}
+
 void choice() {
+    require(engine::server_folder("studio") != engine::server_folder("Studio") &&
+                engine::server_folder("a/../b").find('/') == std::string::npos,
+            "each server's things have a folder of their own");
     using engine::read_server_choice;
     require(read_server_choice("").host.empty(), "no file: this machine");
     require(read_server_choice("server localhost\n").host.empty(), "localhost is this machine");
@@ -314,7 +575,10 @@ int main(int argc, char** argv) {
     }
     try {
         choice();
+        odd_servers();
         door(argv[1]);
+        hostile(argv[1]);
+        one_window(argv[1]);
         link_life(argv[1]);
     } catch (const std::exception& e) {
         std::cerr << "app_engine_desktop_remote_window_test: " << e.what() << "\n";

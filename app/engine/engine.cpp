@@ -3669,6 +3669,11 @@ std::unique_ptr<sync::ServerSync> UnifiedServerEngine::make_window_sync(
         if (kind == ui_layer_store::kHistoryKind || (kind == ui_layer_store::kLayerKind && !local)) return false;
         return !expose || expose(kind);
     };
+    options.claim = [this, window](const std::string& client_id) { return claims_.claim(window, client_id); };
+    options.public_name = [](const std::string& client_id, std::uint64_t epoch) {
+        const std::string all = client_id + "#" + std::to_string(epoch);
+        return "w" + core::crypto::sha256_hex(reinterpret_cast<const std::uint8_t*>(all.data()), all.size()).substr(0, 32);
+    };
     auto made = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
     made->set_blob_resolver([this, window](const std::string& blob_id) { return resolve_window_blob(window, blob_id); });
     made->set_upload_receiver(
@@ -3706,6 +3711,7 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
 }
 
 void UnifiedServerEngine::stop_sync_channel() {
+    claims_.forget(sync::WindowClaims::kOwnWindow);
     if (secrets_) secrets_->detach(0);
     if (server_sync_) {
         if (active_sync_conn_id_ != 0) {
@@ -3736,6 +3742,7 @@ Status UnifiedServerEngine::attach_window(sync::ChannelTransport& transport, std
 }
 
 void UnifiedServerEngine::detach_window(std::uint64_t window) {
+    claims_.forget(window);
     const auto it = windows_.find(window);
     if (it == windows_.end()) return;
     if (secrets_) secrets_->detach(window);
@@ -5907,6 +5914,8 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
         // The link came back as a new connection: what the old one had not answered is asked again.
         sync_link_id_ = link;
         win_sync_->on_link_reconnected();
+        // Half a frame of the old link is never joined to the new one's, here as there.
+        if (secrets_) secrets_->link_lost();
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
     // Every session a tab shows is held whole, its newest entries first (v1 src/frame_host.cpp:898).
@@ -5914,6 +5923,8 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
         if (tab.group == window::TabGroup::Ai && tab.session_id != 0) win_sync_->want_history(tab.session_id);
     }
     const auto status = win_sync_->tick();
+    // This window and the server cannot read each other: the link says so, and asks as v1's did (remote_link.h).
+    if (status.code == sync::Code::VersionMismatch) sync_transport_->refused(status.message);
     if (secrets_) {
         secrets_->tick();
         show_secret_ask();
@@ -6810,6 +6821,17 @@ int run_unified_l6_side(
                 link.bootstrap.target = server.host;
                 link.bootstrap.ssh_program = "/usr/bin/ssh";
                 link.bootstrap.remote_command = server.command.empty() ? default_link_command() : server.command;
+                // What this window keeps is about one server's conversations, by their numbers there: its unsent words, the
+                // prompts it has no answer for, its tabs. Each server has a folder of its own, so none of it goes to another.
+                const std::string kept = client_dir + "/client/servers/" + server_folder(server.host);
+                std::error_code made;
+                std::filesystem::create_directories(kept, made);
+                if (made) {
+                    write_opt_error(options, "nexus_app_run_window: " + kept + ": " + made.message());
+                    return static_cast<int>(Code::os);
+                }
+                cfg.composer_checkpoint_path = kept + "/l6-composers.bin";
+                cfg.roster_selection_path = kept + "/l6-roster-selection.bin";
                 elsewhere = std::make_unique<RemoteLink>(std::move(link));
             }
         }

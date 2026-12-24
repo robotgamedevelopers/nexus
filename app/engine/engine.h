@@ -30,6 +30,7 @@
 #include "app/store/store.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/sync/window_claims.h"
 #include "app/sync/transcript_log.h"
 #include "app/ui_kit/ui_reconciler.h"
 #include "app/users/users.h"
@@ -510,6 +511,8 @@ private:
     };
     std::map<std::uint64_t, AttachedWindow> windows_;   // attach_window's, by name
     std::uint64_t next_window_ = 1;
+    // Its link finds no sync at its next turn, and ends (window_door.cpp).
+    sync::WindowClaims claims_{[this](std::uint64_t window) { detach_window(window); }};
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
 

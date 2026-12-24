@@ -37,6 +37,9 @@ struct ServerChoice {
 ServerChoice read_server_choice(std::string_view config);
 ServerChoice load_server_choice(const std::string& state_dir);
 
+// The folder a window keeps one server's things in: the host's safe characters, and a digest that tells two apart.
+std::string server_folder(const std::string& host);
+
 // What ssh runs on the server's machine: `core link` of the core that runs there now, in the person's own directory.
 // It goes through sh, whatever their login shell is.
 std::string default_link_command();
@@ -58,9 +61,11 @@ public:
     sync::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) override;
     std::uint64_t connection_id() const override;
     void drop_link(const std::string& why) override;
+    void refused(const std::string& why) override;
     std::optional<Standing> standing() const override;
 
     std::uint64_t sessions_made() const noexcept { return made_.load(); }
+    std::uint64_t turns() const noexcept { return turns_.load(); }    // of the link's thread, for a test that it rests
 
 private:
     struct Live;
@@ -80,9 +85,11 @@ private:
     sync::Redial redial_;
     std::string problem_;
     bool failed_ = false;
-    std::int64_t heard_at_ = 0;
+    std::int64_t heard_at_ = 0, made_at_ = 0;
+    std::string refusal_;           // why the two ends cannot work together, until a session has proved they do
+    bool stop_asking_ = false;      // and this window is the one to update
 
-    std::atomic<std::uint64_t> made_{0};
+    std::atomic<std::uint64_t> made_{0}, turns_{0};
     std::atomic<bool> stop_{false};
     std::intptr_t wake_read_ = -1, wake_write_ = -1;
     std::thread thread_;

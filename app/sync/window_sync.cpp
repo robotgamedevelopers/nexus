@@ -279,8 +279,14 @@ Status WindowSync::flush_uploads_unlocked() {
         uploads_out_.clear();
         return Status::ok();
     }
+    // One file's bytes at a time, in the order given (ServerOptions::max_arriving_bytes): the next begins once the last of
+    // the one before it is on its way, and does not wait for where it was put.
     for (auto& up : uploads_out_) {
-        if (up.in_flight) continue;
+        const bool last = up.bytes.size() - up.acked <= kUploadChunkBytes;
+        if (up.in_flight) {
+            if (last) continue;
+            return Status::ok();
+        }
         const std::size_t len = std::min<std::size_t>(kUploadChunkBytes, up.bytes.size() - up.acked);
         store::Writer w;
         w.u64(up.id);
@@ -293,6 +299,7 @@ Status WindowSync::flush_uploads_unlocked() {
         Status s = transport_.send(kChannelBlob, frame.data(), frame.size());
         if (!s.is_ok()) return s;  // the link refused it: sent again next tick
         up.in_flight = true;
+        if (!last) return Status::ok();
     }
     return Status::ok();
 }

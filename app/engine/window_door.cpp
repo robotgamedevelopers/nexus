@@ -1,6 +1,7 @@
 #include "app/engine/window_door.h"
 
 #include "app/engine/engine.h"
+#include "app/signin/private_link.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -81,7 +82,8 @@ std::string WindowDoor::answer(const std::string& line) {
     if (second == std::string::npos || line.substr(0, first) != "LINK") return "ERROR not a request for a link\n";
     std::string connect;
     const auto st = link(line.substr(first + 1, second - first - 1), line.substr(second + 1), connect);
-    return st.ok() ? connect : "ERROR " + st.what + "\n";
+    // Moved, not copied: the key is in one string, which the caller wipes.
+    return st.ok() ? std::move(connect) : "ERROR " + st.what + "\n";
 }
 
 cp::Status WindowDoor::link(const std::string& address, const std::string& client, std::string& connect) {
@@ -102,6 +104,8 @@ cp::Status WindowDoor::link(const std::string& address, const std::string& clien
     options.pacing_ms = 1;
     options.initial_rto_ms = 40;
     options.epochs = &made->epochs;
+    // What a window's sync and its private link open (app/sync/sync.h, app/signin/private_link.h), and no other.
+    options.peer_channels = {sync::kChannelState, sync::kChannelCmd, sync::kChannelBlob, signin::kPrivateChannel};
     made->session = std::make_unique<cl::Session>(options, made->cipher, made->udp, clock_);
     made->bridge = std::make_unique<DoorBridge>(*made->session);
     made->client = client;
