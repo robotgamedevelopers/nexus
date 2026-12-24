@@ -114,6 +114,9 @@ struct V1LinkRecord {
 
 // A stream's pieces are at most this many bytes: what a read of any size holds in memory at once.
 inline constexpr std::size_t kV1StreamPiece = 64 * 1024;
+// Raises the soft limit of open files to the hard one: a run holds what it reads of v1 open, and so does the release.
+void raise_open_file_limit();
+
 // stream_file's limit when the whole file is wanted.
 inline constexpr std::uint64_t kV1WholeFile = ~std::uint64_t{0};
 // The most symbolic links one resolve() follows: the same as Linux's own lookup (MAXSYMLINKS), so a loop ends.

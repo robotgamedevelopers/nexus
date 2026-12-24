@@ -12,6 +12,7 @@
 // notice: the import never makes it trusted by copying it. So is anything that is not a plain file
 // with one name (V1Source: or that and the name its own write began under).
 #include "importer.h"
+#include "importer_v1_state.h"
 #include "v1_json.h"
 
 #include "../../core/crypto/pq_sign.h"
@@ -61,7 +62,7 @@ public:
             // Of the profiles v1 asks the same of the directory above, and of nothing else (tools/config/fleet_job.go profile).
             if (root == of_.above_too) {
                 const std::string above = root.substr(0, root.rfind('/'));
-                if (!others_can_write(v1, above).empty()) {
+                if (!v1_others_can_write(v1, above).empty()) {
                     leave(root, "another login could write in " + above + ", so v1 does not read it");
                     continue;
                 }
@@ -97,7 +98,7 @@ public:
             const Status st = v1.stream_file(f.rel, [&](std::string_view piece) {
                 summed.update(piece);
                 return out->append(piece);
-            }, exists);
+            }, exists, kV1WholeFile, v1.stopped() ? V1Growth::Still : V1Growth::Replaced);
             if (!st.ok()) return st;
             if (const Status fin = out->finish(); !fin.ok()) return fin;
         }
@@ -119,19 +120,6 @@ private:
         notices_.push_back(rel + " is not carried: " + why);
     }
 
-    static std::string others_can_write(const V1Source& v1, const std::string& rel) {
-#if !defined(_WIN32)
-        struct stat st {};
-        if (::fstatat(v1.root_fd(), rel.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(st.st_mode) &&
-            ((st.st_mode & 0022) != 0 || st.st_uid != ::geteuid())) {
-            return "another login could write it, so v1 does not read it";
-        }
-#else
-        (void)v1, (void)rel;
-#endif
-        return {};
-    }
-
     // `rel`, a file or a directory with all under it, in name order. Missing: nothing.
     Status walk(V1Source& v1, const std::string& rel) {
 #if defined(_WIN32)
@@ -148,7 +136,7 @@ private:
         const bool dir = S_ISDIR(st.st_mode);
         std::string why;
         if (!dir && !S_ISREG(st.st_mode)) why = "it is not a plain file";
-        else if (of_.only_mine) why = others_can_write(v1, rel);
+        else if (of_.only_mine) why = v1_others_can_write(v1, rel);
         if (!why.empty()) {
             leave(rel, why);
             return Status::Ok();

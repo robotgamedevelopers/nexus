@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -181,6 +182,24 @@ void running() {
     check(st.ok(), "one of a stopped v1 is: " + st.message);
 }
 
+// A release under a limit of open files far below the number of notes kept: it holds none of them open.
+void many_notes() {
+    Run r;
+    for (int i = 0; i < 100; ++i) {
+        fixture_put(r.v1 + "/cairn/1/entries/nexus-1/note" + std::to_string(i) + ".json", "{\"id\":\"n\"}\n");
+        check(::chmod((r.v1 + "/cairn/1/entries/nexus-1/note" + std::to_string(i) + ".json").c_str(), 0600) == 0, "chmod");
+    }
+    r.import();
+    check(r.count("cairns") == 103, "every note is carried");
+    struct rlimit was {};
+    check(::getrlimit(RLIMIT_NOFILE, &was) == 0, "getrlimit");
+    struct rlimit tight = was;
+    tight.rlim_cur = tight.rlim_max = 40;
+    check(::setrlimit(RLIMIT_NOFILE, &tight) == 0, "the hard limit goes to 40");  // last of all: it cannot go up again
+    const Status st = r.release();
+    check(st.ok(), "the release succeeds: " + st.message);
+}
+
 void grants() {
     const std::vector<std::pair<std::string, std::function<void(const std::string&)>>> bad{
         {"one others can read", [](const std::string& p) { check(::chmod(p.c_str(), 0640) == 0, "chmod"); }},
@@ -292,6 +311,7 @@ int main() {
     running();
     grants();
     untrusted();
+    many_notes();  // last: its limit stays
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_given_test: %d check(s) failed\n", failures);
         return 1;

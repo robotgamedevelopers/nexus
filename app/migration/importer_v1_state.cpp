@@ -9,6 +9,12 @@
 #include <random>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace nexus::app::migration {
 
 namespace {
@@ -130,6 +136,19 @@ bool v1_off_duty(const V1StoreState& store, const std::string& ai) {
 std::uint64_t v1_applied(const V1StoreState& store, const std::string& key) {
     const auto it = store.raw_applied.find(key);
     return it == store.raw_applied.end() ? 0 : it->second;
+}
+
+std::string v1_others_can_write(const V1Source& v1, const std::string& rel) {
+#if !defined(_WIN32)
+    struct stat st {};
+    if (::fstatat(v1.root_fd(), rel.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(st.st_mode) &&
+        ((st.st_mode & 0022) != 0 || st.st_uid != ::geteuid())) {
+        return "another login could write it, so v1 does not read it";
+    }
+#else
+    (void)v1, (void)rel;
+#endif
+    return {};
 }
 
 std::string v2_instance(std::string_view v1_instance) {

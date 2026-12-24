@@ -347,6 +347,14 @@ private:
         bool exists = false;
         if (const Status st = v1.read_file("nexus-config/credentials.json", text, exists); !st.ok()) return st;
         if (!exists) return Status::Ok();
+        // Read and in the receipt all the same, so that the release still finds it as it was. v1 takes none of what such a file
+        // says (tools/capabilities ReadOwned), so nobody is given a secret by it.
+        std::string why = v1_others_can_write(v1, "nexus-config/credentials.json");
+        if (why.empty() && text.size() > (1u << 20)) why = "it is over 1 MiB, which v1 does not read";
+        if (!why.empty()) {
+            notices_.push_back("nexus-config/credentials.json is not used, so no AI is given its bot, mailbox or account: " + why);
+            return Status::Ok();
+        }
         JsonValue doc;
         const bool parsed = parse_json(text, doc, /*reject_duplicate_keys=*/true).ok();
         const JsonValue* ais = parsed ? doc.find("ais") : nullptr;

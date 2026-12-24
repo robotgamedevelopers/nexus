@@ -1458,7 +1458,7 @@ Status check_state_dir_openable(const std::string& state_dir) {
 // Every v1 file and directory a run reads is held open until the run ends (V1Source::verify): the soft limit of open
 // files goes up to the hard limit first. Where the system takes no more than OPEN_MAX (macOS with an unlimited hard
 // limit), that. A limit that cannot be raised stays as it is; running out is then a refusal that says so.
-static void raise_open_file_limit() {
+void raise_open_file_limit() {
 #if !defined(_WIN32)
     struct rlimit lim{};
     if (::getrlimit(RLIMIT_NOFILE, &lim) != 0 || lim.rlim_cur == lim.rlim_max) return;

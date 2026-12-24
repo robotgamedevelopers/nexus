@@ -595,6 +595,15 @@ void release_sees() {
         check(st.code == StatusCode::Refused && st.message.find("made without --home") != std::string::npos,
               "and is not released: " + st.message);
     }
+    // credentials.json that another login could have written: v1 takes none of it, so nobody gets a secret by it, and the import
+    // is released all the same.
+    const std::string names = v1 + "/nexus-config/credentials.json";
+    check(::chmod(names.c_str(), 0664) == 0, "chmod");
+    const std::string open_names = fresh();
+    check(seat(open_names, "birch").count("MOX_BIRCH") == 0, "birch gets no mailbox secret by a file another login could write");
+    const Status as_read = release(open_names);
+    check(as_read.ok(), "and that import is released: " + as_read.message);
+    check(::chmod(names.c_str(), 0600) == 0, "chmod");
     const std::string whole = fresh();
     const int fd = ::open((v1 + "/store").c_str(), O_RDONLY | O_DIRECTORY);
     check(fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0, "a stand-in v1 holds its store lock");

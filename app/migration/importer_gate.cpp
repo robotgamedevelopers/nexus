@@ -152,6 +152,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
     }
     std::unique_ptr<V1Source> v1;
     if (const Status st = V1Source::open(opts.from, v1); !st.ok()) return st;
+    v1->set_run(nullptr, nullptr, true, opts.to);  // its store lock is held here: nothing needs to stay open to be still
     struct stat root{};
     if (::fstat(v1->root_fd(), &root) != 0) {
         return Status::IoError("release: fstat " + v1->root() + ": " + std::strerror(errno));
@@ -185,14 +186,15 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
             if (const Status st = in.stamp_file(path, size, stamp, exists); !st.ok()) return st;
             same = then.sha256 == kV1Absent ? !exists : exists && size == then.size && stamp == then.stamp;
         } else {
-            const Status st = v1->stream_file(rel, [](std::string_view) { return Status::Ok(); }, exists);
+            const Status st = v1->stream_file(rel, [](std::string_view) { return Status::Ok(); }, exists,
+                                              kV1WholeFile, V1Growth::Still);
             if (!st.ok()) return st;
             same = exists ? v1->reads().back().size == then.size && v1->reads().back().sha256 == then.sha256
                           : then.sha256.empty();
         }
         if (!same) {
             return Status::Refused("release: v1's " + rel + " is not what this import read: v1 went on "
-                                   "working after the import",
+                                   "working after the import, or somebody changed it",
                                    kImportAgain);
         }
     }
@@ -512,6 +514,7 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
         return Status::Refused(std::string("release: ") + opts.to + " is not a complete import (it is " +
                                import_state_tla_name(state) + ")");
     }
+    raise_open_file_limit();
     V1Lock lock;
     if (const Status s = lock.take(opts.from); !s.ok()) return s;
     if (opts.observer) opts.observer->on_step("locked", nullptr);
