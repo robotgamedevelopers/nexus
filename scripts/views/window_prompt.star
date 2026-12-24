@@ -123,6 +123,9 @@ MAX_LINES = 8                        # prompt_style.max_lines: it grows this far
 TEXT_LIMIT = 32 * 1024               # bytes of a draft, the server's own limit
 STYLED_SPANS = 64                    # the Markdown spans that take their faces
 BOLD_WEIGHT = 700                    # ui_style.bold_weight
+PENDING_DASH_SECONDS = 2             # transcript_style.pending_dash_seconds: the held bubble's dashes, a step
+PENDING_TEXT_PULSE = 0.10            # how much of its light its text gives up, and how often
+PENDING_TEXT_SECONDS = 2.8
 SCANNER_CURVE = [[0, 0], [0.5, 1], [1, 0]]
 SCANNER_SECONDS = 1.5
 SCANNER_PEAK = 3
@@ -265,9 +268,9 @@ def bubbles(state, layer = {}, scale = 1):
             "ink": config["prompt_style"]["caret_ink"],
             "dash": ui["pending_dash_length"],
             "gap": ui["pending_dash_gap"],
-            "seconds": style["pending_dash_seconds"],
-            "breath": style["pending_text_pulse"],
-            "breath_seconds": style["pending_text_seconds"],
+            "seconds": style.get("pending_dash_seconds", PENDING_DASH_SECONDS),
+            "breath": style.get("pending_text_pulse", PENDING_TEXT_PULSE),
+            "breath_seconds": style.get("pending_text_seconds", PENDING_TEXT_SECONDS),
             "still": style["idle_animations"] != True,
         }
         out.append({"kind": "bubble", "key": "held", "look": dict(look, pending = pending), "text": held})

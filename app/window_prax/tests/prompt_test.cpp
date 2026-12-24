@@ -82,7 +82,10 @@ struct Rig {
 
     Rig() {
         const auto loaded = game.load_game_tree(NEXUS_REPO_ROOT);
-        check(loaded.ok, "the scripts load: " + loaded.error);
+        if (!loaded.ok) {
+            std::cerr << "the scripts do not load: " << loaded.error << '\n';
+            std::exit(1);
+        }
         window.set_facts(&drafts);
         window.set_edits(&drafts);
         look();
