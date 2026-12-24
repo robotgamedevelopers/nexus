@@ -438,8 +438,9 @@ public:
                     show();
                     out.append(here.data(), f.keep);
                     out.append(f.label);
-                    if (too_long && (f.length == kMaxHold || t.begins_key_at_end(f.length))) rest_ = f.rest;
-                    skip(f.length);
+                    const bool cut_short = too_long && (f.length == kMaxHold || t.begins_key_at_end(f.length));
+                    if (cut_short) rest_ = f.rest;
+                    skip(cut_short ? std::min(f.length, all_but_open_end(t.text())) : f.length);
                     if (f.rest != Rest::none) scheme_ = 2;  // a URL's scheme may have ended the token
                     if (f.key) {
                         in_key_ = true;
@@ -452,11 +453,7 @@ public:
                     show();
                     out.append(t.open() == Rest::userinfo ? "://[REDACTED:URL_CREDENTIAL]" : "[REDACTED:TOKEN]");
                     rest_ = t.open();
-                    std::size_t n = kMaxHold;
-                    for (std::size_t back = 1; back < kKeyBegin.size(); ++back) {
-                        if (t.begins_key_at_end(kMaxHold - back)) n = kMaxHold - back;
-                    }
-                    skip(n);
+                    skip(all_but_open_end(t.text()));
                     continue;
                 }
             }
@@ -509,6 +506,17 @@ private:
         if (c == '\x1b') code_ = 1;
         if (word_ends) scheme_ = 0;
         before_ = word_ends ? ' ' : c;
+    }
+
+    // How much of a look ahead goes when it is dropped: not the beginning of a key's marker or an auth scheme at its end,
+    // which more text may complete.
+    static std::size_t all_but_open_end(std::string_view text) noexcept {
+        for (std::size_t n = text.size() - std::min(text.size(), kKeyBegin.size() - 1); n < text.size(); ++n) {
+            Ahead end(text.substr(n));
+            const bool boundary = n > 0 && !is_word_token_char(static_cast<unsigned char>(text[n - 1]));
+            if (end.begins_key_at_end(0) || (boundary && !begins_auth(end, 0) && end.open() != Rest::none)) return n;
+        }
+        return text.size();
     }
 
     bool may_begin(char c, bool boundary) const noexcept {

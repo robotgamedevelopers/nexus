@@ -945,7 +945,7 @@ void test_stream_redactor_random_against_the_whole_text() {
         const std::string whole = red.scrub(text);
         const auto say = [&](const char* what, const std::string& got) {
             if (first.empty()) {
-                first = std::string(what) + " in round " + std::to_string(round) + "\n  text: " + text.substr(0, 600) + "\n  whole: " +
+                first = std::string(what) + " in round " + std::to_string(round) + "\n  text: " + text.substr(0, 600) + "\n  its end: " + text.substr(text.size() - std::min<std::size_t>(text.size(), 200)) + "\n  whole: " +
                         whole.substr(0, 600) + "\n  got: " + got.substr(0, 600);
             }
         };
