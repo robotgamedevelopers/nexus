@@ -3,6 +3,7 @@
 #include "app/window_prax/page/page_view.h"
 #include "place.h"
 
+#include "pr/kit_box.h"
 #include "pr/layout_query.h"
 
 #include <utility>

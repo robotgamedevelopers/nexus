@@ -220,7 +220,7 @@ private:
 
     // A script of the page's that never ends, or a module that waits for ever, holds the page's thread and never the
     // window's; it is ended when the window needs the thread: to close, or for a new address or a reload.
-    static int scriptEnds(JSRuntime* runtime, void* context);
+    static int scriptEnds(JSContext* context, void* self);
     static bool waitForModule(void* context, double delay);
     static double clockNow(void* context);
     static double clockWallNow(void* context);

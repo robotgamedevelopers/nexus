@@ -6,6 +6,7 @@
 #include <cmath>
 #include <charconv>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <chrono>
 #include <thread>
@@ -388,7 +389,8 @@ void PageView::hidden() {
 
 void PageView::setScrollStyle(const window::ScrollTuning& style) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (scrollStyle_ == style) return;
+    static_assert(sizeof(ScrollTuning) == 10 * sizeof(double), "numbers alone, compared as they are");
+    if (std::memcmp(&scrollStyle_, &style, sizeof style) == 0) return;
     scrollStyle_ = style;
     ++posted_;
     if (waiting_ != nullptr) prDomAgentWake(waiting_);
@@ -902,7 +904,7 @@ void PageView::navigate() {
     }
 }
 
-int PageView::scriptEnds(JSRuntime*, void* context) { return static_cast<PageView*>(context)->stopScripts_.load() ? 1 : 0; }
+int PageView::scriptEnds(JSContext*, void* context) { return static_cast<PageView*>(context)->stopScripts_.load() ? 1 : 0; }
 
 bool PageView::waitForModule(void* context, double delay) {
     if (static_cast<PageView*>(context)->stopScripts_.load()) return false;
