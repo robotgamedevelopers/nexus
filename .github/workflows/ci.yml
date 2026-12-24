@@ -135,6 +135,9 @@ jobs:
       # its planted cases (tests/ci/ctest-skips) say so.
       - name: The ctest wrapper refuses a skipped test and an empty selection
         run: bash .github/ctest-selftest.sh
+      # nightly.yml v2-models ends a cut run's checks and removes their TLC states with this script.
+      - name: A cut model check is ended and its states removed, as planted
+        run: bash .github/tlc-states-selftest.sh
       # The tailscale jobs' cache prune, eight at once over planted stale directories, as two jobs on one machine run it.
       - name: The tailscale cache prune holds under concurrent jobs
         run: bash .github/tailscale-cache.sh --selftest

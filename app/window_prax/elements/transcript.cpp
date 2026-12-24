@@ -2,8 +2,10 @@
 
 #include "bubble.h"
 #include "data_cards.h"
+#include "goal.h"
 #include "kit_names.h"
 #include "reply.h"
+#include "scanner.h"
 #include "transcript_motion.h"
 
 #include "app/sync/session_cursor.h"
@@ -56,6 +58,12 @@ struct ToolLook {
     PrColor chevron_ink{};
 };
 
+// Where the state's lights stand, px.
+struct BarPlace {
+    float margin_top = 0, margin_first = 0, margin_broken = 0, margin_bottom = 0;
+    float left = 0, right = 0, bottom = 0, glow = 0;   // beside the person's bubble
+};
+
 struct Spec {
     std::uint64_t session = 0;
     bool hide = false, compacting = false;
@@ -72,7 +80,9 @@ struct Spec {
     ToolLook tools;
     CardLook cards;
     float link_slop = 0;
-    std::vector<Element*> children;
+    std::vector<Element*> children, waiting;
+    ScannerBar* bar = nullptr;
+    BarPlace bar_place;
     JsonValue drawn_with;   // the looks and the column as the game gave them: another look, other heights
 };
 
@@ -216,7 +226,7 @@ public:
         return motion_->event(f, *this, e);
     }
     bool wants_frame(double now_s) const override {
-        return drawer_.wants_frame(now_s) || motion_->wants_frame(now_s) || !trail_.ranges.empty();
+        return drawer_.wants_frame(now_s) || motion_->wants_frame(now_s) || !trail_.ranges.empty() || goal_.wants_frame();
     }
 
     // ---- TranscriptColumn ----
@@ -229,7 +239,7 @@ public:
         return at < declared_.size() ? declared_[at].second : kPrLayoutNodeNone;
     }
     std::string text_of(std::size_t item) const override;
-    float inset() const override { return inset_; }
+    float inset() const override { return kept_->inset; }
     ItemPlace place_of(std::size_t item) const override {
         const Item& i = items()[item];
         return {i.first, i.count, i.piece.index, std::max(i.piece.count, 1u), i.piece.from.paragraph, i.piece.from.at,
@@ -253,15 +263,13 @@ private:
         std::uint64_t sealed_revision = 0;
         std::uint64_t generation = 1;
         TranscriptItems all, hidden;             // hide mode off, and on
-        struct Sign {                            // an entry as it was grouped
-            std::uint64_t seq;
-            std::size_t bytes;
-            EntryKind kind;
-            bool operator==(const Sign&) const = default;
-        };
-        std::vector<Sign> signs;
-        struct At { std::uint64_t seq; float into; };
-        std::optional<At> at;                    // where a view scrolled up stands: the entry at its top, and how far in
+        std::vector<window::EntrySign> signs;    // the entries as they were grouped
+        // `below`: past every item, in what is drawn under them (a reply still growing, a bubble being sent): `seq` is the
+        // number the next entry has, `into` how far under the items. `growing`: the reply that still grew under a view at its
+        // end, 0 for none.
+        struct At { std::uint64_t seq; float into; bool below = false; std::uint64_t growing = 0; };
+        std::optional<At> at;                    // where the view stood at the last layout: the entry at its top, and how far in
+        bool flush = false;                      // it was taller than its page at the last layout
         bool stood_again = false;                // it was moved there since the last round
         TranscriptItems& shown(bool hide) { return hide ? hidden : all; }
     };
@@ -273,6 +281,7 @@ private:
         std::optional<bool> hide;      // the mode of the last round
         window::EntryRules rules;      // what the items were grouped by,
         JsonValue drawn_with;          // and laid out with
+        float inset = 0;               // the room above the first item at the last layout
     };
 
     // Hands what the reply's drawer drew to the moving part, with the entry it is in.
@@ -312,6 +321,11 @@ private:
     }
     bool take(Held& held, const Entries& now);
     void stand_again(std::uint64_t session, Held& held, const Entries& now);
+    // Whether the reply that grew under a view at its end is whole now. Its height is a guess until it is laid out, so a
+    // scroll that leaves the end in this very frame goes on from the end, which is exact.
+    static bool closed_under_end(const Held& held) {
+        return held.at && held.at->growing != 0 && !held.signs.empty() && held.signs.back().seq >= held.at->growing;
+    }
     void refresh(Frame& f);
     // A width for the mode that was never laid out: the other's, or the prompt's share of the window (v1: measure()).
     void assume_width(const Frame& f, Held& held) const {
@@ -326,6 +340,10 @@ private:
     PrLayoutNode declare_tools(Frame& f, PrLayoutNode column, std::size_t i, PrUiKey key);
     void declare_tool_line(Frame& f, PrLayoutNode tools, std::string_view text, float room, const std::string& whole);
     void draw(Frame& f, PrLayoutNode bubble, const BubbleLook& look, ReplyMessage message, std::optional<std::size_t> entry);
+    bool read_waiting(Reader& r, const JsonValue& node, const std::string& where);
+    bool read_bar(Reader& r, const JsonValue& node, const std::string& where);
+    void declare_all(Frame& f, PrLayoutNode column, const std::vector<Element*>& nodes);
+    void declare_bar(Frame& f, PrLayoutNode column, bool after);
     void draw_card(Frame& f, PrLayoutNode box, const BubbleLook& look, std::string_view text,
                    std::optional<std::size_t> entry);
     std::string joined(std::size_t item, bool with_growing, std::vector<std::pair<std::size_t, std::size_t>>* starts) const;
@@ -345,6 +363,7 @@ private:
 
     Spec spec_, next_;
     std::unique_ptr<TranscriptMotion> motion_ = make_transcript_motion();
+    GoalBox goal_;
     mutable ReplyDrawer drawer_;   // its parses are kept as they are asked for
     BalancedWidths widths_;
     Marks marks_{*this};
@@ -365,7 +384,6 @@ private:
     std::vector<PrLayoutNode> buttons_;                             // the notices' buttons in it
     std::uint64_t column_session_ = 0;
     bool column_hide_ = false;
-    float inset_ = 0;
     std::map<std::string, std::vector<ChatLink>, std::less<>> tool_links_;
 
     // The light of the text that just came, in the entry it came to.
@@ -490,12 +508,51 @@ bool Transcript::read(Reader& r, const JsonValue& node, const std::string& where
     const auto* cards = Reader::field(node, "cards");
     if (cards != nullptr && !next_.cards.read(r, *cards, where + ".cards")) return false;
     next_.drawn_with = JsonValue(jl::JsonObject{{"column", column}, {"looks", looks}, {"cards", part(node, "cards")}});
-    return motion_->read(r, Reader::field(node, "motion"), where + ".motion") && r.children(node, next_.children, where);
+    return motion_->read(r, Reader::field(node, "motion"), where + ".motion") && r.children(node, next_.children, where) &&
+           read_waiting(r, node, where) && read_bar(r, node, where) &&
+           goal_.read(r, Reader::field(node, "goal"), where + ".goal");
+}
+
+bool Transcript::read_waiting(Reader& r, const JsonValue& node, const std::string& where) {
+    const auto* list = Reader::field(node, "waiting");
+    if (list == nullptr) return true;
+    const auto* items = list->as_array();
+    if (items == nullptr) return r.fail(where + ".waiting is not a list");
+    for (std::size_t i = 0; i < items->size(); ++i) {
+        Element* element = r.child((*items)[i], where + ".waiting[" + std::to_string(i) + "]");
+        if (element == nullptr) return false;
+        next_.waiting.push_back(element);
+    }
+    return true;
+}
+
+bool Transcript::read_bar(Reader& r, const JsonValue& node, const std::string& where) {
+    const auto* bar = Reader::field(node, "bar");
+    if (bar == nullptr) return true;
+    const std::string at = where + ".bar", at_beside = at + ".beside";
+    const auto* drawn = Reader::field(*bar, "node");
+    const auto* beside = Reader::field(*bar, "beside");
+    if (bar->as_object() == nullptr || drawn == nullptr || beside == nullptr || beside->as_object() == nullptr) {
+        return r.fail(at + " needs node and beside");
+    }
+    BarPlace& p = next_.bar_place;
+    const Fields b{r, *bar, at}, s{r, *beside, at_beside};
+    if (!b.length("margin_top", p.margin_top, -kMaxLength) || !b.length("margin_first", p.margin_first, -kMaxLength) ||
+        !b.length("margin_broken", p.margin_broken, -kMaxLength) || !b.length("margin_bottom", p.margin_bottom) ||
+        !s.length("left", p.left) || !s.length("right", p.right) || !s.length("bottom", p.bottom) ||
+        !s.length("glow", p.glow)) {
+        return false;
+    }
+    Element* element = r.child(*drawn, at + ".node");
+    if (element == nullptr) return false;
+    next_.bar = dynamic_cast<ScannerBar*>(element);
+    return next_.bar != nullptr || r.fail(at + ".node is no scanner");
 }
 
 void Transcript::commit() {
     spec_ = std::move(next_);
     motion_->commit();
+    goal_.commit();
 }
 
 // ---- The entries ------------------------------------------------------------------------------------------------------
@@ -524,21 +581,12 @@ bool Transcript::take(Held& held, const Entries& now) {
     // A reply that grew changed no whole entry: a chunk of it costs nothing here, however long the conversation is.
     if (now.sealed_revision != 0 && held.sealed_revision == now.sealed_revision && signs.size() == now.whole) return false;
     held.sealed_revision = now.sealed_revision;
-    const auto sign = [&](std::size_t i) {
-        const Entry& e = (*now.all)[i];
-        return Held::Sign{e.entry_seq, e.text.size(), e.kind};
-    };
+    const auto sign = [&](std::size_t i) { return window::entry_sign((*now.all)[i]); };
     bool same = signs.size() <= now.whole;
     for (std::size_t i = 0; same && i < signs.size(); ++i) same = signs[i] == sign(i);
     if (!same) {
         // What still reads as it did keeps the height it had; an entry whose text changed is laid out again.
-        std::vector<std::uint64_t> seqs;   // 0 for one that changed or went
-        seqs.reserve(signs.size());
-        std::size_t next = 0;
-        for (const auto& s : signs) {
-            while (next < now.whole && (*now.all)[next].entry_seq < s.seq) ++next;
-            seqs.push_back(next < now.whole && sign(next) == s ? s.seq : 0);
-        }
+        const auto seqs = window::unchanged_entries(signs, *now.all, now.whole);
         held.all.clear_for(seqs, spec_.sizes);
         held.hidden.clear_for(seqs, spec_.sizes);
         signs.clear();
@@ -554,19 +602,26 @@ bool Transcript::take(Held& held, const Entries& now) {
 void Transcript::stand_again(std::uint64_t session, Held& held, const Entries& now) {
     if (!held.at || !motion_->scrolled(session)) return;
     const auto found = std::lower_bound(held.signs.begin(), held.signs.end(), held.at->seq,
-                                        [](const Held::Sign& s, std::uint64_t seq) { return s.seq < seq; });
+                                        [](const window::EntrySign& s, std::uint64_t seq) { return s.seq < seq; });
     TranscriptItems::Anchor anchor;
     anchor.entry = static_cast<std::size_t>(found - held.signs.begin());
     if (found != held.signs.end() && found->seq == held.at->seq) anchor.into = held.at->into;
     const ItemSource source = source_of(now, spec_.hide);
     auto& items = held.shown(spec_.hide);
     items.group(source, &held.shown(!spec_.hide));
-    motion_->stand(session, items.offset_of(source, anchor, inset_));
+    if (closed_under_end(held)) {
+        motion_->follow_end(session);
+    } else if (held.at->below && found == held.signs.end() && !held.signs.empty()) {
+        motion_->stand(session, items.end(source, kept_->inset) + held.at->into);
+    } else {
+        motion_->stand(session, items.offset_of(source, anchor, kept_->inset));
+    }
     held.stood_again = true;
 }
 
 void Transcript::refresh(Frame& f) {
     kept_ = f.kept<Kept>("transcript.items");
+    motion_->take_up(f);
     // Another rule groups the entries again; another look lays them out again.
     if (kept_->rules != spec_.rules) {
         for (auto& [id, held] : kept_->sessions) {
@@ -583,7 +638,7 @@ void Transcript::refresh(Frame& f) {
         }
         declared_.clear();
     }
-    kept_->drawn_with = spec_.drawn_with;
+    if (kept_->drawn_with != spec_.drawn_with) kept_->drawn_with = spec_.drawn_with;
     // Hide mode is every session's at once.
     const bool toggled = kept_->hide && *kept_->hide != spec_.hide;
     kept_->hide = spec_.hide;
@@ -606,7 +661,7 @@ void Transcript::refresh(Frame& f) {
     held_ = &kept_->sessions[spec_.session];
     assume_width(f, *held_);
     now_ = entries_of(f, spec_.session);
-    if (take(*held_, now_)) stand_again(spec_.session, *held_, now_);
+    if (take(*held_, now_) || closed_under_end(*held_)) stand_again(spec_.session, *held_, now_);
     entries_ = now_.all;
     whole_ = now_.whole;
     growing_ = now_.growing;
@@ -633,10 +688,15 @@ void Transcript::laid_out(Frame& f) {
     motion_->laid_out(f, *this);
     measure(f);
     held_->at.reset();
-    if (const auto offset = motion_->scrolled(spec_.session)) {
-        if (const auto top = items().anchor(source(), *offset, inset_)) {
+    if (const auto offset = motion_->laid_at()) {
+        if (const auto top = items().anchor(source(), *offset, kept_->inset)) {
             held_->at = Held::At{held_->signs[top->entry].seq, top->into};
+        } else if (growing_ != nullptr || !held_->signs.empty()) {
+            const std::uint64_t next = held_->signs.empty() ? 1 : held_->signs.back().seq + 1;
+            held_->at = Held::At{growing_ != nullptr ? std::max(growing_->entry_seq, next) : next,
+                                 *offset - items().end(source(), kept_->inset), true};
         }
+        if (held_->at && growing_ != nullptr && !motion_->scrolled(spec_.session)) held_->at->growing = growing_->entry_seq;
     }
 }
 
@@ -801,9 +861,11 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
     bool flush = false;
     if (look.panel) {
         PrVec2 content{}, viewport{};
-        prUiExtent(f.ui, column, PrUiAxisFlag_Y, &content);
-        prUiExtent(f.ui, scroller, PrUiAxisFlag_Y, &viewport);
-        flush = content.y > viewport.y;
+        const bool laid = prUiExtent(f.ui, column, PrUiAxisFlag_Y, &content) &&
+                          prUiExtent(f.ui, scroller, PrUiAxisFlag_Y, &viewport);
+        // Before there is a layout, as it was when the session last showed: a view is stood on its entry in this round.
+        flush = laid ? content.y > viewport.y : held_->flush;
+        held_->flush = flush;
         if (flush) {
             f.restyle_box(scroller, [&](PrLayoutBoxStyle& box) {
                 box.margin[PrRectSide_Top] = prLayoutLengthPx(-look.outline_width);
@@ -824,7 +886,7 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
         inner.flex.grow = 1;
         column = inner.declare(f, column);
     }
-    inset_ = look.panel ? (flush ? look.flush_top : 0) : look.inset_top;
+    kept_->inset = look.panel ? (flush ? look.flush_top : 0) : look.inset_top;
 
     // The heights the last round's items took, then the entries that came since.
     auto& items = held_->shown(spec_.hide);
@@ -880,7 +942,7 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
         }
         return spans;
     };
-    const auto sight = items.in_sight(source(), place.at_end, place.offset, viewport, inset_, f.serial, cut,
+    const auto sight = items.in_sight(source(), place.at_end, place.offset, viewport, kept_->inset, f.serial, cut,
                                       stood_again && !place.at_end);
     const auto spacer = [&](std::string_view name, float height) {
         BoxStyles room;
@@ -894,10 +956,12 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
     for (std::size_t i = sight.first; i < sight.end; ++i) declared_.emplace_back(i, declare_item(f, column, i));
     if (sight.end != items.size()) spacer("below", sight.below - items.gap_below(sight.end - 1, spec_.sizes));
 
+    bool after = false;   // something stands under the entries, on the AI's side
     const bool drawn_in_item = growing_joins_ && !declared_.empty() && declared_.back().first + 1 == items.size();
     if (growing_ != nullptr && !drawn_in_item && !(spec_.hide && spec_.rules.folds_peer_talk && growing_->peer)) {
         const std::size_t shown = chat_shown_while_growing(growing_->text);
         if (shown != 0) {
+            after = true;
             // Under the AI's last text with nothing shown between, it reads on as one reply.
             const auto row = declare_entry_row(f, column, spec_.ai, 0,
                                                after_ai ? spec_.sizes.line_pitch - spec_.sizes.entry_gap : 0.0f);
@@ -916,17 +980,63 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
     // A compaction running is one bubble: the last entry's own, when that is a compaction (declare_notice), else this.
     const bool last_compacted = !items.empty() && (*entries_)[items.all().back().first].compaction;
     if (spec_.compacting && !(last_compacted && growing_ == nullptr)) {
+        after = true;
         const auto bubble = declare_bubble(f, declare_entry_row(f, column, spec_.compaction, 0), spec_.compaction);
         (void)declare_line(f, bubble, spec_.running, spec_.compaction.role, spec_.compaction.ink);
     }
-    for (Element* child : spec_.children) {
+    declare_all(f, column, spec_.children);
+    declare_bar(f, column, after || !spec_.children.empty());
+    motion_->declared(f, *this);
+    goal_.declare(f, parent, scroller, flush, spec_.bar != nullptr ? spec_.bar->clock(f) : f.time_s);
+}
+
+void Transcript::declare_all(Frame& f, PrLayoutNode column, const std::vector<Element*>& nodes) {
+    for (Element* child : nodes) {
         if (auto* bubble = dynamic_cast<BubbleElement*>(child)) {
             marks_.entry.reset();
             bubble->lend({&drawer_, &marks_, &widths_, column_width(f)});
         }
         f.declare(*child, column);
     }
-    motion_->declared(f, *this);
+}
+
+// The state's lights and the person's bubbles that are no entries yet (v1: the end of transcript()). The lights' row is
+// reserved: it leaves the flow to share its line only with the person's bubbles on the right, so only when the last thing
+// above it is the person's own. `after`: the AI's side has something under the entries.
+void Transcript::declare_bar(Frame& f, PrLayoutNode column, bool after) {
+    if (spec_.bar == nullptr) {
+        declare_all(f, column, spec_.waiting);
+        return;
+    }
+    using Look = sync::CursorLook;
+    const auto shown = spec_.bar->take(f);
+    const bool strip = shown.look != Look::None && shown.look != Look::Red;
+    const bool pending = !spec_.waiting.empty();
+    const bool last_is_person = whole_ != 0 && (*entries_)[whole_ - 1].kind == EntryKind::Person && !after;
+    const bool own_line = strip && ((pending && after) || (shown.above && (pending || last_is_person)));
+    if (own_line) declare_all(f, column, spec_.waiting);
+    const bool follows = !declared_.empty() || after || own_line;
+    f.declare(*spec_.bar, column);
+    if (const auto row = spec_.bar->row(); row != kPrLayoutNodeNone) {
+        const BarPlace& p = spec_.bar_place;
+        f.restyle_box(row, [&](PrLayoutBoxStyle& box) {
+            const float top = !strip ? p.margin_broken : follows ? p.margin_top : p.margin_first;
+            box.margin[PrRectSide_Top] = prLayoutLengthPx(top);
+            box.margin[PrRectSide_Bottom] = prLayoutLengthPx(strip ? p.margin_bottom : 0.0f);
+            if (!strip || own_line || !(pending || last_is_person)) return;
+            box.position = PrLayoutPosition_Absolute;
+            // Its left edge stands out by the glow's room and its padding takes it back, so the lamps stand where they did
+            // and the cut leaves the first one's glow whole. It is cut across only: the glow above and below stays.
+            box.inset[PrRectSide_Left] = prLayoutLengthPx(p.left - p.glow);
+            box.padding[PrRectSide_Left] = prLayoutLengthPx(p.glow);
+            box.inset[PrRectSide_Right] = prLayoutLengthPx(p.right);
+            box.margin[PrRectSide_Bottom] = prLayoutLengthPx(0);
+            box.inset[PrRectSide_Bottom] = prLayoutLengthPx(p.bottom);
+            box.overflowX = PrLayoutOverflow_Clip;
+            box.overflowY = PrLayoutOverflow_Visible;
+        });
+    }
+    if (!own_line) declare_all(f, column, spec_.waiting);
 }
 
 void Transcript::draw(Frame& f, PrLayoutNode bubble, const BubbleLook& look, ReplyMessage message,

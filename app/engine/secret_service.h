@@ -14,8 +14,9 @@
 // links while it is still held, and again at each prompt sent to a held session. It is signed in again when a turn on it
 // is answered, or when its login is stored here, which lets every session on it go on
 // (DriverSessionManager::clear_account_sign_in_hold) where a stored login reaches the drivers
-// (Env::login_reaches_drivers; roadmap t-sp-sign-in, not built yet: until it is, the hold stays and nothing is asked
-// for twice).
+// (Env::login_reaches_drivers). Where it does not (roadmap t-sp-sign-in, not built yet), nexus asks for none of itself:
+// the person is not asked for what would change nothing. An AI's own ask is taken and stored either way, and the hold
+// stays.
 //
 // What runs a provider's sign-in is set_runner's (the providers' half: app/signin/signin_hub.h Runner). Until it is
 // set, this server signs nobody in, and asks for a paste where a provider has one, as v1 does without its helper.
@@ -78,7 +79,8 @@ public:
         // Moves a session to another of its AI's accounts, as the person's own choice of it does. Unset: a sign-in to
         // another account leaves the session where it is.
         std::function<void(const std::string& session_id, const std::string& account)> switch_account;
-        // Whether the provider confirms an enrolled account's login now. Unset: only an answered turn does.
+        // Whether the provider confirmed the account's login, as last known: asked on the engine's loop, for every account
+        // at the start, so it answers from memory and never runs a program or waits. Unset: only an answered turn does.
         std::function<bool(const std::string& account)> probe;
         // A driver is started with the login the vault holds for its account.
         bool login_reaches_drivers = false;
@@ -125,7 +127,6 @@ private:
     std::unique_ptr<signin::SignInHub> hub_;
     std::unique_ptr<signin::PrivateServer> link_;
     std::set<std::string> held_;                            // the accounts a session is held for, as last seen
-    std::set<std::string> kept_;                            // held ones whose login is in the vault already
     std::map<std::string, Seen> seen_;                      // each session, as last seen
     bool followed_ = false;
     std::string answered_;                                  // the account whose turn was answered, while that is told

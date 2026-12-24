@@ -857,21 +857,30 @@ void PlatformWallEnforcer::set_allowed_external_account_roots(std::vector<std::s
     allowed_external_account_roots_ = std::move(cleaned);
 }
 
-void PlatformWallEnforcer::populate_sibling_homes(std::string_view seat_name,
-                                                  std::vector<std::string>& out) const {
+std::vector<std::string> PlatformWallEnforcer::sibling_homes_of(std::string_view seat_name) const {
     SiblingHomesProvider fn;
     {
         std::lock_guard<std::mutex> lk(config_mu_);
         fn = sibling_homes_provider_;
     }
-    if (!fn || seat_name.empty()) return;
+    if (!fn || seat_name.empty()) return {};
+    return fn(seat_name);
+}
+
+void PlatformWallEnforcer::populate_sibling_homes(std::string_view seat_name,
+                                                  std::vector<std::string>& out) const {
+    keep_out_listed_siblings(sibling_homes_of(seat_name), out);
+}
+
+void PlatformWallEnforcer::keep_out_listed_siblings(const std::vector<std::string>& raw_listed,
+                                                    std::vector<std::string>& out) {
     // Only the outermost listed directories go into the plan (one keeps out all that is under it), each with links
     // followed above it alone, and none that is itself a link. Below such a directory the other AI writes: a link it put
     // there (its memory directory turned into one to /Users, say) would otherwise name this seat's own directories as
     // the other's and refuse this seat's start. The other AI's own start refuses a grant that is a link, so what one
     // points to is not its to keep.
     std::vector<std::string> listed;
-    for (const std::string& raw : fn(seat_name)) {
+    for (const std::string& raw : raw_listed) {
         if (raw.empty() || raw[0] != '/' || raw == "/") continue;
         if (raw.find('\0') != std::string::npos || raw.find('\n') != std::string::npos ||
             raw.find('\r') != std::string::npos) {
@@ -2071,6 +2080,7 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
 
 Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& scfg,
                                                  const drivers::WallOptions& wopts,
+                                                 const std::vector<std::string>& listed_siblings,
                                                  wall::WallPolicySpec& pspec) const {
     pspec.role = wall::SeatRole::ai;
     pspec.admin_unwalled = false;
@@ -2083,7 +2093,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     }
     pspec.login_home = real_login_home_;
     pspec.core_root = core_root_;
-    populate_sibling_homes(pspec.seat_name, pspec.sibling_homes);
+    keep_out_listed_siblings(listed_siblings, pspec.sibling_homes);
 
     // Never grant account_home root as a write root: grant project_dir (or narrowed write_dirs[0] / state_dir/work/<ai>).
     if (!wopts.write_dirs.empty()) {
@@ -2219,7 +2229,7 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     wopts.net_tcp = req.net_tcp;
 
     wall::WallPolicySpec pspec;
-    if (Status bs = build_driver_policy(scfg, wopts, pspec); !bs.ok()) {
+    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec); !bs.ok()) {
         return bs;
     }
     pspec.preflight_command = true;

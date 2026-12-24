@@ -698,6 +698,9 @@ def _header_problem(layer):
     steps = layer.get("tab_navigation", {})
     if type(steps) != "dict" or any([type(by) != "int" for by in steps.values()]):
         return "tab_navigation maps a chord to how many tabs it steps, a whole number"
+    keys = layer.get("reload_dashboard_keys", [])
+    if type(keys) != "list" or any([type(k) != "string" for k in keys]):
+        return "reload_dashboard_keys must be a list of chords"
     clock = layer.get("clock", {})
     if type(clock) != "dict":
         return "clock must be an object"
@@ -911,8 +914,27 @@ def cue_parts(sounds, name):
         parts.append(one["part"])
     return {"parts": parts}
 
+# The overlay's zoom and fade (scripts/views/window_overlay.star), in v1's ranges (v1.0.80 src/window_app.cpp:1076).
+OVERLAY_RANGES = {"overlay_show_seconds": (0, 1), "overlay_hide_seconds": (0, 1), "overlay_scale_from": (0.5, 1)}
+
+def _check_overlay_style(style):
+    for name, (least, most) in OVERLAY_RANGES.items():
+        v = style.get(name, most) if type(style) == "dict" else most
+        if type(v) not in ["int", "float"] or v < least or v > most:
+            return {"ok": False, "error": "ui_style.{} must be a number from {} to {}".format(name, least, most)}
+    return {"ok": True}
+
+def _check_launchers(apps):
+    if type(apps) != "list" or len(apps) > 64 or any([type(a) != "string" or not a or len(a) > 255 for a in apps]):
+        return {"ok": False, "error": "hide_when_apps_open must be a list of at most 64 bundle ids"}
+    return {"ok": True}
+
 def check_setting(root, layer):
     """Whether `layer`, just given a value under `root`, is one the window can use: {"ok": True}, or the reason."""
+    if root == "ui_style":
+        return _check_overlay_style(layer.get("ui_style", {}))
+    if root == "hide_when_apps_open":
+        return _check_launchers(layer.get("hide_when_apps_open", []))
     if root != "sounds":
         return {"ok": True}
     if type(layer.get("sounds", {})) != "dict":
@@ -1071,6 +1093,17 @@ def test_theme_tokens_and_locked_refusals():
         good = apply_layer_op({}, [], "set", key, value, "emma", "yes")
         if not good["ok"]:
             fail(key + " must be taken: " + good["error"])
+    for key, value, taken in [
+        ("ui_style.overlay_show_seconds", 0, True),
+        ("ui_style.overlay_hide_seconds", 1.5, False),
+        ("ui_style.overlay_scale_from", 0.4, False),
+        ("hide_when_apps_open", [], True),
+        ("hide_when_apps_open", ["com.example.Launcher"], True),
+        ("hide_when_apps_open", "com.example.Launcher", False),
+        ("hide_when_apps_open", [""], False),
+    ]:
+        if apply_layer_op({}, [], "set", key, value, "emma", "overlay")["ok"] != taken:
+            fail("{} = {} must be {}".format(key, value, "taken" if taken else "refused"))
     mine = {"sounds": {"mine": {"gain": 0.1}, "tab": "mine"}}
     broken = apply_layer_op(mine, [], "unset", "sounds.mine", None, "emma", "no")
     if broken["ok"] or "sounds.tab names" not in broken["error"]:
@@ -1110,7 +1143,7 @@ def test_header_settings_are_checked():
             "clock": {"visible": False, "format": "{hour24}", "weekdays": ["a"] * 7, "months": ["b"] * 12, "am": "", "pm": ""}}
     if not resolve_theme(good)["ok"]:
         fail("the header's settings can be set: " + resolve_theme(good)["error"])
-    for bad in [{"show_tabs": 0}, {"tab_navigation": []}, {"tab_navigation": {"Command+J": "next"}}, {"tab_navigation_wrap": "no"},
+    for bad in [{"show_tabs": 0}, {"reload_dashboard_keys": "Command+R"}, {"tab_navigation": []}, {"tab_navigation": {"Command+J": "next"}}, {"tab_navigation_wrap": "no"},
                 {"clock": 0}, {"clock": {"weekdays": ["a"] * 6}}, {"clock": {"months": [1] * 12}}, {"clock": {"format": 7}},
                 {"clock": {"am": "x" * 65}}, {"clock": {"zone": "UTC"}}]:
         if resolve_theme(bad)["ok"]:

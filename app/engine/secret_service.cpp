@@ -185,14 +185,11 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
     h.probe = [this](const std::string& account) {
         return account == answered_ || (env_.probe && env_.probe(account));
     };
+    h.pastes_sign_in = env_.login_reaches_drivers;
     h.signed_in = [this](const std::string& account) {
-        // A session goes on only with a login its next driver is started with. Without that, it would be refused again
-        // at once and the person asked to paste again, without end: the login is kept, and the hold with it.
-        if (!env_.login_reaches_drivers) {
-            kept_.insert(account);
-            return;
-        }
-        if (env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
+        // A session goes on only with a login its next driver is started with: without one it would be refused again at
+        // once.
+        if (env_.login_reaches_drivers && env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
     };
     h.tell = [this](signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) {
         if (!env_.words || env_.drivers == nullptr) return;
@@ -241,9 +238,7 @@ void SecretService::detach() {
     const std::unique_ptr<signin::PrivateServer> going = std::move(link_);
 }
 
-void SecretService::ask_again(const std::string& account) {
-    if (kept_.count(account) == 0) hub_->report_signed_in(account, false);
-}
+void SecretService::ask_again(const std::string& account) { hub_->report_signed_in(account, false); }
 
 void SecretService::prompted(const std::string& session_id) {
     const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_id) : nullptr;
@@ -272,11 +267,13 @@ void SecretService::follow_holds() {
     }
     seen_ = std::move(now);
     const std::set<std::string> before = std::exchange(held_, held);
-    for (const std::string& a : before) {
-        if (held.count(a) == 0) kept_.erase(a);
-    }
-    if (!std::exchange(followed_, true)) hub_->start_signed_in(answered);
-    else {
+    if (!std::exchange(followed_, true)) {
+        // And those the provider confirms, whose sessions are all on another account (v1's probe at its start).
+        for (const auto& a : accounts_) {
+            if (env_.probe && held.count(a.facts.name) == 0 && env_.probe(a.facts.name)) answered.insert(a.facts.name);
+        }
+        hub_->start_signed_in(answered);
+    } else {
         for (const std::string& a : answered) {
             answered_ = a;
             hub_->report_signed_in(a, true);

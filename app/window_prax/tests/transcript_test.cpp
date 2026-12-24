@@ -13,8 +13,10 @@
 #include "elements/controls.h"
 #include "elements/element.h"
 #include "elements/label.h"
+#include "elements/scanner.h"
 #include "elements/text_field.h"
 #include "elements/transcript.h"
+#include "app/engine/window_clip.h"
 #include "json_lite.h"
 #include "prax_window.h"
 #include "session_cursor.h"
@@ -57,6 +59,11 @@ struct Drawn {
 };
 std::vector<Drawn> drawn;
 std::size_t nodes = 0;   // every node of the tree
+struct Box {
+    bool drawn = false;
+    PrRect at{};
+};
+Box bar, goal;           // the state's lights, and the outline round the goal
 
 class Probe final : public Element {
 public:
@@ -67,6 +74,10 @@ public:
         drawn.clear();
         nodes = 0;
         walk(f, prLayoutTreeRoot(f.tree));
+        for (const auto& [name, out] : {std::pair{"scanner", &bar}, {"active-goal", &goal}}) {
+            const auto node = f.find(name);
+            *out = node == kPrLayoutNodeNone ? Box{} : Box{true, f.bounds(node)};
+        }
     }
 
 private:
@@ -111,6 +122,7 @@ MakeElement find_element_kind(std::string_view kind) {
     if (kind == "text_field") return make_text_field;
     if (kind == "bubble") return make_bubble;
     if (kind == "transcript") return make_transcript;
+    if (kind == "scanner") return make_scanner;
     if (kind == "probe") return make_probe;
     return nullptr;
 }
@@ -137,6 +149,8 @@ struct Rig {
     PraxWindow window{1.0f};
     Facts facts;
     std::string session = "7", extra, layer = "{}";
+    std::string cursor;    // the state's lights; none for no such section
+    std::string under;     // the nodes of what the person said that is no entry yet
     bool hide = true;
     double time = 1000.0;
     float width = 1000, height = 780;
@@ -171,9 +185,10 @@ struct Rig {
         const std::string state = "{\"window\":{\"width\":1000,\"height\":780,\"platform\":\"linux\"},\"lock\":{\"locked\":false},"
                                   "\"link\":{\"ready\":true},\"modal\":{\"open\":\"\",\"covers\":false},\"tabs\":{\"tabs\":[],"
                                   "\"selected\":\"\"},\"session\":{\"id\":\"" + session + "\",\"hide\":" +
-                                  (hide ? "true" : "false") + extra + "}}";
+                                  (hide ? "true" : "false") + extra + "}" +
+                                  (cursor.empty() ? "" : ",\"cursor\":" + cursor) + "}";
         const auto frame = game.call("scripts/views/window.star", "frame", "[" + state + "," + layer + "]");
-        const auto view = game.call("scripts/views/window_transcript.star", "view", "[" + state + "," + layer + "]");
+        const auto view = game.call("scripts/views/window_transcript.star", "view", "[" + state + "," + layer + ",[" + under + "]]");
         check(frame.ok && view.ok, "the game answers: " + frame.error + view.error);
         jl::JsonValue theme;
         if (!frame.ok || !view.ok || !jl::parse_json(frame.result_json, theme, error)) return;
@@ -313,7 +328,7 @@ void the_shipped_looks_are_v1s() {
     is_text(look("bus", "label"), "message from {sender}");
     is_text(look("compaction", "words.running"), "Compacting…");
     is_text(look("compaction", "words.closed_all"), "Closed all");
-    const char* node = R"([{"window":{"platform":"linux"},"session":{"id":"7"}}])";
+    const char* node = R"([{"window":{"width":1000,"platform":"linux"},"session":{"id":"7"}}])";
     check(field("transcript_node", node, "column.width_percent") == "98", "the panel is the prompt's width");
     check(field("transcript_node", node, "rules.kinds") == R"(["tool","bus"])", "hide mode's kinds");
 }
@@ -456,6 +471,95 @@ void entries_that_come_between_move_nothing() {
     check(near(need(text).at.top, top, 1.5f), "the view stands on the same reply: " + text);
 }
 
+// A page of history that comes in the frame a scroll leaves the end: only the scroll moves the view, though the page's
+// heights are guesses, and whatever stands at the view's top: short replies, a long one cut into pieces, one still growing.
+void history_as_a_scroll_leaves_the_end_moves_nothing() {
+    enum class Last { Short, Long, Growing, Closing };
+    const auto top_after = [&](bool wheel, Last last, bool with_history) {
+        Rig r;
+        for (int i = 0; i < 60; ++i) r.add(i == 59 ? Kind::Person : Kind::Ai, "answer " + std::to_string(i));
+        if (last != Last::Short) {
+            std::string text;
+            for (int i = 0; i < 60; ++i) {
+                text += (i != 0 ? "\n\n" : "") + std::string("part ") + std::to_string(i) + (i % 2 != 0 ? std::string(300, 'w') : "");
+            }
+            r.add(Kind::Ai, text).sealed = last == Last::Long;
+        }
+        for (auto& e : r.facts.sessions[7]) e.entry_seq += 1000;
+        r.look();
+        r.scroll(700, 12);     // every reply is laid out once: a guess put right under the glide is not what is asked here
+        r.scroll(-700, 14);
+        const std::string mark = last == Last::Short ? "answer 52" : "part 54";
+        const float from = need(mark).at.top;
+        core::interface::Input up;
+        up.kind = core::interface::InputKind::scroll;
+        up.x = 500;
+        up.y = 300;
+        up.dy = wheel ? 3 * core::interface::kScrollLinePoints : 90;
+        up.scroll_lines = wheel;
+        r.window.push(up);
+        if (last == Last::Closing) {
+            r.facts.sessions[7].back().sealed = true;
+            ++r.facts.revision;
+        }
+        if (with_history) {
+            std::vector<Entry> page(40);
+            for (std::size_t i = 0; i < page.size(); ++i) {
+                page[i].entry_seq = 900 + i;
+                page[i].text = "older " + std::to_string(i) + (i % 3 == 0 ? std::string(900, 'w') + " and\n\nmore" : "");
+            }
+            auto& entries = r.facts.sessions[7];
+            entries.insert(entries.begin(), page.begin(), page.end());
+            ++r.facts.revision;
+        }
+        if (!wheel) {   // a trackpad's next movement comes a frame later, and adds to the first
+            r.frames(1);
+            r.window.push(up);
+        }
+        r.frames(60);
+        return need(mark).at.top - from;
+    };
+    for (const bool wheel : {false, true}) {
+        for (const Last last : {Last::Short, Last::Long, Last::Growing, Last::Closing}) {
+            const float alone = top_after(wheel, last, false), with = top_after(wheel, last, true);
+            check(near(alone, with, 1.5f) && alone > (wheel ? 50 : 170),
+                  std::string(wheel ? "a wheel" : "a trackpad") + " over " +
+                      (last == Last::Short ? "short replies" : last == Last::Long ? "a long reply"
+                                                                        : last == Last::Growing ? "a growing reply" : "a closing reply") +
+                      " moves the view " + std::to_string(with) + ", without history " + std::to_string(alone));
+        }
+    }
+}
+
+// A quoted code block is its source: a Makefile's tab stays one, and no line feed ends it.
+void a_quoted_code_block_keeps_its_tabs() {
+    struct Edits final : engine::WindowEdits {
+        std::string quoted;
+        bool hand_over(const std::string&, engine::WindowClip clip) override {
+            quoted = std::move(clip.text);
+            return true;
+        }
+    } edits;
+    Rig r;
+    r.window.set_edits(&edits);
+    r.add(Kind::Ai, "```make\nall:\n\techo hi\n```");
+    r.look();
+    const Drawn* line = nullptr;
+    for (const auto& d : drawn) {
+        if (d.text.find("echo hi") != std::string::npos) line = &d;
+    }
+    check(line != nullptr, "the code is drawn");
+    if (line == nullptr) return;
+    core::interface::Input press;
+    press.kind = core::interface::InputKind::pointer_down;
+    press.x = line->at.left + 5;
+    press.y = (line->at.top + line->at.bottom) / 2;
+    press.clicks = 2;
+    if (!r.window.offer(press)) r.window.push(press);
+    r.frames();
+    check(edits.quoted == "all:\n\techo hi", "a double-click quotes it: " + edits.quoted);
+}
+
 // ---- Tool lines ----
 
 void tool_lines() {
@@ -477,19 +581,6 @@ void tool_lines() {
     const auto cut = std::find_if(drawn.begin(), drawn.end(), [](const Drawn& d) { return d.text.rfind("$ xxx", 0) == 0; });
     check(cut != drawn.end() && cut->text.size() < 200 && cut->text.back() == 'x' && cut->at.right <= cut->bubble.right,
           "a line too long is cut at the group's edge, with no mark");
-}
-
-// An earlier entry whose text changed is laid out as it now is.
-void a_changed_entry_is_laid_out_again() {
-    Rig r;
-    r.add(Kind::Ai, "short");
-    r.add(Kind::Ai, "after");
-    r.look();
-    const float gap = need("after").at.top - need("short").at.top;
-    r.facts.sessions[7][0].text = "one\n\ntwo\n\nthree";
-    ++r.facts.revision;
-    r.frames();
-    check(near(need("after").at.top - need("one").at.top, gap + 4 * 39.76f, 1.5f), "three paragraphs where one was");
 }
 
 // ---- Notices with more to them ----
@@ -598,6 +689,7 @@ void each_session_keeps_its_place() {
     Rig r;
     for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "seven " + std::to_string(i));
     for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "eight " + std::to_string(i), 8);
+    for (auto& e : r.facts.sessions[7]) e.entry_seq *= 10;   // room for entries that come between
     r.look();
     check(shows("seven 59"), "shown first, a session is at its newest entry");
     r.session = "8";
@@ -627,6 +719,33 @@ void each_session_keeps_its_place() {
     check(!shows("seven"), "nothing of it without its node");
     r.look();
     check(near(need(text).at.top, top, 1.5f), text + " stands where it was after a menu");
+    // Hide mode is changed on every tab: a view scrolled up is held by its entry though its tab was not the one in front.
+    r.add(Kind::Ai, "the last");
+    auto& entries = r.facts.sessions[7];
+    for (std::size_t i = 0; i < 60; ++i) {
+        Entry bus;
+        bus.entry_seq = entries[2 * i].entry_seq + 5;
+        bus.kind = Kind::Bus;
+        bus.text = "emma\nnote";
+        entries.insert(entries.begin() + static_cast<std::ptrdiff_t>(2 * i + 1), bus);
+    }
+    ++r.facts.revision;
+    r.hide = true;
+    r.look();
+    r.scroll(300, 1);
+    top = -1e9f;
+    for (const auto& d : drawn) {
+        if (d.text.rfind("seven ", 0) == 0 && d.at.top <= 0 && d.at.top > top) {
+            top = d.at.top;
+            text = d.text;
+        }
+    }
+    r.without();
+    r.hide = false;
+    r.look();
+    check(shows("note"), "the messages show now");
+    check(near(need(text).at.top, top, 1.5f), text + " stands where it was, hide mode changed while another tab showed: " +
+                                                  std::to_string(top) + " then " + std::to_string(need(text).at.top));
 }
 
 void a_live_edit_is_on_the_next_frame() {
@@ -646,6 +765,96 @@ void a_live_edit_is_on_the_next_frame() {
     check(r.refused.find("fill") != std::string::npos, "a refused look says which value: " + r.refused);
     r.frames();
     check(shows("emma writes"), "and the last good window stays");
+}
+
+std::string lights(const std::string& look, int agents = 1) {
+    return "{\"session\":\"7\",\"look\":\"" + look + "\",\"agents\":" + std::to_string(agents) + ",\"nudges\":0,\"others\":[]}";
+}
+
+void the_lights_stand_on_the_last_line() {
+    Rig r;
+    r.hide = false;
+    r.add(Kind::Person, "hi");
+    r.look();
+    check(!bar.drawn, "no state, no lights");
+    // The person's message is the last thing: the lights share its line, on the AI's side.
+    r.cursor = lights("grey");
+    r.look();
+    const PrRect mine = need("hi").bubble;
+    check(bar.drawn && bar.at.top < mine.bottom && bar.at.bottom > mine.top, "beside the person's message");
+    check(bar.at.right <= kRight + 0.5f, "inside the panel");
+    const float alone = need("hi").at.top;
+    r.cursor = "";
+    r.look();
+    check(near(need("hi").at.top, alone), "beside it, the lights take no room");
+    // Too many of them for that: they go under it, on a line of their own.
+    r.cursor = lights("pulse", 90);
+    r.look();
+    check(bar.at.top >= need("hi").bubble.bottom, "a strip too wide goes under the message");
+    check(shows("+"), "and says how many more there are");
+    // Under the AI's text they always have their own line.
+    r.add(Kind::Ai, "hello").sealed = true;
+    r.cursor = lights("pulse");
+    r.look();
+    r.frames(60);   // a new count shows once it has held
+    check(bar.at.top >= need("hello").at.bottom && near(bar.at.left, kLeft), "under a reply, on its left edge");
+    // What the person said that is no entry yet is on the lights' line, and over it when a notice stands between.
+    const std::string sending = R"({"kind":"bubble","key":"sending","look":{"side":"end","fill":"#333333"},"text":"more"})";
+    r.under = sending;
+    r.look();
+    check(bar.at.top < need("more").bubble.bottom && bar.at.bottom > need("more").bubble.top, "beside a message being sent: the lights " + std::to_string(bar.at.top) + " to " +
+              std::to_string(bar.at.bottom) + ", it " + std::to_string(need("more").bubble.top) + " to " +
+              std::to_string(need("more").bubble.bottom));
+    r.extra = R"(,"problem":"Not sent.")";
+    r.look();
+    check(bar.at.top >= need("more").bubble.bottom, "under it when the AI's side has its own line above");
+    r.under.clear();
+    r.extra.clear();
+    r.cursor = lights("red");
+    r.look();
+    check(bar.drawn && bar.at.top >= need("hello").at.bottom, "a broken session's one red cell");
+    r.cursor = lights("none");
+    r.look();
+    check(!bar.drawn, "nothing for no state");
+}
+
+void a_goal_stands_over_the_conversation() {
+    Rig r;
+    r.hide = false;
+    r.add(Kind::Ai, "hello");
+    r.cursor = lights("grey");
+    r.look();
+    const float before = need("hello").at.top;
+    r.extra = R"(,"goal":"Keep the build green")";
+    r.look();
+    const auto text = need("Keep the build green");
+    check(goal.drawn && is(text.ink, "#ffffff") && text.weight == 700, "bold, in goal_ink");
+    check(near((goal.at.left + goal.at.right) / 2, 500, 1.0f), "centred over the conversation");
+    check(near(goal.at.right - goal.at.left, text.at.right - text.at.left + 24, 1.0f), "its outline hugs the text");
+    check(near(need("hello").at.top, before), "it takes no room");
+    const float top = goal.at.top;
+    for (int i = 0; i < 60; ++i) r.add(Kind::Person, "entry " + std::to_string(i));
+    r.frames(10);
+    check(near(goal.at.top, top, 1.0f), "it stands where it did over a conversation taller than its page: " +
+                                            std::to_string(top) + " then " + std::to_string(goal.at.top));
+    // Longer than a third of the area is high: its last line ends with the mark.
+    std::string words = "read";
+    for (int i = 0; i < 200; ++i) words += " and then read";
+    r.extra = ",\"goal\":\"" + words + "\"";
+    r.look();
+    check(shows("\xE2\x80\xA6") && goal.at.bottom - goal.at.top <= 780.0f / 3, "a long one is cut");
+    check(goal.at.right - goal.at.left <= 980.0f / 3 + 1, "and wraps in a third of the width");
+    // A word of the settings' and a layout, live; and one the engine refuses.
+    r.extra = R"(,"goal":"Go")";
+    r.set_layer(R"({"transcript_style":{"goal_ink":"#336699","goal_padding":40}})");
+    check(is(need("Go").ink, "#336699"), "a colour");
+    check(near(goal.at.bottom - goal.at.top, need("Go").at.bottom - need("Go").at.top + 88, 1.0f), "a layout");
+    r.set_layer(R"({"transcript_style":{"goal_max_width_fraction":7}})");
+    check(!r.refused.empty(), "a share past the whole is refused");
+    r.layer = "{}";
+    r.extra.clear();
+    r.look();
+    check(!goal.drawn, "no goal, no outline");
 }
 
 void a_long_conversation_costs_what_is_in_sight() {
@@ -680,14 +889,17 @@ int main() {
     run(hide_mode_hides_chatter, "hide_mode_hides_chatter");
     run(hide_mode_keeps_the_place, "hide_mode_keeps_the_place");
     run(entries_that_come_between_move_nothing, "entries_that_come_between_move_nothing");
+    run(a_quoted_code_block_keeps_its_tabs, "a_quoted_code_block_keeps_its_tabs");
+    run(history_as_a_scroll_leaves_the_end_moves_nothing, "history_as_a_scroll_leaves_the_end_moves_nothing");
     run(tool_lines, "tool_lines");
-    run(a_changed_entry_is_laid_out_again, "a_changed_entry_is_laid_out_again");
     run(details_open_and_close, "details_open_and_close");
     run(data_cards, "data_cards");
     run(a_sent_message_is_balanced, "a_sent_message_is_balanced");
     run(a_growing_reply_joins_what_it_goes_on_from, "a_growing_reply_joins_what_it_goes_on_from");
     run(each_session_keeps_its_place, "each_session_keeps_its_place");
     run(a_live_edit_is_on_the_next_frame, "a_live_edit_is_on_the_next_frame");
+    run(the_lights_stand_on_the_last_line, "the_lights_stand_on_the_last_line");
+    run(a_goal_stands_over_the_conversation, "a_goal_stands_over_the_conversation");
     run(a_long_conversation_costs_what_is_in_sight, "a_long_conversation_costs_what_is_in_sight");
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

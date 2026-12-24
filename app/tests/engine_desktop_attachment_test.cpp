@@ -258,6 +258,19 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(given("win the match") < 0 || given("win the match") > given("with a picture"), "in the order pressed");
     }
 
+    // A form of /stop the server does not carry out stops nothing: it waits, and the message goes.
+    {
+        with_image("still sent");
+        type("/stop all");
+        press_enter(desktop);
+        require(desktop.window().draft_upload_pending(alpha) && desktop.window().sending_bubbles(alpha).size() == 1,
+                "the message is still on its way");
+        desktop.window().take_queue();
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return given("still sent") >= 0 && desktop.window().sending_bubbles(alpha).empty(); }),
+                "and goes");
+    }
+
     // 5. A stop ends the files too, and what waited for them: nothing is sent when they land.
     {
         with_image("never sent");

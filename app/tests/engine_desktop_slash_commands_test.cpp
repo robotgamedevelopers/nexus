@@ -140,7 +140,16 @@ void test_desktop_slash_command_suite(const char* repo_root) {
                                 "malformed /info with extra arg produced usage notice");
         submit_expecting_notice("/help", "/help is unavailable in this client",
                                 "/help produced unavailable notice");
-        // A command that is gone: the window says so itself, and the words stay to be mended.
+
+        const auto* after_slash = server.drivers().session(alpha_sid);
+        require(after_slash && after_slash->open_turn == 0 &&
+                    after_slash->config.model == "sonnet" && after_slash->config.effort == "high",
+                "malformed slash commands left valid model/effort intact and session idle");
+        require(sends == 1, "malformed/unavailable slash commands did not send prompts to driver");
+
+        // 4. Path-like non-slash prompt (/tmp/example ...) routes as a normal Turn 2 prompt.
+        const std::size_t before_t2 = desktop.transcript(alpha_id)->committed_entries().size();
+        // A command that is gone: the window says so itself, and the words stay to be mended. The line is the window's own, until the server's next.
         {
             namespace ci = nexus::core::interface;
             ci::Input input;
@@ -158,15 +167,6 @@ void test_desktop_slash_command_suite(const char* repo_root) {
             require(draft.text == "/select example" && desktop.window_sync()->pending_command_count() == 0, "and was not sent");
             draft = window::DraftState{};
         }
-
-        const auto* after_slash = server.drivers().session(alpha_sid);
-        require(after_slash && after_slash->open_turn == 0 &&
-                    after_slash->config.model == "sonnet" && after_slash->config.effort == "high",
-                "malformed slash commands left valid model/effort intact and session idle");
-        require(sends == 1, "malformed/unavailable slash commands did not send prompts to driver");
-
-        // 4. Path-like non-slash prompt (/tmp/example ...) routes as a normal Turn 2 prompt.
-        const std::size_t before_t2 = desktop.transcript(alpha_id)->committed_entries().size();
         desktop.type_and_submit(alpha, kTurn2PathPrompt);
         require(desktop.pump_until([&] {
                     const auto* view = desktop.transcript(alpha_id);

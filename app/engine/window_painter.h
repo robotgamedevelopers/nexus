@@ -39,6 +39,7 @@ struct WindowPaint {
 struct WindowOutput {
     bool has_caret = false;               // text is being edited, and its caret is here, logical px: an input method's place
     float caret_x = 0.0f, caret_y = 0.0f, caret_w = 0.0f, caret_h = 0.0f;
+    bool secret = false;                  // and what is typed there is a secret: the platform's secure keyboard entry
     std::uint8_t cursor = 0;              // Prax's cursor over the window (pr/app_input.h PrAppCursor), 0 the arrow
 };
 

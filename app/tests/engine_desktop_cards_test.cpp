@@ -1,0 +1,219 @@
+// The window's cards answered from the keyboard, the whole way (swap rows 4.8, 4.13, 4.14): the real engines, the game's
+// own scripts and the real Prax window, by the inputs core sends. A secret is typed, sent and cancelled; the archive
+// question is answered both ways; help is closed; a frame Prax does not draw shows the card by hand at once; and a window
+// left alone locks by itself, its question gone.
+
+#include "desktop_test_harness.h"
+
+#include "app/engine/secret_service.h"
+#include "app/engine/window_actions.h"
+#include "app/engine/window_host.h"
+#include "app/window_prax/prax_painter.h"
+
+#include <chrono>
+#include <cstdio>
+#include <exception>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app;
+using test::Desktop;
+using test::require;
+namespace ci = nexus::core::interface;
+
+constexpr const char* kValue = "fakeQm8vTrXwPq5LnZk3HdYs7Jb2";
+constexpr std::uint32_t kEnter = 13, kEscape = 27;
+
+// The window's clock, for paint and input alike: held, and moved on by the test.
+double g_now = 10.0;
+
+// The Prax window, whose frames can be made to fail.
+struct Failing final : engine::WindowPainter {
+    std::shared_ptr<engine::WindowPainter> to = window_prax::make_prax_painter();
+    bool fails = false;
+    bool show(const std::string& theme, const std::string& view, std::string& error) override { return to->show(theme, view, error); }
+    bool paint(const engine::WindowPaint& f, Events& events, std::string& error) override {
+        if (!fails) return to->paint(f, events, error);
+        error = "made to fail";
+        return false;
+    }
+    bool input(const ci::Input& e, double t, Events& events) override { return to->input(e, t, events); }
+    bool focused_input(const ci::Input& e, double t, Events& events) override { return to->focused_input(e, t, events); }
+    bool holds_press() const override { return to->holds_press(); }
+    void cancel(double t, bool covered, bool blur) override { to->cancel(t, covered, blur); }
+    void forget() override { to->forget(); }
+    engine::WindowOutput output() const override { return to->output(); }
+    bool wants_frame(double t) const override { return to->wants_frame(t); }
+};
+
+void run(const std::string& repo_root) {
+    test::Scratch state("nexus-cards");
+    (void)test::write_roster_fixtures(state.path,
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"default":"fixture","admin":true}]})");
+    test::PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8d7";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    config.frame_time_override = [](std::uint64_t) {
+        return engine::AnimationClock::Clock::time_point{} +
+               std::chrono::duration_cast<engine::AnimationClock::Clock::duration>(std::chrono::duration<double>(g_now));
+    };
+    const auto painter = std::make_shared<Failing>();
+    config.window_painter = painter;
+    engine::UnifiedServerEngine server(config);
+    const auto opened = server.open();
+    if (!opened.ok()) throw std::runtime_error("server: " + opened.what);
+    Desktop desktop(server, config);
+    const auto alpha = desktop.tab("alpha");
+    desktop.select(alpha);
+    auto& window = desktop.window();
+    auto& shell = desktop.shell();
+
+    const auto key = [&](std::uint32_t sym) {
+        ci::Input in;
+        in.kind = ci::InputKind::key_down;
+        in.key_sym = sym;
+        window.route_input(in);
+    };
+    // A character as core sends it: its key, then its text.
+    const auto type = [&](const std::string& text) {
+        for (const char c : text) {
+            key(static_cast<std::uint32_t>(c));
+            ci::Input in;
+            in.kind = ci::InputKind::text;
+            in.text = std::string(1, c);
+            window.route_input(in);
+        }
+    };
+    const auto paste = [&](const std::string& text) {
+        ci::Input in;
+        in.kind = ci::InputKind::text;
+        in.text = text;
+        window.route_input(in);
+    };
+    std::uint64_t frame = 100000;
+    const auto draw = [&] {
+        std::vector<std::uint8_t> rgba;
+        require(window.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", ++frame, 640, 360,
+                                           rgba, 1.0f, nullptr, true).ok(), "a frame");
+        return rgba;
+    };
+
+    // A secret.
+    std::vector<std::string> answers;
+    const auto answered = [&](const signin::SecretReply& r) { answers.push_back(r.stored ? "stored" : r.reason); };
+    const auto ask = [&] {
+        require(server.secrets()->ask(alpha.session_id, "fixture", "oauth-token", "to sign in", answered).empty(), "alpha asks");
+        desktop.pump();
+        require(shell.secret_dialog().is_open() && shell.painter_cards(), "the game's card is open");
+    };
+    ask();
+    const auto told = window.window_host()->event_calls();
+    type(kValue);
+    require(shell.secret_dialog().card().pill.secret_bytes == kValue, "typed into the Prax field, all of it");
+    require(window.window_host()->event_calls() == told, "and no script was told a key of it");
+    paste("first\nsecond");
+    desktop.pump();
+    require(shell.secret_dialog().card().pill.secret_bytes == kValue, "two lines are refused whole");
+    require(window.window_host()->output().secret, "the platform is told a secret is typed");
+    key(kEnter);
+    desktop.pump();
+    require(!shell.secret_dialog().is_open() && answers == std::vector<std::string>{"stored"}, "Return sends it");
+    ask();
+    key(kEscape);
+    desktop.pump();
+    require(!shell.secret_dialog().is_open() && answers.back() == "cancelled", "Escape cancels it");
+
+    // The archive question.
+    unsigned archived = 0;
+    shell.set_session_archive_handlers(
+        [&](std::uint64_t, std::uint64_t) -> std::optional<window::SessionArchiveTarget> {
+            return window::SessionArchiveTarget{alpha.session_id, "tidy up", true};
+        },
+        [&](std::uint64_t, std::uint64_t) {
+            ++archived;
+            return true;
+        });
+    const auto question = [&] {
+        window::KeyEvent close{window::KeyCode::CharW};
+        close.super_or_cmd = true;
+        (void)shell.key_press(close, g_now);
+        require(shell.archive_question_open(), "the question is open");
+        desktop.pump();
+    };
+    question();
+    key('x');
+    require(shell.archive_question_open(), "another key does nothing");
+    key(kEscape);
+    require(!shell.archive_question_open() && archived == 0, "Escape is no");
+    question();
+    key(kEnter);
+    require(!shell.archive_question_open() && archived == 1, "Return is yes");
+    desktop.pump();
+
+    // Help.
+    (void)engine::run_window_actions({shell, g_now, window.window_sync(), &window}, R"([{"do":"show_help"}])");
+    desktop.pump();
+    require(shell.help_open(), "help is open");
+    key(kEnter);
+    key('x');
+    require(shell.help_open(), "only Escape closes it");
+    key(kEscape);
+    require(!shell.help_open(), "and it does");
+    desktop.pump();
+    require(shell.draft_for_session(alpha.session_id).text.empty(), "nothing typed at a card reached the prompt");
+
+    // Prax draws nothing: the same frame has the card, drawn by hand, and its keys are answered there.
+    painter->fails = true;
+    const auto bare = draw();
+    painter->fails = false;
+    ask();
+    painter->fails = true;
+    const auto shown = draw();
+    require(!shell.painter_cards() && shown != bare, "the first frame that fails shows the card by hand");
+    key(kEscape);
+    desktop.pump();
+    require(!shell.secret_dialog().is_open() && answers.back() == "cancelled", "and it is answered");
+    painter->fails = false;
+    desktop.pump();
+
+    // Left alone, the window locks by itself, with no input, and an open question goes.
+    shell.client_lock() = window::ClientLock(60.0, true);
+    require(shell.client_lock().answer(shell.client_lock().prompt(), window::LockAnswer::Granted, g_now), "unlocked for a minute");
+    question();
+    g_now += 30.0;
+    (void)draw();
+    require(shell.client_lock().draws_content(), "half a minute is not idle");
+    g_now += 31.0;
+    (void)draw();
+    require(!shell.client_lock().draws_content() && shell.client_lock().reason() == window::LockReason::Idle,
+            "a minute with no input locks it");
+    require(shell.client_lock().answer(shell.client_lock().prompt(), window::LockAnswer::Granted, g_now), "unlocked again");
+    require(!shell.archive_question_open(), "the question does not come back");
+    key(kEnter);
+    require(archived == 1, "and Return archives nothing");
+    server.close();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 2, "usage: engine_desktop_cards_test <repo root>");
+        run(argv[1]);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "engine_desktop_cards_test: %s\n", e.what());
+        return 1;
+    }
+    std::printf("engine_desktop_cards_test: all checks passed\n");
+    return 0;
+}

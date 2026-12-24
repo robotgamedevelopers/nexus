@@ -83,11 +83,12 @@ std::string without_digits(std::string text) {
 }
 
 // Everything the engine asks the game for (app/engine: window_host.cpp, window_key_rules.cpp, prompt_keys.cpp,
-// window_sounds.cpp), in the states where the parts of the window show. ask(name, layer) is one answer.
+// window_sounds.cpp, window_overlay.cpp), in the states where the parts of the window show. ask(name, layer) is one answer.
 constexpr char kProbe[] = R"star(
 load("scripts/views/window.star", "event", "frame")
 load("scripts/views/window_config.star", "client_config")
 load("scripts/views/window_prompt.star", "prompt_actions", "prompt_chords")
+load("scripts/views/window_overlay.star", overlay_settings = "settings")
 load("scripts/views/window_rules.star", "key_chords", "session_key")
 load("scripts/views/window_sounds.star", sound_event = "event", cue = "cue")
 
@@ -201,7 +202,7 @@ def ask(name, layer):
         ]
     return [
         key_chords(layer, "linux"), prompt_chords(layer, "linux"), prompt_chords(layer, "macos"), [prompt_actions(p, layer) for p in _PRESSES],
-        [cue(c, layer) for c in _CUES],
+        [cue(c, layer) for c in _CUES], overlay_settings(layer),
     ]
 )star";
 

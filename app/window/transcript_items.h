@@ -97,6 +97,20 @@ struct ItemsInSight {
     float above = 0, below = 0;
 };
 
+// An entry as it was grouped, enough to tell whether it still is what it was.
+struct EntrySign {
+    std::uint64_t seq = 0;
+    std::size_t bytes = 0;
+    EntryKind kind = EntryKind::Ai;
+
+    bool operator==(const EntrySign& o) const { return seq == o.seq && bytes == o.bytes && kind == o.kind; }
+};
+inline EntrySign entry_sign(const Entry& e) { return {e.entry_seq, e.text.size(), e.kind}; }
+// The numbers of the entries `was` signs that are the same among the first `count` of `now`; 0 for one that changed or went.
+// Both rise by number.
+std::vector<std::uint64_t> unchanged_entries(const std::vector<EntrySign>& was, const std::vector<Entry>& now,
+                                             std::size_t count);
+
 class TranscriptItems {
 public:
     std::size_t size() const noexcept { return items_.size(); }
@@ -145,6 +159,8 @@ public:
         float into = 0;
     };
     std::optional<Anchor> anchor(const ItemSource& source, float offset, float inset) const;
+    // Where the items end, and what is drawn below them begins; the gap below the last is counted.
+    float end(const ItemSource& source, float inset) const;
     // The offset at which the same entry stands here; nullopt when it and every entry after it is hidden.
     std::optional<float> offset_of(const ItemSource& source, const Anchor& at, float inset) const;
 
@@ -156,10 +172,18 @@ private:
     void push(Item item);
     void drop_last();
     void uncut_last();
+    void take_back(const ItemSource& source);
     void cut(std::size_t i, std::vector<PieceSpan> spans);
 
     std::vector<Item> items_;
-    std::vector<std::pair<std::uint64_t, float>> kept_;   // by entry number, without the gap below; until the next group()
+    // What clear_for kept, until the next group(): each item, or a cut entry's pieces, by the numbers of its first and last
+    // entry, with its parts, their heights without the gap below.
+    struct Kept {
+        std::uint64_t first, last;
+        std::size_t part, parts;
+    };
+    std::vector<Kept> kept_;
+    std::vector<Item> kept_parts_;
     std::size_t entries_ = 0;
     float width_ = 0;
     // The items the last frame declared: the overscan keeps them at no cost, and takes on at most kOverscanBytes of

@@ -60,6 +60,7 @@ using jl::JsonValue;
 
 class Element;
 class ElementTree;
+struct PageHost;   // page/page_view.h
 class Frame;
 
 // The ranges a value must be in to be drawn: validity, not taste. A length is logical px.
@@ -145,11 +146,13 @@ public:
     bool keys_last = false;                       // the last input was a key: the pointer has not moved or pressed since
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
     std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it
+    std::uint64_t theme_serial = 0;               // one more each time the kit's theme (its fonts too) is another
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
     window::ScannerStrips scanner_strips;         // the knight rider bars' time: it goes on while no bar is in the tree
     std::string chord;                            // the key event's, as the game spells one (app/engine/window_keys.h)
     bool command_held = false;                    // whether Command is, with a key event
     bool press_to_kit = false;                    // set by event(): the press this element took is the kit's from here on
+    const PageHost* page_host = nullptr;          // a test's network and clocks for a page, null in production
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
 
     // The synced data. Never null: a window with none has facts that answer nothing.
@@ -282,6 +285,15 @@ public:
     virtual void laid_out(Frame& f) { (void)f; }
     // An input, before Prax's kit has it. True: taken, and nothing else sees it; a press taken captures the pointer.
     virtual bool event(Frame& f, const PrAppEvent& e) {
+        (void)f;
+        (void)e;
+        return false;
+    }
+    // The window lost the keyboard: what an element holds down by a key is let go, for its release never comes.
+    virtual void let_go(Frame& f) { (void)f; }
+    // A key press, or text, that no element's event() and none of the game's bindings took (the topmost first): for an
+    // element that is typed into without Prax's own focus. True: taken.
+    virtual bool typed(Frame& f, const PrAppEvent& e) {
         (void)f;
         (void)e;
         return false;

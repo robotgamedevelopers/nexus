@@ -32,6 +32,12 @@ if(MSVC)
     set(window_prax_warnings /W4 /WX /permissive- /utf-8)
 else()
     set(window_prax_warnings -Wall -Wextra -Wpedantic -Werror)
+    # A designated initializer that names some of a struct's fields is how Prax's descriptors are written, and how v1's
+    # code, carried here, writes them: the rest take their zero defaults (v1's CMakeLists.txt, NEXUS_WARNINGS, which
+    # turns the same one report off). Apple's clang does not report it.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19)
+        list(APPEND window_prax_warnings -Wno-missing-designated-field-initializers)
+    endif()
 endif()
 
 # The Prax side: C++20, as Prax's headers are. Its header has no Prax in it, so C++17 code holds a PraxWindow.
@@ -60,10 +66,14 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/card.h elements/card.cpp
     elements/help_plan.h elements/help_plan.cpp
     elements/help_sheet.h elements/help_sheet.cpp
+    elements/html_page.h elements/html_page.cpp
     elements/legacy.h elements/legacy.cpp
     elements/scanner.h elements/scanner.cpp
+    elements/goal.h elements/goal.cpp
     # The strips' state and the lamps' light, pure and with no other part of app/window: compiled in, not linked.
     ../window/scanner_glow.h ../window/scanner_strip.h ../window/scanner_strip.cpp
+    page/page_rules.h page/page_rules.cpp
+    page/page_view.h page/page_view.cpp
     elements/picture_loads.h elements/picture_loads.cpp
     elements/reply.h elements/reply_draw.h elements/reply.cpp elements/reply_table.cpp
     elements/reply_look.h elements/reply_look.cpp
@@ -71,6 +81,12 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     # The key translator is compiled in: a function of its argument alone, for the chord an element matches against
     # the game's.
     ../engine/window_keys.h ../engine/window_keys.cpp)
+# The page's scrolling, which knows no window and no Prax (a library of its own with the transcript's, where that is).
+if(TARGET nexus_app_window_motion)
+    target_link_libraries(nexus_app_window_prax PRIVATE nexus_app_window_motion)
+else()
+    target_sources(nexus_app_window_prax PRIVATE ../window/scroll_glide.h ../window/scroll_glide.cpp)
+endif()
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
 # linked, so the window module holds no second copy of the engine.
 target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
@@ -80,10 +96,14 @@ set_target_properties(nexus_app_window_prax PROPERTIES CXX_STANDARD 20 CXX_STAND
 target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
 # The transcript's moving parts that know no Prax (app/window): code, and nothing of the engine's.
 target_link_libraries(nexus_app_window_prax PUBLIC nexus_app_window_motion)
+# What a dashboard's page is made of (page/page_view.cpp): its document, its scripts, its network (v1: nexus_board).
+set(window_prax_page_libraries prax::html prax::html_quickjs prax::svg_quickjs prax::url_quickjs prax::fetch
+    prax::fetch_select prax::http prax::http_select prax::tls prax::tls_select prax::net prax::net_select prax::url)
 target_link_libraries(nexus_app_window_prax PRIVATE
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::texture prax::image prax::image_select
-    prax::compress prax::compress_select prax::svg prax::markdown prax::unicode prax::color prax::core_cpp)
+    prax::compress prax::compress_select prax::svg prax::markdown prax::unicode prax::color prax::core_cpp
+    ${window_prax_page_libraries})
 # Prax builds Release with LTO (its CMakeLists.txt), so its static libraries hold LLVM bitcode, which GNU ld cannot read:
 # on Linux, what links this layer links with lld, as v1's Linux window did (CMakeLists.txt, "Clang on Linux links with
 # lld").
@@ -214,6 +234,26 @@ if(NEXUS_APP_TESTS)
     target_compile_definitions(app_window_prax_card_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
     add_test(NAME app_window_prax_card_test COMMAND app_window_prax_card_test)
     set_tests_properties(app_window_prax_card_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # A dashboard's page: its rules alone, and the page over Prax's null network with a made-up clock (v1.0.80's own
+    # cases, carried).
+    foreach(page_test page_rules_test page_view_test html_page_test)
+        add_executable(app_window_prax_${page_test} tests/${page_test}.cpp)
+        target_link_libraries(app_window_prax_${page_test} PRIVATE nexus_app_window_prax nexus_app_starlark
+            ${window_prax_page_libraries} prax::dom prax::css prax::studio_kit prax::ui prax::layout prax::text
+            prax::text_select prax::font prax::font_select prax::app)
+        set_target_properties(app_window_prax_${page_test} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        target_compile_options(app_window_prax_${page_test} PRIVATE ${window_prax_warnings})
+        target_include_directories(app_window_prax_${page_test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_definitions(app_window_prax_${page_test} PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${page_test})
+        add_test(NAME app_window_prax_${page_test} COMMAND app_window_prax_${page_test}
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${page_test})
+        set_tests_properties(app_window_prax_${page_test} PROPERTIES LABELS "functional" TIMEOUT 120)
+    endforeach()
+    set_tests_properties(app_window_prax_page_rules_test PROPERTIES LABELS "unit")
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable
