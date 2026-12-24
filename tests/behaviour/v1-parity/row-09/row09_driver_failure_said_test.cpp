@@ -254,7 +254,7 @@ struct Bench {
             if (!parse_json(line, doc).is_ok() || !doc.is_object()) return {};
             const std::string method = doc.get_str("method").value_or("");
             const std::uint64_t id = doc.get_u64("id").value_or(0);
-            if (method == "session/new") {
+            if (method == "session/new" || method == "session/load") {
                 return {R"({"jsonrpc":"2.0","id":)" + std::to_string(id) + R"(,"result":{"sessionId":"grok-row09"}})"};
             }
             if (method == "session/prompt") {

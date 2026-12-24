@@ -51,7 +51,7 @@ v1_parity_row52_startup_push_deferral	0	5	Startup push deferral is not ported.	3
 v1_parity_row54	9	68	Housekeeping does not run at most once across swaps.	3.12 (sp-delta-daily)
 v1_parity_row55	10	14	Entry at_ms is not what v2 reads after import.	5.3 (sp-import-native)
 v1_parity_row65_v2	0	1	v2 has no core/window/hotkey_owner.h, so there is no one Linux hotkey owner.	4.7 (sp-keys)
-v1_parity_row_04	84	142	Throttles do not end the turn as a rate limit.	2.8 (sp-limits-credits)
+v1_parity_row_04	120	190	Throttles do not end the turn as a rate limit.	2.8 (sp-limits-credits)
 v1_parity_row_09	63	89	A driver's own failure is not kept as the turn's cause or said on stderr, and a harness line that is not JSON leaves the turn open (v2 skips it). The bench now gives Grok the isolated account home v2 requires; before, every check stopped at bench opens.	PORTS row 9 (#2052); no swap row names it yet
 v1_parity_row_24	39	61	An overdue message does not say how late it is.	2.7 (sp-wakes)
 v1_parity_row_29	11	13	Per-session wakes and the notification click are not v1's.	2.7 (sp-wakes) and 4.4 (sp-window-data)
