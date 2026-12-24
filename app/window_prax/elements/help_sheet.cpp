@@ -251,17 +251,17 @@ private:
     struct LayoutRelease { void operator()(PrTextLayout* layout) const { prTextLayoutDestroy(layout); } };
     struct Planned {
         float width = -1, height = -1;
-        const PrFontSet* fonts = nullptr;
-        bool operator==(const Planned& o) const { return width == o.width && height == o.height && fonts == o.fonts; }
+        std::uint64_t theme = 0;
+        bool operator==(const Planned& o) const { return width == o.width && height == o.height && theme == o.theme; }
     };
 
     PrUiKey part(std::string_view name) const { return prHashString(view_of(name), ui_key()); }
 
-    // The kit's body font at `size` px and `weight`, made once and kept while the theme's font set stays.
+    // The kit's body font at `size` px and `weight`, made once and kept while the theme stays.
     PrTextFont* font(Frame& f, float size, float weight) {
-        if (font_set_ != f.kit->theme.fonts) {
+        if (font_theme_ != f.theme) {
             fonts_.clear();
-            font_set_ = f.kit->theme.fonts;
+            font_theme_ = f.theme;
         }
         const std::pair<int, int> at{static_cast<int>(std::lround(size * 16)), static_cast<int>(std::lround(weight))};
         auto found = fonts_.find(at);
@@ -295,7 +295,7 @@ private:
     // The plan for this window's size, measured again only when the size, the fonts or the sheet changed. While it is
     // taller than the window the type shrinks to fit, never below min_scale of the reference type; past that it scrolls.
     void plan_for(Frame& f) {
-        const Planned now{f.width, f.height, f.kit->theme.fonts};
+        const Planned now{f.width, f.height, f.theme};
         if (planned_ == now) return;
         const auto& s = sheet_.layout;
         const PrVec2 extent{f.width, f.height};
@@ -514,7 +514,7 @@ private:
     std::optional<float> next_scale_, next_radius_;
     HelpPlan plan_;
     Planned planned_;
-    const PrFontSet* font_set_ = nullptr;
+    std::uint64_t font_theme_ = 0;
     std::map<std::pair<int, int>, std::unique_ptr<PrTextFont, FontRelease>> fonts_;
     std::unique_ptr<PrTextLayout, LayoutRelease> measure_;
     PrLayoutNode scroller_ = kPrLayoutNodeNone;

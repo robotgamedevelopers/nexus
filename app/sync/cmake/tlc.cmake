@@ -80,6 +80,8 @@ endif()
 list(APPEND args ${MODULE})
 execute_process(COMMAND "${java}" ${args} WORKING_DIRECTORY "${WORK}"
                 RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE out)
+# TLC's states can be tens of gigabytes, and nothing reads them once it has ended, whatever it found.
+file(REMOVE_RECURSE "${WORK}/states")
 message("${out}")
 
 if(EXPECT STREQUAL "pass")

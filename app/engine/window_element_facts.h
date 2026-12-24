@@ -86,6 +86,9 @@ public:
     // bytes, borrowed until the next edit. Empty while locked, and when no dialog is open. Never copied, logged or given
     // to the game.
     virtual std::string_view secret_text() const { return {}; }
+    // The window's own directory on this machine, for what an element keeps there (a page's own storage); empty: it
+    // keeps nothing past this run.
+    virtual std::string home() const { return {}; }
     // A session's draft; false when it has none.
     virtual bool draft(std::uint64_t session_id, WindowDraft& out) const { (void)session_id; (void)out; return false; }
 };

@@ -335,6 +335,8 @@ void PraxWindow::set_facts(const engine::WindowFacts* facts) {
     impl_->frame->facts_ = facts != nullptr ? facts : &kNoFacts;
 }
 
+void PraxWindow::set_page_host(const PageHost* host) { impl_->frame->page_host = host; }
+
 void PraxWindow::set_legacy(const engine::LegacyPicture& picture) { impl_->frame->legacy = picture; }
 
 bool PraxWindow::run(double time_s, float width, float height, std::string& error) {
@@ -433,12 +435,30 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     return false;
 }
 
+void PraxWindow::let_go() {
+    if (!impl_->ran) return;
+    for (Element* element : impl_->elements->elements()) element->let_go(*impl_->frame);
+}
+
+bool PraxWindow::typed(const core::interface::Input& input) {
+    Impl& w = *impl_;
+    PrAppEvent event{};
+    if (!w.ran || !prax_event(input, event)) return false;
+    const auto& elements = w.elements->elements();
+    for (std::size_t i = elements.size(); i-- > 0;) {
+        if (elements[i]->typed(*w.frame, event)) return true;
+    }
+    return false;
+}
+
 void PraxWindow::push(const core::interface::Input& input) {
     PrAppEvent event{};
     if (impl_->ui == nullptr || !prax_event(input, event)) return;
     event.time = impl_->time_s;   // what tells one turn of a wheel from the next
     prUiPushEvent(impl_->ui, kPrUiViewportMain, &event);
 }
+
+void PraxWindow::set_time(double time_s) { impl_->time_s = impl_->frame->time_s = time_s; }
 
 void PraxWindow::leave() {
     PrAppEvent event{};
@@ -471,6 +491,7 @@ engine::WindowOutput PraxWindow::output() const {
     out.cursor = static_cast<std::uint8_t>(said.cursor);
     out.has_caret = said.hasTextInput;
     if (out.has_caret) {
+        out.secret = said.textInputKind == PrAppTextInputKind_Password;
         out.caret_x = said.textInput.left;
         out.caret_y = said.textInput.top;
         out.caret_w = said.textInput.right - said.textInput.left;

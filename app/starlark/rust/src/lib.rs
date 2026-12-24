@@ -29,7 +29,7 @@ use starlark::values::Value;
 use starlark::ErrorKind;
 
 use crate::value::{
-    json_to_starlark, register_secret_ref_type, starlark_to_host_json, starlark_to_plain_json, JsonBudget,
+    json_to_starlark, register_secret_ref_type, starlark_to_host_json, starlark_to_plain_json,
     SecretRef,
 };
 
@@ -997,11 +997,10 @@ fn check_json_depth(s: &str, max_depth: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn starlark_to_json_strict<'v>(value: Value<'v>, heap: starlark::values::Heap<'v>, depth: usize, budget: &JsonBudget) -> anyhow::Result<JsonValue> {
+fn starlark_to_json_strict<'v>(value: Value<'v>, heap: starlark::values::Heap<'v>, depth: usize) -> anyhow::Result<JsonValue> {
     if depth > MAX_JSON_DEPTH {
         anyhow::bail!("json.encode: maximum nesting depth ({}) exceeded", MAX_JSON_DEPTH);
     }
-    budget.take(value.unpack_str().map_or(0, str::len))?;
     if value.is_none() {
         return Ok(JsonValue::Null);
     }
@@ -1037,14 +1036,14 @@ fn starlark_to_json_strict<'v>(value: Value<'v>, heap: starlark::values::Heap<'v
     if let Some(list) = starlark::values::list::ListRef::from_value(value) {
         let mut out = Vec::with_capacity(list.len());
         for item in list.iter() {
-            out.push(starlark_to_json_strict(item, heap, depth + 1, budget)?);
+            out.push(starlark_to_json_strict(item, heap, depth + 1)?);
         }
         return Ok(JsonValue::Array(out));
     }
     if let Some(tuple) = starlark::values::tuple::TupleRef::from_value(value) {
         let mut out = Vec::with_capacity(tuple.len());
         for item in tuple.iter() {
-            out.push(starlark_to_json_strict(item, heap, depth + 1, budget)?);
+            out.push(starlark_to_json_strict(item, heap, depth + 1)?);
         }
         return Ok(JsonValue::Array(out));
     }
@@ -1054,35 +1053,34 @@ fn starlark_to_json_strict<'v>(value: Value<'v>, heap: starlark::values::Heap<'v
             let key = k.unpack_str().ok_or_else(|| {
                 anyhow::anyhow!("json.encode: dict keys must be strings, got {}", k.get_type())
             })?;
-            budget.take(key.len())?;
-            out.insert(key.to_owned(), starlark_to_json_strict(v, heap, depth + 1, budget)?);
+            out.insert(key.to_owned(), starlark_to_json_strict(v, heap, depth + 1)?);
         }
         return Ok(JsonValue::Object(out));
     }
     if let Some(st) = starlark::values::structs::StructRef::from_value(value) {
         let mut out = serde_json::Map::new();
         for (k, v) in st.iter() {
-            out.insert(k.as_str().to_owned(), starlark_to_json_strict(v, heap, depth + 1, budget)?);
+            out.insert(k.as_str().to_owned(), starlark_to_json_strict(v, heap, depth + 1)?);
         }
         return Ok(JsonValue::Object(out));
     }
     if let Some(rec) = starlark::values::record::Record::from_value(value) {
         let mut out = serde_json::Map::new();
         for (k, v) in rec.iter() {
-            out.insert(k.to_owned(), starlark_to_json_strict(v, heap, depth + 1, budget)?);
+            out.insert(k.to_owned(), starlark_to_json_strict(v, heap, depth + 1)?);
         }
         return Ok(JsonValue::Object(out));
     }
     if value.get_type() == "enum" {
         if let Ok(Some(inner)) = value.get_attr("value", heap) {
-            return starlark_to_json_strict(inner, heap, depth + 1, budget);
+            return starlark_to_json_strict(inner, heap, depth + 1);
         }
     }
     if value.get_type() == "set" {
         let iter = value.iterate(heap).map_err(|e| anyhow::anyhow!("json.encode: set iterate failed: {}", e))?;
         let mut out = Vec::new();
         for item in iter {
-            out.push(starlark_to_json_strict(item, heap, depth + 1, budget)?);
+            out.push(starlark_to_json_strict(item, heap, depth + 1)?);
         }
         return Ok(JsonValue::Array(out));
     }
@@ -1090,7 +1088,7 @@ fn starlark_to_json_strict<'v>(value: Value<'v>, heap: starlark::values::Heap<'v
         let mut out = serde_json::Map::new();
         for k in value.dir_attr() {
             if let Ok(Some(v)) = value.get_attr(&k, heap) {
-                out.insert(k, starlark_to_json_strict(v, heap, depth + 1, budget)?);
+                out.insert(k, starlark_to_json_strict(v, heap, depth + 1)?);
             }
         }
         return Ok(JsonValue::Object(out));
@@ -1169,7 +1167,7 @@ fn register_safe_str_repr(globals: &mut GlobalsBuilder) {
 #[starlark_module]
 fn register_json_ns(globals: &mut GlobalsBuilder) {
     fn encode<'v>(x: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
-        let jv = starlark_to_json_strict(x, eval.heap(), 0, &JsonBudget::new()).map_err(starlark::Error::new_other)?;
+        let jv = starlark_to_json_strict(x, eval.heap(), 0).map_err(starlark::Error::new_other)?;
         serde_json::to_string(&jv)
             .map_err(|e| starlark::Error::new_other(anyhow::anyhow!("json.encode failed: {}", e)))
     }

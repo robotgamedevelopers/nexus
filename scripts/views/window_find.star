@@ -16,6 +16,7 @@ load(
     "FIND_KEYS",
     "TRANSCRIPT_SCROLL_KEYS",
     "client_config",
+    "mac_mode",
     "normal_chord",
     "pc_keys",
     "ui_keys",
@@ -24,9 +25,9 @@ load("scripts/views/window_words.star", "say")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
-# The keys that copy what is selected in the transcript, beside ui_keys' copy: Control on a Mac too (v1.0.80
-# src/edit_keys.h outputCopyModifiers).
-MAC_COPY_KEYS = ["Control+C"]
+# The keys that copy what is selected in the transcript, beside ui_keys' copy, whatever that is bound to: Control on a Mac
+# too (v1.0.80 src/edit_keys.h outputCopyModifiers). On a PC keyboard it is the one the mode edits with.
+MAC_COPY_KEYS = ["Command+C", "Control+C"]
 
 # The menu a right press on a reply's image opens is set in the tabs' text role, as every menu.
 MENU_ROLE = "mono_num"
@@ -72,6 +73,8 @@ def motion(state, layer = {}):
             "query": find.get("query", ""),
             "match": colors["find_match"],
             "current": colors["find_current"],
+            # What decides which text the transcript shows and how it reads: when it changes, find reads it again.
+            "of": str([state.get("session", {}).get("hide"), config["transcript_style"], config["ui_text"]["bus_label"]]),
         },
         "selection": _faded(config.get("prompt_style", {}).get("selection", SELECTION), style["transcript_selection_opacity"]),
         "page_fraction": style["scroll_page_fraction"],
@@ -85,7 +88,9 @@ def motion(state, layer = {}):
             "opacity": style["image_copy_flash_opacity"],
         },
     }
-    if flags["image_copy"]:
+    # An open image menu has every key, so it goes while a card or another menu is open: what is typed there is theirs.
+    covered = state.get("modal", {}).get("open", "") or state.get("menu", {}).get("open", "")
+    if flags["image_copy"] and not covered:
         out["image_menu"] = {
             "text": say(config, "image_copy"),
             "role": MENU_ROLE,
@@ -134,6 +139,8 @@ def find_bar(state, layer = {}):
                 "key": "find-field",
                 "text": find.get("query", ""),
                 "focus": find["focus"],
+                # What is selected in the transcript is copied first, whatever is selected here.
+                "copies": not state.get("transcript", {}).get("selected", False),
                 "width_percent": FIELD_WIDTH_PERCENT,
                 "flex": "fixed",
             },
@@ -152,7 +159,10 @@ def _bound(keys, chord, platform):
 
 def _copy_chords(config, platform):
     copies = [normal_chord(ui_keys(config, platform).get("copy", ""), platform)]
-    return copies if pc_keys(platform) else copies + MAC_COPY_KEYS
+    fixed = MAC_COPY_KEYS
+    if pc_keys(platform):
+        fixed = ["Command+C" if mac_mode(config) else "Control+C"]
+    return copies + [chord for chord in fixed if chord not in copies]
 
 def key_chords(config, platform):
     """Every chord a key of which may be this module's: the engine asks about no other, so that typing calls nothing."""
@@ -267,6 +277,11 @@ def test_keys():
         got = _key(state, chord)
         if got != want:
             fail(chord + ": " + str(got) + ", not " + str(want))
+    rebound = dict(_KEYS, ui_keys = {"copy": "Command+J"})
+    for platform in ["macos", "linux"]:
+        for chord in ["Command+J", "Command+C"]:
+            if _key(_state(selected = True, platform = platform), chord, layer = rebound) != [{"do": "copy_selection"}]:
+                fail(chord + " copies on " + platform + " with another key bound to copy")
     if _key(shut, "PageUp", repeat = True) != _NOTHING:
         fail("a held key's repeats run nothing")
     if _key(shut, "PageUp", True, dict(_KEYS, repeating_keys = ["PageUp"]))[0]["do"] != "scroll_transcript":
@@ -304,6 +319,8 @@ def test_the_bar_is_there_while_open():
         fail("the field, the count and the two buttons")
     if children[0]["text"] != "pie":
         fail("the field holds the query")
+    if not children[0]["copies"] or find_bar(_state(open = True, selected = True))[0]["children"][0]["copies"]:
+        fail("what is selected in the transcript is copied before the field's")
 
 def test_events():
     s = _state(open = True)
@@ -318,6 +335,13 @@ def test_events():
             fail(given["kind"] + ": " + str(event(s, given)))
     if event(s, {"kind": "text_changed", "key": "other", "text": "a"}) or event(s, {"kind": "tab_clicked"}):
         fail("another part's event is not this one's")
+
+def test_the_image_menu_goes_under_a_card_or_a_menu():
+    if "image_menu" not in motion(_state()):
+        fail("an image has its menu")
+    for covering in [{"modal": {"open": "secret"}}, {"menu": {"open": "session"}}]:
+        if "image_menu" in motion(dict(_state(), **covering)):
+            fail("not under " + str(covering))
 
 def test_motion_follows_the_layer():
     layer = {"ui_colors": {"find_match": "#010203"}, "ui_flags": {"image_copy": False}, "ui_style": {"scroll_page_fraction": 0.5}}

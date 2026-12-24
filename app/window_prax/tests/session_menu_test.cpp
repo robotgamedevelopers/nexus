@@ -236,7 +236,7 @@ void when_none_opens() {
     rig.show();
     const auto bo = rig.box("tab:3");
     rig.click(bo.x + bo.w / 2, bo.y + bo.h / 2);
-    check(!rig.menu() && has(rig.said(), R"("kind":"tab_chosen","strip":"ai_tabs","id":"3")"), "a press on another tab selects it alone");
+    check(!rig.menu() && has(rig.said(), R"("kind":"tab_chosen","strip":"tabs:ais","id":"3")"), "a press on another tab selects it alone");
     ci::Input right;
     right.kind = ci::InputKind::pointer_down;
     right.button = 1;

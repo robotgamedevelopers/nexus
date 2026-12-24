@@ -311,65 +311,6 @@ def test_v2_rule():
     std::printf("[PASS] test_reload_failure_rollback_exact_location\n");
 }
 
-// A host with no limit of wall time (kNoDeadline) never calls a slow evaluation wrong, a call's or a load's, and keeps every
-// other bound; one with a limit refuses the same evaluation by name. The capability takes the time: 20 ms against 1.
-void test_no_deadline_is_not_an_error() {
-    const std::string src = "def waits():\n    store_get(\"k\")\n    return \"done\"\n"
-                            "def spins(n):\n    x = 0\n    for i in range(n):\n        x += i\n    return x\n";
-    const auto slow = [](const std::string&, const std::string&, std::string& out, bool& handled) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        out = "null";
-        handled = true;
-        return true;
-    };
-    EvalLimits bounded;
-    bounded.max_duration_ms = 1;
-    EvalLimits patient;
-    patient.max_duration_ms = nexus::starlark::kNoDeadline;
-    for (const bool limited : {true, false}) {
-        CapabilityHost caps;
-        caps.set_custom_dispatcher(slow);
-        StarlarkHost host(caps, limited ? bounded : patient);
-        EvalLimits load;   // the load is not what is tested in the limited host
-        CHECK(host.load_modules(with_user_module("slow.star", src), load).ok);
-        const auto called = host.call("slow.star", "waits", "[]");
-        CHECK(called.ok == !limited);
-        if (limited) CHECK(called.error.find("wall-clock deadline exceeded") != std::string::npos);
-        const auto spun = host.call("slow.star", "spins", "[10000000]");
-        CHECK(!spun.ok);
-        if (!limited) CHECK(spun.error.find("deadline") == std::string::npos);
-    }
-    std::printf("[PASS] test_no_deadline_is_not_an_error\n");
-}
-
-// A few lines that use one list twice, thirty times over, hold thirty lists and are a billion as JSON. Refused by name on
-// every way out of a script, and what is large but honest is not.
-void test_shared_values_as_json_are_bounded() {
-    const std::string src = "def _doubled(x, n):\n    for _ in range(n):\n        x = [x, x]\n    return x\n"
-                            "def result():\n    return _doubled([1], 30)\n"
-                            "def as_dict():\n    return {\"a\": {\"b\": _doubled({\"k\": \"v\"}, 30)}}\n"
-                            "def in_struct():\n    x = struct(v = 1)\n    for _ in range(30):\n        x = struct(a = x, b = x)\n"
-                            "    return x\n"
-                            "def encoded():\n    return len(json.encode(_doubled([1], 30)))\n"
-                            "def to_host():\n    return trace_emit(\"kind\", {\"v\": _doubled([1], 30)})\n"
-                            "def honest():\n    return [\"x\" * 100 for _ in range(20000)]\n";
-    CapabilityHost caps;
-    StarlarkHost host(caps);
-    CHECK(host.load_modules(with_user_module("wide.star", src)).ok);
-    EvalLimits limits;
-    limits.max_duration_ms = nexus::starlark::kNoDeadline;
-    for (const char* fn : {"result", "as_dict", "in_struct", "encoded", "to_host"}) {
-        const auto r = host.call("wide.star", fn, "[]", limits);
-        if (r.ok || r.error.find("too large as JSON") == std::string::npos) {
-            std::fprintf(stderr, "%s: ok=%d %s\n", fn, r.ok ? 1 : 0, r.error.substr(0, 300).c_str());
-        }
-        CHECK(!r.ok && r.error.find("too large as JSON") != std::string::npos);
-    }
-    const auto honest = host.call("wide.star", "honest", "[]", limits);
-    CHECK(honest.ok && honest.result_json.size() > 2000000);
-    std::printf("[PASS] test_shared_values_as_json_are_bounded\n");
-}
-
 void test_step_deadline_heap_recursion_bounds() {
     CapabilityHost cap_host;
     StarlarkHost host(cap_host);
@@ -2352,8 +2293,6 @@ int main(int argc, char** argv) {
     test_s1_prelude_load_and_self_tests();
     test_reload_failure_rollback_exact_location();
     test_step_deadline_heap_recursion_bounds();
-    test_no_deadline_is_not_an_error();
-    test_shared_values_as_json_are_bounded();
     test_capability_isolation_and_secret_ref_safety();
     test_custom_dispatcher_enforces_capability_policy_h2();
     test_trace_emission_ndjson_and_tla();

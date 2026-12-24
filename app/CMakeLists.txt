@@ -216,6 +216,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/tab_order.h
+        engine/dashboard_tabs.h
+        engine/dashboard_tabs.cpp
         engine/roster_settings.h
         engine/roster_settings.cpp
         engine/session_facts.h
@@ -253,6 +255,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/prompt.cpp
         engine/window_sections/session.cpp
         engine/window_sections/clock.cpp
+        engine/window_sections/dashboard.cpp
         engine/window_sections/tabs.cpp
         engine/window_sections/terminal.cpp
         engine/window_sections/window.cpp
@@ -266,6 +269,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_secret_card.cpp
         engine/window_secrets.h
         engine/window_secrets.cpp
+        engine/overlay_channel.h
+        engine/window_overlay.h
+        engine/window_overlay.cpp
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -340,11 +346,14 @@ if(NEXUS_UNIFIED_ENGINE)
         add_dependencies(nexus_app_engine nexus-wall-exec)
     endif()
 
-    # The application's version: its manifest's, and what /help's title says.
+    # The application's version: its manifest's, and what the window says it is (/help's title, a dashboard).
     set(nexus_v2_app_version 2.0.0)
-    set_property(SOURCE engine/window_sections/window.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    set_property(SOURCE engine/engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         NEXUS_WINDOW_VERSION="${nexus_v2_app_version}")
     add_library(application SHARED engine/engine_entry.cpp)
+    if(APPLE)
+        target_sources(application PRIVATE engine/no_native_window.cpp)
+    endif()
     target_compile_definitions(application PRIVATE
         NEXUS_APP_MODULE_EXPORTS
         NEXUS_APP_VERSION_STR="${nexus_v2_app_version}")
@@ -491,6 +500,12 @@ if(NEXUS_UNIFIED_ENGINE)
                 COMMAND /usr/bin/codesign --verify --deep --strict --verbose=2
                     "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>")
             set_tests_properties(macos_nexus_app_signature PROPERTIES LABELS "functional" TIMEOUT 60)
+
+            add_test(NAME macos_nexus_app_window_classes_once
+                COMMAND ${CMAKE_COMMAND}
+                    "-DPROGRAM=$<TARGET_FILE:nexus_unified_client_app>" "-DMODULE=$<TARGET_FILE:application>"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_window_classes_once.cmake")
+            set_tests_properties(macos_nexus_app_window_classes_once PROPERTIES LABELS "check" TIMEOUT 30)
 
             add_test(NAME macos_nexus_app_text_client
                 COMMAND ${CMAKE_COMMAND}
@@ -735,7 +750,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 two_windows_steer_queued_prompt two_windows_queued_crash two_windows_queued_stop_clear two_windows_queued_reopen
                 two_windows_account_isolation two_windows_shared_account_credits two_windows_shared_account_sign_in two_windows_multi_ai_config
                 two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect
-                pressed_look sounds)
+                pressed_look sounds overlay)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
@@ -746,7 +761,7 @@ if(NEXUS_UNIFIED_ENGINE)
         unset(target)
         # The window child's header drawn by the Prax window, and a click on it (row 4.3, part 2).
         if(TARGET nexus_app_window_prax)
-            foreach(scenario prax_window prax_transcript prax_find session_menu)
+            foreach(scenario prax_window prax_transcript prax_find session_menu cards)
                 set(target app_engine_desktop_${scenario}_test)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
@@ -1142,6 +1157,8 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_tab_order_trace_bad EngineTabOrderTrace EngineTabOrderTrace.cfg
                        invariant PROPERTY Matches NODEADLOCK
                        WALK app_engine_tab_order_walk DATA EngineTabOrderTraceData SEED 1 STEPS 20 FAULTY unread)
+            engine_tlc(app_engine_tlc_window_host_unseen_card EngineWindowHost witnesses/WEngineWindowHostUnseenCard.cfg
+                       invariant PROPERTY NoUnseenCard NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)

@@ -263,6 +263,75 @@ void heights_survive_a_regrouping() {
     CHECK(t.all[2].height == 0 && std::abs(t.all.height(3, source) - (50 + 44.8f)) < 0.01f && t.all[4].height == 0);
 }
 
+// So do a reply cut into pieces, one the server cut in two, and a run of tool lines, as long as they are what they were.
+void heights_of_many_survive_a_regrouping() {
+    Table t;
+    t.entries = {ai(std::string(kPieceEntryBytes + 1, 'x')), person("a"), ai("one "), ai("text", true), tool("Bash: ls"),
+                 tool("Bash: pwd"), person("b")};
+    for (std::size_t i = 0; i < t.entries.size(); ++i) t.entries[i].entry_seq = 10 * (i + 1);
+    const auto cut = [](std::size_t) {
+        std::vector<PieceSpan> spans(2);
+        for (auto& span : spans) span.chars = 3000;
+        spans[1].gap = ItemGap::Paragraph;
+        return spans;
+    };
+    t.group(false);
+    (void)t.all.in_sight(t.source(false), true, 0, 1e6f, 0, 1, cut);
+    CHECK(t.all.size() == 6);
+    t.all.laid_out(900, {{0, 300}, {1, 500}, {2, 80}, {3, 60}, {4, 70}, {5, 80}}, t.size);
+    const float before = t.all.end(t.source(false), 5);
+    const auto numbers = [&] {
+        std::vector<std::uint64_t> seqs;
+        for (const auto& e : t.entries) seqs.push_back(e.entry_seq);
+        return seqs;
+    };
+    t.all.clear_for(numbers(), t.size);
+    Entry older = person("older");
+    older.entry_seq = 1;
+    t.entries.insert(t.entries.begin(), older);
+    t.group(false);
+    const ItemSource source = t.source(false);
+    CHECK(t.all.size() == 7 && t.all[1].piece.count == 2 && t.all[2].piece.index == 1 && t.all[2].first == 1);
+    CHECK(std::abs(t.all.end(source, 5) - t.all.height(0, source) - before) < 0.05f);
+    CHECK(t.all[4].count == 2 && t.all[4].height > 0 && t.all[5].count == 2 && t.all[5].height > 0);
+    // Another line on the run, and text on the long reply's block: guessed again, in one piece.
+    t.all.clear_for(numbers(), t.size);
+    Entry more = tool("Bash: id"), on = ai("more", true);
+    more.entry_seq = 65;
+    on.entry_seq = 15;
+    t.entries.insert(t.entries.begin() + 7, more);
+    t.entries.insert(t.entries.begin() + 2, on);
+    t.group(false);
+    CHECK(t.all.size() == 6 && t.all[1].count == 2 && t.all[1].height == 0 && t.all[4].count == 3 && t.all[4].height == 0);
+    CHECK(t.all[3].height > 0 && t.all[5].height > 0);
+    // Twice over before they are grouped, they are kept still; not once the look changed.
+    const float person_height = t.all[5].height;
+    t.all.clear_for(numbers(), t.size);
+    t.all.clear_for(numbers(), t.size);
+    t.group(false);
+    CHECK(t.all[5].height == person_height);
+    t.all.clear_for(numbers(), t.size);
+    t.all.forget_heights();
+    t.group(false);
+    CHECK(t.all.size() == 6 && t.all[5].height == 0);
+}
+
+// Which entries still are what they were.
+void what_changed() {
+    std::vector<Entry> now{person("a"), ai("one"), ai("two")};
+    for (std::size_t i = 0; i < now.size(); ++i) now[i].entry_seq = 10 * (i + 1);
+    std::vector<EntrySign> was;
+    for (const auto& e : now) was.push_back(entry_sign(e));
+    using Seqs = std::vector<std::uint64_t>;
+    CHECK((unchanged_entries(was, now, 3) == Seqs{10, 20, 30}));
+    now[1].text = "one and more";                                      // changed
+    CHECK((unchanged_entries(was, now, 3) == Seqs{10, 0, 30}));
+    CHECK((unchanged_entries(was, now, 2) == Seqs{10, 0, 0}));         // the last is growing again: not whole
+    now.erase(now.begin());                                            // gone
+    CHECK((unchanged_entries(was, now, 2) == Seqs{0, 0, 30}));
+    CHECK((unchanged_entries(was, {}, 0) == Seqs{0, 0, 0}));
+}
+
 // What a guess is made of before there is a layout, and what is guessed again.
 void guesses() {
     Table t;
@@ -378,7 +447,9 @@ int main() {
     usage_reports();
     heights_go_with_the_mode();
     heights_survive_a_regrouping();
+    heights_of_many_survive_a_regrouping();
     guesses();
+    what_changed();
     only_what_is_in_sight();
     the_overscan_fills_over_frames();
     a_long_reply_is_cut_in_sight();

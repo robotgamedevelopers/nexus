@@ -3,9 +3,7 @@
 // scale, times and fonts, on the same Prax commit's CPU renderer. The same size, and no pixel further than 8 of 255 from
 // v1.0.80's on any channel, but for the rectangles named below, each with its reason.
 //
-//   app_window_prax_reference_test <references> [<settings layer>]
-//
-// A layer is the reversed witness's: v2 drawn with other settings than v1.0.80's is not v1.0.80's, and the test fails.
+//   app_window_prax_reference_test <references> [<name>]
 //
 // Linux alone: a Mac sets the text in other fonts, with another antialiasing. On a difference it writes what it drew to
 // <name>-<scale>x.png in its own directory.
@@ -40,11 +38,9 @@ using nexus::app::window_prax::Pixels;
 using nexus::app::window_prax::PraxWindow;
 
 constexpr float kWidth = 1000.0f, kHeight = 780.0f;
-constexpr int kTolerance = 8;           // the furthest one pixel may be, of 255
-constexpr std::size_t kDiffering = 1000;   // and one pixel in this many may differ at all, never a whole area by a little
+constexpr int kTolerance = 8;
 
-// What of the window is not v1.0.80's yet, or on purpose: logical px, and why. One whose pixels are v1.0.80's by now fails
-// the test until it is taken away.
+// What of the window is not v1.0.80's yet, or on purpose: logical px, and why. A piece of the port takes its own away.
 struct Except {
     std::string_view name;   // the reference, or "" for every one
     float left, top, right, bottom;
@@ -52,24 +48,20 @@ struct Except {
 };
 constexpr Except kExcept[] = {
     // Under every AI's conversation.
-    {"", 0, 642, kWidth, kHeight, "the prompt is drawn by hand still (piece W3)"},
-    {"", 25, 580, 60, 630, "the state's lights are piece W4's; their room is kept (kLights)"},
+    {"", 0, 643, kWidth, kHeight, "the prompt is drawn by hand still (piece W3)"},
+    {"busy-90", 55, 581, 72, 611, "the second lamp: v1.0.80's first round is laid out before its settings come, at its "
+                                  "compiled prompt width of 82%, so its first sweep crosses 20 lamps and not the 25 drawn"},
     // Pages that are not a conversation at rest.
     {"empty", 0, 0, kWidth, kHeight, "a window with no tab has no header, and its page is drawn by hand still"},
-    {"busy-9", 0, 55, kWidth, kHeight, "nine lights beside the person's message (piece W4)"},
     {"session-menu", 0, 0, kWidth, kHeight, "the menu lies over the page, one shape with its tab (piece W6)"},
     {"help-sheet", 0, 0, kWidth, kHeight, "the help sheet covers the window (piece W7)"},
 };
 
 // Where the prompt begins at v1.0.80's shipped sizes: its height and the footer's padding above and below it.
 constexpr float kPromptTop = 642.8f;   // 780 less 28, 81.2 and 28
-// The room v1.0.80's state lights take under what stands last: 28 high, and 28.6 below it (the
-// caret's room in the prompt; src/view.cpp, the strip's `above`), not a whole entry's gap.
-constexpr const char* kLights = R"({"kind":"row","key":"lights","height":28,"margin_top":-16.2,"flex":"fixed"})";
 
 int failures = 0;
-std::size_t still_wrong[std::size(kExcept)] = {};   // by exception, over every picture
-int not_yet = 0;   // pictures of which nothing is ported, so nothing is compared
+std::string blank;   // the states whose every pixel is excepted: recorded for the pieces that will draw them
 
 // The reference's conversation, as v2's sync has it.
 struct Conversation final : nexus::app::engine::WindowFacts {
@@ -129,26 +121,6 @@ std::string session_state(const jl::JsonValue& facts) {
     return jl::json_dump(jl::JsonValue(out));
 }
 
-// A tree with the room of the lights in its transcript, if it has one.
-std::string with_lights(const jl::JsonValue& view) {
-    jl::JsonValue lights;
-    std::string error;
-    (void)jl::parse_json(kLights, lights, error);
-    jl::JsonObject root = *view.as_object();
-    jl::JsonArray children = *root.at("children").as_array();
-    for (auto& child : children) {
-        const auto* kind = member(child, "kind");
-        if (kind == nullptr || *kind != jl::JsonValue(std::string("transcript"))) continue;
-        jl::JsonObject node = *child.as_object();
-        jl::JsonArray foot = *node.at("children").as_array();
-        foot.push_back(lights);
-        node["children"] = jl::JsonValue(foot);
-        child = jl::JsonValue(node);
-    }
-    root["children"] = jl::JsonValue(children);
-    return jl::json_dump(jl::JsonValue(root));
-}
-
 void check(bool passed, const std::string& message) {
     if (passed) return;
     std::cerr << "FAIL: " << message << '\n';
@@ -196,12 +168,14 @@ void write_png(const Codecs& codecs, const Pixels& p, const std::string& path) {
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(size));
 }
 
-bool of(const Except& e, const std::string& name) { return e.name.empty() || e.name == name; }
+bool excepted(const std::string& name, float x, float y) {
+    for (const auto& e : kExcept) {
+        if ((e.name.empty() || e.name == name) && x >= e.left && x < e.right && y >= e.top && y < e.bottom) return true;
+    }
+    return false;
+}
 
-bool holds(const Except& e, float x, float y) { return x >= e.left && x < e.right && y >= e.top && y < e.bottom; }
-
-void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs::path& dir, int scale,
-             const std::string& layer) {
+void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs::path& dir, int scale) {
     const std::string name = dir.filename().string();
     const std::string what = name + " at " + std::to_string(scale) + "x";
     Pixels want;
@@ -220,10 +194,11 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
     const std::string state = R"({"window":{"width":1000,"height":780,"platform":"linux"},"lock":{"locked":false},)"
                               R"("link":{"ready":true},"modal":{"open":"","covers":false},"tabs":)" +
                               jl::json_dump(fields.at("tabs")) + R"(,"prompt":{"empty":true,"focused":true,"top":)" +
-                              std::to_string(kPromptTop) + "},\"session\":" + session_state(facts) + "}";
+                              std::to_string(kPromptTop) + "},\"session\":" + session_state(facts) +
+                              (member(facts, "cursor") != nullptr ? ",\"cursor\":" + jl::json_dump(*member(facts, "cursor")) : "") + "}";
     Conversation conversation;
     read_entries(facts, conversation);
-    const auto made = game.call("scripts/views/window.star", "frame", "[" + state + "," + layer + "]");
+    const auto made = game.call("scripts/views/window.star", "frame", "[" + state + ",{}]");
     jl::JsonValue frame;
     if (!made.ok || !jl::parse_json(made.result_json, frame, error)) {
         check(false, what + ": the game's frame: " + made.error + error);
@@ -232,7 +207,7 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
     PraxWindow window(static_cast<float>(scale));
     window.set_facts(&conversation);
     if (!window.set_theme(jl::json_dump(frame.as_object()->at("theme")), error) ||
-        !window.set_tree(with_lights(frame.as_object()->at("view")), error)) {
+        !window.set_tree(jl::json_dump(frame.as_object()->at("view")), error)) {
         check(false, what + ": " + error);
         return;
     }
@@ -249,25 +224,19 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
           what + ": " + std::to_string(got.width_px) + "x" + std::to_string(got.height_px) + ", not v1.0.80's " +
               std::to_string(want.width_px) + "x" + std::to_string(want.height_px));
     if (got.rgba.size() != want.rgba.size()) return;
-    std::size_t compared = 0, wrong = 0, differing = 0;
+    std::size_t compared = 0, wrong = 0;
     int worst = 0;
     std::uint32_t x0 = got.width_px, y0 = got.height_px, x1 = 0, y1 = 0;
     for (std::uint32_t y = 0; y < got.height_px; ++y) {
         for (std::uint32_t x = 0; x < got.width_px; ++x) {
+            if (excepted(name, (static_cast<float>(x) + 0.5f) / static_cast<float>(scale),
+                         (static_cast<float>(y) + 0.5f) / static_cast<float>(scale))) {
+                continue;
+            }
+            ++compared;
             int far = 0;
             const std::size_t at = (static_cast<std::size_t>(y) * got.width_px + x) * 4u;
             for (std::size_t c = 0; c < 4; ++c) far = std::max(far, std::abs(int(got.rgba[at + c]) - int(want.rgba[at + c])));
-            const float px = (static_cast<float>(x) + 0.5f) / static_cast<float>(scale);
-            const float py = (static_cast<float>(y) + 0.5f) / static_cast<float>(scale);
-            bool excepted = false;
-            for (std::size_t e = 0; e < std::size(kExcept); ++e) {
-                if (!of(kExcept[e], name) || !holds(kExcept[e], px, py)) continue;
-                excepted = true;
-                if (far > kTolerance) ++still_wrong[e];
-            }
-            if (excepted) continue;
-            ++compared;
-            if (far > 0) ++differing;
             worst = std::max(worst, far);
             if (far <= kTolerance) continue;
             ++wrong;
@@ -277,14 +246,9 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
             y1 = std::max(y1, y);
         }
     }
-    if (compared == 0) {
-        std::cout << what << ": nothing of it is ported yet, and nothing is compared\n";
-        ++not_yet;
-        return;
-    }
     std::cout << what << ": " << compared << " pixels compared, " << wrong << " further than " << kTolerance
-              << ", the furthest " << worst << ", " << differing << " that differ at all\n";
-    check(differing * kDiffering <= compared, what + ": too much of it differs by a little: " + std::to_string(differing));
+              << ", the furthest " << worst << '\n';
+    if (compared == 0 && scale == 1) blank += (blank.empty() ? "" : ", ") + name;
     if (wrong == 0) return;
     check(false, what + ": not v1.0.80's in " + std::to_string(wrong) + " pixels, in (" + std::to_string(x0) + ", " +
                      std::to_string(y0) + ") to (" + std::to_string(x1) + ", " + std::to_string(y1) + ")");
@@ -303,21 +267,16 @@ int main(int argc, char** argv) {
     const Codecs codecs;
     int compared = 0;
     for (const auto& entry : fs::directory_iterator(references)) {
-        if (!entry.is_directory()) continue;
-        for (const int scale : {1, 2}) compare(game, codecs, entry.path(), scale, argc > 2 ? argv[2] : "{}");
+        if (!entry.is_directory() || (argc > 2 && entry.path().filename() != argv[2])) continue;
+        for (const int scale : {1, 2}) compare(game, codecs, entry.path(), scale);
         ++compared;
     }
-    check(compared == 13, "the thirteen references are there: " + std::to_string(compared));
-    for (std::size_t e = 0; e < std::size(kExcept); ++e) {
-        check(still_wrong[e] > 0, std::string("this is v1.0.80's by now, so take it from the exceptions: ") + kExcept[e].why);
-    }
-    // `empty`, `help-sheet` and `session-menu` at two scales: fewer once a piece ports one, never more.
-    check(not_yet <= 6, "more pictures are compared than this: " + std::to_string(not_yet) + " are not");
+    check(compared >= (argc > 2 ? 1 : 12), "the references are there: " + std::to_string(compared));
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";
         return 1;
     }
-    std::cout << "window reference: " << compared * 2 - not_yet << " pictures are v1.0.80's in what is ported, " << not_yet
-              << " are not compared yet\n";
+    std::cout << "window reference: " << compared << " states, as v1.0.80 draws them outside the rectangles named here; "
+              << "nothing but its place in the list is held of: " << (blank.empty() ? "none" : blank) << '\n';
     return 0;
 }

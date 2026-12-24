@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Records the reference pictures of v1.0.80's window (README.md): made-up states, each drawn by v1.0.80 itself, headless,
 # on Prax's CPU renderer, at 1000x780 and at scales 1 and 2. On Linux with clang and the packages of v1.0.80's window
-# (its docs/setup.md: Wayland, libdecor, xkbcommon, Vulkan, fontconfig) and fonts-dejavu-core; no display is opened.
+# (its docs/setup.md: Wayland, libdecor, xkbcommon, Vulkan, fontconfig) and fonts-dejavu; no display is opened.
 #
 #   record.sh <checkout of v1.0.80> <build directory> <out: tests/fixtures/window-reference>
 #
@@ -9,8 +9,7 @@
 # (a constant 2 there), so that it can be asked for. Nothing else of v1.0.80 is.
 set -euo pipefail
 source=$(cd "${1:?usage: record.sh <v1.0.80> <build> <out>}" && pwd)
-rm -rf "${3:?}"          # all of it is made here
-mkdir -p "${2:?}" "$3"
+mkdir -p "${2:?}" "${3:?}"
 build=$(cd "$2" && pwd)
 out=$(cd "$3" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
@@ -29,7 +28,6 @@ cmake --build "$build" --target nexus window_reference_states
 
 work=$(mktemp -d)
 "$build/window_reference_states" "$work"
-cp "$here/fonts.conf" "$out/fonts.conf"
 export FONTCONFIG_FILE="$out/fonts.conf"
 for state in "$work"/*.state; do
     name=$(basename "$state" .state)
@@ -40,7 +38,6 @@ for state in "$work"/*.state; do
     case $name in
         empty) ;;   # it has no tab to select
         session-menu) flags=(--tab 1 --session-menu) ;;
-        other-tab) flags=(--tab 2) ;;
         hidden) flags=(--tab 1 --hide-mode) ;;
         help-sheet) flags=(--tab 1 --help-sheet) ;;
         *) flags=(--tab 1) ;;
@@ -56,12 +53,8 @@ done
 rm -rf "$work"
 {
     echo "Recorded by tools/window-reference/record.sh from v1.0.80 ($tag). Never edited by hand."
-prax=$(grep -rhoE 'prax/(tar\.gz|archive)/[0-9a-f]{40}' "$source/CMakeLists.txt" "$source/cmake" | grep -oE '[0-9a-f]{40}' | sort -u)
-    [ "$(wc -w <<<"$prax")" = 1 ] || { echo "record.sh: v1.0.80 names no one Prax commit: '$prax'" >&2; exit 1; }
-    echo "Prax: $prax"
-    echo "Drawn on: $(uname -m), $(clang++ --version | head -1)"
-    echo "Fonts and files (sha256):"
+    echo "Prax: $(grep -o 'prax/tar.gz/[0-9a-f]\{40\}' "$source/CMakeLists.txt" | head -1 | sed 's|.*/||')"
+    echo "Fonts (sha256):"
     sha256sum /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
         /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
-    (cd "$out" && find . -type f ! -name RECORD.txt | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum)
 } > "$out/RECORD.txt"

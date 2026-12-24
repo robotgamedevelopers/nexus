@@ -171,13 +171,14 @@ struct Screen {
         }
         check(!window.wants_frame(time), "the picture loaded in time");
     }
-    std::vector<std::string> click(float x, float y, float to_x) {
+    std::vector<std::string> click(float x, float y, float to_x, std::uint32_t clicks = 1) {
         nexus::core::interface::Input input{};
         const auto send = [&](nexus::core::interface::InputKind kind, float at) {
             input.kind = kind;
             input.x = at;
             input.y = y;
             input.button = 0;
+            input.clicks = kind == nexus::core::interface::InputKind::pointer_down ? clicks : 0;
             if (!window.offer(input)) window.push(input);
         };
         using nexus::core::interface::InputKind;
@@ -323,6 +324,10 @@ void widths(Screen& s) {
     const Look tagged{.kind = "person", .layer = R"({"transcript_style":{"message_inks":{"Ship it":"#ff00ff"}}})"};
     s.show("Ship it", tagged);
     check(count(s.pixels(), s.part(0), 255, 0, 255) > 20, "a message with an ink of its own");
+    s.show("Ship `it`", {.kind = "person", .layer = R"({"transcript_style":{"message_inks":{"Ship `it`":"#ff00ff"},"code_fill":"#000000"}})"});
+    const auto pixels = s.pixels();
+    const auto line = s.part(0);
+    check(count(pixels, NodeBox{"", line.x + 66, line.y, 40, line.h, ""}, 255, 0, 255) > 5, "its code too");
     s.show("Ship it now", tagged);
     check(count(s.pixels(), s.part(0), 255, 0, 255) == 0, "and not one that only starts so");
     s.show("Kept\nlines", {.kind = "person"});
@@ -380,6 +385,8 @@ void links(Screen& s) {
     const std::vector<std::string> open{R"({"kind":"link","url":")" + url + "\"}"};
     check(s.click(x, y, x) == open, "a press and a release on it opens it");
     check(s.click(x, y, x + 2) == open, "a hand that shakes too");
+    check(s.click(x, y, x, 2).empty(), "the second press of a double-click quotes, and opens nothing");
+    check(s.click(x, y, x, 3) == open, "a third is a press again");
     check(s.click(x, y, x + 12).empty(), "a drag from it opens nothing");
     check(s.click(link.x - 40, y, link.x - 40).empty(), "nor a press on the words before it");
     check(s.game.host.call("scripts/views/window.star", "event",
@@ -560,8 +567,13 @@ void drawn_in_pieces(Screen& s) {
           "images are counted across the pieces");
     const std::string before = s.box("r/shapings").text;
     std::string error;
-    check(s.window.refresh(s.time += 0.016, error) && s.box("r/shapings").text == before && before != "0",
-          "drawn again, nothing is shaped: " + before + " then " + s.box("r/shapings").text);
+    check(s.window.refresh(s.time += 0.016, error) && s.box("r/shapings").text == before && before.rfind("0 ", 0) != 0,
+          "drawn again, nothing is shaped or parsed: " + before + " then " + s.box("r/shapings").text);
+    // Nor for a text that holds a quote's own bar, which is parsed a second time to tell the two apart.
+    s.show("a \xE2\x94\x82 b\n\n> quoted \xE2\x94\x82 c");
+    const std::string bars = s.box("r/shapings").text;
+    check(s.window.refresh(s.time += 0.016, error) && s.box("r/shapings").text == bars, "literal bars: " + bars + " then " + s.box("r/shapings").text);
+    check(s.part(0).text == "a \xE2\x94\x82 b" && s.part(1).text == "quoted \xE2\x94\x82 c" && s.part(1).x > s.part(0).x, "and stay in the text");
     s.show("gone");
     s.window.set_facts(nullptr);
 }
