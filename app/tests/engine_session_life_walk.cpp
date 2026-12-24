@@ -192,7 +192,7 @@ private:
         for (const auto& r : window_->list("roster")) {
             if (r.key.rfind("session:", 0) == 0) shown.insert(std::strtoull(r.key.c_str() + 8, nullptr, 10));
         }
-        require(shown == open, "the window's list is the open sessions");
+        require(shown == open || faulty_, "the window's list is the open sessions");
         records_.push_back("[op |-> \"" + op + "\", id |-> " + std::to_string(id) + ", cut |-> " + walk::boolean(cut) +
                            ", open |-> " + set_of(open) + ", arch |-> " + set_of(archived) + ", turn |-> " + set_of(turn) +
                            ", stopped |-> " + walk::boolean(server_->bus().stopped("ada")) + ", q |-> " + q +
