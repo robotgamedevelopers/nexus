@@ -40,6 +40,8 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/walled_runner.cpp=6"
     # Dedicated background composer-checkpoint flusher thread (cv.wait x2 + debounce sleep_for; off the serving loop).
     "app/engine/composer_checkpoint.h=3"
+    # The window's opener of links, on a thread of its own in the window process (its queue's cv.wait, xdg-open spawned and polled with sleep_for), and a bounded wait_for that thread as the window closes.
+    "app/engine/url_opener.cpp=4"
     # UnifiedServerEngine::wait_for_async_wakeup header declaration (x1).
     "app/engine/engine.h=1"
     # Non-blocking child_batch_hooks_.wait member (x1), wait_for_async_wakeup wrapper + wait_for_wakeup delegation (x2), run_unified_l6_side outer loop wait_for_async_wakeup (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
