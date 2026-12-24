@@ -5,10 +5,10 @@
 #include "app/broker/ssh_job.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <climits>
 #include <cstring>
-#include <fstream>
 #include <functional>
 #include <memory>
 #include <set>
@@ -391,6 +391,8 @@ struct CheckedLogin {
 constexpr const char* kNotYours = "That is not a file you can send: name a file in your work directory by a path "
                                   "with no link, '.' or '..' in it, outside any .git.";
 
+constexpr const char* kStdinTooLarge = "The file for standard input is over 512 MiB, the most a deploy login takes.";
+
 std::string on_this_machine_words(const std::string& target) {
     return "The deploy login " + target + " is on this machine: a deploy login is always another machine's.";
 }
@@ -471,7 +473,7 @@ bool read_login_stdin(const SshCopyLocalTarget& file, std::string& bytes, std::s
     bool too_large = false;
     std::string why;
     if (confined_read_bytes(file.root, file.rel, kSshLoginStdinMost, bytes, too_large, why)) return true;
-    words = too_large ? "The file for standard input is over 512 MiB, the most a deploy login takes." : kNotYours;
+    words = too_large ? kStdinTooLarge : kNotYours;
     return false;
 }
 
@@ -524,7 +526,7 @@ BrokerRunPlan plan_ssh_login(const CallerContext& caller, const JsonValue& args,
     plan.login_key_name = caller.ai_name;
     plan.grant_net_tcp = {std::to_string(c.route.port)};
     plan.refused_before = std::make_shared<std::string>();
-    plan.before_run = [c, said = plan.refused_before](const std::string& scratch) {
+    plan.before_run = [c, said = plan.refused_before](const std::string& scratch, const std::atomic<bool>& cancel) {
         if (c.is_here(c.route.host)) {
             *said = on_this_machine_words(c.target);
             return false;
@@ -535,13 +537,13 @@ BrokerRunPlan plan_ssh_login(const CallerContext& caller, const JsonValue& args,
             return false;
         }
         if (!c.has_stdin) return true;
-        std::string bytes;
-        if (!read_login_stdin(c.stdin_file, bytes, *said)) return false;
-        std::ofstream to(scratch + "/" + kScratchCopyFile, std::ios::binary | std::ios::trunc);
-        to.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        to.close();
-        if (!to) *said = "The call did not finish: the file for standard input could not be staged.";
-        return static_cast<bool>(to);
+        bool too_large = false;
+        if (confined_stage_copy_to(c.stdin_file.root, c.stdin_file.rel, scratch + "/" + kScratchCopyFile, why, &cancel,
+                                   /*keep_mode=*/false, kSshLoginStdinMost, &too_large)) {
+            return true;
+        }
+        *said = too_large ? kStdinTooLarge : kNotYours;
+        return false;
     };
     return plan;
 }

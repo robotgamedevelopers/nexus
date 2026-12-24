@@ -81,8 +81,8 @@ struct BrokerDirectory {
     std::string fleet_known_hosts_source;
     std::string broker_agent_socket;
     // Where v1's per-AI login keys are (v1 policy/ai_login.py pq_key_path: <home>/.ssh/nexus-ai-login, kept by the
-    // ai-logins play). Set: each broker nexus_ssh run gets an ssh-agent of its own holding only the caller's
-    // <ai>-pq key (row 1.12 part 5). Empty: no agent.
+    // ai-logins play). Set: each broker nexus_ssh run is given the caller's <ai>-pq key as a key file only it
+    // reads (row 1.12 part 5). Empty: no key.
     std::string ai_login_key_dir;
     // A nexus_ssh run's job id (v1 new_job: 16 hex digits); unset: 8 random bytes. Tests give a fixed one.
     std::function<std::string()> ssh_job_id;

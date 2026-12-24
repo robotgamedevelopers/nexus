@@ -42,8 +42,8 @@ WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncCo
         };
     }
     if (plan.before_run) {
-        req.broker_before = [plan](const std::string& scratch, const std::atomic<bool>&) -> core::platform::Status {
-            if (plan.before_run(scratch)) return {};
+        req.broker_before = [plan](const std::string& scratch, const std::atomic<bool>& cancel) -> core::platform::Status {
+            if (plan.before_run(scratch, cancel)) return {};
             return core::platform::Status{core::platform::Code::invalid, 0,
                                           plan.refused_before ? *plan.refused_before : std::string("the run was refused")};
         };
@@ -135,9 +135,9 @@ bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const
         why = "no registry runner";
         return false;
     }
-    broker::CommandSpec spec;
+    const auto spec = std::make_shared<broker::CommandSpec>();
     int registry_seconds = 0;
-    if (!broker::fleet_registry_read_spec(caller, dir, inherited_env, spec, registry_seconds, why)) return false;
+    if (!broker::fleet_registry_read_spec(caller, dir, inherited_env, *spec, registry_seconds, why)) return false;
 
     auto slot = std::make_shared<broker::FleetSnapshot>();
     const std::uint64_t now = with.now_ms ? with.now_ms() : 0ULL;
@@ -156,8 +156,10 @@ bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const
             std::lock_guard<std::mutex> lock(*with.key_types_mu);
             want_types = with.key_types->empty();
         }
-        *slot = broker::read_fleet_for(host, spec, registry_seconds, *with.registry_runner, with.probe, source, dest,
+        *slot = broker::read_fleet_for(host, *spec, registry_seconds, *with.registry_runner, with.probe, source, dest,
                                        want_types);
+        // The registry's password was in it.
+        for (std::string& kv : spec->env) vault::wipe_memory(kv.data(), kv.size());
         if (want_types && !slot->key_types.empty()) {
             std::lock_guard<std::mutex> lock(*with.key_types_mu);
             if (with.key_types->empty()) *with.key_types = slot->key_types;

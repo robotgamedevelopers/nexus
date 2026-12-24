@@ -333,7 +333,9 @@ void confined_io_force_walk_for_tests(bool on) { g_confined_io_force_walk.store(
 #if !defined(_WIN32)
 
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
-                            std::string& why, const std::atomic<bool>* cancel, bool keep_mode) {
+                            std::string& why, const std::atomic<bool>* cancel, bool keep_mode, std::uint64_t most,
+                            bool* too_large) {
+    if (too_large != nullptr) *too_large = false;
     std::vector<std::string> parts;
     if (!split_rel(rel, parts)) {
         why = "SSH REFUSED: copy_to source is not a plain path below its workspace root";
@@ -356,6 +358,11 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
     }
     if (st.st_nlink != 1) {
         why = "SSH REFUSED: copy_to source has more than one hard link";
+        return false;
+    }
+    if (static_cast<std::uint64_t>(st.st_size) > most) {
+        if (too_large != nullptr) *too_large = true;
+        why = "SSH REFUSED: copy_to source is too large";
         return false;
     }
     const int fl = ::fcntl(sfd.fd, F_GETFL);
@@ -550,9 +557,12 @@ bool confined_create_new(const std::string& root, const std::string& rel, const 
 #else  // _WIN32
 
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
-                            std::string& why, const std::atomic<bool>* cancel, bool keep_mode) {
+                            std::string& why, const std::atomic<bool>* cancel, bool keep_mode, std::uint64_t most,
+                            bool* too_large) {
+    if (too_large != nullptr) *too_large = false;
     (void)cancel;
     (void)keep_mode;
+    (void)most;
     std::vector<std::string> parts;
     if (!split_rel(rel, parts)) {
         why = "SSH REFUSED: copy_to source is not a plain path below its workspace root";

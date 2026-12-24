@@ -25,9 +25,11 @@ namespace nexus::app::broker {
 // without '.', '..' or empty components; root is the canonical root the path check matched.
 // At most the size the source had when it was opened is copied (a file that keeps growing ends too). `cancel`, when
 // given, ends the copy (false). With `keep_mode` the staged file gets the source's permission bits (never setuid,
-// setgid or sticky), as v1's copy_out_of_home; else it is 0600.
+// setgid or sticky), as v1's copy_out_of_home; else it is 0600. A source over `most` bytes is refused unread, and
+// `too_large` says so.
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
-                            std::string& why, const std::atomic<bool>* cancel = nullptr, bool keep_mode = false);
+                            std::string& why, const std::atomic<bool>* cancel = nullptr, bool keep_mode = false,
+                            std::uint64_t most = UINT64_MAX, bool* too_large = nullptr);
 
 // Writes the bytes of staged_path into <root>/<rel>, creating it (0600) or truncating a regular one-link file.
 // `cancel`, when given and set before the destination is opened, leaves it untouched; later, it ends the copy (false).

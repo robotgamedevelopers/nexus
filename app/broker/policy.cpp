@@ -1336,6 +1336,10 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
 
     // The subcommand, once it has been read: gh reads a flag after it by its own table.
     const auto subcommand = [&]() { return positionals.size() > 1 ? to_lower(positionals[1]) : std::string(); };
+    // Before `pr`'s subcommand is known, whether a flag takes the next word is not: only --repo, one thing everywhere.
+    const auto early_flag = [](const std::string& flag) {
+        return "SEC-02 REFUSED: give the gh pr subcommand before " + flag;
+    };
     auto handle_flag_value = [&](const GhFlagSpec& spec, const std::string& val) -> std::string {
         const std::string lname = spec.long_name != nullptr ? std::string(spec.long_name) : std::string();
         if (lname == "--repo") {
@@ -1385,6 +1389,7 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             const std::string flag = (eq == std::string::npos) ? low : low.substr(0, eq);
             const bool has_eq = (eq != std::string::npos);
             GhFlagSpec spec{};
+            if (cmd0 == "pr" && positionals.size() < 2 && flag != "--repo") return early_flag(flag);
             if (!find_gh_flag(cmd0, subcommand(), flag, 0, spec)) {
                 return "SEC-02 REFUSED: flag " + flag + " is not allowed for gh " + cmd0;
             }
@@ -1411,6 +1416,7 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             for (std::size_t j = 1; j < a.size(); ++j) {
                 const char ch = a[j];
                 GhFlagSpec spec{};
+                if (cmd0 == "pr" && positionals.size() < 2 && ch != 'R') return early_flag("-" + std::string(1, ch));
                 if (!find_gh_flag(cmd0, subcommand(), {}, ch, spec)) {
                     return "SEC-02 REFUSED: short flag -" + std::string(1, ch) + " is not allowed for gh " + cmd0;
                 }

@@ -2135,7 +2135,7 @@ Status UnifiedServerEngine::open_components(
         // fleet_known_hosts), copied into ssh_dir before each nexus_ssh call plans.
         if (const passwd* pw = ::getpwuid(::geteuid()); pw != nullptr && pw->pw_dir != nullptr && pw->pw_dir[0] == '/') {
             bcfg.directory.fleet_known_hosts_source = std::string(pw->pw_dir) + "/.ssh/nova-fleet.known_hosts";
-            // Part 5: v1's per-AI login keys (policy/ai_login.py pq_key_path), served by each run's own ssh-agent.
+            // Part 5: v1's per-AI login keys (policy/ai_login.py pq_key_path), given to a run as its key file.
             bcfg.directory.ai_login_key_dir = std::string(pw->pw_dir) + "/.ssh/nexus-ai-login";
         }
 #endif
@@ -2496,10 +2496,13 @@ Status UnifiedServerEngine::open_components(
             // on its own connection, so closing it ends the run too.
             const AsyncConnectionTag conn = active_async_conn_;
             auto on_its_connection = [this, conn, done = std::move(done)](broker::FleetSnapshot snap) {
-                const AsyncConnectionTag prev = active_async_conn_;
+                struct Restore {
+                    AsyncConnectionTag& slot;
+                    AsyncConnectionTag prev;
+                    ~Restore() { slot = prev; }
+                } restore{active_async_conn_, active_async_conn_};
                 active_async_conn_ = conn;
                 done(std::move(snap));
-                active_async_conn_ = prev;
             };
             const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, with, std::move(on_its_connection), why);
             for (std::string& kv : env) vault::wipe_memory(kv.data(), kv.size());

@@ -2361,6 +2361,14 @@ void test_github_floor_h10_all_six_bypasses() {
         CHECK(is_err && text.find("--body-file is not allowed") != std::string::npos && runner.specs.empty());
     }
 
+    {
+        const std::string text = extract_text(
+            call_tool_json(srv, admin, id++, "nexus_github",
+                           R"({"args":["pr","--comment","--body-file=/x","review","1","-R","robotgamedevelopers/nexus"]})"),
+            is_err);
+        CHECK(is_err && text.find("give the gh pr subcommand before --comment") != std::string::npos && runner.specs.empty());
+    }
+
     // Positive controls: safe allowlisted reads & admin writes in allowed org succeed cleanly,
     // and gh runs with private 0700 cwd!
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",

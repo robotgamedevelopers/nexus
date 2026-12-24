@@ -172,10 +172,10 @@ void run_suite() {
     CHECK_F(eng.walled_runner() != nullptr);
     const engine::AsyncConnectionTag conn = eng.open_async_connection(302);
 
-    const std::string token = nexus::app::broker::kBrokerKeyFileToken;
+    const std::string token = std::string("IdentityFile=") + nexus::app::broker::kBrokerKeyFileToken;
     // 1. ssh-keygen reads the key file twice, as ssh does, and OpenSSH's permission check passes on it.
     const std::string twice =
-        "f=${1#\\\"}; f=${f%\\\"}; echo \"path=$f\"; "
+        "f=${1#IdentityFile=}; f=${f#\\\"}; f=${f%\\\"}; echo \"path=$f\"; "
         "for i in 1 2; do /usr/bin/ssh-keygen -y -f \"$f\" </dev/null || exit 3; done";
     engine::WalledRunResult res = run_with_key(eng, conn, key_text, {"/bin/sh", "-c", twice, "x", token});
     if (!res.ok) dump("ssh-keygen", res);
@@ -197,7 +197,7 @@ void run_suite() {
     //    program that says nothing and ends.
     res = run_with_key(eng, conn, key_text,
                        {"/usr/bin/ssh", "-v", "-F", "/dev/null", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-                        "-o", "IdentityFile=" + token, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o",
+                        "-o", token, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o",
                         "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/dev/null", "-o",
                         "ProxyCommand=/bin/sleep 1", "fixture.invalid", "true"});
     const std::size_t id_at = res.stderr_text.find("identity file ");
@@ -213,6 +213,22 @@ void run_suite() {
 #endif
     CHECK_F(res.exit_code == 255);
     CHECK_F(res.stderr_text.find("PRIVATE KEY") == std::string::npos);
+
+    // 2b. A copy that makes its missing folder is one script naming the key three times: the first copy, the mkdir and the
+    //     second copy each get the key file. Stand-ins for scp and ssh say what they were given.
+    {
+        broker::CommandSpec scp;
+        scp.program = "/bin/sh";
+        scp.argv = {"/bin/sh", "-c",
+                    "echo \"scp $1\" >> given; [ -e made ] && { cat given; exit 0; }; echo 'No such file or directory' >&2; exit 1",
+                    "scp", token};
+        const broker::CommandSpec both = broker::copy_to_making_folder(
+            scp, {"/bin/sh", "-c", "echo \"mkdir $1\" >> given; : > made", "mkdir", token});
+        res = run_with_key(eng, conn, key_text, both.argv);
+        if (!res.ok) dump("copy making its folder", res);
+        CHECK_F(res.ok && res.stdout_text.find("NEXUS KEY FILE") == std::string::npos);
+        CHECK_F(count_of(res.stdout_text, "scp IdentityFile=") == 2 && count_of(res.stdout_text, "mkdir IdentityFile=") == 1);
+    }
 
     // 3. A key ssh-keygen cannot load: exit 3, nothing of it printed.
     res = run_with_key(eng, conn,

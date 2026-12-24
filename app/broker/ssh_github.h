@@ -112,7 +112,7 @@ struct BrokerRunPlan {
     // Row 1.19, action login (ssh_login.h): what is checked and put in the run's scratch directory first, off the loop
     // on the runner's worker (a name lookup, known_hosts, the file for standard input). False: nothing is run, and
     // `refused_before` holds the words for the AI.
-    std::function<bool(const std::string& scratch_dir)> before_run;
+    std::function<bool(const std::string& scratch_dir, const std::atomic<bool>& cancel)> before_run;
     std::shared_ptr<std::string> refused_before;
 };
 
@@ -127,15 +127,18 @@ inline constexpr const char* kScratchCopyDir = "copy";
 // elsewhere a 0600 file in the run's scratch directory) once the runner holds the key, read on its worker.
 // IdentitiesOnly=yes, IdentityAgent=none.
 // (kBrokerKeyFileToken is in policy.h, which verify_pq_ssh_argv checks it with.)
-// The wrapper that puts the key file in place of the token: a shell that holds the run's key descriptor and runs ssh
+// The wrapper that puts the key file in place of the token, at every IdentityFile= that names it (a copy that makes its
+// folder is one script argument with three): a shell that holds the run's key descriptor and runs ssh
 // or scp (never exec, so the descriptor stays open while they read it; ssh itself closes every inherited descriptor
 // above 2 on start, so it opens the key again as /proc/<this shell>/fd/<n>). Elsewhere the key is the quoted scratch
 // file the runner names.
 inline constexpr const char* kBrokerKeyScript =
-    "t=$1; shift; "
+    "t=IdentityFile=$1; shift; "
     "if [ -n \"${NEXUS_BROKER_KEY_FD-}\" ]; then k=/proc/$$/fd/$NEXUS_BROKER_KEY_FD; else k=${NEXUS_BROKER_KEY_FILE-}; fi; "
     "[ -n \"$k\" ] || { echo 'nexus_ssh: the run has no key file' >&2; exit 255; }; "
-    "for a do shift; case $a in *\"$t\"*) a=${a%%\"$t\"*}$k${a#*\"$t\"};; esac; set -- \"$@\" \"$a\"; done; "
+    "k=IdentityFile=$k; "
+    "for a do shift; r=; while case $a in *\"$t\"*) ;; *) false;; esac; do r=$r${a%%\"$t\"*}$k; a=${a#*\"$t\"}; done; "
+    "set -- \"$@\" \"$r$a\"; done; "
     "\"$@\"";
 
 // `inner` (ssh or scp, or the copy shell) run by kBrokerKeyScript.
