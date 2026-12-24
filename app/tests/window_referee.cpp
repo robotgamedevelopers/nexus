@@ -196,6 +196,8 @@ struct Window {
                    std::chrono::duration_cast<engine::AnimationClock::Clock::duration>(std::chrono::duration<double>(g_time));
         };
         engine = std::make_unique<engine::UnifiedWindowEngine>(config);
+        // Hide mode off, as v1's window has it until its main() has read what the person saved.
+        engine->shell().set_hide_mode(false);
         if (!engine->open(&link.window_side()).ok()) return false;
         // The server's state arrives before the first frame, as v1's made-up link has it; the clock stands meanwhile.
         for (int i = 0; i < 12; ++i) {
@@ -207,14 +209,12 @@ struct Window {
         // The engine opens a tab of its own, "Dashboard", that v1.0.80 has not: the scene strip-as-opened holds it to that.
         // Every other scene goes without, or each header and each click in it would be judged by that one difference.
         if (!as_opened) (void)engine->shell().close_tab(1, g_time);
-        // The first tab, as shot.cpp selects v1's; and hide mode off, as v1's window has it until its main() has read
-        // what the person saved.
+        // The first tab, as shot.cpp selects v1's.
         for (const auto& tab : engine->shell().tab_strip().tabs()) {
             if (tab.tab_id == 1) continue;
             (void)engine->shell().select_tab(tab.tab_id, g_time);
             break;
         }
-        engine->shell().set_hide_mode(false);
         return true;
     }
     void draw() {
