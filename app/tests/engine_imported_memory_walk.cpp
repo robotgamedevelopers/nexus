@@ -135,6 +135,7 @@ int main(int argc, char** argv) {
     const auto remove = [&]() {
         if (given().empty() || (what(given()) != "notes" && what(given()) != "own")) return;
         fs::remove_all(given());
+        changed();
         record("remove", "-");
     };
     const auto other = [&](const std::string& h) {
