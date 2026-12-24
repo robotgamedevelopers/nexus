@@ -45,10 +45,10 @@ int main(int argc, char** argv) {
         case 0:
         case 1: op = "down"; route = press.down(taken, page); break;
         case 2: op = "up"; route = press.up(taken, page); break;
-        case 3: op = "cancel"; route = press.cancel(); break;
+        case 3: op = page ? "covered" : "cancel"; route = press.cancel(page); break;
         case 4:
             op = "escape";   // window_host.cpp input: Escape cancels only a press the window holds
-            if (press.held()) route = press.cancel();
+            if (press.held()) route = press.cancel(false);
             break;
         case 5: op = "give"; press.give_to_kit(); break;
         default: route = press.move(taken, page); break;

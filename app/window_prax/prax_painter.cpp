@@ -96,9 +96,9 @@ public:
 
     bool holds_press() const override { return press_.held(); }
 
-    void cancel(double time_s, bool blur) override {
+    void cancel(double time_s, bool covered, bool blur) override {
         const bool held = press_.held();
-        const bool hovered = press_.cancel().leave;
+        const bool hovered = press_.cancel(covered).leave;
         if (held) {
             core::interface::Input cancelled;
             cancelled.kind = core::interface::InputKind::pointer_cancel;
