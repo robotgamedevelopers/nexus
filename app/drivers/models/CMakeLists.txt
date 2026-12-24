@@ -128,11 +128,13 @@ app_drivers_tlc(app_drivers_tlc_usage_book_trace_faulty_restartwipe UsageBookTra
                 PROPERTY TraceMatches WALK app_drivers_usage_book_walk DATA UsageBookTraceData SEED 1 STEPS 200
                 FAULTY restartwipe)
 
-# What a server's restart leaves owed (DriverSessionManager::start_owed_work): the model, its reversed witnesses, and the
-# trace walk over the real manager, whose server is stopped and opened again; each faulty walk must be refused.
+# How a session carries on by itself after a failure (recovery.cpp, start_owed_work): the model, its reversed witnesses,
+# and the trace walk over the real manager, whose drivers die, fail and hang and whose server is stopped and opened
+# again; each faulty walk must be refused.
 app_drivers_tlc(app_drivers_tlc_owed_work AppOwedWork AppOwedWork.cfg pass NODEADLOCK)
 foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:ToldOnce ForgetsChildren:CutIsTold
-          StartsForever:StartsBounded)
+          StartsForever:StartsBounded NoRecovery:CutIsTold AtOnce:RetrySpaced RecoversForever:RetriesBounded
+          ForgetsGoOn:CutIsTold IdleDown:DownIsOwed HungStop:StopEnds)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
@@ -141,12 +143,12 @@ foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:Tol
 endforeach()
 foreach(seed 1 2 3 4 5 6 7 8)
     app_drivers_tlc(app_drivers_tlc_owed_work_trace_${seed} AppOwedWorkTrace AppOwedWorkTrace.cfg pass
-                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED ${seed} STEPS 120)
+                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED ${seed} STEPS 250)
 endforeach()
-foreach(fault neverstarts toldtwice forgetschildren)
+foreach(fault neverstarts toldtwice forgetschildren norecovery atonce forgetsgoon idledown hungstop)
     app_drivers_tlc(app_drivers_tlc_owed_work_trace_faulty_${fault} AppOwedWorkTrace AppOwedWorkTrace.cfg
                     invariant PROPERTY TraceMatches NODEADLOCK
-                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED 6 STEPS 120 FAULTY ${fault})
+                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED 6 STEPS 250 FAULTY ${fault})
 endforeach()
 
 # Swap row 3.10: an upgrade's drain (app/drivers/upgrade_drain.h). The model, its reversed witnesses, and the trace walk
