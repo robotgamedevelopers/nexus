@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
+#if defined(__APPLE__)
+#include <time.h>
+#endif
 
 #include "crypto/pq_sign.h"
 
@@ -31,8 +34,14 @@ void on_stop_signal(int) { g_stop = 1; }
 
 class SystemClock : public Clock {
 public: std::int64_t now_ms() override {
+#if defined(__APPLE__)
+        // Stands still while the Mac sleeps, which macOS's steady_clock does not: the daemon measures an application's
+        // silence with this, and one that slept with the machine was not silent. Linux's steady_clock counts no sleep.
+        return static_cast<std::int64_t>(::clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000u);
+#else
         using namespace std::chrono;
         return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+#endif
     }
     void sleep_ms(int ms) override { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 };
