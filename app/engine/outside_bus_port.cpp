@@ -300,7 +300,9 @@ bool HookPort::keep_now(const Given& g, bool refused, std::string& why) {
         size = static_cast<std::uint64_t>(st.st_size);
     }
     std::string head("NBUS\x01", 5);
-    for (const std::string* f : {&cfg_.address, &cfg_.inbox, &d.id, &d.from, &d.reply_to, &d.subject}) {
+    const std::string& address = cfg_.address;
+    const std::string& inbox = cfg_.inbox;
+    for (const std::string* f : {&address, &inbox, &d.id, &d.from, &d.reply_to, &d.subject}) {
         put_u32(head, f->size());
         head += *f;
     }
