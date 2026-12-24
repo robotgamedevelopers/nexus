@@ -14,6 +14,8 @@
 #include <string>
 #include <tuple>
 
+#include <unistd.h>
+
 namespace {
 namespace fs = std::filesystem;
 namespace migration = nexus::app::migration;
