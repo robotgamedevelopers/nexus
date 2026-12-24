@@ -317,7 +317,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         // Resume path A (ACP session/load returns {"jsonrpc":"2.0","id":2,"result":{}} WITHOUT sessionId!):
         std::string agy_restart_ans;
-        CHECK(eng.drivers().restart_driver("104", true, 1250, &agy_restart_ans).is_ok());
+        CHECK(eng.drivers().restart_driver("104", 1250, &agy_restart_ans).is_ok());
         // start_driver removed stale mcp_config.json before session/load!
         CHECK(!fs::exists(stale_mcp));
         drivers::JsonValue sload;
@@ -342,11 +342,19 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK((resumed_arr->back().as_string() ? *resumed_arr->back().as_string() : "") ==
               resumed_child_mcp->mcp_command.args.back());
 
-        // Resume path B (turn starts before session/load ack is observed): room mcp_config.json written pre-turn!
-        CHECK(eng.drivers().restart_driver("104", true, 1270, &agy_restart_ans).is_ok());
+        // Resume path B (the person prompts before the load is answered): the prompt waits for the answer (row 2.3), and
+        // the room's mcp_config.json is there before its line is written.
+        CHECK(eng.drivers().restart_driver("104", 1270, &agy_restart_ans).is_ok());
         CHECK(!fs::exists(stale_mcp));
         CHECK(eng.drivers().submit_prompt("104", "turn after resume", nullptr, false, 1280).is_ok());
+        drivers::JsonValue second_load;
+        CHECK(drivers::parse_json(written_stdin.back(), second_load).is_ok());
+        CHECK(second_load.get_str("method").value_or("") == "session/load");
+        host.enqueue_stdout_all("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(second_load.get_u64("id").value_or(0)) +
+                                ",\"result\":{}}");
+        CHECK(eng.drivers().poll_session("104", 0, 1290).is_ok());
         CHECK(fs::is_regular_file(stale_mcp));
+        CHECK(written_stdin.back().find("turn after resume") != std::string::npos);
 
 #if !defined(_WIN32)
         // Follow-up D: O_NOFOLLOW symlink refusal on Antigravity pre-boot mcp_config.json removal!
@@ -413,7 +421,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         const std::string old_cred = muse_mcp->credential;
         std::string restart_ans;
-        CHECK(eng.drivers().restart_driver("105", true, 1600, &restart_ans).is_ok());
+        CHECK(eng.drivers().restart_driver("105", 1600, &restart_ans).is_ok());
         // Old credential MUST be revoked on restart!
         CHECK(!eng.identity_for_driver_credential(old_cred).has_value());
         CHECK(eng.handle_driver_rpc(old_cred, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})")
@@ -546,7 +554,7 @@ void test_transport_caller_context_child_refusals_and_spoof_resistance() {
         CHECK(seen_callers[3].ai_name == "rowan" && seen_callers[3].session_id == "42" && seen_callers[3].is_child && seen_callers[3].is_admin);
     }
 
-    // 2. A sub-agent may do what its AI may (v1: one connection for both), nexus_secrets exec apart until #2458.
+    // 2. A sub-agent may do what its AI may (v1: one connection for both), and the audit marks the call.
     const std::string cairn_child = eng.seat_endpoints()->send_virtual_request(
         "41", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"append","args":["note"]}}})");
@@ -557,12 +565,13 @@ void test_transport_caller_context_child_refusals_and_spoof_resistance() {
         R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"set","name":"FOO"}}})");
     CHECK(!sec_set_child.empty() && sec_set_child.find("child subagents") == std::string::npos);
 
-    // The admin's sub-agent is still refused nexus_secrets exec, direct engine ops and nexus_game_call (v1 had neither of
-    // the last two), and writes on GitHub as the admin does.
-    const std::string admin_child_exec = eng.seat_endpoints()->send_virtual_request(
+    // The admin's sub-agent is answered as the admin, and the audit says it was the sub-agent. Direct engine ops and
+    // nexus_game_call, which v1 did not have, stay the AI's own.
+    const std::string admin_child_grant = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/true,
-        R"({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","only":["TOK"],"command":["/bin/true"]}}})");
-    CHECK(admin_child_exec.find("non-child admin AIs") != std::string::npos);
+        R"({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"grant","seat":"emma","names":["TOK"]}}})");
+    CHECK(!admin_child_grant.empty() && admin_child_grant.find("SEC REFUSED") == std::string::npos);
+    CHECK(eng.tool_audit().back().is_child && eng.tool_audit().back().caller_ai == "rowan");
 
     const std::string admin_child_gh = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/true,
@@ -964,7 +973,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
         const std::string fa_exec = eng2.seat_endpoints()->send_virtual_request(
             "82", /*is_child=*/false,
             R"({"jsonrpc":"2.0","id":82,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","only":["TOK"],"command":["/bin/true"]}}})");
-        CHECK(fa_exec.find("non-child admin") != std::string::npos);
+        CHECK(fa_exec.find("v2-secrets-exec-scope") != std::string::npos);
 
         eng2.close();
     }

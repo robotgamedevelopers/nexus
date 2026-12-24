@@ -476,7 +476,7 @@ void restart_keeps_the_hold() {
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
     std::string answer;
-    SETUP(r.mgr->restart_driver("ada", true, ms(kT0 + 2), &answer).is_ok());
+    SETUP(r.mgr->restart_driver("ada", ms(kT0 + 2), &answer).is_ok());
     r.poll("ada", kT0 + 2);
     V1(r.snap("ada").credits.out());
     V1(r.snap("ada").credits.reset_at() == kReset);

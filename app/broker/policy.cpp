@@ -2,6 +2,7 @@
 #include "app/broker/policy.h"
 
 #include "app/broker/board_tools.h"
+#include "app/broker/ssh_fleet.h"
 
 #include "app/common/ai_name.h"
 #include "crypto/pq_sign.h"
@@ -183,54 +184,11 @@ bool has_path_component(std::string_view path, std::string_view part) {
     return false;
 }
 
-std::string base_program_name(std::string_view p) {
-    const std::size_t sep = p.find_last_of("/\\");
-    std::string b = to_lower(sep == std::string_view::npos ? p : p.substr(sep + 1));
-    if (b.size() > 4 && b.substr(b.size() - 4) == ".exe") b.resize(b.size() - 4);
-    return b;
-}
-
-bool is_forbidden_exec_basename(std::string_view base) {
-    static constexpr std::array<const char*, 46> kBlocked = {
-        "sudo", "su", "doas", "pkexec", "dzdo", "pfexec", "run0", "gosu", "chroot", "nsenter", "unshare",
-        "mount", "umount", "fusermount", "fusermount3", "passwd", "chsh", "chfn", "newgrp", "gpasswd",
-        "usermod", "useradd", "groupmod", "visudo", "chown", "chmod", "chflags", "setfacl", "chattr",
-        "launchctl", "systemctl", "service", "security", "dscl", "csrutil", "spctl", "kextload", "kmutil",
-        "ssh-agent", "ssh-add", "nexus_broker_host", "nexus_app_host", "nexus-server", "nova-secrets",
-        "gdb", "lldb",
-    };
-    for (const char* b : kBlocked) if (base == b) return true;
-    return base == "strace" || base == "dtrace" || base == "ptrace";
-}
-
 bool under_dir_prefix(std::string_view path, std::string_view root) {
     if (root.empty()) return false;
     while (root.size() > 1 && root.back() == '/') root.remove_suffix(1);
     if (path == root) return true;
     return path.size() > root.size() && path.substr(0, root.size()) == root && path[root.size()] == '/';
-}
-
-bool is_forbidden_cwd_tree(std::string_view canon) {
-    if (canon.empty() || canon == "/") return true;
-    for (const char* comp : {".ssh", ".gnupg", ".aws", ".kube", ".nexus"}) {
-        if (has_path_component(canon, comp)) return true;
-    }
-    static constexpr std::array<const char*, 13> kBlockedTrees = {
-        "/etc", "/private/etc", "/usr", "/bin", "/sbin", "/System", "/Library",
-        "/Volumes", "/root", "/proc", "/sys", "/dev", "/boot",
-    };
-    for (const char* t : kBlockedTrees) if (under_dir_prefix(canon, t)) return true;
-    if (canon == "/Users" || canon == "/home" || canon == "/var" || canon == "/private" || canon == "/private/var") {
-        return true;
-    }
-    // Reject bare /Users/<owner> or /home/<owner> root (require a concrete project/tmp subdirectory).
-    for (std::string_view prefix : {std::string_view("/Users/"), std::string_view("/home/")}) {
-        if (canon.rfind(prefix, 0) == 0) {
-            const std::string_view rest = canon.substr(prefix.size());
-            if (rest.empty() || rest.find('/') == std::string_view::npos) return true;
-        }
-    }
-    return false;
 }
 
 bool has_github_repo_write_grant(const BrokerDirectory& dir, const std::string& ai, std::string_view target_repo) {
@@ -748,140 +706,6 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
 #endif
 }
 
-bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
-                                  const std::vector<std::string>& allowed_roots, std::string& out_resolved_cwd,
-                                  std::string& why) {
-    why.clear();
-    out_resolved_cwd.clear();
-    if (program.empty() || program.find('\0') != std::string::npos) {
-        why = "SEC REFUSED: invalid program path for nexus_secrets exec";
-        return false;
-    }
-    for (const unsigned char c : program) {
-        if (c < 0x20u || c == 0x7Fu) { why = "SEC REFUSED: control character in program path"; return false; }
-    }
-    if (has_path_component(program, "..")) {
-        why = "SEC REFUSED: path traversal '..' forbidden in nexus_secrets exec program";
-        return false;
-    }
-    if (is_forbidden_exec_basename(base_program_name(program))) {
-        why = "SEC REFUSED: executing privilege-escalation or broker binary '" + program + "' is forbidden";
-        return false;
-    }
-#if !defined(_WIN32)
-    struct stat pst {};
-    if (::stat(program.c_str(), &pst) == 0) {
-        if ((pst.st_mode & (S_ISUID | S_ISGID)) != 0) {
-            why = "SEC REFUSED: setuid/setgid executable '" + program + "' is forbidden in nexus_secrets exec";
-            return false;
-        }
-        char real_prog[PATH_MAX];
-        if (::realpath(program.c_str(), real_prog) != nullptr &&
-            is_forbidden_exec_basename(base_program_name(real_prog))) {
-            why = "SEC REFUSED: symlinked privilege-escalation or broker binary '" + program + "' is forbidden";
-            return false;
-        }
-    }
-#endif
-
-    const std::string target_cwd = !cwd.empty() ? cwd : (!allowed_roots.empty() ? allowed_roots.front() : std::string());
-    if (target_cwd.empty()) return true;
-    if (target_cwd.find('\0') != std::string::npos || has_path_component(target_cwd, "..")) {
-        why = "SEC REFUSED: invalid or traversal cwd '" + target_cwd + "'";
-        return false;
-    }
-#if !defined(_WIN32)
-    if (target_cwd.front() != '/') {
-        why = "SEC REFUSED: nexus_secrets exec cwd must be an absolute path";
-        return false;
-    }
-    const int dir_fd = ::open(target_cwd.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir_fd < 0) {
-        why = (errno == ELOOP || errno == ENOTDIR)
-                  ? "SEC REFUSED: nexus_secrets exec cwd cannot be a symlink or non-directory"
-                  : ("SEC REFUSED: nexus_secrets exec cwd inaccessible: " + target_cwd);
-        return false;
-    }
-    struct stat fd_st {};
-    const bool fstat_ok = (::fstat(dir_fd, &fd_st) == 0);
-    ::close(dir_fd);
-    char real_buf[PATH_MAX];
-    if (!fstat_ok || ::realpath(target_cwd.c_str(), real_buf) == nullptr) {
-        why = "SEC REFUSED: failed to canonicalize nexus_secrets exec cwd";
-        return false;
-    }
-    struct stat real_st {};
-    if (::stat(real_buf, &real_st) != 0 || real_st.st_dev != fd_st.st_dev || real_st.st_ino != fd_st.st_ino) {
-        why = "SEC REFUSED: nexus_secrets exec cwd contains symlink traversal or changed during check";
-        return false;
-    }
-    const std::string canon_cwd(real_buf);
-    // Also refuse intermediate symlinks inside any configured allowed_root.
-    if (is_forbidden_cwd_tree(canon_cwd)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd '" + canon_cwd + "' violates workspace confinement floor";
-        return false;
-    }
-    if (!allowed_roots.empty()) {
-        bool in_allowed = false;
-        for (const std::string& r : allowed_roots) {
-            if (r.empty()) continue;
-            char root_buf[PATH_MAX];
-            const std::string canon_root = (::realpath(r.c_str(), root_buf) != nullptr) ? std::string(root_buf) : r;
-            if (under_dir_prefix(canon_cwd, canon_root)) {
-                // Verify no intermediate component between canon_root and target_cwd was a symlink if prefixed by r.
-                if (under_dir_prefix(target_cwd, r) && target_cwd.size() > r.size()) {
-                    std::size_t pos = r.size();
-                    if (target_cwd[pos] == '/') ++pos;
-                    bool bad_link = false;
-                    while (pos < target_cwd.size()) {
-                        const std::size_t sl = target_cwd.find('/', pos);
-                        const std::string sub = target_cwd.substr(0, sl);
-                        struct stat lst {};
-                        if (::lstat(sub.c_str(), &lst) != 0 || S_ISLNK(lst.st_mode)) { bad_link = true; break; }
-                        if (sl == std::string::npos) break;
-                        pos = sl + 1;
-                    }
-                    if (bad_link) {
-                        why = "SEC REFUSED: symlink component inside workspace cwd is forbidden";
-                        return false;
-                    }
-                }
-                in_allowed = true;
-                break;
-            }
-        }
-        if (!in_allowed) {
-            why = "SEC REFUSED: nexus_secrets exec cwd '" + canon_cwd + "' is outside allowed workspace floor";
-            return false;
-        }
-    }
-    out_resolved_cwd = canon_cwd;
-    return true;
-#else
-    std::error_code ec;
-    const auto p = std::filesystem::path(target_cwd);
-    if (!p.is_absolute() || std::filesystem::is_symlink(p, ec) || !std::filesystem::is_directory(p, ec)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd must be an absolute non-symlink directory";
-        return false;
-    }
-    const std::string canon_cwd = std::filesystem::canonical(p, ec).generic_string();
-    if (ec || is_forbidden_cwd_tree(canon_cwd)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd violates workspace confinement floor";
-        return false;
-    }
-    if (!allowed_roots.empty()) {
-        bool ok = false;
-        for (const std::string& r : allowed_roots) {
-            const std::string cr = std::filesystem::weakly_canonical(std::filesystem::path(r), ec).generic_string();
-            if (!ec && under_dir_prefix(canon_cwd, cr)) { ok = true; break; }
-        }
-        if (!ok) { why = "SEC REFUSED: nexus_secrets exec cwd outside allowed workspace floor"; return false; }
-    }
-    out_resolved_cwd = canon_cwd;
-    return true;
-#endif
-}
-
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why) {
     why.clear();
     if (!info.peer_verified) { why = "PQ-TLS refused: peer certificate verification required"; return false; }
@@ -955,8 +779,12 @@ bool valid_key_alg_option(const std::vector<std::string>& argv, std::string_view
 
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) {
     why.clear();
-    if (!has_option(argv, "/dev/null") || !has_option(argv, "IdentitiesOnly=yes") ||
-        !has_option(argv, "IdentityFile=none") || !has_option(argv, "BatchMode=yes") ||
+    // IdentityFile=none, or the broker run's own key file (row 1.12 part 5: the token the walled runner fills), and then
+    // never an agent.
+    const bool key_ok = has_option(argv, "IdentityFile=none") ||
+                        (has_option(argv, std::string("IdentityFile=") + kBrokerKeyFileToken) &&
+                         has_option(argv, "IdentityAgent=none"));
+    if (!has_option(argv, "/dev/null") || !has_option(argv, "IdentitiesOnly=yes") || !key_ok || !has_option(argv, "BatchMode=yes") ||
         !has_option(argv, "StrictHostKeyChecking=yes") || !has_option(argv, "ForwardAgent=no") ||
         !has_option(argv, "ClearAllForwardings=yes")) {
         why = "PQ-SSH refused: missing mandatory SSH isolation options";
@@ -1090,7 +918,8 @@ struct GhCmdSpec {
     bool writes;
 };
 
-bool find_gh_flag(std::string_view cmd0, std::string_view long_flag, char short_flag, GhFlagSpec& out) {
+bool find_gh_flag(std::string_view cmd0, std::string_view sub, std::string_view long_flag, char short_flag,
+                  GhFlagSpec& out) {
     auto scan = [&](const GhFlagSpec* tbl, std::size_t n) -> bool {
         for (std::size_t i = 0; i < n; ++i) {
             if (!long_flag.empty() && tbl[i].long_name != nullptr && long_flag == tbl[i].long_name) {
@@ -1120,6 +949,22 @@ bool find_gh_flag(std::string_view cmd0, std::string_view long_flag, char short_
     };
     if (scan(kCommonFlags, sizeof(kCommonFlags) / sizeof(kCommonFlags[0]))) return true;
 
+    // A letter or word that is a switch in one pr command and takes a value in another: read as gh reads it for this
+    // one, or the word after a switch would pass unchecked as its value.
+    if (cmd0 == "pr" && sub == "review") {
+        static constexpr GhFlagSpec kReviewFlags[] = {
+            {"--comment", 'c', false}, {"--approve", 'a', false}, {"--request-changes", 'r', false}, {"--body", 'b', true},
+        };
+        return scan(kReviewFlags, sizeof(kReviewFlags) / sizeof(kReviewFlags[0]));
+    }
+    if (cmd0 == "pr" && sub == "merge") {
+        static constexpr GhFlagSpec kMergeFlags[] = {
+            {"--merge", 'm', false}, {"--rebase", 'r', false}, {"--squash", 's', false}, {"--delete-branch", 'd', false},
+            {"--auto", 0, false}, {"--disable-auto", 0, false}, {"--admin", 0, false}, {"--body", 'b', true},
+            {"--subject", 't', true}, {"--match-head-commit", 0, true},
+        };
+        return scan(kMergeFlags, sizeof(kMergeFlags) / sizeof(kMergeFlags[0]));
+    }
     if (cmd0 == "pr") {
         static constexpr GhFlagSpec kPrFlags[] = {
             {"--state", 's', true}, {"--base", 'B', true}, {"--head", 'H', true}, {"--author", 'A', true},
@@ -1251,6 +1096,15 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
     positionals.push_back(args[0]);
     std::string repo_err;
 
+    // The subcommand, once it has been read: gh reads a flag after it by its own table.
+    const auto subcommand = [&]() { return positionals.size() > 1 ? to_lower(positionals[1]) : std::string(); };
+    // Before the subcommand is known, whether a flag takes the next word is not, and a word taken for the subcommand here
+    // may be a flag's value to gh (`issue -c view close 5` closes an issue): only --repo, one thing everywhere, may come
+    // first. `api` has no subcommand.
+    const bool has_subcommand = cmd0 != "api";
+    const auto early_flag = [&cmd0](const std::string& flag) {
+        return "SEC-02 REFUSED: give the gh " + cmd0 + " subcommand before " + flag;
+    };
     auto handle_flag_value = [&](const GhFlagSpec& spec, const std::string& val) -> std::string {
         const std::string lname = spec.long_name != nullptr ? std::string(spec.long_name) : std::string();
         if (lname == "--repo") {
@@ -1300,7 +1154,8 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             const std::string flag = (eq == std::string::npos) ? low : low.substr(0, eq);
             const bool has_eq = (eq != std::string::npos);
             GhFlagSpec spec{};
-            if (!find_gh_flag(cmd0, flag, 0, spec)) {
+            if (has_subcommand && positionals.size() < 2 && flag != "--repo") return early_flag(flag);
+            if (!find_gh_flag(cmd0, subcommand(), flag, 0, spec)) {
                 return "SEC-02 REFUSED: flag " + flag + " is not allowed for gh " + cmd0;
             }
             if (!spec.takes_value) {
@@ -1326,7 +1181,8 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             for (std::size_t j = 1; j < a.size(); ++j) {
                 const char ch = a[j];
                 GhFlagSpec spec{};
-                if (!find_gh_flag(cmd0, {}, ch, spec)) {
+                if (has_subcommand && positionals.size() < 2 && ch != 'R') return early_flag("-" + std::string(1, ch));
+                if (!find_gh_flag(cmd0, subcommand(), {}, ch, spec)) {
                     return "SEC-02 REFUSED: short flag -" + std::string(1, ch) + " is not allowed for gh " + cmd0;
                 }
                 if (!spec.takes_value) continue;
@@ -1422,7 +1278,7 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
 
 static const char* secrets_exec_scope_refusal() noexcept {
     return "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for "
-           "non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
+           "the admin AI and its children; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
            "nexus_mail, nexus_discord) instead.";
 }
 
@@ -1455,7 +1311,8 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_secrets") {
         dec.capability = "secrets." + query.action;
         if (query.action == "exec") {
-            if (!query.caller.is_admin || query.caller.is_child) {
+            // The seat's admin mark decides, for its children too, as in v1: the audit record says which it was.
+            if (!query.caller.is_admin) {
                 dec.allowed = false;
                 dec.reason = secrets_exec_scope_refusal();
                 return dec;
@@ -1466,17 +1323,6 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
                     dec.allowed = false;
                     dec.reason = "SEC REFUSED: nexus_secrets exec requires non-empty only array of secret names";
                     return dec;
-                }
-                const JsonValue* cv = query.arguments.find("command");
-                if (cv != nullptr && cv->is_array() && !cv->array_val.empty() && cv->array_val[0].is_string()) {
-                    std::string cwd, resolved, why;
-                    query.arguments.get_string("cwd", cwd);
-                    if (!validate_secrets_exec_target(cv->array_val[0].string_val, cwd, dir_.allowed_workspace_roots,
-                                                      resolved, why)) {
-                        dec.allowed = false;
-                        dec.reason = why;
-                        return dec;
-                    }
                 }
             }
             dec.allowed = true;
@@ -1497,6 +1343,11 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = "SEC REFUSED: unknown nexus_secrets action '" + query.action + "'";
             return dec;
         }
+    } else if (query.tool == "nexus_ssh" && query.action == "login") {
+        // A deploy login is no fleet machine and takes no vault key: its route, owner and key files are checked by
+        // handle_ssh_login (app/broker/ssh_login.h) against the configured list, for the caller this connection is.
+        dec.capability = "ssh.login";
+        dec.allowed = true;
     } else if (query.tool == "nexus_ssh") {
         dec.capability = "ssh." + query.action;
         std::string why;
@@ -1505,13 +1356,13 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = why;
             return dec;
         }
-        const auto it = dir_.ssh_hosts.find(query.target);
-        if (it == dir_.ssh_hosts.end()) {
+        const SshHostEntry* host_entry = find_ssh_host(dir_.ssh_hosts, query.target);
+        if (host_entry == nullptr) {
             dec.allowed = false;
-            dec.reason = "SSH REFUSED: unknown fleet host '" + query.target + "'";
+            dec.reason = not_a_fleet_machine_words(query.target);
             return dec;
         }
-        if (it->second.domain == AccessDomain::mas_bandwidth && !holds_mas_domain(query.caller, dir_.mas_owner)) {
+        if (host_entry->domain == AccessDomain::mas_bandwidth && !holds_mas_domain(query.caller, dir_.mas_owner)) {
             dec.allowed = false;
             dec.reason = "SSH REFUSED: host '" + query.target +
                          "' requires the mas-bandwidth owner in mas-bandwidth domain "

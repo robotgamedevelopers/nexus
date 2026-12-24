@@ -13,6 +13,7 @@
 #include "../common/v1_check.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -122,7 +123,25 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
     cfg.ai_name = "ada";  // invented
     cfg.harness = h;
     cfg.binary = std::string("/bin/") + std::string(harness_name(h));
+    // v2 starts Grok and Antigravity only with an isolated account home (app/drivers/wall_spec.cpp); synthetic.
+    if (h == Harness::Grok || h == Harness::Antigravity) {
+        // Its room is written there at each start (app/drivers/rooms.h), inside the test's own directory.
+        const auto home = std::filesystem::current_path() / ".row04-accounts" / std::string(harness_name(h));
+        std::filesystem::create_directories(home);
+        std::filesystem::permissions(home, std::filesystem::perms::owner_all);
+        cfg.account_home = home.string();
+        cfg.include_project_tools = false;
+    }
     SETUP(mgr->create_or_update_session(cfg).is_ok(), name + ": session not created");
+    // Grok, Antigravity and Muse open their session before the first prompt (row 2.3): the driver starts and the
+    // vendor answers its open (initialize is request 1, the open 2), as v1's driver awaits it.
+    if (h == Harness::Grok || h == Harness::Antigravity || h == Harness::Muse) {
+        SETUP(mgr->start_driver(cfg.session_id).is_ok(), name + ": the driver did not start");
+        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-row04-vendor"}})");
+        SETUP(mgr->poll_session(cfg.session_id, 0, 1000).is_ok() &&
+                  !mgr->session(cfg.session_id)->vendor_session_id.empty(),
+              name + ": the session did not open");
+    }
     std::uint64_t turn = 0;
     if (!mgr->submit_prompt(cfg.session_id, "Example?", &turn, false, 1000).is_ok() || turn == 0) {
         expect(false, part, name, "the person's prompt did not open a turn");

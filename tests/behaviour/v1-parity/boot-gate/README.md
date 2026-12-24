@@ -4,7 +4,7 @@ Row 2.3: Grok, Antigravity and Muse wait for their session id before the first p
 
 What the person sees without it: the first prompt to one of these AIs goes out before the vendor's program has said which session it opened, and is refused or lands in no session; and when an old session is loaded, the vendor replays its whole history and v2 shows it again as the new turn's reply.
 
-`boot_gate_test.cpp` drives v2's real `DriverSessionManager` over `MockProcessHost` stand-ins that answer in order, as a vendor CLI does. It has no recorded fixture: v1.0.80's behaviour is stated below and in the test, with file and line. It is marked `v1-parity-expected-fail`; the count of checks that pass today is in `../expected-fail.tsv`.
+`boot_gate_test.cpp` drives v2's real `DriverSessionManager` over `MockProcessHost` stand-ins that answer in order, as a vendor CLI does. It has no recorded fixture: v1.0.80's behaviour is stated below and in the test, with file and line. It is in the gate (`../gate.txt`): every check passes.
 
 ## v1.0.80
 

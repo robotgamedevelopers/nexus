@@ -10,14 +10,18 @@
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
+#include "app/engine/ai_facts.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/committed_definition.h"
 #include "app/engine/seat_endpoints.h"
+#include "app/engine/attention_facts.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/window_host.h"
+#include "app/engine/window_key_rules.h"
 #include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
@@ -28,6 +32,7 @@
 #include "app/store/store.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/sync/transcript_log.h"
 #include "app/ui_kit/ui_reconciler.h"
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/vault.h"
@@ -38,6 +43,7 @@
 #include "core/link/link.h"
 #include "core/platform/platform.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -108,6 +114,9 @@ struct EngineConfig {
     // fault (a failing directory sync). Not owned; it must outlive the engine. nullptr (every non-test caller)
     // uses store::make_os_fs().
     store::Fs* store_fs_override = nullptr;
+    // What the AI health check sees of the files (app/engine/ai_checks.h). Unset: the real files, or, with a process
+    // host override (whose programs are not on the disk), one where everything is there.
+    std::shared_ptr<AiFileLook> ai_file_look_override;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
     // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
     const std::map<std::string, std::string>* driver_env_override = nullptr;
@@ -173,6 +182,11 @@ struct EngineConfig {
         committed_definition_source;
     // git's absolute path for those reads; empty: found at open (find_git_program).
     std::string git_program;
+    // Stands in for the program run that reads the fleet's registry for nexus_ssh (tests).
+    std::shared_ptr<broker::ProcessRunner> fleet_registry_runner_override;
+    // Stands in for the server login's home (from its uid) as nexus_ssh's place for the fleet's known_hosts and the AIs'
+    // login keys (tests).
+    std::string ssh_home_override;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -198,6 +212,8 @@ struct ConfiguredRoster {
     // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
     std::vector<std::vector<std::string>> account_lists;
     std::vector<std::string> account_names;
+    // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
+    migration::V1Registry registry;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -205,7 +221,10 @@ struct ConfiguredRoster {
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
 class A2StoreBusBackend final : public bus::StoreBackend, public broker::BusStoreTransaction {
 public:
-    explicit A2StoreBusBackend(store::Store& store) : store_(store) {}
+    explicit A2StoreBusBackend(store::Store& store);
+    ~A2StoreBusBackend() override;
+    A2StoreBusBackend(const A2StoreBusBackend&) = delete;
+    A2StoreBusBackend& operator=(const A2StoreBusBackend&) = delete;
     [[nodiscard]] const store::Store& bus_store() const override { return store_; }
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
@@ -216,9 +235,23 @@ public:
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
                                           const std::function<store::Status(store::Transaction&)>& stage) override;
+    // Swap row 3.1: the meta record's version alone, and a commit that says the version it made, so the bus
+    // keeps what it wrote decoded instead of reading every record again.
+    [[nodiscard]] bool peek_keyed_version(std::uint64_t& out_version) const override;
+    [[nodiscard]] std::uint64_t outside_generation() const override;
+    [[nodiscard]] bus::Status commit_keyed_versioned(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+                                                     std::uint64_t& new_meta_version) override;
 
 private:
+    [[nodiscard]] bus::Status commit_keyed_staged(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+                                                  const std::function<store::Status(store::Transaction&)>& stage,
+                                                  std::uint64_t* committed_version);
     store::Store& store_;
+    // Counts store batches that write a bus record but not bus.meta (an import, a repair, a test planting a
+    // record): the meta version alone cannot show them (outside_generation). Shared with the watch callback,
+    // which the store may still call from a copy of its watcher list after unwatch.
+    std::shared_ptr<std::atomic<std::uint64_t>> outside_writes_;
+    store::WatcherId watch_id_ = 0;
 };
 
 // Converts a reconciled ui_kit::UiNodeArena + UiReconciler into an A11 window::WidgetTree.
@@ -286,11 +319,19 @@ public:
     [[nodiscard]] bool is_seat_unusable(std::string_view seat) const noexcept {
         return vault_ && vault_->is_seat_unusable(seat);
     }
+    // The tool calls the broker answered, oldest first (the newest 4,096).
+    [[nodiscard]] std::vector<broker::AuditRecord> tool_audit() const {
+        return broker_ ? broker_->default_audit().snapshot() : std::vector<broker::AuditRecord>{};
+    }
     [[nodiscard]] const jobs::AuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     const edges::Redactor& edges_redactor() const noexcept { return *edges_redactor_; }
     bus::BusEngine& bus() noexcept { return *bus_; }
     bus::Clock& bus_clock() noexcept { return *bus_clock_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
+    // Which sessions want the person, and what each window views (app/engine/attention_facts.h).
+    AttentionFacts& attention() noexcept { return *attention_; }
+    // What is known of each AI and its accounts (app/engine/ai_facts.h).
+    AiFacts& ai_facts() noexcept { return *ai_facts_; }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
@@ -448,6 +489,8 @@ private:
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
+    // What each session's transcript records hold, so a projection writes only what changed.
+    sync::TranscriptLog transcript_log_;
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,
@@ -528,6 +571,8 @@ private:
     std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
+    std::unique_ptr<AiFacts> ai_facts_;
+    std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
@@ -620,6 +665,8 @@ public:
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
+    const WindowHost* window_host() const noexcept { return window_host_.get(); }
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
@@ -651,6 +698,7 @@ private:
     core::platform::Status flush_composer_checkpoint();
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
+    // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
     void sync_roster_tabs();
     bool dispatch_view_capability(
@@ -662,6 +710,7 @@ private:
     EngineConfig cfg_;
     bool open_ = false;
     window::WindowShell shell_;
+    WindowKeyRules key_rules_;
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
@@ -685,7 +734,6 @@ private:
         std::optional<TakenDraft> took_draft;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
-    std::string window_paint_error_;   // the window painter's last failure, said on stderr when it changes
     struct DraftUploadFile {
         std::string marker;
         std::string name;
@@ -720,6 +768,10 @@ private:
     std::string unnamed_session_;
     std::optional<std::uint64_t> ui_layer_version_;
     std::uint32_t canvas_rgba_ = 0x13161bffu;
+    WindowHost::Context window_host_context(std::uint64_t frame_seq);
+    std::unique_ptr<WindowHost> window_host_;
+    std::string window_host_error_;       // why the last frame was not the Prax window's, empty when it was
+    std::uint64_t script_changes_ = 0;    // one more each time the scripts in force change
     std::uint64_t input_frame_seq_ = 0;   // the last frame's sequence: input is stamped with its injected time
 };
 

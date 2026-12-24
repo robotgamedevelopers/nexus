@@ -76,6 +76,7 @@ struct ScopedUniqueTempDir {
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
+#include <sys/sysctl.h>
 #endif
 #endif
 
@@ -174,6 +175,20 @@ int probe_child_main(int argc, char** argv) {
         std::printf("READ_ERRNO=%d\n", errno);
         return 10;
     }
+#if defined(__APPLE__)
+    if (mode == "read-procargs" && argc == 4) {
+        // Another process's arguments and environment, as ps -E reads them.
+        int mib[3] = {CTL_KERN, KERN_PROCARGS2, std::atoi(argv[3])};
+        std::vector<char> buf(1024 * 1024);
+        std::size_t len = buf.size();
+        if (::sysctl(mib, 3, buf.data(), &len, nullptr, 0) == 0) {
+            std::printf("PROCARGS_OK\n");
+            return 0;
+        }
+        std::printf("PROCARGS_ERRNO=%d\n", errno);
+        return 13;
+    }
+#endif
     if (mode == "check-fds" && argc == 5) {
         const int closed_fd = std::atoi(argv[3]);
         const int kept_fd = std::atoi(argv[4]);
@@ -663,8 +678,13 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
 
         HostCapabilities abi2 = fake_linux;
         abi2.landlock_abi = 2;
-        // ABI 2 + net_deny=true with empty ports works via seccomp; net_deny=false + no_ssh fails ssh_unenforceable!
-        CHECK(build_plan(s, abi2).ok());
+        // Below ABI 6 nothing keeps the seat's signals inside the wall: refused, as v1 (abi_too_old); at 6 it plans.
+        CHECK(contains_code(build_plan(s, abi2).refusals, "abi_too_old"));
+        HostCapabilities abi5 = fake_linux;
+        abi5.landlock_abi = 5;
+        CHECK(contains_code(build_plan(s, abi5).refusals, "abi_too_old"));
+        abi5.landlock_abi = 6;
+        CHECK(build_plan(s, abi5).ok());
         s.net_deny = false;
         CHECK(contains_code(build_plan(s, abi2).refusals, "ssh_unenforceable"));
     }
@@ -1039,6 +1059,21 @@ void test_live_kernel_wall_probes(const std::string& base) {
 #endif
     }
 
+#if defined(__APPLE__)
+    // 5b) Another process of this login, with its arguments and environment, is not readable from inside (this test's own
+    //     process here); the same probe outside the wall reads it, so the refusal is the wall's.
+    {
+        const std::string pid = std::to_string(::getpid());
+        WallPolicySpec s = base_spec();
+        s.argv = {self_exe, "--probe", "read-procargs", pid};
+        RunResult r = run_walled(s);
+        CHECK_DETAIL(r.launched && r.exit_code == 13 && r.stdout_text.find("PROCARGS_OK") == std::string::npos,
+                     r.stdout_text + r.stderr_text);
+        const std::string open = "'" + self_exe + "' --probe read-procargs " + pid + " >/dev/null";
+        CHECK(std::system(open.c_str()) == 0);
+    }
+#endif
+
     // 6) Kernel egress checks: allowed loopback port succeeds; port 22, non-allowed port, UDP fail EPERM/EACCES!
     {
         WallPolicySpec s = base_spec();
@@ -1275,7 +1310,7 @@ int main(int argc, char** argv) {
         HostCapabilities lin_host;
         lin_host.os = TargetOS::linux_os;
         lin_host.landlock_available = true;
-        lin_host.landlock_abi = 3;
+        lin_host.landlock_abi = 6;
         lin_host.seccomp_available = true;
         WallPolicySpec lspec;
         lspec.role = SeatRole::ai;

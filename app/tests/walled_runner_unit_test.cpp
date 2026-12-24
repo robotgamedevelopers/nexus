@@ -64,6 +64,13 @@ public:
     mutable int calls = 0;
     mutable SeatWallRequest last_req;
     mutable int next_preserve_fd_to_append = -1;
+    std::vector<std::string> siblings;
+    mutable int sibling_asks = 0;
+
+    std::vector<std::string> sibling_homes_of(std::string_view) const override {
+        ++sibling_asks;
+        return siblings;
+    }
 
     Status wrap_seat_argv(const SeatWallRequest& req,
                           std::vector<std::string>& argv,
@@ -94,6 +101,7 @@ public:
 
     Script next_script;
     int execute_calls = 0;
+    std::uint64_t last_deadline_ms = 0;
     int live_cancel_fires = 0;
     WalledPreparedSpawn last_prepared;
     std::map<std::string, std::string> last_injected_secret_Snapshot;
@@ -107,7 +115,7 @@ public:
                    const std::atomic<bool>& cancel_requested,
                    const WalledBackendCallbacks& callbacks,
                    WalledBackendOutcome& out) override {
-        (void)deadline_ms;
+        last_deadline_ms = deadline_ms;
         ++execute_calls;
         last_prepared = prepared;
         last_injected_secret_Snapshot.clear();
@@ -165,6 +173,18 @@ void write_regular_file(const fs::path& p, const std::string& content, int mode_
 #else
     (void)mode_octal;
 #endif
+}
+
+// Names `secrets` on `req` and fetches their values only when the run starts; `fetches` counts the fetches.
+void name_secrets(WalledRunRequest& req, std::vector<std::pair<std::string, std::string>> secrets,
+                  int* fetches = nullptr) {
+    for (const auto& [name, value] : secrets) req.secret_names.push_back(name);
+    req.fetch_secrets = [secrets = std::move(secrets),
+                         fetches](std::vector<std::pair<std::string, vault::SecretBytes>>& out) -> Status {
+        if (fetches != nullptr) ++*fetches;
+        for (const auto& [name, value] : secrets) out.push_back({name, vault::SecretBytes(std::string_view(value))});
+        return Status{};
+    };
 }
 
 void test_seat_workspace_confinement_and_modes() {
@@ -247,9 +267,10 @@ void test_seat_workspace_confinement_and_modes() {
         std::optional<WalledRunResult> got;
         Status st = runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); });
         CHECK_TRUE(st.ok());
-        CHECK_TRUE(wall_builder.calls == 1);
+        CHECK_TRUE(wall_builder.calls == 1);  // checked at submit, its plan released at once
         CHECK_TRUE(wall_builder.last_req.seat_name == "emma");
         CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(wall_builder.calls == 2);  // built again when the run started
         CHECK_TRUE(coord.drain_completions() == 1);
         CHECK_TRUE(got.has_value() && got->ok && got->stdout_text == "hello walled\n");
         CHECK_TRUE(!backend->last_prepared.unwalled);
@@ -263,7 +284,6 @@ void test_seat_workspace_confinement_and_modes() {
         CHECK_TRUE(::pipe(pfds) == 0);
         ::close(pfds[0]);
         CHECK_TRUE(pfds[1] >= 3);
-        wall_builder.next_preserve_fd_to_append = pfds[1];
         backend->check_fd_closed_during_run = pfds[1];
         backend->preserve_fd_closed_during_run = false;
 
@@ -276,6 +296,8 @@ void test_seat_workspace_confinement_and_modes() {
 
         std::optional<WalledRunResult> got;
         CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        // The plan built when the run starts carries the descriptor.
+        wall_builder.next_preserve_fd_to_append = pfds[1];
         CHECK_TRUE(coord.run_next_manual_work());
         CHECK_TRUE(backend->preserve_fd_closed_during_run);
         CHECK_TRUE(coord.drain_completions() == 1);
@@ -526,7 +548,7 @@ void test_pinned_helper_trust() {
         admin_req.argv = {"index", "--json"};
         std::optional<WalledRunResult> admin_got;
         CHECK_TRUE(runner.submit(std::move(admin_req), [&](WalledRunResult r) { admin_got = std::move(r); }).ok());
-        CHECK_TRUE(wall_builder.calls == 1);
+        CHECK_TRUE(wall_builder.calls == 2);  // the walled run's two builds (submit, start); admin builds none
         CHECK_TRUE(coord.run_next_manual_work());
         CHECK_TRUE(coord.drain_completions() == 1);
         CHECK_TRUE(admin_got.has_value() && admin_got->ok);
@@ -638,6 +660,16 @@ void test_bounded_output_capture_v1_markers() {
         CHECK_TRUE(cap.finish() == "[earlier output cut]\n" + std::string(131072, 'Z'));
     }
 
+    // nexus_ssh: twice v1's reply (LIMIT * 2), so a job's own line and its last 131072 bytes both come through whole
+    {
+        const OutputCapSpec spec = OutputCapSpec::for_tool("nexus_ssh");
+        CHECK_TRUE(spec.head_bytes == 262144 && spec.tail_bytes == 0);
+        BoundedOutputCapture cap(spec);
+        const std::string whole = "nexus-job-exit 00000000000000aa 0 900000\n" + std::string(131071, 'S') + "E";
+        cap.feed(whole);
+        CHECK_TRUE(!cap.truncated() && cap.finish() == whole);
+    }
+
     // 3. Default / nexus_github: 131072 head + 0 tail
     {
         const OutputCapSpec spec = OutputCapSpec::for_tool("nexus_github");
@@ -723,7 +755,7 @@ void test_secrets_env_guard_and_split_chunk_redaction() {
         bad.conn = conn;
         bad.mode = WalledRunMode::PinnedHelper;
         bad.helper_name = "gh";
-        bad.injected_secrets.push_back({forbidden_var, vault::SecretBytes(gh_tok)});
+        name_secrets(bad, {{forbidden_var, gh_tok}});
         CHECK_TRUE(!runner.submit(std::move(bad), [](WalledRunResult) {}).ok());
     }
 
@@ -748,7 +780,7 @@ void test_secrets_env_guard_and_split_chunk_redaction() {
         req.mode = WalledRunMode::PinnedHelper;
         req.helper_name = "gh";
         req.argv = {"pr", "view"};
-        req.injected_secrets.push_back({"GH_TOKEN", vault::SecretBytes(gh_tok)});
+        name_secrets(req, {{"GH_TOKEN", gh_tok}});
         req.on_output = [&](WalledStreamKind kind, std::string_view chunk) {
             if (kind == WalledStreamKind::Stdout) streamed_out.append(chunk);
             else streamed_err.append(chunk);
@@ -933,35 +965,249 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         (void)coord.run_next_manual_work();
     }
 
-    // 5. Hard 1,024 running-job cap refuses the 1,025th with Code::busy cleanly.
+    // 5. No count refuses a run (row 3.9): with 1,024 runs on the 1,024 workers the 1,025th is accepted and
+    //    queued; after its connection closes, nothing runs or waits, and the queued run's work never ran.
     {
         const AsyncConnectionTag c4 = coord.open_connection(14);
-        std::vector<std::uint64_t> ids;
-        ids.reserve(kMaxRunningAsyncJobs);
-        for (std::size_t i = 0; i < kMaxRunningAsyncJobs; ++i) {
+        const int executed_before = backend->execute_calls;
+        for (std::size_t i = 0; i < kMaxAsyncWorkers; ++i) {
             WalledRunRequest req;
             req.caller_ai = "emma";
             req.conn = c4;
             req.mode = WalledRunMode::PinnedHelper;
             req.helper_name = "helper";
-            std::uint64_t id = 0;
-            CHECK_TRUE(runner.submit(std::move(req), [](WalledRunResult) {}, &id).ok());
-            ids.push_back(id);
+            CHECK_TRUE(runner.submit(std::move(req), [](WalledRunResult) {}).ok());
         }
         CHECK_TRUE(coord.running_job_count() == 1024);
+        CHECK_TRUE(coord.queued_job_count() == 0);
 
+        int over_fetches = 0;
         WalledRunRequest over;
         over.caller_ai = "emma";
         over.conn = c4;
         over.mode = WalledRunMode::PinnedHelper;
         over.helper_name = "helper";
-        const Status busy = runner.submit(std::move(over), [](WalledRunResult) {});
-        CHECK_TRUE(!busy.ok() && busy.code == Code::busy);
+        name_secrets(over, {{"GH_TOKEN", "ghp_QueuedRunTokenValue123456"}}, &over_fetches);
+        std::uint64_t over_id = 0;
+        CHECK_TRUE(runner.submit(std::move(over), [](WalledRunResult) {}, &over_id).ok());
         CHECK_TRUE(coord.running_job_count() == 1024);
+        CHECK_TRUE(coord.queued_job_count() == 1);
+        CHECK_TRUE(coord.queued_job_ids() == std::vector<std::uint64_t>{over_id});
 
         coord.on_connection_closed(14);
         CHECK_TRUE(coord.running_job_count() == 0);
+        CHECK_TRUE(coord.queued_job_count() == 0);
+        while (coord.run_next_manual_work()) {
+        }
+        CHECK_TRUE(backend->execute_calls == executed_before);  // none of the closed runs' work ran
+        CHECK_TRUE(over_fetches == 0);                          // the queued run never fetched its secret
     }
+}
+
+// A run queued behind a busy worker holds no wall-plan descriptor and no secret while it waits; when it starts, its
+// plan is built and its secrets fetched then, and its deadline is clock_ms() + timeout_ms at that moment (as
+// v1.0.80's helper timeout starts at spawn), not at submit. A run whose work starts after its runner is gone ends
+// with an error and touches nothing.
+void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
+    ScopedTempDir tmp;
+    const fs::path bin_dir = tmp.path / "bin";
+    write_regular_file(bin_dir / "helper", "#!/bin/sh\n", 0755);
+#if !defined(_WIN32)
+    CHECK_TRUE(::chmod(bin_dir.c_str(), 0755) == 0);
+#endif
+    const fs::path work_emma = tmp.path / "state" / "work" / "emma";
+    {
+        std::error_code ec;
+        fs::create_directories(work_emma, ec);
+    }
+
+    AsyncJobCoordinator coord(/*manual_executor=*/true);
+    coord.set_max_workers_for_test(1);
+    auto backend = std::make_shared<FakeProcessBackend>();
+    std::uint64_t now = 10000;
+    FakeSeatWallBuilder wall_builder;
+    wall_builder.siblings = {"/srv/state/work/rowan"};
+    int lookups = 0;
+    WalledRunnerConfig cfg;
+    cfg.state_dir = (tmp.path / "state").string();
+    cfg.pinned_helper_dir = bin_dir.string();
+    cfg.wall_builder = &wall_builder;
+    cfg.backend = backend;
+    cfg.clock_ms = [&]() { return now; };
+    cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        ++lookups;
+        if (caller != "emma") return std::nullopt;
+        WalledSeatConfig sc;
+        sc.seat_name = "emma";
+        sc.rw_roots = {work_emma.string()};
+        return sc;
+    };
+    const std::string tok = "ghp_QueuedStartTokenValue123456";
+    std::optional<WalledRunResult> got_c;
+    std::optional<WalledRunResult> got_d;
+    {
+        WalledProcessRunner runner(coord, cfg);
+        const AsyncConnectionTag conn = coord.open_connection(30);
+
+        WalledRunRequest a;
+        a.caller_ai = "emma";
+        a.conn = conn;
+        a.mode = WalledRunMode::PinnedHelper;
+        a.helper_name = "helper";
+        std::optional<WalledRunResult> got_a;
+        CHECK_TRUE(runner.submit(std::move(a), [&](WalledRunResult r) { got_a = std::move(r); }).ok());
+
+#if !defined(_WIN32)
+        int submit_pipe[2] = {-1, -1};
+        CHECK_TRUE(::pipe(submit_pipe) == 0);
+        ::close(submit_pipe[0]);
+        wall_builder.next_preserve_fd_to_append = submit_pipe[1];
+#endif
+        int fetches = 0;
+        WalledRunRequest b;
+        b.caller_ai = "emma";
+        b.conn = conn;
+        b.mode = WalledRunMode::PinnedHelper;
+        b.helper_name = "helper";
+        b.timeout_ms = 2000;
+        name_secrets(b, {{"GH_TOKEN", tok}}, &fetches);
+        std::uint64_t b_id = 0;
+        std::optional<WalledRunResult> got_b;
+        CHECK_TRUE(runner.submit(std::move(b), [&](WalledRunResult r) { got_b = std::move(r); }, &b_id).ok());
+        CHECK_TRUE(coord.queued_job_ids() == std::vector<std::uint64_t>{b_id});
+#if !defined(_WIN32)
+        // The plan submit built to check the request is released at once: the queued run holds no descriptor.
+        CHECK_TRUE(::fcntl(submit_pipe[1], F_GETFD) == -1 && errno == EBADF);
+#endif
+        CHECK_TRUE(fetches == 0);  // and no secret
+
+        // It waits far past its own timeout (from submit, 12,000): no timeout while it waits.
+        now = 50000;
+        CHECK_TRUE(coord.check_deadlines(now) == 0);
+
+#if !defined(_WIN32)
+        int start_pipe[2] = {-1, -1};
+        CHECK_TRUE(::pipe(start_pipe) == 0);
+        ::close(start_pipe[0]);
+#endif
+        CHECK_TRUE(coord.run_next_manual_work());  // a ends; its worker takes b
+        CHECK_TRUE(coord.queued_job_count() == 0);
+        CHECK_TRUE(coord.check_deadlines(now) == 0);
+        CHECK_TRUE(coord.snapshot_job(b_id)->deadline_ms == 52000);
+#if !defined(_WIN32)
+        wall_builder.next_preserve_fd_to_append = start_pipe[1];
+        backend->check_fd_closed_during_run = start_pipe[1];
+        backend->preserve_fd_closed_during_run = false;
+#endif
+        const int builds_before_start = wall_builder.calls;
+        // The start runs on a worker, which may read none of the engine's state: neither the seat nor the other AIs'
+        // directories is asked for again, and the plan is built from what submit read on the loop.
+        const int lookups_before_start = lookups;
+        const int sibling_asks_before_start = wall_builder.sibling_asks;
+        wall_builder.siblings = {"/changed/since"};
+        CHECK_TRUE(coord.run_next_manual_work());  // b's work: plan, secrets and deadline taken now
+        CHECK_TRUE(wall_builder.calls == builds_before_start + 1);
+        CHECK_TRUE(lookups == lookups_before_start);
+        CHECK_TRUE(wall_builder.sibling_asks == sibling_asks_before_start);
+        CHECK_TRUE(wall_builder.last_req.sibling_homes == std::vector<std::string>{"/srv/state/work/rowan"});
+        CHECK_TRUE(fetches == 1);
+        CHECK_TRUE(backend->last_deadline_ms == 52000);
+        CHECK_TRUE(backend->last_injected_secret_Snapshot["GH_TOKEN"] == tok);
+        CHECK_TRUE(backend->secrets_cleared_right_after_spawn);
+#if !defined(_WIN32)
+        CHECK_TRUE(backend->preserve_fd_closed_during_run);
+#endif
+        CHECK_TRUE(coord.drain_completions() == 2);
+        CHECK_TRUE(got_a.has_value() && got_a->ok);
+        CHECK_TRUE(got_b.has_value() && got_b->ok);
+
+        // A run queued when its runner goes away.
+        WalledRunRequest c;
+        c.caller_ai = "emma";
+        c.conn = conn;
+        c.mode = WalledRunMode::PinnedHelper;
+        c.helper_name = "helper";
+        WalledRunRequest d = c;
+        CHECK_TRUE(runner.submit(std::move(c), [&](WalledRunResult r) { got_c = std::move(r); }).ok());
+        CHECK_TRUE(runner.submit(std::move(d), [&](WalledRunResult r) { got_d = std::move(r); }).ok());
+        CHECK_TRUE(coord.queued_job_count() == 1);
+        // The runner ends here, before either run's work.
+    }
+    const int executed_before_close = backend->execute_calls;
+    while (coord.run_next_manual_work()) {
+    }
+    CHECK_TRUE(backend->execute_calls == executed_before_close);
+    CHECK_TRUE(coord.drain_completions() == 2);
+    CHECK_TRUE(got_c.has_value() && !got_c->ok && got_c->error == "walled runner closed before the run started");
+    CHECK_TRUE(got_d.has_value() && !got_d->ok && got_d->error == "walled runner closed before the run started");
+    coord.shutdown();
+}
+
+// nexus_secrets exec (WalledRunMode::AdminUnwalled with secrets named): the admin's words go to the program as they are, a
+// token-shaped one, a branch name that looks like a key and the very value it was handed included, and what comes back is
+// redacted. The guard over arguments stands for every other run: one with no secret named, and a walled seat's with one.
+void test_admin_exec_arguments_are_not_guarded_and_no_other_run_is_let_through() {
+    ScopedTempDir tmp;
+    const fs::path state = tmp.path / "state";
+    std::error_code ec;
+    for (const char* ai : {"rowan", "emma"}) fs::create_directories(state / "work" / ai, ec);
+    AsyncJobCoordinator coord(/*manual_executor=*/true);
+    const AsyncConnectionTag conn = coord.open_connection(31);
+    auto backend = std::make_shared<FakeProcessBackend>();
+    FakeSeatWallBuilder wall_builder;
+    WalledRunnerConfig cfg;
+    cfg.state_dir = state.string();
+    cfg.wall_builder = &wall_builder;
+    cfg.backend = backend;
+    cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        WalledSeatConfig sc;
+        sc.seat_name = std::string(caller);
+        sc.is_admin = caller == "rowan";
+        sc.rw_roots = {(state / "work" / std::string(caller)).string()};
+        return sc;
+    };
+    WalledProcessRunner runner(coord, cfg);
+
+    const std::string token = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD";  // made up, and of a real one's shape
+    const std::string handed = "made-up-handed-value-01";
+    const std::vector<std::string> argv = {"/bin/sh", "-c", "gh pr view disk-nova-space-timer-fix", token, handed};
+    const auto request = [&](const char* ai, WalledRunMode mode) {
+        WalledRunRequest req;
+        req.caller_ai = ai;
+        req.conn = conn;
+        req.tool_name = "nexus_secrets";
+        req.mode = mode;
+        req.argv = argv;
+        return req;
+    };
+
+    WalledRunRequest exec = request("rowan", WalledRunMode::AdminUnwalled);
+    name_secrets(exec, {{"HANDED", handed}, {"SHORT_PIN", "7Q"}});
+    backend->next_script = {};
+    backend->next_script.chunks = {{WalledStreamKind::Stdout, "got " + handed + " and 7Q\n"}};
+    std::optional<WalledRunResult> got;
+    const Status st = runner.submit(std::move(exec), [&](WalledRunResult r) { got = std::move(r); });
+    if (!st.ok()) std::fprintf(stderr, "admin exec refused: %s\n", st.what.c_str());
+    CHECK_TRUE(st.ok());
+    CHECK_TRUE(coord.run_next_manual_work());
+    CHECK_TRUE(coord.drain_completions() == 1 && got.has_value() && got->ok);
+    CHECK_TRUE(backend->execute_calls == 1 && backend->last_prepared.argv == argv);
+    CHECK_TRUE(got->stdout_text == "got <HANDED> and <SHORT_PIN>\n");
+
+    // The guard refuses each of these, says so, and does not repeat the token; nothing runs.
+    const auto refused = [&](WalledRunRequest req) {
+        const Status s = runner.submit(std::move(req), [](WalledRunResult) {});
+        CHECK_TRUE(!s.ok() && s.what.find("EnvArgvGuard") != std::string::npos && s.what.find(token) == std::string::npos);
+    };
+    refused(request("rowan", WalledRunMode::AdminUnwalled));
+    WalledRunRequest admin_seat = request("rowan", WalledRunMode::SeatWorkspace);
+    name_secrets(admin_seat, {{"HANDED", handed}});
+    refused(std::move(admin_seat));
+    WalledRunRequest walled = request("emma", WalledRunMode::SeatWorkspace);
+    walled.working_directory = (state / "work" / "emma").string();
+    name_secrets(walled, {{"HANDED", handed}});
+    refused(std::move(walled));
+    CHECK_TRUE(backend->execute_calls == 1);
 }
 
 void test_default_home_server_memory_layout_and_short_secrets() {
@@ -1065,7 +1311,8 @@ void test_default_home_server_memory_layout_and_short_secrets() {
     }
     configured_rw_roots = {emma_work.string(), emma_mem.string(), alt_emma_mem.string()};
 
-    // 3. Injected secrets shorter than RedactorConfig{}.min_secret_len (6 bytes) are REFUSED; >= 6 bytes SUCCEED & redact
+    // 3. Injected secrets shorter than RedactorConfig{}.min_secret_len (6 bytes) are REFUSED when the run starts (its
+    //    secrets are fetched then, never at submit): nothing spawns; >= 6 bytes SUCCEED & redact
     const int calls_before = backend->execute_calls;
     for (const char* short_sec : {"", "a", "abcd", "abcde"}) {
         WalledRunRequest sreq;
@@ -1075,8 +1322,13 @@ void test_default_home_server_memory_layout_and_short_secrets() {
         sreq.argv = {"/bin/echo", "short"};
         sreq.working_directory = emma_work.string();
         sreq.narrow_rw_paths = {emma_work.string()};
-        sreq.injected_secrets = {{"API_SECRET", vault::SecretBytes(std::string_view(short_sec))}};
-        CHECK_TRUE(!runner.submit(std::move(sreq), [](WalledRunResult) {}).ok());
+        name_secrets(sreq, {{"API_SECRET", short_sec}});
+        std::optional<WalledRunResult> sres;
+        CHECK_TRUE(runner.submit(std::move(sreq), [&](WalledRunResult r) { sres = std::move(r); }).ok());
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(sres.has_value() && !sres->ok && !sres->launched);
+        CHECK_TRUE(sres.has_value() && sres->error.find("shorter than redactor minimum") != std::string::npos);
     }
     CHECK_TRUE(backend->execute_calls == calls_before);
 
@@ -1088,7 +1340,7 @@ void test_default_home_server_memory_layout_and_short_secrets() {
     ok6.argv = {"/bin/echo", "six"};
     ok6.working_directory = emma_work.string();
     ok6.narrow_rw_paths = {emma_work.string()};
-    ok6.injected_secrets = {{"SIX_BYTE_TOK", vault::SecretBytes(std::string_view("abcdef"))}};
+    name_secrets(ok6, {{"SIX_BYTE_TOK", "abcdef"}});
     std::optional<WalledRunResult> res6;
     CHECK_TRUE(runner.submit(std::move(ok6), [&](WalledRunResult r) { res6 = std::move(r); }).ok());
     CHECK_TRUE(coord.run_next_manual_work());
@@ -1105,6 +1357,8 @@ int main() {
     test_bounded_output_capture_v1_markers();
     test_secrets_env_guard_and_split_chunk_redaction();
     test_timeouts_cancel_conn_close_stop_and_1024_cap();
+    test_queued_run_takes_deadline_plan_and_secrets_at_start();
+    test_admin_exec_arguments_are_not_guarded_and_no_other_run_is_let_through();
     test_default_home_server_memory_layout_and_short_secrets();
     std::printf("app_walled_runner_unit_test: ALL PASSED\n");
     return 0;

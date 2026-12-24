@@ -17,12 +17,28 @@ add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_grok_batch_walk PRIVATE ${app_drivers_test_warnings})
 
+# The goal a session shows: its trace walk (models/AppSessionGoalTrace.tla).
+add_executable(app_drivers_session_goal_walk session_goal_walk.cpp)
+target_link_libraries(app_drivers_session_goal_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_session_goal_walk PRIVATE ${app_drivers_test_warnings})
+# The guards' hook calls' trace walk over the real HookCallLedger (models/HookCallsTrace.tla).
+add_executable(app_drivers_hook_calls_walk hook_calls_walk.cpp)
+target_link_libraries(app_drivers_hook_calls_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_hook_calls_walk PRIVATE ${app_drivers_test_warnings})
+
 if(APP_DRIVERS_TESTS)
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
     target_compile_options(muse_terminal_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME muse_terminal_unit COMMAND muse_terminal_test)
     set_tests_properties(muse_terminal_unit PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Row 2.3, the adapter's part: the session-open's answer binds the id; an ACP load's replay is dropped.
+    add_executable(app_drivers_session_open_test session_open_test.cpp)
+    target_link_libraries(app_drivers_session_open_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_open_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_session_open COMMAND app_drivers_session_open_test)
+    set_tests_properties(app_drivers_session_open PROPERTIES LABELS unit TIMEOUT 60)
 
     add_executable(fake_vendor_cli fake_vendor_cli.cpp)
     target_link_libraries(fake_vendor_cli PRIVATE nexus_app_drivers)
@@ -58,6 +74,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_grok_batch_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_grok_batch COMMAND app_drivers_grok_batch_test)
     set_tests_properties(app_drivers_grok_batch PROPERTIES LABELS unit TIMEOUT 60)
+
+    # The admin AI's shell guards in the drivers (hook_calls.h): the wire, the ledger, a session on the mock host.
+    add_executable(app_drivers_hook_calls_test hook_calls_test.cpp)
+    target_link_libraries(app_drivers_hook_calls_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_hook_calls_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_hook_calls COMMAND app_drivers_hook_calls_test)
+    set_tests_properties(app_drivers_hook_calls PROPERTIES LABELS unit TIMEOUT 60)
 
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
@@ -145,6 +168,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_restart_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_restart COMMAND app_drivers_restart_test)
     set_tests_properties(app_drivers_restart PROPERTIES LABELS unit TIMEOUT 60)
+
+    # The goal a session shows is the one its harness holds (session_goal.cpp).
+    add_executable(app_drivers_session_goal_test session_goal_test.cpp)
+    target_link_libraries(app_drivers_session_goal_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_goal_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_session_goal COMMAND app_drivers_session_goal_test)
+    set_tests_properties(app_drivers_session_goal PROPERTIES LABELS unit TIMEOUT 60)
 
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)
