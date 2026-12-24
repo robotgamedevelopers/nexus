@@ -30,6 +30,8 @@ struct TranscriptFacts {
     std::uint64_t revision = 0;
     std::uint64_t open_turn_id = 0;   // the turn that is still growing, 0 for none
     const std::vector<sync::SyncedTranscriptEntry>* entries = nullptr;   // never null in an answer
+    // Changes when a whole entry does, and not when a reply grows; 0 when that is not known.
+    std::uint64_t sealed_revision = 0;
 };
 
 // An image a reply names by its path, as the window has it so far.

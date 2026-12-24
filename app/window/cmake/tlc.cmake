@@ -86,6 +86,11 @@ if(EXPECT STREQUAL "pass")
     if(NOT out MATCHES "Model checking completed\\. No error has been found\\." OR NOT result EQUAL 0)
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected no error; TLC exited ${result}")
     endif()
+    # A spec with no initial state checks nothing, and TLC still says "No error": a trace whose first record is no
+    # initial state of the spec would pass so (v1.0.80 tests/model/tlc.cmake, which met it).
+    if(NOT out MATCHES "Finished computing initial states: [1-9][0-9,]* distinct state")
+        message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: TLC found no initial state, so it checked nothing")
+    endif()
 elseif(EXPECT STREQUAL "invariant")
     if(NOT out MATCHES "Invariant ${PROPERTY} is violated")
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected invariant ${PROPERTY} violated; it was not")

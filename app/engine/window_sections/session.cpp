@@ -37,6 +37,14 @@ std::string session(const WindowStateInput& in) {
         const std::string resets = local_parts(credits->reset_at);
         out += resets.empty() ? "}" : ",\"resets\":" + resets + "}";
     }
+    // What the hand-drawn window says over the conversation (a driver that stopped, a turn that failed, a prompt whose
+    // delivery is not known, a sign-in to do): the picture's top is not shown while the conversation is drawn here. That
+    // the credits are out has its own bubble, beside it.
+    const auto* status = in.shell.session_status_for(tab->session_id);
+    const bool credits_alone = status != nullptr && status->credits_out && !status->uncertain_dispatch && !status->sign_in_held;
+    if (const auto banner = in.shell.session_status_banner_for(tab->session_id); banner && banner->active && !credits_alone) {
+        out += ",\"problem\":" + jl::json_escape(banner->summary);
+    }
     return out + "}";
 }
 

@@ -97,6 +97,20 @@ struct ItemsInSight {
     float above = 0, below = 0;
 };
 
+// An entry as it was grouped, enough to tell whether it still is what it was.
+struct EntrySign {
+    std::uint64_t seq = 0;
+    std::size_t bytes = 0;
+    EntryKind kind = EntryKind::Ai;
+
+    bool operator==(const EntrySign& o) const { return seq == o.seq && bytes == o.bytes && kind == o.kind; }
+};
+inline EntrySign entry_sign(const Entry& e) { return {e.entry_seq, e.text.size(), e.kind}; }
+// The numbers of the entries `was` signs that are the same among the first `count` of `now`; 0 for one that changed or went.
+// Both rise by number.
+std::vector<std::uint64_t> unchanged_entries(const std::vector<EntrySign>& was, const std::vector<Entry>& now,
+                                             std::size_t count);
+
 class TranscriptItems {
 public:
     std::size_t size() const noexcept { return items_.size(); }
@@ -107,10 +121,14 @@ public:
     std::size_t entries() const noexcept { return entries_; }
     // The column's width at the last layout, px; 0 until there is one.
     float width() const noexcept { return width_; }
+    // The width to guess heights with until there is a layout (v1: measure(), "if (items.width < 1)"): without one every
+    // guess is of text a character wide, and a place worked out from it is nowhere near.
+    void assume_width(float width) noexcept { if (width_ < 1) width_ = width; }
 
     void clear();
     // As clear(), for entries that are to be grouped again because one of them changed or came between: the heights laid
-    // out are kept by the entries' own numbers (`seqs`, of the entries grouped so far, rising), and the next group() gives
+    // out are kept by the entries' own numbers (`seqs`, of the entries grouped so far, rising; 0 for one whose height is
+    // not to be kept, since it changed), and the next group() gives
     // them back. Without it a view scrolled up would stand on guesses for all that is above it.
     void clear_for(const std::vector<std::uint64_t>& seqs, const ItemSizes& sizes);
     // Groups the entries that arrived since. `other`: the same entries in hide mode's other state, whose heights an item

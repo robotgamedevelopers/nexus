@@ -10,6 +10,7 @@
 // Every colour, size, word and key is a field of the node's "motion" object, which scripts/views/window_find.star fills.
 #include "transcript_motion.h"
 
+#include "clip_pixels.h"
 #include "kit_names.h"
 #include "text_selection.h"
 
@@ -210,14 +211,17 @@ public:
 
     // ---- A round ----
 
+    void take_up(Frame& f) override {
+        const auto kept = f.kept<ScrollPlaces>("transcript.places");
+        if (places_ == kept) return;
+        for (const auto& [id, offset] : places_->offsets) kept->offsets.insert_or_assign(id, offset);
+        places_ = kept;
+    }
+
     TranscriptPlace place(Frame& f, const TranscriptColumn& column, PrLayoutNode scroller, float viewport) override {
         const std::uint64_t session = column.session();
         now_ = f.time_s;
-        const auto kept = f.kept<ScrollPlaces>("transcript.places");
-        if (places_ != kept) {
-            for (const auto& [id, offset] : places_->offsets) kept->offsets.insert_or_assign(id, offset);
-            places_ = kept;
-        }
+        take_up(f);
         const bool came = session != shown_ || moved_;
         if (session != shown_) {
             menu_.cancel();
@@ -356,12 +360,12 @@ private:
             auto clip = window::clipOfPieces(selection_.pieces(), set_.image_words);
             if (!set_.rich) clip.html.clear();
             // Refused, it stays selected, to be copied again.
-            if (copy(f, "copied", {std::move(clip.text), std::move(clip.html), nullptr, {}, {}, {}})) selection_.clear();
+            if (copy(f, "copied", {std::move(clip.text), std::move(clip.html), nullptr, {}, {}, {}, nullptr})) selection_.clear();
         } else if (what == "copy_message") {
             // The newest of the AI's messages, as its Markdown source.
             for (std::size_t i = column.entry_count(); i-- > 0;) {
                 if (!column.is_ai(i)) continue;
-                (void)copy(f, "copied", {column.entry(i).text, {}, nullptr, {}, {}, {}});
+                (void)copy(f, "copied", {column.entry(i).text, {}, nullptr, {}, {}, {}, nullptr});
                 break;
             }
         }
@@ -511,7 +515,8 @@ private:
     static engine::WindowClip clip_of(const window::ClipImage& image, std::string_view words) {
         auto content = window::clipOfImage(image, words);
         const auto type = window::imageMediaType(window::sniffImage(*image.bytes));
-        return {std::move(content.text), std::move(content.html), image.bytes, std::string(type), image.path, image.alt};
+        return {std::move(content.text), std::move(content.html), image.bytes, std::string(type), image.path, image.alt,
+                [bytes = image.bytes](engine::ClipPixels& out) { return decode_for_clip(*bytes, out); }};
     }
 
     void quote_it(Frame& f, const TranscriptColumn& column, TextSelection::Quote quote) {
@@ -522,7 +527,7 @@ private:
             return;
         }
         std::string text = quote.block ? column.block_text(*quote.block) : std::move(quote.text);
-        hand_over(f, "quoted", engine::WindowClip{std::move(text), {}, nullptr, {}, {}, {}});
+        hand_over(f, "quoted", engine::WindowClip{std::move(text), {}, nullptr, {}, {}, {}, nullptr});
     }
 
     // ---- The image menu ----

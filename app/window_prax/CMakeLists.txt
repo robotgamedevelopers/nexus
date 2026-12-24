@@ -54,6 +54,7 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/transcript_motion.h elements/transcript_motion.cpp
     elements/prompt.h elements/prompt.cpp
     elements/stamp.h elements/stamp.cpp
+    elements/clip_pixels.h elements/clip_pixels.cpp
     elements/text_field.h elements/text_field.cpp
     elements/text_selection.h elements/text_selection.cpp
     elements/legacy.h elements/legacy.cpp

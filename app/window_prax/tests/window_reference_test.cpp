@@ -53,17 +53,18 @@ constexpr Except kExcept[] = {
     // Pages that are not a conversation at rest.
     {"empty", 0, 0, kWidth, kHeight, "a window with no tab has no header, and its page is drawn by hand still"},
     {"busy-9", 0, 55, kWidth, kHeight, "nine lights beside the person's message (piece W4)"},
-    {"session-menu", 0, 0, 300, 55, "the open menu and its tab are one shape in v1.0.80 (piece W6)"},
-    {"session-menu", 0, 55, kWidth, kHeight, "the menu lies over the page (piece W6)"},
+    {"session-menu", 0, 0, kWidth, kHeight, "the menu lies over the page, one shape with its tab (piece W6)"},
     {"help-sheet", 0, 0, kWidth, kHeight, "the help sheet covers the window (piece W7)"},
 };
 
 // Where the prompt begins at v1.0.80's shipped sizes: its height and the footer's padding above and below it.
-constexpr float kPromptTop = 643;
-// The room v1.0.80's state lights take under the entries: 28 high, 14 under the text and not a whole entry's gap.
-constexpr const char* kLights = R"({"kind":"row","key":"lights","height":28,"margin_top":-30.8,"flex":"fixed"})";
+constexpr float kPromptTop = 642.8f;   // 780 less 28, 81.2 and 28
+// The room v1.0.80's state lights take under what stands last: 28 high, and 28.6 below it (the
+// caret's room in the prompt; src/view.cpp, the strip's `above`), not a whole entry's gap.
+constexpr const char* kLights = R"({"kind":"row","key":"lights","height":28,"margin_top":-16.2,"flex":"fixed"})";
 
 int failures = 0;
+std::string blank;   // the states whose every pixel is excepted: recorded for the pieces that will draw them
 
 // The reference's conversation, as v2's sync has it.
 struct Conversation final : nexus::app::engine::WindowFacts {
@@ -123,11 +124,8 @@ std::string session_state(const jl::JsonValue& facts) {
     return jl::json_dump(jl::JsonValue(out));
 }
 
-// The room of the lights, in the transcript of a tree: none while the AI is out of credits, when v1.0.80 shows none.
-std::string with_lights(const jl::JsonValue& view, bool lit) {
-    std::string json = jl::json_dump(view);
-    const auto transcript = json.find("\"kind\":\"transcript\"");
-    if (!lit || transcript == std::string::npos) return json;
+// A tree with the room of the lights in its transcript, if it has one.
+std::string with_lights(const jl::JsonValue& view) {
     jl::JsonValue lights;
     std::string error;
     (void)jl::parse_json(kLights, lights, error);
@@ -222,8 +220,6 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
                               std::to_string(kPromptTop) + "},\"session\":" + session_state(facts) + "}";
     Conversation conversation;
     read_entries(facts, conversation);
-    const auto* session = member(facts, "session");
-    const bool lit = session != nullptr && member(*session, "credits") == nullptr;
     const auto made = game.call("scripts/views/window.star", "frame", "[" + state + ",{}]");
     jl::JsonValue frame;
     if (!made.ok || !jl::parse_json(made.result_json, frame, error)) {
@@ -233,7 +229,7 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
     PraxWindow window(static_cast<float>(scale));
     window.set_facts(&conversation);
     if (!window.set_theme(jl::json_dump(frame.as_object()->at("theme")), error) ||
-        !window.set_tree(with_lights(frame.as_object()->at("view"), lit), error)) {
+        !window.set_tree(with_lights(frame.as_object()->at("view")), error)) {
         check(false, what + ": " + error);
         return;
     }
@@ -274,6 +270,7 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
     }
     std::cout << what << ": " << compared << " pixels compared, " << wrong << " further than " << kTolerance
               << ", the furthest " << worst << '\n';
+    if (compared == 0 && scale == 1) blank += (blank.empty() ? "" : ", ") + name;
     if (wrong == 0) return;
     check(false, what + ": not v1.0.80's in " + std::to_string(wrong) + " pixels, in (" + std::to_string(x0) + ", " +
                      std::to_string(y0) + ") to (" + std::to_string(x1) + ", " + std::to_string(y1) + ")");
@@ -301,6 +298,7 @@ int main(int argc, char** argv) {
         std::cerr << failures << " check(s) failed\n";
         return 1;
     }
-    std::cout << "window reference: all " << compared << " are v1.0.80's\n";
+    std::cout << "window reference: " << compared << " states, as v1.0.80 draws them outside the rectangles named here; "
+              << "nothing but its place in the list is held of: " << (blank.empty() ? "none" : blank) << '\n';
     return 0;
 }

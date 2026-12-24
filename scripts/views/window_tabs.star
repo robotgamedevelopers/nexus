@@ -246,6 +246,8 @@ def header(state, layer = {}):
         # src/view.cpp strips, Part::TabDivider).
         {"kind": "row", "key": "header_line", "flex": "fixed", "height": theme["tab_divider_height"],
          "fill": tabs["divider"],
+         # A conversation taller than its page slides under this line, which is then the one line there.
+         "level": 2,
          "border": {"top": {"width": theme["strip_border_height"], "color": colors["control_divider"]}}},
     ]}
 
