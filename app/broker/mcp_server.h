@@ -95,6 +95,9 @@ public:
     using Reply = std::function<void(std::string)>;
     std::string handle_json(const CallerContext& caller, std::string_view json_text, Reply reply = {});
 
+    // The connection (CallerContext::connection) closed: the request ids seen on it are forgotten.
+    void forget_connection(const std::string& connection);
+
     // Serves newline-delimited JSON-RPC frames over a Core Layer 1 local stream handle.
     core::platform::Status serve_stream(const core::platform::Handle& stream, const CallerContext& caller);
 
@@ -107,7 +110,7 @@ private:
         std::set<std::string> seen;
     };
 
-    bool claim_request_id(const std::string& session_id, const std::string& id_key);
+    bool claim_request_id(const CallerContext& caller, const std::string& id_key);
     bool can_use_child_batch(const CallerContext& caller) const;
     std::string make_error_response(const JsonValue* id, int code, const std::string& message) const;
     std::string make_tool_response(const JsonValue* id, const std::string& tool_name, const BrokerInfraResult& res,
@@ -118,7 +121,7 @@ private:
     BrokerConfig config_;
     DefaultPolicyEvaluator default_policy_;
     DefaultSecretRedactor default_redactor_;
-    MemoryAuditSink default_audit_;
+    MemoryAuditSink default_audit_{4096u, 512u};
     OwnedWorkLedger ledger_;
     std::vector<ToolSpec> tools_;
     std::mutex id_mu_;

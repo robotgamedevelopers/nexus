@@ -4075,6 +4075,11 @@ void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id
         std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
         async_conn_sessions_.erase(connection_id);
     }
+    if (broker_) {
+        const auto jobs = shared_async_jobs();
+        const std::uint64_t generation = jobs ? jobs->active_generation(connection_id) : 0;
+        broker_->forget_connection(std::to_string(connection_id) + "." + std::to_string(generation));
+    }
     if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(connection_id);
     std::lock_guard<std::mutex> lock(async_conn_child_mu_);
     async_conn_child_.erase(connection_id);
@@ -4736,8 +4741,24 @@ std::string UnifiedServerEngine::handle_rpc_inner(
     auto scrub_escape = [&](std::string_view raw) -> std::string {
         return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
     };
+    // A refusal before the request is read: on a seat's MCP endpoint a JSON-RPC error with the request's id, or the
+    // harness would wait for its answer until its own timeout.
+    auto mcp_refusal = [&](const std::string& why) {
+        jl::JsonValue doc;
+        std::string err;
+        std::string id = "null";
+        if (jl::parse_json(request_json, doc, err) && doc.is_object() && doc.as_object()->count("id")) {
+            const auto& idv = doc.as_object()->at("id");
+            if (const std::string* str = idv.as_string()) id = scrub_escape(*str);
+            else if (std::holds_alternative<int64_t>(idv.data)) id = dump_jv(idv);
+        }
+        return "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":-32001,\"message\":" + scrub_escape(why) + "}}";
+    };
     if (caller_ai.empty()) {
         return R"({"ok":false,"jsonrpc":"2.0","error":"REFUSED: missing caller identity"})";
+    }
+    if (mcp_only && is_seat_unusable(caller_ai)) {
+        return mcp_refusal("REFUSED: seat '" + caller_ai + "' is unusable (failed vault load at startup)");
     }
     if (is_seat_unusable(caller_ai)) {
         return R"seat({"ok":false,"error":"REFUSED: seat ')seat" + caller_ai +
@@ -4755,6 +4776,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             }
         }
         if (!member) {
+            if (mcp_only) return mcp_refusal("REFUSED: caller is not a configured seat");
             return R"({"ok":false,"error":"REFUSED: caller is not a configured seat"})";
         }
     }
@@ -4788,9 +4810,6 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             const std::string tool_name = (params.count("name") && params.at("name").as_string()) ? *params.at("name").as_string() : "";
             const std::string args_str = params.count("arguments") ? dump_jv(params.at("arguments")) : "{}";
             if (tool_name == "nexus_game_call" && params.count("arguments") && params.at("arguments").is_object()) {
-                if (bound_is_child) {
-                    return R"({"jsonrpc":"2.0","error":{"code":-32000,"message":"REFUSED: child subagents cannot invoke direct Starlark RPCs"}})";
-                }
                 const std::string rpc_id = [&]() -> std::string {
                     if (!obj.count("id")) return "null";
                     const auto& idv = obj.at("id");
@@ -4801,6 +4820,10 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                     }
                     return "null";
                 }();
+                if (bound_is_child) {
+                    return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id +
+                           R"(,"error":{"code":-32000,"message":"REFUSED: child subagents cannot invoke direct Starlark RPCs"}})";
+                }
                 const auto& a = *params.at("arguments").as_object();
                 const std::string mod = (a.count("module") && a.at("module").as_string()) ? *a.at("module").as_string() : "";
                 const std::string fn = (a.count("fn") && a.at("fn").as_string()) ? *a.at("fn").as_string() : "";
@@ -4834,6 +4857,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         // The seat that accepted this socket, or the credential that endpoint was provisioned with.
         // The RPC JSON cannot set or clear the bit.
         caller.is_child = bound_is_child || async_connection_is_child(conn.connection_id);
+        if (conn.connection_id != 0) {
+            caller.connection = std::to_string(conn.connection_id) + "." + std::to_string(conn.generation);
+        }
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
@@ -6813,7 +6839,9 @@ int run_ssp_server_loop(
         }
 
         if (!text_session.empty()) {
-            // Dedicated text listeners never serve the test control or MCP channels.
+            // Dedicated text listeners never serve the test control or MCP channels; the seats' own calls go on.
+            (void)engine.check_async_deadlines();
+            (void)engine.drain_async_completions();
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
