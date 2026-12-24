@@ -455,11 +455,12 @@ void too_long_an_entry_refuses() {
     TempDir t2;
     const std::string v1_waiting = t2.path + "/v1", to_waiting = t2.path + "/v2";
     V1StoreState waiting = fixture_store();
-    waiting.sessions[1].queue.assign(2, std::string(static_cast<std::size_t>(store::kMaxValueBytes) / 2, 'x'));
+    // Under the limit as v1 has them, over it in v2's record, where a line end takes two bytes.
+    waiting.sessions[1].queue.assign(1, std::string(static_cast<std::size_t>(store::kMaxValueBytes) / 2 + 1, '\n'));
     make_v1_from(v1_waiting, waiting);
     const Status unsent = import(v1_waiting, to_waiting, rep);
     check(unsent.code == StatusCode::Refused &&
-              unsent.message.find("v1 session 1 of alder: its waiting prompts are 6710") != std::string::npos,
+              unsent.message.find("v1 session 1 of alder with its waiting prompts is 6710") != std::string::npos,
           "so are waiting prompts no record holds: " + unsent.message);
     check(!fs::exists(to_waiting), "and --to is never made for them");
 }

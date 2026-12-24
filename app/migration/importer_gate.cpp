@@ -302,8 +302,8 @@ private:
             // AI that was working with no turn open is owed the word that it was interrupted. Cut at work, in a turn or
             // out of one, it is told to go on, ahead of what waits: the turn is cut here, so v2's restart recovery finds
             // none to say it for. Not one the person stopped, and once: v1 may have said it already.
-            const bool told = !o.waiting.empty() && (o.waiting.front() == kV1InterruptedPrompt ||
-                                                     o.waiting.front() == kV1SwitchedPrompt);
+            const bool told = (!o.waiting.empty() && o.waiting.front() == kV1SwitchedPrompt) ||
+                              std::find(o.waiting.begin(), o.waiting.end(), kV1InterruptedPrompt) != o.waiting.end();
             if (o.open_turn == 0 && !o.continuation.empty()) {
                 front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
                                        false, true});
@@ -322,6 +322,13 @@ private:
                 if (p.compare(0, kV1PendingGoalClear.size(), kV1PendingGoalClear) == 0) {
                     rep_.notices.push_back("session " + id + ": v1's pending goal clear was not given (goals are not "
                                            "carried): " + p.substr(kV1PendingGoalClear.size()));
+                    continue;
+                }
+                // The server's own words are no person's prompt. An AI is not told to go on with work the person stopped
+                // (v1 erases that word when the person's prompt ends the stop: Supervisor::prompt).
+                if (p == kV1InterruptedPrompt && snap.stopped_by_person) continue;
+                if (p == kV1InterruptedPrompt || p == kV1SwitchedPrompt) {
+                    front.push_back(Queued{p, false, true});
                     continue;
                 }
                 front.push_back(Queued{p, v1_bus_prompt(p), false, true});
@@ -355,6 +362,11 @@ private:
                 rep_.notices.push_back("session " + id + " is archived: " + std::to_string(archived_mail) +
                                        " message" + (archived_mail == 1 ? "" : "s") + " v1 held for it stay held");
             }
+        }
+        // Told once: a v2 that ran before the release may have queued the same word for a cut turn of its own.
+        const auto go_on = [](const Queued& q) { return q.is_wake && q.text == kV1InterruptedPrompt; };
+        if (std::any_of(front.begin(), front.end(), go_on)) {
+            snap.queue.erase(std::remove_if(snap.queue.begin(), snap.queue.end(), go_on), snap.queue.end());
         }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
         for (auto q = front.rbegin(); q != front.rend(); ++q) snap.queue.push_front(std::move(*q));

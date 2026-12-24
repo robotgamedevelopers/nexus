@@ -152,12 +152,28 @@ public:
                 }
             }
         }
-        for (const auto& [id, bytes] : pending_) {
-            if (bytes.size() > store::kMaxValueBytes) {
-                return Status::Refused("import: sessions: v1 session " + id + " of " +
-                                       store_.sessions.at(std::stoull(id)).info.ai_name + ": its waiting prompts are " +
-                                       std::to_string(bytes.size()) + " bytes, over the " +
-                                       std::to_string(store::kMaxValueBytes) + " v2's store holds in one record");
+        // What v1 owes goes into the session's record at the release (importer_gate.cpp), and is longer there than in the
+        // record it waits in: measured as it will be, so that no import is made that can never be released.
+        for (auto& snap : snaps_) {
+            const auto owed = std::find_if(pending_.begin(), pending_.end(),
+                                           [&](const auto& p) { return p.first == snap.config.session_id; });
+            if (owed == pending_.end()) continue;
+            const std::uint64_t id = std::stoull(snap.config.session_id);
+            const V1Session& s = store_.sessions.at(id);
+            const auto add = [&](std::string text) {
+                snap.queue.push_back(drivers::SessionSnapshot::QueuedPrompt{std::move(text), false, false, false});
+            };
+            add(std::string(kV1InterruptedPrompt));
+            add(std::string(kV1ContinueNote) + s.driver.continuation_prompt);
+            for (std::string& p : waiting_of(id, s)) add(std::move(p));
+            for (const std::string& p : s.queue) add(p);
+            const std::size_t n = drivers::encode_session_head(snap).size();
+            snap.queue.clear();
+            if (n > store::kMaxValueBytes) {
+                return Status::Refused("import: sessions: v1 session " + snap.config.session_id + " of " +
+                                       snap.config.ai_name + " with its waiting prompts is " + std::to_string(n) +
+                                       " bytes, over the " + std::to_string(store::kMaxValueBytes) +
+                                       " v2's store holds in one record");
             }
         }
         sessions_ = store_.sessions.size();

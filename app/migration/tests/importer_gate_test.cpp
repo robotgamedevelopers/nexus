@@ -16,6 +16,8 @@
 //                     held message is Queued in the bus and its v1 entry gone; no import.v1_pending record is left
 //   as_v1_starts      a request still to be continued goes with v1's words; an AI working with no turn open is owed the
 //                     word, and told to go on; an archived session is given nothing, and its held mail stays Held
+//   said_once         a word to go on that v1 had queued, or v2 for a turn of its own before the release, is said once, as
+//                     the server's and not the person's; to an AI the person stopped, not at all
 //   wrong_directory   a copy of the v1 directory that was imported is refused
 //   second_release    a second release changes nothing and counts 0
 //   uncertain_release the release's commit is in place but its last directory sync failed: told as not known, with "do not
@@ -453,6 +455,58 @@ private:
     bool armed_ = false;
 };
 
+void said_once() {
+    for (const bool stopped : {false, true}) {
+        TempDir t;
+        const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+        V1StoreState from = fixture_store_for_gate();
+        auto& waiting = from.sessions[2].driver.waiting;
+        waiting.insert(waiting.begin(), std::string(kV1InterruptedPrompt));
+        if (stopped) from.raw_applied["nexus:stopped:birch"] = 1;
+        make_v1_from(v1, from);
+        ImportOptions o;
+        o.from = v1;
+        o.to = to;
+        ImportReport irep;
+        check(run_import(o, irep).ok(), "a v1 that had said to go on imports");
+        auto os = store::make_os_fs();
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        const auto birch = [&](store::Store& st) {
+            drivers::SessionSnapshot s;
+            const auto rec = drivers::whole_session_record(st, "2");
+            check(rec && drivers::decode_session_record(store::ByteSpan(rec->value), s).is_ok(), "birch's record decodes");
+            return s;
+        };
+        {
+            std::unique_ptr<store::Store> v2;
+            check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the v2 store opens");
+            if (!v2) return;
+            drivers::SessionSnapshot s = birch(*v2);
+            s.queue.push_back({std::string(kV1InterruptedPrompt), false, true, false});  // v2's, for a turn of its own
+            check(drivers::SessionRecords(*v2).commit(s).is_ok(),
+                  "v2 ran before the release");
+            check(v2->close().is_ok(), "and stopped");
+        }
+        GateReport rep;
+        const Status st = release(v1, to, rep);
+        check(st.ok(), "the release succeeds: " + st.message);
+        std::unique_ptr<store::Store> v2;
+        check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the released store opens");
+        if (!v2) return;
+        const auto s = birch(*v2);
+        const auto said = std::count_if(s.queue.begin(), s.queue.end(),
+                                        [](const auto& q) { return q.text == kV1InterruptedPrompt; });
+        if (stopped) {
+            check(std::none_of(s.queue.begin(), s.queue.end() - 1, [](const auto& q) { return q.is_wake; }) && said == 1,
+                  "v1's word is not carried to an AI the person stopped; what v2 queued itself is left alone");
+        } else {
+            check(said == 1 && s.queue.front().text == kV1InterruptedPrompt && s.queue.front().is_wake,
+                  "birch is told to go on once, first, by the server (" + std::to_string(said) + ")");
+        }
+    }
+}
+
 void uncertain_release() {
     bool met = false;
     // The store may publish a floor when it opens, before the release's own commit: the first one that is told as
@@ -558,6 +612,7 @@ int main() {
     gate();
     refused_stale();
     as_v1_starts();
+    said_once();
     wrong_directory();
     uncertain_release();
     if (failures != 0) {
