@@ -3,7 +3,10 @@
 #include "app/engine/url_opener.h"
 #include "app/runtime/abi.h"
 
+#include <atomic>
 #include <cstdlib>
+#include <functional>
+#include <memory>
 #include <string>
 
 #if defined(NEXUS_TERMINAL_MODULE)
@@ -39,8 +42,16 @@ NEXUS_APP_EXPORT int nexus_app_run_window(NexusAppRunOptions* options) {
     cfg.window_sound_output =
         nexus::app::window_audio::systemUiAudio(std::getenv(nexus::app::window_audio::kUiAudioSilentVariable));
     // Links open in the system's browser: it lives as long as the window's run below.
-    nexus::app::engine::UrlOpener opener(nexus::app::engine::system_browser());
+    // Shared, for a browser's call that outlives the opener.
+    const auto not_opened = std::make_shared<std::atomic<bool>>(false);
+    nexus::app::engine::UrlOpener opener([not_opened, browser = nexus::app::engine::system_browser()](
+                                             const std::string& url, const std::function<bool()>& stopping) {
+        const bool opened = browser(url, stopping);
+        if (!opened && !stopping()) *not_opened = true;
+        return opened;
+    });
     cfg.open_url = [&opener](const std::string& url) { return opener.open(url); };
+    cfg.url_not_opened = [not_opened] { return not_opened->exchange(false); };
     cfg.window_comfort = nexus::app::engine::system_window_comfort;
 #if defined(NEXUS_WINDOW_MODULE)
     // The window role draws with the Prax window (roadmap row 4.3), from the window module beside this one (in an

@@ -183,6 +183,9 @@ struct EngineConfig {
     // Opens a web address in the system's browser, off this thread: a page's link and a sign-in's page
     // (app/engine/window_secrets.h); false when it could not. Empty: none is opened, and the log or the card says so.
     OpenUrl open_url;
+    // True once after an address open_url took could not be opened after all (no browser): the overlay, which hid to give
+    // the browser the screen, shows again.
+    std::function<bool()> url_not_opened;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
@@ -769,6 +772,8 @@ public:
     WindowSounds& sounds() noexcept { return *sounds_; }
     // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
     WindowOverlay& overlay() noexcept { return overlay_; }
+    // What opens a web address for this window; the overlay gives the browser the screen.
+    const OpenUrl& open_url() const noexcept { return cfg_.open_url; }
     // Core's word of the overlay: its sound plays. False for a channel that is something else.
     bool overlay_heard(const core::interface::Channel& channel);
     // The overlay's settings as the layer and the scripts have them now, once the window has the server's layer. `reload`

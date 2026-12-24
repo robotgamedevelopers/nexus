@@ -5941,6 +5941,14 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
     if (cfg_.window_painter) window_host_ = std::make_unique<WindowHost>(cfg_.window_painter);
+    // v1.0.80 src/main.cpp openExternal: an address the opener refuses hides nothing.
+    if (cfg_.open_url) {
+        cfg_.open_url = [this, open = std::move(cfg_.open_url)](const std::string& url) {
+            if (!open(url)) return false;
+            overlay_.hide(true);
+            return true;
+        };
+    }
     if (cfg_.fold_peer_talk) shell_.hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
     // The client lock is off (the desktop asks for no separate unlock), and the shell keeps its platform
     // authenticator, which never grants by itself: no stand-in that grants every request is compiled in here.
@@ -6823,6 +6831,7 @@ bool UnifiedWindowEngine::overlay_heard(const core::interface::Channel& channel)
 }
 
 void UnifiedWindowEngine::refresh_overlay(bool reload) {
+    if (cfg_.url_not_opened && cfg_.url_not_opened()) overlay_.show();
     if (!overlay_.asked() || !starlark_ || !win_sync_ || !win_sync_->ready()) return;
     if (const auto now = AnimationClock::Clock::now(); reload && now >= next_script_look_) {
         next_script_look_ = now + std::chrono::seconds(1);
