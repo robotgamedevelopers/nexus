@@ -5392,7 +5392,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
         hide_mode_file_ = std::make_unique<HideModeFile>((home / "hide-mode.txt").string());
         core::platform::Status hidden;
-        shell_.hide_mode_config().enabled = hide_mode_file_->load(hidden);
+        shell_.hide_mode_config().enabled = hide_mode_file_->load(shell_.hide_mode(), hidden);
         if (!hidden.ok()) std::fprintf(stderr, "nexus window: %s\n", hidden.what.c_str());
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
