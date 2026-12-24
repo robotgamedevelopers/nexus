@@ -239,6 +239,7 @@ void test_missing_lock_decision_refuses_changes() {
         [](const std::string& fn, const std::string&, std::string& result, std::string&) {
             if (fn == "check_locked") result = "{}";
             else if (fn == "window_applies") result = R"({"applies":true})";
+            else if (fn == "check_setting") result = R"({"ok":true})";
             else result = R"({"ok":true,"theme":{}})";
             return true;
         },
