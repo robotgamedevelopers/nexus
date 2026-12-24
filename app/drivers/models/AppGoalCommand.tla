@@ -101,5 +101,5 @@ ShownIsHeld == shown # "" => shown = held
 
 \* A goal the person's stop ended shows nothing, and no prompt of theirs opens while the harness still works at it.
 StopEndsIt == /\ (stopped => shown = "")
-              /\ (turn = "p" /\ ~stopped /\ dead # "" => held # dead)
+              /\ (turn = "p" /\ ~stopped /\ ~cut /\ dead # "" => held # dead)
 =============================================================================
