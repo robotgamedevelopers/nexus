@@ -1463,7 +1463,6 @@ if(NEXUS_UNIFIED_ENGINE)
             # Queueing (row 3.9): 2 workers and 3 jobs, safety and the liveness of a queued job, and four reversed
             # witnesses: refusing at capacity, starting out of order, starting a cancelled queued job, never starting.
             engine_tlc(app_engine_tlc_async_queue EngineAsyncJobs EngineAsyncJobsQueue.cfg pass NODEADLOCK)
-            engine_tlc(app_engine_tlc_async_rooms EngineAsyncJobs EngineAsyncJobsRooms.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_one_room EngineAsyncJobs witnesses/WEngineAsyncOneRoom.cfg
                        invariant PROPERTY WorkConserving NODEADLOCK)
             engine_tlc(app_engine_tlc_async_refuse_at_capacity EngineAsyncJobs witnesses/WEngineAsyncRefuseAtCapacity.cfg
@@ -1477,6 +1476,8 @@ if(NEXUS_UNIFIED_ENGINE)
             # The liveness of a queued job at 2 workers and 3 jobs (about 45 s of TLC): its name is outside the per-PR
             # async-jobs job's ^app_engine_tlc_async_ (a 2-minute limit), so the nightly v2-models job runs it.
             engine_tlc(app_engine_tlc_queue_live_async_jobs EngineAsyncJobs EngineAsyncJobsQueueLive.cfg pass NODEADLOCK)
+            # Two AIs' rooms with three jobs (about 35 s), nightly for the same reason; one_room above runs on each PR.
+            engine_tlc(app_engine_tlc_queue_rooms_async_jobs EngineAsyncJobs EngineAsyncJobsRooms.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_trace EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg pass
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48)
             engine_tlc(app_engine_tlc_async_trace_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
