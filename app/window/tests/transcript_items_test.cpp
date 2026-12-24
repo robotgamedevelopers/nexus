@@ -276,7 +276,7 @@ void heights_of_many_survive_a_regrouping() {
         return spans;
     };
     t.group(false);
-    (void)t.all.in_sight(t.source(false), true, 0, 5000, 0, 1, cut);
+    (void)t.all.in_sight(t.source(false), true, 0, 1e6f, 0, 1, cut);
     CHECK(t.all.size() == 6);
     t.all.laid_out(900, {{0, 300}, {1, 500}, {2, 80}, {3, 60}, {4, 70}, {5, 80}}, t.size);
     const float before = t.all.end(t.source(false), 5);
