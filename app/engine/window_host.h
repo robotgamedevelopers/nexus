@@ -58,10 +58,20 @@ public:
         double time_s = 0.0;                       // the window's clock, in real seconds
     };
 
+    // Where the frame goes, when the caller can take more than pixels in memory.
+    struct Target {
+        enum class Drawn : std::uint8_t { Pixels, Surface, Unchanged };
+        const FrameSurface* surface = nullptr;   // for the GPU, if the painter has one (draws_on_gpu); null: pixels
+        float headroom = 1.0f, potential_headroom = 1.0f;
+        bool may_skip = false;                   // the last frame is still on the screen: say Unchanged and draw nothing
+        Drawn drawn = Drawn::Pixels;             // out
+    };
+
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node
     // shows it). False, with the reason in `error`, when the window was not drawn: the hand-drawn picture is left.
     bool paint(const Context& context, std::uint32_t width_px, std::uint32_t height_px, float scale,
-               std::vector<std::uint8_t>& rgba, std::string& error);
+               std::vector<std::uint8_t>& rgba, std::string& error, Target* target = nullptr);
+    bool draws_on_gpu() const { return painter_->draws_on_gpu(); }
 
     // Whether the window took the input; what it does not take is the hand-drawn window's.
     bool input(const Context& context, const core::interface::Input& input);
@@ -113,6 +123,22 @@ private:
     std::string failure_;       // why not
     std::string said_;          // what say() last said, empty once it is over
     std::vector<std::uint8_t> frame_;
+
+    // What the last frame drawn was drawn from: with all of it the same, and no animation running, the next is the same.
+    struct Drawn {
+        std::uint32_t width_px = 0, height_px = 0;
+        float scale = 0.0f, headroom = 0.0f, potential_headroom = 0.0f;
+        std::uint64_t frame_calls = 0, synced = 0, blobs = 0;
+        bool operator==(const Drawn& o) const noexcept {
+            return width_px == o.width_px && height_px == o.height_px && scale == o.scale && headroom == o.headroom &&
+                   potential_headroom == o.potential_headroom && frame_calls == o.frame_calls && synced == o.synced &&
+                   blobs == o.blobs;
+        }
+    };
+    Drawn drawn_{};
+    std::vector<std::uint8_t> drawn_legacy_;   // the hand-drawn picture under it
+    bool drawn_moving_ = false;                // an animation was running in it, so its last step may be still to draw
+    bool touched_ = true;                      // an input, or something that covers the window, came since
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;
 };

@@ -56,6 +56,15 @@ target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_D
     ${CMAKE_CURRENT_SOURCE_DIR}/../store)
 set_target_properties(nexus_app_window_prax PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
+if(APPLE)
+    # The frame on the GPU (gpu_frame.h): Prax's Metal renderer into the surface core shows.
+    target_sources(nexus_app_window_prax PRIVATE gpu_frame.h gpu_frame.mm)
+    # A field left out of a designated initializer is Prax's zero, as its headers mean it: some clangs warn of each.
+    set_source_files_properties(gpu_frame.mm tests/gpu_frame_test.mm PROPERTIES LANGUAGE OBJCXX
+        COMPILE_OPTIONS "-fobjc-arc;-Wno-missing-field-initializers")
+    set_target_properties(nexus_app_window_prax PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON OBJCXX_EXTENSIONS OFF)
+    target_link_libraries(nexus_app_window_prax PRIVATE "-framework Metal" "-framework IOSurface")
+endif()
 target_link_libraries(nexus_app_window_prax PRIVATE
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::texture prax::image prax::image_select
@@ -89,13 +98,31 @@ set_tests_properties(app_window_prax_calls_prax_refuses PROPERTIES LABELS "unit;
 
 if(NEXUS_APP_TESTS)
     add_executable(app_window_prax_test tests/prax_window_test.cpp)
-    target_link_libraries(app_window_prax_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_link_libraries(app_window_prax_test PRIVATE nexus_app_window_prax nexus_app_starlark prax::app)
     target_compile_options(app_window_prax_test PRIVATE ${window_prax_warnings})
     target_compile_definitions(app_window_prax_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     add_test(NAME app_window_prax_test COMMAND app_window_prax_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     set_tests_properties(app_window_prax_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+    if(APPLE)
+        # functional: this Mac's Metal device.
+        add_executable(app_window_prax_gpu_test tests/gpu_frame_test.mm)
+        set_target_properties(app_window_prax_gpu_test PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+        target_link_libraries(app_window_prax_gpu_test PRIVATE nexus_app_window_prax nexus_app_bridge
+            prax::draw prax::draw_select prax::gpu prax::gpu_select "-framework IOSurface")
+        target_compile_options(app_window_prax_gpu_test PRIVATE ${window_prax_warnings})
+        add_test(NAME app_window_prax_gpu_test COMMAND app_window_prax_gpu_test)
+        set_tests_properties(app_window_prax_gpu_test PROPERTIES LABELS functional TIMEOUT 60)
+        set_source_files_properties(tests/gpu_frame_bench.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+        add_executable(app_window_prax_gpu_bench tests/gpu_frame_bench.mm)
+        set_target_properties(app_window_prax_gpu_bench PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+        target_link_libraries(app_window_prax_gpu_bench PRIVATE nexus_app_window_prax nexus_app_bridge)
+        target_compile_options(app_window_prax_gpu_bench PRIVATE ${window_prax_warnings})
+        add_test(NAME app_window_prax_gpu_bench COMMAND app_window_prax_gpu_bench)
+        # serial: it measures time.
+        set_tests_properties(app_window_prax_gpu_bench PROPERTIES LABELS "functional;nightly" TIMEOUT 120 RUN_SERIAL ON)
+    endif()
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable

@@ -562,6 +562,14 @@ public:
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
 
+    // Where the next frames of render_surface_rgba go, when not only into its pixels (window_host.h Target); null: only
+    // there. The caller's, and read and written by each frame until set again.
+    void set_frame_target(WindowHost::Target* target) noexcept { frame_target_ = target; }
+    // Whether the window can draw into a surface with the GPU.
+    // How the pointer looks over the window, as of the last frame or input (core::interface::cursor).
+    std::uint32_t cursor() const { return window_host_ ? window_host_->output().cursor : 0u; }
+    bool draws_on_gpu() const { return window_host_ && window_host_->draws_on_gpu(); }
+
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
     [[nodiscard]] core::platform::Status render_surface_rgba(
         const std::string& surface_module,
@@ -667,6 +675,7 @@ private:
     std::uint32_t canvas_rgba_ = 0x13161bffu;
     WindowHost::Context window_host_context(std::uint64_t frame_seq);
     std::unique_ptr<WindowHost> window_host_;
+    WindowHost::Target* frame_target_ = nullptr;
     std::string window_host_error_;       // why the last frame was not the Prax window's, empty when it was
     std::uint64_t script_changes_ = 0;    // one more each time the scripts in force change
     std::uint64_t input_frame_seq_ = 0;   // the last frame's sequence: input is stamped with its injected time

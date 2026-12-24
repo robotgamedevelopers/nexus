@@ -45,7 +45,10 @@ class PraxWindow {
 public:
     // A window drawn at `pixel_ratio` device pixels per logical px, headless: Prax lays out and draws on its memory
     // device and CPU renderer, with the system's fonts.
-    explicit PraxWindow(float pixel_ratio);
+    // With `gpu`, on this Mac's Metal device and Prax's GPU renderer instead, if there is one (on_gpu): it draws with
+    // render_to and not with render.
+    explicit PraxWindow(float pixel_ratio, bool gpu = false);
+    bool on_gpu() const noexcept;
     ~PraxWindow();
     PraxWindow(const PraxWindow&) = delete;
     PraxWindow& operator=(const PraxWindow&) = delete;
@@ -86,6 +89,11 @@ public:
 
     // The last run's pixels, at its size times the pixel ratio.
     bool render(Pixels& out, std::string& error);
+    // The last run's picture into the surface core shows, drawn by the GPU and finished when this returns.
+    bool render_to(const engine::FrameSurface& surface, std::string& error);
+
+    // How many times brighter than white the display shows now, and could (1: it cannot).
+    void set_display(float headroom, float potential_headroom);
 
     // Offers an input to the elements, the topmost first; whether one took it. An element that takes a press of the
     // primary button gets its moves and its end alone. Nothing before the first run.

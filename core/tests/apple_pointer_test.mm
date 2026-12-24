@@ -85,10 +85,27 @@ int main() {
         CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseChanged) == sp::momentum);
         CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseEnded) == sp::end);
 
+        // Command's own press and release, left and right; another modifier's is not an input.
+        using nexus::core::window::translate_mac_command_key;
+        const NSEventModifierFlags command = NSEventModifierFlagCommand, left = 0x0008, right = 0x0010;
+        event = {};
+        CHECK(translate_mac_command_key(0x37, command | left, event));
+        CHECK(event.kind == InputKind::key_down && event.key_sym == 0xFFEB && event.key_code == 0x37 && !event.repeated);
+        CHECK(translate_mac_command_key(0x36, command | left | right, event) && event.kind == InputKind::key_down && event.key_sym == 0xFFEC);
+        CHECK(translate_mac_command_key(0x37, command | right, event) && event.kind == InputKind::key_up && event.key_sym == 0xFFEB);
+        CHECK(translate_mac_command_key(0x36, 0, event) && event.kind == InputKind::key_up && event.key_sym == 0xFFEC);
+        CHECK(translate_mac_command_key(0x37, command, event) && event.kind == InputKind::key_down);
+        CHECK(translate_mac_command_key(0x37, NSEventModifierFlagShift, event) && event.kind == InputKind::key_up);
+        event = {};
+        event.key_sym = 7;
+        CHECK(!translate_mac_command_key(0x38, NSEventModifierFlagShift, event) && event.key_sym == 7);
+
         // Every number is a cursor, and one core does not know is the arrow.
         namespace shapes = nexus::core::interface::cursor;
         for (std::uint32_t shape = shapes::arrow; shape <= shapes::zoom_out; ++shape) {
             CHECK(nexus::core::window::mac_cursor(shape) != nil);
+            // Named, not failed: which ones depends on the login the test runs in.
+            if (nexus::core::window::mac_cursor_or_nil(shape) == nil) NSLog(@"apple_pointer_test: AppKit gave no cursor for shape %u here", shape);
         }
         CHECK(nexus::core::window::mac_cursor(shapes::hand) == NSCursor.pointingHandCursor);
         CHECK(nexus::core::window::mac_cursor(shapes::text) == NSCursor.IBeamCursor);
