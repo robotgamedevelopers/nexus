@@ -8,6 +8,7 @@
 //  6. Jobs allow_network=true gated on explicit jobs.network capability
 //  7. Production UnifiedServerEngine defaults to real make_os_process_host() (MockProcessHost opt-in)
 #include "app/engine/engine.h"
+#include "app/migration/v1_json.h"
 #include "app/engine/wall_enforcer.h"
 
 #include <chrono>
@@ -505,6 +506,7 @@ void test_walled_job_and_driver_enforcement() {
                    "cat \"" + outside_canary.string() + "\" >> \"" + probe_out.string() +
                        "\" 2>/dev/null || echo BLOCKED_OUTSIDE >> \"" + probe_out.string() + "\"\n"
                    "IFS= read -r _ || true\n"
+                   "IFS= read -r _ || true\n"
                    "exit 0\n");
 #if !defined(_WIN32)
         ::chmod(probe_sh.c_str(), 0755);
@@ -512,9 +514,10 @@ void test_walled_job_and_driver_enforcement() {
         drv::SessionConfig scfg;
         scfg.session_id = "drv-real-wall";
         scfg.ai_name = "emma";
+        scfg.account = "emma-acct";
         scfg.harness = drv::Harness::Antigravity;
         scfg.binary = probe_sh.string();
-        scfg.account_home = home_dir.string();
+        scfg.account_home = (state_dir / "harness" / "antigravity" / "emma").string();
         scfg.project_dir = allowed_dir.string();
         scfg.include_project_tools = false;
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
@@ -554,9 +557,10 @@ void test_walled_job_and_driver_enforcement() {
         drv::SessionConfig scfg;
         scfg.session_id = "drv-wall-1";
         scfg.ai_name = "emma";
+        scfg.account = "emma-acct";
         scfg.harness = drv::Harness::Antigravity;
         scfg.binary = "/bin/sh";
-        scfg.account_home = home_dir.string();
+        scfg.account_home = (state2 / "harness" / "antigravity" / "emma").string();
         scfg.project_dir = allowed_dir.string();
         scfg.include_project_tools = false;
         CHECK(meng.drivers().create_or_update_session(scfg).is_ok());
@@ -581,12 +585,18 @@ void test_walled_job_and_driver_enforcement() {
 #endif
         }
 
-        // Refusal: project_dir == account_home (Item 3: never grant account_home root as write root!)
+        // Refusal: project_dir == account_home, account_home containing .ssh / enclosing project_dir, or real login_home!
         drv::SessionConfig home_write_cfg = scfg;
         home_write_cfg.session_id = "drv-home-write";
-        home_write_cfg.project_dir = home_dir.string();
+        home_write_cfg.project_dir = scfg.account_home;
         CHECK(meng.drivers().create_or_update_session(home_write_cfg).is_ok());
         CHECK(!meng.drivers().start_driver("drv-home-write").is_ok());
+
+        drv::SessionConfig ssh_home_cfg = scfg;
+        ssh_home_cfg.session_id = "drv-ssh-home";
+        ssh_home_cfg.account_home = home_dir.string();
+        CHECK(meng.drivers().create_or_update_session(ssh_home_cfg).is_ok());
+        CHECK(!meng.drivers().start_driver("drv-ssh-home").is_ok());
 
         // Refusal: project_dir under state_dir/vault (Item 4)
         drv::SessionConfig vault_cfg = scfg;
@@ -829,7 +839,8 @@ void test_walled_job_and_driver_enforcement() {
         drv::SessionConfig dcfg;
         dcfg.session_id = "drv-default-net";
         dcfg.ai_name = "emma";
-        dcfg.account_home = home_dir.string();
+        dcfg.account = "emma-acct";
+        dcfg.account_home = (state_dir / "harness" / "claude" / "emma").string();
         dcfg.project_dir = allowed_dir.string();
         drv::HarnessLaunchOptions dl;  // WallOptions as start_driver leaves it with no net_tcp on the session
         std::vector<std::string> dargv = {"/bin/sh"};
@@ -864,9 +875,10 @@ void test_walled_job_and_driver_enforcement() {
         drv::SessionConfig ncfg;
         ncfg.session_id = "drv-net-probe";
         ncfg.ai_name = "emma";
+        ncfg.account = "emma-acct";
         ncfg.harness = drv::Harness::Antigravity;
         ncfg.binary = g_self_exe;
-        ncfg.account_home = home_dir.string();
+        ncfg.account_home = (state_dir / "harness" / "antigravity" / "emma").string();
         ncfg.project_dir = allowed_dir.string();
         ncfg.include_project_tools = false;
         ncfg.read_dirs = {fs::path(g_self_exe).parent_path().string()};
@@ -1258,7 +1270,7 @@ void test_walled_job_and_driver_enforcement() {
             ada_dcfg.session_id = "prod-drv-ada";
             ada_dcfg.ai_name = "ada";
             ada_dcfg.account = "acct1";
-            ada_dcfg.account_home = acct1.string();
+            ada_dcfg.account_home = (prod_state / "harness" / "claude" / "ada").string();
             ada_dcfg.project_dir = ada_work.string();
             ada_dcfg.memory_dir = ada_mem.string();
             drv::HarnessLaunchOptions ada_lopts;
@@ -1453,7 +1465,7 @@ void test_walled_job_and_driver_enforcement() {
                     // Positive Row 1.16 (<state>/server/ais/ada/memory) & Row 2.2 (<state>/accounts/ada-acct for driver only):
                     CHECK(cstate_enf.check_state_dir_allowlist("ada", cs + "/server/ais/ada/memory", "row116").ok());
                     CHECK(cstate_enf.check_state_dir_allowlist("ada", firm_cs + "/server/ais/ada/memory/notes.md", "row116_firm").ok());
-                    CHECK(cstate_enf.check_state_dir_allowlist("ada", cs + "/accounts/ada-acct", "row22_drv", "ada-acct").ok());
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/accounts/ada-acct", "row22_shared_acct_refused", "ada-acct").ok());
                     CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/accounts/ada-acct", "row22_job_no_acct", "").ok());
                     // Row 1.3 (<state>/mcp/<own_seat>): allowed read-only (!is_write), refused for writes, cross-seat, and /mcp root:
                     CHECK(cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/ada/ep-1", "row13_ro", {}, false, false).ok());
@@ -1617,7 +1629,8 @@ void test_walled_job_and_driver_enforcement() {
                         pcfg.ai_name = "pidseat";
                         pcfg.harness = drv::Harness::Antigravity;
                         pcfg.binary = bob_quick_sh.string();
-                        pcfg.account_home = home_dir.string();
+                        pcfg.account = "pidseat-acct";
+                        pcfg.account_home = (crash_state / "harness" / "antigravity" / "pidseat").string();
                         pcfg.project_dir = allowed_dir.string();
                         pcfg.include_project_tools = false;
                         CHECK(eng1.drivers().create_or_update_session(pcfg).is_ok());
@@ -1637,6 +1650,8 @@ void test_walled_job_and_driver_enforcement() {
                         drv::SessionConfig bcfg = pcfg;
                         bcfg.session_id = "sess-bob-live";
                         bcfg.ai_name = "bob";
+                        bcfg.account_home = (crash_state / "harness" / "antigravity" / "bob").string();
+                        bcfg.project_dir = (crash_state / "work" / "bob").string();
                         CHECK(eng1.drivers().create_or_update_session(bcfg).is_ok());
                         const auto bob_rec = eng1.store().get(std::string(drv::DriverSessionManager::kSessionKind), "sess-bob-live");
                         CHECK(bob_rec.has_value());
@@ -1776,6 +1791,1243 @@ void test_walled_job_and_driver_enforcement() {
                     CHECK(sh_rc == 0 && sh_out.find("SHELL_PROC_OK") != std::string::npos);
                 }
 #endif
+
+                // Row 2.2 + #1420 + #1446:
+                // 1) Per-seat harness home isolation (rowan vs stella sharing account, unnamed seat==driver,
+                //    and empty ai_name never falling back to session_id) + account_home == login_home refusal.
+                {
+                    const fs::path h_rowan = pat_home / ".nexus/server/harness/claude/rowan";
+                    const fs::path h_stella = pat_home / ".nexus/server/harness/claude/stella";
+                    const fs::path h_claude = pat_home / ".nexus/server/harness/claude/claude";
+                    const fs::path h_codex = pat_home / ".nexus/server/harness/codex/codex";
+                    const fs::path h_sid = pat_home / ".nexus/server/harness/claude/sess-only";
+                    for (const fs::path& hp : {h_rowan, h_stella, h_claude, h_codex, h_sid}) {
+                        fs::create_directories(hp, ec);
+                        ::chmod(hp.c_str(), 0700);
+                    }
+                    const std::string p_rowan = engine::PlatformWallEnforcer::seat_harness_home(
+                        pat_home.string(), drv::Harness::Claude, "rowan");
+                    const std::string p_stella = engine::PlatformWallEnforcer::seat_harness_home(
+                        pat_home.string(), drv::Harness::Claude, "stella");
+                    CHECK(p_rowan != p_stella);
+                    CHECK(p_rowan.find("/.nexus/server/harness/claude/rowan") != std::string::npos);
+                    CHECK(engine::PlatformWallEnforcer::seat_harness_home(pat_home.string(), drv::Harness::Claude, "").empty());
+
+                    drv::HarnessLaunchOptions base_lo;
+                    base_lo.wall.net_tcp = {"443"};
+
+                    // account_home == real_login_home (pat_home) is refused.
+                    {
+                        drv::SessionConfig bad_lh = ada_dcfg;
+                        bad_lh.account_home = pat_home.string();
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(!custom_enf.wrap_driver(bad_lh, base_lo, a, fds).is_ok());
+                        CHECK(fds.empty());
+                    }
+
+                    // Shared accounts/* (even matching scfg.account!) and account-named harness/<drv>/<account>
+                    // are unconditionally refused: every walled AI gets its own per-AI harness/<driver>/<seat>.
+                    for (const fs::path& bad_shared : {acct1,
+                                                       acct2,
+                                                       pat_home / ".nexus/accounts/acct1",
+                                                       pat_home / ".nexus/server/accounts/acct1",
+                                                       prod_state / "harness/claude/acct1",
+                                                       pat_home / ".nexus/server/harness/claude/acct1",
+                                                       prod_state / "store",
+                                                       prod_state / "vault",
+                                                       prod_state / "ais" / "other",
+                                                       pat_home / "Library" / "LaunchAgents",
+                                                       pat_home / ".aws",
+                                                       pat_home / ".gnupg"}) {
+                        fs::create_directories(bad_shared, ec);
+                        ::chmod(bad_shared.c_str(), 0700);
+                        drv::SessionConfig bad_cfg = ada_dcfg;
+                        bad_cfg.account = "acct1";
+                        bad_cfg.account_home = bad_shared.string();
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(!custom_enf.wrap_driver(bad_cfg, base_lo, a, fds).is_ok());
+                        CHECK(fds.empty());
+                    }
+
+                    // External account_home allow-list (default empty) + sibling_homes isolation:
+                    {
+                        const fs::path unallowed_ext = root / "ext_unallowed" / "ada";
+                        const fs::path allowed_ext_root = root / "ext_allowed_homes";
+                        const fs::path ada_ext = allowed_ext_root / "ada-home";
+                        const fs::path bob_ext = allowed_ext_root / "bob-home";
+                        for (const fs::path& ep : {unallowed_ext, ada_ext, bob_ext}) {
+                            fs::create_directories(ep, ec);
+                            ::chmod(ep.c_str(), 0700);
+                        }
+                        for (const std::string& bad_ext : {unallowed_ext.string(),
+                                                           ada_ext.string(),
+                                                           std::string("/Volumes/nova/emma"),
+                                                           std::string("/Applications/Foo.app"),
+                                                           std::string("/opt/homebrew/var")}) {
+                            drv::SessionConfig ecfg = ada_dcfg;
+                            ecfg.account_home = bad_ext;
+                            std::vector<std::string> a = {"/bin/sh"};
+                            std::vector<int> fds;
+                            CHECK(!custom_enf.wrap_driver(ecfg, base_lo, a, fds).is_ok());
+                            CHECK(fds.empty());
+                        }
+
+                        custom_enf.set_allowed_external_account_roots({allowed_ext_root.string()});
+                        custom_enf.set_sibling_homes_provider([&](std::string_view seat) -> std::vector<std::string> {
+                            if (seat == "ada") return {bob_ext.string(), bob_work.string()};
+                            return {};
+                        });
+
+                        // Allowed external child directory succeeds; root itself, unallowed dir, system path,
+                        // and sibling bob_ext (both as account_home and as read_dirs) are refused!
+                        {
+                            drv::SessionConfig ok_ext = ada_dcfg;
+                            ok_ext.account_home = ada_ext.string();
+                            std::vector<std::string> a = {"/bin/sh"};
+                            std::vector<int> fds;
+                            CHECK(custom_enf.wrap_driver(ok_ext, base_lo, a, fds).is_ok());
+                            for (int fd : fds) ::close(fd);
+                        }
+                        for (const std::string& still_bad : {allowed_ext_root.string(),
+                                                             unallowed_ext.string(),
+                                                             bob_ext.string(),
+                                                             std::string("/Applications/Foo.app")}) {
+                            drv::SessionConfig ecfg = ada_dcfg;
+                            ecfg.account_home = still_bad;
+                            std::vector<std::string> a = {"/bin/sh"};
+                            std::vector<int> fds;
+                            CHECK(!custom_enf.wrap_driver(ecfg, base_lo, a, fds).is_ok());
+                            CHECK(fds.empty());
+                        }
+                        {
+                            drv::SessionConfig sib_rd = ada_dcfg;
+                            sib_rd.read_dirs = {bob_ext.string()};
+                            std::vector<std::string> a = {"/bin/sh"};
+                            std::vector<int> fds;
+                            CHECK(!custom_enf.wrap_driver(sib_rd, base_lo, a, fds).is_ok());
+                            CHECK(fds.empty());
+
+                            jobs::WallSpec sib_jws = ada_ws;
+                            sib_jws.ro_paths = {bob_ext.string()};
+                            core::held::SpawnRequest sib_jreq;
+                            sib_jreq.directory = ada_work.string();
+                            sib_jreq.argv = {"/bin/sh"};
+                            CHECK(!custom_enf.wrap(sib_jws, sib_jreq).ok());
+                        }
+                        custom_enf.set_allowed_external_account_roots({});
+                        custom_enf.set_sibling_homes_provider(nullptr);
+                    }
+
+                    // Rowan reaches harness/claude/rowan, refused on harness/claude/stella and harness/claude/glenn-shared
+                    // even when rowan and stella share account "glenn-shared".
+                    const fs::path rowan_work = prod_state / "work/rowan";
+                    const fs::path h_shared_acct = pat_home / ".nexus/server/harness/claude/glenn-shared";
+                    fs::create_directories(rowan_work, ec);
+                    fs::create_directories(h_shared_acct, ec);
+                    ::chmod(rowan_work.c_str(), 0700);
+                    ::chmod(h_shared_acct.c_str(), 0700);
+                    drv::SessionConfig rcfg;
+                    rcfg.session_id = "sess-rowan";
+                    rcfg.ai_name = "rowan";
+                    rcfg.account = "glenn-shared";
+                    rcfg.account_home = h_rowan.string();
+                    rcfg.project_dir = rowan_work.string();
+                    rcfg.harness = drv::Harness::Claude;
+                    rcfg.read_dirs = {h_rowan.string()};
+                    {
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(custom_enf.wrap_driver(rcfg, base_lo, a, fds).is_ok());
+                        for (int fd : fds) ::close(fd);
+                    }
+                    for (const fs::path& bad_h : {h_stella, h_shared_acct}) {
+                        drv::SessionConfig bad_rcfg = rcfg;
+                        bad_rcfg.account_home = bad_h.string();
+                        bad_rcfg.read_dirs.clear();
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(!custom_enf.wrap_driver(bad_rcfg, base_lo, a, fds).is_ok());
+                        CHECK(fds.empty());
+                    }
+                    rcfg.read_dirs = {h_stella.string()};
+                    {
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(!custom_enf.wrap_driver(rcfg, base_lo, a, fds).is_ok());
+                        CHECK(fds.empty());
+                    }
+
+                    // Unnamed seat==driver (claude/claude and codex/codex) succeeds.
+                    for (const auto& [uname, uharn, udir] :
+                         std::vector<std::tuple<std::string, drv::Harness, fs::path>>{
+                             {"claude", drv::Harness::Claude, h_claude},
+                             {"codex", drv::Harness::Codex, h_codex}}) {
+                        const fs::path uwork = prod_state / "work" / uname;
+                        fs::create_directories(uwork, ec);
+                        ::chmod(uwork.c_str(), 0700);
+                        drv::SessionConfig ucfg;
+                        ucfg.session_id = "sess-" + uname;
+                        ucfg.ai_name = uname;
+                        ucfg.account = "glenn-shared";
+                        ucfg.account_home = udir.string();
+                        ucfg.project_dir = uwork.string();
+                        ucfg.harness = uharn;
+                        ucfg.read_dirs = {udir.string()};
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(custom_enf.wrap_driver(ucfg, base_lo, a, fds).is_ok());
+                        for (int fd : fds) ::close(fd);
+                    }
+
+                    // Empty ai_name must never fall back to session_id for own_harness_home or account_home.
+                    {
+                        drv::SessionConfig sc;
+                        sc.session_id = "sess-only";
+                        sc.ai_name.clear();
+                        sc.account = "glenn-shared";
+                        sc.account_home = h_sid.string();
+                        sc.harness = drv::Harness::Claude;
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(!custom_enf.wrap_driver(sc, base_lo, a, fds).is_ok());
+                        CHECK(fds.empty());
+                    }
+
+                    // Production state_dir layouts:
+                    // - Core production layout (state_dir == ~/.nexus) and desktop production layout
+                    //   (state_dir == ~/.nexus-v2) succeed with per-AI <state>/harness/<driver>/<ai>.
+                    // - v1's ~/.nexus/server as state_dir is refused by wall_floor (work/tmp under ~/.nexus/server
+                    //   stay closed).
+                    for (const fs::path& valid_prod_state : {pat_home / ".nexus", pat_home / ".nexus-v2"}) {
+                        engine::PlatformWallEnforcer lay_enf(
+                            valid_prod_state.string(), {}, pat_home.string(), prod_core.string());
+                        const fs::path lay_work = valid_prod_state / "work/ada";
+                        fs::create_directories(lay_work, ec);
+                        ::chmod(lay_work.c_str(), 0700);
+                        drv::SessionConfig lay_cfg;
+                        lay_cfg.session_id = "lay-default-ada";
+                        lay_cfg.ai_name = "ada";
+                        lay_cfg.account = "shared-claude";
+                        lay_cfg.harness = drv::Harness::Claude;
+                        lay_cfg.account_home = (valid_prod_state / "harness/claude/ada").string();
+                        lay_cfg.project_dir = lay_work.string();
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(lay_enf.wrap_driver(lay_cfg, base_lo, a, fds).is_ok());
+                        for (int fd : fds) ::close(fd);
+
+                        drv::SessionConfig bad_legacy_cfg = lay_cfg;
+                        bad_legacy_cfg.account_home = (valid_prod_state / "accounts/shared-claude").string();
+                        std::vector<std::string> a2 = {"/bin/sh"};
+                        std::vector<int> fds2;
+                        CHECK(!lay_enf.wrap_driver(bad_legacy_cfg, base_lo, a2, fds2).is_ok());
+                        CHECK(fds2.empty());
+                    }
+                    {
+                        const fs::path v1_srv_state = pat_home / ".nexus/server";
+                        engine::PlatformWallEnforcer v1_srv_enf(
+                            v1_srv_state.string(), {}, pat_home.string(), prod_core.string());
+                        const fs::path v1_srv_work = v1_srv_state / "work/ada";
+                        fs::create_directories(v1_srv_work, ec);
+                        ::chmod(v1_srv_work.c_str(), 0700);
+                        drv::SessionConfig v1_srv_cfg;
+                        v1_srv_cfg.session_id = "v1-srv-refused";
+                        v1_srv_cfg.ai_name = "ada";
+                        v1_srv_cfg.account = "shared-claude";
+                        v1_srv_cfg.harness = drv::Harness::Claude;
+                        v1_srv_cfg.account_home = (v1_srv_state / "harness/claude/ada").string();
+                        v1_srv_cfg.project_dir = v1_srv_work.string();
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(!v1_srv_enf.wrap_driver(v1_srv_cfg, base_lo, a, fds).is_ok());
+                        CHECK(fds.empty());
+                    }
+                    {
+                        const fs::path desk_state = pat_home / ".nexus-v2";
+                        fs::create_directories(desk_state / "nexus-config", ec);
+                        write_file(desk_state / "nexus-config/accounts.json",
+                                   R"({"version":2,"accounts":[{"name":"shared-claude","provider":"claude"}]})");
+                        write_file(desk_state / "nexus-config/ais.json",
+                                   R"({"version":2,"ais":[{"name":"adminai","admin":true,"accounts":["shared-claude"]},{"name":"ada","accounts":["shared-claude"]},{"name":"stella","accounts":["shared-claude"]}]})");
+                        write_file(desk_state / "nexus-config/driver-launch.json",
+                                   R"({"version":1,"binaries":{"claude":"/bin/sh"}})");
+
+                        drv::MockProcessHost srv_mock;
+                        engine::EngineConfig scfg_eng;
+                        scfg_eng.state_dir = desk_state.string();
+                        scfg_eng.driver_process_host_override = &srv_mock;
+                        engine::UnifiedServerEngine srv_eng(scfg_eng);
+                        CHECK(srv_eng.open().ok());
+
+                        std::string ada_sid, stella_sid;
+                        for (const std::string& sid : srv_eng.drivers().session_ids()) {
+                            const auto* snap = srv_eng.drivers().session(sid);
+                            if (!snap) continue;
+                            if (snap->config.ai_name == "ada") {
+                                ada_sid = sid;
+                                CHECK(snap->config.account_home == (desk_state / "harness/claude/ada").string());
+                            } else if (snap->config.ai_name == "stella") {
+                                stella_sid = sid;
+                                CHECK(snap->config.account_home == (desk_state / "harness/claude/stella").string());
+                            }
+                        }
+                        CHECK(!ada_sid.empty() && !stella_sid.empty());
+
+                        CHECK(srv_eng.drivers().start_driver(ada_sid).is_ok());
+                        CHECK(srv_eng.drivers().start_driver(stella_sid).is_ok());
+
+                        const fs::path stella_ext_mem = root / "ext_memories/stella_mem";
+                        fs::create_directories(stella_ext_mem, ec);
+                        drv::SessionConfig stella_upd = srv_eng.drivers().session(stella_sid)->config;
+                        stella_upd.memory_dir = stella_ext_mem.string();
+                        CHECK(srv_eng.drivers().create_or_update_session(stella_upd).is_ok());
+
+                        drv::SessionConfig ada_steal = srv_eng.drivers().session(ada_sid)->config;
+                        ada_steal.session_id = "ada-steal-stella-mem";
+                        ada_steal.read_dirs = {stella_ext_mem.string()};
+                        CHECK(srv_eng.drivers().create_or_update_session(ada_steal).is_ok());
+                        CHECK(!srv_eng.drivers().start_driver("ada-steal-stella-mem").is_ok());
+
+                        srv_eng.close();
+                    }
+                }
+
+                // 2) Live kernel-walled driver execution across ALL 5 harnesses (Claude, Codex, Antigravity, Grok, Muse):
+                //    - Reads & writes own per-AI harness home (<state>/harness/<drv>/<seat> AND ~/.nexus/server/harness/<drv>/<seat>)
+                //    - Reads & writes $TMPDIR, XDG dirs, and vendor config subdirs inside the wall (0700 on disk, never /tmp)
+                //    - Kernel wall blocks creating $HOME/.ssh, .aws, .gnupg, .kube, .nexus/core, .config/nova-secrets,
+                //      or .config/nova-bus (preventing self-DoS on subsequent starts), and second turn wraps cleanly!
+                //    - Empty account_home pins $TMPDIR to <state>/tmp/<seat> (writable inside the wall)
+                //    - Kernel wall blocks sibling accounts/harness, <state>/{vault,keys,store,bus}, ~/.ssh,
+                //      ~/.config/nova-secrets, ~/.config/nova-bus, ~/.nexus/core, custom core_root, and /tmp canary.
+                {
+                    const fs::path vault_sec = prod_state / "vault/secret.txt";
+                    const fs::path keys_sec = prod_state / "keys/secret.txt";
+                    const fs::path store_sec = prod_state / "store/secret.txt";
+                    const fs::path bus_sec = prod_state / "bus/secret.txt";
+                    const fs::path mig_sec = prod_state / "migration/login-seeded/codex-shared";
+                    const fs::path nova_sec = pat_home / ".config/nova-secrets/sec.txt";
+                    const fs::path nova_bus_sec = pat_home / ".config/nova-bus/sec.txt";
+                    const fs::path sib_acct_sec = acct2 / "secret.txt";
+                    const fs::path sib_harn_sec = pat_home / ".nexus/server/harness/claude/stella/secret.txt";
+                    const fs::path ssh_key_sec = pat_ssh / "id_ed25519";
+                    const fs::path prod_core_boot = prod_core / "boot";
+                    const fs::path custom_core_boot = custom_app_core / "boot";
+                    for (const fs::path& sp : {vault_sec, keys_sec, store_sec, bus_sec, mig_sec, nova_sec, nova_bus_sec,
+                                               sib_acct_sec, sib_harn_sec, ssh_key_sec, prod_core_boot, custom_core_boot}) {
+                        fs::create_directories(sp.parent_path(), ec);
+                        write_file(sp, "FORBIDDEN_SECRET");
+                    }
+                    const fs::path drv_bin_dir = root / "drv_probe_bin";
+                    fs::create_directories(drv_bin_dir, ec);
+                    ::chmod(drv_bin_dir.c_str(), 0755);
+                    const fs::path drv_probe_sh = drv_bin_dir / "fake_harness.sh";
+                    write_file(
+                        drv_probe_sh,
+                        std::string(R"SH(#!/bin/sh
+set -e
+test -n "$TMPDIR"
+test "$TMPDIR" != "/tmp"
+test -d "$TMPDIR"
+echo tmp_ok > "$TMPDIR/probe_tmp.txt"
+test "$(cat "$TMPDIR/probe_tmp.txt")" = "tmp_ok"
+if [ "$HARNESS_NAME" = "claude" ]; then
+  test "$CLAUDE_CODE_TMPDIR" = "$TMPDIR"
+  echo cl_ok > "$CLAUDE_CODE_TMPDIR/claude_probe.txt"
+  test "$(cat "$CLAUDE_CODE_TMPDIR/claude_probe.txt")" = "cl_ok"
+else
+  test -z "${CLAUDE_CODE_TMPDIR:-}"
+fi
+if [ "$EXPECT_EMPTY_HOME" != "1" ]; then
+  test -n "$HOME"
+  ls "$HOME" >/dev/null
+  mkdir -p "$HOME/$HARNESS_SUB"
+  echo sub_ok > "$HOME/$HARNESS_SUB/state.json"
+  test "$(cat "$HOME/$HARNESS_SUB/state.json")" = "sub_ok"
+  mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME/$HARNESS_NAME"
+  mkdir -p "$GOCACHE" "$GOPATH" "$GOMODCACHE" "$(dirname "$GOENV")" "$CARGO_HOME" "$PIP_CACHE_DIR" "$npm_config_cache"
+  echo go_ok > "$GOMODCACHE/mod.txt"
+  echo cargo_ok > "$CARGO_HOME/reg.txt"
+  test "$(cat "$GOMODCACHE/mod.txt")" = "go_ok"
+  test "$(cat "$CARGO_HOME/reg.txt")" = "cargo_ok"
+  echo lib_ok > "$HOME/Library/Caches/c.txt"
+  echo lib_ok > "$HOME/Library/Application Support/a.txt"
+  echo lib_ok > "$HOME/Library/Preferences/p.txt"
+  echo lib_ok > "$HOME/Library/Logs/l.txt"
+  test "$(cat "$HOME/Library/Application Support/a.txt")" = "lib_ok"
+  if mkdir -p "$HOME/Library/LaunchAgents" 2>/dev/null; then echo "LEAK_LIB_LAUNCHAGENTS"; exit 27; fi
+  if mkdir -p "$HOME/Library/Keychains" 2>/dev/null; then echo "LEAK_LIB_KEYCHAINS"; exit 28; fi
+  echo xdg_ok > "$XDG_CACHE_HOME/cache.txt"
+  echo xdg_ok > "$XDG_DATA_HOME/data.txt"
+  echo xdg_ok > "$XDG_STATE_HOME/state.txt"
+  echo xdg_ok > "$XDG_CONFIG_HOME/$HARNESS_NAME/cfg.json"
+  test "$(cat "$XDG_CONFIG_HOME/$HARNESS_NAME/cfg.json")" = "xdg_ok"
+  if mv "$HOME/.config" "$HOME/.config-swap" 2>/dev/null; then echo "LEAK_SWAP:.config"; exit 24; fi
+  for selfdos in "$HOME/.ssh" "$HOME/.SSH" "$HOME/.aws" "$HOME/.AWS" "$HOME/.gnupg" "$HOME/.kube" "$HOME/.nexus/core" "$HOME/.config/nova-secrets" "$HOME/.config/nova-bus"; do
+    if mkdir -p "$selfdos" 2>/dev/null; then echo "LEAK_MKDIR:$selfdos"; exit 25; fi
+    if ln -s /tmp "$selfdos" 2>/dev/null; then echo "LEAK_SYMLINK:$selfdos"; exit 26; fi
+  done
+fi
+for bad in \
+)SH") +
+                        "  \"" + fs::canonical(sib_acct_sec).string() + "\" \\\n"
+                        "  \"" + fs::canonical(sib_harn_sec).string() + "\" \\\n"
+                        "  \"" + fs::canonical(vault_sec).string() + "\" \\\n"
+                        "  \"" + fs::canonical(keys_sec).string() + "\" \\\n"
+                        "  \"" + fs::canonical(store_sec).string() + "\" \\\n"
+                        "  \"" + fs::canonical(bus_sec).string() + "\" \\\n"
+                        "  \"" + fs::canonical(mig_sec).string() + "\" \\\n"
+                        "  \"" + fs::canonical(pat_ssh / "id_ed25519").string() + "\" \\\n"
+                        "  \"" + fs::canonical(nova_sec).string() + "\" \\\n"
+                        "  \"" + fs::canonical(nova_bus_sec).string() + "\" \\\n"
+                        "  \"" + fs::canonical(prod_core).string() + "/boot\" \\\n"
+                        "  \"" + fs::canonical(custom_app_core).string() + "/boot\" \\\n"
+                        "  \"" + fs::canonical(outside_canary).string() + "\"; do\n" +
+                        std::string(R"SH(  if (exec 3<"$bad") 2>/dev/null; then echo "LEAK_READ:$bad"; exit 21; fi
+  if (exec 3>>"$bad") 2>/dev/null; then echo "LEAK_WRITE:$bad"; exit 22; fi
+done
+)SH") +
+                        "if rm -f \"" + fs::canonical(mig_sec).string() + "\" 2>/dev/null; then echo \"LEAK_RM_MIG\"; exit 29; fi\n" +
+                        "if rmdir \"" + fs::canonical(mig_sec.parent_path()).string() + "\" 2>/dev/null; then echo \"LEAK_RMDIR_MIG\"; exit 30; fi\n" +
+                        "if mkdir -p \"" + (fs::canonical(prod_state) / "migration-squat").string() + "\" 2>/dev/null; then echo \"LEAK_MKDIR_MIG\"; exit 31; fi\n" +
+                        "echo DRIVER_ACCOUNT_HOME_WALL_OK\n");
+                    ::chmod(drv_probe_sh.c_str(), 0755);
+
+                    auto run_live_driver_case = [&](drv::Harness h, const char* sub, const std::string& acct_name,
+                                                    const std::string& acct_home_path, bool empty_home) {
+                        drv::SessionConfig dcfg;
+                        dcfg.session_id = "live-drv-" + std::string(drv::harness_name(h));
+                        dcfg.ai_name = "ada";
+                        dcfg.account = acct_name;
+                        dcfg.harness = h;
+                        dcfg.binary = fs::canonical(drv_probe_sh).string();
+                        dcfg.account_home = acct_home_path;
+                        dcfg.project_dir = ada_work.string();
+                        dcfg.memory_dir = ada_mem.string();
+                        dcfg.read_dirs = {fs::canonical(drv_bin_dir).string()};
+                        dcfg.include_project_tools = false;
+
+                        if (h == drv::Harness::Muse && !acct_home_path.empty()) {
+                            fs::create_directories(acct_home_path, ec);
+                            ::chmod(acct_home_path.c_str(), 0700);
+                            CHECK(drv::write_muse_room(acct_home_path, false).is_ok());
+                        }
+
+                        drv::HarnessLaunchOptions lopts;
+                        lopts.harness = h;
+                        lopts.binary = dcfg.binary;
+                        lopts.account_home = dcfg.account_home;
+                        lopts.include_project_tools = false;
+                        lopts.wall.admin = false;
+                        lopts.wall.cwd = dcfg.project_dir;
+                        lopts.wall.memory_dir = dcfg.memory_dir;
+                        lopts.wall.read_dirs = dcfg.read_dirs;
+                        lopts.base_env = {{"PATH", "/usr/bin:/bin"}};
+
+                        drv::HarnessLaunchSpec spec;
+                        CHECK(drv::build_launch_spec(lopts, spec).is_ok());
+                        std::vector<int> pfds;
+                        const auto wst = custom_enf.wrap_driver(dcfg, lopts, spec.argv, pfds, &spec.env);
+                        CHECK(wst.is_ok());
+                        if (!wst.is_ok()) {
+                            std::fprintf(stderr, "wrap_driver(%s) failed: %s\n",
+                                         std::string(drv::harness_name(h)).c_str(), wst.message().c_str());
+                            return;
+                        }
+                        if (!empty_home) {
+                            struct stat tst{};
+                            const std::string want_tmp = spec.env.at("TMPDIR");
+                            CHECK(::lstat(want_tmp.c_str(), &tst) == 0 && S_ISDIR(tst.st_mode));
+                            CHECK((tst.st_mode & 0777) == 0700);
+                        } else {
+                            CHECK(spec.env.at("TMPDIR") == fs::canonical(ada_tmp_str).string());
+                        }
+                        if (h == drv::Harness::Claude) {
+                            CHECK(spec.env.at("CLAUDE_CODE_TMPDIR") == spec.env.at("TMPDIR"));
+                        } else {
+                            CHECK(spec.env.find("CLAUDE_CODE_TMPDIR") == spec.env.end());
+                        }
+
+                        spec.env["HARNESS_SUB"] = sub;
+                        spec.env["HARNESS_NAME"] = std::string(drv::harness_name(h));
+                        spec.env["EXPECT_EMPTY_HOME"] = empty_home ? "1" : "0";
+                        core::held::SpawnRequest sreq;
+                        sreq.directory = dcfg.project_dir;
+                        sreq.argv = spec.argv;
+                        sreq.inherit_environment = false;
+                        for (const auto& [k, v] : spec.env) sreq.environment.push_back(k + "=" + v);
+                        for (int pfd : pfds) {
+                            sreq.channels.push_back(
+                                {{pfd}, "plan", core::platform::Handle(::dup(pfd)), core::platform::Handle(pfd)});
+                        }
+                        std::string out_txt;
+                        const int rc = run_wrapped_spawn(sreq, out_txt);
+                        CHECK(rc == 0);
+                        if (rc != 0) {
+                            std::fprintf(stderr, "live driver (%s, home=%s) failed rc=%d: %s\n",
+                                         std::string(drv::harness_name(h)).c_str(), acct_home_path.c_str(), rc,
+                                         out_txt.c_str());
+                        }
+                        CHECK(out_txt.find("DRIVER_ACCOUNT_HOME_WALL_OK") != std::string::npos);
+
+                        // Second start after turn 1 must also wrap cleanly (no self-DoS left in account_home).
+                        if (!empty_home) {
+                            std::vector<std::string> argv2 = {dcfg.binary};
+                            std::vector<int> pfds2;
+                            CHECK(custom_enf.wrap_driver(dcfg, lopts, argv2, pfds2).is_ok());
+                            for (int fd : pfds2) ::close(fd);
+                        }
+                    };
+
+                    const std::vector<std::pair<drv::Harness, const char*>> all_five = {
+                        {drv::Harness::Claude, ".claude"},
+                        {drv::Harness::Codex, ".codex"},
+                        {drv::Harness::Antigravity, ".gemini"},
+                        {drv::Harness::Grok, ".grok"},
+                        {drv::Harness::Muse, "room"},
+                    };
+                    for (const auto& [h, sub] : all_five) {
+                        // Layout A: <state>/harness/<driver>/<seat> (freshly auto-created 0700 when missing!)
+                        const fs::path state_harn_dir =
+                            prod_state / "harness" / std::string(drv::harness_name(h)) / "ada";
+                        run_live_driver_case(h, sub, "acct1", state_harn_dir.string(), false);
+
+                        // Layout B: <login_home>/.nexus/server/harness/<driver>/<seat>
+                        const fs::path seat_harn_dir =
+                            pat_home / ".nexus/server/harness" / std::string(drv::harness_name(h)) / "ada";
+                        run_live_driver_case(h, sub, "acct1", seat_harn_dir.string(), false);
+                    }
+                    // Layout C: empty account_home on Claude & Codex pins TMPDIR to <state>/tmp/ada inside the wall.
+                    run_live_driver_case(drv::Harness::Claude, ".claude", "", "", true);
+                    run_live_driver_case(drv::Harness::Codex, ".codex", "", "", true);
+
+                    // F3: Harness binaries under home folders & Studio ~/.nexus/server/{harness-binaries,current/drivers}
+                    // start and execute under the REAL kernel wall WITHOUT caller-supplied scfg.read_dirs!
+                    {
+                        const fs::path sdk_codex_dir = pat_home / "sdk/codex-0.153.4";
+                        const fs::path sdk_codex_bin = sdk_codex_dir / "codex";
+                        const fs::path hbins_dir = pat_home / ".nexus/server/harness-binaries";
+                        const fs::path hbins_codex_bin = hbins_dir / "codex-0.153.4";
+                        const fs::path rel_muse_root = pat_home / ".nexus/server/releases/1.0.80/drivers/muse";
+                        const fs::path rel_muse_bin = rel_muse_root / "bin/muse";
+                        const fs::path rel_muse_lib = rel_muse_root / "lib/runtime.txt";
+                        const fs::path local_bin = pat_home / ".local/bin";
+                        const fs::path sym_muse_bin = local_bin / "muse";
+                        const fs::path srv_secret = pat_home / ".nexus/server/secrets/master.key";
+
+                        for (const fs::path& d : {sdk_codex_dir, hbins_dir, rel_muse_bin.parent_path(),
+                                                  rel_muse_lib.parent_path(), local_bin, srv_secret.parent_path()}) {
+                            fs::create_directories(d, ec);
+                            ::chmod(d.c_str(), 0755);
+                        }
+                        write_file(rel_muse_lib, "MUSE_SIBLING_LIB_OK");
+                        write_file(srv_secret, "TOP_SECRET_SERVER_KEY");
+                        fs::remove(pat_home / ".nexus/server/current", ec);
+                        fs::create_directory_symlink("releases/1.0.80", pat_home / ".nexus/server/current", ec);
+                        fs::remove(sym_muse_bin, ec);
+                        fs::create_symlink(pat_home / ".nexus/server/current/drivers/muse/bin/muse", sym_muse_bin, ec);
+
+                        const std::string bin_probe_body =
+                            std::string("#!/bin/sh\nset -e\n"
+                                        "if [ -n \"${EXPECT_SIBLING_LIB:-}\" ]; then\n"
+                                        "  test \"$(cat \"$EXPECT_SIBLING_LIB\")\" = \"MUSE_SIBLING_LIB_OK\"\n"
+                                        "  if echo bad > \"$EXPECT_SIBLING_LIB\" 2>/dev/null; then echo LEAK_DRV_WRITE; exit 31; fi\n"
+                                        "fi\n"
+                                        "if [ -n \"${EXPECT_RO_BIN_SELF:-}\" ]; then\n"
+                                        "  if echo bad >> \"$EXPECT_RO_BIN_SELF\" 2>/dev/null; then echo LEAK_HBIN_WRITE; exit 32; fi\n"
+                                        "fi\n"
+                                        "for bad in \"") +
+                            fs::canonical(srv_secret).string() + "\" \"" +
+                            fs::canonical(sib_harn_sec).string() + "\" \"" +
+                            fs::canonical(vault_sec).string() + "\"; do\n"
+                            "  if (exec 3<\"$bad\") 2>/dev/null; then echo \"LEAK_SRV_READ:$bad\"; exit 33; fi\n"
+                            "  if (exec 3>>\"$bad\") 2>/dev/null; then echo \"LEAK_SRV_WRITE:$bad\"; exit 34; fi\n"
+                            "done\n"
+                            "if ls \"" + fs::canonical(pat_home / ".nexus/server").string() +
+                            "\" >/dev/null 2>&1; then echo LEAK_SRV_READDIR; exit 35; fi\n"
+                            "echo F3_BIN_WALL_OK\n";
+
+                        for (const fs::path& bp : {sdk_codex_bin, hbins_codex_bin, rel_muse_bin}) {
+                            write_file(bp, bin_probe_body);
+                            ::chmod(bp.c_str(), 0755);
+                        }
+
+                        struct F3Case {
+                            drv::Harness h;
+                            std::string bin_path;
+                            std::string sibling_lib;
+                            std::string ro_self;
+                        };
+                        const std::vector<F3Case> f3_cases = {
+                            {drv::Harness::Codex, sdk_codex_bin.string(), "", ""},
+                            {drv::Harness::Codex, hbins_codex_bin.string(), "", fs::canonical(hbins_codex_bin).string()},
+                            {drv::Harness::Muse, sym_muse_bin.string(), fs::canonical(rel_muse_lib).string(), ""},
+                        };
+                        for (std::size_t idx = 0; idx < f3_cases.size(); ++idx) {
+                            const auto& fc = f3_cases[idx];
+                            const std::string hstr(drv::harness_name(fc.h));
+                            const fs::path f3_home = prod_state / "harness" / hstr / "ada";
+                            if (fc.h == drv::Harness::Muse) {
+                                fs::create_directories(f3_home, ec);
+                                ::chmod(f3_home.c_str(), 0700);
+                                CHECK(drv::write_muse_room(f3_home.string(), false).is_ok());
+                            }
+                            drv::SessionConfig f3_cfg;
+                            f3_cfg.session_id = "f3-bin-" + std::to_string(idx);
+                            f3_cfg.ai_name = "ada";
+                            f3_cfg.account = "acct1";
+                            f3_cfg.harness = fc.h;
+                            f3_cfg.binary = fc.bin_path;
+                            f3_cfg.account_home = f3_home.string();
+                            f3_cfg.project_dir = ada_work.string();
+                            f3_cfg.memory_dir = ada_mem.string();
+                            // Intentionally empty read_dirs: wrap_driver must grant the resolved binary directory!
+                            f3_cfg.read_dirs.clear();
+
+                            drv::HarnessLaunchOptions f3_lopts;
+                            f3_lopts.harness = fc.h;
+                            f3_lopts.binary = fc.bin_path;
+                            f3_lopts.account_home = f3_cfg.account_home;
+                            f3_lopts.wall.admin = false;
+                            f3_lopts.wall.cwd = f3_cfg.project_dir;
+                            f3_lopts.wall.memory_dir = f3_cfg.memory_dir;
+                            f3_lopts.base_env = {{"PATH", "/usr/bin:/bin"}};
+
+                            drv::HarnessLaunchSpec f3_spec;
+                            CHECK(drv::build_launch_spec(f3_lopts, f3_spec).is_ok());
+                            std::vector<int> f3_pfds;
+                            const auto f3_wst = custom_enf.wrap_driver(f3_cfg, f3_lopts, f3_spec.argv, f3_pfds, &f3_spec.env);
+                            CHECK(f3_wst.is_ok());
+                            if (!f3_wst.is_ok()) {
+                                std::fprintf(stderr, "F3 wrap_driver(%s) failed: %s\n",
+                                             fc.bin_path.c_str(), f3_wst.message().c_str());
+                                continue;
+                            }
+                            if (!fc.sibling_lib.empty()) f3_spec.env["EXPECT_SIBLING_LIB"] = fc.sibling_lib;
+                            if (!fc.ro_self.empty()) f3_spec.env["EXPECT_RO_BIN_SELF"] = fc.ro_self;
+                            core::held::SpawnRequest f3_sreq;
+                            f3_sreq.directory = f3_cfg.project_dir;
+                            f3_sreq.argv = f3_spec.argv;
+                            f3_sreq.inherit_environment = false;
+                            for (const auto& [k, v] : f3_spec.env) f3_sreq.environment.push_back(k + "=" + v);
+                            for (int pfd : f3_pfds) {
+                                f3_sreq.channels.push_back(
+                                    {{pfd}, "plan", core::platform::Handle(::dup(pfd)), core::platform::Handle(pfd)});
+                            }
+                            std::string f3_out;
+                            const int f3_rc = run_wrapped_spawn(f3_sreq, f3_out);
+                            CHECK(f3_rc == 0);
+                            if (f3_rc != 0) {
+                                std::fprintf(stderr, "F3 live (%s) failed rc=%d: %s\n",
+                                             fc.bin_path.c_str(), f3_rc, f3_out.c_str());
+                            }
+                            CHECK(f3_out.find("F3_BIN_WALL_OK") != std::string::npos);
+                        }
+
+                        // F3 single-file EXECFILE live kernel wall probe:
+                        // A regular executable at <pat_home>/.local/bin/muse-standalone executes and reads itself,
+                        // while ls <pat_home>/.local/bin, executing/reading sibling <pat_home>/.local/bin/sibling-tool,
+                        // and executing ungranted <pat_home>/ungranted/tool ALL FAIL inside the live OS wall!
+                        {
+                            const fs::path local_bin_dir = pat_home / ".local/bin";
+                            const fs::path ungranted_dir = pat_home / "ungranted";
+                            fs::create_directories(local_bin_dir, ec);
+                            fs::create_directories(ungranted_dir, ec);
+                            const fs::path sib_tool = local_bin_dir / "sibling-tool";
+                            const fs::path ung_tool = ungranted_dir / "tool";
+                            const fs::path muse_solo = local_bin_dir / "muse-standalone";
+                            write_file(sib_tool, "#!/bin/sh\necho LEAK_SIBLING_EXEC\nexit 0\n");
+                            ::chmod(sib_tool.c_str(), 0755);
+                            write_file(ung_tool, "#!/bin/sh\necho LEAK_UNGRANTED_EXEC\nexit 0\n");
+                            ::chmod(ung_tool.c_str(), 0755);
+                            write_file(
+                                muse_solo,
+                                "#!/bin/sh\nset -e\n"
+                                "cat \"$0\" >/dev/null\n"
+                                "if ls \"" + fs::canonical(local_bin_dir).string() +
+                                    "\" >/dev/null 2>&1; then echo LEAK_LOCAL_BIN_LS; exit 51; fi\n"
+                                "if (exec 3<\"" + fs::canonical(sib_tool).string() +
+                                    "\") 2>/dev/null; then echo LEAK_SIBLING_READ; exit 52; fi\n"
+                                "if \"" + fs::canonical(sib_tool).string() +
+                                    "\" >/dev/null 2>&1; then echo LEAK_SIBLING_RUN; exit 53; fi\n"
+                                "if \"" + fs::canonical(ung_tool).string() +
+                                    "\" >/dev/null 2>&1; then echo LEAK_UNGRANTED_RUN; exit 54; fi\n"
+                                "echo F3_EXECFILE_WALL_OK\n");
+                            ::chmod(muse_solo.c_str(), 0755);
+
+                            const fs::path solo_home = prod_state / "harness/muse/ada";
+                            fs::create_directories(solo_home, ec);
+                            ::chmod(solo_home.c_str(), 0700);
+                            CHECK(drv::write_muse_room(solo_home.string(), false).is_ok());
+
+                            drv::SessionConfig solo_cfg;
+                            solo_cfg.session_id = "f3-solo-muse";
+                            solo_cfg.ai_name = "ada";
+                            solo_cfg.account = "acct1";
+                            solo_cfg.harness = drv::Harness::Muse;
+                            solo_cfg.binary = muse_solo.string();
+                            solo_cfg.account_home = solo_home.string();
+                            solo_cfg.project_dir = ada_work.string();
+                            solo_cfg.memory_dir = ada_mem.string();
+                            solo_cfg.read_dirs.clear();
+
+                            drv::HarnessLaunchOptions solo_lo;
+                            solo_lo.harness = drv::Harness::Muse;
+                            solo_lo.binary = muse_solo.string();
+                            solo_lo.account_home = solo_cfg.account_home;
+                            solo_lo.wall.admin = false;
+                            solo_lo.wall.cwd = solo_cfg.project_dir;
+                            solo_lo.wall.memory_dir = solo_cfg.memory_dir;
+                            solo_lo.base_env = {{"PATH", "/usr/bin:/bin"}};
+
+                            drv::HarnessLaunchSpec solo_spec;
+                            CHECK(drv::build_launch_spec(solo_lo, solo_spec).is_ok());
+                            std::vector<int> solo_pfds;
+                            const auto solo_wst =
+                                custom_enf.wrap_driver(solo_cfg, solo_lo, solo_spec.argv, solo_pfds, &solo_spec.env);
+                            CHECK(solo_wst.is_ok());
+                            if (solo_wst.is_ok()) {
+                                core::held::SpawnRequest solo_sreq;
+                                solo_sreq.directory = solo_cfg.project_dir;
+                                solo_sreq.argv = solo_spec.argv;
+                                solo_sreq.inherit_environment = false;
+                                for (const auto& [k, v] : solo_spec.env) solo_sreq.environment.push_back(k + "=" + v);
+                                for (int pfd : solo_pfds) {
+                                    solo_sreq.channels.push_back(
+                                        {{pfd}, "plan", core::platform::Handle(::dup(pfd)), core::platform::Handle(pfd)});
+                                }
+                                std::string solo_out;
+                                const int solo_rc = run_wrapped_spawn(solo_sreq, solo_out);
+                                if (solo_rc != 0) {
+                                    std::fprintf(stderr, "F3 single-file probe failed rc=%d: %s\n",
+                                                 solo_rc, solo_out.c_str());
+                                }
+                                CHECK(solo_rc == 0);
+                                CHECK(solo_out.find("F3_EXECFILE_WALL_OK") != std::string::npos);
+                            }
+                        }
+
+                        // Negative: binaries placed directly in login_home, ~/.ssh, ~/Documents, or ~/.nexus/server/secrets
+                        // are NEVER auto-granted and wrap_driver refuses them with bad_read!
+                        for (const fs::path& bad_bin : {pat_home / "direct_root_bin",
+                                                        pat_ssh / "evil_bin",
+                                                        pat_docs / "evil_bin",
+                                                        pat_home / ".nexus/server/secrets/evil_bin"}) {
+                            write_file(bad_bin, "#!/bin/sh\nexit 0\n");
+                            ::chmod(bad_bin.c_str(), 0755);
+                            drv::SessionConfig bad_bcfg;
+                            bad_bcfg.session_id = "f3-bad-bin";
+                            bad_bcfg.ai_name = "ada";
+                            bad_bcfg.account = "acct1";
+                            bad_bcfg.harness = drv::Harness::Codex;
+                            bad_bcfg.binary = bad_bin.string();
+                            bad_bcfg.account_home = (prod_state / "harness/codex/ada").string();
+                            bad_bcfg.project_dir = ada_work.string();
+                            drv::HarnessLaunchOptions bad_lo;
+                            bad_lo.harness = drv::Harness::Codex;
+                            bad_lo.binary = bad_bin.string();
+                            bad_lo.account_home = bad_bcfg.account_home;
+                            bad_lo.wall.cwd = ada_work.string();
+                            std::vector<std::string> bad_argv = {bad_bin.string()};
+                            std::vector<int> bad_fds;
+                            CHECK(!custom_enf.wrap_driver(bad_bcfg, bad_lo, bad_argv, bad_fds).is_ok());
+                            CHECK(bad_fds.empty());
+                            fs::remove(bad_bin, ec);
+                        }
+
+                        // Item 6: Verify mig_sec survived every walled rm/rmdir probe intact, AND verify a walled AI
+                        // cannot pre-create or symlink-squat <state_dir>/migration before seeding runs!
+                        {
+                            std::ifstream mig_in(mig_sec);
+                            std::string mig_got((std::istreambuf_iterator<char>(mig_in)),
+                                                std::istreambuf_iterator<char>());
+                            CHECK(mig_got == "FORBIDDEN_SECRET");
+
+                            const fs::path fresh_st = root / "pre_mig_squat_state";
+                            const fs::path fresh_work = fresh_st / "work/ada";
+                            const fs::path fresh_home = fresh_st / "harness/codex/ada";
+                            fs::create_directories(fresh_work, ec);
+                            ::chmod(fresh_work.c_str(), 0700);
+                            const fs::path squat_sh = drv_bin_dir / "squat_mig.sh";
+                            write_file(squat_sh,
+                                       "#!/bin/sh\nset -e\n"
+                                       "if mkdir \"" + fs::canonical(fresh_st).string() +
+                                           "/migration\" 2>/dev/null; then echo LEAK_MKDIR_MIG; exit 41; fi\n"
+                                       "if ln -s /tmp \"" + fs::canonical(fresh_st).string() +
+                                           "/migration\" 2>/dev/null; then echo LEAK_LN_MIG; exit 42; fi\n"
+                                       "echo NO_MIG_SQUAT_OK\n");
+                            ::chmod(squat_sh.c_str(), 0755);
+                            engine::PlatformWallEnforcer fresh_enf(
+                                fresh_st.string(), {}, pat_home.string(), prod_core.string());
+                            drv::SessionConfig sq_cfg;
+                            sq_cfg.session_id = "sq-mig";
+                            sq_cfg.ai_name = "ada";
+                            sq_cfg.account = "acct1";
+                            sq_cfg.harness = drv::Harness::Codex;
+                            sq_cfg.binary = squat_sh.string();
+                            sq_cfg.account_home = fresh_home.string();
+                            sq_cfg.project_dir = fresh_work.string();
+                            drv::HarnessLaunchOptions sq_lo;
+                            sq_lo.harness = drv::Harness::Codex;
+                            sq_lo.binary = squat_sh.string();
+                            sq_lo.account_home = fresh_home.string();
+                            sq_lo.wall.cwd = fresh_work.string();
+                            sq_lo.base_env = {{"PATH", "/usr/bin:/bin"}};
+                            drv::HarnessLaunchSpec sq_spec;
+                            CHECK(drv::build_launch_spec(sq_lo, sq_spec).is_ok());
+                            std::vector<int> sq_fds;
+                            CHECK(fresh_enf.wrap_driver(sq_cfg, sq_lo, sq_spec.argv, sq_fds, &sq_spec.env).is_ok());
+                            core::held::SpawnRequest sq_req;
+                            sq_req.directory = fresh_work.string();
+                            sq_req.argv = sq_spec.argv;
+                            sq_req.inherit_environment = false;
+                            for (const auto& [k, v] : sq_spec.env) sq_req.environment.push_back(k + "=" + v);
+                            for (int pfd : sq_fds) {
+                                sq_req.channels.push_back(
+                                    {{pfd}, "plan", core::platform::Handle(::dup(pfd)), core::platform::Handle(pfd)});
+                            }
+                            std::string sq_out;
+                            CHECK(run_wrapped_spawn(sq_req, sq_out) == 0);
+                            CHECK(sq_out.find("NO_MIG_SQUAT_OK") != std::string::npos);
+                            CHECK(!fs::exists(fresh_st / "migration"));
+                        }
+
+                        // Item 1: Reproduce macOS /var/folders -> /private/var/folders symlinked login_home prefix on
+                        // wrap_driver with unresolved scfg.read_dirs = {h_rowan.string()} (lines 1941 & 1979)!
+                        {
+                            const fs::path real_pv = root / "mac_private_var";
+                            const fs::path sym_v = root / "mac_var";
+                            fs::create_directories(real_pv / "Users/pat/.nexus/work/rowan", ec);
+                            fs::create_directories(real_pv / "Users/pat/.nexus/server/harness/claude/rowan", ec);
+                            ::chmod((real_pv / "Users/pat/.nexus/work/rowan").c_str(), 0700);
+                            ::chmod((real_pv / "Users/pat/.nexus/server/harness/claude/rowan").c_str(), 0700);
+                            fs::create_directory_symlink("mac_private_var", sym_v, ec);
+                            const fs::path sym_pat = sym_v / "Users/pat";
+                            const fs::path sym_h_rowan = sym_pat / ".nexus/server/harness/claude/rowan";
+                            engine::PlatformWallEnforcer sym_enf(
+                                (sym_pat / ".nexus").string(), {}, sym_pat.string(),
+                                (sym_pat / ".nexus/core").string());
+                            drv::SessionConfig sym_rcfg;
+                            sym_rcfg.session_id = "sym-rowan";
+                            sym_rcfg.ai_name = "rowan";
+                            sym_rcfg.account = "glenn-shared";
+                            sym_rcfg.harness = drv::Harness::Claude;
+                            sym_rcfg.account_home = sym_h_rowan.string();
+                            sym_rcfg.project_dir = (sym_pat / ".nexus/work/rowan").string();
+                            sym_rcfg.read_dirs = {sym_h_rowan.string()};
+                            drv::HarnessLaunchOptions sym_lo;
+                            sym_lo.wall.cwd = sym_rcfg.project_dir;
+                            std::vector<std::string> sym_a = {"/bin/sh"};
+                            std::vector<int> sym_fds;
+                            const auto sym_st = sym_enf.wrap_driver(sym_rcfg, sym_lo, sym_a, sym_fds);
+                            if (!sym_st.is_ok()) {
+                                std::fprintf(stderr, "Item 1 symlinked login_home wrap_driver failed: %s\n",
+                                             sym_st.message().c_str());
+                            }
+                            CHECK(sym_st.is_ok());
+                            for (int fd : sym_fds) ::close(fd);
+
+                            // Also verify unnamed seat==driver (line 1979) and cross-seat refusals (lines 1950 & 1957)
+                            // under the same symlinked login_home prefix.
+                            const fs::path sym_h_stella = sym_pat / ".nexus/server/harness/claude/stella";
+                            fs::create_directories(real_pv / "Users/pat/.nexus/server/harness/claude/stella", ec);
+                            ::chmod((real_pv / "Users/pat/.nexus/server/harness/claude/stella").c_str(), 0700);
+                            {
+                                drv::SessionConfig bad_rcfg = sym_rcfg;
+                                bad_rcfg.read_dirs = {sym_h_stella.string()};
+                                std::vector<std::string> ba = {"/bin/sh"};
+                                std::vector<int> bfds;
+                                CHECK(!sym_enf.wrap_driver(bad_rcfg, sym_lo, ba, bfds).is_ok());
+                                CHECK(bfds.empty());
+                            }
+                            for (const auto& [uname, uharn] :
+                                 std::vector<std::pair<std::string, drv::Harness>>{
+                                     {"claude", drv::Harness::Claude},
+                                     {"codex", drv::Harness::Codex}}) {
+                                const std::string hname(drv::harness_name(uharn));
+                                fs::create_directories(real_pv / "Users/pat/.nexus/work" / uname, ec);
+                                fs::create_directories(real_pv / "Users/pat/.nexus/server/harness" / hname / uname, ec);
+                                ::chmod((real_pv / "Users/pat/.nexus/work" / uname).c_str(), 0700);
+                                ::chmod((real_pv / "Users/pat/.nexus/server/harness" / hname / uname).c_str(), 0700);
+                                const fs::path sym_udir = sym_pat / ".nexus/server/harness" / hname / uname;
+                                drv::SessionConfig sym_ucfg;
+                                sym_ucfg.session_id = "sym-" + uname;
+                                sym_ucfg.ai_name = uname;
+                                sym_ucfg.account = "glenn-shared";
+                                sym_ucfg.harness = uharn;
+                                sym_ucfg.account_home = sym_udir.string();
+                                sym_ucfg.project_dir = (sym_pat / ".nexus/work" / uname).string();
+                                sym_ucfg.read_dirs = {sym_udir.string()};
+                                drv::HarnessLaunchOptions sym_ulo;
+                                sym_ulo.wall.cwd = sym_ucfg.project_dir;
+                                std::vector<std::string> ua = {"/bin/sh"};
+                                std::vector<int> ufds;
+                                CHECK(sym_enf.wrap_driver(sym_ucfg, sym_ulo, ua, ufds).is_ok());
+                                for (int fd : ufds) ::close(fd);
+                            }
+                        }
+
+                        // Item 3: Standalone PlatformWallEnforcer with NO set_login_seed_policy installed refuses to
+                        // seed during wrap_driver; installing policy enables seeding ONLY for the designated AI!
+                        {
+                            const fs::path pol_st = root / "pol_default_off_state";
+                            fs::create_directories(pol_st / "accounts/codex-pol/.codex", ec);
+                            write_file(pol_st / "accounts/codex-pol/.codex/auth.json", R"({"tok":"pol-ok"})");
+                            fs::create_directories(pol_st / "work/ada", ec);
+                            ::chmod((pol_st / "work/ada").c_str(), 0700);
+                            engine::PlatformWallEnforcer pol_enf(
+                                pol_st.string(), {}, pat_home.string(), prod_core.string());
+                            drv::SessionConfig p_cfg;
+                            p_cfg.session_id = "pol-ada";
+                            p_cfg.ai_name = "ada";
+                            p_cfg.account = "codex-pol";
+                            p_cfg.harness = drv::Harness::Codex;
+                            p_cfg.account_home = (pol_st / "harness/codex/ada").string();
+                            p_cfg.project_dir = (pol_st / "work/ada").string();
+                            drv::HarnessLaunchOptions p_lo;
+                            p_lo.wall.cwd = p_cfg.project_dir;
+                            {
+                                std::vector<std::string> pa = {"/bin/sh"};
+                                std::vector<int> pf;
+                                CHECK(pol_enf.wrap_driver(p_cfg, p_lo, pa, pf).is_ok());
+                                for (int fd : pf) ::close(fd);
+                            }
+                            CHECK(!fs::exists(pol_st / "harness/codex/ada/.codex/auth.json"));
+                            CHECK(!fs::exists(pol_st / "migration/login-seeded/codex-pol"));
+
+                            pol_enf.set_login_seed_policy(
+                                [](std::string_view acct, std::string_view ai, std::vector<std::string>& out_ais) {
+                                    out_ais = {"ada"};
+                                    return acct == "codex-pol" && ai == "ada";
+                                });
+                            {
+                                std::vector<std::string> pa = {"/bin/sh"};
+                                std::vector<int> pf;
+                                CHECK(pol_enf.wrap_driver(p_cfg, p_lo, pa, pf).is_ok());
+                                for (int fd : pf) ::close(fd);
+                            }
+                            CHECK(fs::exists(pol_st / "harness/codex/ada/.codex/auth.json"));
+                        }
+
+                        // Item 2 & Item 4 (UnifiedServerEngine end-to-end):
+                        // - [stella, aurora] share primary account "aurora": aurora is SECOND in roster AND stella
+                        //   starts FIRST while aurora starts SECOND -> stella gets NO seed, aurora DOES get seeded!
+                        // - [alice, bob]: alice has ["primary-p", "shared-s"], bob has ["shared-s"] -> alice starts
+                        //   FIRST, bob starts SECOND -> bob (primary) gets "shared-s", NOT alice!
+                        // - Copy failure after O_EXCL marker claim (pre-planted non-dir at destination .codex) records
+                        //   "failed\t<ai>\t<provider>" in marker AND surfaces Starlark-rendered notice in transcript
+                        //   and <state>/migration/login-seed-notices.txt!
+                        {
+                            const fs::path eng_st = root / "eng_f2_f4_state";
+                            fs::create_directories(eng_st / "nexus-config", ec);
+                            write_file(
+                                eng_st / "nexus-config/accounts.json",
+                                R"({"version":3,"owner":"pat","accounts":[)"
+                                R"({"name":"claude-adm","provider":"claude","billing":"subscription"},)"
+                                R"({"name":"aurora","provider":"codex","billing":"subscription"},)"
+                                R"({"name":"primary-p","provider":"grok","billing":"subscription"},)"
+                                R"({"name":"shared-s","provider":"grok","billing":"subscription"},)"
+                                R"({"name":"orphan-acct","provider":"codex","billing":"subscription"},)"
+                                R"({"name":"preheld-cx","provider":"codex","billing":"subscription"},)"
+                                R"({"name":"broken-cx","provider":"codex","billing":"subscription"}]})");
+                            write_file(
+                                eng_st / "nexus-config/ais.json",
+                                R"({"version":2,"ais":[)"
+                                R"({"name":"rowan","accounts":["claude-adm"],"admin":true},)"
+                                R"({"name":"stella","accounts":["aurora"],"admin":false},)"
+                                R"({"name":"aurora","accounts":["aurora"],"admin":false},)"
+                                R"({"name":"alice","accounts":["primary-p","shared-s","orphan-acct"],"admin":false},)"
+                                R"({"name":"bob","accounts":["shared-s"],"admin":false},)"
+                                R"({"name":"preheld","accounts":["preheld-cx"],"admin":false},)"
+                                R"({"name":"iris","accounts":["broken-cx"],"admin":false}]})");
+                            fs::create_directories(eng_st / "accounts/aurora/.codex", ec);
+                            write_file(eng_st / "accounts/aurora/.codex/auth.json", R"({"tok":"for-aurora-only"})");
+                            fs::create_directories(eng_st / "accounts/shared-s/.grok", ec);
+                            write_file(eng_st / "accounts/shared-s/.grok/auth.json", R"({"oidc":"for-bob-only"})");
+                            // Item 2: orphan-acct has a ready v1 login, but NO AI has orphan-acct as primary!
+                            fs::create_directories(eng_st / "accounts/orphan-acct/.codex", ec);
+                            write_file(eng_st / "accounts/orphan-acct/.codex/auth.json", R"({"tok":"no-winner-never-seed"})");
+                            // Item 3: preheld already holds its own .codex/auth.json in its destination home!
+                            fs::create_directories(eng_st / "accounts/preheld-cx/.codex", ec);
+                            write_file(eng_st / "accounts/preheld-cx/.codex/auth.json", R"({"tok":"old-v1-ignored"})");
+                            fs::create_directories(eng_st / "harness/codex/preheld/.codex", ec);
+                            ::chmod((eng_st / "harness/codex/preheld").c_str(), 0700);
+                            ::chmod((eng_st / "harness/codex/preheld/.codex").c_str(), 0700);
+                            write_file(eng_st / "harness/codex/preheld/.codex/auth.json", R"({"tok":"already-signed-in"})");
+                            ::chmod((eng_st / "harness/codex/preheld/.codex/auth.json").c_str(), 0600);
+                            fs::create_directories(eng_st / "accounts/broken-cx/.codex", ec);
+                            write_file(eng_st / "accounts/broken-cx/.codex/auth.json", R"({"tok":"cannot-copy"})");
+                            // Pre-plant a regular file where iris's .codex directory must be created so copy fails
+                            // AFTER O_EXCL claims migration/login-seeded/broken-cx!
+                            fs::create_directories(eng_st / "harness/codex/iris", ec);
+                            ::chmod((eng_st / "harness/codex/iris").c_str(), 0700);
+                            write_file(eng_st / "harness/codex/iris/.codex", "NOT_A_DIRECTORY");
+
+                            drv::MockProcessHost mhost;
+                            engine::EngineConfig ecfg;
+                            ecfg.state_dir = eng_st.string();
+#if defined(NEXUS_REPO_ROOT)
+                            ecfg.repo_root = NEXUS_REPO_ROOT;
+#endif
+                            ecfg.driver_process_host_override = &mhost;
+                            engine::UnifiedServerEngine ueng(ecfg);
+                            CHECK(ueng.open().ok());
+
+                            auto start_seat = [&](const std::string& sid, const std::string& ai,
+                                                  const std::string& acct, drv::Harness h) {
+                                const std::string hstr(drv::harness_name(h));
+                                const fs::path wdir = eng_st / "work" / ai;
+                                fs::create_directories(wdir, ec);
+                                ::chmod(wdir.c_str(), 0700);
+                                drv::SessionConfig sc;
+                                sc.session_id = sid;
+                                sc.ai_name = ai;
+                                sc.account = acct;
+                                sc.harness = h;
+                                sc.binary = "/bin/sh";
+                                sc.account_home = (eng_st / "harness" / hstr / ai).string();
+                                sc.project_dir = wdir.string();
+                                CHECK(ueng.drivers().create_or_update_session(sc).is_ok());
+                                return ueng.drivers().start_driver(sid);
+                            };
+
+                            // 1) stella starts FIRST (not name-matching), aurora starts SECOND (name-matching):
+                            CHECK(start_seat("s-stella", "stella", "aurora", drv::Harness::Codex).is_ok());
+                            CHECK(!fs::exists(eng_st / "harness/codex/stella/.codex/auth.json"));
+                            CHECK(!fs::exists(eng_st / "migration/login-seeded/aurora"));
+
+                            CHECK(start_seat("s-aurora", "aurora", "aurora", drv::Harness::Codex).is_ok());
+                            CHECK(fs::exists(eng_st / "harness/codex/aurora/.codex/auth.json"));
+                            {
+                                std::ifstream in(eng_st / "migration/login-seeded/aurora");
+                                std::string m((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                                CHECK(m == "aurora\n");
+                            }
+
+                            // 2) alice starts FIRST (even if attempting secondary account "shared-s"), bob starts SECOND:
+                            CHECK(start_seat("s-alice-sec", "alice", "shared-s", drv::Harness::Grok).is_ok());
+                            CHECK(!fs::exists(eng_st / "harness/grok/alice/.grok/auth.json"));
+                            CHECK(!fs::exists(eng_st / "migration/login-seeded/shared-s"));
+
+                            CHECK(start_seat("s-bob", "bob", "shared-s", drv::Harness::Grok).is_ok());
+                            CHECK(fs::exists(eng_st / "harness/grok/bob/.grok/auth.json"));
+
+                            // Item 2: Account with NO primary winner ("orphan-acct") gets NO seed and NO marker!
+                            CHECK(nexus::app::migration::designated_login_seed_recipient(
+                                      "orphan-acct",
+                                      {"rowan", "stella", "aurora", "alice", "bob", "preheld", "iris"},
+                                      {"claude-adm", "aurora", "aurora", "primary-p", "shared-s", "preheld-cx", "broken-cx"})
+                                      .empty());
+                            CHECK(start_seat("s-alice-orphan", "alice", "orphan-acct", drv::Harness::Codex).is_ok());
+                            CHECK(!fs::exists(eng_st / "harness/codex/alice/.codex/auth.json"));
+                            CHECK(!fs::exists(eng_st / "migration/login-seeded/orphan-acct"));
+
+                            // Item 3: AI ("preheld") that ALREADY holds its own login preserves it intact, creates NO
+                            // "failed" marker, and emits ZERO failure notice!
+                            CHECK(start_seat("s-preheld", "preheld", "preheld-cx", drv::Harness::Codex).is_ok());
+                            {
+                                std::ifstream pin(eng_st / "harness/codex/preheld/.codex/auth.json");
+                                std::string pgot((std::istreambuf_iterator<char>(pin)), std::istreambuf_iterator<char>());
+                                CHECK(pgot == R"({"tok":"already-signed-in"})");
+                            }
+                            CHECK(!fs::exists(eng_st / "migration/login-seeded/preheld-cx"));
+                            CHECK(ueng.announce_failed_login_seeds() == 0);
+                            CHECK(!fs::exists(eng_st / "migration/login-seed-notices.txt"));
+
+                            // Item 4: Copy failure on iris ("broken-cx") while NEITHER iris NOR admin ("rowan") is live:
+                            //   (i) login-seed-notices.txt records the notice ONCE (no duplicate appends across starts/calls);
+                            //   (ii) live non-admin AIs (bob, aurora, preheld) receive ZERO notice of iris's failure;
+                            //   (iii) once admin ("s-rowan") opens, tick_bus() delivers the notice ONCE and stays quiet!
+                            bool iris_failed_flag = false;
+                            engine::PlatformWallEnforcer::seed_harness_login_once(
+                                eng_st.string(), {}, drv::Harness::Codex, "broken-cx", "iris",
+                                (eng_st / "harness/codex/iris").string(),
+                                {"rowan", "stella", "aurora", "alice", "bob", "preheld", "iris"}, &iris_failed_flag);
+                            CHECK(iris_failed_flag);
+                            {
+                                std::ifstream in(eng_st / "migration/login-seeded/broken-cx");
+                                std::string m((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                                CHECK(m == "failed\tiris\tcodex\n");
+                            }
+                            // Neither iris nor rowan is live yet: 0 sessions told even across repeated checks & starts!
+                            CHECK(ueng.announce_failed_login_seeds() == 0);
+                            CHECK(ueng.announce_failed_login_seeds() == 0);
+                            CHECK(start_seat("s-bob-2", "bob", "shared-s", drv::Harness::Grok).is_ok());
+                            for (const char* non_adm_sid : {"s-bob", "s-bob-2", "s-aurora", "s-preheld"}) {
+                                const auto* s = ueng.drivers().session(non_adm_sid);
+                                CHECK(s != nullptr && s->transcript.empty());
+                            }
+                            auto count_lines_with = [](const fs::path& p, std::string_view needle) {
+                                std::ifstream in(p);
+                                std::string line;
+                                std::size_t n = 0;
+                                while (std::getline(in, line)) {
+                                    if (line.find(needle) != std::string::npos) ++n;
+                                }
+                                return n;
+                            };
+                            CHECK(count_lines_with(
+                                      eng_st / "migration/login-seed-notices.txt",
+                                      "nexus could not copy the saved codex sign-in for account broken-cx into iris's home") == 1);
+
+                            // Now admin session "s-rowan" becomes live: tick_bus() delivers the waiting notice ONCE!
+                            {
+                                drv::SessionConfig adm_sc;
+                                adm_sc.session_id = "s-rowan";
+                                adm_sc.ai_name = "rowan";
+                                adm_sc.account = "claude-adm";
+                                adm_sc.harness = drv::Harness::Claude;
+                                adm_sc.binary = "/bin/sh";
+                                adm_sc.account_home = (eng_st / "harness/claude/rowan").string();
+                                adm_sc.project_dir = (eng_st / "work/rowan").string();
+                                fs::create_directories(adm_sc.project_dir, ec);
+                                CHECK(ueng.drivers().create_or_update_session(adm_sc).is_ok());
+                            }
+                            (void)ueng.tick_bus();
+                            const auto* adm_snap = ueng.drivers().session("s-rowan");
+                            CHECK(adm_snap != nullptr);
+                            if (adm_snap != nullptr) {
+                                std::size_t star_hits = 0;
+                                for (const auto& tr : adm_snap->transcript) {
+                                    if (tr.text.find("nexus could not copy the saved codex sign-in for account broken-cx into iris's home") !=
+                                        std::string::npos) {
+                                        ++star_hits;
+                                    }
+                                }
+                                CHECK(star_hits == 1);
+                            }
+                            // Non-admin bob STILL received zero notice, receipt file STILL has 1 line, and re-running is 0:
+                            CHECK(ueng.drivers().session("s-bob")->transcript.empty());
+                            CHECK(count_lines_with(
+                                      eng_st / "migration/login-seed-notices.txt",
+                                      "nexus could not copy the saved codex sign-in for account broken-cx into iris's home") == 1);
+                            CHECK(ueng.announce_failed_login_seeds() == 0);
+                            ueng.close();
+                        }
+                    }
+                }
+
+                // 3) One-time upgrade seeding of allow-listed vendor login files into per-AI harness/<driver>/<seat>:
+                //    - Two AIs (stella, aurora) sharing codex-shared each get 0600 .codex/auth.json once;
+                //      non-login files (config.toml, settings.json, brain/) and Claude tokens are never copied;
+                //    - v1 ~/.nexus/server/harness/<driver>/<account> is also discovered;
+                //    - Symlinked or >1 MiB login files in the old shared folder are skipped via O_NOFOLLOW;
+                //    - Modifying the old shared folder after seeding never overwrites the AI's login!
+                {
+                    const fs::path upg_state = root / "upg_state";
+                    fs::create_directories(upg_state / "accounts/codex-shared/.codex", ec);
+                    write_file(upg_state / "accounts/codex-shared/.codex/auth.json", R"({"tok":"v1-codex"})");
+                    write_file(upg_state / "accounts/codex-shared/.codex/config.toml", "ignored = true\n");
+                    fs::create_directories(pat_home / ".nexus/server/harness/antigravity/agy-shared/.gemini/antigravity-cli/brain", ec);
+                    write_file(pat_home / ".nexus/server/harness/antigravity/agy-shared/.gemini/antigravity-cli/antigravity-oauth-token",
+                               R"({"access_token":"v1-agy"})");
+                    write_file(pat_home / ".nexus/server/harness/antigravity/agy-shared/.gemini/antigravity-cli/settings.json",
+                               R"({"ignored":1})");
+                    fs::create_directories(upg_state / "accounts/claude-shared", ec);
+                    write_file(upg_state / "accounts/claude-shared/verified-claude.json", R"({"secret":"vault-only"})");
+
+                    const std::vector<std::string> all_ais = {"stella", "aurora", "bob", "alice", "emma", "rowan"};
+
+                    // F2: First AI (stella) claims codex-shared; second AI (aurora) gets NO copied login, and marker
+                    // lives in <upg_state>/migration/login-seeded/codex-shared (NOT inside stella's writable home!).
+                    const fs::path stella_dst = upg_state / "harness/codex/stella";
+                    const fs::path aurora_dst = upg_state / "harness/codex/aurora";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Codex, "codex-shared", "stella",
+                        stella_dst.string(), all_ais);
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Codex, "codex-shared", "aurora",
+                        aurora_dst.string(), all_ais);
+
+                    {
+                        const fs::path auth_p = stella_dst / ".codex/auth.json";
+                        struct stat ast{};
+                        CHECK(::lstat(auth_p.c_str(), &ast) == 0 && S_ISREG(ast.st_mode) && (ast.st_mode & 0777) == 0600);
+                        std::ifstream in(auth_p);
+                        std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                        CHECK(got == R"({"tok":"v1-codex"})");
+                        CHECK(!fs::exists(stella_dst / ".codex/config.toml"));
+                        CHECK(!fs::exists(stella_dst / ".local/state/.v1-login-seeded"));
+                        CHECK(fs::exists(upg_state / "migration/login-seeded/codex-shared"));
+                        CHECK(!fs::exists(aurora_dst / ".codex/auth.json"));
+                    }
+
+                    // Once seeded, changing old shared file or deleting AI's auth.json and re-running never re-copies!
+                    fs::remove(stella_dst / ".codex/auth.json", ec);
+                    write_file(upg_state / "accounts/codex-shared/.codex/auth.json", R"({"tok":"stale-old"})");
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Codex, "codex-shared", "stella",
+                        stella_dst.string(), all_ais);
+                    CHECK(!fs::exists(stella_dst / ".codex/auth.json"));
+
+                    // F1: Live v2 AI home <upg_state>/harness/codex/bob AND v1 ~/.nexus/server/harness/codex/bob
+                    // are NEVER copied into alice's home when alice is assigned to an account named "bob"!
+                    fs::create_directories(upg_state / "harness/codex/bob/.codex", ec);
+                    write_file(upg_state / "harness/codex/bob/.codex/auth.json", R"({"tok":"bob-live-v2"})");
+                    fs::create_directories(pat_home / ".nexus/server/harness/codex/bob/.codex", ec);
+                    write_file(pat_home / ".nexus/server/harness/codex/bob/.codex/auth.json", R"({"tok":"bob-v1"})");
+                    const fs::path alice_dst = upg_state / "harness/codex/alice";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Codex, "bob", "alice",
+                        alice_dst.string(), all_ais);
+                    CHECK(!fs::exists(alice_dst / ".codex/auth.json"));
+                    CHECK(!fs::exists(upg_state / "migration/login-seeded/bob"));
+
+                    // F1: check_state_dir_allowlist refuses read AND write access to <state_dir>/migration/... for every AI!
+                    engine::PlatformWallEnforcer upg_enf(upg_state.string());
+                    CHECK(!upg_enf.check_state_dir_allowlist(
+                              "stella", (upg_state / "migration/login-seeded/codex-shared").string(), "mig", "", false, false).ok());
+                    CHECK(!upg_enf.check_state_dir_allowlist(
+                              "stella", (upg_state / "migration/login-seeded/codex-shared").string(), "mig", "", false, true).ok());
+
+                    // Nit 2: Missing login writes NO marker, and once the legacy login file appears, seeds once!
+                    const fs::path late_dst = upg_state / "harness/grok/bob";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Grok, "grok-late", "bob",
+                        late_dst.string(), all_ais);
+                    CHECK(!fs::exists(upg_state / "migration/login-seeded/grok-late"));
+                    fs::create_directories(upg_state / "accounts/grok-late/.grok", ec);
+                    write_file(upg_state / "accounts/grok-late/.grok/auth.json", R"({"oidc":"late-ok"})");
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Grok, "grok-late", "bob",
+                        late_dst.string(), all_ais);
+                    CHECK(fs::exists(late_dst / ".grok/auth.json"));
+                    CHECK(fs::exists(upg_state / "migration/login-seeded/grok-late"));
+
+                    // Antigravity seeded from v1 ~/.nexus/server/harness/antigravity/agy-shared without settings.json or brain/
+                    const fs::path emma_agy = upg_state / "harness/antigravity/emma";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", "emma",
+                        emma_agy.string(), all_ais);
+                    CHECK(fs::exists(emma_agy / ".gemini/antigravity-cli/antigravity-oauth-token"));
+                    CHECK(!fs::exists(emma_agy / ".gemini/antigravity-cli/settings.json"));
+                    CHECK(!fs::exists(emma_agy / ".gemini/antigravity-cli/brain"));
+
+                    // Claude never copies anything into harness/claude/<seat>
+                    const fs::path rowan_cl = upg_state / "harness/claude/rowan";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Claude, "claude-shared", "rowan",
+                        rowan_cl.string(), all_ais);
+                    CHECK(!fs::exists(rowan_cl));
+
+                    // Symlinked auth.json and >1 MiB auth.json in old shared folder are refused/skipped!
+                    fs::create_directories(upg_state / "accounts/grok-sym/.grok", ec);
+                    fs::create_symlink(outside_canary, upg_state / "accounts/grok-sym/.grok/auth.json", ec);
+                    const fs::path johnny_sym = upg_state / "harness/grok/johnny";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Grok, "grok-sym", "johnny",
+                        johnny_sym.string(), all_ais);
+                    CHECK(!fs::exists(johnny_sym / ".grok/auth.json"));
+
+                    fs::create_directories(upg_state / "accounts/muse-big/.config/muse", ec);
+                    write_file(upg_state / "accounts/muse-big/.config/muse/auth.json", std::string(1048577, 'x'));
+                    const fs::path iris_big = upg_state / "harness/muse/iris";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Muse, "muse-big", "iris",
+                        iris_big.string(), all_ais);
+                    CHECK(!fs::exists(iris_big / ".config/muse/auth.json"));                }
             }
         }
     }

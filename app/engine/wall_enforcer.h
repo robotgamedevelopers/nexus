@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -42,6 +43,22 @@ public:
     void set_post_build_plan_hook_for_test(PlanPostBuildHookForTest hook) {
         post_build_plan_hook_for_test_ = std::move(hook);
     }
+
+    using SiblingHomesProvider = std::function<std::vector<std::string>(std::string_view seat_name)>;
+    void set_sibling_homes_provider(SiblingHomesProvider fn);
+
+    // Decides whether `ai_name` is the single designated v1 login recipient for `account` (F2) and populates
+    // `out_all_ais` with all configured AI names so another AI's harness home is never read as a source (F1).
+    using LoginSeedPolicy =
+        std::function<bool(std::string_view account, std::string_view ai_name, std::vector<std::string>& out_all_ais)>;
+    void set_login_seed_policy(LoginSeedPolicy fn);
+
+    using OnLoginSeedFailed = std::function<void()>;
+    void set_on_login_seed_failed(OnLoginSeedFailed fn);
+
+    // Operator-configured parent directories under which dedicated per-AI external account_home
+    // directories may live (default empty: only managed harness/<driver>/<seat> homes are accepted).
+    void set_allowed_external_account_roots(std::vector<std::string> roots);
 
     [[nodiscard]] core::platform::Status check_state_dir_allowlist(const std::string& seat_name,
                                                                    const std::string& c_path,
@@ -85,9 +102,32 @@ public:
     [[nodiscard]] drivers::Status wrap_driver(const drivers::SessionConfig& scfg,
                                               const drivers::HarnessLaunchOptions& lopts,
                                               std::vector<std::string>& argv,
-                                              std::vector<int>& preserve_fds) const;
+                                              std::vector<int>& preserve_fds,
+                                              std::map<std::string, std::string>* driver_env = nullptr) const;
+
+    // Per-seat harness home (~/.nexus/server/harness/<driver>/<seat>), keyed by seat name (never session_id).
+    [[nodiscard]] static std::string seat_harness_home(const std::string& login_home,
+                                                       drivers::Harness harness,
+                                                       const std::string& seat_name);
+
+    // One-time upgrade copy of allow-listed vendor login files (Codex, Grok, Antigravity, Muse;
+    // never Claude) from an old shared accounts/<account> or harness/<driver>/<account> directory
+    // into the AI's per-AI harness/<driver>/<seat> home using O_NOFOLLOW + uid/regular-file/1MiB checks.
+    static void seed_harness_login_once(const std::string& state_dir,
+                                        const std::string& login_home,
+                                        drivers::Harness harness,
+                                        const std::string& account,
+                                        const std::string& target_ai,
+                                        const std::string& dst_account_home,
+                                        const std::vector<std::string>& all_configured_ais = {},
+                                        bool* out_seed_failed = nullptr);
 
 private:
+    [[nodiscard]] core::platform::Status check_policy_state_dir_allowlist(const wall::WallPolicySpec& pspec,
+                                                                          const std::string& c_path,
+                                                                          const std::string& raw_label,
+                                                                          const std::string& own_account,
+                                                                          bool is_write) const;
     [[nodiscard]] core::platform::Status build_driver_policy(const drivers::SessionConfig& scfg,
                                                              const drivers::WallOptions& wopts,
                                                              wall::WallPolicySpec& out_pspec) const;
@@ -102,6 +142,9 @@ private:
                                                         std::vector<int>* driver_preserve_fds,
                                                         std::vector<std::string>* out_env = nullptr,
                                                         const std::string& own_account = {}) const;
+    void populate_sibling_homes(std::string_view seat_name, std::vector<std::string>& out) const;
+    [[nodiscard]] bool is_allowed_external_account_home(const std::string& c_raw,
+                                                        const std::string& exp_unres) const;
     [[nodiscard]] std::string resolve_wall_exec_bin(std::string* refusal_reason) const;
 
     std::string state_dir_;
@@ -117,6 +160,11 @@ private:
     mutable std::atomic<std::uint64_t> stale_seq_{0};
     mutable std::thread stale_reaper_;
     PlanPostBuildHookForTest post_build_plan_hook_for_test_;
+    mutable std::mutex config_mu_;
+    SiblingHomesProvider sibling_homes_provider_;
+    LoginSeedPolicy login_seed_policy_;
+    OnLoginSeedFailed on_login_seed_failed_;
+    std::vector<std::string> allowed_external_account_roots_;
 };
 
 }  // namespace nexus::app::engine

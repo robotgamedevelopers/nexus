@@ -113,8 +113,11 @@ struct WallPolicySpec {
     std::string ai_home;
     std::string tmp_dir;
     std::string cwd;
+    std::string own_harness_home;
+    std::string own_account_home;
     std::vector<std::string> sibling_homes;
     std::vector<std::string> extra_read_dirs;
+    std::vector<std::string> extra_exec_files;
     std::vector<std::string> extra_write_dirs;
     std::vector<std::string> deny_dirs;
     std::vector<std::string> deny_sockets;
@@ -185,6 +188,7 @@ struct [[nodiscard]] WallPlan {
     bool unwalled = false;
     TargetOS os = TargetOS::linux_os;
     std::vector<std::string> read_dirs;
+    std::vector<std::string> exec_files;
     std::vector<std::string> write_dirs;
     std::vector<std::string> link_spellings;
     std::vector<std::string> deny_dirs;

@@ -736,6 +736,7 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     ctx.model = rt.snap.config.model;
     ctx.effort = rt.snap.config.effort;
     if (rt.snap.config.harness == Harness::Antigravity && !rt.snap.config.account_home.empty()) {
+        ctx.account_home = rt.snap.config.account_home;
         ctx.brain_dir = rt.snap.config.account_home + "/.gemini/antigravity-cli/brain";
     }
     rt.adapter->set_agent_parent_context(std::move(ctx));
@@ -1159,6 +1160,9 @@ Status DriverSessionManager::load_instructions_and_room(const std::string& sessi
     } else if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
         Status ws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
         if (!ws.is_ok()) return ws;
+    } else if (rt.snap.config.harness == Harness::Grok && !rt.snap.config.account_home.empty()) {
+        Status ws = write_grok_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
+        if (!ws.is_ok()) return ws;
     }
     return persist_session(rt.snap);
 }
@@ -1195,7 +1199,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // Fail closed: a non-admin driver runs walled or not at all. With no wall wrapper set (the engine sets it at open
     // and clears it first thing in close()), refuse before anything is written or spawned. The admin seat runs as
     // the human by design and needs none.
-    if (!admin && rt.snap.config.harness != Harness::Mock && !wall_wrapper_) {
+    if (!admin && rt.snap.config.harness != Harness::Mock && !wall_wrapper_ && !wall_env_wrapper_) {
         return Status::refused("driver refused for non-admin session " + session_id +
                                ": no wall is set (the engine is not open, or is closing), and a non-admin driver "
                                "never runs unwalled");
@@ -1215,7 +1219,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
     // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
     // build is the one unwalled case; it gets no Claude flags.)
-    lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && static_cast<bool>(wall_wrapper_);
+    lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && (static_cast<bool>(wall_wrapper_) || static_cast<bool>(wall_env_wrapper_));
     lopts.wall.limited = rt.snap.config.limited;
     lopts.wall.cwd = rt.snap.config.project_dir;
     lopts.wall.memory_dir = rt.snap.config.memory_dir;
@@ -1229,6 +1233,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     {
         std::vector<std::string> reach = walled_system_reach_;
         if (!rt.snap.config.project_dir.empty()) reach.push_back(rt.snap.config.project_dir);
+        if (!rt.snap.config.account_home.empty()) reach.push_back(rt.snap.config.account_home);
         reach.insert(reach.end(), rt.snap.config.read_dirs.begin(), rt.snap.config.read_dirs.end());
         lopts.base_env = driver_base_env(rt.snap.config.harness, engine_env_, admin, reach);
     }
@@ -1267,7 +1272,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // session has a wall wrapper (refused above otherwise).
     if (!admin && rt.snap.config.harness != Harness::Mock) {
         const std::vector<std::string> bare = spec.argv;
-        Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
+        Status ws = wall_env_wrapper_
+                        ? wall_env_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds, spec.env)
+                        : wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;
         // Claude's permission bypass is bound to this command having been wrapped, not to a wrapper being set: a
         // wrapper that returns ok and leaves the command as it was would start an unwalled CLI with prompts off.
