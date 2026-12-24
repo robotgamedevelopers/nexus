@@ -55,6 +55,7 @@ namespace nexus::app::signin { struct LoginEnd; struct LoginJob; }
 
 namespace nexus::app::engine {
 
+class PlatformWallEnforcer;
 class SecretService;
 class SignInRunner;
 class WindowSecrets;

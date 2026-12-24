@@ -140,7 +140,9 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
     if (have) {     // the engine's own read of the same files has refused a bad one, in words, before this
         for (const migration::V1Account& a : reg.accounts) {
             VaultSecretKeeper::Account row{{a.name, a.provider, a.email}, "server"};
+            // A Claude account's login is the server's alone: the import, the renewal and a sign-in here write one place.
             for (const migration::V1Ai& ai : reg.ais) {
+                if (a.provider == "claude") break;
                 if (std::find(ai.accounts.begin(), ai.accounts.end(), a.name) != ai.accounts.end()) {
                     row.seat = ai.name;
                     break;

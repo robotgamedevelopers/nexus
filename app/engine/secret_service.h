@@ -7,7 +7,9 @@
 //
 // Where a value goes: from the sealed channel into the desk, and from the desk into the vault. It is in no record, no
 // log line, no Starlark call and no reply. Its vault name is the importer's (migration::canonical_vault_secret_name),
-// in the seat the importer would have chosen: the first AI in ais.json that lists the account, else the server's.
+// in the seat the importer would have chosen: the server's for a Claude account, whose login the server renews and hands
+// to its drivers; else the first AI in ais.json that lists the account, else the server's. A Claude account with an email
+// is ACCT_<ACCOUNT>_VERIFIED_CLAUDE_JSON there, one without is ACCT_<ACCOUNT>_OAUTH_TOKEN, and neither is ever the other.
 //
 // An account is refused, and so offered to be signed in, when a driver of a session on it says it has no login (the
 // session is held for its sign-in, drivers::SessionSnapshot::sign_in_held). The person is asked then, again when a window

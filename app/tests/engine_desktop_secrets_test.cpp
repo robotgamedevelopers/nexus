@@ -140,7 +140,8 @@ int run(const std::string& repo_root) {
         require(!dialog.is_open(), "the dialog goes on the press");
         desktop.pump();
         require(answers == std::vector<std::string>{"stored"}, "the asker hears stored");
-        require(vault_value(server, "alpha", entry) == kValue, "the vault holds it, under the importer's name");
+        require(vault_value(server, "server", entry) == kValue && vault_value(server, "alpha", entry) == "(none)",
+                "the vault holds it, under the importer's name, in the server's seat alone");
         nothing_on_disk(state.path, "after an answer");
 
         // Escape cancels, for the asker and every window.
@@ -211,7 +212,7 @@ int run(const std::string& repo_root) {
         secrets.unlock();
         server.secrets()->hub().sign_in_printed("fixture", signin::SecretValue(kLogin));
         desktop.pump();
-        require(vault_value(server, "alpha", entry) == kLogin, "the login is stored");
+        require(vault_value(server, "server", entry) == kLogin, "the login is stored");
         require(secrets.facts_json().find("\"sign_ins\":[]") != std::string::npos, "the offer is gone");
         nothing_on_disk(state.path, "after a sign-in");
     }
