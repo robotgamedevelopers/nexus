@@ -106,7 +106,7 @@ struct PraxWindow::Impl {
     Element* captured = nullptr;                         // the element whose event() took the press being held
     std::optional<engine::KeyHolder> told_keys;          // who has the keys, as the host says; none told: the first of what is open here
     engine::KeyHolder keys = engine::KeyHolder::Window;  // for the input being offered
-    PrLayoutNode kept_focus = kPrLayoutNodeNone;         // the field that had the keyboard before something came over it
+    std::string kept_field;                              // the name of the field that had the keyboard before something came over it
     bool stale = false;                                  // the tree in force is newer than the one laid out
     std::string theme_json;                              // the theme in force, as the game wrote it
     std::string ui_family, mono_family, default_family;  // the theme's families name these (PrFontFamily holds a view)
@@ -480,13 +480,18 @@ void PraxWindow::keys_go_to(engine::KeyHolder holder) {
     for (Element* element : w.elements->elements()) {
         if (element->key_part() == before) element->let_go(*w.frame);
     }
+    // The field that had the keyboard when something came over it has it again after: by its name, for what stood over it
+    // may have taken it out of the tree meanwhile. Unless the person has gone somewhere else.
     if (engine::tab_has_keys(before) && !engine::tab_has_keys(holder)) {
-        w.kept_focus = prUiFocus(w.ui);
-    } else if (engine::tab_has_keys(holder) && w.kept_focus != kPrLayoutNodeNone) {
-        const PrLayoutNode kept = std::exchange(w.kept_focus, kPrLayoutNodeNone);
+        w.kept_field.clear();
+        for (const Element* element : w.elements->elements()) {
+            if (element->key_part() == before && element->keys_open(*w.frame)) w.kept_field = element->given_key();
+        }
+    } else if (engine::tab_has_keys(holder) && !w.kept_field.empty()) {
+        const PrLayoutNode kept = w.frame->find(std::exchange(w.kept_field, {}));
         const PrLayoutNode now = prUiFocus(w.ui);
         const bool gone = now == kPrLayoutNodeNone || !prLayoutNodeIsValid(w.tree, now);
-        if (gone && prLayoutNodeIsValid(w.tree, kept)) {
+        if (gone && kept != kPrLayoutNodeNone && prLayoutNodeIsValid(w.tree, kept)) {
             prUiSetFocus(w.ui, kept);
             std::string error;
             (void)refresh(w.time_s, error);
