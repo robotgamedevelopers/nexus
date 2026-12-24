@@ -157,19 +157,19 @@ int main() {
         Server s;
         CHECK(make_home(dir + "/cut") && s.open(dir + "/cut") && s.make_sprint());
         const std::string before = state_of(*s.eng);
-        std::uint64_t at = 1;
+        std::uint64_t at = 2;   // the first reading is the one the call's time is counted from
         int left_something = 0;
         for (; at < 100'000; ++at) {
             s.script.left = at;
             if (tick(*s.eng, answer)) break;
-            if (at < 3) CHECK(answer.find("CPU deadline exceeded") != std::string::npos);
+            if (at < 4) CHECK(answer.find("CPU deadline exceeded") != std::string::npos);
             if (state_of(*s.eng) == before) continue;
             if (++left_something == 1) {
                 std::fprintf(stderr, "stopped at reading %llu, a tick left:\n%s\n", static_cast<unsigned long long>(at),
                              state_of(*s.eng).c_str());
             }
         }
-        std::printf("a tick stopped at %llu points\n", static_cast<unsigned long long>(at - 1));
+        std::printf("a tick stopped at %llu points\n", static_cast<unsigned long long>(at - 2));
         CHECK(at > 50 && at < 100'000);
         CHECK(left_something == 0);
         s.script.left = 0;
