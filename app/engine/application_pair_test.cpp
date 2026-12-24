@@ -163,6 +163,7 @@ void run(const std::string& self, const std::string& root) {
     // The AI's tab, once the window has it: what is typed before goes nowhere.
     nexus.until([&] {
         nexus.key('2', kCommand);
+        for (int i = 0; i < 50; ++i) nexus.turn();      // a prompt takes text once its tab has been drawn
         nexus.type("a");
         for (int i = 0; i < 100 && nexus.draft().empty(); ++i) nexus.turn();
         return !nexus.draft().empty();

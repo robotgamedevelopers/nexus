@@ -1,6 +1,6 @@
 ------------------------- MODULE EngineAppKeeperTrace -------------------------
 \* A walk over the real AppKeeper (app/engine/app_keeper_walk.cpp) against the model, step by step.
-EXTENDS EngineAppKeeper, EngineAppKeeperTraceData, Integers
+EXTENDS EngineAppKeeper, EngineAppKeeperTraceData
 
 VARIABLE cursor
 allVars == <<cursor, vars>>
