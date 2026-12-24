@@ -18,6 +18,7 @@
 #import <UIKit/UIKit.h>
 #else
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 
 @interface NexusWindowCloseDelegate : NSObject <NSWindowDelegate>
 @property(nonatomic, readonly) BOOL closeRequested;
@@ -35,6 +36,7 @@
 #include "window/apple_clipboard.h"
 #include "window/apple_cursor.h"
 #include "window/apple_wake.h"
+#include "window/secure_input.h"
 #import "window/apple_text_input.h"
 #endif
 
@@ -395,6 +397,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             close_delegate_ = nil;
             for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first = 0; }
             buttons_ = {};
+            secret_input_ = false;
+            hold_secure_input();
 #endif
             layer_.contents = nil; layer_ = nil; native_display_ = false; has_presented_ = false; } }
 
@@ -501,6 +505,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             auto* input_view = static_cast<NexusSurfaceView*>(window_.contentView);
             [input_view setTextCaretFraction:fraction];
             [input_view setCursorShape:desc.cursor];
+            secret_input_ = desc.secret_input;
+            hold_secure_input();
 #endif
         }
         has_presented_ = true;
@@ -527,6 +533,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 #if !TARGET_OS_IPHONE
             auto* input_view = static_cast<NexusSurfaceView*>(window_.contentView);
             [input_view setTextCaretFraction:NSZeroRect];
+            secret_input_ = false;
+            hold_secure_input();
 #endif
             [CATransaction begin]; [CATransaction setDisableActions:YES]; layer_.contents = nil; [CATransaction commit]; }
     }
@@ -611,6 +619,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 [NSApp sendEvent:ev];
             }
             if (overlay_) overlay_->frame();
+            hold_secure_input();  // the keyboard may have come or gone with these events
             read_window_geometry(window_, in_out_geom);
         }
 #else
@@ -700,6 +709,10 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 private: bool native_display_ = false, has_presented_ = false;
     CALayer* layer_ = nil;
 #if !TARGET_OS_IPHONE
+    void hold_secure_input() { secure_input_.want(secret_input_, window_ != nil && window_.isKeyWindow && NSApp.isActive); }
+    bool secret_input_ = false;  // the surface shown says so
+    SecureInput secure_input_{[] { (void)EnableSecureEventInput(); }, [] { (void)DisableSecureEventInput(); }};
+
     static constexpr int kHiddenTickMs = 100, kTimerTickMs = 16;
 
     bool start_display_link() {

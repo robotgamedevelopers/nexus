@@ -338,7 +338,8 @@ private:
         const cw::TextCaret caret_at = window_.agreed_minor() >= 1
             ? cw::TextCaret{s.caret_x, s.caret_y, s.caret_width, s.caret_height} : window_caret_;
         const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride,
-                                   cw::pixel_format(s.format), caret_at, s.cursor, s.color_space, s.frame_number};
+                                   cw::pixel_format(s.format), caret_at, s.cursor, s.color_space, s.frame_number,
+                                   s.secret_input};
         if (auto st = presenter.submit_surface(kWindowOwner, desc, nullptr, std::move(message.handle)); !st.ok()) {
             return st;
         }

@@ -7546,7 +7546,8 @@ public:
         if (Status os = say_overlay(); !os.ok()) return os;
 
         using Drawn = WindowHost::Target::Drawn;
-        const ShownFrame shown{w, h, scale, caret != nullptr ? *caret : core::window::TextCaret{}, win_.cursor()};
+        const ShownFrame shown{w, h, scale, caret != nullptr ? *caret : core::window::TextCaret{}, win_.cursor(),
+                               win_.secret_input()};
         if (target.drawn == Drawn::Unchanged ||
             (target.drawn == Drawn::Pixels && target.may_skip && shown == shown_ && frame_rgba_ == shown_rgba_)) {
             if (Status us = host_.submit_unchanged(conn_, tick.frame_number); !us.ok()) return us;
@@ -7581,6 +7582,7 @@ public:
         frame.caret_width = shown.caret.width;
         frame.caret_height = shown.caret.height;
         frame.cursor = shown.cursor;
+        frame.secret_input = shown.secret;
 #if defined(__APPLE__)
         if (host_.agreed_minor() < 1 && !(frame_caret == last_sent_caret_)) {   // core before minor 1: on a channel
             if (Status cs = host_.send_channel(conn_, composer_caret::encode(frame_caret)); !cs.ok()) return cs;
@@ -7665,9 +7667,10 @@ private:
         float scale = 0.0f;
         core::window::TextCaret caret{};
         std::uint32_t cursor = 0;
+        bool secret = false;
         bool operator==(const ShownFrame& other) const noexcept {
             return width_px == other.width_px && height_px == other.height_px && scale == other.scale && caret == other.caret &&
-                   cursor == other.cursor;
+                   cursor == other.cursor && secret == other.secret;
         }
     };
     ShownFrame shown_{};
