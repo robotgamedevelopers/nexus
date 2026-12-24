@@ -542,6 +542,11 @@ void startup_text_handed_over() {
             doc.get_u64("id").has_value()) {
             return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":{}}"};
         }
+        // Codex's account is read before its thread opens (row 2.5).
+        if (doc.get_str("method").value_or("") == "account/read" && doc.get_u64("id").has_value()) {
+            return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) +
+                    ",\"result\":{\"account\":{\"type\":\"chatgpt\",\"planType\":\"plus\"}}}"};
+        }
         // The open is answered too: Grok, Antigravity and Muse are given their first prompt only then (row 2.3).
         const std::string method = doc.get_str("method").value_or("");
         if ((method == "session/new" || method == "session/start") && doc.get_u64("id").has_value()) {
@@ -674,6 +679,11 @@ struct CommittedRig {
             if (drv::parse_json(line, doc).is_ok() && doc.get_str("method").value_or("") == "initialize" &&
                 doc.get_u64("id").has_value()) {
                 return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":{}}"};
+            }
+            // Codex's account is read before its thread opens (row 2.5).
+            if (doc.get_str("method").value_or("") == "account/read" && doc.get_u64("id").has_value()) {
+                return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) +
+                        ",\"result\":{\"account\":{\"type\":\"chatgpt\",\"planType\":\"plus\"}}}"};
             }
             return {};
         });
