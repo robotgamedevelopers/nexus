@@ -38,15 +38,25 @@ inline constexpr std::array<HomeSeat, 6> kHomeSeats = {{
 inline std::string home_account(const HomeSeat& s) { return std::string("acct-") + s.provider; }
 inline std::string home_of(const std::string& homes, const HomeSeat& s) { return homes + "/" + s.ai; }
 
-// The conversation's own file under a home of v1's, by each vendor's layout. `prefix`: "" in v1's home; Claude's has
-// .claude/ before it in v2's (its v1 home is the config directory itself).
+// The conversation's file under a home, `dir` being where its harness runs, as v1.0.80 names or recorded it: Claude's
+// drivers/claude/src/session-title.ts:160; Codex's and Muse's the "path" of drivers/rpc/fixtures/codex-0.167.2-steer-late.json
+// and muse-1.4.25-steer-late.json; Grok's the goal plan's of fixtures/grok-1.0.92-goal-pause.json; Antigravity's the
+// overflow file of drivers/rpc/test_project_tools.py:505. Claude's has .claude/ before it in v2's home (in v1's the home is the
+// config directory itself).
 inline std::string home_conversation(const HomeSeat& s, const std::string& dir) {
     const std::string p = s.provider, id = s.id;
     if (p == "claude") return "projects/" + claude_folder(dir) + "/" + id + ".jsonl";
     if (p == "codex") return ".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl";
-    if (p == "grok") return ".grok/sessions/" + grok_folder(dir) + "/" + id + "/messages.jsonl";
-    if (p == "antigravity") return ".gemini/antigravity-cli/conversations/" + id + ".db";
+    if (p == "grok") return ".grok/sessions/" + grok_folder(dir) + "/" + id + "/goal/plan.md";
+    if (p == "antigravity") return ".gemini/antigravity-cli/brain/" + id + "/.system_generated/steps/7/output.txt";
     return ".local/share/muse/sessions/2026/12/01/" + id + "/session.jsonl";
+}
+
+// Where v1 ran a seat's harness: Claude and Codex in the AI's home; Grok, Antigravity and Muse in the account's own room
+// (drivers/rpc/nexus_rpc/driver.py:1804).
+inline std::string v1_ran_in(const std::string& v1, const std::string& homes, const HomeSeat& s) {
+    const std::string p = s.provider;
+    return p == "claude" || p == "codex" ? home_of(homes, s) : v1 + "/harness/" + p + "/" + home_account(s) + "/room";
 }
 
 inline std::string home_sign_in(const HomeSeat& s) {
@@ -83,7 +93,7 @@ inline V1StoreState make_v1_with_homes(const std::string& v1, const std::string&
     st.next_session = 7;
     for (const HomeSeat& s : kHomeSeats) {
         const std::string home = v1 + "/harness/" + s.provider + "/" + home_account(s) + "/";
-        fixture_put(home + home_conversation(s, home_of(homes, s)), std::string(s.said) + "\n");
+        fixture_put(home + home_conversation(s, v1_ran_in(v1, homes, s)), std::string(s.said) + "\n");
         fixture_put(home + home_sign_in(s), kSignInCanary);
         fixture_put(home + ".cache/big", "a cache");
         V1Session& v = st.sessions[s.session];

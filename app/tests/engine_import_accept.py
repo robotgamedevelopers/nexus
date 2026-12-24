@@ -15,6 +15,7 @@ import os
 import re
 import struct
 import sys
+import urllib.parse
 
 NATIVE = re.compile(rb"nx-([0-9]{1,20})-[0-9a-f]{32}")
 
@@ -297,7 +298,7 @@ def sha(data):
 
 # Where each vendor keeps its conversations in an account's home of v1's.
 HELD_IN = {"claude": "projects", "codex": ".codex/sessions", "grok": ".grok/sessions",
-           "antigravity": ".gemini/antigravity-cli/conversations", "muse": ".local/share/muse/sessions"}
+           "antigravity": ".gemini/antigravity-cli", "muse": ".local/share/muse/sessions"}
 SIGN_IN = re.compile(r"auth\.json|oauth|credential|^\.nexus-enroll|\.(pem|key|p12)$", re.I)
 
 
@@ -311,20 +312,21 @@ def tree(path):
     return out
 
 
-def conversation(root, sid, own):
-    """The files of one conversation under a vendor's own place: the path from the part that names it, size, sha256."""
+def conversation(root, sid, own, merge):
+    """The files of one conversation under a vendor's own place: the path from the part that names it, size, sha256.
+    `own`: the folder names v1's session was filed under; `merge`: whatever folder it is in, v2 has it in one."""
     whole, found = re.compile("(?<![0-9A-Za-z])" + re.escape(sid) + "(?![0-9A-Za-z])"), {}
     for top, dirs, names in os.walk(root):
         hits = [n for n in dirs + names if whole.search(n) and not os.path.islink(os.path.join(top, n))]
-        dirs[:] = [n for n in dirs if n not in hits]
+        dirs[:] = [n for n in dirs if n not in hits and n not in ("log", "logs", "cache", "tmp")]
         for n in hits:
             for rel in tree(os.path.join(top, n)):
                 if SIGN_IN.search(os.path.basename(rel or n)):
                     continue
                 data = read(os.path.join(top, n, rel) if rel else os.path.join(top, n))
-                # Claude files a moved conversation under two directories: the session's own is the one.
-                key = (n, rel) if own is not None else (top, n, rel)
-                if key not in found or os.path.basename(top) == own:
+                here = os.path.basename(top) in own
+                key = (n, rel) if here or merge else (top, n, rel)
+                if key not in found or here:
                     found[key] = "%s/%s %d %s\n" % (n, rel, len(data), sha(data))
     return sorted(found.values())
 
@@ -366,8 +368,13 @@ def homes(v1, sessions):
         held = []
         if (free and d.session and d.account is not None and d.account.decode() == account and
                 (s.closed or provider.get(account, kind) == kind) and (not d.dir or d.dir == here)):
-            own = re.sub("[^0-9A-Za-z]", "-", os.path.realpath(here).decode()) if kind == "claude" else None
-            held = conversation(os.path.join(v1, "harness", kind, account, HELD_IN[kind]), d.session.decode(), own)
+            account_home, own = os.path.join(os.path.realpath(v1), "harness", kind, account), []
+            if kind == "claude":
+                own = [re.sub("[^0-9A-Za-z]", "-", p.decode()) for p in (here, os.path.realpath(here))]
+            elif kind == "grok":
+                own = [urllib.parse.quote(os.path.join(account_home, "room"), safe="")]
+            held = conversation(os.path.join(account_home, HELD_IN[kind]), d.session.decode(), own,
+                                kind == "grok" or (kind == "claude" and not named))
         if held:
             going, files = going + 1, files + len(held)
             lines += ["%d %s %s" % (sid, d.session.decode(), h) for h in held]

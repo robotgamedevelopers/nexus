@@ -163,6 +163,15 @@ void carried() {
     const HomeSeat& cedar = kHomeSeats[2];
     fixture_put(r.home_v1(cedar) + ".codex/config.toml", "model = \"made-up\"\n");
     fixture_put(r.home_v1(cedar) + ".codex/state_5.sqlite", "made again");
+    const HomeSeat& fir = kHomeSeats[4];
+    const std::string agy = ".gemini/antigravity-cli/";
+    fixture_put(r.home_v1(fir) + agy + "anywhere/" + fir.id + ".made-up", "by its name\n");
+    fixture_put(r.home_v1(fir) + agy + "log/" + fir.id + ".log", "made again");
+    fixture_put(r.home_v1(fir) + agy + "brain/0a55ffff-5555-4eee-8eee-000000000099/x", "nobody's\n");
+    // Claude's own, shorter, name for a long directory.
+    const HomeSeat& aspen = kHomeSeats[1];
+    fs::rename(claude + home_conversation(aspen, home_of(r.homes, aspen)).substr(0, 9 + claude_folder(home_of(r.homes, aspen)).size()),
+               claude + "projects/shortened-by-claude");
     if (!r.run()) return;
 
     std::map<std::string, std::string> want;
@@ -170,6 +179,9 @@ void carried() {
         want[std::string(s.provider) + "/" + s.ai + "/" + Rig::prefix(s) + home_conversation(s, home_of(r.homes, s))] =
             std::string(s.said) + "\n";
     }
+    want.erase("claude/aspen/.claude/" + home_conversation(aspen, home_of(r.homes, aspen)));
+    want[std::string("claude/aspen/.claude/projects/shortened-by-claude/") + aspen.id + ".jsonl"] = std::string(aspen.said) + "\n";
+    want["antigravity/fir/" + agy + "anywhere/" + fir.id + ".made-up"] = "by its name\n";
     const std::string ash_v2 = "claude/ash/.claude/";
     want[ash_v2 + "projects/" + folder + "/" + ash.id + "/subagents/agent-a1.jsonl"] = "a child\n";
     want[ash_v2 + "file-history/" + ash.id + "/abc@v1"] = "an old file\n";

@@ -15,7 +15,8 @@
 namespace nexus::app::migration {
 
 // The name a vendor CLI gives the folder it files a working directory's conversations under: Claude's (v1.0.80
-// drivers/claude/src/session-title.ts projectFolder), and Grok's (percent-encoded: drivers/rpc/fixtures/grok-*.json).
+// drivers/claude/src/session-title.ts:37 projectFolder), and Grok's (percent-encoded:
+// drivers/rpc/fixtures/grok-1.0.92-goal-pause.json).
 [[nodiscard]] std::string claude_folder(std::string_view dir);
 [[nodiscard]] std::string grok_folder(std::string_view dir);
 

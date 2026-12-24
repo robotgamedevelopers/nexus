@@ -2,7 +2,12 @@
 //
 // v1 keeps one home for each account (harness/<provider>/<account>/) and every AI on it shares it; v2 has one for each AI
 // (harness/<provider>/<ai>/, #2386). Each AI is given what its own sessions go on in, found by the vendor's session id in
-// the names under the places below, and the person's settings of its account. Claude's own directory is the account's home
+// the names under the places below, and the person's settings of its account. Where each vendor puts a conversation is from
+// v1.0.80: Claude's in drivers/claude/src/session-title.ts:37-47,160 (projectFolder, <id>.jsonl); Codex's and Muse's in the
+// answers it recorded (drivers/rpc/fixtures/codex-0.167.2-steer-late.json, muse-1.4.25-steer-late.json: "path"); Grok's in
+// fixtures/grok-1.0.92-goal-pause.json (.grok/sessions/<the directory it runs in, percent-encoded>/<id>/), where v1 ran it in
+// the account's own room (driver.py:1804) and v2 runs it in the AI's home; Antigravity's in project_tools.py:278-300
+// (brain/<id>/; v1 names no other file of it, so whatever has the id in its name there is taken). Claude's own directory is the account's home
 // itself in v1 (drivers/claude/src/account.ts configDirOf) and .claude in it in v2 (app/drivers/wall_spec.cpp).
 //
 // Left where they are: sign-ins (another kind's), whatever a CLI makes again (caches, logs, shell snapshots, its programs,
@@ -58,8 +63,7 @@ const std::vector<ProviderLayout>& layouts() {
          {".grok/config.toml", ".grok/settings.json", ".grok/user-settings.json", ".grok/AGENTS.md", ".grok/GROK.md",
           ".grok/skills", ".grok/commands", ".grok/hooks"}},
         {"antigravity", "", F::None,
-         {".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/brain",
-          ".gemini/antigravity-cli/annotations"},
+         {".gemini/antigravity-cli"},
          {".gemini/config", ".gemini/GEMINI.md", ".gemini/antigravity-cli/settings.json",
           ".gemini/antigravity-cli/knowledge", ".gemini/antigravity-cli/skills"}},
         {"muse", "", F::None, {".local/share/muse/sessions"}, {".config/muse"}},
@@ -101,6 +105,9 @@ std::string lower(std::string_view s) {
     for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return out;
 }
+
+// A directory of a vendor's that holds nothing of a conversation, whatever its files are named.
+bool made_again(std::string_view name) { return name == "log" || name == "logs" || name == "cache" || name == "tmp"; }
 
 bool same_name(std::string_view a, std::string_view b) { return !b.empty() && lower(a) == lower(b); }
 
@@ -200,11 +207,11 @@ private:
             const std::string path = dir + "/" + e.name;
             if (whose.empty()) {
                 // The dated and the per-directory folders the vendors file under are at most this deep.
-                if (e.type == V1DirEntry::Type::Dir && depth < 4) {
+                if (e.type == V1DirEntry::Type::Dir && depth < 4 && !made_again(e.name)) {
                     if (const Status st = find(lay, home, root, joined(under, e.name), main, wanted, depth + 1); !st.ok()) {
                         return st;
                     }
-                } else if (main && e.type == V1DirEntry::Type::File) {
+                } else if (main && lay.provider != "antigravity" && e.type == V1DirEntry::Type::File) {
                     ++out_.others;
                 }
                 continue;
@@ -213,10 +220,12 @@ private:
             if (const Status st = whole(home, path, e, files, false); !st.ok()) return st;
             for (const Wanted* w : whose) {
                 HomeFile::Folder folder = main && !under.empty() ? lay.folder : HomeFile::Folder::None;
-                const bool own = folder == HomeFile::Folder::Claude ? under == claude_folder(w->v1_dir) || under == claude_folder(w->dir)
-                                                                    : under == grok_folder(w->v1_dir) || under == grok_folder(w->dir);
-                // Grok's folder is renamed only when it is the session's own directory's: another scheme is left as it is.
-                if (folder == HomeFile::Folder::Grok && !own) folder = HomeFile::Folder::None;
+                const bool own = folder == HomeFile::Folder::Claude
+                                     ? under == claude_folder(w->v1_dir) || under == claude_folder(w->dir)
+                                     : under == grok_folder(v1_.root() + "/" + home + "/room");
+                // Claude shortens a long directory's name in a way of its own: one found under another name stays there
+                // while the AI works where it did.
+                if (folder == HomeFile::Folder::Claude && !own && !w->dir.empty()) folder = HomeFile::Folder::None;
                 for (const std::string& f : files) {
                     add(lay, home, w->ai, f, folder, root, w->dir, false, own);
                 }

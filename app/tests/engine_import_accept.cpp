@@ -100,7 +100,7 @@ void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::
     const std::map<std::string, std::string> held_in = {{"claude", ".claude/projects"},
                                                         {"codex", ".codex/sessions"},
                                                         {"grok", ".grok/sessions"},
-                                                        {"antigravity", ".gemini/antigravity-cli/conversations"},
+                                                        {"antigravity", ".gemini/antigravity-cli"},
                                                         {"muse", ".local/share/muse/sessions"}};
     std::size_t going = 0, files = 0, owed = 0;
     std::string all;
