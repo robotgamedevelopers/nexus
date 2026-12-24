@@ -35,6 +35,19 @@ bool reached_runner(const std::string& reply) {
            reply.find("NOVA BRIDGE ERROR") != std::string::npos;
 }
 
+void write_roster(const std::string& dir) {
+    CHECK(platform::durable_make_directory(dir + "/nexus-config").ok());
+    const std::string accounts =
+        "{\"version\":3,\"owner\":\"pat\",\"workspace_org\":\"pat-org\","
+        "\"accounts\":[{\"name\":\"pat-work\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
+    const std::string ais =
+        "{\"version\":2,\"ais\":["
+        "{\"name\":\"ada\",\"accounts\":[\"pat-work\"],\"admin\":false},"
+        "{\"name\":\"quinn\",\"accounts\":[\"pat-work\"],\"admin\":true}]}";
+    CHECK(platform::durable_replace(dir + "/nexus-config/accounts.json", accounts.data(), accounts.size()).ok());
+    CHECK(platform::durable_replace(dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok());
+}
+
 // Fail stop (row 3.8, ENG-4) on a seat's own connection: once a commit failed, its harness is sent nothing, and a direct
 // caller by driver credential gets the store's code in place of an answer. Catches a call that still runs, or an answer
 // of an uncommitted effect, on the seats' path beside handle_rpc's.
@@ -42,6 +55,7 @@ void check_failed_store_answers_no_seat() {
     const std::string dir = "child-transport-failstop";
     (void)platform::remove_tree(dir);
     CHECK(platform::durable_make_directory(dir).ok());
+    write_roster(dir);
     nexus::app::store::MemFs mem;
     drivers::MockProcessHost host;
     engine::EngineConfig cfg;
@@ -86,16 +100,7 @@ int main() {
     const std::string dir = "child-transport-state";
     (void)platform::remove_tree(dir);
     CHECK(platform::durable_make_directory(dir).ok());
-    CHECK(platform::durable_make_directory(dir + "/nexus-config").ok());
-    const std::string accounts =
-        "{\"version\":3,\"owner\":\"pat\",\"workspace_org\":\"pat-org\","
-        "\"accounts\":[{\"name\":\"pat-work\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
-    const std::string ais =
-        "{\"version\":2,\"ais\":["
-        "{\"name\":\"ada\",\"accounts\":[\"pat-work\"],\"admin\":false},"
-        "{\"name\":\"quinn\",\"accounts\":[\"pat-work\"],\"admin\":true}]}";
-    CHECK(platform::durable_replace(dir + "/nexus-config/accounts.json", accounts.data(), accounts.size()).ok());
-    CHECK(platform::durable_replace(dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok());
+    write_roster(dir);
 
     drivers::MockProcessHost host;
     engine::EngineConfig cfg;

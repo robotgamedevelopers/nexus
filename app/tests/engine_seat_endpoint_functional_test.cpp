@@ -12,6 +12,7 @@
 #include "app/drivers/process.h"
 #include "app/engine/engine.h"
 #include "app/engine/seat_endpoints.h"
+#include "app/tests/claude_token_fixture.h"
 #include "core/platform/platform.h"
 #include "core/tests/check.h"
 
@@ -79,6 +80,7 @@ void setup_roster_dir(const fs::path& state_dir) {
                R"({"version":2,"ais":[)"
                R"({"name":"emma","accounts":["fixture"],"admin":false},)"
                R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+    nexus::app::test::store_claude_fixture_tokens(state_dir / "nexus-config");
 }
 
 int connect_unix_stream(const std::string& path) {
@@ -301,6 +303,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                R"({"version":2,"ais":[)"
                R"({"name":"seat_a","accounts":["fixture"],"admin":true},)"
                R"({"name":"seat_b","accounts":["fixture"],"admin":true}]})");
+    nexus::app::test::store_claude_fixture_tokens(state_dir / "nexus-config");
 
     fs::create_directories(root / "work" / "seat_a");
     fs::create_directories(root / "work" / "seat_b");
@@ -371,6 +374,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     sa.session_id = "51";
     sa.ai_name = "seat_a";
     sa.harness = drivers::Harness::Claude;
+    sa.account = "fixture";
     sa.binary = "/bin/sh";
     sa.account_home = (root / "acct" / "seat_a").string();
     sa.project_dir = (root / "work" / "seat_a").string();
@@ -382,6 +386,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     sb.session_id = "52";
     sb.ai_name = "seat_b";
     sb.harness = drivers::Harness::Claude;
+    sb.account = "fixture";
     sb.binary = "/bin/sh";
     sb.account_home = (root / "acct" / "seat_b").string();
     sb.project_dir = (root / "work" / "seat_b").string();
@@ -1484,6 +1489,7 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     sc.session_id = "71";
     sc.ai_name = "rowan";
     sc.harness = drivers::Harness::Claude;
+    sc.account = "fixture";
     sc.binary = "/bin/sh";
     sc.account_home = acct_dir.string();
     sc.project_dir = work_dir.string();
@@ -1834,6 +1840,7 @@ void test_walled_driver_end_to_end_linux_and_macos() {
     other_cfg.session_id = "99";
     other_cfg.ai_name = "rowan";
     other_cfg.harness = drivers::Harness::Claude;
+    other_cfg.account = "fixture";
     drivers::DriverSessionManager::SeatMcpBinding other_mcp;
     CHECK(eng.seat_endpoints()->acquire(other_cfg, /*admin=*/true, /*is_child=*/false, other_mcp).is_ok());
     CHECK(!other_mcp.mcp_socket.empty());
@@ -1866,6 +1873,7 @@ void test_walled_driver_end_to_end_linux_and_macos() {
     sc.session_id = "72";
     sc.ai_name = "emma";  // non-admin -> enforced OS wall (Linux Landlock+seccomp / macOS Seatbelt)!
     sc.harness = drivers::Harness::Claude;
+    sc.account = "fixture";
     sc.binary = g_self_exe;
     sc.account_home = acct_dir.string();
     sc.project_dir = proj_dir.string();
@@ -1926,6 +1934,7 @@ void test_walled_driver_end_to_end_linux_and_macos() {
         dc.session_id = "73";
         dc.ai_name = "emma";
         dc.harness = drivers::Harness::Claude;
+        dc.account = "fixture";
         drivers::DriverSessionManager::SeatMcpBinding dial;
         CHECK(eng.seat_endpoints()->acquire(dc, /*admin=*/false, /*is_child=*/false, dial).is_ok());
         CHECK(dial.owned_child_fd.has_value());

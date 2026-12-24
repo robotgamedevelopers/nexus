@@ -658,8 +658,10 @@ public:
     Status ready_to_commit() override {
         std::lock_guard<std::mutex> lock(spares_mu_);
         while (spares_.size() < kSpares) {
+            // Opened, never duplicated: a duplicate of the store's directory shares its flock, and would hold it on
+            // after the store closed.
             Fd spare(roots_->empty() ? ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-                                     : ::fcntl(roots_->begin()->second, F_DUPFD_CLOEXEC, 0));
+                                     : ::openat(roots_->begin()->second, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
             if (spare.get() < 0) break;
             spares_.push_back(std::move(spare));
         }

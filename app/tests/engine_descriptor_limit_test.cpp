@@ -109,7 +109,8 @@ int main() {
         << R"({"version":3,"owner":"pat","accounts":[{"name":"work","provider":"claude","billing":"subscription"}]})";
     std::ofstream(dir / "nexus-config" / "ais.json")
         << R"({"version":2,"ais":[{"name":"emma","accounts":["work"],"admin":false},)"
-           R"({"name":"ada","accounts":["work"],"admin":false}]})";
+           R"({"name":"ada","accounts":["work"],"admin":false},)"
+           R"({"name":"rowan","accounts":["work"],"admin":true}]})";
 
     // nexus_mail's own plan (plan_outbound_tool), each AI's mailbox on a host of its name.
     auto tools = std::make_shared<eng::OutboundTools>();
