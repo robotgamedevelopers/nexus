@@ -332,7 +332,7 @@ void broken(const char* repo_root) {
     const int opens = server.opens;
     spoil_to_server = true;
     window.send(ci::ChannelOp::close, kState, 256, {}, "a link ended by hand");
-    both([&] { return !spoil_to_server || server.opens > opens; }, "a link after that");
+    both([&] { return !spoil_to_server && server.opens > opens; }, "a link after that");
     server.send(ci::ChannelOp::data, kState, 256, store::Bytes(3000, 0xA5));
     server.lives("the server still goes on");
     server.heard = {};

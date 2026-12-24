@@ -6417,6 +6417,10 @@ public:
     Status hear_window(const core::interface::Channel& ch) {
         if (L6SyncTransport::about_the_link(ch)) {
             if (ch.op == core::interface::ChannelOp::close) return end_link("the window ended it: " + ch.reason);
+            // Never said of a link that is up by a window that keeps to pair_link.h; one that says it has let go of it.
+            if (link_.up()) {
+                if (Status st = end_link("the window asked for another"); !st.ok()) return st;
+            }
             link_.open_heard();
             return step_link();
         }
