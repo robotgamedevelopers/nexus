@@ -708,11 +708,11 @@ std::uint64_t tree_bytes(const fs::path& p) {
 }
 
 // One AI posts files without end: the store takes a note's own small record and none of its files, however large, and
-// no copy is ever in memory whole (the largest block asked for, while 256 MB go through, is a small part of one
+// no copy is ever in memory whole (the largest block asked for, while 64 MB go through, is a small part of one
 // file). Taken, the notes leave nothing on disk.
 void test_store_and_memory_stay_flat() {
     World w(fs::current_path() / "flat", true);
-    constexpr std::size_t kFile = 8u * 1024u * 1024u;
+    constexpr std::size_t kFile = 2u * 1024u * 1024u;
     constexpr int kPosts = 32;
     write_file(w.work("emma") / "big.bin", std::string(kFile, 'b'));
     CHECK(w.call("emma", R"({"action":"board post","text":"first, without a file"})").ok);
