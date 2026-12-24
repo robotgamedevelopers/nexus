@@ -291,11 +291,12 @@ void reads_only_what_it_needs() {
     // The build's formats (through `current`); the roster; the house; for the sessions kind (row 5.3) v1's session
     // store, the notes (for the epoch v1's server id is made from) and the roster again; the store and the notes for the
     // bus messages kind; the notes for the board and timers kinds (this v1's board has no files); the roster for the
-    // secrets kind, and its owners (this v1 has no vault and no sign-in); and the house file once more, to carry it. Nothing else of v1: not any other build.
+    // identities kind (this v1 has no drivers file); the roster for the secrets kind, and its owners (this v1 has no vault and no sign-in); and the house file once more, to carry it. Nothing else of v1: not any other build.
     check(read == std::vector<std::string>{"builds/" + kBuild + "/formats", "nexus-config/accounts.json",
                                            "nexus-config/ais.json", "house/edges", "store/snapshot", "notes/notes",
                                            "nexus-config/accounts.json", "nexus-config/ais.json", "store/snapshot",
                                            "notes/notes", "notes/notes", "notes/notes",
+                                           "nexus-config/accounts.json", "nexus-config/ais.json",
                                            "nexus-config/accounts.json", "nexus-config/ais.json",
                                            "nexus-config/accounts.json", "nexus-config/ais.json", "house/edges"},
           "the importer read the files its kinds name and nothing else");
