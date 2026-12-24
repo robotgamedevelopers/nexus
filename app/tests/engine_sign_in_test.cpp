@@ -501,8 +501,12 @@ void every_end_is_heard(const std::string& root) {
         {"the person cancels", "grok", "echo 'Visit https://accounts.x.ai/device and enter FXTR-0001 there'; sleep 60", {}, drop},
         {"its time runs out", "grok", "echo 'Visit https://accounts.x.ai/device and enter FXTR-0001 there'; sleep 60", {},
          [](Rig& r) { r.clock.advance(11 * 60 * 1000); }},
-        {"its window goes", "grok", "echo 'Visit https://accounts.x.ai/device and enter FXTR-0001 there'; sleep 60", {},
-         [](Rig& r) { r.desktop.reset(); }},
+        // Let go of, it runs on for another window to take up, and ends by its deadline.
+        {"its window goes, and none takes it up", "grok", "echo 'Visit https://accounts.x.ai/device and enter FXTR-0001 there'; sleep 60", {},
+         [](Rig& r) {
+             r.desktop.reset();
+             r.clock.advance(11 * 60 * 1000);
+         }},
         {"another account's login", "claude", is("ada@example.com") + saves, "pat@example.com", {}},
         {"nobody's login", "claude", is("eve@example.com") + saves, "pat@example.com", {}},
         {"a token that is none", "claude", "echo sk-ant-api03-made-up", {}, {}},
