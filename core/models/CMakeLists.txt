@@ -284,6 +284,8 @@ core_tlc(core_tlc_pacer_trace_faulty FramePacerTrace FramePacerTrace.cfg invaria
 # The overlay (CoreOverlay.tla: window/overlay_rules.h and window/overlay.h; CoreToggleMotion.tla:
 # window/toggle_motion.h). One walk of the real Overlay writes both traces.
 core_tlc(core_tlc_overlay CoreOverlay CoreOverlay.cfg pass)
+core_tlc(core_tlc_overlay_no_hotkey CoreOverlay CoreOverlayNoHotkey.cfg pass)
+core_tlc(core_tlc_overlay_hidden_for_good WCoreOverlayHiddenForGood witnesses/WCoreOverlayHiddenForGood.cfg action PROPERTY RefusedShowStays NODEADLOCK)
 core_tlc(core_tlc_toggle_motion CoreToggleMotion CoreToggleMotion.cfg pass)
 core_tlc(core_tlc_overlay_escape_ignored WCoreOverlayEscapeIgnored witnesses/WCoreOverlayEscapeIgnored.cfg action PROPERTY EscapeHides NODEADLOCK)
 core_tlc(core_tlc_overlay_escape_keeps_keyed WCoreOverlayEscapeKeepsKeyed witnesses/WCoreOverlayEscapeKeepsKeyed.cfg invariant PROPERTY KeyedOnlyVisible NODEADLOCK)
