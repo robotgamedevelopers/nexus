@@ -12,6 +12,13 @@
 #include <utility>
 #include <vector>
 
+// Interactive work that does not keep the Mac awake.
+static NSActivityOptions interactive_activity() {
+    NSActivityOptions options = NSActivityUserInitiated | NSActivityLatencyCritical;
+    if (@available(macOS 13.0, *)) options = NSActivityUserInteractive;
+    return options & ~NSActivityIdleSystemSleepDisabled;
+}
+
 @interface NexusOverlayPanel : NSPanel
 @end
 
@@ -88,7 +95,7 @@
     }
     qos_ = pthread_override_qos_class_start_np(pthread_self(), QOS_CLASS_USER_INTERACTIVE, 0);
     activity_ = [NSProcessInfo.processInfo beginActivityWithOptions:
-        (NSActivityUserInteractive & ~NSActivityIdleSystemSleepDisabled) reason:@"Interactive nexus window"];
+        interactive_activity() reason:@"Interactive nexus window"];
 }
 
 - (void)stop {
@@ -409,7 +416,7 @@ void AppleOverlay::transition(bool foreground_priority) {
     end_transition();
     // AppKit orders the window asynchronously: the activity outlasts the ordering.
     transition_ = [NSProcessInfo.processInfo
-        beginActivityWithOptions:(NSActivityUserInteractive & ~NSActivityIdleSystemSleepDisabled)
+        beginActivityWithOptions:interactive_activity()
                           reason:@"Showing or hiding the nexus overlay"];
     transition_until_ = now() + kTransitionSeconds;
 }
