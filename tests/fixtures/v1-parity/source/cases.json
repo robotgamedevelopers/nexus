@@ -997,6 +997,120 @@
    "want": "src/late-nul.txt:1: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…"
   },
   {
+   "name": "grep ignores case with (?i) at the start",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:213-226",
+    "drivers/rpc/nexus_rpc/house_tool.py:192-197"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "(?i)^INT T[UV]RN",
+    "path": "src/turn.cpp"
+   },
+   "want": "src/turn.cpp:2: int turn = 0;"
+  },
+  {
+   "name": "grep takes a character by its hexadecimal code",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:213-226",
+    "drivers/rpc/nexus_rpc/house_tool.py:192-197"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "\\x74urn|\\u0074urn",
+    "path": "src/turn.cpp"
+   },
+   "want": "src/turn.cpp:1: // One turn of an AI.\nsrc/turn.cpp:2: int turn = 0;\nsrc/turn.cpp:5:     turn += 1;"
+  },
+  {
+   "name": "grep looks ahead",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:213-226",
+    "drivers/rpc/nexus_rpc/house_tool.py:192-197"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "turn(?= =)",
+    "path": "src/turn.cpp"
+   },
+   "want": "src/turn.cpp:2: int turn = 0;"
+  },
+  {
+   "name": "grep looks behind",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:213-226",
+    "drivers/rpc/nexus_rpc/house_tool.py:192-197"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "(?<=int )turn",
+    "path": "src/turn.cpp"
+   },
+   "want": "src/turn.cpp:2: int turn = 0;"
+  },
+  {
+   "name": "grep matches a group again by its number",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:213-226",
+    "drivers/rpc/nexus_rpc/house_tool.py:192-197"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "(\\+|=)=? 1;|(t)u\\2",
+    "path": "src/turn.cpp"
+   },
+   "want": "src/turn.cpp:5:     turn += 1;"
+  },
+  {
+   "name": "grep repeats more than 1,000 times",
+   "from": "house_tool.py (same wording as house.ts)",
+   "cites": [
+    "drivers/claude/src/house.ts:213-226",
+    "drivers/rpc/nexus_rpc/house_tool.py:192-197"
+   ],
+   "binding": {
+    "source": "root",
+    "build": "3f2a1b9c",
+    "version": "0.2.17"
+   },
+   "arguments": {
+    "action": "grep",
+    "pattern": "x{0,1001}turn = 0",
+    "path": "src/turn.cpp"
+   },
+   "want": "src/turn.cpp:2: int turn = 0;"
+  },
+  {
    "name": "catastrophic backtracking is stopped at the grep timeout",
    "from": "house.ts",
    "cites": [

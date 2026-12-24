@@ -1,0 +1,665 @@
+// Deterministic zero-time, zero-process, zero-socket unit tests for the helper bridge:
+//   1. v1.0.80 MCP schemas and typed fields across all 9 helper tools (cairn, roadmap,
+//      reserve, sandbox, sprint, fleet, config, registry, go-cache-clean) + nexus_tools.
+//   2. Word-by-word caller-identity flag refusal (`--as`, `-as`, `---as=x`, `-actor=y`, etc.)
+//      across every string/array/map field, plus per-tool unknown-key refusal.
+//   3. `--as` omitted on cairn, roadmap, reserve, sandbox, fleet, config, registry, and
+//      go-cache-clean; placed after args on nova-sprint (omitted on help/version).
+//   4. 10800 s default timeout with no upper cap (0 unbounded), v1 grants (`admin` or `fleet.run` / `reserve.set`).
+//   5. Server-derived `pinned_helper_net_tcp` ports & post-plan `vault::SecretBytes`
+//      (`NOVA_PG_DSN`, `NOVA_PG_PASSWORD`, `NOVA_BUS_PASSWORD`), refused on `SeatWorkspace`.
+#include "app/broker/mcp_server.h"
+#include "app/broker/ssh_github.h"
+#include "app/engine/walled_runner.h"
+
+#if defined(NEXUS_HAS_UNIFIED_ENGINE)
+#include "app/engine/engine.h"
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
+
+namespace fs = std::filesystem;
+namespace broker = nexus::app::broker;
+namespace engine = nexus::app::engine;
+namespace cp = nexus::core::platform;
+namespace vault = nexus::app::vault;
+
+namespace {
+
+#define HB_CHECK(cond, msg)                                                                   \
+    do {                                                                                      \
+        if (!(cond)) {                                                                        \
+            std::fprintf(stderr, "helper_bridge_unit_test FAIL (%s:%d): %s\n",                \
+                         __FILE__, __LINE__, (msg));                                          \
+            std::exit(1);                                                                     \
+        }                                                                                     \
+    } while (false)
+
+#if !defined(_WIN32)
+class FakeSeatWallBuilder final : public engine::SeatWallBuilder {
+public:
+    mutable int wrap_calls = 0;
+    mutable engine::SeatWallRequest last_req;
+
+    cp::Status wrap_seat_argv(const engine::SeatWallRequest& req,
+                              std::vector<std::string>& argv,
+                              std::vector<std::string>& environment,
+                              std::vector<int>&) const override {
+        ++wrap_calls;
+        last_req = req;
+        std::vector<std::string> wrapped = {"/usr/bin/fake-wall", "--seat", req.seat_name, "--"};
+        for (const std::string& a : argv) wrapped.push_back(a);
+        argv = std::move(wrapped);
+        environment.push_back("TMPDIR=/fake/tmp/" + req.seat_name);
+        return cp::Status{};
+    }
+};
+
+class FakeHelperBackend final : public engine::WalledProcessBackend {
+public:
+    int calls = 0;
+    engine::WalledPreparedSpawn last_prepared;
+    std::vector<std::pair<std::string, std::string>> last_secrets;
+    std::uint64_t last_deadline_ms = 0;
+    bool next_timed_out = false;
+    int next_exit_code = 0;
+    std::string next_stdout = "helper-ok\n";
+    std::string next_stderr;
+
+    cp::Status execute(const engine::WalledPreparedSpawn& prepared,
+                       const std::vector<std::pair<std::string, vault::SecretBytes>>& secrets,
+                       std::uint64_t deadline_ms,
+                       const std::atomic<bool>&,
+                       const engine::WalledBackendCallbacks& callbacks,
+                       engine::WalledBackendOutcome& out) override {
+        ++calls;
+        last_prepared = prepared;
+        last_secrets.clear();
+        for (const auto& [k, v] : secrets) {
+            last_secrets.emplace_back(k, std::string(v.view_utf8()));
+        }
+        last_deadline_ms = deadline_ms;
+        if (callbacks.on_spawned) callbacks.on_spawned();
+        (void)callbacks.register_live_cancel([]() {});
+        if (!next_stdout.empty()) {
+            callbacks.on_raw_chunk(engine::WalledStreamKind::Stdout, next_stdout);
+        }
+        if (!next_stderr.empty()) {
+            callbacks.on_raw_chunk(engine::WalledStreamKind::Stderr, next_stderr);
+        }
+        if (callbacks.clear_live_cancel) callbacks.clear_live_cancel();
+        out.launched = true;
+        out.timed_out = next_timed_out;
+        out.exit_code = next_timed_out ? -1 : next_exit_code;
+        return cp::Status{};
+    }
+};
+
+void write_executable_stub(const fs::path& p) {
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    ofs << "#!/bin/sh\nexit 0\n";
+    ofs.close();
+    (void)::chmod(p.c_str(), 0755);
+}
+#endif
+
+broker::JsonValue parse_obj(std::string_view j) {
+    broker::JsonValue v;
+    std::string err;
+    HB_CHECK(broker::parse_json(j, v, err), err.c_str());
+    return v;
+}
+
+bool vec_has(const std::vector<std::string>& v, std::string_view item) {
+    return std::find(v.begin(), v.end(), item) != v.end();
+}
+
+void test_spoof_flag_word_by_word() {
+    HB_CHECK(broker::is_spoof_cli_flag("--as"), "--as");
+    HB_CHECK(broker::is_spoof_cli_flag("-as"), "-as");
+    HB_CHECK(broker::is_spoof_cli_flag("---as"), "---as");
+    HB_CHECK(broker::is_spoof_cli_flag("--as=stella"), "--as=stella");
+    HB_CHECK(broker::is_spoof_cli_flag("-as=stella"), "-as=stella");
+    HB_CHECK(broker::is_spoof_cli_flag("--AS=STELLA"), "--AS=STELLA");
+    HB_CHECK(broker::is_spoof_cli_flag("--actor"), "--actor");
+    HB_CHECK(broker::is_spoof_cli_flag("-actor=rowan"), "-actor=rowan");
+    HB_CHECK(broker::is_spoof_cli_flag("--ai=rowan"), "--ai=rowan");
+    HB_CHECK(broker::is_spoof_cli_flag("--from=rowan"), "--from=rowan");
+    HB_CHECK(broker::is_spoof_cli_flag("--caller=rowan"), "--caller=rowan");
+
+    HB_CHECK(!broker::is_spoof_cli_flag("as"), "bare word 'as' is not a flag");
+    HB_CHECK(!broker::is_spoof_cli_flag("take"), "bare verb");
+    HB_CHECK(!broker::is_spoof_cli_flag("--assert"), "--assert must not false-positive");
+    HB_CHECK(!broker::is_spoof_cli_flag("--ascii"), "--ascii must not false-positive");
+    HB_CHECK(!broker::is_spoof_cli_flag("-a"), "-a must not false-positive");
+    HB_CHECK(!broker::is_spoof_cli_flag("--"), "bare '--' delimiter is not a spoof flag");
+}
+
+void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
+    const fs::path server_dir = base / "server";
+    const fs::path work_base = server_dir / "work";
+    const fs::path work_emma = work_base / "emma";
+    const fs::path bin_dir = base / "bin";
+    const fs::path gocache = base / "go-build";
+    fs::create_directories(work_emma);
+    fs::create_directories(bin_dir);
+    fs::create_directories(gocache);
+    {
+        std::ofstream readme(gocache / "README", std::ios::binary | std::ios::trunc);
+        readme << "This directory holds cached build artifacts from the Go build system.\n";
+    }
+#if !defined(_WIN32)
+    (void)::chmod(server_dir.c_str(), 0700);
+    (void)::chmod(bin_dir.c_str(), 0755);
+#endif
+
+    broker::BrokerDirectory dir;
+    dir.owner = "glenn";
+    dir.server_dir = server_dir.generic_string();
+    dir.ai_work_root_base = work_base.generic_string();
+    dir.nova_bin_dir = bin_dir.generic_string();
+    dir.enable_host_nova_bridge = true;
+
+    // 0. Verify McpServer tools/list advertises v1.0.80 typed fields (not generic {action,args})!
+    {
+        broker::BrokerConfig scfg;
+        scfg.directory = dir;
+        broker::McpServer srv(std::move(scfg));
+        auto find_tool = [&](std::string_view name) -> const broker::ToolSpec* {
+            for (const auto& t : srv.tools()) if (t.name == name) return &t;
+            return nullptr;
+        };
+        const auto* t_cairn = find_tool("nexus_cairn");
+        const auto* t_rm = find_tool("nexus_roadmap");
+        const auto* t_res = find_tool("nexus_reserve");
+        const auto* t_sb = find_tool("nexus_sandbox");
+        const auto* t_sp = find_tool("nexus_sprint");
+        const auto* t_fl = find_tool("nexus_fleet");
+        const auto* t_gc = find_tool("nexus_go_cache_clean");
+        HB_CHECK(t_cairn && t_cairn->input_schema.find("properties")->find("entry") != nullptr &&
+                     t_cairn->input_schema.find("properties")->find("query") != nullptr &&
+                     t_cairn->input_schema.find("properties")->find("args") == nullptr,
+                 "nexus_cairn schema has v1 typed fields without args");
+        HB_CHECK(t_rm && t_rm->input_schema.find("properties")->find("dataPath") != nullptr &&
+                     t_rm->input_schema.find("properties")->find("pagePath") != nullptr &&
+                     t_rm->input_schema.find("properties")->find("evidence") != nullptr,
+                 "nexus_roadmap schema has v1 typed fields");
+        HB_CHECK(t_res && t_res->input_schema.find("properties")->find("slots") != nullptr &&
+                     t_res->input_schema.find("properties")->find("lease") != nullptr &&
+                     t_res->input_schema.find("properties")->find("argv") != nullptr,
+                 "nexus_reserve schema has v1 typed fields");
+        HB_CHECK(t_sb && t_sb->input_schema.find("properties")->find("netDeny") != nullptr &&
+                     t_sb->input_schema.find("properties")->find("read") != nullptr &&
+                     t_sb->input_schema.find("properties")->find("argv") != nullptr,
+                 "nexus_sandbox schema has v1 typed fields");
+        HB_CHECK(t_sp && t_sp->input_schema.find("properties")->find("stdin") != nullptr &&
+                     t_sp->input_schema.find("properties")->find("full") != nullptr,
+                 "nexus_sprint schema has stdin + full");
+        HB_CHECK(t_fl && t_fl->input_schema.find("properties")->find("secrets") != nullptr,
+                 "nexus_fleet schema has secrets");
+        HB_CHECK(t_gc && t_gc->input_schema.find("properties")->find("cache") != nullptr &&
+                     t_gc->input_schema.find("properties")->find("ageMinutes") != nullptr,
+                 "nexus_go_cache_clean schema has cache + ageMinutes");
+    }
+
+    broker::DefaultPolicyEvaluator policy(dir);
+    auto make_caller = [](const char* ai, const char* sess, bool adm, bool child) {
+        broker::CallerContext c;
+        c.ai_name = ai;
+        c.owner = "glenn";
+        c.workspace_org = "mas-bandwidth";
+        c.session_id = sess;
+        c.is_admin = adm;
+        c.is_child = child;
+        return c;
+    };
+    const broker::CallerContext non_admin = make_caller("emma", "sess-1", false, false);
+    const broker::CallerContext admin_seat = make_caller("rowan", "sess-2", true, false);
+    const broker::CallerContext admin_child = make_caller("rowan", "sess-3", true, true);
+    const std::vector<std::string> env = {
+        "PATH=/usr/bin:/bin",
+        "NOVA_SPRINT_ADDR=127.0.0.1:15431",
+        "NOVA_PG_DSN=postgres://cfg:supersecretpgdsn@127.0.0.1:15432/nova",
+        "NOVA_PG_PASSWORD=supersecretpgpassword123456",
+        "NOVA_SPRINT_PG_PASSWORD=supersecretsprintpw123456",
+        "NOVA_BUS_REDIS=127.0.0.1:16379",
+        "NOVA_BUS_PASSWORD=supersecretbuspassword654321",
+    };
+
+    // 1. Word-by-word spoof inside action, args, typed fields (query, argv, read, lease, cache)
+    {
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_sprint", parse_obj(R"({"action":"take card-1 --as stella"})"), policy, dir, env)
+                     .immediate.refused,
+                 "multi-word action --as refused");
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_sprint", parse_obj(R"({"action":"take","args":["card-1","---as=stella"]})"), policy, dir, env)
+                     .immediate.refused,
+                 "args ---as=stella refused");
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_cairn", parse_obj(R"({"action":"search","query":"notes -actor=rowan"})"), policy, dir, env)
+                     .immediate.refused,
+                 "cairn query -actor=rowan refused");
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_sandbox", parse_obj(R"({"action":"run","argv":["/bin/echo","--as=stella"]})"), policy, dir, env)
+                     .helper_name == "nova-sandbox",
+                 "a sandbox runs the AI's own command: --as is an argument like any other, as in v1");
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_sprint", parse_obj(R"({"action":"take","args":["--reason","drop the --as flag"]})"), policy, dir, env)
+                     .helper_name == "nova-sprint",
+                 "a word inside an argument is no flag");
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_reserve", parse_obj(R"({"action":"release","lease":"--as=stella"})"), policy, dir, env)
+                     .immediate.refused,
+                 "reserve lease --as=stella refused");
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_sprint", parse_obj(R"({"action":"take","as":"stella"})"), policy, dir, env)
+                     .immediate.refused,
+                 "JSON spoof key 'as' refused");
+    }
+
+    // 2. per-tool unknown/unused keys refused
+    {
+        auto u1 = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_cairn", parse_obj(R"({"action":"index","args":["foo"]})"), policy, dir, env);
+        HB_CHECK(u1.has_immediate && u1.immediate.refused &&
+                     u1.immediate.text.find("unknown argument key 'args'") != std::string::npos,
+                 "nexus_cairn must reject legacy 'args'");
+
+        auto u2 = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_roadmap", parse_obj(R"({"action":"check","args":["--strict"]})"), policy, dir, env);
+        HB_CHECK(u2.has_immediate && u2.immediate.refused &&
+                     u2.immediate.text.find("unknown argument key 'args'") != std::string::npos,
+                 "nexus_roadmap must reject legacy 'args'");
+    }
+
+    // 3. Typed field translations, --as rules, 10800 s uncapped timeout, and zero-network local tools
+    {
+        auto rm = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_roadmap", parse_obj(R"({"action":"check","dataPath":"docs/roadmap.sexp","pagePath":"ROADMAP.md"})"),
+            policy, dir, env);
+        HB_CHECK(!rm.has_immediate && rm.helper_name == "nova-roadmap", "nexus_roadmap prepared");
+        HB_CHECK((rm.argv_after_bin == std::vector<std::string>{"check", "--file", "docs/roadmap.sexp", "--out", "ROADMAP.md"}),
+                 "nova-roadmap translates dataPath/pagePath without --as");
+        HB_CHECK(rm.timeout_seconds == 10800ULL && rm.net_tcp_ports.empty() && rm.secret_env.empty(),
+                 "nova-roadmap has 10800 s timeout, 0 TCP ports, 0 secrets");
+
+        auto cr_app = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_cairn",
+            parse_obj(R"({"action":"append","entry":"e-1","text":"kept words","timeoutSeconds":21600})"),
+            policy, dir, env);
+        HB_CHECK(!cr_app.has_immediate && cr_app.helper_name == "nova-cairn", "nexus_cairn append prepared");
+        HB_CHECK(!vec_has(cr_app.argv_after_bin, "--as") && cr_app.stdin_data == "kept words",
+                 "nova-cairn omits --as and pipes note text via stdin_data");
+        HB_CHECK(cr_app.timeout_seconds == 21600ULL && cr_app.net_tcp_ports.empty(),
+                 "nova-cairn uncapped timeout & 0 TCP ports");
+
+        auto sb = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_sandbox",
+            parse_obj(R"({"action":"run","netDeny":true,"argv":["/usr/bin/uname","-s"]})"),
+            policy, dir, env);
+        HB_CHECK(!sb.has_immediate && sb.helper_name == "nova-sandbox", "nexus_sandbox run prepared");
+        HB_CHECK((sb.argv_after_bin ==
+                  std::vector<std::string>{"--read", work_emma.generic_string(), "--net-deny", "--", "/usr/bin/uname", "-s"}),
+                 "nexus_sandbox defaults read to caller workspace and omits --as");
+        HB_CHECK(sb.net_tcp_ports.empty(), "nexus_sandbox gets 0 host TCP ports");
+
+        const std::string gc_json =
+            "{\"action\":\"dry-run\",\"cache\":\"" + gocache.generic_string() + "\",\"ageMinutes\":120,\"warnPercent\":85}";
+        auto gc = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_go_cache_clean", parse_obj(gc_json), policy, dir, env);
+        HB_CHECK(!gc.has_immediate && gc.helper_name == "nova-go-cache-clean" && gc.argv_after_bin.empty(),
+                 "nova-go-cache-clean takes 0 CLI args and omits --as");
+        HB_CHECK(vec_has(gc.clean_env, "DISK_CLEAN_DRY=1") &&
+                     vec_has(gc.clean_env, "DISK_CLEAN_AGE_MIN=120") &&
+                     vec_has(gc.clean_env, "DISK_WARN_PCT=85") &&
+                     gc.net_tcp_ports.empty(),
+                 "nova-go-cache-clean sets DISK_CLEAN_* env and 0 TCP ports");
+
+        // Non-cache directory without Go README is refused!
+        const std::string bad_gc_json = "{\"action\":\"clean\",\"cache\":\"" + work_emma.generic_string() + "\"}";
+        const auto not_go = broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_go_cache_clean", parse_obj(bad_gc_json), policy, dir, env);
+        HB_CHECK(!not_go.has_immediate && not_go.check_before_start && !not_go.check_before_start().empty(),
+                 "non-GOCACHE directory refused");
+    }
+
+    // 4. Networked helpers: nova-sprint (--as AFTER args + stdin on wake + 3 ports + 3 secrets),
+    //    nexus-reserve (no port, no secret, set grant), nova-fleet (443 + PG port, no --as), nova-config (PG port)
+    {
+        auto sp = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_sprint", parse_obj(R"({"action":"stream status","args":["s-1"]})"), policy, dir, env);
+        HB_CHECK(!sp.has_immediate && sp.helper_name == "nova-sprint", "nexus_sprint prepared");
+        HB_CHECK((sp.argv_after_bin == std::vector<std::string>{"stream", "status", "s-1", "--as", "emma"}),
+                 "nova-sprint places --as AFTER args");
+        HB_CHECK(vec_has(sp.net_tcp_ports, "15431") &&
+                     vec_has(sp.net_tcp_ports, "15432") &&
+                     vec_has(sp.net_tcp_ports, "16379"),
+                 "nova-sprint gets exact sprint + PG + Redis TCP ports");
+        HB_CHECK(sp.secret_env.size() == 3, "nova-sprint gets NOVA_PG_DSN, NOVA_SPRINT_PG_PASSWORD, NOVA_BUS_PASSWORD");
+        for (const std::string& kv : sp.clean_env) {
+            HB_CHECK(kv.find("supersecret") == std::string::npos, "secrets never enter clean_env");
+        }
+
+        // stdin refused on non-wake sprint verb, accepted on wake
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_sprint", parse_obj(R"({"action":"take","args":["c1"],"stdin":"msg"})"), policy, dir, env)
+                     .immediate.refused,
+                 "nexus_sprint stdin refused when action != wake");
+        auto sp_wake = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_sprint", parse_obj(R"({"action":"wake","stdin":"bus-payload"})"), policy, dir, env);
+        HB_CHECK(!sp_wake.has_immediate && sp_wake.stdin_data == "bus-payload", "nexus_sprint wake pipes stdin");
+
+        // Non-admin --brief-file outside workspace refused!
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_sprint", parse_obj(std::string("{\"action\":\"work add\",\"args\":[\"--brief-file\",\"") + (base / "outside_secret.txt").generic_string() + "\"]}"),
+                     policy, dir, env)
+                     .immediate.refused,
+                 "non-admin --brief-file outside workspace refused");
+
+        // Fleet grants & TCP ports
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_fleet", parse_obj(R"({"action":"up"})"), policy, dir, env)
+                     .immediate.refused,
+                 "non-admin fleet up refused without fleet.run");
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     admin_child, "nexus_fleet", parse_obj(R"({"action":"up"})"), policy, dir, env)
+                     .immediate.refused,
+                 "child never inherits admin fleet mark");
+        auto fl_ro = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_fleet", parse_obj(R"({"action":"plays"})"), policy, dir, env);
+        HB_CHECK(!fl_ro.has_immediate && (fl_ro.argv_after_bin == std::vector<std::string>{"plays"}) &&
+                     fl_ro.net_tcp_ports == std::vector<std::string>{"443"} && fl_ro.secret_env.empty(),
+                 "nova-fleet plays omits --as and gets no password: it reads no record");
+        for (const char* reads : {"check", "show", "help"}) {
+            const auto q = broker::prepare_nova_bridge_call(
+                non_admin, "nexus_fleet", parse_obj(std::string(R"({"action":")") + reads + "\"}"), policy, dir, env);
+            HB_CHECK(!q.has_immediate && q.secret_env.empty(), "a verb that reads no record gets no password");
+        }
+        HB_CHECK(broker::prepare_nova_bridge_call(admin_seat, "nexus_fleet", parse_obj(R"({"action":"rented"})"), policy, dir, env)
+                         .secret_env.size() == 2u,
+                 "rented reads the record");
+        // friend watch streams for ever: refused, as v1's nexus_registry.
+        HB_CHECK(broker::prepare_nova_bridge_call(non_admin, "nexus_config", parse_obj(R"({"action":"friend watch"})"), policy, dir, env)
+                     .immediate.refused,
+                 "friend watch is refused");
+
+        // Reserve grants & Redis TCP port
+        HB_CHECK(broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_reserve", parse_obj(R"({"action":"set","slots":8})"), policy, dir, env)
+                     .immediate.refused,
+                 "non-admin reserve set refused without reserve.set");
+        // No packaged nexus-reserve: refused, never nova-reserve (it would hold the bus password beside the AI's argv).
+        write_executable_stub(bin_dir / "nova-reserve");
+        const std::string acquire = R"({"action":"acquire","slots":2,"minutes":15,"exclusive":true})";
+        const auto rv_none =
+            broker::prepare_nova_bridge_call(non_admin, "nexus_reserve", parse_obj(acquire), policy, dir, env);
+        HB_CHECK(rv_none.has_immediate && rv_none.immediate.refused, "nexus_reserve never falls back to nova-reserve");
+
+        // The bus is nexus's own: no nova-bus child for either tool.
+        for (const char* t : {"nexus_bus_send", "nexus_bus_status"}) {
+            const auto b = broker::prepare_nova_bridge_call(
+                non_admin, t, parse_obj(R"({"to":"rowan","subject":"s","body":"--to stella"})"), policy, dir, env);
+            HB_CHECK(b.has_immediate && b.immediate.refused && b.secret_env.empty(), "no nova-bus child");
+        }
+
+        // The AI's own command in a sandbox sees no NOVA_* setting (v1's sandboxEnv).
+        const auto sb = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_sandbox", parse_obj(R"({"action":"run","argv":["/usr/bin/env"]})"), policy, dir, env);
+        HB_CHECK(!sb.has_immediate && sb.secret_env.empty(), "sandbox run prepared without secrets");
+        for (const std::string& kv : sb.clean_env) HB_CHECK(kv.rfind("NOVA_", 0) != 0, "sandbox run gets no NOVA_*");
+
+        // A search word is never one of nova-cairn's own flags.
+        HB_CHECK(broker::prepare_nova_bridge_call(non_admin, "nexus_cairn",
+                                                  parse_obj(R"({"action":"search","query":"notes --root /etc"})"),
+                                                  policy, dir, env)
+                     .immediate.refused,
+                 "cairn search refuses a flag among its words");
+
+        // A play named secrets it would not be handed does not run without them.
+        HB_CHECK(broker::prepare_nova_bridge_call(admin_seat, "nexus_fleet",
+                                                  parse_obj(R"({"action":"health","secrets":["DEMO_KEY"]})"), policy, dir,
+                                                  env)
+                     .immediate.refused,
+                 "fleet secrets are refused while they are not handed over");
+
+        auto reg = broker::prepare_nova_bridge_call(
+            non_admin, "nexus_registry", parse_obj(R"({"args":["machine","list","--json"]})"), policy, dir, env);
+        HB_CHECK(!reg.has_immediate && (reg.net_tcp_ports == std::vector<std::string>{"15432"}) &&
+                     reg.secret_env.size() == 2,
+                 "nexus_registry gets PG port + PG secrets");
+    }
+}
+
+#if !defined(_WIN32)
+void test_off_loop_mcp_and_walled_runner(const fs::path& base) {
+    const fs::path state_dir = base / "state";
+    const fs::path work_emma = state_dir / "work" / "emma";
+    const fs::path bin_dir = base / "pinned_bin";
+    fs::create_directories(work_emma);
+    fs::create_directories(bin_dir);
+    (void)::chmod(state_dir.c_str(), 0700);
+    (void)::chmod(bin_dir.c_str(), 0755);
+
+    for (const char* h : {"nova-cairn", "nova-roadmap", "nova-sprint", "nova-config", "nova-reserve", "nova-go-cache-clean"}) {
+        write_executable_stub(bin_dir / h);
+    }
+
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+    FakeSeatWallBuilder wall_builder;
+    auto backend = std::make_shared<FakeHelperBackend>();
+    std::uint64_t now_ms = 50000;
+
+    engine::WalledRunnerConfig wcfg;
+    wcfg.state_dir = state_dir.string();
+    wcfg.pinned_helper_dir = bin_dir.string();
+    wcfg.wall_builder = &wall_builder;
+    wcfg.backend = backend;
+    wcfg.clock_ms = [&]() { return now_ms; };
+    wcfg.seat_lookup = [&](std::string_view caller, engine::AsyncConnectionTag tag)
+        -> std::optional<engine::WalledSeatConfig> {
+        engine::WalledSeatConfig sc;
+        sc.seat_name = std::string(caller);
+        sc.session_id = "sess-" + std::to_string(tag.connection_id);
+        sc.is_admin = false;
+        sc.rw_roots = {work_emma.string()};
+        return sc;
+    };
+    engine::WalledProcessRunner runner(coord, wcfg);
+    const auto conn = coord.open_connection(7);
+
+    // Verify SeatWorkspace REFUSES pinned_helper_net_tcp!
+    {
+        engine::WalledRunRequest bad_net;
+        bad_net.caller_ai = "emma";
+        bad_net.conn = conn;
+        bad_net.mode = engine::WalledRunMode::SeatWorkspace;
+        bad_net.argv = {"/bin/echo", "nope"};
+        bad_net.pinned_helper_net_tcp = {"5432"};
+        HB_CHECK(!runner.submit(std::move(bad_net), [](engine::WalledRunResult) {}).ok(),
+                 "pinned_helper_net_tcp must be refused on SeatWorkspace");
+    }
+
+#if defined(NEXUS_HAS_UNIFIED_ENGINE)
+    // Full UnifiedServerEngine::handle_rpc_async -> McpServer -> WalledProcessRunner integration
+    {
+        const fs::path eng_state = base / "eng_state";
+        const fs::path cfg_dir = eng_state / "nexus-config";
+        fs::create_directories(cfg_dir);
+        (void)::chmod(eng_state.c_str(), 0700);
+        {
+            std::ofstream a1(cfg_dir / "accounts.json", std::ios::binary | std::ios::trunc);
+            a1 << R"({"version":3,"owner":"glenn","workspace_org":"mas-bandwidth","accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})";
+            std::ofstream a2(cfg_dir / "ais.json", std::ios::binary | std::ios::trunc);
+            a2 << R"({"version":2,"ais":[{"name":"emma","accounts":["fixture"],"admin":false},{"name":"rowan","accounts":["fixture"],"admin":true}]})";
+        }
+
+        auto eng_backend = std::make_shared<FakeHelperBackend>();
+        eng_backend->next_stdout = "cairn-saved\n";
+        FakeSeatWallBuilder eng_wall;
+
+        engine::EngineConfig ecfg;
+        ecfg.state_dir = eng_state.string();
+        ecfg.nova_bin_dir = bin_dir.string();
+        ecfg.async_jobs_manual_executor = true;
+        ecfg.walled_process_backend_override = eng_backend;
+        ecfg.seat_wall_builder_override = &eng_wall;
+
+        engine::UnifiedServerEngine eng(ecfg);
+        HB_CHECK(eng.open().ok(), "UnifiedServerEngine::open");
+
+        // Synchronous handle_rpc refuses helper spawn immediately without blocking loop
+        const std::string sync_rpc = eng.handle_rpc(
+            "emma",
+            R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"index"}}})");
+        HB_CHECK(sync_rpc.find("REFUSED: helper bridge requires async transport") != std::string::npos,
+                 "UnifiedServerEngine::handle_rpc refuses sync helper bridge");
+
+        // Async non-admin nexus_cairn append: pipes stdin_data, 0 TCP ports, inside seat wall!
+        const auto econn = eng.open_async_connection(42);
+        std::optional<std::string> late_cairn;
+        const std::string imm_cairn = eng.handle_rpc_async(
+            "emma",
+            R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"append","entry":"n-1","text":"hello-stdin-note"}}})",
+            econn,
+            [&](std::string r) { late_cairn = std::move(r); });
+        HB_CHECK(imm_cairn.empty() && !late_cairn.has_value(), "handle_rpc_async defers cairn off-loop");
+        HB_CHECK(eng.shared_async_jobs()->run_next_manual_work(), "engine manual worker runs cairn");
+        HB_CHECK(eng.drain_async_completions() == 1 && late_cairn.has_value(), "engine drains cairn reply");
+        HB_CHECK(late_cairn->find("cairn-saved") != std::string::npos, "cairn output delivered");
+        HB_CHECK(eng_backend->last_prepared.stdin_data == "hello-stdin-note" &&
+                     eng_backend->last_prepared.net_tcp.empty() &&
+                     eng_wall.last_req.net_tcp.empty(),
+                 "non-admin cairn received stdin_data and 0 TCP ports in seat wall");
+
+        // A helper replaced after the server started is not run; put back as it was, it is.
+        const auto cairn_index = [&](int rid) {
+            std::optional<std::string> late;
+            const std::string imm = eng.handle_rpc_async(
+                "emma",
+                R"({"jsonrpc":"2.0","id":)" + std::to_string(rid) +
+                    R"(,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"index"}}})",
+                econn, [&](std::string r) { late = std::move(r); });
+            HB_CHECK(imm.empty(), "cairn index deferred");
+            HB_CHECK(eng.shared_async_jobs()->run_next_manual_work(), "worker runs cairn index");
+            HB_CHECK(eng.drain_async_completions() == 1 && late.has_value(), "cairn index answered");
+            return *late;
+        };
+        const int before = eng_backend->calls;
+        {
+            std::ofstream ofs(bin_dir / "nova-cairn", std::ios::binary | std::ios::trunc);
+            ofs << "#!/bin/sh\necho planted\n";
+        }
+        HB_CHECK(cairn_index(13).find("has changed since nexus started") != std::string::npos, "changed helper refused");
+        HB_CHECK(eng_backend->calls == before, "the changed helper was never started");
+        write_executable_stub(bin_dir / "nova-cairn");
+        HB_CHECK(cairn_index(14).find("cairn-saved") != std::string::npos, "the pinned helper runs again");
+
+        // The native bus answers with the bridge on; the roster is nexus's own.
+        const std::string who = eng.handle_rpc(
+            "emma",
+            R"({"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"nexus_bus_status","arguments":{"action":"who"}}})");
+        HB_CHECK(who.find("rowan") != std::string::npos && who.find("\"isError\":true") == std::string::npos,
+                 "nexus_bus_status who is answered by nexus's own bus");
+
+        // The admin's sub-agent is walled as any other AI's: only the seat itself has none.
+        const auto child_conn = eng.open_async_connection(43, /*child=*/true);
+        const int wraps = eng_wall.wrap_calls;
+        std::optional<std::string> late_child;
+        const std::string imm_child = eng.handle_rpc_async(
+            "rowan",
+            R"({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"index"}}})",
+            child_conn, [&](std::string r) { late_child = std::move(r); });
+        HB_CHECK(imm_child.empty() && eng_wall.wrap_calls == wraps + 1, "an admin's child runs inside the seat wall");
+        HB_CHECK(eng.shared_async_jobs()->run_next_manual_work(), "worker runs the child's helper");
+        HB_CHECK(eng.drain_async_completions() == 1 && late_child.has_value(), "the child's helper answered");
+
+        // nexus_sprint needs the server's credentials: never inside a seat's wall, neither a walled AI's nor the admin's
+        // sub-agent's; the admin's own seat, which has none, gets it with the login's HOME.
+        eng_backend->next_stdout = "sprint-taken\n";
+        const char* const sprint =
+            R"({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"nexus_sprint","arguments":{"action":"take","args":["card-42"]}}})";
+        const int ran = eng_backend->calls;
+        for (const auto& [who_calls, tag] : {std::pair{"emma", econn}, std::pair{"rowan", child_conn}}) {
+            std::optional<std::string> late;
+            const std::string imm = eng.handle_rpc_async(who_calls, sprint, tag, [&](std::string r) { late = std::move(r); });
+            const std::string said = late.value_or(imm);
+            HB_CHECK(said.find("never enters a seat's wall") != std::string::npos, "sprint refused inside a wall");
+        }
+        HB_CHECK(eng_backend->calls == ran && !eng.shared_async_jobs()->run_next_manual_work(), "nothing was started");
+        const auto admin_conn = eng.open_async_connection(44);
+        std::optional<std::string> late_sprint;
+        const std::string imm_sprint =
+            eng.handle_rpc_async("rowan", sprint, admin_conn, [&](std::string r) { late_sprint = std::move(r); });
+        HB_CHECK(imm_sprint.empty() && eng.shared_async_jobs()->run_next_manual_work(), "the admin's sprint runs");
+        HB_CHECK(eng.drain_async_completions() == 1 && late_sprint.has_value() &&
+                     late_sprint->find("sprint-taken") != std::string::npos,
+                 "the admin's sprint answered");
+        const auto& sargv = eng_backend->last_prepared.argv;
+        HB_CHECK(sargv.size() >= 3 && sargv[sargv.size() - 3] == "card-42" && sargv[sargv.size() - 2] == "--as" &&
+                     sargv[sargv.size() - 1] == "rowan",
+                 "nova-sprint placed --as rowan after card-42");
+        for (const std::string& kv : eng_backend->last_prepared.base_environment) {
+            HB_CHECK(kv != "HOME=/nonexistent", "the admin's helper has the login's HOME");
+        }
+
+        // A README that is a FIFO: looked at by the worker, never waited for.
+        const fs::path fifo_cache = base / "fifo-cache";
+        fs::create_directories(fifo_cache);
+        HB_CHECK(::mkfifo((fifo_cache / "README").c_str(), 0600) == 0, "mkfifo");
+        std::optional<std::string> late_gc;
+        const std::string imm_gc = eng.handle_rpc_async(
+            "emma",
+            R"({"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"nexus_go_cache_clean","arguments":{"action":"dry-run","cache":")" +
+                fifo_cache.generic_string() + R"("}}})",
+            econn, [&](std::string r) { late_gc = std::move(r); });
+        HB_CHECK(imm_gc.empty(), "the cache is not looked at on the loop");
+        HB_CHECK(eng.shared_async_jobs()->run_next_manual_work(), "the worker looks at it");
+        HB_CHECK(eng.drain_async_completions() == 1 && late_gc.has_value() &&
+                     late_gc->find("is not a Go build cache") != std::string::npos,
+                 "a README that is no file is refused");
+
+        eng.close();
+    }
+#endif
+}
+#endif
+
+}  // namespace
+
+int main() {
+    test_spoof_flag_word_by_word();
+
+    const fs::path base = fs::current_path() /
+                          ("nx_helper_bridge_ut_" + std::to_string(cp::current_process_id()));
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{base};
+
+    test_v1_schemas_typed_fields_grants_and_ports(base);
+#if !defined(_WIN32)
+    test_off_loop_mcp_and_walled_runner(base);
+#endif
+    std::printf("helper_bridge_unit_test: ALL PASSED\n");
+    return 0;
+}

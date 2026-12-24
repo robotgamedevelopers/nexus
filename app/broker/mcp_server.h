@@ -1,6 +1,7 @@
 // nexus application, layer A7: native C++17 MCP JSON-RPC 2.0 server, registry, caller binding, redaction, and audit.
 #pragma once
 
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <map>
@@ -12,7 +13,9 @@
 #include <vector>
 
 #include "app/broker/duty_tool.h"
+#include "app/broker/bus_mcp.h"
 #include "app/broker/board_tools.h"
+#include "app/broker/house_tools.h"
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
@@ -40,6 +43,9 @@ struct BrokerConfig {
     AuditSink* audit_sink = nullptr;
     PqTlsTransport* tls_transport = nullptr;
     ProcessRunner* process_runner = nullptr;
+    // One of the server's own credentials (a helper's database or bus password), read when a call needs it; "" when
+    // the server has none. What it returns is wiped as soon as the call is prepared.
+    std::function<std::string(std::string_view name)> service_secret;
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     // Timed messages (nexus_bus_send at/in/every/key; nexus_bus_status scheduled/cancel), answered by the server's
@@ -51,8 +57,11 @@ struct BrokerConfig {
     std::function<std::string()> utc_now;
     // The optional presence backend equips this broker to serve nexus_duty.
     DutyHost* duty_host = nullptr;
-    // Native immediate peer mail. Used only when the host nova bridge is disabled.
+    // Native immediate peer mail. When set, a non-timed nexus_bus_send and the native
+    // nexus_bus_status actions are answered here even if the host nova bridge is also on.
     PeerBusHost* peer_bus_host = nullptr;
+    // name, show sessions, start and restart. Null names the missing session manager.
+    SessionToolsHost* session_tools = nullptr;
     // The board (nexus_bus_status board verbs); null: the server keeps no board and says so.
     BoardHost* board_host = nullptr;
     // The host must bind the caller to its own live Grok parent session. An absent result means the binding is unavailable.
@@ -65,7 +74,24 @@ struct BrokerConfig {
     // Optional off-loop tool dispatcher. Returns true when accepted for deferred completion on the broker's owner
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
+    // Runs `work` off the owner's loop and answers as async_tool_call does. Unset or false: the call runs at once.
+    // After limit_ms (0: none) `stop` is set and the answer is an error whose text is timed_out.
+    struct ToolWork {
+        std::function<BrokerInfraResult(const std::atomic<bool>& stop)> run;
+        std::uint64_t limit_ms = 0;
+        std::string timed_out;
+    };
+    std::function<bool(const CallerContext&, const std::string&, ToolWork, AsyncToolAnswer)> run_off_loop;
+    // Off-loop helper-bridge dispatcher (`WalledProcessRunner` `PinnedHelper`), invoked after native board/timer/bus
+    // branches and synchronous validation/grant checks (`prepare_nova_bridge_call`).
+    std::function<bool(const CallerContext&, const std::string&, NovaBridgePreparedCall, AsyncToolAnswer)> async_nova_bridge;
     ClockMsFn clock_ms;
+    // nexus_asked and nexus_rough_edge keep their files here (v1's <server dir>/house). Empty: no house, and they say so.
+    std::string house_dir;
+    house::Source house_running;         // what the running build's source says: the edges it fixes, its roadmap rows
+    std::uint64_t asked_every_days = 0;  // days between rounds of the three questions; 0: never (v1's default)
+    // nexus_source reads this folder; empty: the running build holds no source, and the tool is not offered.
+    std::string source_dir, source_build, source_version;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
     std::string presented_auth_token;
@@ -78,6 +104,7 @@ public:
 
     const std::vector<ToolSpec>& tools() const { return tools_; }
     OwnedWorkLedger& ledger() { return ledger_; }
+    HouseTools& house() { return house_; }
     const MemoryAuditSink& default_audit() const { return default_audit_; }
     const SecretRedactor& redactor() const;
     // The directory this server was built with (read-only): what its tools check callers against.
@@ -117,6 +144,7 @@ private:
     DefaultSecretRedactor default_redactor_;
     MemoryAuditSink default_audit_{4096u, 512u};
     OwnedWorkLedger ledger_;
+    HouseTools house_;
     std::vector<ToolSpec> tools_;
     std::mutex id_mu_;
     std::map<std::string, SessionIdWindow> seen_ids_by_session_;

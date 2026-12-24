@@ -68,6 +68,7 @@ struct AsyncMcpToolPlan {
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
     bool holds_descriptor = false;  // AsyncJobSpec::holds_descriptor: the work has a socket open while it runs
+    std::string timed_out{};  // the answer at timeout_ms; empty: the engine's own words
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
@@ -85,6 +86,10 @@ struct EngineConfig {
     // means "no id configured": the engine mints a random one at first start instead.
     std::string server_guid = std::string(kBuiltinDefaultServerGuid);
     std::string build_tag = "v2.0.0";
+    // The placed build this engine runs from: its folder, whose drivers/source holds its source when it was staged
+    // (nexus_source), and its id (nexus_version). Empty: run from a build tree, and those tools say so.
+    std::string app_dir;
+    std::string build_id;
     // Day-1 Cutover Bridge: keep nova-tools & nova-sprint bridged to host CLIs/services
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
@@ -474,6 +479,13 @@ private:
     [[nodiscard]] bool grant_actor_on_roster(const std::string& actor) const;
     // An EngineConfig::initial_grants entry, written at open only where its row is missing (never over a revoke).
     [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
+    // engine_status.cpp: what the running server tells its own tools of itself.
+    void fill_caller_from_server(broker::CallerContext& caller) const;
+    void configure_house(broker::BrokerConfig& config) const;
+    std::size_t pass_house(std::uint64_t now_ms);
+    void tell_house_turn_ended(const drivers::SessionSnapshot& snap);
+    std::uint64_t next_house_pass_ms_ = 0;
+    std::set<std::string> house_refused_;  // the messages whose wait was logged, once each
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -538,6 +550,7 @@ private:
     std::unique_ptr<broker::SecretRedactor> broker_redactor_;
     std::unique_ptr<broker::TimerPort> broker_timer_port_;
     std::unique_ptr<broker::DutyHost> duty_host_;
+    std::unique_ptr<broker::SessionToolsHost> session_tools_;
     std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
     std::unique_ptr<broker::McpServer> broker_;
     mutable std::mutex async_jobs_ptr_mu_;

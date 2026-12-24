@@ -57,6 +57,25 @@ target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
+add_executable(app_tools_real_test tools_real_test.cpp)
+target_compile_definitions(app_tools_real_test PRIVATE ${test_definitions}
+    NEXUS_TOOLS_REAL_ASSETS="${CMAKE_CURRENT_SOURCE_DIR}/../../tools/toolkit/assets"
+    NEXUS_TOOLS_REAL_WS="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/v1-parity/ws-tools")
+target_link_libraries(app_tools_real_test PRIVATE nexus_app_broker)
+target_include_directories(app_tools_real_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_tools_real_test PRIVATE ${test_warnings})
+add_test(NAME app_tools_real_test COMMAND app_tools_real_test)
+set_tests_properties(app_tools_real_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# The house's tools (nexus_asked, nexus_rough_edge, nexus_source) and nexus_source grep's own regular expressions.
+add_executable(app_house_tools_test house_tools_test.cpp)
+target_compile_definitions(app_house_tools_test PRIVATE ${test_definitions})
+target_link_libraries(app_house_tools_test PRIVATE nexus_app_broker)
+target_include_directories(app_house_tools_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_house_tools_test PRIVATE ${test_warnings})
+add_test(NAME app_house_tools_test COMMAND app_house_tools_test)
+set_tests_properties(app_house_tools_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_ui_tool_test ui_tool_test.cpp)
 target_compile_definitions(app_ui_tool_test PRIVATE ${test_definitions})
 target_link_libraries(app_ui_tool_test PRIVATE nexus_app_broker)
@@ -134,10 +153,23 @@ target_compile_options(app_walled_runner_unit_test PRIVATE ${test_warnings})
 add_test(NAME app_walled_runner_unit_test COMMAND app_walled_runner_unit_test)
 set_tests_properties(app_walled_runner_unit_test PROPERTIES LABELS unit TIMEOUT 60)
 
+add_executable(app_helper_bridge_unit_test helper_bridge_unit_test.cpp)
+target_compile_definitions(app_helper_bridge_unit_test PRIVATE ${test_definitions})
+target_link_libraries(app_helper_bridge_unit_test PRIVATE nexus_app_broker nexus_app_walled_runner)
+if(TARGET nexus_app_engine)
+    target_link_libraries(app_helper_bridge_unit_test PRIVATE nexus_app_engine)
+    target_compile_definitions(app_helper_bridge_unit_test PRIVATE NEXUS_HAS_UNIFIED_ENGINE=1)
+endif()
+target_include_directories(app_helper_bridge_unit_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_helper_bridge_unit_test PRIVATE ${test_warnings})
+add_test(NAME app_helper_bridge_unit_test COMMAND app_helper_bridge_unit_test)
+set_tests_properties(app_helper_bridge_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_custom_target(app_test_suite
-    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test app_broker_fleet_secrets_test
+    DEPENDS app_runtime_test app_broker_test app_tools_real_test app_house_tools_test app_ui_tool_test app_registry_tool_test
+            app_broker_fleet_secrets_test
             app_async_jobs_unit_test app_async_jobs_functional_test
-            app_walled_runner_unit_test
+            app_walled_runner_unit_test app_helper_bridge_unit_test
             app_runtime_walk app_broker_walk
             nexus_application nexus_app_host nexus_broker_host)
 
@@ -298,7 +330,14 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
     target_compile_options(app_duty_bus_test PRIVATE ${test_warnings})
     add_test(NAME app_duty_bus_test COMMAND app_duty_bus_test)
     set_tests_properties(app_duty_bus_test PROPERTIES LABELS unit TIMEOUT 60)
-    add_dependencies(app_test_suite app_broker_timer_test app_duty_bus_test)
+    add_executable(app_broker_bus_tools_test broker_bus_tools_test.cpp)
+    target_compile_definitions(app_broker_bus_tools_test PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_bus_tools_test PRIVATE nexus_app_broker nexus_app_bus)
+    target_include_directories(app_broker_bus_tools_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_options(app_broker_bus_tools_test PRIVATE ${test_warnings})
+    add_test(NAME app_broker_bus_tools_test COMMAND app_broker_bus_tools_test)
+    set_tests_properties(app_broker_bus_tools_test PROPERTIES LABELS unit TIMEOUT 60)
+    add_dependencies(app_test_suite app_broker_timer_test app_duty_bus_test app_broker_bus_tools_test)
 
 endif()
 

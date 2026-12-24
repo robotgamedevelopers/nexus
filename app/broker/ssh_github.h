@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -10,6 +11,7 @@
 
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
+#include "app/broker/registry_tool.h"
 #include "app/broker/traits.h"
 
 namespace nexus::app::broker {
@@ -76,11 +78,60 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
                                  VaultPromptHost* vault_prompt = nullptr, VaultSecretStore* vault_store = nullptr,
                                  SecretRedactor* redactor = nullptr);
 
-// Day-1 Cutover Host Bridge (`HostNovaBridge`): maps nexus_sprint, nexus_bus_*, nexus_cairn, nexus_config,
-// nexus_registry, nexus_fleet, nexus_reserve, nexus_sandbox, nexus_roadmap, nexus_go_cache_clean, and nexus_tools
-// to host nova-* binaries with server-pinned `--as <caller.ai_name>`.
-// nexus_fleet takes `secrets` (v1 076cbed36): their values are put in nova-fleet's environment, read as
-// nexus_secrets exec reads them and registered with `redactor`, and its output comes back with each as <NAME>.
+enum class NovaBridgeFinishKind : std::uint8_t {
+    GenericHelper = 0,
+    RegistryConfig = 1,
+    LocalConfigSidecar = 2,
+    NovaExitPrefix = 3,
+    McpSidecarStderrOnFail = 4,
+};
+
+struct NovaBridgePreparedCall {
+    bool has_immediate = false;
+    BrokerInfraResult immediate;
+
+    NovaBridgeFinishKind finish_kind = NovaBridgeFinishKind::GenericHelper;
+    std::string helper_name;
+    std::string explicit_program_path;
+    std::string working_directory;
+    std::vector<std::string> argv_after_bin;
+    std::vector<std::string> clean_env;
+    std::vector<std::pair<std::string, std::string>> secret_env;
+    std::vector<std::string> net_tcp_ports;
+    std::string stdin_data;
+    // Asked on the worker just before the helper starts, never on the engine loop: "" to go on, else the refusal.
+    std::function<std::string()> check_before_start;
+    std::uint64_t timeout_seconds = 10800;
+
+    std::string capability;
+    std::string target;
+    std::string action;
+    AccessDomain domain = AccessDomain::robotgamedevelopers;
+    std::vector<std::string> key_names;
+    NovaConfigPlan registry_plan;
+};
+
+// Whether a nova-fleet verb reads the fleet's record, and so is given the registry's password.
+[[nodiscard]] bool fleet_reads_record(std::string_view verb) noexcept;
+[[nodiscard]] bool is_spoof_cli_flag(std::string_view arg) noexcept;
+
+[[nodiscard]] NovaBridgePreparedCall prepare_nova_bridge_call(
+    const CallerContext& caller,
+    std::string_view tool_name,
+    const JsonValue& args,
+    const PolicyEvaluator& policy,
+    const BrokerDirectory& dir,
+    const std::vector<std::string>& inherited_env,
+    SecretRedactor* redactor = nullptr);
+
+[[nodiscard]] BrokerInfraResult finish_nova_bridge_call(
+    const NovaBridgePreparedCall& prepared,
+    const CommandOutput& out);
+
+// Host helper bridge: validates per-tool fields, word-by-word spoof flags, and v1 grants (`admin` or `fleet.run`),
+// omits `--as` on helpers that reject it (`nova-roadmap`, `nova-cairn`, `nova-reserve`, `nova-config`), and uses a
+// 10800 s default timeout with no upper cap. nexus_fleet's `secrets` (v1 076cbed36) are put in nova-fleet's environment,
+// read as nexus_secrets exec reads them and registered with `redactor`; its output comes back with each as <NAME>.
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
                                      const std::vector<std::string>& inherited_env,

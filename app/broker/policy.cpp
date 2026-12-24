@@ -1427,8 +1427,8 @@ static const char* secrets_exec_scope_refusal() noexcept {
 }
 
 bool is_nova_bridge_tool_name(std::string_view tool_name) {
-    static constexpr std::array<const char*, 12> kBridgeTools = {
-        "nexus_tools", "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
+    static constexpr std::array<const char*, 11> kBridgeTools = {
+        "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
         "nexus_config", "nexus_registry", "nexus_sprint", "nexus_fleet",
         "nexus_reserve", "nexus_sandbox", "nexus_roadmap", "nexus_go_cache_clean",
     };
@@ -1586,12 +1586,27 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_bus_status" && is_board_action(query.action)) {
         dec.capability = "board." + query.action;
         dec.allowed = true;
-    } else if (!dir_.enable_host_nova_bridge &&
-               ((query.tool == "nexus_bus_send" && query.action == "send") ||
-                (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery")))) {
+    } else if ((query.tool == "nexus_bus_send" && query.action == "send") ||
+               (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery"))) {
         dec.capability = "bus.peer." + query.action;
         dec.allowed = !query.caller.is_child;
         if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
+    } else if (query.tool == "nexus_bus_status" &&
+               (query.action == "pending" || query.action == "show agents" ||
+                query.action == "show codex-agents" || query.action == "show codex-wake" ||
+                query.action == "status" || query.action == "notify" ||
+                query.action == "start" || query.action == "restart" ||
+                query.action == "name" || query.action == "show sessions")) {
+        dec.capability = "bus.native." + query.action;
+        dec.allowed = true;
+    } else if (query.tool == "nexus_asked" || query.tool == "nexus_rough_edge" || query.tool == "nexus_source") {
+        dec.capability = query.tool.substr(6) + (query.action.empty() ? "" : "." + query.action);
+        dec.allowed = true;
+    } else if (query.tool == "nexus_tools") {
+        // Catalog and manuals from assets compiled into this binary. Not a host-bridge success line.
+        // plan, check and probe are refused: this build does not run a program.
+        dec.capability = "tools." + (query.action.empty() ? "call" : query.action);
+        dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
         if (query.tool == "nexus_fleet") {

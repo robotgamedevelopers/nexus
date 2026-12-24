@@ -1,8 +1,8 @@
-Catalog: 160 verbs in 10 families (the summary; rows are long).
+Catalog: 164 verbs in 10 families (the summary; rows are long).
   bus: 8 verbs (7 adapted, 1 available)
   cairn: 11 verbs (9 adapted, 2 available)
   config: 40 verbs (1 adapted, 39 available)
-  fleet: 34 verbs (34 available)
+  fleet: 38 verbs (38 available)
   go-cache-clean: 2 verbs (2 available)
   reserve: 4 verbs (3 adapted, 1 available)
   roadmap: 5 verbs (5 available)

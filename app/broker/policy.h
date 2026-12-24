@@ -75,7 +75,15 @@ struct BrokerDirectory {
     // read or write; the one exception is the caller's own work dir inside state_dir.
     std::vector<std::string> protected_trees;
     std::string ai_work_root_base;
+    // Optional engine hook returning the caller session's configured project directory (when a driver session has a
+    // project_dir other than <ai_work_root_base>/<ai>), keeping helper paths aligned with WalledProcessRunner.
+    std::function<std::string(const CallerContext&)> resolve_ai_project_dir;
+    // Where the caller keeps its own cairns; "" when it has no place of its own.
+    std::function<std::string(const CallerContext&)> resolve_ai_cairns_dir;
     std::string nova_bin_dir;
+    // Explicit toolkit asset directory for tests. Empty: the assets compiled into this binary.
+    // The server does not set this from the environment or from a build-tree path.
+    std::string toolkit_assets;
     // The server directory (v1: ~/.nexus/server): its tool-grants file holds "<ai> <capability>" lines
     // (nexus_registry, nexus_config writes). Empty: <HOME>/.nexus/server, v1's on the cutover host.
     std::string server_dir;

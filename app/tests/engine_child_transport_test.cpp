@@ -32,7 +32,8 @@ bool scope_refused(const std::string& reply) {
 bool reached_runner(const std::string& reply) {
     if (scope_refused(reply)) return false;
     return reply.find("SECRETS EXEC ERROR") != std::string::npos ||
-           reply.find("NOVA BRIDGE ERROR") != std::string::npos;
+           reply.find("NOVA BRIDGE ERROR") != std::string::npos ||
+           reply.find("helper bridge requires async transport") != std::string::npos;
 }
 
 void write_roster(const std::string& dir) {

@@ -85,12 +85,22 @@ add_library(nexus_app_broker STATIC
     broker/social_services.cpp
     broker/status_tools.h
     broker/status_tools.cpp
+    broker/house.h
+    broker/house.cpp
+    broker/house_tools.h
+    broker/house_tools.cpp
+    broker/line_regex.h
+    broker/line_regex.cpp
+    broker/source_tool.cpp
+    broker/toolkit.h
+    broker/toolkit.cpp
     broker/timer_tools.h
     broker/timer_tools.cpp
     broker/ui_tool.h
     broker/ui_tool.cpp
     broker/duty_tool.h
     broker/duty_tool.cpp
+    broker/bus_mcp.cpp
     broker/bus_duty_host.h
     broker/board_tools.h
     broker/board_tools.cpp
@@ -99,6 +109,23 @@ add_library(nexus_app_broker STATIC
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform nexus_core_crypto)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
+set(nexus_toolkit_assets_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tools/toolkit/assets")
+if(NOT EXISTS "${nexus_toolkit_assets_dir}/ports.json"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/help.json"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/plays.txt"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/schema.sql"
+   OR NOT IS_DIRECTORY "${nexus_toolkit_assets_dir}/fleet")
+    message(FATAL_ERROR "toolkit assets missing under ${nexus_toolkit_assets_dir}")
+endif()
+file(GLOB_RECURSE nexus_toolkit_asset_files CONFIGURE_DEPENDS "${nexus_toolkit_assets_dir}/*")
+set(nexus_toolkit_embedded_cpp "${CMAKE_CURRENT_BINARY_DIR}/toolkit_assets_gen.cpp")
+add_custom_command(
+    OUTPUT "${nexus_toolkit_embedded_cpp}"
+    COMMAND ${CMAKE_COMMAND} -DASSETS=${nexus_toolkit_assets_dir} -DOUT=${nexus_toolkit_embedded_cpp}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/broker/embed_toolkit.cmake
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/broker/embed_toolkit.cmake ${nexus_toolkit_asset_files}
+    VERBATIM)
+target_sources(nexus_app_broker PRIVATE "${nexus_toolkit_embedded_cpp}")
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
 target_compile_definitions(nexus_application PRIVATE
@@ -215,6 +242,8 @@ else()
 endif()
 
 add_library(nexus_app_walled_runner STATIC
+    engine/helper_pins.h
+    engine/helper_pins.cpp
     engine/walled_runner.h
     engine/walled_runner.cpp)
 target_include_directories(nexus_app_walled_runner PUBLIC
@@ -300,6 +329,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/roster_settings.cpp
         engine/session_facts.h
         engine/session_facts.cpp
+        engine/engine_status.cpp
+        engine/house_pass.h
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/seat_endpoints.h
@@ -383,6 +414,28 @@ if(NEXUS_UNIFIED_ENGINE)
     if(NEXUS_APP_TESTS)
         target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
     endif()
+    # What nexus_version says of the server: the project's version and the commit it was configured at. The commit is
+    # read again when HEAD moves, and only engine_status.cpp is compiled again for it. Neither known: left out.
+    set(nexus_engine_version "")
+    if(CMAKE_PROJECT_NAME STREQUAL "nexus_v2")
+        set(nexus_engine_version "${CMAKE_PROJECT_VERSION}")
+    endif()
+    set(nexus_engine_commit "")
+    find_package(Git QUIET)
+    if(GIT_EXECUTABLE)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse HEAD --path-format=absolute
+                    --git-path logs/HEAD
+            OUTPUT_VARIABLE nexus_engine_git OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(nexus_engine_git MATCHES "^([0-9a-f]+)[\r\n]+(.+)$")
+            set(nexus_engine_commit "${CMAKE_MATCH_1}")
+            if(EXISTS "${CMAKE_MATCH_2}")
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_MATCH_2}")
+            endif()
+        endif()
+    endif()
+    set_source_files_properties(engine/engine_status.cpp PROPERTIES COMPILE_DEFINITIONS
+        "NEXUS_ENGINE_VERSION_STR=\"${nexus_engine_version}\";NEXUS_ENGINE_COMMIT_STR=\"${nexus_engine_commit}\"")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(nexus_app_engine PRIVATE
             NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
@@ -1007,6 +1060,27 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_streams_walk)
         set_tests_properties(app_engine_seat_streams_walk_test PROPERTIES LABELS unit TIMEOUT 30)
 
+        # The house's rough edges, from the report to the one tell (engine/models/EngineHouse.tla); run here as a test
+        # too, so every pull request walks it.
+        add_executable(app_engine_house_walk tests/engine_house_walk.cpp)
+        target_link_libraries(app_engine_house_walk PRIVATE nexus_app_broker nexus_app_bus)
+        target_include_directories(app_engine_house_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_house_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_house_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_house_walk)
+        add_test(NAME app_engine_house_walk_test COMMAND app_engine_house_walk 1 40 EngineHouseTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_house_walk)
+        set_tests_properties(app_engine_house_walk_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # nexus_source, and the tell that a rough edge is fixed, read the source v1's setup stages into each build
+        # (src/server/setup.cpp:700-740). No step of v2's install does (row 1.8), so neither works in an installed v2.
+        add_test(NAME app_package_source_test COMMAND ${CMAKE_COMMAND}
+                 -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/.. -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_source_check.cmake)
+        set_tests_properties(app_package_source_test PROPERTIES LABELS "unit;expected-fail" TIMEOUT 30
+            PASS_REGULAR_EXPRESSION "PACKAGE-SOURCE staged V1-NOT-MET")
+
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
         target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -1062,6 +1136,20 @@ if(NEXUS_UNIFIED_ENGINE)
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../core
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
         target_compile_options(app_committed_definition_walk PRIVATE ${app_warnings})
+        # Row 1.5: the trace walk of engine/models/EngineHelperCall.tla over the real WalledProcessRunner and HelperPins;
+        # run here as a test too, so every pull request walks it.
+        add_executable(app_engine_helper_call_walk tests/engine_helper_call_walk.cpp)
+        target_link_libraries(app_engine_helper_call_walk PRIVATE nexus_app_walled_runner)
+        target_include_directories(app_engine_helper_call_walk PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_helper_call_walk PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_helper_call_walk)
+        add_test(NAME app_engine_helper_call_walk_test
+                 COMMAND app_engine_helper_call_walk 1 60 EngineHelperCallTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_helper_call_walk)
+        set_tests_properties(app_engine_helper_call_walk_test PROPERTIES LABELS unit TIMEOUT 30)
 
         add_executable(app_engine_async_jobs_test tests/engine_async_jobs_test.cpp)
         target_link_libraries(app_engine_async_jobs_test PRIVATE nexus_app_engine)
@@ -1111,6 +1199,33 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_test)
         set_tests_properties(app_engine_seat_endpoint_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        # engine_tools: nexus_health, nexus_version, nexus_tools, the bus tools and the house's tools from a caller's own
+        # session through the engine. swap_tools: a driver held across a live swap keeps its nexus tools
+        # (docs/design/swap-held-driver-tools.md), expected to fail until that fix.
+        foreach(name engine_tools engine_swap_tools)
+            add_executable(app_${name}_test tests/${name}_test.cpp)
+            target_link_libraries(app_${name}_test PRIVATE nexus_app_engine)
+            target_include_directories(app_${name}_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_${name}_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_${name}_test PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(app_${name}_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+            if(TARGET nexus-wall-exec)
+                add_dependencies(app_${name}_test nexus-wall-exec)
+            endif()
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            add_test(NAME app_${name}_test COMMAND app_${name}_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            set_tests_properties(app_${name}_test PROPERTIES LABELS unit TIMEOUT 60)
+        endforeach()
+        set_tests_properties(app_engine_swap_tools_test PROPERTIES
+            LABELS "unit;expected-fail"
+            PASS_REGULAR_EXPRESSION "SWAP-TOOLS held-driver V1-NOT-MET"
+            FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
         add_executable(app_engine_seat_endpoint_functional_test tests/engine_seat_endpoint_functional_test.cpp)
         target_link_libraries(app_engine_seat_endpoint_functional_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_seat_endpoint_functional_test PRIVATE
@@ -1144,6 +1259,30 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_walled_runner_functional_test COMMAND app_engine_walled_runner_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
         set_tests_properties(app_engine_walled_runner_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        add_executable(app_helper_bridge_probe tests/helper_bridge_probe.cpp)
+        target_compile_options(app_helper_bridge_probe PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_helper_bridge_probe PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        add_executable(app_engine_helper_bridge_functional_test tests/helper_bridge_functional_test.cpp)
+        add_dependencies(app_engine_helper_bridge_functional_test app_helper_bridge_probe)
+        target_link_libraries(app_engine_helper_bridge_functional_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_helper_bridge_functional_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_helper_bridge_functional_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
+            NEXUS_HELPER_PROBE_BIN="$<TARGET_FILE:app_helper_bridge_probe>")
+        target_compile_options(app_engine_helper_bridge_functional_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_helper_bridge_functional_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_helper_bridge_functional_test)
+        add_test(NAME app_engine_helper_bridge_functional_test COMMAND app_engine_helper_bridge_functional_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_helper_bridge_functional_test)
+        set_tests_properties(app_engine_helper_bridge_functional_test PROPERTIES LABELS functional TIMEOUT 60)
 
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
         add_test(NAME app_engine_no_loop_spawn_or_sleep
@@ -1284,6 +1423,24 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant_path_trace_bad EngineGrantPathTrace EngineGrantPathTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_grant_path_walk DATA EngineGrantPathTraceData SEED 1 STEPS 48 FAULTY skip-revoke)
+            # The house: its walk over the real House, pass and bus (three seeds), and what the spec must refuse.
+            engine_tlc(app_engine_tlc_house EngineHouse EngineHouse.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_house_early EngineHouse witnesses/WEngineHouseEarly.cfg
+                       invariant PROPERTY NeverLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_house_any_build EngineHouse witnesses/WEngineHouseAnyBuild.cfg
+                       invariant PROPERTY ToldOnlyIfFixed NODEADLOCK)
+            engine_tlc(app_engine_tlc_house_twice EngineHouse witnesses/WEngineHouseTwice.cfg
+                       invariant PROPERTY TellOnce NODEADLOCK)
+            engine_tlc(app_engine_tlc_house_quiet EngineHouse witnesses/WEngineHouseQuiet.cfg
+                       temporal PROPERTY Told NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_house_trace_${seed} EngineHouseTrace EngineHouseTrace.cfg pass
+                           WALK app_engine_house_walk DATA EngineHouseTraceData SEED ${seed} STEPS 40)
+            endforeach()
+            foreach(fault early wrongbuild twice)
+                engine_tlc(app_engine_tlc_house_trace_${fault} EngineHouseTrace EngineHouseTrace.cfg deadlock
+                           WALK app_engine_house_walk DATA EngineHouseTraceData SEED 1 STEPS 40 FAULTY ${fault})
+            endforeach()
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg
@@ -1361,6 +1518,19 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_committed_trace_deadlock CommittedLoadTrace CommittedLoadTrace.cfg
                        deadlock
                        WALK app_committed_definition_walk DATA CommittedLoadTraceData SEED 1 STEPS 32 FAULTY disabled-step)
+            engine_tlc(app_engine_tlc_helper_call EngineHelperCall EngineHelperCall.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_helper_call_submit EngineHelperCall witnesses/WEngineHelperCheckAtSubmit.cfg
+                       invariant PROPERTY OnlyPinnedRuns NODEADLOCK)
+            engine_tlc(app_engine_tlc_helper_call_once EngineHelperCall witnesses/WEngineHelperCheckOnce.cfg
+                       invariant PROPERTY OnlyPinnedRuns NODEADLOCK)
+            engine_tlc(app_engine_tlc_helper_call_twice EngineHelperCall witnesses/WEngineHelperAnswerTwice.cfg
+                       invariant PROPERTY AnsweredOnce NODEADLOCK)
+            engine_tlc(app_engine_tlc_helper_call_trace EngineHelperCallTrace EngineHelperCallTrace.cfg pass
+                       WALK app_engine_helper_call_walk DATA EngineHelperCallTraceData SEED 1 STEPS 60)
+            engine_tlc(app_engine_tlc_helper_call_trace_bad EngineHelperCallTrace EngineHelperCallTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_helper_call_walk DATA EngineHelperCallTraceData SEED 1 STEPS 60
+                       FAULTY planted-run)
         endif()
 
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)

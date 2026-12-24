@@ -1,0 +1,16 @@
+{
+  "about": "v2 refuses an ai field as caller spoofing before the house's unknown-field sentence.",
+  "overrides": [
+    {
+      "case": "refused-before-sent",
+      "reason": "v2 refuses a caller-identity field on every tool before the tool sees it; v1's house names it an unknown field. Refused either way.",
+      "answers": [
+        {
+          "index": 3,
+          "isError": true,
+          "text": "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session"
+        }
+      ]
+    }
+  ]
+}

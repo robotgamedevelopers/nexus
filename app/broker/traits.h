@@ -80,6 +80,8 @@ struct CallerContext {
     // The connection the request came over, when the transport has one: a client numbers its requests per connection,
     // so an id is a replay only on its own.
     std::string connection{};
+    // The harness of the session the call came from ("claude", ...); empty when it came from none.
+    std::string harness{};
 
     bool is_valid() const;
     const std::string& bound_account() const { return !account.empty() ? account : owner; }

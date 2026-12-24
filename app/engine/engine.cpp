@@ -2173,6 +2173,31 @@ Status UnifiedServerEngine::open_components(
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
     bcfg.directory.mas_owner = roster_mas_owner_;
+    bcfg.directory.server_dir = cfg_.state_dir;
+    for (const char* env_key : {"PATH", "LANG", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB",
+                                "NOVA_BUS_REDIS", "NOVA_BUS_USER"}) {
+        std::string env_val;
+        if (core::platform::environment_value(env_key, env_val) && !env_val.empty()) {
+            bcfg.inherited_env.push_back(std::string(env_key) + "=" + env_val);
+        }
+    }
+    // A helper's own credentials, taken for one call and wiped with it, never kept in the broker: from the server
+    // seat's vault, as v1 took them from the server login's store (nova-secrets exec --only).
+    bcfg.service_secret = [this](std::string_view name) -> std::string {
+        std::string out;
+        if (name == "NOVA_PG_DSN") {
+            // v1's default (tools/capabilities/registry.go): the fleet's control node on this machine.
+            if (!core::platform::environment_value("NOVA_PG_DSN", out) || out.empty()) {
+                out = "postgres://nova_config@127.0.0.1:5432/nova?sslmode=disable";
+            }
+            return out;
+        }
+        vault::SecretBytes value;
+        if (vault_ != nullptr && vault_->unwrap_secret("server", "server", name, server_pq_id_, value).ok()) {
+            out = std::string(value.view_utf8());
+        }
+        return out;
+    };
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
     // engine reloads and runs before every script call, and the human's checkout.
@@ -2226,9 +2251,6 @@ Status UnifiedServerEngine::open_components(
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
-    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
-    bcfg.duty_host = duty_host_.get();
-
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
     if (!cfg_.async_jobs_manual_executor) {
         if (Status ws = created_jobs->open_wakeup(); !ws.ok()) return ws;
@@ -2250,8 +2272,8 @@ Status UnifiedServerEngine::open_components(
         wrcfg.shared_redactor = shared_redactor_.get();
         wrcfg.clock_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
         wrcfg.backend = cfg_.walled_process_backend_override;
-        wrcfg.seat_lookup = [this](std::string_view caller_ai_sv,
-                                   AsyncConnectionTag conn) -> std::optional<WalledSeatConfig> {
+        auto seat_lookup_fn = [this](std::string_view caller_ai_sv,
+                                     AsyncConnectionTag conn) -> std::optional<WalledSeatConfig> {
             const std::string caller_ai(caller_ai_sv);
             if (caller_ai.empty() || caller_ai == "server") return std::nullopt;
 
@@ -2312,7 +2334,8 @@ Status UnifiedServerEngine::open_components(
             WalledSeatConfig out;
             out.seat_name = caller_ai;
             out.session_id = resolved_session_id;
-            out.is_admin = seat_is_admin(caller_ai);
+            // The admin's sub-agents are walled as any other AI's: the mark is the seat's own, not its children's.
+            out.is_admin = seat_is_admin(caller_ai) && !async_connection_is_child(conn.connection_id);
             if (matched_scfg != nullptr) {
                 out.account_home = matched_scfg->account_home;
                 if (!matched_scfg->project_dir.empty()) {
@@ -2336,7 +2359,26 @@ Status UnifiedServerEngine::open_components(
             }
             return out;
         };
+        wrcfg.seat_lookup = seat_lookup_fn;
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
+        if (!walled_runner_->pinned_helper_dir().empty()) {
+            bcfg.directory.nova_bin_dir = walled_runner_->pinned_helper_dir();
+        }
+        bcfg.directory.resolve_ai_cairns_dir = [seat_lookup_fn, this](const broker::CallerContext& caller) -> std::string {
+            // Beside the AI's memory (the seat's second root), so its notes are its own and never in a repository.
+            const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
+            return seat.has_value() && seat->rw_roots.size() > 1u ? seat->rw_roots[1] + "/cairns" : std::string();
+        };
+        bcfg.directory.resolve_ai_project_dir = [seat_lookup_fn, this](const broker::CallerContext& caller) -> std::string {
+            if (auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
+                seat.has_value() && !seat->rw_roots.empty()) {
+                return seat->rw_roots.front();
+            }
+            if (!cfg_.state_dir.empty() && !caller.ai_name.empty()) {
+                return cfg_.state_dir + "/work/" + caller.ai_name;
+            }
+            return {};
+        };
     }
     load_committed_definitions();
 
@@ -2462,16 +2504,12 @@ Status UnifiedServerEngine::open_components(
         return true;
     };
 
-    bcfg.async_tool_call = [this](const broker::CallerContext& caller,
-                                  const std::string& tool_name,
-                                  const broker::JsonValue& args,
+    // One tool call as an async job: `plan` runs off the loop, and `answer` is given its result on it.
+    auto submit_tool_job = [this](const broker::CallerContext& caller, const std::string& tool_name,
+                                  std::optional<AsyncMcpToolPlan> plan,
                                   broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
         const auto jobs = shared_async_jobs();
-        if (!jobs) return false;
-        std::optional<AsyncMcpToolPlan> plan;
-        if (async_mcp_planner_) plan = async_mcp_planner_(caller, tool_name, args);
-        if (!plan && outbound_tools_) plan = plan_outbound_tool(outbound_tools_, caller, tool_name, args);
-        if (!plan || !plan->work) return false;
+        if (!jobs || !plan || !plan->work) return false;
         if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
             jobs->on_ai_stopped(caller.ai_name);
         }
@@ -2506,8 +2544,8 @@ Status UnifiedServerEngine::open_components(
             err.domain = domain;
             answer(err);
         };
-        spec.make_timeout_reply = [tool_name]() {
-            return "TIMEOUT: async tool '" + tool_name + "' exceeded deadline";
+        spec.make_timeout_reply = [tool_name, said = std::move(plan->timed_out)]() {
+            return said.empty() ? "TIMEOUT: async tool '" + tool_name + "' exceeded deadline" : said;
         };
         spec.make_cancel_reply = [tool_name]() {
             return "CANCELLED: async tool '" + tool_name + "' was cancelled";
@@ -2533,6 +2571,145 @@ Status UnifiedServerEngine::open_components(
         }
         if (on_submitted) {
             on_submitted(job_id);
+        }
+        return true;
+    };
+
+    bcfg.async_tool_call = [this, submit_tool_job](const broker::CallerContext& caller, const std::string& tool_name,
+                                                   const broker::JsonValue& args,
+                                                   broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        std::optional<AsyncMcpToolPlan> plan;
+        if (async_mcp_planner_) plan = async_mcp_planner_(caller, tool_name, args);
+        if (!plan && outbound_tools_) plan = plan_outbound_tool(outbound_tools_, caller, tool_name, args);
+        return submit_tool_job(caller, tool_name, std::move(plan), std::move(answer));
+    };
+    bcfg.run_off_loop = [submit_tool_job](const broker::CallerContext& caller, const std::string& tool_name,
+                                          broker::BrokerConfig::ToolWork work,
+                                          broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        AsyncMcpToolPlan plan;
+        plan.work = std::move(work.run);
+        plan.timeout_ms = work.limit_ms;
+        plan.timed_out = std::move(work.timed_out);
+        return submit_tool_job(caller, tool_name, std::move(plan), std::move(answer));
+    };
+    configure_house(bcfg);
+
+    const auto tab_settings = [this](std::uint64_t id) -> std::optional<std::pair<std::string, std::string>> {
+        const auto* snap = drivers_ ? drivers_->session(std::to_string(id)) : nullptr;
+        if (snap == nullptr) return std::nullopt;
+        return std::make_pair(snap->config.model, snap->config.effort);
+    };
+    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings);
+    bcfg.duty_host = duty.get();
+    bcfg.peer_bus_host = duty.get();
+    duty_host_ = std::move(duty);
+    // start and restart are not served yet: with no callback the tool says so, and never calls admin_start or
+    // restart_driver, which do not keep the person's stop as v1's adminRestart does.
+    session_tools_ = std::make_unique<broker::BusSessionTools>(
+        *bus_, tab_settings, broker::BusSessionTools::AnswerFn{}, broker::BusSessionTools::AnswerFn{});
+    bcfg.session_tools = session_tools_.get();
+    bcfg.async_nova_bridge = [this](const broker::CallerContext& caller,
+                                    const std::string& tool_name,
+                                    broker::NovaBridgePreparedCall prep,
+                                    broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        if (!walled_runner_) return false;
+        if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
+            if (const auto jobs = shared_async_jobs()) jobs->on_ai_stopped(caller.ai_name);
+        }
+
+        // No credential of the server's enters a seat's wall: a helper there runs with the seat's own HOME and files, and
+        // those can choose what it starts (nova-fleet looks for programs in ~/.local/bin, git reads ~/.gitconfig). v1
+        // ran such a helper on the host; until the broker's own run is in v2, only the admin's seat, which has no wall,
+        // is served.
+        if (!prep.secret_env.empty() && (!caller.is_admin || caller.is_child)) {
+            for (auto& [k, v] : prep.secret_env) vault::wipe_memory(v.data(), v.size());
+            broker::BrokerInfraResult no;
+            no.refused = true;
+            no.text = tool_name + ": not in v2 yet for an AI other than the admin: it needs a credential of the server's, "
+                                  "which never enters a seat's wall";
+            no.capability = prep.capability;
+            no.target = prep.target;
+            no.action = prep.action;
+            no.domain = prep.domain;
+            answer(no);
+            return true;
+        }
+
+        WalledRunRequest wreq;
+        wreq.caller_ai = caller.ai_name;
+        wreq.conn = active_async_conn_;
+        wreq.tool_name = tool_name;
+        wreq.mode = WalledRunMode::PinnedHelper;
+        wreq.helper_name = prep.helper_name;
+        wreq.argv = prep.argv_after_bin;
+        if (!prep.working_directory.empty()) {
+            wreq.working_directory = prep.working_directory;
+        }
+        wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
+        wreq.stdin_data = std::move(prep.stdin_data);
+        wreq.check_before_start = std::move(prep.check_before_start);
+        if (tool_name == "nexus_fleet" && caller.is_admin && !caller.is_child) {
+            wreq.admin_login_env = {"SSH_AUTH_SOCK"};  // a play reaches its hosts with the login's agent (v1's commandEnv)
+        }
+        for (const std::string& kv : prep.clean_env) {
+            // Each run has its own: the wall's for a seat, the login's for the admin (the broker knows neither).
+            if (kv.rfind("HOME=", 0) == 0 || kv.rfind("TMPDIR=", 0) == 0) {
+                continue;
+            }
+            wreq.server_env.push_back(kv);
+        }
+        for (auto& [k, v] : prep.secret_env) {
+            wreq.injected_secrets.emplace_back(k, vault::SecretBytes(v));
+            if (!v.empty()) vault::wipe_memory(v.data(), v.size());
+            v.clear();
+        }
+        prep.secret_env.clear();
+        // The runner redacts the output by the secrets it was handed, so the plan's own copies go now.
+        for (std::string& kv : prep.registry_plan.env) {
+            if (kv.rfind("NOVA_PG_PASSWORD=", 0) == 0 || kv.rfind("NOVA_PG_DSN=", 0) == 0) {
+                vault::wipe_memory(kv.data(), kv.size());
+                kv.clear();
+            }
+        }
+        wreq.timeout_ms = prep.timeout_seconds == 0ULL
+                              ? 0ULL
+                              : (prep.timeout_seconds <= UINT64_MAX / 1000ULL
+                                     ? (prep.timeout_seconds * 1000ULL)
+                                     : UINT64_MAX);
+
+        auto shared_prep = std::make_shared<broker::NovaBridgePreparedCall>(std::move(prep));
+        const Status st = walled_runner_->submit(
+            std::move(wreq),
+            [shared_prep, answer](WalledRunResult wres) mutable {
+                if (wres.stopped || wres.cancelled) {
+                    broker::BrokerInfraResult cancelled_res;
+                    cancelled_res.ok = false;
+                    cancelled_res.refused = false;
+                    cancelled_res.text = wres.error.empty()
+                                             ? (wres.stopped ? "STOPPED: AI seat was stopped" : "CANCELLED")
+                                             : wres.error;
+                    cancelled_res.capability = shared_prep->capability;
+                    cancelled_res.target = shared_prep->target;
+                    cancelled_res.action = shared_prep->action;
+                    cancelled_res.domain = shared_prep->domain;
+                    cancelled_res.key_names = shared_prep->key_names;
+                    answer(cancelled_res);
+                    return;
+                }
+                broker::CommandOutput out;
+                if (!wres.launched && !wres.timed_out) {
+                    out.spawn_error = wres.error.empty() ? "failed to launch helper" : wres.error;
+                }
+                out.timed_out = wres.timed_out;
+                out.exit_code = wres.timed_out ? -1 : (wres.signaled ? (128 + wres.exit_code) : wres.exit_code);
+                out.stdout_text = std::move(wres.stdout_text);
+                out.stderr_text = std::move(wres.stderr_text);
+                answer(broker::finish_nova_bridge_call(*shared_prep, out));
+            });
+        if (!st.ok()) {
+            broker::CommandOutput fail_out;
+            fail_out.spawn_error = st.what;
+            answer(broker::finish_nova_bridge_call(*shared_prep, fail_out));
         }
         return true;
     };
@@ -2849,6 +3026,7 @@ void UnifiedServerEngine::close() {
     stop_sync_channel();
     broker_.reset();
     ui_layer_host_.reset();
+    session_tools_.reset();
     duty_host_.reset();
     broker_timer_port_.reset();
     broker_redactor_.reset();
@@ -3638,6 +3816,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
                     dstate.last_turn_at_ms = now_ms;
                 }
+                if (prior_open_turn != 0 && snap->open_turn == 0) tell_house_turn_ended(*snap);
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
                 bus_->on_driver_poll(bus_sid, dstate);
                 if (!dstate.driver_running) {
@@ -3650,6 +3829,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
     std::size_t progressed = pump_seat_endpoints();
+    progressed += pass_house(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;
@@ -5036,9 +5216,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(
     // Standard JSON-RPC 2.0 ("jsonrpc": "2.0") -> route to A7 McpServer unless it's a Game Starlark tool!
     if (obj.count("jsonrpc")) {
         const std::string method = (obj.count("method") && obj.at("method").as_string()) ? *obj.at("method").as_string() : "";
+        std::string rpc_tool;
         if (method == "tools/call" && obj.count("params") && obj.at("params").is_object()) {
             const auto& params = *obj.at("params").as_object();
             const std::string tool_name = (params.count("name") && params.at("name").as_string()) ? *params.at("name").as_string() : "";
+            rpc_tool = tool_name;
             const std::string args_str = params.count("arguments") ? dump_jv(params.at("arguments")) : "{}";
             if (tool_name == "nexus_game_call" && params.count("arguments") && params.at("arguments").is_object()) {
                 const std::string rpc_id = [&]() -> std::string {
@@ -5091,6 +5273,10 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         if (conn.connection_id != 0) {
             caller.connection = std::to_string(conn.connection_id) + "." + std::to_string(conn.generation);
         }
+        if (const auto* tab = drivers_ ? drivers_->session(caller.session_id) : nullptr;
+            tab != nullptr && tab->config.ai_name == caller_ai) {
+            caller.harness = std::string(drivers::harness_name(tab->config.harness));
+        }
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
@@ -5100,6 +5286,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             ~RestoreConn() { slot = prev; }
         } restore_conn{active_async_conn_, active_async_conn_};
         active_async_conn_ = conn;
+        if (rpc_tool == "nexus_health" || rpc_tool == "nexus_version") fill_caller_from_server(caller);
         return broker_->handle_json(caller, request_json, std::move(on_reply));
     }
 
@@ -6694,6 +6881,9 @@ int run_unified_l6_side(
         const char* env_nova = std::getenv("NEXUS_NOVA_BIN_DIR");
         if (env_nova && env_nova[0] != '\0') cfg.nova_bin_dir = env_nova;
     }
+    // The core names the running build's folder and id (core/supervisor/cli_main.cpp run_app_host).
+    if (const char* dir = std::getenv("NEXUS_APP_DIR"); cfg.app_dir.empty() && dir != nullptr) cfg.app_dir = dir;
+    if (const char* id = std::getenv("NEXUS_APP_BUILD_ID"); cfg.build_id.empty() && id != nullptr) cfg.build_id = id;
     if (cfg.login_home.empty()) {
         // Row 1.16: the person's login home, as v1's server took it (its HOME), for each AI's memory and home root.
         const char* env_home = std::getenv("HOME");

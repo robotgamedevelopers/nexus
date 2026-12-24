@@ -1,0 +1,297 @@
+// The nexus tools an AI calls from its own session, through the whole engine: its seat endpoint, the broker, the bus and
+// the running server's own facts. What each would catch: a plain send refused or sent as somebody else, health or
+// version answered from nothing (or from another AI's tab), a source call run on the loop, a fixed rough edge never
+// told, or told twice.
+//
+// Unit test: no real time (the bus clock is the test's), no sockets (synthetic seat endpoints), no processes.
+#include "app/broker/house.h"
+#include "app/broker/json.h"
+#include "app/engine/engine.h"
+#include "core/platform/platform.h"
+#include "tests/check.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <iterator>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace engine = nexus::app::engine;
+namespace broker = nexus::app::broker;
+namespace bus = nexus::app::bus;
+namespace drivers = nexus::app::drivers;
+namespace house = nexus::app::house;
+namespace cp = nexus::core::platform;
+namespace fs = std::filesystem;
+
+namespace {
+
+class TestClock final : public bus::Clock {
+public:
+    std::uint64_t now_ms() const override { return now; }
+    std::uint64_t now = 1796000000000ULL;
+};
+
+void write_file(const fs::path& p, const std::string& text) {
+    fs::create_directories(p.parent_path());
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out << text;
+    CHECK(static_cast<bool>(out.flush()));
+}
+
+std::string read_file(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+std::string request(const std::string& tool, const std::vector<std::pair<std::string, std::string>>& args) {
+    static int id = 1;
+    broker::JsonValue fields = broker::JsonValue::make_object();
+    for (const auto& kv : args) fields.set(kv.first, broker::JsonValue::make_string(kv.second));
+    return "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id++) + ",\"method\":\"tools/call\",\"params\":{\"name\":\"" +
+           tool + "\",\"arguments\":" + broker::dump_json(fields) + "}}";
+}
+
+std::string text_of(const std::string& reply) {
+    broker::JsonValue doc;
+    std::string why, text;
+    if (!broker::parse_json(reply, doc, why)) return "not JSON: " + reply;
+    const broker::JsonValue* result = doc.find("result");
+    const broker::JsonValue* content = result != nullptr ? result->find("content") : nullptr;
+    if (content == nullptr || !content->is_array() || content->array_val.empty()) return "no result: " + reply;
+    content->array_val[0].get_string("text", text);
+    return text;
+}
+
+struct Rig {
+    fs::path root = fs::absolute("engine-tools");
+    TestClock clock;
+    drivers::MockProcessHost host;
+    engine::EngineConfig cfg;
+    std::uint64_t emma = 0, rowan = 0;  // each AI's conversation
+
+    Rig() {
+        (void)cp::remove_tree(root.string());
+        const fs::path conf = root / "state" / "nexus-config";
+        write_file(conf / "accounts.json",
+                   R"({"version":3,"owner":"pat","workspace_org":"example-org",)"
+                   R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+        write_file(conf / "ais.json",
+                   R"({"version":2,"ais":[{"name":"emma","accounts":["fixture"],"admin":false},)"
+                   R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+        cfg.state_dir = (root / "state").string();
+        cfg.repo_root = NEXUS_REPO_ROOT;
+        cfg.clock_override = &clock;
+        cfg.driver_process_host_override = &host;
+        cfg.async_jobs_manual_executor = true;
+    }
+    ~Rig() { (void)cp::remove_tree(root.string()); }
+
+    // A placed build with its source, as v1's setup stages it; `fixed` is its docs/rough-edges-fixed.txt.
+    void place(const std::string& build, const std::string& fixed) {
+        const fs::path source = root / build / "drivers" / "source";
+        write_file(source / "NEXUS-SOURCE", "commit 0123abc\nchanges none\nversion 2.0.0\nfiles 2\n");
+        write_file(source / "docs" / "rough-edges-fixed.txt", fixed);
+        cfg.app_dir = (root / build).string();
+        cfg.build_id = build;
+    }
+
+    void sessions(engine::UnifiedServerEngine& eng) {
+        for (auto [ai, id] : {std::pair<const char*, std::uint64_t*>{"emma", &emma}, {"rowan", &rowan}}) {
+            // The engine opened each AI's first conversation; its driver is started here.
+            for (const auto& tab : eng.bus().snapshot().sessions) {
+                if (tab.ai_name == ai && *id == 0) *id = tab.id;
+            }
+            CHECK(*id != 0);
+            drivers::SessionConfig s;
+            s.session_id = std::to_string(*id);
+            s.ai_name = ai;
+            s.harness = drivers::Harness::Claude;
+            s.binary = "/bin/sh";
+            s.model = std::string("model-of-") + ai;
+            s.account_home = (root / "acct" / ai).string();
+            s.project_dir = (root / "work" / ai).string();
+            s.include_project_tools = true;
+            fs::create_directories(s.account_home);
+            fs::create_directories(s.project_dir);
+            CHECK(eng.drivers().create_or_update_session(s).is_ok());
+            CHECK(eng.drivers().start_driver(s.session_id).is_ok());
+            drivers::DriverSessionManager::SeatMcpBinding child;
+            CHECK(eng.drivers().acquire_child_seat_mcp(s.session_id, child).is_ok());
+        }
+    }
+
+    // Answered at once, on the loop.
+    std::string call(engine::UnifiedServerEngine& eng, std::uint64_t from, const std::string& tool,
+                     const std::vector<std::pair<std::string, std::string>>& args, bool is_child = false) {
+        const std::string said =
+            text_of(eng.seat_endpoints()->send_virtual_request(std::to_string(from), is_child, request(tool, args)));
+        if (tool != "nexus_tools") std::printf("%s: %s\n", tool.c_str(), said.c_str());  // read when a check fails
+        return said;
+    }
+};
+
+void test_tools_from_a_session() {
+    Rig rig;
+    rig.place("build-7", "");
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+
+    // A message from one AI to another, its receipt, the reply and where it is. An idle AI is given it at once.
+    const std::string sent = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "plan"}, {"body", "ready?"}});
+    const std::string id = sent.substr(0, sent.find('\n'));
+    CHECK(id.rfind("nx-" + std::to_string(rig.emma) + "-", 0) == 0);
+    CHECK(has(sent, "\nDELIVERED at ") && has(sent, ": rowan was given it in a turn."));
+    CHECK(eng.drivers().session(std::to_string(rig.rowan))->open_turn_is_peer);
+    const std::string reply =
+        rig.call(eng, rig.rowan, "nexus_bus_send", {{"to", "emma"}, {"subject", "re"}, {"body", "yes"}, {"reply_to", id}});
+    CHECK(reply.rfind("nx-" + std::to_string(rig.rowan) + "-", 0) == 0);
+    // A second one waits for rowan's open turn, and rowan's own pending and health say so.
+    const std::string next = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "more"}, {"body", "and?"}});
+    CHECK(has(next, "\nQUEUED "));
+    CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 1\nNexus message from emma  more");
+    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 0");
+    CHECK(has(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id}}), "DELIVERED at "));
+    CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "delivery"}, {"id", id}}) ==
+          "No message with that id was sent from this conversation's AI.");
+    CHECK(has(rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "x"}, {"body", "y"}}, true),
+              "Ask from a configured nexus AI's conversation."));  // a child has no mail of its own
+    const std::string shown = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "show sessions"}});
+    CHECK(has(shown, "nexus-rowan-" + std::to_string(rig.rowan) + "\tmodel-of-rowan\t"));
+
+    CHECK(has(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "who"}, {"name", "rowan"}}), "\tmodel model-of-rowan\t"));
+
+    // Health is the caller's own session and mail.
+    const std::string health = rig.call(eng, rig.rowan, "nexus_health", {});
+    CHECK(has(health, "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\n"));
+    CHECK(has(health, "Sub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."));
+    const std::string child = rig.call(eng, rig.rowan, "nexus_health", {}, true);
+    CHECK(has(child, "Bus: none for this AI."));
+    const std::string outside = text_of(eng.handle_rpc("rowan", request("nexus_health", {})));
+    CHECK(has(outside, "Sub-agents: not known (this call names no session of yours)."));
+
+    const std::string version = rig.call(eng, rig.emma, "nexus_version", {});
+    CHECK(has(version, "server: ") && has(version, "(build build-7") && has(version, "\nclient: none connected"));
+
+    CHECK(has(rig.call(eng, rig.emma, "nexus_tools", {{"action", "help"}}), "nexus tools: every nova-tools"));
+
+    // nexus_source reads files, so it leaves the loop and is answered when its job ends.
+    std::vector<std::string> late;
+    const std::string now = eng.seat_endpoints()->send_virtual_request(
+        std::to_string(rig.emma), false, request("nexus_source", {{"action", "about"}}),
+        [&late](std::string r) { late.push_back(std::move(r)); });
+    CHECK(now.empty() && late.empty());
+    CHECK(eng.async_jobs().run_next_manual_work());
+    CHECK(eng.drain_async_completions() == 1);
+    CHECK(late.size() == 1 && has(text_of(late.front()), "build: build-7\nversion: 2.0.0\ncommit: 0123abc"));
+    // A grep past v1's 2 seconds is stopped and says so, in v1's words.
+    CHECK(eng.seat_endpoints()->send_virtual_request(
+        std::to_string(rig.emma), false, request("nexus_source", {{"action", "grep"}, {"pattern", "commit"}}),
+        [&late](std::string r) { late.push_back(std::move(r)); }).empty());
+    rig.clock.now += 1'999;
+    (void)eng.check_async_deadlines();
+    (void)eng.drain_async_completions();
+    CHECK(late.size() == 1);
+    rig.clock.now += 2;
+    (void)eng.check_async_deadlines();
+    (void)eng.drain_async_completions();
+    CHECK(late.size() == 2 && text_of(late.back()) == "grep timed out after 2000 ms; narrow the pattern or the path.");
+    eng.close();
+}
+
+std::size_t tells(engine::UnifiedServerEngine& eng) {
+    std::size_t n = 0;
+    for (const auto& m : eng.bus().snapshot().messages) {
+        if (m.from_ai != "nexus" || m.subject != "Your rough edge is fixed") continue;
+        CHECK(m.to_ai == "emma");
+        CHECK(has(m.body, "From nexus itself (not a person or another AI):\n\n"));
+        ++n;
+    }
+    return n;
+}
+
+void test_a_fixed_rough_edge_is_told_once() {
+    Rig rig;
+    const std::string edge = house::edgeId("sent mail", "it hung");
+    {
+        rig.place("build-1", "");
+        engine::UnifiedServerEngine eng(rig.cfg);
+        CHECK(eng.open().ok());
+        rig.sessions(eng);
+        const std::string receipt = rig.call(eng, rig.emma, "nexus_rough_edge",
+                                             {{"did", "sent mail"}, {"happened", "it hung"}, {"expected", "an answer"}});
+        CHECK(has(receipt, edge));
+        CHECK(has(read_file(fs::path(rig.cfg.state_dir) / "house" / "edges"), "harness=claude"));
+        (void)eng.tick_bus();
+        CHECK(tells(eng) == 0);  // this build does not list it
+        eng.close();
+    }
+    rig.place("build-2", edge + "  mail no longer hangs\n");
+    {
+        engine::UnifiedServerEngine eng(rig.cfg);
+        CHECK(eng.open().ok());
+        (void)eng.tick_bus();
+        CHECK(tells(eng) == 1);
+        rig.clock.now += 61'000;
+        (void)eng.tick_bus();
+        CHECK(tells(eng) == 1);
+        eng.close();
+    }
+    // The crash between the bus taking the tell and the house recording it: the bus knows the id, so it is not sent again.
+    const fs::path edges = fs::path(rig.cfg.state_dir) / "house" / "edges";
+    const std::string kept = read_file(edges);
+    const std::size_t told = kept.find("kind=told");
+    CHECK(told != std::string::npos);
+    write_file(edges, kept.substr(0, told));
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.clock.now += 61'000;
+    (void)eng.tick_bus();
+    CHECK(tells(eng) == 1);
+    CHECK(has(read_file(edges), "kind=told"));
+    eng.close();
+}
+
+// asked-every in the server home's config, and a turn that failed on this build: the three questions go out, once each.
+void test_a_build_that_stops_an_ai_is_asked_about() {
+    Rig rig;
+    write_file(fs::path(rig.cfg.state_dir) / "config", "machine studio\nasked-every 7\n");
+    rig.place("build-3", "");
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    (void)eng.tick_bus();
+    CHECK(!has(rig.call(eng, rig.emma, "nexus_asked", {{"action", "show"}}), "Is nexus comfortable for you?"));
+    (void)rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "plan"}, {"body", "ready?"}});
+    CHECK(eng.drivers().session(std::to_string(rig.rowan))->open_turn != 0);
+    rig.host.enqueue_stdout_all(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke"})");
+    (void)eng.tick_bus();
+    CHECK(eng.drivers().session(std::to_string(rig.rowan))->last_turn_errored);
+    std::size_t asked = 0;
+    for (int minute = 0; minute < 3; ++minute) {
+        rig.clock.now += 61'000;
+        (void)eng.tick_bus();
+        asked = 0;
+        for (const auto& m : eng.bus().snapshot().messages) {
+            if (m.from_ai == "nexus" && m.subject == "Three questions from nexus") ++asked;
+        }
+        CHECK(asked == 2);  // emma and rowan, however often the pass runs
+    }
+    CHECK(has(rig.call(eng, rig.emma, "nexus_asked", {{"action", "show"}}), "Is nexus comfortable for you?"));
+    eng.close();
+}
+
+}  // namespace
+
+int main() {
+    test_tools_from_a_session();
+    test_a_fixed_rough_edge_is_told_once();
+    test_a_build_that_stops_an_ai_is_asked_about();
+    return check::finish("app_engine_tools_test");
+}
