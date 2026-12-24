@@ -146,9 +146,8 @@ void test_terminals(const char* repo_root) {
             link.close(second);
             require(wait(server, desktop, [&] { return !opened_by(desktop, "tab-2"); }), "a closed terminal goes");
             link.input(second, "x");
-            std::vector<terminals::TerminalRefusal> refused;
-            require(wait(server, desktop, [&] { refused = link.take_refusals(); return !refused.empty(); }),
-                    "input to a closed terminal is refused");
+            require(wait(server, desktop, [&] { return link.unanswered() == 0; }), "input to a closed one is answered");
+            require(link.terminals().size() == 1, "and changes nothing");
         }
     }
     int pid = 0;
@@ -177,9 +176,8 @@ void test_terminals(const char* repo_root) {
         auto& link = *desktop.window().window_terminals();
         require(!link.served(), "a link that is not the owner's is not served");
         link.create("tab-9", "", 80, 24);
-        std::vector<terminals::TerminalRefusal> refused;
-        require(wait(server, desktop, [&] { refused = link.take_refusals(); return !refused.empty(); }) &&
-                    refused[0].why == terminals::kNotServed, "and gets no shell");
+        require(wait(server, desktop, [&] { return link.unanswered() == 0; }) && link.terminals().empty(),
+                "and gets no shell");
         require(server.terminals_ready_fd() == -1, "no shell started");
     }
 }

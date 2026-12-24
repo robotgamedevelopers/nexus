@@ -255,6 +255,7 @@ void test_terminals(const char* repo_root) {
             w.key('j', ci::mod::super);
             return w.tabs().size() == count + 1;
         }), "a key added to the script opens a terminal, with no restart");
+        require(w.until([&] { return w.screen(w.active()) != nullptr; }), "and its shell is there");
         kept_tab = w.screen(first)->id;
 
         // An AI's tab has its page back.
