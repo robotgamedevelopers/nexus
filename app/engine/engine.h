@@ -29,6 +29,7 @@
 #include "app/store/store.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/sync/transcript_log.h"
 #include "app/ui_kit/ui_reconciler.h"
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/vault.h"
@@ -39,6 +40,7 @@
 #include "core/link/link.h"
 #include "core/platform/platform.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -183,7 +185,10 @@ struct ConfiguredRoster {
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
 class A2StoreBusBackend final : public bus::StoreBackend {
 public:
-    explicit A2StoreBusBackend(store::Store& store) : store_(store) {}
+    explicit A2StoreBusBackend(store::Store& store);
+    ~A2StoreBusBackend() override;
+    A2StoreBusBackend(const A2StoreBusBackend&) = delete;
+    A2StoreBusBackend& operator=(const A2StoreBusBackend&) = delete;
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
@@ -192,10 +197,22 @@ public:
     [[nodiscard]] bus::Status load_keyed_message(const std::string& message_id, bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-                                          const std::function<store::Status(store::Transaction&)>& stage);
+                                          const std::function<store::Status(store::Transaction&)>& stage,
+                                          std::uint64_t* committed_version = nullptr);
+    // Swap row 3.1: the meta record's version alone, and a commit that says the version it made, so the bus
+    // keeps what it wrote decoded instead of reading every record again.
+    [[nodiscard]] bool peek_keyed_version(std::uint64_t& out_version) const override;
+    [[nodiscard]] std::uint64_t outside_generation() const override;
+    [[nodiscard]] bus::Status commit_keyed_versioned(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+                                                     std::uint64_t& new_meta_version) override;
 
 private:
     store::Store& store_;
+    // Counts store batches that write a bus record but not bus.meta (an import, a repair, a test planting a
+    // record): the meta version alone cannot show them (outside_generation). Shared with the watch callback,
+    // which the store may still call from a copy of its watcher list after unwatch.
+    std::shared_ptr<std::atomic<std::uint64_t>> outside_writes_;
+    store::WatcherId watch_id_ = 0;
 };
 
 // Converts a reconciled ui_kit::UiNodeArena + UiReconciler into an A11 window::WidgetTree.
@@ -286,6 +303,8 @@ public:
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
+    // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
+    [[nodiscard]] bool drivers_at_work() const;
     DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
 
     // Dispatches unified Engine + A7 MCP + A13/Starlark S2/S4/S5/S7 JSON-RPC or verb calls.
@@ -384,6 +403,9 @@ private:
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
+    std::map<std::uint64_t, std::string> published_stamp_;  // what each session was when its projection was last published
+    // What each session's transcript records hold, so a projection writes only what changed.
+    sync::TranscriptLog transcript_log_;
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,

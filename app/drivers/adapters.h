@@ -214,6 +214,8 @@ private:
                             std::string_view model = {}, std::string_view effort = {});
     bool record_child_end(const std::string& id);
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
+    void note_claude_compaction(const JsonValue& doc, std::string_view subtype,
+                                std::vector<proto::DriverMessage>& events_out);
     void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
                          std::vector<proto::DriverMessage>& events_out);
     void emit_codex_image(const JsonValue& item, std::uint64_t active_turn,
@@ -232,6 +234,8 @@ private:
 
     Harness harness_;
     std::string vendor_sid_;
+    bool compacting_ = false;           // the harness said it began compacting and has not said it ended
+    bool compact_boundary_ = false;     // Claude: its compact_boundary came while it ran
     bool codex_thread_bound_ = false;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}

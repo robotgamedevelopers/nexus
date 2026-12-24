@@ -49,6 +49,12 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/controls.h elements/controls.cpp
     elements/tab_row.h elements/tab_row.cpp
     elements/tab_strip.h elements/tab_strip.cpp
+    elements/bubble.h elements/bubble.cpp
+    elements/data_cards.h elements/data_cards.cpp
+    elements/transcript.h elements/transcript.cpp
+    elements/transcript_motion.h elements/transcript_motion.cpp
+    elements/text_field.h elements/text_field.cpp
+    elements/text_selection.h elements/text_selection.cpp
     elements/legacy.h elements/legacy.cpp
     elements/scanner.h elements/scanner.cpp
     # The strips' state and the lamps' light, pure and with no other part of app/window: compiled in, not linked.
@@ -64,6 +70,8 @@ target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_D
     ${CMAKE_CURRENT_SOURCE_DIR}/../store)
 set_target_properties(nexus_app_window_prax PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
+# The transcript's moving parts that know no Prax (app/window): code, and nothing of the engine's.
+target_link_libraries(nexus_app_window_prax PUBLIC nexus_app_window_motion)
 target_link_libraries(nexus_app_window_prax PRIVATE
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::texture prax::image prax::image_select
@@ -115,6 +123,31 @@ if(NEXUS_APP_TESTS)
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_scanner_test)
     set_tests_properties(app_window_prax_scanner_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
+    # The transcript and its bubbles as the game describes them (scripts/views/window_transcript.star), over made-up entries:
+    # v1.0.80's own cases, a live edit, and what a frame of a long conversation costs, counted.
+    add_executable(app_window_prax_transcript_test tests/transcript_test.cpp)
+    target_link_libraries(app_window_prax_transcript_test PRIVATE nexus_app_window_prax nexus_app_starlark
+        prax::studio_kit prax::ui prax::layout prax::text prax::app)
+    set_target_properties(app_window_prax_transcript_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(app_window_prax_transcript_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_transcript_test PRIVATE
+        NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    add_test(NAME app_window_prax_transcript_test COMMAND app_window_prax_transcript_test)
+    set_tests_properties(app_window_prax_transcript_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # The transcript's moving part over a made-up column: the test has its own table of kinds in place of
+    # elements/registry.cpp's, with one more kind, its column.
+    add_executable(app_window_prax_motion_test tests/transcript_motion_test.cpp)
+    target_link_libraries(app_window_prax_motion_test PRIVATE nexus_app_window_prax nexus_app_starlark
+        prax::studio_kit prax::ui prax::layout prax::text prax::app)
+    set_target_properties(app_window_prax_motion_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(app_window_prax_motion_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_motion_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    add_test(NAME app_window_prax_motion_test COMMAND app_window_prax_motion_test)
+    set_tests_properties(app_window_prax_motion_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
     # The text of a message (elements/reply.h), and v1.0.80's own cases of its Markdown and its line breaks.
     foreach(name reply reply_markdown reply_orphan)
         set(target app_window_prax_${name}_test)
@@ -129,6 +162,32 @@ if(NEXUS_APP_TESTS)
         set_tests_properties(${target} PROPERTIES LABELS "unit;functional" TIMEOUT 60)
     endforeach()
 
+
+    # The window against v1.0.80's own pictures (tools/window-reference/README.md): on Linux, where they were drawn, and in
+    # the same fonts, whose files are checked first.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(window_references "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/window-reference")
+        add_executable(app_window_prax_reference_test tests/window_reference_test.cpp)
+        target_link_libraries(app_window_prax_reference_test PRIVATE nexus_app_window_prax nexus_app_starlark
+            prax::image prax::image_select prax::compress prax::compress_select)
+        set_target_properties(app_window_prax_reference_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        target_compile_options(app_window_prax_reference_test PRIVATE ${window_prax_warnings})
+        target_compile_definitions(app_window_prax_reference_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+        set(window_reference_run ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_reference_test)
+        file(MAKE_DIRECTORY ${window_reference_run})
+        add_test(NAME app_window_prax_reference_fonts
+            COMMAND ${CMAKE_COMMAND} -DRECORD=${window_references}/RECORD.txt
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/reference_fonts_check.cmake)
+        set_tests_properties(app_window_prax_reference_fonts PROPERTIES LABELS "unit;check" TIMEOUT 30
+            FIXTURES_SETUP window_reference_fonts)
+        add_test(NAME app_window_prax_reference_test COMMAND app_window_prax_reference_test ${window_references}
+                 WORKING_DIRECTORY ${window_reference_run})
+        set_tests_properties(app_window_prax_reference_test PROPERTIES LABELS "unit;functional" TIMEOUT 60
+            FIXTURES_REQUIRED window_reference_fonts
+            ENVIRONMENT "FONTCONFIG_FILE=${window_references}/fonts.conf;XDG_CACHE_HOME=${window_reference_run}/cache")
+    endif()
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable

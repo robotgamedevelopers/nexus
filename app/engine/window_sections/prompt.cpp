@@ -2,6 +2,7 @@
 
 namespace nexus::app::engine::window_sections {
 
+// `top` is where the hand-drawn composer begins, px from the window's top, while one shows (gone with piece W3).
 // Whether the shown session's draft is empty and whether the composer has the keyboard. Its text is not here: a
 // keystroke must not call the game.
 std::string prompt(const WindowStateInput& in) {
@@ -10,8 +11,10 @@ std::string prompt(const WindowStateInput& in) {
     const auto draft = drafts.find(tab != nullptr ? tab->session_id : 0);
     const bool empty = draft == drafts.end() || (draft->second.text.empty() && draft->second.quoted_images.empty() &&
                                                  draft->second.quoted_text_blocks.empty());
+    const auto top = in.shell.composer_top();
     return std::string("{\"empty\":") + (empty ? "true" : "false") + ",\"focused\":" +
-           (in.shell.focused_composer_session() != 0 ? "true" : "false") + "}";
+           (in.shell.focused_composer_session() != 0 ? "true" : "false") +
+           (top ? ",\"top\":" + std::to_string(*top) : std::string()) + "}";
 }
 
 }  // namespace nexus::app::engine::window_sections

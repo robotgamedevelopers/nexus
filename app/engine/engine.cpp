@@ -8,6 +8,7 @@
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_order.h"
 #include "app/engine/server_dashboards.h"
+#include "app/engine/server_pace.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
@@ -104,7 +105,7 @@ public:
         }
         if (snap->open_turn != 0) {
             if (req.is_turn_open_steer) {
-                const auto st = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false);
+                const auto st = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false, nullptr, 0, req.bus_shown);
                 if (st.is_ok()) {
                     out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
                     out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
@@ -125,7 +126,7 @@ public:
             return out;
         }
         std::uint64_t turn_id = 0;
-        const auto st = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk);
+        const auto st = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk, 0, req.bus_shown);
         if (st.is_ok() && turn_id != 0) {
             out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
             out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
@@ -228,16 +229,37 @@ std::optional<bool> jv_bool(const nexus::starlark::detail::JsonValue& v) {
 // taking the coordinator seat, acting on another seat, and running run_tick / dashboard actions. admin implies it.
 constexpr std::string_view kSprintCoordinateGrant = "sprint.coordinate";
 
-// A sprint reservation claim's entry in the seat's owned ledger (nexus_own list shows it), and how it is found
-// again to be released: by both texts, so an entry the AI declared itself is never taken.
+// A sprint reservation claim's entry in the seat's owned ledger (nexus_own list shows it). It is found again by
+// its origin alone, which only this code sets: an entry the AI declared itself, however it is worded, is never taken.
 constexpr std::string_view kSprintClaimWhat = "sprint card ";
 constexpr std::string_view kSprintClaimHowToStop = "sprint release";
+constexpr std::string_view kSprintClaimOrigin = "sprint-claim";
+
+// The answer to an act a script asked for: a bus send, a reservation claim or its release. A caller that asked for
+// the answer as a value ("as_value": true, the try builtins) gets {"ok":...,"why":...} either way and goes on;
+// otherwise a refusal of the act is an error. Only the act's own refusal (the bus refuses the send, the ledger
+// refuses the entry) is ever a value: a missing caller, a seat that is not the caller, a missing grant and a
+// capability the host's policy switched off are always errors.
+bool act_answer(bool as_value, bool done, const std::string& why, std::string& out_json) {
+    if (as_value) {
+        out_json = std::string("{\"ok\":") + (done ? "true" : "false") +
+                   ",\"why\":" + nexus::starlark::detail::json_escape(done ? std::string() : why) + "}";
+        return true;
+    }
+    out_json = done ? "true" : why;
+    return done;
+}
+
+bool wants_value(const nexus::starlark::detail::JsonObject& obj) {
+    const auto it = obj.find("as_value");
+    return it != obj.end() && jv_bool(it->second).value_or(false);
+}
 
 // Releases every sprint claim entry the seat holds in the owned ledger. Empty when all went; otherwise the
 // ledger's own words for the first it refused.
 std::string release_sprint_claims(jobs::OwnedLedger& ledger, const std::string& seat) {
     for (const jobs::OwnedEntry& e : ledger.list(seat)) {
-        if (e.how_to_stop != kSprintClaimHowToStop || e.what.rfind(kSprintClaimWhat, 0) != 0) continue;
+        if (e.origin != kSprintClaimOrigin) continue;
         if (const auto rs = ledger.release(seat, e.id); !rs.ok()) return rs.what;
     }
     return {};
@@ -1166,6 +1188,28 @@ core::platform::Status load_configured_roster(const std::string& state_dir, Conf
 
 // ---------------------------------------------------------------------------
 
+A2StoreBusBackend::A2StoreBusBackend(store::Store& store)
+    : store_(store), outside_writes_(std::make_shared<std::atomic<std::uint64_t>>(0)) {
+    // Every bus commit writes bus.meta, so its version moves; a batch that writes another bus record without it
+    // is not the bus's own, and the bus's kept state may no longer be the store's.
+    watch_id_ = store_.watch(store::WatchFilter{}, [count = outside_writes_](const store::WatchBatch& batch) {
+        bool bus_record = false;
+        bool meta = false;
+        for (const auto& e : batch.events) {
+            if (e.kind == "bus.meta") {
+                meta = true;
+            } else if (e.kind.rfind("bus.", 0) == 0 || e.kind == "bus_state") {
+                bus_record = true;
+            }
+        }
+        if (bus_record && !meta) count->fetch_add(1, std::memory_order_acq_rel);
+    });
+}
+
+A2StoreBusBackend::~A2StoreBusBackend() {
+    store_.unwatch(watch_id_);
+}
+
 bus::Status A2StoreBusBackend::load(bus::StoredState& out) {
     store::Record rec;
     if (!store_.get_into("bus_state", "primary", rec)) {
@@ -1250,9 +1294,29 @@ bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version,
     return commit_keyed(expected_meta_version, delta, {});
 }
 
+bool A2StoreBusBackend::peek_keyed_version(std::uint64_t& out_version) const {
+    store::Record meta;
+    if (!store_.get_into("bus.meta", "state", meta)) return false;
+    out_version = meta.version;
+    return true;
+}
+
+std::uint64_t A2StoreBusBackend::outside_generation() const {
+    return outside_writes_->load(std::memory_order_acquire);
+}
+
+// A record's version is the sequence of the batch that wrote it (store.cpp apply_batch_bytes), so the batch's
+// committed sequence is the meta record's new version.
+bus::Status A2StoreBusBackend::commit_keyed_versioned(std::uint64_t expected_meta_version,
+                                                      const bus::KeyedDelta& delta, std::uint64_t& new_meta_version) {
+    new_meta_version = 0;
+    return commit_keyed(expected_meta_version, delta, {}, &new_meta_version);
+}
+
 bus::Status A2StoreBusBackend::commit_keyed(
     std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-    const std::function<store::Status(store::Transaction&)>& stage) {
+    const std::function<store::Status(store::Transaction&)>& stage, std::uint64_t* committed_version) {
+    std::uint64_t committed_seq = 0;
     const store::Status st = store_.transact([&](store::Transaction& tx) {
         if (const auto s = tx.put_if_version(
                 "bus.meta", "state", str_to_bytes(delta.meta_bytes), expected_meta_version);
@@ -1293,13 +1357,14 @@ bus::Status A2StoreBusBackend::commit_keyed(
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
         }
         return stage ? stage(tx) : store::Status::ok();
-    });
+    }, &committed_seq);
     if (!st.is_ok()) {
         if (st.code() == store::Status::Code::Conflict) {
             return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
         }
         return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
     }
+    if (committed_version != nullptr) *committed_version = committed_seq;
     return bus::Status::Ok();
 }
 
@@ -2921,6 +2986,8 @@ void UnifiedServerEngine::close() {
     active_reserves_.clear();
     recover_prompts_ = true;
     published_activity_.clear();
+    published_stamp_.clear();
+    transcript_log_.clear();
     if (store_) (void)store_->close();
 }
 
@@ -2969,7 +3036,7 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
                 std::string answer;
                 const auto restarted = drivers.restart_driver(sid, true, now_ms, &answer);
                 if (!restarted.is_ok()) return restarted;
-                return drivers.append_mid_turn_notice(sid, answer);
+                return drivers.append_answer(sid, answer);
             }
             auto result = drivers::Status::ok();
             for (const auto& id : drivers.session_ids()) {
@@ -2987,9 +3054,9 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
         if (op == "effort" && args.size() <= 1) {
             return drivers.apply_model_effort_command(sid, false, "", args.empty() ? "" : args[0]);
         }
-        if (op == "notice" && args.size() == 1) return drivers.append_mid_turn_notice(sid, args[0]);
+        if (op == "notice" && args.size() == 1) return drivers.append_answer(sid, args[0]);
     }
-    return drivers.append_mid_turn_notice(sid, "Slash command routing is unavailable");
+    return drivers.append_answer(sid, "Slash command routing is unavailable");
 }
 
 }  // namespace
@@ -3343,7 +3410,8 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
     });
 }
 
-static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid);
+static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                                      bool with_transcript = true);
 static void apply_dispatch_status(sync::SessionProjectionInput& input, const sync::SessionStatusRecord& dispatch);
 
 store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutboxRecord& row,
@@ -3387,7 +3455,8 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
         if (snap == nullptr) return store::Status::failed("session missing after prompt dispatch");
         auto input = driver_projection(*snap, numeric_session_id(row.session_id));
         apply_dispatch_status(input, status);
-        if (const auto published = sync::publish_session_projection(*store_, input); !published.is_ok()) return published;
+        if (const auto published = sync::publish_session_projection(*store_, input, nullptr, &transcript_log_);
+            !published.is_ok()) return published;
         // And its cursor, before the outbox says the prompt is applied (sync::read_prompts_applied): the window stops
         // showing its press then, and an idle one here would be a grey that is not a stop.
         // Published or not, the driver has the prompt: a cursor that failed is the poll's to write, as below.
@@ -3480,7 +3549,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     return drained;
 }
 
-static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                                      bool with_transcript) {
     sync::SessionProjectionInput input;
     input.session_id = sid;
     input.session_id_str = snap.config.session_id;
@@ -3501,6 +3571,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
             input.queued_person_prompts.push_back(prompt.text);
         }
     }
+    if (!with_transcript) return input;
     input.transcript_entries.reserve(snap.transcript.size());
     using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
     // A sealed driver chunk has no continuation bit. Reconstruct it from
@@ -3512,16 +3583,29 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
         entry.turn_id = item.turn;
         entry.text = item.text;
         entry.peer = item.peer;
+        entry.answer = item.answer;
+        entry.compaction = item.compaction;
+        entry.detail_start = item.detail_start;
+        entry.account_email_end = item.account_email_end;
         switch (item.kind) {
         case Kind::UserPrompt: entry.kind = sync::SyncedTranscriptKind::Person; break;
         case Kind::AiText:
             entry.kind = sync::SyncedTranscriptKind::Ai;
-            entry.continues = notice_turn != 0 && item.turn == notice_turn;
+            entry.continues = item.continues || (notice_turn != 0 && item.turn == notice_turn);
             notice_turn = 0;
             break;
         case Kind::Notice:
             entry.kind = sync::SyncedTranscriptKind::CommandNotice;
-            notice_turn = item.turn;
+            // The driver ended the AI's block for a compaction, as for a tool: what follows is a block of its own.
+            notice_turn = item.compaction ? 0 : item.turn;
+            break;
+        case Kind::Tool:
+            entry.kind = sync::SyncedTranscriptKind::Tool;
+            notice_turn = 0;
+            break;
+        case Kind::Bus:
+            entry.kind = sync::SyncedTranscriptKind::Bus;
+            notice_turn = 0;    // the item says itself whether it cut a block
             break;
         }
         input.transcript_entries.push_back(std::move(entry));
@@ -3539,16 +3623,47 @@ static void apply_dispatch_status(sync::SessionProjectionInput& input, const syn
     input.last_error_message = dispatch.error_message;
 }
 
+// Everything driver_projection reads of a session but its texts, which are named by their lengths and by the manager's
+// count of the steps that could have changed them: the same again, and the projection would be the one last published.
+static std::string projection_stamp(const drivers::SessionSnapshot& snap) {
+    std::size_t text = 0;
+    for (const auto& item : snap.transcript) text += item.text.size();
+    std::string out;
+    const auto num = [&out](std::uint64_t n) {
+        out += std::to_string(n);
+        out += ' ';
+    };
+    for (const std::uint64_t n : {snap.revision, static_cast<std::uint64_t>(snap.transcript.size()),
+                                  static_cast<std::uint64_t>(text), static_cast<std::uint64_t>(snap.growing_text.size()),
+                                  static_cast<std::uint64_t>(snap.queue.size()), snap.open_turn, snap.next_turn}) {
+        num(n);
+    }
+    for (const bool b : {snap.open_turn_is_peer, snap.growing_continuing, snap.driver_alive, snap.driver_down,
+                         snap.sign_in_held, snap.credits.out(), snap.last_turn_errored, snap.turn_errored}) {
+        num(b ? 1u : 0u);
+    }
+    num(snap.last_exit_status ? static_cast<std::uint64_t>(static_cast<std::uint32_t>(*snap.last_exit_status)) + 1u : 0u);
+    return out + snap.last_error_code + ' ' + snap.last_error_message;
+}
+
 store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
-    auto input = driver_projection(snap, sid);
+    // This runs for every session many times a second: a transcript that did not change is not copied and compared.
+    std::string stamp = projection_stamp(snap);
+    const auto last = published_stamp_.find(sid);
+    const bool changed = last == published_stamp_.end() || last->second != stamp;
+    auto input = driver_projection(snap, sid, changed);
     // Dispatch failures survive idle ticks. An unconfirmed delivery also survives later submissions.
     if (const auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
         sync::SessionStatusRecord prior;
         if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
         apply_dispatch_status(input, prior);
     }
-    auto published = sync::publish_session_projection(*store_, input);
-    if (!published.is_ok()) return published;
+    if (changed) {
+        published_stamp_.erase(sid);
+        auto published = sync::publish_session_projection(*store_, input, nullptr, &transcript_log_);
+        if (!published.is_ok()) return published;
+        published_stamp_[sid] = std::move(stamp);
+    }
     if (!cursor_->is_open(sid)) {
         if (!cursor_->register_session(snap.config.ai_name, sid, false).is_ok())
             return store::Status::failed("cursor registration failed");
@@ -3623,6 +3738,15 @@ void UnifiedServerEngine::stop_sync_channel() {
         server_sync_->stop();
         server_sync_.reset();  // The caller may now destroy the borrowed transport.
     }
+}
+
+bool UnifiedServerEngine::drivers_at_work() const {
+    if (!drivers_) return false;
+    for (const auto& id : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(id);
+        if (snap && snap->open_turn != 0 && snap->driver_alive) return true;
+    }
+    return false;
 }
 
 std::size_t UnifiedServerEngine::tick_bus() {
@@ -4335,8 +4459,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const std::uint64_t next_rev = store_->seq() + 1ULL;
         std::uint64_t committed_seq = 0;
         std::size_t op_idx = 0;
-        // A dry run stages exactly what the commit would, so it is refused for whatever the commit would
-        // be refused for, and then leaves the transaction without writing.
+        // A dry run stages the same ops the commit would, so it is refused for whatever staging refuses (an
+        // unknown op, a refused key or value), and then leaves the transaction without writing. Checks the store
+        // makes only at commit (schema writability, journal limits, a closed or failed store) do not run: a dry
+        // run that passes can still be refused by the commit.
         bool dry_run_staged = false;
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& item : *ops) {
@@ -4481,13 +4607,9 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         req.subject = kind;
         req.body = body;
         const auto rcpt = bus_->send(req);
-        if (!rcpt.status.ok) {
-            // The bus refused it: the script is told so, by the bus's own code and words, never "sent".
-            out_json = "bus send refused: " + rcpt.status.code + ": " + rcpt.status.message;
-            return false;
-        }
-        out_json = "true";
-        return true;
+        // A refused send is told by the bus's own code and words, never "sent".
+        return act_answer(wants_value(obj), rcpt.status.ok,
+                          "bus send refused: " + rcpt.status.code + ": " + rcpt.status.message, out_json);
     }
 
     if (cap == "bus_who") {
@@ -4529,20 +4651,18 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         // One claim per seat, as active_reserves_ keeps it: the seat's earlier claim leaves its ledger first,
         // and the new one is declared before it is reported. A ledger that refuses is the answer.
         if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
-            out_json = "reservation claim failed: " + why;
-            return false;
+            return act_answer(wants_value(obj), false, "reservation claim failed: " + why, out_json);
         }
         active_reserves_.erase(payload_seat);
         jobs::OwnedEntry oe;
         if (const Status ds = owned_ledger_->declare(payload_seat, std::string(kSprintClaimWhat) + card, "",
-                                                     std::string(kSprintClaimHowToStop), oe);
+                                                     std::string(kSprintClaimHowToStop), oe,
+                                                     std::string(kSprintClaimOrigin));
             !ds.ok()) {
-            out_json = "reservation claim failed: " + ds.what;
-            return false;
+            return act_answer(wants_value(obj), false, "reservation claim failed: " + ds.what, out_json);
         }
         active_reserves_[payload_seat] = card;
-        out_json = "true";
-        return true;
+        return act_answer(wants_value(obj), true, {}, out_json);
     }
 
     if (cap == "jobs_reserve_release") {
@@ -4563,12 +4683,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         std::lock_guard<std::mutex> g(game_mu_);
         // The claim's ledger entry goes with it; one the ledger will not release is reported, not hidden.
         if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
-            out_json = "reservation release failed: " + why;
-            return false;
+            return act_answer(wants_value(obj), false, "reservation release failed: " + why, out_json);
         }
         active_reserves_.erase(payload_seat);
-        out_json = "true";
-        return true;
+        return act_answer(wants_value(obj), true, {}, out_json);
     }
 
     if (cap == "jobs_active_reserves") {
@@ -6097,6 +6215,12 @@ public:
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
         if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
+        return push_drivers();
+    }
+
+    // What the drivers have said, published and sent in this step: the publish first, then the push.
+    Status push_drivers() {
+        if (!eng_.server_sync()) return Status{};
         (void)eng_.tick_bus();
         return l6_sync_status(eng_.server_sync()->tick());
     }
@@ -6119,9 +6243,9 @@ public:
     Status on_channel(const core::interface::Channel& ch) override {
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
+            // The command first, then what it did: a prompt's bubble goes back in the step that took it.
             if (Status st = l6_sync_status(eng_.server_sync()->tick()); !st.ok()) return st;
-            (void)eng_.tick_bus();
-            return Status{};
+            return push_drivers();
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
@@ -6478,16 +6602,6 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
-            if (!server_eng.has_active_async_work() &&
-                !handler.has_deferred_replies()) {
-                Status s = host.recv_once(borrowed.handle, handler);
-                if (!s.ok()) {
-                    if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
-                    write_opt_error(options, s.what);
-                    return static_cast<int>(s.code);
-                }
-                continue;
-            }
             bool got_msg = false;
             Status s = host.poll_recv_once(borrowed.handle, handler, got_msg);
             if (!s.ok()) {
@@ -6504,6 +6618,18 @@ int run_unified_l6_side(
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
                 server_eng.wait_for_async_wakeup(2);
+            }
+            if (!got_msg && host.phase() == runtime::AppPhase::ready) {
+                // Nothing from the parent: look at the drivers, on this loop's own pace and not the heartbeat's.
+                if (Status ps = handler.push_drivers(); !ps.ok()) {
+                    write_opt_error(options, ps.what);
+                    return static_cast<int>(ps.code);
+                }
+                if (!server_eng.has_active_async_work() && !handler.has_deferred_replies()) {
+                    wait_for_message(borrowed.handle, server_wait_ms(server_eng.drivers_at_work()));
+                }
+            } else if (!got_msg) {
+                wait_for_message(borrowed.handle, kDriversQuietWaitMs);
             }
         }
         return 0;

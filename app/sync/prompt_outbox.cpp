@@ -1,4 +1,5 @@
 #include "prompt_outbox.h"
+#include "transcript_log.h"
 
 #include <charconv>
 #include <cstdio>
@@ -36,16 +37,15 @@ std::string short_session_name(std::string_view text) {
     return name;
 }
 
-std::string effective_session_name(const std::optional<store::Record>& own,
-                                   const std::optional<store::Record>& transcript,
+// The session's own name, else the first words of its first person prompt (read from the head and
+// entry records of a store transaction or a window replica, transcript_log.h).
+template <class Source>
+std::string effective_session_name(const std::optional<store::Record>& own, const Source& src,
                                    std::uint64_t session_id) {
     if (own && !own->value.empty()) return std::string(own->value.begin(), own->value.end());
-    if (!transcript) return {};
-    std::uint64_t decoded_sid = 0;
     std::uint64_t open_turn = 0;
     std::vector<SyncedTranscriptEntry> entries;
-    if (!decode_synced_transcript(transcript->value, decoded_sid, open_turn, entries) ||
-        decoded_sid != session_id) return {};
+    if (!read_session_transcript(src, session_id, open_turn, entries)) return {};
     for (const auto& entry : entries) {
         if (entry.kind != SyncedTranscriptKind::Person || entry.peer) continue;
         const auto text = trim_name_text(entry.text);
@@ -72,7 +72,7 @@ store::Status apply_session_name(const SubmitPromptRequest& req, store::Transact
         }
         store::Writer answer;
         answer.u16(kSessionNameAnswerFormat);
-        answer.str(effective_session_name(own, tx.get(kKindSessionTranscript, req.session_id), sid));
+        answer.str(effective_session_name(own, tx, sid));
         res.payload = answer.take();
     } else if (text == "clear") {
         if (own) return tx.erase(kKindSessionName, req.session_id);
@@ -172,7 +172,7 @@ std::string read_replicated_session_name(const WindowSync& win, std::uint64_t se
     const auto key = std::to_string(session_id);
     const auto own = win.get(kKindSessionName, key);
     if (own && !own->value.empty()) return std::string(own->value.begin(), own->value.end());
-    return effective_session_name(own, win.get(kKindSessionTranscript, key), session_id);
+    return effective_session_name(own, win, session_id);
 }
 
 store::Bytes encode_submit_prompt_payload(const SubmitPromptRequest& req) {
@@ -303,13 +303,7 @@ bool read_replicated_session_transcript(const WindowSync& win,
                                         std::uint64_t session_id,
                                         std::uint64_t& out_open_turn_id,
                                         std::vector<SyncedTranscriptEntry>& out_entries) {
-    const auto rec = win.get(kKindSessionTranscript, std::to_string(session_id));
-    if (!rec.has_value()) return false;
-    std::uint64_t parsed_sid = 0;
-    if (!decode_synced_transcript(rec->value, parsed_sid, out_open_turn_id, out_entries)) {
-        return false;
-    }
-    return parsed_sid == session_id;
+    return read_session_transcript(win, session_id, out_open_turn_id, out_entries);
 }
 
 store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec) {
@@ -589,7 +583,8 @@ bool decode_session_prompt_queue(store::ByteSpan bytes, std::vector<std::string>
 
 store::Status publish_session_projection(store::Store& store,
                                          const SessionProjectionInput& input,
-                                         bool* out_changed) {
+                                         bool* out_changed,
+                                         TranscriptLog* log) {
     if (out_changed) *out_changed = false;
     const std::string sid_str =
         input.session_id_str.empty() ? std::to_string(input.session_id) : input.session_id_str;
@@ -599,30 +594,24 @@ store::Status publish_session_projection(store::Store& store,
         return store::Status::refused("publish_session_projection: invalid canonical session_id");
     }
 
-    // Build v1-compatible kKindSessionTranscript entries with strictly monotonic entry_seq 1..N.
-    std::vector<SyncedTranscriptEntry> entries;
-    entries.reserve(input.transcript_entries.size() + (input.growing_text.empty() ? 0u : 1u));
-    std::uint64_t seq = 1u;
-    for (const auto& src : input.transcript_entries) {
-        SyncedTranscriptEntry e = src;
-        e.entry_seq = seq++;
-        e.sealed = true;
-        entries.push_back(std::move(e));
-    }
+    // The sealed entries become positions 1..N; the growing reply is the head's tail.
+    std::vector<SyncedTranscriptEntry> tail;
     if (!input.growing_text.empty()) {
         SyncedTranscriptEntry growing;
-        growing.entry_seq = seq++;
         growing.turn_id = input.open_turn_id;
         growing.kind = SyncedTranscriptKind::Ai;
         growing.sealed = false;
         growing.continues = input.growing_continuing;
         growing.text = input.growing_text;
         growing.peer = input.growing_peer;
-        entries.push_back(std::move(growing));
+        tail.push_back(std::move(growing));
     }
-
-    const store::Bytes transcript_bytes =
-        encode_synced_transcript(canonical_sid, input.open_turn_id, entries);
+    TranscriptLog one_shot;
+    TranscriptLog& transcript = log ? *log : one_shot;
+    TranscriptWrites writes;
+    store::Status planned = transcript.plan(store, canonical_sid, input.open_turn_id, input.transcript_entries,
+                                            tail, writes);
+    if (!planned.is_ok()) return planned;
 
     SessionStatusRecord st;
     st.session_id = sid_str;
@@ -646,17 +635,17 @@ store::Status publish_session_projection(store::Store& store,
     const auto prev_queue = store.get(kKindSessionPromptQueue, sid_str);
     const bool queue_same = input.queued_person_prompts.empty()
         ? !prev_queue.has_value() : prev_queue.has_value() && prev_queue->value == queue.out();
-    const auto prev_tx = store.get(kKindSessionTranscript, sid_str);
     const auto prev_st = store.get(kKindSessionStatus, sid_str);
-    const bool tx_same = prev_tx.has_value() && prev_tx->value == transcript_bytes;
+    const bool tx_same = writes.empty();
     const bool st_same = prev_st.has_value() && prev_st->value == status_bytes;
     if (tx_same && st_same && queue_same) {
+        transcript.settle(store, canonical_sid, true);
         return store::Status::ok();
     }
 
     store::Status commit_st = store.transact([&](store::Transaction& tx) -> store::Status {
         if (!tx_same) {
-            store::Status s1 = tx.put(kKindSessionTranscript, sid_str, transcript_bytes);
+            store::Status s1 = TranscriptLog::stage(tx, canonical_sid, writes);
             if (!s1.is_ok()) return s1;
         }
         if (!st_same) {
@@ -669,6 +658,7 @@ store::Status publish_session_projection(store::Store& store,
         }
         return store::Status::ok();
     });
+    transcript.settle(store, canonical_sid, commit_st.is_ok());
     if (commit_st.is_ok() && out_changed) *out_changed = true;
     return commit_st;
 }

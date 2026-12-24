@@ -1,10 +1,11 @@
 # Changing the window while nexus runs
 
-**What is under the header is still drawn by hand.** The Prax window draws the whole window (roadmap row 4.3): the AI tabs'
-strip and its line from the Starlark below, and under them the hand-drawn picture of everything not ported yet (the
-transcript, the composer, the menus), which one node, `legacy`, shows. A click there is the hand-drawn window's, as it
-was. The lock screen, the secret dialog and the archive question are hand-drawn over the whole window. Each part that is
-ported takes its room from `legacy`, until nothing is left of it.
+**What is not ported yet is still drawn by hand.** The Prax window draws the whole window (roadmap row 4.3): the AI tabs'
+strip and its line, and an AI tab's conversation, from the Starlark below; and under them the hand-drawn picture of what
+is not ported yet (the composer; the menus, which have the whole page while one is open; the other tabs' pages), which
+one node, `legacy`, shows. A click there is the hand-drawn window's, as it was. The lock screen, the secret dialog and
+the archive question are hand-drawn over the whole window. Each part that is ported takes its room from `legacy`, until
+nothing is left of it.
 
 The goal: a new programmer changes any part of nexus's window (a view, a word, a layout, a colour, a font, a key, a
 timing) by editing Starlark or a setting, and sees it on the next frame. Nothing is rebuilt and nothing is restarted,
@@ -37,6 +38,8 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `tab_row` | the header's row: the strips in one place that scrolls, and the clock at its end | `elements/tab_row.h` |
 | `tab_strip` | a strip of tabs | `elements/tab_strip.h` |
 | `reply` | the text of one message: Markdown, code, tables, quotes, links and images | `elements/reply.h`, and its look's in `elements/reply_look.h` |
+| `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |
+| `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
@@ -62,6 +65,11 @@ An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: 
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.
+
+What an element must keep while its node is out of the tree goes in `Frame::kept` (nothing of the conversation: it outlives
+the lock). An element copies through `Frame::edits()` (`copy_text`, or `copy` with HTML or an image) and tells the game it did.
+Long text or an image for the draft goes through `WindowEdits::hand_over`, never through Starlark: the event and the action
+name it (`"clip"`).
 
 To add a kind of node: one file pair in `app/window_prax/elements/`, its line in `elements/registry.cpp`, and its files in
 `app/window_prax/CMakeLists.txt`. To add an action or a section of the state: one function and its line in the table.
@@ -89,8 +97,11 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | Which sound plays when: every event of the window and the cue it plays, or none | `scripts/views/window_sounds.star` (`EVENT_CUES`) | the next press |
 | What each sound is: its pitches, length, level, notes and shape | the layer's `sounds` (`nexus_ui set sounds.tab.gain 0.03`), over the shipped ones in `scripts/views/theme.star` (`V1_LAYER_DEFAULTS`, `V1_COPY_CUE`) | the next press |
 | What `/quiet` and `/loud` answer to words after them | `scripts/views/window_sounds.star` (`QUIET_USAGE`) | the next press |
+| Moving in the transcript: its scroll and find keys, the find bar's layout, what a copy sounds like, what a double-click does, the menu on an image | `scripts/views/window_find.star`; its colours, words, sizes and chords are the layer's (`ui_colors.find_match`, `ui_text.find_*`, `ui_style.scroll_page_fraction`, `find_keys`, `transcript_scroll_keys`, ...). The wheel and the trackpad are never the game's: nothing here can hold the person's scroll | the next frame, once the transcript is ported |
 | How the text of a message looks: its colours, widths, the space between blocks, code, tables, quotes, lists, images | `scripts/views/window_reply.star` (`reply_look`, one look a kind of bubble; `reply_types`, its text roles) and the layer's `transcript_style`, `quote_style`, `ui_style`, `ui_colors` | the next frame |
 | What the place of an image says while it is not shown | the layer's `ui_text` (`image_*`), and `scripts/views/reply_images.star` (`REFUSALS`) for the server's reasons | the next frame |
+| The conversation: its panel, each kind of bubble, tool lines, which entries show, /usage and /info cards | your layer (`transcript_style`, `ui_style`, `ui_colors`, `ui_text`), or `scripts/views/window_transcript.star` (`entry_look`, `transcript_node`) | the next frame |
+| What stands under the entries (a prompt not sent, a paste cut, "Out of credits") | `scripts/views/window_transcript.star` (`foot`) | the next frame |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,

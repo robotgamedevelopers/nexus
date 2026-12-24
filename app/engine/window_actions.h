@@ -18,6 +18,7 @@
 namespace nexus::app::engine {
 
 class UnifiedWindowEngine;
+class WindowEditsWriter;
 
 // What an action may act on.
 struct WindowActionContext {
@@ -25,6 +26,7 @@ struct WindowActionContext {
     double now_s = 0.0;                       // the window's clock
     sync::WindowSync* sync = nullptr;         // null: no server
     UnifiedWindowEngine* engine = nullptr;    // null in a test without one
+    const WindowEditsWriter* clips = nullptr;                    // what the elements handed over with this event
 };
 
 struct WindowActionResult {

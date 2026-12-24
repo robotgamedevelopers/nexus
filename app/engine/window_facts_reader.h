@@ -7,6 +7,7 @@
 #include "app/engine/window_element_facts.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/sync/transcript_log.h"
 #include "app/window/window_shell.h"
 
 #include <cstdint>
@@ -20,9 +21,8 @@ namespace nexus::app::engine {
 
 class WindowFactsReader final : public WindowFacts {
 public:
-    // The replica to read (null: none yet), and the window whose drafts, lock and reply images these are (its image cache
-    // asks the server for what a reply names), set before each frame and each input: nothing of the painter's runs before
-    // it.
+    // The replica to read (null: none yet), and the window whose drafts, reply images and lock these are, set before each frame and
+    // each input: nothing of the painter's runs before it.
     void set_source(const sync::WindowSync* sync, window::WindowShell& shell);
 
     std::uint64_t version(std::string_view kind, std::string_view key) const override;
@@ -38,7 +38,11 @@ private:
         std::uint64_t revision = 0;
         std::uint64_t open_turn_id = 0;
         std::vector<sync::SyncedTranscriptEntry> entries;
+        std::uint64_t sealed_revision = 0;           // one more each time they are read whole
+        std::size_t sealed = 0;                      // how many of them are sealed, before the head's tail
+        std::optional<sync::TranscriptHead> head;    // none for a transcript kept whole in one record
     };
+    bool read_tail(const sync::TranscriptHead& head, Decoded& held) const;
     const sync::WindowSync* sync_ = nullptr;            // null while locked
     window::WindowShell* shell_ = nullptr;              // null while locked
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
@@ -47,13 +51,23 @@ private:
 // What the elements write, into the window's shell; nothing while it is locked.
 class WindowEditsWriter final : public WindowEdits {
 public:
-    void set_target(window::WindowShell& shell) { shell_ = &shell; }
+    void set_target(window::WindowShell& shell) {
+        shell_ = &shell;
+        if (!shell.client_lock().draws_content()) clips_.clear();
+    }
 
     bool set_draft(std::uint64_t session_id, const WindowDraft& draft) override;
     bool copy_text(std::string_view text) override;
+    bool copy(const WindowClip& clip) override;
+    bool hand_over(const std::string& id, WindowClip clip) override;
+
+    // What an element handed over under `id`, or null; and letting all of it go.
+    const WindowClip* clip(const std::string& id) const;
+    void forget_clips() { clips_.clear(); }
 
 private:
     window::WindowShell* shell_ = nullptr;
+    std::map<std::string, WindowClip> clips_;
 };
 
 }  // namespace nexus::app::engine

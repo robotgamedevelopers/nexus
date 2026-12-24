@@ -9,6 +9,8 @@
 // To carry a new long datum: a virtual here with an empty default, and its answer in window_facts_reader.cpp.
 #pragma once
 
+#include "app/engine/window_clip.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -27,6 +29,8 @@ namespace nexus::app::engine {
 struct TranscriptFacts {
     std::uint64_t revision = 0;
     std::uint64_t open_turn_id = 0;   // the turn that is still growing, 0 for none
+    // Changes when a whole entry does, and not when a reply grows; 0 when that is not known.
+    std::uint64_t sealed_revision = 0;
     const std::vector<sync::SyncedTranscriptEntry>* entries = nullptr;   // never null in an answer
 };
 
@@ -93,6 +97,12 @@ public:
     virtual bool set_draft(std::uint64_t session_id, const WindowDraft& draft) { (void)session_id; (void)draft; return false; }
     // Puts plain text on the system's clipboard; false where the window cannot yet.
     virtual bool copy_text(std::string_view text) { (void)text; return false; }
+    // Puts a copy on the system's clipboard in every flavour it has: its text, its HTML, an image's own bytes. False
+    // where the window cannot, or the system refused.
+    virtual bool copy(const WindowClip& clip) { (void)clip; return false; }
+    // Text or an image for an action to put into the draft (window_clip.h), under the id the
+    // element's event names it by; kept until that event's actions are done.
+    virtual bool hand_over(const std::string& id, WindowClip clip) { (void)id; (void)clip; return false; }
 };
 
 // The part of the window that is still drawn by hand (app/window/widget_renderer.*), whole, as RGBA8 in the frame's own

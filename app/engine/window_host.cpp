@@ -82,6 +82,9 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     edits_.set_target(c.shell);
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
+    const auto* front = c.shell.tab_strip().active_tab();
+    c.shell.transcript_control().follow(front != nullptr ? front->tab_id : 0,
+                                        front != nullptr && front->group == window::TabGroup::Ai ? front->session_id : 0);
     std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch});
     const std::string* const given = c.layer_json;
     if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
@@ -158,7 +161,7 @@ bool WindowHost::ask(const Context& c, const std::string& event, std::string& ac
 }
 
 void WindowHost::act(const Context& c, const std::string& actions) {
-    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine}, actions);
+    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, &edits_}, actions);
     for (const auto& why : result.refused) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
 }
 
@@ -171,6 +174,7 @@ void WindowHost::dispatch(const Context& c, const WindowPainter::Events& events)
         // The state and the tree follow at once: the next event, and the next input, meet the window as it is now.
         (void)refresh(c, error);
     }
+    edits_.forget_clips();
 }
 
 bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t height_px, float scale,

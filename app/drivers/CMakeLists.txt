@@ -46,6 +46,8 @@ add_library(nexus_app_drivers_base STATIC
     json.cpp
     protocol.h
     protocol.cpp
+    tool_line.h
+    tool_line.cpp
     pq_sign.h
     pq_sign.cpp
     meter.h
