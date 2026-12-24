@@ -17,7 +17,6 @@
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_painter.h"
-#include "terminal_link.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -27,6 +26,8 @@
 #include "app/store/store.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/terminals/terminal_link.h"
+#include "app/terminals/terminal_screen.h"
 #include "app/ui_kit/ui_reconciler.h"
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/vault.h"
@@ -525,6 +526,8 @@ public:
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // This window's end of the server's terminals; null without a server.
+    terminals::TerminalWindowLink* window_terminals() noexcept { return terminal_link_.get(); }
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
@@ -736,5 +739,9 @@ struct UnifiedCutoverConfig {
 [[nodiscard]] core::platform::Status run_unified_rollback(
     const UnifiedCutoverConfig& cfg,
     std::string_view reason);
+
+// Waits until the server child has something to read or a shell has something to show (`shells`, terminals_ready_fd):
+// true for a message, false for a shell alone.
+[[nodiscard]] bool message_before_shells(const core::platform::Handle& connection, int shells);
 
 }  // namespace nexus::app::engine

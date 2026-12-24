@@ -2,11 +2,13 @@
 // the life of the server engine, so a terminal outlives any window's link, and one link beside each sync channel.
 #include "app/engine/engine.h"
 
-#include "terminal_link.h"
-#include "terminal_runner.h"
+#include "app/terminals/terminal_runner.h"
 
 #include "core/platform/platform.h"
 
+#include <poll.h>
+
+#include <cerrno>
 #include <memory>
 
 namespace nexus::app::engine {
@@ -36,5 +38,13 @@ void UnifiedServerEngine::tick_terminals() {
 }
 
 int UnifiedServerEngine::terminals_ready_fd() const { return terminals_ ? terminals_->ready_fd() : -1; }
+
+bool message_before_shells(const core::platform::Handle& connection, int shells) {
+    pollfd fds[] = {{static_cast<int>(connection.get()), POLLIN, 0}, {shells, POLLIN, 0}};
+    while (::poll(fds, 2, -1) < 0) {
+        if (errno != EINTR) return true;    // the read says what is wrong
+    }
+    return fds[0].revents != 0;
+}
 
 }  // namespace nexus::app::engine

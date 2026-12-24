@@ -5742,6 +5742,7 @@ public:
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
         if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
         (void)eng_.tick_bus();
+        eng_.tick_terminals();
         return l6_sync_status(eng_.server_sync()->tick());
     }
 
@@ -5764,6 +5765,7 @@ public:
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
             if (Status st = l6_sync_status(eng_.server_sync()->tick()); !st.ok()) return st;
+            eng_.tick_terminals();
             (void)eng_.tick_bus();
             return Status{};
         }
@@ -6124,6 +6126,11 @@ int run_unified_l6_side(
             }
             if (!server_eng.has_active_async_work() &&
                 !handler.has_deferred_replies()) {
+                if (const int shells = server_eng.terminals_ready_fd();
+                    shells >= 0 && !message_before_shells(borrowed.handle, shells)) {
+                    server_eng.tick_terminals();
+                    continue;
+                }
                 Status s = host.recv_once(borrowed.handle, handler);
                 if (!s.ok()) {
                     if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
@@ -6144,6 +6151,7 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
+            if (!got_msg) server_eng.tick_terminals();
             if (!got_msg && server_eng.has_active_async_work() &&
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
