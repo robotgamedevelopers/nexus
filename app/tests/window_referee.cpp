@@ -7,6 +7,10 @@
 //
 // A line a scene and scale: the pixels that differ at all, those further than 8 of 255, the furthest, and each separate
 // place as left,top,right,bottom in logical px with its count. v2's picture goes to <out>/<scene>/<scale>x.png.
+//
+// It fails when a picture is not v1.0.80's outside the places tools/window-reference/not-yet.txt names for its scene (a
+// pixel further than 8, or more than one in a thousand that differs at all), and when a place named there is v1.0.80's by
+// now: the line is then to be taken away.
 #include "app/engine/engine.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/starlark/json_lite.h"
@@ -29,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -382,6 +387,33 @@ std::vector<Place> places(const std::vector<std::uint8_t>& wrong, std::uint32_t 
     return out;
 }
 
+// A place that is not v1.0.80's yet, or on purpose, in logical px, and whose it is (not-yet.txt).
+struct NotYet {
+    float left = 0, top = 0, right = 0, bottom = 0;
+    std::string why;
+    std::size_t far = 0;   // the pixels in it further than 8, at either scale
+    bool holds(float x, float y) const { return x >= left && x < right && y >= top && y < bottom; }
+};
+
+std::vector<NotYet> not_yet(const fs::path& file, const std::string& scene) {
+    std::vector<NotYet> out;
+    std::ifstream in(file);
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto a = line.find(" | "), b = a == std::string::npos ? a : line.find(" | ", a + 3);
+        if (line.empty() || line[0] == '#' || b == std::string::npos) continue;
+        std::istringstream names(line.substr(0, a));
+        bool named = false;
+        for (std::string name; names >> name;) named = named || name == scene;
+        if (!named) continue;
+        NotYet place;
+        if (std::sscanf(line.c_str() + a + 3, "%f,%f,%f,%f", &place.left, &place.top, &place.right, &place.bottom) != 4) continue;
+        place.why = line.substr(b + 3);
+        out.push_back(place);
+    }
+    return out;
+}
+
 std::string trimmed(std::string s) {
     const auto a = s.find_first_not_of(' '), b = s.find_last_not_of(' ');
     return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
@@ -396,7 +428,7 @@ int main(int argc, char** argv) {
     const std::set<std::string> only(argv + 5, argv + argc);
     std::ifstream scenes(fs::path(repo) / "tools/window-reference/scenes.txt");
     std::string line;
-    int drawn = 0, same = 0;
+    int drawn = 0, same = 0, failed = 0;
     while (std::getline(scenes, line)) {
         if (line.empty() || line[0] == '#') continue;
         std::vector<std::string> parts;
@@ -411,14 +443,17 @@ int main(int argc, char** argv) {
         std::string error;
         if (!jl::parse_json(read_file(states / (parts[1] + ".json")), facts, error)) {
             std::printf("%s\tno facts: %s\n", parts[0].c_str(), error.c_str());
+            ++failed;
             continue;
         }
+        auto excepted = not_yet(fs::path(repo) / "tools/window-reference/not-yet.txt", parts[0]);
         for (const int scale : {1, 2}) {
             ++drawn;
             const std::string what = parts[0] + "\t" + std::to_string(scale) + "x\t";
             Window w;
             if (!w.open(repo, facts, static_cast<float>(scale))) {
                 std::printf("%sthe window did not open\n", what.c_str());
+                ++failed;
                 continue;
             }
             w.frames(4);
@@ -428,10 +463,11 @@ int main(int argc, char** argv) {
             if (!stepped || !test::read_png(read_file(v1 / parts[0] / (std::to_string(scale) + "x.png")), want) ||
                 want.rgba.size() != w.picture.rgba.size()) {
                 std::printf("%s%s\n", what.c_str(), stepped ? "v1's picture is not there, or of another size" : "a step could not be done");
+                ++failed;
                 continue;
             }
             test::write_png(w.picture, (out / parts[0] / (std::to_string(scale) + "x.png")).string());
-            std::size_t differing = 0, far = 0;
+            std::size_t differing = 0, far = 0, held = 0, held_differing = 0, held_far = 0;
             int worst = 0;
             std::vector<std::uint8_t> wrong(static_cast<std::size_t>(want.w) * want.h);
             for (std::size_t i = 0; i < wrong.size(); ++i) {
@@ -441,6 +477,23 @@ int main(int argc, char** argv) {
                 differing += d > 0 ? 1 : 0;
                 far += d > 8 ? 1 : 0;
                 wrong[i] = d > 0 ? 1 : 0;
+                const float x = (static_cast<float>(i % want.w) + 0.5f) / static_cast<float>(scale);
+                const float y = (static_cast<float>(i / want.w) + 0.5f) / static_cast<float>(scale);
+                bool not_held = false;
+                for (auto& place : excepted) {
+                    if (!place.holds(x, y)) continue;
+                    not_held = true;
+                    place.far += d > 8 ? 1 : 0;
+                }
+                if (not_held) continue;
+                ++held;
+                held_differing += d > 0 ? 1 : 0;
+                held_far += d > 8 ? 1 : 0;
+            }
+            if (held_far != 0 || held_differing * 1000 > held) {
+                ++failed;
+                std::printf("FAIL: %s at %dx is not v1.0.80's: %zu pixels of the %zu held to it differ, %zu by more than 8 of 255\n",
+                            parts[0].c_str(), scale, held_differing, held, held_far);
             }
             if (differing == 0) ++same;
             std::printf("%s%zu\t%zu\t%d\t", what.c_str(), differing, far, worst);
@@ -452,8 +505,15 @@ int main(int argc, char** argv) {
             std::printf("%s\n", found.size() > 8 ? " ..." : differing == 0 ? "the same" : "");
             std::fflush(stdout);
         }
+        for (const auto& place : excepted) {
+            if (place.far != 0) continue;
+            ++failed;
+            std::printf("FAIL: %s: %g,%g,%g,%g is v1.0.80's by now, so take it from not-yet.txt: %s\n", parts[0].c_str(),
+                        place.left, place.top, place.right, place.bottom, place.why.c_str());
+        }
     }
     std::printf("%d of %d pictures are v1.0.80's, to the pixel\n", same, drawn);
     std::fflush(stdout);
-    return 0;
+    if (drawn == 0) std::fprintf(stderr, "referee: no such scene\n");
+    return failed != 0 || drawn == 0 ? 1 : 0;
 }

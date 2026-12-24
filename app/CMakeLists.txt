@@ -765,6 +765,25 @@ if(NEXUS_UNIFIED_ENGINE)
                     prax::compress_select)
                 target_link_libraries(app_window_referee PRIVATE nexus_app_engine nexus_app_window_prax app_window_referee_png)
                 target_compile_options(app_window_referee PRIVATE ${app_warnings})
+                # One test a scene, each in a directory of its own.
+                set(window_reference "${CMAKE_CURRENT_SOURCE_DIR}/../tools/window-reference")
+                set(window_scenes "${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/window-scenes")
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${window_reference}/scenes.txt")
+                file(STRINGS "${window_reference}/scenes.txt" window_scene_lines REGEX "^[a-z0-9-]+ *\\|")
+                foreach(window_scene IN LISTS window_scene_lines)
+                    string(REGEX REPLACE " .*" "" window_scene "${window_scene}")
+                    set(window_scene_run "${CMAKE_CURRENT_BINARY_DIR}/run/window_referee/${window_scene}")
+                    file(MAKE_DIRECTORY "${window_scene_run}/cache")
+                    add_test(NAME app_window_referee_${window_scene}
+                        COMMAND app_window_referee "${CMAKE_CURRENT_SOURCE_DIR}/.." "${window_scenes}/states" "${window_scenes}"
+                                "${window_scene_run}" ${window_scene}
+                        WORKING_DIRECTORY "${window_scene_run}")
+                    set_tests_properties(app_window_referee_${window_scene} PROPERTIES LABELS "unit;functional" TIMEOUT 60
+                        FIXTURES_REQUIRED window_reference_record ENVIRONMENT
+                        "FONTCONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/window-reference/fonts.conf;XDG_CACHE_HOME=${window_scene_run}/cache;TZ=UTC")
+                endforeach()
+                unset(window_scene)
+                unset(window_scene_lines)
             endif()
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts

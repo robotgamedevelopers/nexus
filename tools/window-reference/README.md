@@ -17,3 +17,18 @@ When it was recorded, none did. A picture drawn on a Mac, or by a GPU, is not co
 A new state: add it to `states.cpp`, record, and it is compared from then on. What of the window is not ported yet, or is
 deliberately not v1.0.80's, is a named rectangle in the test, with its reason. Once what is in it is v1.0.80's, the test
 fails until the rectangle is taken away, so none outlives its reason.
+
+## The driven scenes: the referee
+
+`scenes.txt` names what a person can do to the window, from a state of `scene_states.cpp`: keys, text, clicks, a lock, a file
+dropped in. `shot.cpp` drives v1.0.80's own window through each (its real FrameHost over a server that answers nothing), and
+`scenes.sh` keeps the pictures under `tests/fixtures/window-scenes/`. `app/tests/window_referee.cpp` drives v2's real
+window engine through the same steps, at the same times, over the real sync, and sets the pictures side by side:
+`app_window_referee_<scene>`, one test a scene. Driven with no steps, v1.0.80 gives its own `--screenshot`, byte for byte.
+
+What is not v1.0.80's yet is a place in `not-yet.txt`, with the piece that owns it. To see where a scene stands:
+
+    app_window_referee <repository> <repository>/tests/fixtures/window-scenes/states <repository>/tests/fixtures/window-scenes <out> <scene>
+
+and `referee.sh` runs them all. A new scene: a line in `scenes.txt` (and its state), record with `scenes.sh` in v1.0.80's
+build, and add the pictures.
