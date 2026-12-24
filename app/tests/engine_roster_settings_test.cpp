@@ -20,6 +20,7 @@
 #include "app/wall/wall.h"
 #include "app/drivers/memory_loader.h"
 #include "app/drivers/startup_text.h"
+#include "committed_definition_rig.h"
 
 #include <chrono>
 #include <cstdio>
@@ -620,6 +621,138 @@ void startup_text_handed_over() {
     eng.close();
 }
 
+// Row 1.16 part 2b: cx1's committed definition (a made-up registry row and home checkout, answered in memory by
+// committed_definition_rig.h), read at open with git through the walled runner as cx1's own seat, and handed to Codex
+// first in its developerInstructions, as v1's launcher puts the resolved text before the project's AGENTS.md block.
+struct CommittedRig {
+    Scratch s;
+    RecordingHost host;
+    std::vector<std::string> written;
+    bus::ManualClock clock;
+    std::shared_ptr<committed_rig::GitBackend> backend = std::make_shared<committed_rig::GitBackend>();
+    committed_rig::StandInWall wall;
+    fs::path home;
+    engine::EngineConfig config;
+
+    CommittedRig() {
+        write_roster(s, true_binary(), 7);
+        // cx1's home: it names no instance, so it works in <state>/work/cx1, the session's project directory.
+        home = s.state / "work" / "cx1";
+        std::error_code ec;
+        fs::create_directories(home, ec);
+        committed_rig::Checkout k;
+        k.top = home.string();
+        k.files["README.md"] = {"100644", "Committed CX1-README-WORD.\n"};
+        backend->checkouts[home.string()] = k;
+        host.inner.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            written.emplace_back(line);
+            drv::JsonValue doc;
+            if (drv::parse_json(line, doc).is_ok() && doc.get_str("method").value_or("") == "initialize" &&
+                doc.get_u64("id").has_value()) {
+                return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":{}}"};
+            }
+            return {};
+        });
+        config = config_for(s, clock, &host, fake_wall_exec(s));
+        config.async_jobs_manual_executor = true;
+        config.walled_process_backend_override = backend;
+        config.seat_wall_builder_override = &wall;
+        config.git_program = "/usr/bin/git";
+        config.committed_definition_source = [this](const std::string& ai)
+            -> std::optional<drv::CommittedInstructionsRequest> {
+            if (ai != "cx1") return std::nullopt;
+            drv::CommittedInstructionsRequest d;
+            d.ai_name = "cx1";
+            d.harness = "codex";
+            d.home_repo_dir = home.string();
+            d.prefix = "You are cx1, a made-up AI.";
+            d.files = {"README.md"};
+            return d;
+        };
+    }
+
+    // cx1's developerInstructions on thread/start, after starting its driver.
+    std::string start_cx1(engine::UnifiedServerEngine& eng) {
+        const std::string id = session_of(eng, "cx1");
+        if (id.empty()) return "<no session>";
+        written.clear();
+        if (!eng.drivers().start_driver(id).is_ok()) return "<no start>";
+        std::uint64_t now = 1000;
+        for (int i = 0; i < 4; ++i) (void)eng.drivers().poll_session(id, 0, now += 10);
+        for (const auto& l : written) {
+            drv::JsonValue doc;
+            if (l.find("\"thread/start\"") != std::string::npos && drv::parse_json(l, doc).is_ok() &&
+                doc.get("params") != nullptr)
+                return doc.get("params")->get_str("developerInstructions").value_or("");
+        }
+        return "<no thread/start>";
+    }
+
+    std::string v1_text() const {
+        return "You are cx1, a made-up AI.\n\nHome checkout: " + home.string() +
+               "\n\nnova-config friend: {\"name\": \"cx1\", \"harness\": \"codex\"}\n\n# README.md\n\nCommitted "
+               "CX1-README-WORD.\n";
+    }
+};
+
+void committed_definition_through_the_wall() {
+    CommittedRig r;
+    engine::UnifiedServerEngine eng(r.config);
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+        return;
+    }
+    // Open returned with the first git run queued, not run: nothing of it waited on the loop.
+    CHECK(r.backend->argvs.empty());
+    int runs = 0;
+    while (runs < 100 && eng.async_jobs().run_next_manual_work()) {
+        (void)eng.drain_async_completions();
+        ++runs;
+    }
+    CHECK(runs == 5);  // rev-parse twice, then ls-tree, cat-file -s and cat-file blob for README.md
+    for (const auto& a : r.backend->argvs) {
+        // Each run is git in cx1's home, behind cx1's own seat wall.
+        CHECK(a.size() > 6 && a[0] == committed_rig::kWallExec && a[2] == "cx1" && a[4] == "/usr/bin/git" &&
+              a[5] == "-C" && a[6] == r.home.string());
+    }
+    const std::string carried = r.start_cx1(eng);
+    CHECK(carried.rfind(r.v1_text(), 0) == 0);
+    if (carried.rfind(r.v1_text(), 0) != 0) std::fprintf(stderr, "carried:\n%s\n", carried.c_str());
+    eng.close();
+}
+
+// The part still open, pinned: v1 resolves the definition before the driver starts, so the first start always has
+// it. v2 reads it off the loop and a start before the last run lands goes without it. When a start waits for its
+// definition (or the loader runs before the first start), this case fails by name and is flipped.
+int committed_first_start() {
+    CommittedRig r;
+    engine::UnifiedServerEngine eng(r.config);
+    if (!eng.open().ok()) {
+        std::fprintf(stderr, "committed-first-start: open failed\n");
+        return 1;
+    }
+    // The injected condition: the load is out, unanswered, when the driver starts.
+    if (eng.async_jobs().running_job_count() == 0 || !r.backend->argvs.empty()) {
+        std::fprintf(stderr, "committed-first-start: no load out and unanswered at the start (a broken rig)\n");
+        return 1;
+    }
+    const std::string carried = r.start_cx1(eng);
+    if (carried.rfind("<no", 0) == 0) {
+        std::fprintf(stderr, "committed-first-start: %s\n", carried.c_str());
+        return 1;
+    }
+    if (carried.rfind(r.v1_text(), 0) != 0) {
+        std::printf("ROSTER committed-first-start V1-NOT-MET\n");
+        eng.close();
+        return 0;
+    }
+    std::printf("ROSTER committed-first-start: the first start has its definition; flip this case\n");
+    eng.close();
+    return 1;
+}
+
 #if defined(__linux__)
 std::string g_self_exe;
 
@@ -740,6 +873,10 @@ int main(int argc, char** argv) {
         acp_model();
     } else if (mode == "startup-text") {
         startup_text_handed_over();
+    } else if (mode == "committed-definition") {
+        committed_definition_through_the_wall();
+    } else if (mode == "committed-first-start") {
+        return committed_first_start();
     } else if (mode == "real-wall") {
 #if defined(__linux__)
         real_wall_keep_out();

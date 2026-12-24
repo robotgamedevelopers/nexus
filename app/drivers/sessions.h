@@ -247,6 +247,9 @@ public:
     // Loads standing instructions strictly from HEAD^{commit} + safe MEMORY.md; configures Antigravity room if needed.
     Status load_instructions_and_room(const std::string& session_id, const CommittedInstructionsRequest& req,
                                       const GitRunner& git = nullptr, const RealpathFn& realpath_fn = nullptr);
+    // Row 1.16 part 2b: the same with the definition already read (the engine's CommittedDefinitionLoader reads it
+    // with git inside the AI's wall): the committed text becomes the base of the session's startup text.
+    Status apply_committed_instructions(const std::string& session_id, const CommittedInstructionsResult& res);
 
 
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).

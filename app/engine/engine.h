@@ -12,6 +12,7 @@
 #include "app/edges/edges.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/committed_definition.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
@@ -144,6 +145,14 @@ struct EngineConfig {
     AsyncMcpToolPlanner async_mcp_planner;
     std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
     const SeatWallBuilder* seat_wall_builder_override = nullptr;
+    // Row 1.16 part 2b: each AI's startup definition (v1's registry row: its startup home, prefix and files, and its
+    // name, harness, model, pronouns and note; policy/ai_identity.py resolve), by AI name. At open every session of an
+    // AI it names has its committed definition read, with git inside that AI's wall (committed_definition.h), and the
+    // text becomes the base of the session's startup text. Unset, or none for an AI: none is read for it.
+    std::function<std::optional<drivers::CommittedInstructionsRequest>(const std::string& ai)>
+        committed_definition_source;
+    // git's absolute path for those reads; empty: found at open (find_git_program).
+    std::string git_program;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -437,6 +446,10 @@ private:
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
     std::unique_ptr<WalledProcessRunner> walled_runner_;
+    // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
+    std::unique_ptr<CommittedDefinitionLoader> committed_loader_;
+    std::map<std::string, AsyncConnectionTag> committed_conns_;
+    void load_committed_definitions();
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;

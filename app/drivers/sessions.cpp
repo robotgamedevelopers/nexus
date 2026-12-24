@@ -1127,13 +1127,18 @@ std::string DriverSessionManager::next_session_id(const std::string& after) cons
 Status DriverSessionManager::load_instructions_and_room(const std::string& session_id,
                                                         const CommittedInstructionsRequest& req,
                                                         const GitRunner& git, const RealpathFn& realpath_fn) {
-    auto it = sessions_.find(session_id);
-    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    Runtime& rt = it->second;
-
+    if (sessions_.find(session_id) == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     CommittedInstructionsResult res;
     Status rs = read_committed_instructions(req, res, git, realpath_fn);
     if (!rs.is_ok()) return rs;
+    return apply_committed_instructions(session_id, res);
+}
+
+Status DriverSessionManager::apply_committed_instructions(const std::string& session_id,
+                                                          const CommittedInstructionsResult& res) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
 
     rt.committed_prompt = res.prompt_text;
     rt.startup_context = compose_startup_text(rt, seat_is_admin(rt.snap.config.ai_name));

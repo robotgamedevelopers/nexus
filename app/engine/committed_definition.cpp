@@ -1,0 +1,198 @@
+// Row 1.16 part 2b: each AI's committed definition, read with git inside that AI's own wall (committed_definition.h).
+#include "app/engine/committed_definition.h"
+
+#include "core/platform/platform.h"
+
+#include <sstream>
+#include <utility>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
+namespace nexus::app::engine {
+
+namespace {
+
+// The reader asked for a git command this load has no answer for yet: the run to make next.
+constexpr const char* kPendingRun = "committed definition: git run pending";
+
+}  // namespace
+
+std::string find_git_program() {
+#if !defined(_WIN32)
+    std::string path_env;
+    if (core::platform::environment_value("PATH", path_env)) {
+        std::istringstream ss(path_env);
+        std::string dir;
+        while (std::getline(ss, dir, ':')) {
+            if (dir.empty() || dir.front() != '/') continue;
+            const std::string cand = dir + "/git";
+            if (::access(cand.c_str(), X_OK) == 0) return cand;
+        }
+    }
+    for (const char* p : {"/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"}) {
+        if (::access(p, X_OK) == 0) return p;
+    }
+#endif
+    return {};
+}
+
+CommittedDefinitionLoader::CommittedDefinitionLoader(WalledProcessRunner& runner, CommittedLoadConnection conn,
+                                                     CommittedLoadConfig config, CommittedLoadDone done,
+                                                     drivers::RealpathFn realpath_fn)
+    : runner_(runner),
+      conn_(std::move(conn)),
+      config_(std::move(config)),
+      done_(std::move(done)),
+      realpath_fn_(realpath_fn ? std::move(realpath_fn) : drivers::RealpathFn(drivers::posix_realpath)) {}
+
+std::uint64_t CommittedDefinitionLoader::load(const std::string& session_id, drivers::CommittedInstructionsRequest def) {
+    auto it = loads_.find(session_id);
+    if (it != loads_.end() && it->second.in_flight) ++stale_in_flight_[session_id];
+    Load fresh;
+    fresh.generation = next_generation_++;
+    fresh.def = std::move(def);
+    loads_[session_id] = std::move(fresh);
+    const std::uint64_t generation = loads_[session_id].generation;
+    advance(session_id);
+    return generation;
+}
+
+void CommittedDefinitionLoader::forget(const std::string& session_id) {
+    auto it = loads_.find(session_id);
+    if (it == loads_.end()) return;
+    if (it->second.in_flight) ++stale_in_flight_[session_id];
+    loads_.erase(it);
+}
+
+std::optional<CommittedLoadView> CommittedDefinitionLoader::view(const std::string& session_id) const {
+    CommittedLoadView v;
+    const auto stale = stale_in_flight_.find(session_id);
+    v.stale_in_flight = stale == stale_in_flight_.end() ? 0 : stale->second;
+    const auto it = loads_.find(session_id);
+    if (it == loads_.end()) {
+        if (v.stale_in_flight == 0) return std::nullopt;
+        v.phase = CommittedLoadPhase::Done;
+        return v;
+    }
+    v.generation = it->second.generation;
+    v.phase = it->second.phase;
+    v.runs = it->second.runs;
+    v.in_flight = it->second.in_flight;
+    return v;
+}
+
+void CommittedDefinitionLoader::finish(const std::string& session_id, Load& load, const drivers::Status& status,
+                                       const drivers::CommittedInstructionsResult& result) {
+    load.phase = CommittedLoadPhase::Done;
+    load.in_flight = false;
+    load.answers.clear();
+    if (done_) done_(session_id, load.generation, status, result);
+}
+
+void CommittedDefinitionLoader::advance(const std::string& session_id) {
+    auto it = loads_.find(session_id);
+    if (it == loads_.end()) return;
+    Load& load = it->second;
+    if (load.phase == CommittedLoadPhase::Done || load.in_flight) return;
+
+    // The reader over the answers so far: the first git command without one is the run to make next.
+    std::optional<std::vector<std::string>> missing;
+    const drivers::GitRunner replay = [&](const std::string&, const std::vector<std::string>& args,
+                                          drivers::GitExecResult& out) -> drivers::Status {
+        const auto a = load.answers.find(args);
+        if (a != load.answers.end()) {
+            out = a->second;
+            return drivers::Status::ok();
+        }
+        missing = args;
+        return drivers::Status::failed(kPendingRun);
+    };
+    drivers::CommittedInstructionsResult result;
+    const drivers::Status read = drivers::read_committed_instructions(load.def, result, replay, realpath_fn_);
+    if (!missing.has_value()) {
+        finish(session_id, load, read, result);
+        return;
+    }
+    if (config_.git_program.empty()) {
+        finish(session_id, load,
+               drivers::Status::refused(load.def.ai_name + "'s home checkout cannot be read: no git program found"),
+               {});
+        return;
+    }
+    if (load.runs >= config_.max_runs) {
+        finish(session_id, load,
+               drivers::Status::refused(load.def.ai_name + "'s startup definition needs more git runs than " +
+                                        std::to_string(config_.max_runs)),
+               {});
+        return;
+    }
+
+    WalledRunRequest req;
+    req.caller_ai = load.def.ai_name;
+    req.conn = conn_ ? conn_(session_id, load.def.ai_name) : AsyncConnectionTag{};
+    req.tool_name = "committed_definition";
+    req.mode = WalledRunMode::SeatWorkspace;
+    req.argv = {config_.git_program, "-C", load.def.home_repo_dir};
+    req.argv.insert(req.argv.end(), missing->begin(), missing->end());
+    req.working_directory = load.def.home_repo_dir;
+    req.timeout_ms = config_.timeout_ms;
+    // One byte past the reader's own bound, so a blob it would refuse is seen whole enough to be refused, never cut.
+    OutputCapSpec cap;
+    cap.head_bytes = drivers::kMaxStartupContextBytes + 1;
+    cap.tail_bytes = 0;
+    req.output_cap_override = cap;
+    req.command_hint = "git";
+
+    const std::uint64_t generation = load.generation;
+    std::weak_ptr<int> alive = alive_;
+    load.in_flight = true;
+    ++load.runs;
+    const core::platform::Status submitted = runner_.submit(
+        std::move(req), [this, alive, session_id, generation, args = *missing](WalledRunResult r) mutable {
+            if (alive.expired()) return;
+            landed(session_id, generation, std::move(args), std::move(r));
+        });
+    if (!submitted.ok()) {
+        // Never out: `runs` counts the runs that went out.
+        load.in_flight = false;
+        --load.runs;
+        finish(session_id, load,
+               drivers::Status::refused(load.def.ai_name + "'s home checkout could not be read in its wall: " +
+                                        submitted.what),
+               {});
+    }
+}
+
+void CommittedDefinitionLoader::landed(const std::string& session_id, std::uint64_t generation,
+                                       std::vector<std::string> git_args, WalledRunResult r) {
+    auto it = loads_.find(session_id);
+    if (it == loads_.end() || it->second.generation != generation) {
+        auto stale = stale_in_flight_.find(session_id);
+        if (stale != stale_in_flight_.end() && stale->second > 0 && --stale->second == 0) stale_in_flight_.erase(stale);
+        return;
+    }
+    Load& load = it->second;
+    load.in_flight = false;
+    if (!r.launched || r.timed_out || r.cancelled || r.stopped || r.signaled) {
+        std::string why = r.timed_out ? "it timed out" : r.cancelled || r.stopped ? "it was stopped"
+                          : r.signaled ? "it was killed" : (r.error.empty() ? "it did not start" : r.error);
+        finish(session_id, load,
+               drivers::Status::refused(load.def.ai_name + "'s home checkout could not be read in its wall: git " +
+                                        why),
+               {});
+        return;
+    }
+    drivers::GitExecResult answer;
+    // A cut answer is never read as whole: the reader sees git as failed and refuses with its own words.
+    const bool cut = r.stdout_truncated || r.stdout_total_bytes > drivers::kMaxStartupContextBytes ||
+                     r.stdout_text.size() > drivers::kMaxStartupContextBytes;
+    answer.exit_status = cut ? 128 : r.exit_code;
+    answer.stdout_bytes = std::move(r.stdout_text);
+    answer.stderr_bytes = std::move(r.stderr_text);
+    load.answers.emplace(std::move(git_args), std::move(answer));
+    advance(session_id);
+}
+
+}  // namespace nexus::app::engine
