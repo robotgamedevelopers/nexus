@@ -4,6 +4,7 @@
 #include "stderr_tail.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <chrono>
@@ -61,6 +62,24 @@ int child_wait_error(pid_t pid) {
         result = ::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT);
     } while (result < 0 && errno == EINTR);
     return result == 0 ? 0 : errno;
+}
+
+std::atomic<int (*)(pid_t, int)> g_kill{nullptr};
+
+// Every signal to a driver or its group goes through here (set_kill_for_test). `target` is -pid for the group.
+int send_signal(pid_t target, int sig) {
+    if (const auto stand_in = g_kill.load()) return stand_in(target, sig);
+    return ::kill(target, sig);
+}
+
+// Whether the child has exited, collecting nothing: until it is collected its pid, and its group's number, are its own.
+bool exited_uncollected(pid_t pid) {
+    siginfo_t info{};
+    int result;
+    do {
+        result = ::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT);
+    } while (result < 0 && errno == EINTR);
+    return result == 0 && info.si_pid == pid;
 }
 
 // waitpid has no timeout. After SIGKILL, reap once with WNOHANG. A child that has not
@@ -184,7 +203,7 @@ void drain_remembered_children() noexcept {
 void abandon_child(pid_t pid) noexcept {
     if (pid <= 0) return;
     if (child_wait_error(pid) == 0) {
-        if (::kill(-pid, SIGKILL) != 0 && errno == ESRCH) (void)::kill(pid, SIGKILL);
+        if (send_signal(-pid, SIGKILL) != 0 && errno == ESRCH) (void)send_signal(pid, SIGKILL);
     }
     if (!reap_pid_nonblocking(pid)) remember_unreaped_child(pid);
 }
@@ -289,6 +308,9 @@ public:
         reap_remembered_children();
         if (pid_ <= 0) return {};
         if (!reaped_) {
+            // The driver is gone and still a zombie: what is left of its group is killed now, while the group's number
+            // can be no other program's, and only then is the exit collected (v1 Drivers::collect).
+            if (exited_uncollected(pid_)) signal_group(SIGKILL);
             int st = 0;
             pid_t r;
             do {
@@ -315,11 +337,9 @@ public:
                 return Status::failed("waitid before terminating POSIX driver failed: errno " + std::to_string(err));
             }
         }
-        // The root may already have been reaped: its group is still signaled, so a child it spawned does not survive,
-        // but never its pid alone, which may be another process's by now.
-        const int sig = force ? SIGKILL : SIGTERM;
-        if (reaped_) (void)::kill(-pid_, sig);
-        else signal_group(sig);
+        // Collected: its group was killed just before (poll_exit), and the number may be another program's by now.
+        if (reaped_) return Status::ok();
+        signal_group(force ? SIGKILL : SIGTERM);
         return Status::ok();
     }
 
@@ -415,7 +435,7 @@ private:
     }
 
     void signal_group(int sig) const {
-        if (::kill(-pid_, sig) != 0 && errno == ESRCH) (void)::kill(pid_, sig);
+        if (send_signal(-pid_, sig) != 0 && errno == ESRCH) (void)send_signal(pid_, sig);
     }
 
     Status flush_stdin() {
@@ -697,6 +717,8 @@ public:
 };
 
 } // namespace
+
+void set_kill_for_test(int (*stand_in)(pid_t, int)) { g_kill.store(stand_in); }
 
 std::unique_ptr<ProcessHost> make_os_process_host() {
     return std::make_unique<PosixProcessHost>();

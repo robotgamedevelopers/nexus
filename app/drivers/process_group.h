@@ -51,5 +51,9 @@ inline int establish_child_group(pid_t pid, SetGroupFn set_group, GroupOfFn grou
     }
 }
 
+// For tests: every signal process_posix.cpp sends to a driver or its group (`target` negative) goes to `stand_in` in
+// place of ::kill, until it is set back to nullptr.
+void set_kill_for_test(int (*stand_in)(pid_t target, int sig));
+
 } // namespace nexus::app::drivers
 #endif

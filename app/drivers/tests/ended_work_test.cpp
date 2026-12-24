@@ -2,9 +2,11 @@
 // supervisor.cpp noteEndedWork): the tree, the plan of an end, the notice's words, the session manager on a mock host
 // whose process table the test keeps, and (--functional) real background programs in process groups of their own.
 #include "json.h"
+#include "process_group.h"
 #include "sessions.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -597,6 +599,57 @@ void test_real_jobs_end(const std::string& self) {
     (void)::kill(bystander, SIGKILL);
     (void)::waitpid(bystander, nullptr, 0);
 }
+
+std::vector<std::pair<pid_t, int>> g_signals;
+pid_t g_leader = -1;
+
+// Sends the signal on, after checking that the driver's exit has not been collected: only then is the number its own.
+int watched_kill(pid_t target, int sig) {
+    g_signals.emplace_back(target, sig);
+    siginfo_t info{};
+    CHECK(::waitid(P_PID, static_cast<id_t>(g_leader), &info, WEXITED | WNOHANG | WNOWAIT) == 0);
+    return ::kill(target, sig);
+}
+
+// A driver that exits and leaves a child in its own group: the group is killed while the driver is still a zombie, and
+// once its exit is collected no signal goes to the group's number again, which may be another program's by then.
+// Catches a terminate() after the exit was collected signalling that number, as it did.
+void test_group_signalled_only_while_held() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::current_path() / "held";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    auto host = make_os_process_host();
+    HarnessLaunchSpec spec;
+    spec.cwd = dir.string();
+    // The child is deaf to SIGTERM, stays in the driver's group, and ends by itself should the test not end it.
+    spec.argv = {"/bin/sh", "-c",
+                 "trap '' TERM; /bin/sleep 50 </dev/null >/dev/null 2>&1 & echo $! > child.tmp; "
+                 "/bin/mv child.tmp child.pid; read -r go; exit 3"};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    g_leader = static_cast<pid_t>(proc->pid());
+    const pid_t child = read_pid(dir / "child.pid");
+    CHECK(alive(child) && ::getpgid(child) == g_leader);
+    set_kill_for_test(watched_kill);
+    CHECK(!proc->poll_exit().exited && g_signals.empty());
+    CHECK(proc->write_line("go").is_ok());
+    ProcessExit ex;
+    for (int i = 0; i < 1000 && !ex.exited; ++i) {
+        ::usleep(5'000);
+        ex = proc->poll_exit();
+    }
+    CHECK(ex.exited && ex.status == 3 && !proc->holds_pid());
+    CHECK((g_signals == std::vector<std::pair<pid_t, int>>{{-g_leader, SIGKILL}}));
+    for (int i = 0; i < 1000 && alive(child); ++i) ::usleep(5'000);  // init collects it
+    CHECK(!alive(child));
+    CHECK(proc->terminate(false).is_ok() && proc->terminate(true).is_ok());
+    CHECK(proc->poll_exit().exited);
+    proc.reset();
+    host->reap_at_close();
+    CHECK(g_signals.size() == 1);
+    set_kill_for_test(nullptr);
+}
 #endif
 
 }  // namespace
@@ -607,6 +660,7 @@ int main(int argc, char** argv) {
     if (mode.empty()) return fake_harness();  // as the Mock harness is started: with no argument
     if (mode == "--functional") {
         test_real_jobs_end(std::filesystem::absolute(argv[0]).string());
+        test_group_signalled_only_while_held();
         std::printf("ended work, real processes: passed\n");
         return 0;
     }
