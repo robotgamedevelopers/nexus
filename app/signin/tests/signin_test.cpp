@@ -138,11 +138,11 @@ void urls() {
     // look-alike in each form (userinfo before the host, a trailing dot, upper case, punycode, a host that only starts
     // or ends with the right name, a port), another host, and every host for a provider with no sign-in.
     const std::string rest = "/cai/oauth/authorize?redirect_uri=http://localhost:9/cb&state=s";
-    for (const std::string& host : {"claude.com", "platform.claude.com", "claude.ai"}) {
+    for (const char* host : {"claude.com", "platform.claude.com", "claude.ai"}) {
         CHECK(signin::signInHostAllowed("claude", host) && signin::parseSignInUrl("claude", "https://" + host + rest, &t));
         CHECK(!signin::signInHostAllowed("codex", host) && !signin::parseSignInUrl("codex", "https://" + host + rest, &t));
     }
-    for (const std::string& host : {"claude.com@evil.example", "evil.example@claude.com", "user:pw@claude.com",
+    for (const char* host : {"claude.com@evil.example", "evil.example@claude.com", "user:pw@claude.com",
                                     "claude.com.", "CLAUDE.COM", "Claude.com", "xn--claude-9ta.com", "xn--clude-dva.com",
                                     "claude.com.evil.example", "claude.community", "evilclaude.com", "claude.com:443",
                                     "claude.com:8443", "claude.co", "anthropic.com", "", "claude.com\\@evil.example",
