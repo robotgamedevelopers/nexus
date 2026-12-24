@@ -44,6 +44,10 @@ app_drivers_tlc(app_drivers_tlc_phantom_steer AppDrivers witnesses/WAppDriversPh
 app_drivers_tlc(app_drivers_tlc_no_encoded_check AppDrivers witnesses/WAppDriversNoEncodedCheck.cfg invariant PROPERTY QueuedOnlyIfItFits)
 app_drivers_tlc(app_drivers_tlc_retry_too_large AppDrivers witnesses/WAppDriversRetryTooLarge.cfg invariant PROPERTY TooLargeNeverKept)
 app_drivers_tlc(app_drivers_tlc_submit_skips AppDrivers witnesses/WAppDriversSubmitSkips.cfg invariant PROPERTY OldestFirst)
+# Row 2.7: a driver's wake never queues, never opens a turn of a stopped AI, and nothing opens one signed out.
+app_drivers_tlc(app_drivers_tlc_queue_wake AppDrivers witnesses/WAppDriversQueueWake.cfg invariant PROPERTY WakeNeverQueued)
+app_drivers_tlc(app_drivers_tlc_wake_on_stopped AppDrivers witnesses/WAppDriversWakeOnStopped.cfg invariant PROPERTY StoppedOpensNothing)
+app_drivers_tlc(app_drivers_tlc_wake_signed_out AppDrivers witnesses/WAppDriversWakeSignedOut.cfg invariant PROPERTY SignedOutOpensNothing)
 
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_trace_${seed} AppDriversTrace AppDriversTrace.cfg pass
@@ -65,6 +69,8 @@ app_drivers_tlc(app_drivers_tlc_trace_faulty_kill_child AppDriversTrace AppDrive
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY ignorekillsubagent)
 app_drivers_tlc(app_drivers_tlc_trace_faulty_steer_fifo AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY concurrentsteer)
+app_drivers_tlc(app_drivers_tlc_trace_faulty_child_wake AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
+                WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY strandchildwake)
 
 # The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (main 1.0.73, #2054).
 app_drivers_tlc(app_drivers_tlc_grok_batch GrokChildBatch GrokChildBatch.cfg pass)

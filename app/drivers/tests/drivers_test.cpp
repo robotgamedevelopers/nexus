@@ -3759,12 +3759,14 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->session("s1")->child_count == 0);
         CHECK(!mgr->session("s1")->wake_pending);
 
-        // Now spawn child and finish with wake_required = true -> wake_pending becomes true!
+        // Now spawn child and finish with wake_required = true, no turn open and nothing holding the account: the
+        // driver's wake opens a wake turn at once (v1 drivers write `wake` here; supervisor.cpp:1475-1498).
         host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{1, {"w2"}, false, {}, {}}));
         CHECK(mgr->poll_session("s1", 0, 7400).is_ok());
         host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{0, {}, true, {}, {}}));
         CHECK(mgr->poll_session("s1", 0, 7500).is_ok());
-        CHECK(mgr->session("s1")->wake_pending);
+        CHECK(mgr->session("s1")->open_turn != 0 && mgr->session("s1")->open_turn_is_wake);
+        CHECK(!mgr->session("s1")->wake_pending);
     }
 
     // 3. v1.0.39 (24b480cb): steered pasted images attached on Antigravity session/prompt!
@@ -4446,10 +4448,6 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
         CHECK(mgr2->session("s-restart")->driver_down);
 
-        // Peer prompt MUST still be refused while driver_down is set.
-        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", nullptr, /*is_peer=*/true).code() ==
-              st::Status::Code::Refused);
-
         // Person prompt MUST wake the driver, clear driver_down, and open the turn!
         std::uint64_t turn = 0;
         CHECK(mgr2->submit_prompt("s-restart", "person-after-restart", &turn, /*is_peer=*/false).is_ok());
@@ -4458,6 +4456,47 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(mgr2->session("s-restart")->driver_alive);
         CHECK(mgr2->session("s-restart")->open_turn == turn);
         CHECK(!sent.empty() && sent.back().find("person-after-restart") != std::string::npos);
+    }
+    // 1b. The same restart, then another AI's message first (row 2.6; v1.0.80 Supervisor::startDriver,
+    // src/server/supervisor.cpp:2173): a driver down only because the server restarted under its open turn is merely
+    // not running, so the message starts it and opens its turn. Only a hold (app/drivers/peer_start.h: stopped, signed
+    // out, out of credits until a time ahead) keeps it down.
+    {
+        st::MemFs mem;
+        {
+            std::unique_ptr<st::Store> store;
+            CHECK(st::Store::open(mem, "h2-restart-peer", st::OpenOptions{}, store).is_ok());
+            MockProcessHost host;
+            std::unique_ptr<DriverSessionManager> mgr;
+            CHECK(open_test_mgr(*store, host, "g-h2", "/srv", mgr).is_ok());
+            SessionConfig cfg;
+            cfg.session_id = "s-restart";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(mgr->submit_prompt("s-restart", "before-restart", nullptr, false).is_ok());
+            store->abandon_lock_for_test();
+        }
+        mem.clean_reboot();
+        std::unique_ptr<st::Store> store2;
+        CHECK(st::Store::open(mem, "h2-restart-peer", st::OpenOptions{}, store2).is_ok());
+        MockProcessHost host2;
+        std::vector<std::string> sent;
+        host2.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr2;
+        CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
+        CHECK(mgr2->session("s-restart")->driver_down);
+        std::uint64_t turn = 0;
+        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", &turn, /*is_peer=*/true).is_ok());
+        CHECK(turn > 0);
+        CHECK(!mgr2->session("s-restart")->driver_down);
+        CHECK(mgr2->session("s-restart")->driver_alive);
+        CHECK(mgr2->session("s-restart")->open_turn == turn && mgr2->session("s-restart")->open_turn_is_peer);
+        CHECK(!sent.empty() && sent.back().find("peer-ping") != std::string::npos);
     }
 
     // 2. UsageLimit with NO resets_at (reset_at == 0) and NO fallback MUST still refuse (matches admin_start & AppDrivers.tla).
@@ -4918,7 +4957,8 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
         CHECK(sent.size() == 2 && sent[1].find("peer-B") != std::string::npos);
     }
 
-    // 2. proto::Wake with non-empty queue preserves wake text behind queued prompts (never drops it).
+    // 2. proto::Wake that crosses a send (a turn open, prompts queued) is dropped, as v1 drops it: the driver gives
+    // that turn what it held (src/server/supervisor.cpp:1476-1478; tests/server/supervisor_test.cpp:756-760).
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -4947,20 +4987,20 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
         host.enqueue_stdout_all(proto::encode_driver_message(wk));
         CHECK(mgr->poll_session("s-wk", 0, 1000ULL).is_ok());
 
-        // Finish turn 1 -> prompt-B drains as turn 2; wake-payload-42 stays queued behind it.
+        // Finish turn 1 -> prompt-B drains as turn 2; the wake was dropped, never queued.
         proto::Done d1; d1.turn = 1; d1.outcome = proto::Outcome::Ok;
         host.enqueue_stdout_all(proto::encode_driver_message(d1));
         CHECK(mgr->poll_session("s-wk", 0, 2000ULL).is_ok());
         CHECK(mgr->session("s-wk")->open_turn == 2);
         CHECK(sent.size() == 2 && sent[1].find("prompt-B") != std::string::npos);
 
-        // Finish turn 2 -> wake-payload-42 drains as turn 3!
+        // Finish turn 2 -> nothing more opens: no turn for the dropped wake.
         proto::Done d2; d2.turn = 2; d2.outcome = proto::Outcome::Ok;
         host.enqueue_stdout_all(proto::encode_driver_message(d2));
         CHECK(mgr->poll_session("s-wk", 0, 3000ULL).is_ok());
-        CHECK(mgr->session("s-wk")->open_turn == 3);
-        CHECK(mgr->session("s-wk")->open_turn_is_wake);
-        CHECK(sent.size() == 3 && sent[2].find("wake-payload-42") != std::string::npos);
+        CHECK(mgr->session("s-wk")->open_turn == 0);
+        CHECK(mgr->session("s-wk")->queue.empty() && !mgr->session("s-wk")->wake_pending);
+        CHECK(sent.size() == 2);
     }
 
 
@@ -5738,7 +5778,7 @@ void test_pr1280_record_cap_steer_escape_and_wake() {
         CHECK(r.host.last->written.size() == writes + 1);
     }
 
-    // Wake whose write fails: one try this event, then it waits in the queue as a wake; the next event sends it.
+    // Wake whose write fails: one try this event, then it is kept as the held wake; the next poll sends it.
     {
         Rig r("/1280-wake-fail", Harness::Mock);
         CHECK(r.mgr->submit_prompt("s", "first").is_ok());
@@ -5749,8 +5789,7 @@ void test_pr1280_record_cap_steer_escape_and_wake() {
         CHECK(!r.feed(proto::encode_driver_message(proto::Wake{"wake-x"}) + "\n", 2000).is_ok());
         CHECK(r.host.write_attempts == tries + 1);
         CHECK(r.snap().open_turn == 0);
-        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "wake-x" && r.snap().queue.front().is_wake);
-        CHECK(r.stored_queue().size() == 1);
+        CHECK(r.snap().queue.empty() && r.snap().held_wake == "wake-x" && r.snap().wake_pending);
         r.host.fail_writes = false;
         CHECK(r.feed(pr1280::mock_hello(), 3000).is_ok());
         CHECK(r.snap().open_turn == 2 && r.snap().open_turn_is_wake);
@@ -8258,6 +8297,84 @@ void test_swap_recovers_lost_or_refused_driver() {
     }
 }
 
+// Row 2.7, as v1 (drivers/claude/src/driver.ts:1716-1730, 1693-1707; test/unit/driver.test.ts:251): a background agent
+// ends with no turn open; Claude begins a turn of its own to hand the result over; that turn is the wake's: it opens as
+// a wake, nothing is written to Claude for it, and Claude's own words are the turn's. On a stopped AI the own turn
+// wakes nothing. An Antigravity child ending at rest never wakes the AI (v1 backends.py:3134).
+static void test_claude_own_turn_is_the_wake() {
+    std::printf("  [drivers] Claude's own turn is the wake; Antigravity never wakes\n");
+    for (const bool stopped : {false, true}) {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "claude-wake", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "claude-wake", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "cw";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/claude";
+        cfg.account_home = "/srv/fixture-account";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        std::uint64_t t1 = 0;
+        CHECK(mgr->submit_prompt("cw", "start a background agent", &t1, false, 1000).is_ok());
+        CHECK(t1 != 0);
+        auto out = [&](const char* line, std::uint64_t now) {
+            host.enqueue_stdout_all(line);
+            CHECK(mgr->poll_session("cw", 0, now).is_ok());
+        };
+        out(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})", 1100);
+        out(R"({"type":"result","subtype":"success","is_error":false})", 1200);
+        CHECK(mgr->session("cw")->open_turn == 0 && mgr->session("cw")->child_count == 1);
+        if (stopped) CHECK(mgr->blank_slate("cw").is_ok());
+        out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})", 1300);
+        CHECK(mgr->session("cw")->open_turn == 0 && mgr->session("cw")->child_count == 0);
+        const std::size_t writes = sent.size();
+        out(R"({"type":"assistant","message":{"id":"m9","content":[{"type":"text","text":"The audit found two."}]}})", 1400);
+        if (stopped) {
+            CHECK(mgr->session("cw")->open_turn == 0);
+            out(R"({"type":"result","subtype":"success","is_error":false})", 1500);
+            CHECK(mgr->session("cw")->open_turn == 0 && sent.size() == writes);
+            continue;
+        }
+        const auto* snap = mgr->session("cw");
+        CHECK(snap->open_turn != 0 && snap->open_turn_is_wake);
+        CHECK(sent.size() == writes);  // nothing written to Claude: its own turn is the wake's
+        out(R"({"type":"result","subtype":"success","is_error":false})", 1500);
+        CHECK(snap->open_turn == 0 && sent.size() == writes);
+        bool own_words = false, wake_text = false;
+        for (const auto& item : snap->transcript) {
+            own_words = own_words || item.text.find("The audit found two.") != std::string::npos;
+            wake_text = wake_text || item.text.find("sub-agent") != std::string::npos;
+        }
+        CHECK(own_words && !wake_text);
+    }
+    {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"w1","kind":"subagent","title":"worker"}}})",
+            1, evs).is_ok());
+        evs.clear();
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"w1","status":"completed"}}})",
+            0, evs).is_ok());
+        bool woke = false;
+        for (const auto& ev : evs) {
+            if (const auto* ca = std::get_if<proto::ChildAgents>(&ev)) woke = woke || ca->wake_required;
+            woke = woke || std::holds_alternative<proto::Wake>(ev);
+        }
+        CHECK(!woke);
+    }
+    std::printf("  PASS test_claude_own_turn_is_the_wake\n");
+}
+
 static void test_h5_claude_background_agents_shells_and_monitors() {
     std::printf("  [unit] H5: Claude background agents, shells, Monitors, and task lifecycle\n");
     HarnessAdapter claude(Harness::Claude);
@@ -8352,14 +8469,15 @@ static void test_h5_claude_background_agents_shells_and_monitors() {
     CHECK(!evs.empty() && std::holds_alternative<proto::ChildAgents>(evs.back()));
     CHECK(!std::get<proto::ChildAgents>(evs.back()).wake_required);
 
-    // 7. task_notification (completed) drops last background agent task_ag_1 -> count == 0 AND wake_required == true!
+    // 7. task_notification (completed) drops last background agent task_ag_1 -> count == 0, and no wake: the wake is
+    // Claude's own turn that hands the result over (v1 driver.ts take(); test_claude_own_turn_is_the_wake).
     evs.clear();
     CHECK(claude.feed_vendor_line(
         R"({"type":"system","subtype":"task_notification","task_id":"task_ag_1","run_id":"r1","status":"completed","summary":"done"})",
         0, evs).is_ok());
     CHECK(claude.active_child_count() == 0);
     CHECK(!evs.empty() && std::holds_alternative<proto::ChildAgents>(evs.back()));
-    CHECK(std::get<proto::ChildAgents>(evs.back()).wake_required);
+    CHECK(!std::get<proto::ChildAgents>(evs.back()).wake_required);
 
     // 8. Foreground Agent (run_in_background absent/false): increments to 1 on tool_use/task_started
     //    and MUST drop back to 0 on tool_result!
@@ -9066,6 +9184,7 @@ int main(int argc, char** argv) {
         test_claude_bypass_only_behind_the_wall();
         test_claude_partial_messages_stream_through_session();
         test_h5_claude_background_agents_shells_and_monitors();
+        test_claude_own_turn_is_the_wake();
         test_claude_uncounted_bash_does_not_keep_a_tool_task();
         test_claude_nested_agent_is_not_a_child_of_the_main_ai();
         test_no_credential_sign_in_hold_clears_and_resumes();

@@ -118,6 +118,24 @@ struct RuntimeAvailability {
     std::size_t person_queued = 0;
     std::uint32_t kinds_off = 0; // bitmask of NoteKind
     bool health_unknown = false; // last field on purpose (positional inits): health check timed out (#1919)
+    std::string account = {};    // the account signed_out names (v1 Hub::holdReason: "<ai>'s account <account>")
+};
+
+// What the session manager says of an AI's driver that holds another AI's message (row 2.6; v1 Hub::holdReason,
+// src/sync/hub.cpp:2091-2103): fed by the engine from driver state, set only when it changes.
+struct DriverHolds {
+    bool signed_out = false;
+    std::string account = {};
+    bool out_of_credits = false;  // until a reset time, or a provider's stated wait, still ahead
+    std::uint64_t until_s = 0;    // when that ends, in seconds (0: not known)
+    // Sessions nexus has stopped starting after their failed starts (peer_start.h). It holds no message; a change of it
+    // is a change of what the bus waits for, so what waits is tried again (BusEngine::set_driver_holds).
+    std::uint32_t starts_held = 0;
+    bool operator==(const DriverHolds& o) const {
+        return signed_out == o.signed_out && account == o.account && out_of_credits == o.out_of_credits &&
+               until_s == o.until_s && starts_held == o.starts_held;
+    }
+    bool operator!=(const DriverHolds& o) const { return !(*this == o); }
 };
 
 struct FriendStatus {

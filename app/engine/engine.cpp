@@ -6,6 +6,7 @@
 #include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/driver_holds_feed.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
@@ -3260,6 +3261,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 }
             },
             [] { return std::chrono::steady_clock::now(); });
+        feed_driver_holds(*bus_, *drivers_, now_ms);
     }
     (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();

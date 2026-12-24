@@ -36,10 +36,32 @@ public:
             out.detail = "waiting for the person's prompt: " + sid;
             return out;
         }
-        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
+        if (snap == nullptr) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
             out.detail = "driver session offline: " + sid;
             return out;
+        }
+        // A driver that is merely not running is started for the message (row 2.6; v1 Supervisor::startDriver,
+        // src/server/supervisor.cpp:2173), unless something holds it (app/drivers/peer_start.h): then not again until
+        // the hold ends, at its time or on a change of state. After its failed starts it is tried again only for new
+        // mail (v1 supervisor.cpp:927-932), and the message's receipt says its wake failed (v1 hub.cpp:2343-2345).
+        const bool running = snap->driver_alive && !snap->driver_down;
+        // A timed message starts it as another AI's mail does (row 2.7): v1 gives both through Hub::deliverBus
+        // (src/sync/hub.cpp:1883-1916) to the same pending supervisor (src/server/drivers.cpp:1185-1202).
+        if (!running) {
+            const auto hold = drivers::peer_start(*snap, clock_.now_ms());
+            if (hold.hold != drivers::PeerHold::None) {
+                out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+                out.detail = "held: " + sid;
+                out.retry_at_ms = hold.until_ms != 0 ? hold.until_ms : bus::kRetryOnNewMail;
+                return out;
+            }
+            if (snap->starts_held && !req.new_mail) {
+                out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
+                out.detail = wake_failed(req.recipient_ai);
+                out.retry_at_ms = bus::kRetryOnNewMail;
+                return out;
+            }
         }
         if (snap->open_turn != 0) {
             if (req.is_turn_open_steer) {
@@ -61,6 +83,7 @@ public:
         if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = "driver session held for credits: " + sid;
+            out.retry_at_ms = drivers::credits_hold_until_ms(*snap, clock_.now_ms());
             return out;
         }
         std::uint64_t turn_id = 0;
@@ -75,6 +98,13 @@ public:
             } else {
                 out.detail = "queued in the driver while it boots";
             }
+            return out;
+        }
+        if (!running) {
+            // The start failed: tried again at the next pass; the session manager counts the failed starts and holds
+            // them after kMaxFailedStarts (peer_start.h), which the check above then sees.
+            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
+            out.detail = wake_failed(req.recipient_ai);
             return out;
         }
         if (st.code() == drivers::Status::Code::Conflict) {
@@ -116,6 +146,11 @@ public:
     }
 
 protected:
+    // v1 Hub::busDelivery's words for a failed wake (src/sync/hub.cpp:2343-2345), after "WAKE FAILED <time>: ".
+    static std::string wake_failed(const std::string& ai) {
+        return ai + "'s driver could not be started for it; nexus starts it again for what waits.";
+    }
+
     std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const {
         if (session_id != 0) {
             const std::string exact = std::to_string(session_id);
