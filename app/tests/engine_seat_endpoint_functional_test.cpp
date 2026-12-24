@@ -12,6 +12,7 @@
 #include "app/drivers/process.h"
 #include "app/engine/engine.h"
 #include "app/engine/seat_endpoints.h"
+#include "app/tests/claude_token_fixture.h"
 #include "core/platform/platform.h"
 #include "core/tests/check.h"
 
@@ -79,6 +80,7 @@ void setup_roster_dir(const fs::path& state_dir) {
                R"({"version":2,"ais":[)"
                R"({"name":"emma","accounts":["fixture"],"admin":false},)"
                R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+    nexus::app::test::store_claude_fixture_tokens(state_dir / "nexus-config");
 }
 
 int connect_unix_stream(const std::string& path) {
@@ -301,6 +303,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                R"({"version":2,"ais":[)"
                R"({"name":"seat_a","accounts":["fixture"],"admin":true},)"
                R"({"name":"seat_b","accounts":["fixture"],"admin":true}]})");
+    nexus::app::test::store_claude_fixture_tokens(state_dir / "nexus-config");
 
     fs::create_directories(root / "work" / "seat_a");
     fs::create_directories(root / "work" / "seat_b");
@@ -371,6 +374,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     sa.session_id = "51";
     sa.ai_name = "seat_a";
     sa.harness = drivers::Harness::Claude;
+    sa.account = "fixture";
     sa.binary = "/bin/sh";
     sa.account_home = (root / "acct" / "seat_a").string();
     sa.project_dir = (root / "work" / "seat_a").string();
@@ -382,6 +386,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     sb.session_id = "52";
     sb.ai_name = "seat_b";
     sb.harness = drivers::Harness::Claude;
+    sb.account = "fixture";
     sb.binary = "/bin/sh";
     sb.account_home = (root / "acct" / "seat_b").string();
     sb.project_dir = (root / "work" / "seat_b").string();
@@ -751,33 +756,57 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
     }
 
-    // ---- (g4) A very large answer read steadily costs time linear in its length (the buffer is not moved down whole
-    //           after every 64 KiB): 192 MiB taken in 64 KiB reads ----
+    // ---- (g4) A large answer taken in small pieces costs work linear in its length: its buffer is moved down only when
+    //           half of it is spent (a few times in all), not after every 64 KiB ----
     {
-        const int cfd = connect_unix_stream(mcp_a->mcp_socket);
-        CHECK(cfd >= 0);
-        eng.pump_seat_endpoints();
-        answer_bytes = 192u * 1024u * 1024u;
-        CHECK(write_line_fd(cfd, batch_call(630)));
-        std::size_t got = 0;
-        bool ended = false;
-        std::vector<char> sink(65536);
-        const auto t0 = std::chrono::steady_clock::now();
-        for (int i = 0; i < 200000 && !ended; ++i) {
-            eng.pump_seat_endpoints();
-            const ssize_t n = ::recv(cfd, sink.data(), sink.size(), MSG_DONTWAIT);
-            if (n > 0) {
-                got += static_cast<std::size_t>(n);
-                ended = sink[static_cast<std::size_t>(n) - 1u] == '\n';
+        class TakesPieces final : public engine::SeatStreamHost {
+        public:
+            long recv(const engine::SeatStream&, char* buf, std::size_t cap) override {
+                if (asked) return kWouldBlock;
+                asked = true;
+                const std::string line = "x\n";
+                line.copy(buf, std::min(cap, line.size()));
+                return static_cast<long>(line.size());
             }
+            bool at_end(const engine::SeatStream&) override { return false; }
+            bool gone(const engine::SeatStream&) override { return false; }
+            long send(const engine::SeatStream&, const char*, std::size_t len) override {
+                if (sent) return 0;
+                sent = true;
+                return static_cast<long>(std::min<std::size_t>(len, 65536u));
+            }
+            std::string dispatch(const engine::SeatStream&, std::string_view, bool&) override {
+                return std::string(8u * 1024u * 1024u, 'a');
+            }
+            std::string empty_line(std::size_t) override { return "e\n"; }
+            std::string refusal_line(std::string_view, bool) override { return "r\n"; }
+            std::string too_large_line(std::string_view) override { return "t\n"; }
+            bool asked = false;
+            bool sent = false;
+        } host;
+        engine::SeatStreamLimits lim;
+        lim.line_limit = 1024;
+        lim.head_bytes = 16;
+        lim.stop_read_tx = lim.conn_tx_cap = lim.budget = 64u * 1024u * 1024u;
+        lim.read_chunk = 1024;
+        lim.compact_at = 65536;
+        lim.reads_per_pump = 1;
+        lim.lines_per_pump = 1;
+        engine::SeatStreams streams(lim);
+        streams.add(1, -1, 0);
+        CHECK(streams.read_once(host, 0) == engine::SeatStreams::Read::read);
+        CHECK(streams.dispatch_one(host, 0) == engine::SeatStreams::Line::request);
+        std::size_t moves = 0;
+        std::size_t passes = 0;
+        while (streams.at(0).pending_tx() > 0 && passes < 1000) {
+            const std::size_t off = streams.at(0).tx_off;
+            host.sent = false;
+            (void)streams.flush(host, 0);
+            if (streams.at(0).tx_off < off) ++moves;
+            ++passes;
         }
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        CHECK(ended && got > answer_bytes);
-        if (ms >= 20000) std::fprintf(stderr, "(g4) %lld ms\n", static_cast<long long>(ms));
-        CHECK(ms < 20000);
-        answer_bytes = 1024u;
-        ::close(cfd);
-        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+        CHECK(streams.at(0).pending_tx() == 0u && passes > 100u);
+        CHECK(moves <= 12u);  // 8 MiB halved down to 64 KiB, and the emptying
     }
 
     // ---- (g3) With the budget's worth unsent, no request runs on the endpoint: it waits, is not refused, and runs when
@@ -1460,6 +1489,7 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     sc.session_id = "71";
     sc.ai_name = "rowan";
     sc.harness = drivers::Harness::Claude;
+    sc.account = "fixture";
     sc.binary = "/bin/sh";
     sc.account_home = acct_dir.string();
     sc.project_dir = work_dir.string();
@@ -1810,6 +1840,7 @@ void test_walled_driver_end_to_end_linux_and_macos() {
     other_cfg.session_id = "99";
     other_cfg.ai_name = "rowan";
     other_cfg.harness = drivers::Harness::Claude;
+    other_cfg.account = "fixture";
     drivers::DriverSessionManager::SeatMcpBinding other_mcp;
     CHECK(eng.seat_endpoints()->acquire(other_cfg, /*admin=*/true, /*is_child=*/false, other_mcp).is_ok());
     CHECK(!other_mcp.mcp_socket.empty());
@@ -1842,6 +1873,7 @@ void test_walled_driver_end_to_end_linux_and_macos() {
     sc.session_id = "72";
     sc.ai_name = "emma";  // non-admin -> enforced OS wall (Linux Landlock+seccomp / macOS Seatbelt)!
     sc.harness = drivers::Harness::Claude;
+    sc.account = "fixture";
     sc.binary = g_self_exe;
     sc.account_home = acct_dir.string();
     sc.project_dir = proj_dir.string();
@@ -1902,6 +1934,7 @@ void test_walled_driver_end_to_end_linux_and_macos() {
         dc.session_id = "73";
         dc.ai_name = "emma";
         dc.harness = drivers::Harness::Claude;
+        dc.account = "fixture";
         drivers::DriverSessionManager::SeatMcpBinding dial;
         CHECK(eng.seat_endpoints()->acquire(dc, /*admin=*/false, /*is_child=*/false, dial).is_ok());
         CHECK(dial.owned_child_fd.has_value());

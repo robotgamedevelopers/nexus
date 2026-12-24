@@ -324,6 +324,7 @@ void AsyncJobCoordinator::worker_done_locked(JobRecord& rec) {
     if (it == waiting_work_.end()) return;  // never: a job leaves both together
     it->second.rec->waiting = false;
     it->second.rec->holds_slot = true;
+    it->second.rec->deadline_restarts = true;
     work_queue_.push_back(std::move(it->second));
     waiting_work_.erase(it);
     // The worker that ended this job, or finds it dead, takes the next one: no thread is started here.
@@ -412,6 +413,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     rec->on_cancel = std::move(spec.on_cancel);
     rec->on_reply = std::move(spec.on_reply);
     rec->make_timeout_reply = std::move(spec.make_timeout_reply);
+    rec->make_never_started_reply = std::move(spec.make_never_started_reply);
     rec->make_cancel_reply = std::move(spec.make_cancel_reply);
     rec->make_stop_reply = std::move(spec.make_stop_reply);
     rec->make_error_reply = std::move(spec.make_error_reply);
@@ -708,7 +710,17 @@ std::size_t AsyncJobCoordinator::check_deadlines(std::uint64_t now_ms) {
         std::lock_guard<std::mutex> lock(mu_);
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
+            if (rec->deadline_restarts) {
+                rec->deadline_restarts = false;
+                if (rec->deadline_ms > rec->started_at_ms) {
+                    const std::uint64_t whole = rec->deadline_ms - rec->started_at_ms;
+                    rec->deadline_ms = now_ms <= UINT64_MAX - whole ? now_ms + whole : UINT64_MAX;
+                }
+            }
             if (rec->state == AsyncJobState::running && rec->deadline_ms > 0 && now_ms >= rec->deadline_ms) {
+                if (rec->waiting && rec->make_never_started_reply) {
+                    rec->make_timeout_reply = std::move(rec->make_never_started_reply);
+                }
                 rec->state = AsyncJobState::timed_out;
                 rec->cancel_requested.store(true, std::memory_order_release);
                 rec->group_alive = false;

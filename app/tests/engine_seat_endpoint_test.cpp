@@ -15,6 +15,7 @@
 #include "app/drivers/json.h"
 #include "app/drivers/wall_spec.h"
 #include "app/engine/engine.h"
+#include "app/tests/claude_token_fixture.h"
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
@@ -74,6 +75,7 @@ void setup_roster_dir(const std::string& dir) {
                R"({"version":2,"ais":[)"
                R"({"name":"emma","accounts":["fixture"],"admin":false},)"
                R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+    nexus::app::test::store_claude_fixture_tokens(cfg);
 }
 
 bool argv_contains(const std::vector<std::string>& argv, std::string_view needle) {
@@ -128,6 +130,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "101";
         sc.ai_name = "rowan";  // admin seat (unwalled)
         sc.harness = drivers::Harness::Claude;
+        sc.account = "fixture";
         sc.binary = "/bin/sh";
         sc.account_home = (acct_root / "claude-rowan").string();
         sc.project_dir = (work_root / "rowan").string();
@@ -495,6 +498,7 @@ void test_transport_caller_context_child_refusals_and_spoof_resistance() {
     s_emma.session_id = "41";
     s_emma.ai_name = "emma";  // non-admin seat (walled!)
     s_emma.harness = drivers::Harness::Claude;
+    s_emma.account = "fixture";
     s_emma.binary = "/bin/sh";
     s_emma.account_home = acct_emma.string();
     s_emma.project_dir = work_emma.string();
@@ -698,6 +702,7 @@ void test_slash_stop_cancels_only_target_seat_async_jobs() {
         sc.session_id = sid;
         sc.ai_name = ai;
         sc.harness = (ai == "emma") ? drivers::Harness::Claude : drivers::Harness::Mock;
+        sc.account = "fixture";
         sc.binary = (ai == "emma") ? "/bin/sh" : "/bin/mock";
         sc.account_home = adir.string();
         sc.project_dir = pdir.string();
@@ -811,6 +816,7 @@ void test_deferred_async_reply_never_leaks_other_seat_starlark_error() {
     s_emma.session_id = "41";
     s_emma.ai_name = "emma";
     s_emma.harness = drivers::Harness::Claude;
+    s_emma.account = "fixture";
     s_emma.binary = "/bin/sh";
     s_emma.account_home = acct_emma.string();
     s_emma.project_dir = work_emma.string();
@@ -887,6 +893,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
                R"({"name":"keep_admin","accounts":["fixture"],"admin":true},)"
                R"({"name":"former_admin","accounts":["fixture"],"admin":true},)"
                R"({"name":"removed_ai","accounts":["fixture"],"admin":false}]})");
+    nexus::app::test::store_claude_fixture_tokens(fs::path(dir) / "nexus-config");
 
     FakeBusClock clock(1000);
     drivers::MockProcessHost host;
@@ -945,6 +952,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
         s_fa.session_id = "82";
         s_fa.ai_name = "former_admin";
         s_fa.harness = drivers::Harness::Claude;
+        s_fa.account = "fixture";
         s_fa.binary = "/bin/sh";
         s_fa.account_home = acct_fa.string();
         s_fa.project_dir = work_fa.string();
