@@ -42,6 +42,7 @@
 @end
 #include "window/apple_pointer.h"
 #include "window/apple_clipboard.h"
+#include "window/apple_cursor.h"
 #import "window/apple_text_input.h"
 #endif
 
@@ -80,11 +81,24 @@
 - (void)queueClipboard:(const nexus::core::window::MacClipboard&)held as:(nexus::core::interface::InputKind)kind
                    atX:(float)x y:(float)y;
 - (void)setPresentationStretch:(BOOL)stretch;
+- (void)setCursorShape:(std::uint32_t)shape;
 @end
 
 @implementation NexusSurfaceView {
     BOOL trackingResize_;
     BOOL presentationStretch_;
+    std::uint32_t cursorShape_;
+}
+
+// AppKit shows the cursor of the rectangle the pointer is in, and asks for the rectangles again when they are out of date.
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:nexus::core::window::mac_cursor(cursorShape_)];
+}
+
+- (void)setCursorShape:(std::uint32_t)shape {
+    if (shape == cursorShape_) return;
+    cursorShape_ = shape;
+    [self.window invalidateCursorRectsForView:self];
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -406,6 +420,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             }
             auto* input_view = static_cast<NexusSurfaceView*>(window_.contentView);
             [input_view setTextCaretFraction:fraction];
+            [input_view setCursorShape:desc.cursor];
 #endif
         }
         has_presented_ = true;

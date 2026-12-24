@@ -1,5 +1,6 @@
 #include "check.h"
 #include "window/apple_clipboard.h"
+#include "window/apple_cursor.h"
 #include "window/apple_pointer.h"
 
 @interface NexusFlippedTestView : NSView
@@ -80,6 +81,15 @@ int main() {
         CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseBegan) == sp::momentum);
         CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseChanged) == sp::momentum);
         CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseEnded) == sp::end);
+
+        // Every number is a cursor, and one core does not know is the arrow.
+        namespace shapes = nexus::core::interface::cursor;
+        for (std::uint32_t shape = shapes::arrow; shape <= shapes::zoom_out; ++shape) {
+            CHECK(nexus::core::window::mac_cursor(shape) != nil);
+        }
+        CHECK(nexus::core::window::mac_cursor(shapes::hand) == NSCursor.pointingHandCursor);
+        CHECK(nexus::core::window::mac_cursor(shapes::text) == NSCursor.IBeamCursor);
+        CHECK(nexus::core::window::mac_cursor(9999) == NSCursor.arrowCursor);
 
         // A paste: the files alone, or the text with the image's PNG in a file of its own; too long a text is said, and
         // an empty clipboard is no event.
