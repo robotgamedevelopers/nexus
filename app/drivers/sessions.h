@@ -503,6 +503,9 @@ public:
     // so a server restart forgets it. While it is, no session on the account takes another AI's prompt or a wake (its
     // sender keeps it), and no other AI's prompt queued before the refusal opens a turn; the person's prompts do.
     bool account_signed_out(std::string_view account) const;
+    // Whether a session is held for a login, its own refusal's or its account's: what holds another AI's message for it
+    // (peer_start.h), the driver running or not. False for an unknown session.
+    bool held_for_sign_in(const std::string& session_id) const;
     // sign_in.cpp: where a Codex session's start is (its boot: "ready", "initialize", "account", "thread"), for the
     // walk that binds models/CodexBoot.tla to the code; "" for an unknown session.
     std::string_view codex_boot_state(const std::string& session_id) const;

@@ -9,7 +9,6 @@
 #include "app/engine/bus_set_aside_notice.h"
 #include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
-#include "app/engine/bus_wake_sink.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/muse_stuck_line.h"
 #include "app/engine/driver_holds_feed.h"

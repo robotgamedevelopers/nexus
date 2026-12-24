@@ -12,6 +12,7 @@
 //   CHECK_V1: the check a marked case fails at today; see below.
 //
 // Mock processes only: no real time (now_ms is an argument), no sockets, no network, no files.
+#include "peer_start.h"
 #include "sessions.h"
 
 #include <cstdio>
@@ -1327,6 +1328,69 @@ void nothing_is_read_after_a_failed_check() {
     CHECK(!r.s("v1").driver_alive && r.s("v1").child_count == 0 && r.s("v1").last_turn_errored);
 }
 
+// Hub::holdReason (hub.cpp:2091-2095) asks the account, not the session: what holds another AI's message for a session
+// whose sibling was refused says so too, and nothing steers into the person's own turn there.
+void a_siblings_refusal_holds_other_ais_mail() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.add("s2", "bo", "acct-a");
+    r.add("s3", "cy", "acct-b");
+    REQUIRE(r.person("s2", "bo-work", 900) == 1);
+    r.held("s1");
+    REQUIRE(!r.s("s2").sign_in_held && r.s("s2").open_turn == 1);
+    const auto hold = [&](const char* id) {
+        return peer_start(r.s(id), r.mgr->held_for_sign_in(id), 1300).hold;
+    };
+    CHECK(hold("s1") == PeerHold::SignedOut);
+    CHECK(hold("s2") == PeerHold::SignedOut);
+    CHECK(hold("s3") == PeerHold::None);
+    CHECK(!r.mgr->held_for_sign_in("no-such-session"));
+    CHECK(!r.mgr->steer_open_turn("s2", "mail-steer", false, nullptr, 1300).is_ok());
+    r.poll("s2", 1310);
+    CHECK(r.host.wrote("mail-steer") == 0);
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
+    CHECK(hold("s2") == PeerHold::None);
+}
+
+// supervisor.cpp:1893-1929: a driver that ends before a turn is a failed start, and after three in a row nexus starts
+// it no more. A Muse that fails its account check before its session opens is one: else mail would start it for ever.
+void a_check_failed_at_the_start_is_a_failed_start() {
+    Rig r;
+    rpc_turn(r, Harness::Muse, Answers{{"session/start", [](std::uint64_t) { return std::string(); }},
+                                       {"account/read", [](std::uint64_t id) { return rpc_result(id, R"({"state":"x"})"); }}});
+    REQUIRE(!r.s("v1").driver_alive && !r.s("v1").sign_in_held);
+    CHECK(r.s("v1").failed_starts == 1 && !r.s("v1").starts_held);
+    for (std::uint64_t t : {2000ULL, 3000ULL}) {
+        REQUIRE(r.mgr->start_for_message("v1").is_ok());
+        r.poll("v1", t);
+        r.poll("v1", t + 1);
+        CHECK(!r.s("v1").driver_alive);
+    }
+    CHECK(r.s("v1").failed_starts == 3 && r.s("v1").starts_held);
+}
+
+// A missing login is its own hold (supervisor.cpp:1428-1442), never a failed start: three refusals of Codex's account
+// leave nothing held once the login lands.
+void a_missing_login_is_no_failed_start() {
+    Rig r;
+    bool in = false;
+    rpc_turn(r, Harness::Codex, Answers{{"account/read", [&in](std::uint64_t id) {
+                 return rpc_result(id, in ? R"({"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"}})"
+                                          : R"({"account":null,"requiresOpenaiAuth":true})");
+             }}});
+    REQUIRE(r.s("v1").sign_in_held);
+    for (std::uint64_t t : {2000ULL, 3000ULL, 4000ULL}) {
+        (void)r.person("v1", "again", t);
+        for (std::uint64_t k = 1; k < 5; ++k) r.poll("v1", t + k);
+        REQUIRE(r.s("v1").sign_in_held);
+    }
+    CHECK(r.s("v1").failed_starts == 0 && !r.s("v1").starts_held);
+    in = true;
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 5000);
+    for (std::uint64_t t = 5001; t < 5006; ++t) r.poll("v1", t);
+    CHECK(r.s("v1").open_turn != 0);
+}
+
 // driver.py:541-542 (only the answer with the request's own id is its answer; v1 fails the turn on another). v2 reads
 // a Codex boot answer by its id alone (advance_codex_boot), so a signed-out answer under another id is not taken for
 // the account's, and the account's own answer then lets the turn go.
@@ -1560,6 +1624,9 @@ const Case kCases[] = {
     {"account_check_never_answered", account_check_never_answered},
     {"restart_waits_for_an_unanswered_check", restart_waits_for_an_unanswered_check},
     {"nothing_is_read_after_a_failed_check", nothing_is_read_after_a_failed_check},
+    {"a_siblings_refusal_holds_other_ais_mail", a_siblings_refusal_holds_other_ais_mail},
+    {"a_check_failed_at_the_start_is_a_failed_start", a_check_failed_at_the_start_is_a_failed_start},
+    {"a_missing_login_is_no_failed_start", a_missing_login_is_no_failed_start},
 };
 
 } // namespace
