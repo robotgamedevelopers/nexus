@@ -49,6 +49,7 @@ void wait_again(BusState& st, BusMessage& m, const SessionEndpoint& origin, std:
     const auto* ai = find_ai(st, m.to_ai);
     if (!ai || ai->removed) {
         m.stage = MessageStage::Returned;
+        m.given_again = false;
         m.hold_reason = removed;
         return;
     }
@@ -2610,6 +2611,7 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
         }
         if (!authoritative) {
             m.stage = MessageStage::Unknown;
+            m.given_again = false;
             continue;
         }
         const auto probe = sink_.probe_attempt(session_id, m.attempt, m.id);
@@ -2622,6 +2624,7 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
             m.vendor_turn = "reconciled-positive";
         } else if (probe == WakeSink::ReconcileProbe::MayHaveAccepted) {
             m.stage = MessageStage::Unknown;
+            m.given_again = false;
         } else if (probe == WakeSink::ReconcileProbe::ConfirmedNotAccepted) {
             if (cancelled_take(m)) {
                 m.stage = MessageStage::Returned;

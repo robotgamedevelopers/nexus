@@ -184,7 +184,7 @@ app_bus_tlc(app_bus_tlc_restart_pendinghidesexit AppRestart witnesses/WAppRestar
 app_bus_tlc(app_bus_tlc_cut_mail AppCutMail AppCutMail.cfg pass NODEADLOCK)
 app_bus_tlc(app_bus_tlc_cut_mail_holds AppCutMail AppCutMailHolds.cfg pass NODEADLOCK)
 foreach(w Dropped:OncePerCut ForgetsSteers:OncePerCut Unmarked:AgainSaysSo EndedToo:OncePerCut
-          WakesStopped:StoppedIsNotWoken TwoPlaces:OnePlace)
+          WakesStopped:StoppedIsNotWoken TwoPlaces:OncePerCut)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)

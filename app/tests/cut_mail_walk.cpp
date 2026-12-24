@@ -294,6 +294,8 @@ int main(int argc, char** argv) {
             w.settle();
             record("person", 0);
         } else {
+            // An open gap, named in AppCutMail.tla (Restart): nothing starts a driver for a session's own queue at a
+            // server's start yet, so the walk does not end a server on one that is not a stopped AI's.
             if (waits_in_session() && s->pending_steers.empty() && !s->stopped_by_person) continue;
             over();
             if (!w.restart(next_rand() % 3 == 0)) return 1;

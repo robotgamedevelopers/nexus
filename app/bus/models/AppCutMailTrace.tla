@@ -38,7 +38,6 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 TypeOK == M!TypeOK
 OncePerCut == M!OncePerCut
 AgainSaysSo == M!AgainSaysSo
-OnePlace == M!OnePlace
 WaitsOnlyStopped == M!WaitsOnlyStopped
 StoppedIsNotWoken == M!StoppedIsNotWoken
 =============================================================================
