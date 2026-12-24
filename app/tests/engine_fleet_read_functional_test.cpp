@@ -53,6 +53,7 @@ public:
                        engine::WalledBackendOutcome& out) override {
         ++calls;
         out.launched = true;
+        out.exit_code = 0;
         return {};
     }
 };
