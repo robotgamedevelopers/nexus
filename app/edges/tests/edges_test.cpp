@@ -616,9 +616,9 @@ void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std:
 
     GitEngine git(jobs, clock, audit, pol);
 
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "s1", "robotgamedevelopers"};
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "s2", "mas-bandwidth"};
-    CallerIdentity emma_robot_ws{"emma", "EMMA", AiOwner::glenn, "s3", "robotgamedevelopers"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::other, "s1", "robotgamedevelopers"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "s2", "mas-bandwidth"};
+    CallerIdentity emma_robot_ws{"emma", "EMMA", AiOwner::mas_owner, "s3", "robotgamedevelopers"};
 
     RepoRef robot_repo{"robotgamedevelopers", "arena"};
     RepoRef mas_repo{"mas-bandwidth", "nexus"};
@@ -646,6 +646,25 @@ void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std:
     CHECK(dec.key_names.size() == 1 && dec.key_names[0] == "ID_EMMA_MAS");
     // Unknown org -> REFUSED until granted
     CHECK_REFUSED(git.authorize_domain(emma, unknown_repo, {}, dec), Code::invalid);
+
+    // The owner role comes from config, never a built-in name. Made-up owners: "quill" is the configured mas_owner;
+    // "harbor" shares the machine; the names the edges once hard-coded hold nothing; an empty mas_owner (config
+    // names none) gives no owner the mas domain, and an empty owner never matches.
+    CHECK(ai_owner_role("quill", "quill") == AiOwner::mas_owner);
+    CHECK(ai_owner_role("harbor", "quill") == AiOwner::other);
+    CHECK(ai_owner_role("glenn", "quill") == AiOwner::other && ai_owner_role("patrick", "quill") == AiOwner::other);
+    CHECK(ai_owner_role("quill", "") == AiOwner::other && ai_owner_role("", "") == AiOwner::other);
+    CHECK(CallerIdentity{}.owner == AiOwner::other);
+    {
+        CallerIdentity lark{"lark", "LARK", ai_owner_role("quill", "quill"), "s4", "mas-bandwidth"};
+        CallerIdentity wren{"wren", "WREN", ai_owner_role("harbor", "quill"), "s5", "mas-bandwidth"};
+        CallerIdentity lark_unset{"lark", "LARK", ai_owner_role("quill", ""), "s6", "mas-bandwidth"};
+        CHECK_OK(git.authorize_domain(lark, mas_repo, "/var/cache/git/mas/nexus.git", dec));
+        CHECK(dec.key_names.size() == 1 && dec.key_names[0] == "ID_LARK_MAS");
+        CHECK_REFUSED(git.authorize_domain(wren, mas_repo, {}, dec), Code::invalid);
+        CHECK_REFUSED(git.authorize_domain(lark_unset, mas_repo, {}, dec), Code::invalid);
+        CHECK(std::string(ai_owner_name(lark.owner)) == "mas_owner" && std::string(ai_owner_name(wren.owner)) == "other");
+    }
 
     // [PR #1285 follow-up] Allowed hosts: a policy that names none allows exactly github.com, in https, ssh:// and
     // scp-style ssh forms. Any other host is refused, including userinfo and suffix tricks.
@@ -756,8 +775,8 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     pol.push_guard.push_guard_dir = base + "/guard";
 
     GitEngine git(jobs, clock, audit, pol);
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "se", "mas-bandwidth"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::other, "sp", "robotgamedevelopers"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "se", "mas-bandwidth"};
 
     // 1. Patrick refused cloning mas_bare.
     CloneRequest bad_cl{mas_bare, {"mas-bandwidth", "nexus"}, base + "/patrick-mas", "main", "", ""};
@@ -1682,8 +1701,8 @@ void native_forge_pq_tls_ci_and_merge_gate() {
     StaticCreds creds;
     ForgeClient forge(http, creds, audit);
 
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "s1", "mas-bandwidth"};
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "s2", "robotgamedevelopers"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "s1", "mas-bandwidth"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::other, "s2", "robotgamedevelopers"};
     RepoRef mas_repo{"mas-bandwidth", "nexus"};
 
     // 1. Cross-domain caller refused before making any HTTP call.
@@ -1909,7 +1928,7 @@ void forge_ci_status_reads_every_page() {
     MemoryAuditSink sink;
     AuditLog audit(clock, &sink);
     StaticCreds creds;
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sp", "mas-bandwidth"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "sp", "mas-bandwidth"};
     RepoRef repo{"mas-bandwidth", "nexus"};
 
     const auto green_runs = [](std::size_t n) {
@@ -2066,8 +2085,8 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     bcfg.worker_wall.profile_id = "bench-wall";
     BenchWorker worker(git, jobs, reserve, clock, audit, bcfg);
 
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sb", "mas-bandwidth"};
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "sb", "mas-bandwidth"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::other, "sp", "robotgamedevelopers"};
     RepoRef mas_repo{"mas-bandwidth", "nexus"};
     RepoRef robot_repo{"robotgamedevelopers", "arena"};
     TlsHandshakeInfo pq_tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
@@ -2214,8 +2233,8 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     MemoryPlayRunStore run_store;
     PlaysRunner runner(jobs, git, clock, audit, cfg, &run_store);
 
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sp1", "mas-bandwidth"};
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp2", "robotgamedevelopers"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "sp1", "mas-bandwidth"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::other, "sp2", "robotgamedevelopers"};
     FleetHostRecord h_robot{"vision", "10.0.0.10", "emma", 22, {"linux", "benches"}, AccessDomain::robot, ""};
     FleetHostRecord h_mas{"studio", "10.0.0.11", "emma", 22, {"mac"}, AccessDomain::mas, ""};
 
