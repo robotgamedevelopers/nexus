@@ -900,7 +900,7 @@ const char* harness_label(Harness h) {
 }
 
 bool is_open(Harness h, const std::string& method) {
-    if (h == Harness::Muse) return method == "session/start";
+    if (h == Harness::Muse) return method == "session/start" || method == "session/resume";
     if (h == Harness::Codex) return method == "thread/start" || method == "thread/resume";
     return method == "session/new" || method == "session/load";
 }
