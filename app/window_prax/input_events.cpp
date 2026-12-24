@@ -17,6 +17,8 @@ PrAppKey key_of_symbol(std::uint32_t sym) {
     case 0x28u: return PrAppKey_Down;
     case 0x24u: return PrAppKey_Home;
     case 0x23u: return PrAppKey_End;
+    case 0x21u: return PrAppKey_PageUp;
+    case 0x22u: return PrAppKey_PageDown;
     case 0x2eu: return PrAppKey_Delete;
 #endif
     case 0xFF51u: case 0xF702u: return PrAppKey_Left;
@@ -51,6 +53,18 @@ PrAppModifierFlags modifiers_of(std::uint32_t held) {
     return static_cast<PrAppModifierFlags>(out);
 }
 
+// Where a trackpad's scroll is in its gesture, so that all of it goes to the box it began on.
+PrAppScrollPhase phase_of(std::uint32_t phase) {
+    namespace at = core::interface::scroll_phase;
+    switch (phase) {
+    case at::begin: return PrAppScrollPhase_Begin;
+    case at::change: return PrAppScrollPhase_Change;
+    case at::end: return PrAppScrollPhase_End;
+    case at::momentum: return PrAppScrollPhase_Momentum;
+    default: return PrAppScrollPhase_None;
+    }
+}
+
 }  // namespace
 
 bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
@@ -64,7 +78,7 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         out.pointer.button = static_cast<std::uint8_t>(std::min(input.button, 255u));
         out.pointer.primary = true;
         out.pointer.type = PrAppPointerType_Mouse;
-        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? 1u : 0u;
+        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? std::max(1u, input.clicks) : 0u;
         return true;
     };
     const PrStringView text(input.text.data(), input.text.size());
@@ -82,6 +96,13 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         // The window's deltas move the content; Prax's move the view of it.
         out.scroll.delta = PrVec2{-input.dx, -input.dy};
         out.scroll.unit = PrAppScrollUnit_Pixel;
+        if (input.scroll_lines) {
+            // A wheel's notches are Prax's to smooth, as in v1; a trackpad's points move at once.
+            out.scroll.unit = PrAppScrollUnit_Line;
+            out.scroll.delta.x /= core::interface::kScrollLinePoints;
+            out.scroll.delta.y /= core::interface::kScrollLinePoints;
+        }
+        out.scroll.phase = phase_of(input.scroll_phase);
         return true;
     case InputKind::key_down:
     case InputKind::key_up:
@@ -102,7 +123,14 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         }
         return true;
     case InputKind::focus:
-    case InputKind::resize: return false;
+    case InputKind::resize:
+    case InputKind::drop:            // files, which are the engine's
+    case InputKind::pointer_leave: return false;
+    case InputKind::paste:
+        if (text.size == 0) return false;   // a picture or files, the engine's too
+        out.kind = PrAppEventKind_Paste;
+        out.input.text = text;
+        return true;
     }
     return false;
 }

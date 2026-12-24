@@ -6,49 +6,56 @@ on the image's place (ReplyImageSlot.refusal_reason) and says it in these words,
 (src/server/reply_image.cpp, src/image_check.cpp).
 """
 
-def _bytes_words(detail):
-    if not detail.isdigit():
-        return "too many bytes"
-    return detail + " bytes"
+load("scripts/views/window_words.star", "fill")
 
-_WORDS = {
-    "path-not-absolute": lambda path, detail: "the image's path is not absolute; a reply names an image by its full path, as /dir/file.png",
-    "path-too-long": lambda path, detail: "the image's path is longer than 4096 bytes",
-    "path-control-character": lambda path, detail: "the image's path holds a control character",
-    "path-dot-part": lambda path, detail: "the image's path has a `.`, `..` or empty part; give it plainly",
-    "no-project": lambda path, detail: "the session has no working directory on this server to show images from",
-    "missing": lambda path, detail: path + " does not exist",
-    "unreadable": lambda path, detail: path + " cannot be read",
-    "outside-project": lambda path, detail: path + " is outside the AI's working directory, where reply images come from",
-    "denied": lambda path, detail: path + " is in " + (detail or "a folder") + ", which reply images never come from",
-    "not-regular-file": lambda path, detail: path + " is not a regular file",
-    "hard-links": lambda path, detail: path + " has other hard links, and a reply image must have one name",
-    "changed-while-opened": lambda path, detail: path + " changed while it was opened; nothing was shown",
-    "empty": lambda path, detail: path + ": the file is empty",
-    "too-large": lambda path, detail: path + " is " + _bytes_words(detail) + ", past the 10 MiB an image in a reply may be",
-    "svg": lambda path, detail: path + ": it is SVG, which is not shown (it can carry script); export it as PNG",
-    "not-image": lambda path, detail: path + ": its bytes are not a PNG, JPEG, GIF or WebP image (whatever its name says)",
-    "damaged-header": lambda path, detail: path + ": its " + (detail.upper() or "image") + " header is damaged: no size could be read",
-    "image-too-big": lambda path, detail: path + " is " + (detail.replace("x", " x ") or "too many") + " pixels, past the 8192 a side and 32 million pixels an image in a reply may be",
-    "unknown-session": lambda path, detail: "this window cannot show that conversation's images",
-    "not-found": lambda path, detail: path + " is not on the server",
-    "unsupported-here": lambda path, detail: "this server cannot show images from its disk",
-    "refused": lambda path, detail: path + " was not shown",
-    "unreachable": lambda path, detail: path + " could not be fetched: the server did not answer",
+# By the server's code. {path} is the reply's own, {detail} what came after the code,
+# {width} and {height} a detail that is an extent. A code followed by a space is its
+# words when a detail came with it; "" is a code that has no words here. The window's element fills these itself
+# (window_reply.star; app/window_prax/elements/reply_look.h), so they are templates and no function.
+REFUSALS = {
+    "path-not-absolute": "the image's path is not absolute; a reply names an image by its full path, as /dir/file.png",
+    "path-too-long": "the image's path is longer than 4096 bytes",
+    "path-control-character": "the image's path holds a control character",
+    "path-dot-part": "the image's path has a `.`, `..` or empty part; give it plainly",
+    "no-project": "the session has no working directory on this server to show images from",
+    "missing": "{path} does not exist",
+    "unreadable": "{path} cannot be read",
+    "outside-project": "{path} is outside the AI's working directory, where reply images come from",
+    "denied": "{path} is in a folder which reply images never come from",
+    "denied ": "{path} is in {detail}, which reply images never come from",
+    "not-regular-file": "{path} is not a regular file",
+    "hard-links": "{path} has other hard links, and a reply image must have one name",
+    "changed-while-opened": "{path} changed while it was opened; nothing was shown",
+    "empty": "{path}: the file is empty",
+    "too-large": "{path} is past the 10 MiB an image in a reply may be",
+    "too-large ": "{path} is {detail} bytes, past the 10 MiB an image in a reply may be",
+    "svg": "{path}: it is SVG, which is not shown (it can carry script); export it as PNG",
+    "not-image": "{path}: its bytes are not a PNG, JPEG, GIF or WebP image (whatever its name says)",
+    "damaged-header": "{path}: its image header is damaged: no size could be read",
+    "damaged-header png": "{path}: its PNG header is damaged: no size could be read",
+    "damaged-header jpeg": "{path}: its JPEG header is damaged: no size could be read",
+    "damaged-header gif": "{path}: its GIF header is damaged: no size could be read",
+    "damaged-header webp": "{path}: its WEBP header is damaged: no size could be read",
+    "image-too-big": "{path} is past the 8192 a side and 32 million pixels an image in a reply may be",
+    "image-too-big ": "{path} is {width} x {height} pixels, past the 8192 a side and 32 million pixels an image in a reply may be",
+    "unknown-session": "this window cannot show that conversation's images",
+    "not-found": "{path} is not on the server",
+    "unsupported-here": "this server cannot show images from its disk",
+    "refused": "{path} was not shown",
+    "unreachable": "{path} could not be fetched: the server did not answer",
+    "": "{path} was not shown",
 }
 
 def reply_image_refusal_text(reason, path):
     """The words for a refused reply image: reason is the server's code (and detail), path the reply's."""
-    code = reason
-    detail = ""
-    space = reason.find(" ")
-    if space >= 0:
-        code = reason[:space]
-        detail = reason[space + 1:]
-    words = _WORDS.get(code)
+    code, _, detail = reason.partition(" ")
+    words = REFUSALS.get(reason)
+    if words == None and detail:
+        words = REFUSALS.get(code + " ")
     if words == None:
-        return path + " was not shown"
-    return words(path, detail)
+        words = REFUSALS.get(code, REFUSALS[""])
+    width, _, height = detail.partition("x")
+    return fill(words, path = path, detail = detail, width = width, height = height)
 
 def test_reply_image_refusal_text():
     if reply_image_refusal_text("outside-project", "/a/b.png") != "/a/b.png is outside the AI's working directory, where reply images come from":
@@ -63,6 +70,6 @@ def test_reply_image_refusal_text():
         fail("damaged-header wording names the kind")
     if reply_image_refusal_text("a-code-not-known", "/a/b.png") != "/a/b.png was not shown":
         fail("an unknown code still says something")
-    for code in _WORDS:
+    for code in REFUSALS:
         if reply_image_refusal_text(code, "/p.png") == "":
             fail("no words for " + code)

@@ -194,7 +194,7 @@ void test_desktop_rapid_tab_cycle(const char* repo_root) {
             ci::Input enter;
             enter.kind = ci::InputKind::key_down;
             enter.key_sym = 13;
-            desktop.window().route_input(enter);
+            nexus::app::test::send_with_enter(desktop.window(), enter);
             desktop.pump();
             require(desktop.shell().draft_for_session(t.session_id).text.empty(),
                     "submitted preserved draft cleared");

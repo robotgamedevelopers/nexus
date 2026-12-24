@@ -169,6 +169,8 @@ app_bus_tlc(app_bus_tlc_restart_latch_stop AppRestart witnesses/WAppRestartLatch
             PROPERTY StopStays)
 app_bus_tlc(app_bus_tlc_restart_latch_pending AppRestart witnesses/WAppRestartLatchPending.cfg invariant
             PROPERTY RestartPendingIsReal)
+app_bus_tlc(app_bus_tlc_restart_enterkeepsrestart AppRestart witnesses/WAppRestartEnterKeepsRestart.cfg invariant
+            PROPERTY RestartPendingIsReal)
 app_bus_tlc(app_bus_tlc_restart_latch_neverends AppRestart witnesses/WAppRestartLatchNeverEnds.cfg temporal
             PROPERTY RestartEnds)
 app_bus_tlc(app_bus_tlc_restart_readyatfork AppRestart witnesses/WAppRestartReadyAtFork.cfg invariant

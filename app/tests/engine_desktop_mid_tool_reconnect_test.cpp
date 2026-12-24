@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <iostream>
@@ -85,8 +86,8 @@ void test_mid_tool_disconnect_reconnect_and_reopen(const char* repo_root) {
                         const auto* view = desktop.transcript(alpha_id);
                         return drv && drv->open_turn == 1 && cs.look == sync::CursorLook::Pulse &&
                                view && view->streaming_text().empty() &&
-                               view->committed_entries().size() == 2 &&
-                               view->committed_entries()[1].text == kPreToolText;
+                               nexus::app::test::spoken(*view).size() == 2 &&
+                               nexus::app::test::spoken(*view)[1].text == kPreToolText;
                     }),
                     "ToolCall sealed pre-tool text while keeping turn 1 open and Pulse");
             desktop.verify_render_clean();
@@ -107,15 +108,15 @@ void test_mid_tool_disconnect_reconnect_and_reopen(const char* repo_root) {
             server.pump_sync();
             (void)server.tick_bus();
             const auto* snap = server.drivers().session(alpha_sid);
-            if (snap && snap->open_turn == 0 && snap->transcript.size() == 3) break;
+            if (snap && snap->open_turn == 0 && nexus::app::test::spoken(snap->transcript).size() == 3) break;
         }
         const auto* settled_disconnected = server.drivers().session(alpha_sid);
         require(settled_disconnected && settled_disconnected->open_turn == 0 &&
                     settled_disconnected->next_turn == 2 &&
-                    settled_disconnected->transcript.size() == 3 &&
-                    settled_disconnected->transcript[0].text == kTurn1Prompt &&
-                    settled_disconnected->transcript[1].text == kPreToolText &&
-                    settled_disconnected->transcript[2].text == kPostToolText,
+                    nexus::app::test::spoken(settled_disconnected->transcript).size() == 3 &&
+                    nexus::app::test::spoken(settled_disconnected->transcript)[0].text == kTurn1Prompt &&
+                    nexus::app::test::spoken(settled_disconnected->transcript)[1].text == kPreToolText &&
+                    nexus::app::test::spoken(settled_disconnected->transcript)[2].text == kPostToolText,
                 "server completed ToolResult + post-tool text + Done while window was disconnected");
         require(sends == 1u, "disconnected server polling did not replay Turn 1");
 
@@ -131,10 +132,10 @@ void test_mid_tool_disconnect_reconnect_and_reopen(const char* repo_root) {
                         const auto* view = desktop.transcript(alpha_id);
                         return cs.look == sync::CursorLook::Grey &&
                                view && view->streaming_text().empty() &&
-                               view->committed_entries().size() == 3 &&
-                               view->committed_entries()[0].text == kTurn1Prompt &&
-                               view->committed_entries()[1].text == kPreToolText &&
-                               view->committed_entries()[2].text == kPostToolText;
+                               nexus::app::test::spoken(*view).size() == 3 &&
+                               nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                               nexus::app::test::spoken(*view)[1].text == kPreToolText &&
+                               nexus::app::test::spoken(*view)[2].text == kPostToolText;
                     }),
                     "reconnected window caught up all 3 settled entries (Grey) with zero duplicates");
             desktop.verify_render_clean();
@@ -151,9 +152,9 @@ void test_mid_tool_disconnect_reconnect_and_reopen(const char* repo_root) {
                         const auto* view = desktop.transcript(alpha_id);
                         return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                                view && view->streaming_text().empty() &&
-                               view->committed_entries().size() == 5 &&
-                               view->committed_entries()[3].text == kTurn2Prompt &&
-                               view->committed_entries()[4].text == kTurn2Answer;
+                               nexus::app::test::spoken(*view).size() == 5 &&
+                               nexus::app::test::spoken(*view)[3].text == kTurn2Prompt &&
+                               nexus::app::test::spoken(*view)[4].text == kTurn2Answer;
                     }),
                     "turn 2 settled cleanly (5 entries total)");
             desktop.verify_render_clean();
@@ -172,12 +173,12 @@ void test_mid_tool_disconnect_reconnect_and_reopen(const char* repo_root) {
         desktop.select(alpha);
 
         const auto* view = desktop.transcript(alpha_id);
-        require(view && view->streaming_text().empty() && view->committed_entries().size() == 5 &&
-                    view->committed_entries()[0].text == kTurn1Prompt &&
-                    view->committed_entries()[1].text == kPreToolText &&
-                    view->committed_entries()[2].text == kPostToolText &&
-                    view->committed_entries()[3].text == kTurn2Prompt &&
-                    view->committed_entries()[4].text == kTurn2Answer,
+        require(view && view->streaming_text().empty() && nexus::app::test::spoken(*view).size() == 5 &&
+                    nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                    nexus::app::test::spoken(*view)[1].text == kPreToolText &&
+                    nexus::app::test::spoken(*view)[2].text == kPostToolText &&
+                    nexus::app::test::spoken(*view)[3].text == kTurn2Prompt &&
+                    nexus::app::test::spoken(*view)[4].text == kTurn2Answer,
                 "reopened desktop window preserved all 5 entries verbatim");
         desktop.verify_render_clean();
         require(sends == 2u && host.spawned_specs().size() == 1u,
