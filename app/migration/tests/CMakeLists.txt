@@ -206,6 +206,8 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_board.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_timers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_dashboards.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_domain.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_domain.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_secrets.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.cpp

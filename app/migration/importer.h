@@ -465,7 +465,7 @@ struct ImportOptions {
     std::string from;  // the v1 server directory
     std::string to;    // the new v2 state directory: absent (its parent must exist) or an empty directory
     // Who holds the mas-bandwidth domain on v2, and the workspace's organisation: v2's rule for its repositories and machines
-    // (app/broker/policy.cpp holds_mas_domain), which v1 had not. Empty: the roster kind reads them off v1 (importer_roster.cpp).
+    // (app/broker/policy.cpp holds_mas_domain), which v1 had not. Empty: read off v1 (importer_domain.h).
     std::string mas_owner, workspace_org;
     std::string client_dir;  // v1's window directory (~/.nexus/client); empty: not given
     std::string home_dir;    // the home of the login v1 runs as; --to may be inside it; empty: not given
