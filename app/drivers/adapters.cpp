@@ -153,7 +153,7 @@ proto::MeterUpdate muse_meter(const JsonValue& params, proto::Usage& sum) {
     for (const auto& cached : {read, write}) {
         if (input && cached) *input -= std::min(*input, *cached);
     }
-    constexpr std::uint64_t kMost = (std::uint64_t{1} << 53) - 1;
+    static constexpr std::uint64_t kMost = (std::uint64_t{1} << 53) - 1;
     const auto add = [](std::optional<std::uint64_t>& to, const std::optional<std::uint64_t>& more) {
         if (more && *more <= kMost) to = std::min(kMost, to.value_or(0) + *more);
     };
