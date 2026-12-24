@@ -14,12 +14,19 @@
 
 namespace nexus::guards {
 
-/** One simple command's words, unquoted, and the text of its here-documents that the shell runs. */
+/** One simple command's words, unquoted, and the text of its here-documents and here-strings that a shell runs. */
 struct SimpleCommand {
     std::vector<std::string> words;
-    /** Lines in themselves: the command substitutions of a body whose delimiter has no quote, and the whole body when a
-     *  shell of the line reads its script from its input (`bash <<EOF`, `cat <<EOF | sh`). */
+    /** Lines in themselves, run by the line's own shell: the command substitutions of a here-document's body whose
+     *  delimiter has no quote. */
     std::vector<std::string> scripts;
+    /** The scripts this command, a shell with no other, reads from its input: a here-document's whole body or a
+     *  here-string, its own or that of the pipeline before it (`bash <<EOF`, `cat <<EOF | sh`). */
+    struct Fed {
+        std::string text;
+        bool expanded;  // by the line's own shell first: its variables are in it
+    };
+    std::vector<Fed> fed;
 };
 
 /**
@@ -55,11 +62,13 @@ size_t command_start(const std::vector<std::string>& words,
  */
 std::vector<size_t> command_starts(const std::vector<std::string>& words);
 
-/**
- * The lines a simple command runs that are text in its words: the script of `sh -c SCRIPT`, eval's words, and what
- * `env -S TEXT` splits into words. `at`: where its program starts.
- */
-std::vector<std::string> scripts_in_words(const std::vector<std::string>& words, size_t at);
+/** The line a program runs that is text in its words: the script of `sh -c SCRIPT`, and eval's words. `at`: where the
+ *  program starts. */
+std::optional<std::string> script_in_words(const std::vector<std::string>& words, size_t at);
+
+/** What the first `env -S TEXT` before word `upto` splits into words, with the words after it, as a line. A second one is
+ *  among those words. */
+std::optional<std::string> env_split_line(const std::vector<std::string>& words, size_t upto);
 
 /** The words as a line that reads back as them. */
 std::string quoted_line(const std::vector<std::string>& words, size_t from);
@@ -81,8 +90,22 @@ std::string basename_posix(std::string_view p);
  * refuses it whole. v1 has the same end: past its stack, JavaScript threw and the call was refused ("could not check").
  */
 inline constexpr int kMaxNestingDepth = 64;
-/** And how many lines inside a line, in all: past it the line is refused as one nested too deep. */
-inline constexpr int kMaxNestedLines = 2000;
+/**
+ * How much text inside a line's text a guard reads in all, each line counted whole at every level it is in. The judge
+ * runs in the server every AI shares: past either bound the line is refused as one nested too deep. v1 has no such bound;
+ * its guard ran in the AI's own driver.
+ */
+struct Nesting {
+    static constexpr int kMaxLines = 2000;
+    static constexpr size_t kMaxBytes = 8u * 1024u * 1024u;
+    int lines = 0;
+    size_t bytes = 0;
+    bool take(size_t size) {
+        ++lines;
+        bytes += size;
+        return lines <= kMaxLines && bytes <= kMaxBytes;
+    }
+};
 
 /**
  * Whether `option` of the prefix command `prefix` (sudo, env, nice, xargs, ...) takes the next word as its value, so

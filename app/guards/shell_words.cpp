@@ -164,11 +164,20 @@ std::vector<std::string> substitutions_in(std::string_view text) {
             out.emplace_back(text.substr(i + 1, j - i - 1));
             i = j;
         } else if (text[i] == '$' && i + 1 < text.size() && text[i + 1] == '(') {
-            // To the parenthesis that closes it, by count: one inside quotes makes it end later or earlier, and the text
-            // after it is still looked at.
+            // To the parenthesis that closes it, those in quotes not counted; with none, to the end.
             size_t depth = 1;
             size_t j = i + 2;
-            for (; j < text.size() && depth > 0; ++j) depth += text[j] == '(' ? 1 : text[j] == ')' ? -1 : 0;
+            for (; j < text.size() && depth > 0; ++j) {
+                if (text[j] == '\\') {
+                    ++j;
+                } else if (text[j] == '\'' || text[j] == '"') {
+                    const char q = text[j++];
+                    while (j < text.size() && text[j] != q) j += q == '"' && text[j] == '\\' ? 2 : 1;
+                } else {
+                    depth += text[j] == '(' ? 1 : text[j] == ')' ? -1 : 0;
+                }
+            }
+            j = std::min(j, text.size());
             out.emplace_back(text.substr(i + 2, j - i - 2 - (depth == 0 ? 1 : 0)));
             i = j - 1;
         }
@@ -176,36 +185,84 @@ std::vector<std::string> substitutions_in(std::string_view text) {
     return out;
 }
 
+/** Whether a word is a redirection (`>`, `2>>f`, `<f`, `>|`, `{fd}>f`); `alone`: its target is the next word. */
+bool is_redirection(const std::string& w, bool& alone) {
+    size_t i = 0;
+    if (i < w.size() && w[i] == '{') {
+        i = w.find('}');
+        if (i == std::string::npos) return false;
+        ++i;
+    } else {
+        while (i < w.size() && w[i] >= '0' && w[i] <= '9') ++i;
+    }
+    if (i >= w.size() || (w[i] != '<' && w[i] != '>')) return false;
+    while (i < w.size() && (w[i] == '<' || w[i] == '>' || w[i] == '|')) ++i;
+    alone = i == w.size();
+    return true;
+}
+
 /** Where the script of a shell's `-c` is in its words from `at` (the shell's name), or npos; `reads_input`: it has none and
- *  no file to run, so it runs what comes on its input. */
+ *  no file to run, so it runs what comes on its input (`. /dev/stdin` too). */
 size_t shell_script(const std::vector<std::string>& words, size_t at, bool& reads_input) {
     reads_input = false;
-    static const char* const kShells[] = {"sh", "bash", "zsh", "dash", "ksh"};
+    static const char* const kShells[] = {"sh", "bash", "zsh", "dash", "ksh", ".", "source"};
     if (at >= words.size()) return std::string::npos;
     const std::string name = basename_posix(words[at]);
     if (std::none_of(std::begin(kShells), std::end(kShells), [&](const char* s) { return name == s; }))
         return std::string::npos;
-    // -c alone or in a cluster (`bash -lc`, `zsh -ec`), and -s, which reads the input whatever follows.
-    size_t c = std::string::npos;
-    size_t k = at + 1;
-    for (; k < words.size() && !words[k].empty() && (words[k][0] == '-' || words[k][0] == '+'); ++k) {
-        const std::string& w = words[k];
-        if (w == "--" || w == "-") {
-            ++k;
-            break;
+    const bool sourced = name == "." || name == "source";
+    // The first operand from `k`, past the options, their values and the redirections.
+    bool input_asked = false;
+    bool only_told = false;  // --version, --help: it runs nothing
+    const auto operand = [&](size_t k) {
+        for (bool options = true; k < words.size(); ++k) {
+            const std::string& w = words[k];
+            bool alone = false;
+            if (is_redirection(w, alone)) {
+                if (alone) ++k;
+                continue;
+            }
+            if (!options || w.empty() || (w[0] != '-' && w[0] != '+')) break;
+            if (w == "--" || w == "-") {
+                options = false;
+                continue;
+            }
+            only_told = only_told || w == "--version" || w == "--help";
+            const bool letters = w.size() > 1 && w[1] != '-';
+            if (letters && w[0] == '-' && w.find('s') != std::string::npos) input_asked = true;
+            // -o NAME, +o NAME, -eo NAME, -O NAME, --rcfile FILE, --init-file FILE, --emulate MODE
+            if ((letters && (w.back() == 'o' || w.back() == 'O')) || w == "--rcfile" || w == "--init-file" || w == "--emulate") ++k;
         }
-        const bool letters = w.size() > 1 && w[1] != '-';
-        if (letters && w[0] == '-' && w.find('c') != std::string::npos) c = k;
-        if (letters && w[0] == '-' && w.find('s') != std::string::npos) reads_input = true;
-        if (letters && w.back() == 'o') ++k;  // -o NAME, +o NAME, -eo NAME
-        if (w == "--rcfile" || w == "--init-file") ++k;
+        return k;
+    };
+    if (!sourced) {
+        // -c alone or in a cluster (`bash -lc`, `zsh -ec`), wherever it stands. The script is the first operand after it.
+        for (size_t k = at + 1; k < words.size(); ++k) {
+            const std::string& w = words[k];
+            if (w.size() < 2 || w[0] != '-' || w[1] == '-' || w.find('c') == std::string::npos) continue;
+            const size_t script = operand(k + 1);
+            return script < words.size() ? script : std::string::npos;
+        }
     }
-    if (c != std::string::npos) {
-        reads_input = false;
-        return k < words.size() ? k : std::string::npos;
-    }
-    if (k >= words.size() || words[k] == "/dev/stdin" || words[k] == "/dev/fd/0") reads_input = true;
+    const size_t file = operand(at + 1);
+    const bool names_input = file < words.size() && (words[file] == "/dev/stdin" || words[file] == "/dev/fd/0");
+    reads_input = !only_told && (names_input || (!sourced && (input_asked || file >= words.size())));
     return std::string::npos;
+}
+
+/** Whether a simple command is, wherever its program may start, a shell that runs its input. */
+bool runs_its_input(const std::vector<std::string>& words) {
+    for (const size_t at : command_starts(words)) {
+        bool reads_input = false;
+        (void)shell_script(words, at, reads_input);
+        if (!reads_input) continue;
+        // `command -v bash` looks it up.
+        bool looked_up = false;
+        for (size_t i = 0; i + 1 < at; ++i)
+            looked_up = looked_up || (words[i] == "command" && (words[i + 1] == "-v" || words[i + 1] == "-V"));
+        if (!looked_up) return true;
+    }
+    return false;
 }
 
 }  // namespace
@@ -225,6 +282,7 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
     struct Body {
         std::string text;
         bool quoted;
+        bool string;  // a here-string: its substitutions are read in the words already
         size_t command;
     };
     std::vector<Body> bodies;
@@ -236,6 +294,15 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
     // A comment runs to the end of its line. Its words are still read as commands (an interactive zsh, `zsh -i -c`,
     // starts with comments off, and a backquote may close past a #), but a << in it starts no here-document.
     bool in_comment = false;
+    // Of each command: the line it is on and how many pipes are before it, to know which reads another's output.
+    struct Place {
+        size_t line;
+        size_t pipes;
+    };
+    std::vector<Place> places;
+    size_t line_no = 0;
+    size_t pipes = 0;
+    std::optional<size_t> here_string;  // where in the command's words the text of a <<< is
     auto flush = [&]() {
         if (in_word) words.push_back(word);
         word.clear();
@@ -243,23 +310,39 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
     };
     auto end = [&]() {
         flush();
-        if (!words.empty()) out.push_back(SimpleCommand{words, {}});
+        if (here_string.has_value()) {
+            if (*here_string < words.size()) {
+                bodies.push_back(Body{words[*here_string], false, true, out.size()});
+                words.erase(words.begin() + static_cast<std::ptrdiff_t>(*here_string));
+            }
+            here_string.reset();
+        }
+        if (!words.empty()) {
+            out.push_back(SimpleCommand{words, {}, {}});
+            places.push_back(Place{line_no, pipes});
+        }
         words.clear();
     };
     for (size_t i = 0; i < line.size(); ++i) {
         const char c = line[i];
-        if (c == '\n') in_comment = false;
+        if (c == '\n') {
+            // What a comment opened is no more open than the comment.
+            if (in_comment) arith_brackets = arith_parens = 0;
+            in_comment = false;
+        }
         if (c == '\n' && !heredocs.empty()) {
             end();
             size_t from = i;
             for (const HereDoc& d : heredocs) {
                 size_t body_end = line.size();
                 const size_t past = from < line.size() ? heredoc_close(line, from, d.delim, body_end) : std::string_view::npos;
-                if (from + 1 < body_end) bodies.push_back(Body{std::string(line.substr(from + 1, body_end - from - 1)), d.quoted, d.command});
+                if (from + 1 < body_end) bodies.push_back(Body{std::string(line.substr(from + 1, body_end - from - 1)), d.quoted, false, d.command});
                 from = past == std::string_view::npos ? line.size() : past - 1;
             }
             i = from;
             heredocs.clear();
+            ++line_no;
+            pipes = 0;
             continue;
         }
         if (c == '\\' && i + 1 < line.size() && line[i + 1] == '\n') {
@@ -330,6 +413,7 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
         } else if (c == '<' && i + 2 < line.size() && line[i + 1] == '<' && line[i + 2] == '<') {
             // A here-string, <<<: its word is the text, and no here-document starts.
             flush();
+            here_string = words.size();
             i += 2;
         } else if (c == '<' && i + 1 < line.size() && line[i + 1] == '<' && arith_parens == 0 && arith_brackets == 0 && !in_comment) {
             flush();
@@ -354,6 +438,13 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
                 --arith_parens;
             }
             end();
+            if (c == '\n') {
+                ++line_no;
+                pipes = 0;
+            } else if (c == '|') {
+                if (i + 1 < line.size() && line[i + 1] == '|') ++i;  // ||
+                else ++pipes;
+            }
         } else if (c == ' ' || c == '\t') {
             flush();
         } else {
@@ -362,23 +453,21 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
         }
     }
     end();
-    // What of the bodies the shell runs. Which command of a pipeline reads which input is not worked out: one shell of the
-    // line that runs its input makes every body a script.
-    const bool fed_shell = !bodies.empty() && std::any_of(out.begin(), out.end(), [](const SimpleCommand& s) {
-        for (const size_t at : command_starts(s.words)) {
-            bool reads_input = false;
-            (void)shell_script(s.words, at, reads_input);
-            if (reads_input) return true;
-        }
-        return false;
-    });
+    // What of the bodies a shell runs: the substitutions of one with no quote in its delimiter, and the whole of one that
+    // is the input of a shell with no other script, its own or, through a pipe on the same line, one after it.
     for (Body& b : bodies) {
-        while (out.size() <= b.command) out.push_back(SimpleCommand{});
-        auto& scripts = out[b.command].scripts;
-        if (!b.quoted) {
-            for (auto& s : substitutions_in(b.text)) scripts.push_back(std::move(s));
+        while (out.size() <= b.command) {
+            out.push_back(SimpleCommand{});
+            places.push_back(Place{line_no, pipes});
         }
-        if (fed_shell) scripts.push_back(std::move(b.text));
+        if (!b.quoted && !b.string) {
+            for (auto& s : substitutions_in(b.text)) out[b.command].scripts.push_back(std::move(s));
+        }
+        for (size_t k = b.command; k < out.size() && places[k].line == places[b.command].line; ++k) {
+            if ((k != b.command && places[k].pipes == places[b.command].pipes) || !runs_its_input(out[k].words)) continue;
+            out[k].fed.push_back(SimpleCommand::Fed{std::move(b.text), !b.quoted});
+            break;
+        }
     }
     return out;
 }
@@ -646,17 +735,20 @@ std::string quoted_line(const std::vector<std::string>& words, size_t from) {
     return out;
 }
 
-std::vector<std::string> scripts_in_words(const std::vector<std::string>& words, size_t at) {
-    std::vector<std::string> out;
+std::optional<std::string> script_in_words(const std::vector<std::string>& words, size_t at) {
     bool reads_input = false;
-    if (const size_t script = shell_script(words, at, reads_input); script != std::string::npos) out.push_back(words[script]);
-    if (at < words.size() && basename_posix(words[at]) == "eval") {
-        std::string joined;
-        for (size_t i = at + 1; i < words.size(); ++i) joined += (joined.empty() ? "" : " ") + words[i];
-        out.push_back(joined);
+    if (const size_t script = shell_script(words, at, reads_input); script != std::string::npos) return words[script];
+    if (at >= words.size() || basename_posix(words[at]) != "eval") return std::nullopt;
+    std::string joined;
+    for (size_t i = at + 1; i < words.size(); ++i) {
+        if (i == at + 1 && words[i] == "--") continue;
+        joined += (joined.empty() ? "" : " ") + words[i];
     }
-    // env -S TEXT, --split-string=TEXT, and in a cluster: TEXT split into words, before those that follow.
-    for (size_t e = 0; e < std::min(at, words.size()); ++e) {
+    return joined;
+}
+
+std::optional<std::string> env_split_line(const std::vector<std::string>& words, size_t upto) {
+    for (size_t e = 0; e < std::min(upto, words.size()); ++e) {
         if (basename_posix(words[e]) != "env") continue;
         for (size_t i = e + 1; i < words.size() && !words[i].empty() && words[i][0] == '-'; ++i) {
             const std::string& w = words[i];
@@ -674,11 +766,10 @@ std::vector<std::string> scripts_in_words(const std::vector<std::string>& words,
                 continue;
             }
             const std::string after = quoted_line(words, rest);
-            out.push_back("env " + text + (after.empty() ? "" : " " + after));
-            break;
+            return "env " + text + (after.empty() ? "" : " " + after);
         }
     }
-    return out;
+    return std::nullopt;
 }
 
 RealPath spelled_realpath() {

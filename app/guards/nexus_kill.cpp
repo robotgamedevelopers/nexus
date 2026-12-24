@@ -310,39 +310,45 @@ std::optional<Selects> selects_of(const Words& rest) {
  * unquoted $( is split by the tokenizer already). So a kill fed by a pgrep in
  * backquotes, or in a quoted "$(pgrep -f p)", is judged as the kill it is.
  */
-void commands_of(const std::string& text, int depth, int max_depth, bool comments, int& lines, bool& too_deep,
+void commands_of(const std::string& text, int depth, int max_depth, bool comments, Nesting& nesting, bool& too_deep,
                  std::vector<SimpleCommand>& out) {
-    if (too_deep || ++lines > kMaxNestedLines) {
+    if (too_deep || !nesting.take(text.size())) {
         too_deep = true;
         return;
     }
+    // A line inside it. Past the bound, one still to read is refused whole.
+    const auto inner = [&](const std::string& line) {
+        if (depth >= max_depth) too_deep = true;
+        else if (!too_deep) commands_of(line, depth + 1, max_depth, comments, nesting, too_deep, out);
+    };
     for (auto& s : simple_commands(text, comments)) {
-        // The lines inside it: a here-document's, `sh -c`'s, eval's and `env -S`'s, and its substitutions.
-        std::vector<std::string> inner = s.scripts;
-        for (const size_t at : command_starts(s.words)) {
-            for (auto& script : scripts_in_words(s.words, at)) inner.push_back(std::move(script));
-            // Each place its program may start is a command of its own.
-            if (at != command_start(s.words)) out.push_back(SimpleCommand{Words(s.words.begin() + static_cast<std::ptrdiff_t>(at), s.words.end()), {}});
+        // A here-document's lines, `sh -c`'s, eval's and `env -S`'s, and its substitutions.
+        for (const auto& script : s.scripts) inner(script);
+        for (const auto& fed : s.fed) inner(fed.text);
+        const std::vector<size_t> starts = command_starts(s.words);
+        for (size_t k = 0; k < starts.size() && !too_deep; ++k) {
+            if (const auto script = script_in_words(s.words, starts[k])) inner(*script);
+            // Each other place its program may start is a command of its own.
+            if (k > 0) inner(quoted_line(s.words, starts[k]));
         }
-        out.push_back(s);
+        if (const auto split = env_split_line(s.words, *std::max_element(starts.begin(), starts.end()))) inner(*split);
         std::string joined;
         for (const auto& w : s.words) joined += (joined.empty() ? "" : " ") + w;
         for (size_t b = joined.find('`'); b != std::string::npos;) {
             const size_t e = joined.find('`', b + 1);
             if (e == std::string::npos) break;
-            inner.push_back(joined.substr(b + 1, e - b - 1));
+            inner(joined.substr(b + 1, e - b - 1));
             b = joined.find('`', e + 1);
         }
         for (const auto& w : s.words) {
             const size_t open = w.find("$(");
             const size_t close = w.rfind(')');
             if (open != std::string::npos && close != std::string::npos && close >= open + 2) {
-                inner.push_back(w.substr(open + 2, close - open - 2));
+                inner(w.substr(open + 2, close - open - 2));
             }
         }
-        // Past the bound, a line still to read is refused whole.
-        if (depth >= max_depth && !inner.empty()) too_deep = true;
-        for (const auto& line : inner) commands_of(line, depth + 1, max_depth, comments, lines, too_deep, out);
+        if (too_deep) return;
+        out.push_back(std::move(s));
     }
 }
 
@@ -395,10 +401,10 @@ std::optional<KillRefusal> nexus_kill_refusal(const std::string& command,
     bool too_deep = false;
     // The commands of the line with its comments' words read and with them dropped: a kill either reading finds is
     // judged (the ssh guard judges both readings too).
-    int lines = 0;
-    commands_of(command, 0, max_depth, true, lines, too_deep, simple);
-    lines = 0;
-    commands_of(command, 0, max_depth, false, lines, too_deep, simple);
+    for (const bool comments : {true, false}) {
+        Nesting nesting;
+        commands_of(command, 0, max_depth, comments, nesting, too_deep, simple);
+    }
     if (too_deep) return KillRefusal{{command}, {}, true};
     // A kill fed by pgrep (`kill $(pgrep -f p)`, `pgrep -f p | xargs kill`): the pgrep selects what the kill ends. A
     // kill with a substitution or under xargs is fed whatever pids it also names.
