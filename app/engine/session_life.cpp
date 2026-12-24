@@ -130,7 +130,7 @@ bool UnifiedServerEngine::account_linked(const std::string& ai, const std::strin
 std::string UnifiedServerEngine::state_path(const std::string& below) const {
     std::error_code error;
     const auto root = std::filesystem::absolute(cfg_.state_dir, error);
-    return (error ? std::filesystem::path(cfg_.state_dir) : root).append(below).string();
+    return ((error ? std::filesystem::path(cfg_.state_dir) : root) / below).string();
 }
 
 std::optional<drivers::SessionSnapshot::NextAccount> UnifiedServerEngine::account_launch(const std::string& ai,
