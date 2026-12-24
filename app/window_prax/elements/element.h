@@ -313,6 +313,8 @@ public:
         (void)e;
         return false;
     }
+    // Whether a key that keyboard() took types nothing: its text goes nowhere, even once the key took this element away.
+    virtual bool keeps_text() const { return false; }
     // Whether an animation of this element is running.
     virtual bool wants_frame(double now_s) const {
         (void)now_s;

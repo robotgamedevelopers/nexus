@@ -77,6 +77,10 @@ public:
     // that had them has them again when they come back.
     virtual void keys_go_to(KeyHolder holder) { (void)holder; }
 
+    // Whether the key focused_input took last types nothing: the text that follows it is dropped, whatever has the
+    // keyboard by then (Space on a button whose press puts the keyboard back in the prompt).
+    virtual bool keeps_text() const { return false; }
+
     // Whether the window holds a press (not one that began on the hand-drawn page).
     virtual bool holds_press() const = 0;
 

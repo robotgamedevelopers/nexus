@@ -48,17 +48,16 @@ public:
         if (prKitActivated(f.kit, node)) f.emit("{\"kind\":\"pressed\",\"key\":" + jl::json_escape(given_key()) + "}");
     }
 
-    // Enter and Space press it; every other key goes on, whatever was clicked last.
+    // Enter and Space press it, with no modifier (Prax's own rule, ui.cpp routeKey); every other key goes on, whatever
+    // was clicked last, as v1.0.80's goes to the prompt.
     bool keyboard(const Frame& f, const PrAppEvent& e) const override {
         if (!f.has_keyboard(node_)) return false;
-        // The text a key types comes after it, as an input of its own: the space that pressed the button types nothing.
-        if (e.kind == PrAppEventKind_Text) {
-            const std::string_view typed(e.input.text.data, e.input.text.size);
-            return typed == " " || typed == "\r" || typed == "\n";
-        }
-        return (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) &&
+        constexpr PrAppModifierFlags kHeld = PrAppModifierFlag_Shift | PrAppModifierFlag_Control | PrAppModifierFlag_Alt |
+                                             PrAppModifierFlag_Super;
+        return (e.modifiers & kHeld) == 0 && (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) &&
                (e.keyboard.key == PrAppKey_Enter || e.keyboard.key == ' ');
     }
+    bool keeps_text() const override { return true; }
 
 private:
     struct Spec {
