@@ -82,6 +82,7 @@ app_window_tlc(app_window_tlc_composer_holdover AppComposer witnesses/WComposerH
 app_window_tlc(app_window_tlc_composer_keepheld AppComposer witnesses/WComposerKeepHeld.cfg invariant PROPERTY InOnePlace)
 app_window_tlc(app_window_tlc_composer_droprefused AppComposer witnesses/WComposerDropRefused.cfg invariant PROPERTY InOnePlace)
 app_window_tlc(app_window_tlc_composer_refusedfirst AppComposer witnesses/WComposerRefusedFirst.cfg invariant PROPERTY HeldInOrder)
+app_window_tlc(app_window_tlc_composer_returnedlast AppComposer witnesses/WComposerReturnedLast.cfg invariant PROPERTY HeldInOrder)
 app_window_tlc(app_window_tlc_composer_reopen AppComposer witnesses/WComposerReopenForgets.cfg invariant PROPERTY InOnePlace)
 app_window_tlc(app_window_tlc_composer_answer AppComposer witnesses/WComposerAnswerEnds.cfg invariant PROPERTY NeverOffScreen)
 foreach(seed 1 2 3)

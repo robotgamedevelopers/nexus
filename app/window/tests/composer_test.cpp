@@ -54,18 +54,31 @@ void what_comes_back_is_held_first() {
     DraftState d;
     d.held_text = "since";
     d.text = "typing";
-    composer::hold_again(d, "sent");
+    composer::hold_again(d, 4, "sent");
     CHECK(d.held_text == "sent\n\nsince" && d.text == "typing");
-    composer::hold_again(d, "");
+    composer::hold_again(d, 5, "");
     CHECK(d.held_text == "sent\n\nsince");
     // Two that come back stand in the order they were sent, ahead of what was held since, and after a release anew.
-    composer::hold_again(d, "sent after");
+    composer::hold_again(d, 8, "sent after");
     CHECK(d.held_text == "sent\n\nsent after\n\nsince");
     d.text.clear();
-    CHECK(composer::take(d) == "sent\n\nsent after\n\nsince" && d.held_returned == 0);
-    composer::hold_again(d, "a");
-    composer::hold_again(d, "b");
-    CHECK(d.held_text == "a\n\nb");
+    CHECK(composer::take(d) == "sent\n\nsent after\n\nsince" );
+    // They need not come back in that order: an upload can fail before the server refuses what was sent ahead of it.
+    d = DraftState{};
+    const auto image = [](const char* path) { return std::vector<QuotedImageRef>{{path, "", "", {1}, {}}}; };
+    d.held_text = "since";
+    d.quoted_images = image("since");
+    composer::hold_again(d, composer::pressed_after(2), "b", image("b"));
+    composer::hold_again(d, composer::pressed_after(2) + 4, "", image("d"));
+    composer::hold_again(d, composer::order_of_command(4), "c", image("c"));
+    composer::hold_again(d, composer::order_of_command(2), "a", image("a"));
+    CHECK(d.held_text == "a\n\nb\n\nc\n\nsince");
+    std::string images;
+    for (const auto& i : d.quoted_images) images += i.path + " ";
+    CHECK(images == "a b c d since ");
+    CHECK(composer::take_images(d).size() == 5);
+    composer::hold_again(d, composer::order_of_command(1), "z", image("z"));
+    CHECK(d.held_text == "z\n\na\n\nb\n\nc\n\nsince" && d.quoted_images.size() == 1);
 }
 
 void a_message_with_files_comes_back_as_it_was_written() {

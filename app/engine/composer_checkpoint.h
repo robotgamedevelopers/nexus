@@ -68,7 +68,7 @@ public:
             draft.text = reader.str();
             if (format == kFormatWithHeld) {
                 draft.held_text = reader.str();
-                draft.held_returned = static_cast<std::size_t>(std::min<std::uint64_t>(reader.u64(), draft.held_text.size()));
+                if (!window::read_returned(reader, draft)) return {Code::invalid, 0, "invalid composer held text"};
             }
             draft.caret = static_cast<std::size_t>(std::min<std::uint64_t>(reader.u64(), draft.text.size()));
             draft.selection_anchor = static_cast<std::size_t>(std::min<std::uint64_t>(reader.u64(), draft.text.size()));
@@ -129,7 +129,7 @@ private:
     [[nodiscard]] core::platform::Status write(const Snapshot& snapshot) {
         using core::platform::Code;
         const bool held = std::any_of(snapshot.drafts.begin(), snapshot.drafts.end(),
-                                      [](const auto& draft) { return !draft.second.held_text.empty(); });
+                                      [](const auto& draft) { return !draft.second.held_text.empty() || !draft.second.returned.empty(); });
         // The oldest format that holds it all, so that a window put back to an older build still reads it.
         const auto format = held ? kFormatWithHeld : snapshot.command_recovery.empty() ? kFormat : kFormatWithCommands;
         store::Writer writer;
@@ -142,7 +142,7 @@ private:
             writer.str(draft.text);
             if (held) {
                 writer.str(draft.held_text);
-                writer.u64(draft.held_returned);
+                window::write_returned(writer, draft);
             }
             writer.u64(draft.caret);
             writer.u64(draft.selection_anchor);

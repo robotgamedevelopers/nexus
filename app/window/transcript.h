@@ -120,10 +120,17 @@ struct QuotedImageRef {
     ImageHeader header;
 };
 
+// A message that was sent and came back to the prompt: how much of what is held there is its.
+struct ReturnedMessage {
+    std::uint64_t order = 0;     // when it was pressed, among the session's others (composer.h pressed_after)
+    std::uint64_t bytes = 0;     // of the held text, without the blank line after it
+    std::uint64_t images = 0;
+};
+
 struct DraftState {
     std::string text;
     std::string held_text{};   // held above the prompt until it is sent (composer.h), its lines one text
-    std::size_t held_returned = 0;   // how much of held_text, from its start, was sent and came back
+    std::vector<ReturnedMessage> returned{};   // the messages held_text and quoted_images begin with, in the order pressed
     std::size_t caret = 0;
     std::size_t selection_anchor = 0;
     std::vector<QuotedImageRef> quoted_images;

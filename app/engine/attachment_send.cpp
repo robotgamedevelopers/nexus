@@ -132,7 +132,8 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
     upload.text = upload.typed.empty() ? markers.substr(0, markers.size() - 1) : markers + upload.typed;
     if (!goal.empty()) upload.text = "/goal " + markers + goal;
     upload.shown = upload.text;
-    upload.images = std::exchange(draft.quoted_images, {});
+    upload.images = window::composer::take_images(draft);
+    upload.order = pressed_now();
     return upload;
 }
 
@@ -155,16 +156,21 @@ bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
 void UnifiedWindowEngine::take_back_upload(std::uint64_t sid, DraftUpload upload) {
     shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
     auto& draft = shell_.draft_for_session(sid);
-    window::composer::hold_again(draft, std::move(upload.typed));
-    window::composer::quote_again(draft, std::move(upload.images));
+    window::composer::hold_again(draft, upload.order, std::move(upload.typed), std::move(upload.images));
 }
 
 // What waited for an upload and was not sent is in the prompt again, when nothing was typed since; a goal, whose words
 // are the person's to the AI, is held if something was.
-void UnifiedWindowEngine::take_back_waiting(window::DraftState& draft, AfterUpload next) {
-    if (next.upload) window::composer::quote_again(draft, std::move(next.upload->images));
-    if (!draft.text.empty() && !goal_set_text(next.text).empty()) window::composer::hold_again(draft, std::move(next.text));
+void UnifiedWindowEngine::take_back_waiting(window::DraftState& draft, AfterUpload next) const {
+    const auto order = next.upload ? next.upload->order : pressed_now();
+    if (next.upload) window::composer::hold_again(draft, order, {}, std::move(next.upload->images));
+    if (!draft.text.empty() && !goal_set_text(next.text).empty()) window::composer::hold_again(draft, order, std::move(next.text));
     else window::composer::type_again(draft, std::move(next.text));
+}
+
+// The place of a message pressed now that no command carries yet.
+std::uint64_t UnifiedWindowEngine::pressed_now() const {
+    return window::composer::pressed_after(win_sync_ ? win_sync_->command_checkpoint_range().last_sequence : 0);
 }
 
 // The commands that waited for a session's files, once none are on their way, whether or not they landed (v1 pollUpload).

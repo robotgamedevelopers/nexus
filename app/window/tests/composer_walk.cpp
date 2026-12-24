@@ -47,7 +47,10 @@ std::string numbers(const std::string& text) {
 
 // How many of the held texts were sent and came back.
 long came_back(const DraftState& draft) {
-    const auto part = draft.held_text.substr(0, draft.held_returned);
+    std::size_t bytes = 0;
+    for (const auto& message : draft.returned)
+        if (message.bytes != 0) bytes += message.bytes + kHeldJoin.size();
+    const auto part = draft.held_text.substr(0, bytes);
     return std::count(part.begin(), part.end(), 't');
 }
 
@@ -66,6 +69,8 @@ int main(int argc, char** argv) {
     std::deque<std::uint64_t> commands;     // on the link, oldest first
     std::uint64_t written = 0, next_id = 0, taken = 0, applied = 0, shown = 0;
     bool fault_fired = false;
+    std::string upload;         // a message whose files are on their way, and when it was pressed
+    std::uint64_t upload_order = 0;
 
     std::ofstream out(argv[3], std::ios::binary | std::ios::trunc);
     out << "---- MODULE AppComposerTraceData ----\nEXTENDS Integers, Sequences\nTrace == <<\n";
@@ -78,10 +83,11 @@ int main(int argc, char** argv) {
             out << (first ? "" : ", ") << numbers(text);
             first = false;
         }
+        if (!upload.empty()) out << (first ? "" : ", ") << numbers(upload);
         out << ">>]";
     };
     while (records < steps) {
-        switch (rng() % 9) {
+        switch (rng() % 11) {
         case 0:
             if (!draft.text.empty()) break;
             draft.text = "t" + std::to_string(++written);
@@ -90,7 +96,26 @@ int main(int argc, char** argv) {
         case 1:
             if (composer::hold(draft)) record("hold");
             break;
+        case 9:
+            if (!upload.empty()) break;
+            upload = composer::take(draft);
+            upload_order = composer::pressed_after(next_id);
+            if (!upload.empty()) record("upload");
+            break;
+        case 10:
+            if (upload.empty()) break;
+            if (rng() % 2 == 0) {
+                sent.sent({++next_id, kSession, std::exchange(upload, {})});
+                pressed.press(next_id);
+                commands.push_back(next_id);
+                record("land");
+            } else {
+                composer::hold_again(draft, upload_order, std::exchange(upload, {}));
+                record("fail");
+            }
+            break;
         case 2: {
+            if (!upload.empty()) break;
             auto text = composer::take(draft);
             if (text.empty()) break;
             sent.sent({++next_id, kSession, std::move(text), std::nullopt, false});
@@ -144,6 +169,7 @@ int main(int argc, char** argv) {
         default: {
             if (rng() % 4 != 0) break;
             WindowHandoverState kept, read;
+            composer::hold_again(draft, upload_order, std::exchange(upload, {}));
             kept.session_drafts[kSession] = draft;
             const auto waiting = sent.unanswered();
             if (!decode_window_handover(encode_window_handover(kept), read).is_ok()) fail("the handover does not read back");
