@@ -637,7 +637,7 @@ void any_driver_started_after_the_refusal_proves_the_login() {
         r.add("s1", "ada", "acct-a");
         r.held("s1");
         std::string said;
-        REQUIRE(r.mgr->restart_driver("s1", true, 1300, &said).is_ok());
+        REQUIRE(r.mgr->restart_driver("s1", 1300, &said).is_ok());
         CHECK(!r.s("s1").sign_in_held && r.mgr->account_signed_out("acct-a"));
         const std::uint64_t turn = r.person("s1", "q-again", 1400);
         r.done("s1", turn, proto::Outcome::Ok, 1500);
@@ -1294,7 +1294,7 @@ void restart_waits_for_an_unanswered_check() {
     rpc_turn(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t) { return std::string(); }}});
     REQUIRE(r.s("v1").open_turn != 0);
     const std::int64_t old = r.pid("v1");
-    REQUIRE(r.mgr->restart_driver("v1", true, 45'500).is_ok());
+    REQUIRE(r.mgr->restart_driver("v1", 45'500).is_ok());
     r.poll("v1", 1004 + 46'000);
     CHECK(r.s("v1").open_turn == 0 && r.pid("v1") != old && r.s("v1").driver_alive);   // the restart's own new driver
     (void)r.person("v1", "after", 48'000);
