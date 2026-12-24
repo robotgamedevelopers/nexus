@@ -507,6 +507,7 @@ struct DriverContinuation {
         dst.last_steer_sent_cancel = src.last_steer_sent_cancel;
         dst.growing_continuing = src.growing_continuing;
         dst.pending_steers = src.pending_steers;
+        dst.peer_steers_sent = src.peer_steers_sent;
         dst.in_flight_steers = src.in_flight_steers;
         dst.delivered_steers = src.delivered_steers;
         dst.refused_steers = src.refused_steers;
@@ -1576,7 +1577,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.turn_redactor = make_turn_redactor();
     rt.snap.growing_continuing = false;
     rt.snap.pending_steers.clear();
-    rt.peer_steers_sent.clear();
+    rt.snap.peer_steers_sent.clear();
     rt.snap.in_flight_steers.clear();
     rt.snap.delivered_steers.clear();
     rt.snap.refused_steers.clear();
@@ -1927,7 +1928,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         }
         const std::uint64_t dispatched_id = ps.steer_id;
         const bool dispatched_person = ps.person;
-        if (!dispatched_person) rt.peer_steers_sent.push_back(ps);
+        if (!dispatched_person) rt.snap.peer_steers_sent.push_back(ps);
         rt.snap.pending_steers.pop_front();
         if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
@@ -2665,9 +2666,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (rt.discard_steers_for_turn == dn->turn) untaken.clear();
         for (auto uit = untaken.rbegin(); uit != untaken.rend(); ++uit) {
             // Another AI's message the harness never took goes back as that AI's, its entry already shown.
-            const auto sent = std::find_if(rt.peer_steers_sent.begin(), rt.peer_steers_sent.end(),
+            const auto sent = std::find_if(rt.snap.peer_steers_sent.begin(), rt.snap.peer_steers_sent.end(),
                                            [&](const auto& s) { return s.text == *uit; });
-            const bool peer = sent != rt.peer_steers_sent.end();
+            const bool peer = sent != rt.snap.peer_steers_sent.end();
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{
                 std::move(*uit), peer, false, peer ? shown_already(*sent) : std::nullopt});
         }
