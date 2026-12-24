@@ -3,7 +3,7 @@
 # the owner's login session on the Studio). A test file reaches it when it makes an AppKit application, window, focus,
 # activation or sound, or starts the window program as a live window (`--windowed --demo`); each such file must refuse
 # without NEXUS_TEST_DISPLAY=1 (refuseWithoutTestDisplay in C++ and Objective-C++, the variable itself elsewhere).
-# Reads the source tree only: every test file under tests/, whatever tree it belongs to. Two workflows run it. ci.yml's
+# Reads the source tree only: every test file under tests/, whatever tree it belongs to. Two jobs run it. ci.yml's
 # linux and macos jobs run it as window_unit_display_guard_scan, with tests/behaviour and tests/fixtures/v1-parity
 # removed first (.github/v1-alone.sh), on the pull requests ci.yml starts on. v2-unified.yml's Linux job runs it on
 # every pull request over the whole tree, those two directories included.

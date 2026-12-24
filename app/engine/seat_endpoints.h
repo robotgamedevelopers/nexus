@@ -60,6 +60,8 @@ public:
     // run until it reads: small answers and error lines go past the bounds, so this is what bounds them (a peer that
     // never reads, sending tiny requests, holds at most this plus one answer per connection beyond the budget).
     static constexpr std::size_t kAtBudgetDispatchStopBytes = 64u * 1024u;
+    // Seat accept ids live at and above this. An id in this range with no accept record is a child.
+    static constexpr std::uint64_t kSeatConnIdBase = 1ULL << 48;
     // Descriptors: the server raises its soft open-file limit to the hard one at start, keeps this many free (a
     // connection that would take one of them is closed at once), and after accept fails for want of descriptors
     // stops polling that listener for kAcceptPauseMs of loop time instead of spinning on it.

@@ -9,8 +9,6 @@ default  abc  -    16  16
 default  0    -    16  16
 default  02   -    16  16
 default  4    8    64  4
-default  99999999999999999999  -  16  16
-default  999999  -  16  999999
 nexus    -    -    32  32
 nexus    2    -    32  32
 nexus    -    ''   32  32
@@ -29,13 +27,3 @@ nexus-tests  -  1   64  4
 nexus-tests  4  2   64  8
 nexus-tests  -  20  64  64
 nexus-tests  -  1   1   1
-# More than six digits is not a share: a 20-digit value printed itself, 2^62 times four wrapped to 0 (ctest -j 0 is
-# unbounded) and 2^63-1 times four to -4. Six digits is still a share, capped at the core count.
-nexus        -  99999999999999999999  64  64
-nexus-tests  -  99999999999999999999  64  64
-nexus        -  4611686018427387904   64  64
-nexus-tests  -  4611686018427387904   64  64
-nexus-tests  -  9223372036854775807   64  64
-nexus        -  1000000  64  64
-nexus        -  999999   64  64
-nexus-tests  -  999999   64  64

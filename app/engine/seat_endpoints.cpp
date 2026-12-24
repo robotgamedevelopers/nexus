@@ -33,7 +33,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr std::uint64_t kSeatConnIdBase = 1ULL << 48;
 constexpr std::size_t kSocketLeafHeadroom = 32u;
 // Amortization threshold for O(N) offset buffer compaction; avoids per-line / per-chunk memmove.
 constexpr std::size_t kBufCompactThresholdBytes = 64u * 1024u;
@@ -647,7 +646,7 @@ drivers::Status SeatEndpointManager::acquire(const drivers::SessionConfig& cfg,
     rec.config_dir = ep_dir.string();
     rec.claude_config_path = claude_cfg.string();
     rec.virtual_conn_id = kSeatConnIdBase + (++next_conn_seq_);
-    rec.virtual_tag = engine_.open_async_connection(rec.virtual_conn_id);
+    rec.virtual_tag = engine_.open_async_connection(rec.virtual_conn_id, is_child);
     rec.streams = SeatStreams(stream_limits());
 
     auto fail_and_cleanup = [&](const std::string& why) -> drivers::Status {
@@ -1059,7 +1058,8 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
         EndpointRecord& ep = ep_entry.second;
         auto adopt = [&](int fd) {
             const std::uint64_t conn_id = kSeatConnIdBase + (++next_conn_seq_);
-            const AsyncConnectionTag tag = engine_.open_async_connection(conn_id);
+            // is_child is which endpoint socket accepted this connection, not the payload.
+            const AsyncConnectionTag tag = engine_.open_async_connection(conn_id, ep.is_child);
             ep.streams.add(conn_id, fd, tag.generation);
             ++progressed;
         };

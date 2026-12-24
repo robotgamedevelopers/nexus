@@ -2596,6 +2596,10 @@ void UnifiedServerEngine::close() {
         std::lock_guard<std::mutex> lock(driver_cred_mu_);
         driver_credentials_.clear();
     }
+    {
+        std::lock_guard<std::mutex> lock(async_conn_child_mu_);
+        async_conn_child_.clear();
+    }
     driver_proc_host_ = nullptr;
     bus_clock_ = nullptr;
     owned_clock_.reset();
@@ -3716,6 +3720,8 @@ Status UnifiedServerEngine::issue_seat_credential(const std::string& seat,
     }
     const std::string sid_str(session_id);
     std::lock_guard<std::mutex> lock(driver_cred_mu_);
+    // Replace only this seat, session, and child flag. A parent endpoint and a child
+    // endpoint for the same seat keep their own credentials.
     for (auto it = driver_credentials_.begin(); it != driver_credentials_.end();) {
         if (it->second.ai_name == seat && it->second.session_id == sid_str && it->second.is_child == is_child) {
             it = driver_credentials_.erase(it);
@@ -3886,18 +3892,40 @@ std::size_t UnifiedServerEngine::pending_batch_wait_count() const {
     return pending_batch_results_.size();
 }
 
-AsyncConnectionTag UnifiedServerEngine::open_async_connection(std::uint64_t connection_id) {
+AsyncConnectionTag UnifiedServerEngine::open_async_connection(std::uint64_t connection_id, bool child) {
     {
         std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
         async_conn_sessions_.erase(connection_id);
     }
     const auto jobs = shared_async_jobs();
-    return jobs ? jobs->open_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
+    const AsyncConnectionTag tag =
+        jobs ? jobs->open_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
+    std::lock_guard<std::mutex> lock(async_conn_child_mu_);
+    async_conn_child_[connection_id] = child;
+    return tag;
 }
 
 AsyncConnectionTag UnifiedServerEngine::ensure_async_connection(std::uint64_t connection_id) {
     const auto jobs = shared_async_jobs();
-    return jobs ? jobs->ensure_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
+    const bool already = jobs && jobs->active_generation(connection_id) != 0;
+    const AsyncConnectionTag tag =
+        jobs ? jobs->ensure_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
+    // A fresh id here is the owner window (L6 or SSP). Those calls run as the owner, and the
+    // owner is not an admin seat, so the secrets gates refuse there anyway. An id already
+    // accepted as a child keeps that flag.
+    if (!already) {
+        std::lock_guard<std::mutex> lock(async_conn_child_mu_);
+        async_conn_child_[connection_id] = false;
+    }
+    return tag;
+}
+
+bool UnifiedServerEngine::async_connection_is_child(std::uint64_t connection_id) const {
+    std::lock_guard<std::mutex> lock(async_conn_child_mu_);
+    const auto it = async_conn_child_.find(connection_id);
+    if (it != async_conn_child_.end()) return it->second;
+    // Fail closed: a seat-range id with no accept record is a child.
+    return connection_id >= SeatEndpointManager::kSeatConnIdBase;
 }
 
 bool UnifiedServerEngine::bind_async_connection_session(AsyncConnectionTag conn,
@@ -3918,6 +3946,8 @@ void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id
         async_conn_sessions_.erase(connection_id);
     }
     if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(connection_id);
+    std::lock_guard<std::mutex> lock(async_conn_child_mu_);
+    async_conn_child_.erase(connection_id);
 }
 
 void UnifiedServerEngine::stop_ai_async_jobs(std::string_view ai_name) {
@@ -4671,7 +4701,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         caller.workspace_org = roster_org_;
         caller.is_admin = seat_is_admin(caller_ai);
         caller.session_id = bound_session_id.empty() ? "0" : std::string(bound_session_id);
-        caller.is_child = bound_is_child;
+        // The seat that accepted this socket, or the credential that endpoint was provisioned with.
+        // The RPC JSON cannot set or clear the bit.
+        caller.is_child = bound_is_child || async_connection_is_child(conn.connection_id);
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
@@ -5950,7 +5982,8 @@ public:
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
-                (void)eng_.open_async_connection(ch.id);
+                // Runs as the owner. The owner is not an admin seat, so the secrets gates refuse here anyway.
+                (void)eng_.open_async_connection(ch.id, false);
             }
             return Status{};
         }
@@ -6665,6 +6698,7 @@ int run_ssp_server_loop(
                 if (st.readable_bytes > 0) {
                     // A line past the limit is answered there and passed over; the channel stays open (v1.0.80).
                     read_line_channel(session, cid, rx_lines, [&](std::string_view line) {
+                        // Runs as the owner. The owner is not an admin seat, so the secrets gates refuse here anyway.
                         const auto tag = engine.ensure_async_connection(cid);
                         std::string resp = engine.handle_rpc_async(
                             engine.transport_caller(), line, tag,
