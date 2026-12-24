@@ -4149,7 +4149,6 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     if (on_reply) {
         wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_ || !fail_stop().ok()) return;
-            late = attach_starlark_error(std::move(late), starlark_last_error());
             if (shared_redactor_ && !late.empty()) {
                 late = shared_redactor_->scrub(late);
             }
@@ -4975,7 +4974,8 @@ std::string UnifiedServerEngine::serve_after_script_reload(AsyncConnectionTag co
     }
     if (script_reloader_->request(conn, [this, serve, on_reply](const ScriptReloadAnswer&) {
             // Keeping the new bundle may just have failed the store: then nothing more runs (fail_stop).
-            if (fail_stop().ok()) on_reply(serve());
+            // The script error goes with the script call that waited for it, never on another tool's late answer.
+            if (fail_stop().ok()) on_reply(attach_starlark_error(serve(), starlark_last_error()));
         })) {
         return serve();
     }
@@ -5022,7 +5022,6 @@ std::string UnifiedServerEngine::handle_rpc_async(
     if (on_reply) {
         wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_ || !fail_stop().ok()) return;  // fail stop: a late answer is never sent
-            late = attach_starlark_error(std::move(late), starlark_last_error());
             if (shared_redactor_ && !late.empty()) {
                 late = shared_redactor_->scrub(late);
             }
