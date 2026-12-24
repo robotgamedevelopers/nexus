@@ -556,6 +556,7 @@ private:
         std::string muse_model;
         std::uint64_t muse_model_req = 0;
         std::uint64_t muse_model_since_ms = 0;
+        bool host_exited = false;  // the last host's end was its own, by a status or a signal
         // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
         // Not persisted: a server that ends meanwhile keeps the stop.
         struct PendingRestart {

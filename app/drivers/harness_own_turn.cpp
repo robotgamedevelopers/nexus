@@ -56,6 +56,7 @@ bool HarnessAdapter::take_call_answer(const JsonValue& doc) {
 }
 
 // Codex: the answer to turn/start names the turn that took the prompt, a new one or its own that ran (backends.py:1851-1857).
+// A refusal ends the wait as well: the turn ends with it (read_vendor_line).
 void HarnessAdapter::take_turn_start_answer(const JsonValue& doc, std::uint64_t active_turn) {
     if (harness_ != Harness::Codex || active_turn == 0 || p0_req_id_ == 0 || doc.get_u64("id") != p0_req_id_) return;
     codex_joining_ = false;

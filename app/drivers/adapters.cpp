@@ -3438,6 +3438,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     // The account checks (v1 backends.py:2252-2253, muse_account.py:444-457).
     if (account_check_answered(doc, active_turn, events_out)) return Status::ok();
 
+    take_turn_start_answer(doc, active_turn);
     if (error_obj && error_obj->is_object()) {
         const auto cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
         if (cause.rfind("The driver failed the turn: ", 0) == 0) {
@@ -3556,7 +3557,6 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         return Status::ok();
     }
 
-    take_turn_start_answer(doc, active_turn);
     if (result && result->is_object()) {
         if (const auto id = doc.get_u64("id")) {
             if (auto it = login_requests_.find(*id); it != login_requests_.end()) {

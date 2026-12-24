@@ -472,6 +472,18 @@ void codexs_own_turn_ends_before_the_prompt_is_taken() {
     CHECK(r.snap().open_turn == 0 && r.ai_text() == "OWN-ONE|THE-ANSWER|");
 }
 
+// The prompt is refused after the own turn that ran had ended: the turn ends with the refusal, at once.
+void a_prompt_refused_past_codexs_own_turn_ends_its_turn() {
+    Rig r(Harness::Codex);
+    hold(r);
+    r.begins("own");
+    const std::uint64_t turn = r.person("the person's prompt");
+    r.ends("own");
+    CHECK(r.snap().open_turn == turn);
+    r.refuse("turn/start", R"({"code":-32000,"message":"no"})");
+    CHECK(r.snap().open_turn == 0 && r.snap().last_turn_errored);
+}
+
 // Stopped by the person: a turn the harness begins itself is interrupted and shows nothing (v1 driver.ts stopOwn).
 void a_stopped_ais_own_turn_is_interrupted(Harness h) {
     Rig r(h);
@@ -523,6 +535,7 @@ int main() {
     RUN(muses_own_turn_begins_while_a_prompt_waits_for_its_model());
     RUN(a_prompt_joins_codexs_own_turn());
     RUN(codexs_own_turn_ends_before_the_prompt_is_taken());
+    RUN(a_prompt_refused_past_codexs_own_turn_ends_its_turn());
     std::printf("PASS own_turn_test\n");
     return 0;
 }

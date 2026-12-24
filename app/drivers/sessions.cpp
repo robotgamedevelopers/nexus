@@ -3280,8 +3280,11 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
         const std::uint64_t before = rt.snap.next_turn;
         const bool was_held = rt.snap.sign_in_held;
         // v1's signedIn clears held_ whatever set it: three failed starts are tried again (supervisor.cpp:961-971).
-        if (std::exchange(rt.snap.starts_held, false) && !rt.snap.credits.holds(now_ms)) rt.snap.driver_down = false;
-        rt.snap.failed_starts = 0;
+        if (std::exchange(rt.snap.starts_held, false)) {
+            if (!rt.snap.credits.holds(now_ms)) rt.snap.driver_down = false;
+            rt.snap.failed_starts = 0;
+            (void)persist_session(rt.snap);
+        }
         if (was_held) {
             (void)resume_after_sign_in(sid, now_ms);
         } else if (rt.snap.open_turn == 0) {
@@ -3883,6 +3886,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (!grace_spent) return Status::ok();
         }
         if (ex.exited) rt.snap.last_exit_status = ex.status;
+        rt.host_exited = !rt.upgrade_ending;
         // The driver is gone: its stderr's last lines are read and redacted to the end, for the cause (row 2.12).
         drain_stderr(rt, session_id, true);
         const std::string said = stderr_ends(rt);

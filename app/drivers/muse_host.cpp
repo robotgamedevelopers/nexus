@@ -110,7 +110,8 @@ Status DriverSessionManager::advance_muse_boot(Runtime& rt, const JsonValue& doc
 Status DriverSessionManager::settle_muse_boot(Runtime& rt, const JsonValue& open, std::uint64_t now_ms) {
     // Why the children of the last host have ended, where nexus saw it end (v1 Turn.host_ended; driver.py ENDED_EXITED).
     rt.muse_settle = MuseBoot(open, rt.snap.vendor_session_id, rt.snap.config.model,
-                              rt.snap.last_exit_status ? "its process had ended by itself" : "");
+                              rt.host_exited ? "its process had ended by itself" : "");
+    rt.host_exited = false;
     rt.muse_model = rt.snap.config.model;
     rt.codex_boot = Runtime::CodexBoot::Settle;
     return write_muse_boot_call(rt, rt.muse_settle.method(), now_ms);
