@@ -104,6 +104,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
     }
     std::string from, home, client;
     bool whole = false;
+    std::vector<std::string> definitions;
     struct Then {
         std::uint64_t size = 0;
         std::string sha256;
@@ -120,7 +121,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
         if (line.rfind("client\t", 0) == 0) client = line.substr(7);
         if (line == "stopped\t1") whole = true;
         // Who starts with no definition, and what is to be checked of it, is said again here: the last word before v2 runs.
-        if (line.rfind("notice\tidentities\t", 0) == 0) notices.push_back(line.substr(18));
+        if (line.rfind("notice\tidentities\t", 0) == 0) definitions.push_back(line.substr(18));
         if (line.rfind("read\t", 0) != 0) continue;
         const std::size_t size_at = line.find('\t', 5);
         const std::size_t sha_at = size_at == std::string::npos ? size_at : line.find('\t', size_at + 1);
@@ -139,6 +140,18 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
         // whole line).
         auto& seen = read[rel];
         if (seen.sha256.empty() || size > seen.size) seen = {size, sha, stamp};
+    }
+    {
+        const std::string file = opts.to + "/nexus-config/identities.json";
+        struct stat put {};
+        const bool there = ::lstat(file.c_str(), &put) == 0;
+        for (std::string& line : definitions) {
+            if (there && line.rfind(kNoDefinition, 0) == 0) {
+                line = file + " was put there after the import, which found none in v1: check that v2 reads it, and that the "
+                       "registry it names answers for every AI";
+            }
+            notices.push_back(std::move(line));
+        }
     }
     if (!whole) {
         return Status::Refused("release: this import was made while v1 ran (or could not be confirmed stopped), so it carries "
@@ -165,7 +178,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
                                "name the v1 directory that was imported");
     }
     for (const char* rel : {"store/snapshot", "store/log", "notes/notes", "config", "nexus-config/accounts.json",
-                            "nexus-config/ais.json", "nexus-config/friends.json",
+                            "nexus-config/ais.json", "nexus-config/friends.json", "drivers",
                             "nexus-config/credentials.json"}) {
         read[rel];  // not read: must not be there
     }
@@ -187,7 +200,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
                 !st.ok() && st.code != StatusCode::Refused) {
                 return st;
             }
-            same = exists && sha256_hex_str(bytes) == then.sha256;
+            same = then.sha256 == kV1Absent ? !exists : exists && sha256_hex_str(bytes) == then.sha256;
         } else
         if (!path.empty() && path.back() == '/') {
             std::vector<V1DirEntry> now;

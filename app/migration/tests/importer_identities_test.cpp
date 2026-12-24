@@ -5,11 +5,14 @@
 //               other of the profile; the import and the release say what is to be checked, and for whom
 //   none        no profile, no file in it, a line that is not the launcher's, a profile that is a link: every AI of the roster
 //               is named first, by the import and the release, as starting with no definition
-//   some        an AI whose harness starts by no profile is named alone
+//   some        an AI whose harness starts by no profile is named alone; one v2 runs on another harness than v1 is named
+//   two_harnesses  each harness an AI has an account of counts, not its first alone
 //   refused     a file v2's reader refuses, two that differ, one that is a link or too long: nothing is written
-//   since       a file changed after the import refuses the release
+//   since       a file changed, removed, made or named after the import refuses the release; one put in v2 is not called missing
+//   changed_meanwhile  a file changed while the import reads is read again
 #include "../importer.h"
 #include "../importer_gate.h"
+#include "../v1_parsers.h"
 #include "importer_v1_fixture.h"
 
 #include "../../drivers/registry_definition.h"
@@ -19,7 +22,9 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <stdlib.h>
@@ -136,6 +141,16 @@ void none() {
         {"a later line that names none", [](Run& r) {
              std::ofstream(r.v1 + "/drivers", std::ios::app) << "driver claude /made/up/node /made/up/main.js\n";
          }},
+        {"a line in a form not known", [](Run& r) {
+             std::string line = fixture_ai_driver("claude", r.profile);
+             line.replace(line.find("/made/up/venv/bin/python"), 24, "/usr/bin/env python3");
+             fixture_put(r.v1 + "/drivers", line);
+         }},
+        {"a profile that is a link, by its slash", [](Run& r) {
+             fs::rename(r.profile, r.path + "/elsewhere");
+             fs::create_symlink(r.path + "/elsewhere", r.profile);
+             fixture_put(r.v1 + "/drivers", fixture_ai_driver("claude", r.profile + "/"));
+         }},
         {"a profile that is a link", [](Run& r) {
              fs::rename(r.profile, r.path + "/elsewhere");
              fs::create_symlink(r.path + "/elsewhere", r.profile);
@@ -160,14 +175,60 @@ void none() {
 
 void some() {
     Run r;
-    // birch runs codex by v1's `ai` line, whose driver starts by no profile; wrappers before the launcher do not hide it
+    // birch runs codex by v1's `ai` line, whose driver starts by no profile, and has an account of claude, by which v2 runs
+    // her; wrappers before the launcher do not hide it
     std::string line = fixture_ai_driver("claude", r.profile);
     line.insert(line.find(" /made"), " /made/up/with-github /made/up/with-guard");
     fixture_put(r.v1 + "/drivers", line + "driver codex /made/up/python -m nexus_rpc.driver codex\nai birch codex\n");
     const Status st = r.import();
     const auto said = r.said();
-    check(st.ok() && r.count() == 1 && said.size() == 2 && starts(said[0], "NO DEFINITION in v1 for birch: "),
-          "the one without is named: " + (said.empty() ? st.message : said[0]));
+    check(st.ok() && r.count() == 1 && said.size() == 3 && starts(said[0], "NO DEFINITION in v1 for birch on codex: ") &&
+              said[1].find("birch (codex in v1, claude in v2)") != std::string::npos &&
+              said[2].find("alder (claude), birch (claude)") != std::string::npos,
+          "the one without is named, and that v2 runs her on another harness: " + (said.empty() ? st.message : said[0]));
+}
+
+// birch has two accounts, claude's first: v1 runs a conversation of hers on each, by each harness's own line.
+void two_harnesses() {
+    const auto linked = [](Run& r) {
+        std::string accounts = fixture_accounts(), ais = fixture_ais();
+        accounts.insert(accounts.rfind("]"), ",{\"name\":\"acct-south\",\"provider\":\"codex\",\"billing\":\"subscription\"}");
+        const std::string one = "\"accounts\":[\"acct-north\"]";
+        ais.replace(ais.rfind(one), one.size(), "\"accounts\":[\"acct-north\",\"acct-south\"],\"default\":\"acct-north\"");
+        fixture_put(r.v1 + "/nexus-config/accounts.json", accounts);
+        fixture_put(r.v1 + "/nexus-config/ais.json", ais);
+    };
+    const std::string bare = "driver codex /made/up/python -m nexus_rpc.driver codex\n";
+    {
+        Run r;
+        linked(r);
+        std::ofstream(r.v1 + "/drivers", std::ios::app) << bare;
+        const Status st = r.import();
+        const auto said = r.said();
+        check(st.ok() && r.count() == 1 && said.size() == 2 && starts(said[0], "NO DEFINITION in v1 for birch on codex: "),
+              "her other harness, which names none, is named: " + (said.empty() ? st.message : said[0]));
+    }
+    {
+        Run r;
+        linked(r);
+        fixture_put(r.v1 + "/drivers", "driver claude /made/up/node /made/up/main.js\n" + fixture_ai_driver("codex", r.profile));
+        const Status st = r.import();
+        const auto said = r.said();
+        check(st.ok() && r.count() == 1 && r.file() == kFixtureIdentities && said.size() == 2 &&
+                  starts(said[0], "NO DEFINITION in v1 for alder on claude, birch on claude: "),
+              "a profile only her other harness names is carried: " + (said.empty() ? st.message : said[0]));
+    }
+    for (const bool same : {true, false}) {
+        Run r;
+        linked(r);
+        fixture_put(r.path + "/second/identities.json", same ? kFixtureIdentities : "{\"nova_config\":[\"/made/up/other\"]}\n");
+        // by the name the launcher had before
+        std::string line = fixture_ai_driver("codex", r.path + "/second");
+        line.replace(line.find("ai-driver"), 9, "friend-driver");
+        std::ofstream(r.v1 + "/drivers", std::ios::app) << line;
+        const Status st = r.import();
+        check(st.ok() == same, std::string(same ? "two profiles that say the same are one" : "two that differ are refused") + ": " + st.message);
+    }
 }
 
 void refused() {
@@ -196,13 +257,67 @@ void refused() {
 }
 
 void since() {
+    const std::vector<std::tuple<std::string, std::function<void(Run&)>, std::function<void(Run&)>>> cases{
+        {"changed", [](Run&) {}, [](Run& r) { fixture_put(r.profile + "/identities.json", "{\"nova_config\":[\"/made/up/later\"]}\n"); }},
+        {"removed", [](Run&) {}, [](Run& r) { fs::remove(r.profile + "/identities.json"); }},
+        {"removed with its directory", [](Run&) {}, [](Run& r) { fs::remove_all(r.profile); }},
+        {"made", [](Run& r) { fs::remove(r.profile + "/identities.json"); },
+         [](Run& r) { fixture_put(r.profile + "/identities.json", kFixtureIdentities); }},
+        {"made with its directory", [](Run& r) { fs::remove_all(r.profile); },
+         [](Run& r) { fixture_put(r.profile + "/identities.json", kFixtureIdentities); }},
+        {"named since", [](Run& r) { fs::remove(r.v1 + "/drivers"); },
+         [](Run& r) { fixture_put(r.v1 + "/drivers", fixture_ai_driver("claude", r.profile)); }},
+    };
+    for (const auto& [what, before, after] : cases) {
+        Run r;
+        before(r);
+        check(r.import().ok(), what + ": the import succeeds");
+        after(r);
+        std::vector<std::string> notices;
+        const Status st = r.release(notices);
+        check(st.code == StatusCode::Refused, "a file " + what + " is not released: " + st.message);
+    }
+    // put into v2's own directory by the person, as the notice says
     Run r;
-    check(r.import().ok(), "the import succeeds");
-    fixture_put(r.profile + "/identities.json", "{\"nova_config\":[\"/made/up/later\"]}\n");
+    fs::remove(r.v1 + "/drivers");
+    check(r.import().ok() && r.said()[0].find("; put one at " + r.to + "/nexus-config/identities.json") != std::string::npos,
+          "the notice says where to put one: " + r.said()[0]);
+    fixture_put(r.to + "/nexus-config/identities.json", kFixtureIdentities);
     std::vector<std::string> notices;
-    const Status st = r.release(notices);
-    check(st.code == StatusCode::Refused && st.message.find("identities.json") != std::string::npos,
-          "a file changed since is not released: " + st.message);
+    check(r.release(notices).ok() && !notices.empty() && notices[0].find("NO DEFINITION") == std::string::npos &&
+              notices[0].find("was put there after the import") != std::string::npos,
+          "and the release then does not say there is none");
+}
+
+// The file is changed while the import reads v1: what is carried is what stood there when nothing changed any more.
+class Meanwhile final : public ImportKind {
+public:
+    explicit Meanwhile(std::function<void()> act) : act_(std::move(act)) {}
+    std::string_view name() const noexcept override { return "meanwhile"; }
+    Status read(V1Source&) override {
+        if (act_) act_();
+        act_ = nullptr;
+        return Status::Ok();
+    }
+    Status write(V1Source&, ImportSink&) override { return Status::Ok(); }
+    KindTally tally() const override { return {0, sha256_hex_str("")}; }
+
+private:
+    std::function<void()> act_;
+};
+
+void changed_meanwhile() {
+    const std::string later = "{\"nova_config\":[\"/made/up/later\"]}\n";
+    Run r;
+    std::vector<std::unique_ptr<ImportKind>> kinds;
+    kinds.push_back(make_identities_kind());
+    kinds.push_back(std::make_unique<Meanwhile>([&] { fixture_put(r.profile + "/identities.json", later); }));
+    ImportOptions o;
+    o.from = r.v1;
+    o.to = r.to;
+    o.kinds = &kinds;
+    const Status st = run_import(o, r.rep);
+    check(st.ok() && r.file() == later, "a file changed during the import is read again: " + st.message);
 }
 
 }  // namespace
@@ -211,8 +326,10 @@ int main() {
     carried();
     none();
     some();
+    two_harnesses();
     refused();
     since();
+    changed_meanwhile();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_identities_test: %d check(s) failed\n", failures);
         return 1;

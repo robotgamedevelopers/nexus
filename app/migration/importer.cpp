@@ -946,17 +946,31 @@ Status V1Source::read_profile_file(const std::string& dir, const std::string& na
     if (dir.empty() || dir.front() != '/' || dir.find('\t') != std::string::npos || name.find('/') != std::string::npos) {
         return Status::Refused("import: refusing the profile file " + dir + "/" + name);
     }
+    // Not there: said in the receipt, so that one made after the import is seen by the release.
+    const auto absent = [&] {
+        reads_.push_back({"profile:" + dir + "/" + name, 0, std::string(kV1Absent), ""});
+        return Status::Ok();
+    };
     auto held = profiles_.find(dir);
     if (held == profiles_.end()) {
         if (sealed_) return Status::Refused("import: the profile " + dir + " was not read before");
         std::error_code ec;
-        if (std::filesystem::symlink_status(dir, ec).type() != std::filesystem::file_type::directory) return Status::Ok();
+        const std::string plain = dir.substr(0, dir.find_last_not_of('/') + 1);  // v1 sees a link through its slash
+        if (std::filesystem::symlink_status(plain, ec).type() != std::filesystem::file_type::directory) return absent();
         std::unique_ptr<V1Source> made;
-        if (const Status st = V1Source::open(dir, made); !st.ok()) return st;
+        if (const Status st = V1Source::open(plain, made); !st.ok()) return st;
+#if !defined(_WIN32)
+        struct stat opened {}, now {};
+        if (::fstat(made->root_fd_, &opened) != 0 || ::lstat(plain.c_str(), &now) != 0 || !S_ISDIR(now.st_mode) ||
+            now.st_dev != opened.st_dev || now.st_ino != opened.st_ino) {
+            return Status::ConcurrentV1Mutation("import: the profile " + dir + " changed while it was opened", "run the import again");
+        }
+#endif
         made->stopped_ = stopped_;
         held = profiles_.emplace(dir, std::move(made)).first;
     }
-    return held->second->read_file_bounded(name, max_bytes, out, exists);
+    const Status st = held->second->read_file_bounded(name, max_bytes, out, exists);
+    return st.ok() && !exists ? absent() : st;
 }
 
 bool V1Source::profile_has(const std::string& dir, const std::string& name) const {

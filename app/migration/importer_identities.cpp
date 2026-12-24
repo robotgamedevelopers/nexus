@@ -10,7 +10,8 @@
 // one file is read, by policy/nexus_policy.py read_profile_file's rules (a plain file with one name, at most 64 KiB, in a
 // directory that is no link), and nothing else there: the receipt names it as "profile:<path>".
 //
-// v2 has one file for all: v1 lines with profiles whose files differ are refused. So is a file v2's reader refuses
+// Every harness an AI has an account of is looked at, as each of its conversations may be on another. v2 has one file for
+// all: v1 lines with profiles whose files differ are refused. So is a file v2's reader refuses
 // (drivers::parse_identities_config). The first notice names the AIs left without a definition; the release says it again
 // (importer_gate.cpp). What a definition says is private: none is read here, and none could be.
 #include "importer.h"
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 
 namespace nexus::app::migration {
 
@@ -46,6 +48,10 @@ std::string profile_of(const std::vector<std::string>& argv) {
     return argv[at + 5];
 }
 
+bool has(const std::vector<std::string>& words, const char* word) {
+    return std::find(words.begin(), words.end(), word) != words.end();
+}
+
 std::string joined(const std::vector<std::string>& names) {
     std::string out;
     for (const std::string& n : names) out += (out.empty() ? "" : ", ") + n;
@@ -67,6 +73,7 @@ public:
         bool has_table = false;
         if (const Status st = v1.read_file("drivers", table, has_table); !st.ok()) return st;
         std::map<std::string, std::string> profile, harness_of;  // the last line of each in force
+        bool unknown_form = false;
         for (std::size_t at = 0; at < table.size();) {
             const std::size_t nl = std::min(table.find('\n', at), table.size());
             std::vector<std::string> words;
@@ -77,70 +84,92 @@ public:
             }
             at = nl + 1;
             if (words.size() < 3) continue;
-            if (words[0] == "driver") profile[words[1]] = profile_of({words.begin() + 2, words.end()});
+            if (words[0] == "driver") {
+                std::string& dir = profile[words[1]];
+                dir = profile_of({words.begin() + 2, words.end()});
+                unknown_form = unknown_form || (dir.empty() && (has(words, "ai-driver") || has(words, "friend-driver")));
+            }
             if ((words[0] == "ai" || words[0] == "friend") && words.size() <= 4) harness_of[words[1]] = words[2];
         }
 
-        std::vector<std::string> all, without;
+        // v1 runs a session by its AI's `ai` line, else by the provider of the session's account (src/server/driver_table.cpp
+        // harnessOf), which may be any the AI is linked to; v2 by the provider alone, the first account's for its continuing
+        // conversation (engine.cpp provision_primary_drivers).
+        std::map<std::string, std::string> provider;
+        for (const V1Account& a : roster.accounts) provider[a.name] = a.provider;
+        std::vector<std::string> all, asked, without, other_harness;
         std::map<std::string, std::string> of_profile;  // its file, for each profile an AI of the roster starts by
         std::string from;
         for (const V1Ai& ai : roster.ais) {
             all.push_back(ai.name);
-            std::string harness;
+            const std::string first = provider[ai.preferred.empty() && !ai.accounts.empty() ? ai.accounts.front() : ai.preferred];
+            asked.push_back(ai.name + " (" + first + ")");
+            std::set<std::string> harnesses{first};
+            for (const std::string& account : ai.accounts) harnesses.insert(provider[account]);
             if (const auto line = harness_of.find(ai.name); line != harness_of.end()) {
-                harness = line->second;
-            } else {
-                const std::string account = ai.preferred.empty() && !ai.accounts.empty() ? ai.accounts.front() : ai.preferred;
-                for (const V1Account& a : roster.accounts) {
-                    if (a.name == account) harness = a.provider;
+                harnesses = {line->second};
+                if (line->second != first) other_harness.push_back(ai.name + " (" + line->second + " in v1, " + first + " in v2)");
+            }
+            bool all_have = true;
+            for (const std::string& harness : harnesses) {
+                const auto named = profile.find(harness);
+                const std::string dir = named == profile.end() ? std::string() : named->second;
+                if (!dir.empty() && of_profile.count(dir) == 0) {
+                    std::string text;
+                    bool exists = false;
+                    if (const Status st = v1.read_profile_file(dir, kFile, kMostBytes, text, exists); !st.ok()) return st;
+                    if (exists) {
+                        std::vector<std::string> command;
+                        if (const auto ok = drivers::parse_identities_config(text, command); !ok.is_ok()) {
+                            return Status::Refused("import: identities: v1's " + dir + "/" + kFile + " does not read: " + ok.message(),
+                                                   "v1 starts no AI by it either: put it right there, then import again");
+                        }
+                        if (!from.empty() && text != text_) {
+                            return Status::Refused("import: identities: v1's " + from + "/" + kFile + " and " + dir + "/" + kFile +
+                                                       " differ, and v2 has one for every AI",
+                                                   "make the two the same, then import again");
+                        }
+                        if (from.empty()) {
+                            from = dir;
+                            text_ = text;
+                            program_ = command.front();
+                        }
+                    }
+                    of_profile[dir] = text;
+                }
+                if (dir.empty() || of_profile[dir].empty()) {
+                    all_have = false;
+                    without.push_back(ai.name + " on " + harness);
                 }
             }
-            const auto named = profile.find(harness);
-            const std::string dir = named == profile.end() ? std::string() : named->second;
-            if (!dir.empty() && of_profile.count(dir) == 0) {
-                std::string text;
-                bool exists = false;
-                if (const Status st = v1.read_profile_file(dir, kFile, kMostBytes, text, exists); !st.ok()) return st;
-                if (exists) {
-                    std::vector<std::string> command;
-                    if (const auto ok = drivers::parse_identities_config(text, command); !ok.is_ok()) {
-                        return Status::Refused("import: identities: v1's " + dir + "/" + kFile + " does not read: " + ok.message(),
-                                               "v1 starts no AI by it either: put it right there, then import again");
-                    }
-                    if (!from.empty() && text != text_) {
-                        return Status::Refused("import: identities: v1's " + from + "/" + kFile + " and " + dir + "/" + kFile +
-                                                   " differ, and v2 has one for every AI",
-                                               "make the two the same, then import again");
-                    }
-                    if (from.empty()) {
-                        from = dir;
-                        text_ = text;
-                        program_ = command.front();
-                    }
-                }
-                of_profile[dir] = text;
-            }
-            if (dir.empty() || of_profile[dir].empty()) without.push_back(ai.name);
+            if (!all_have) notes_.push_back("no_definition\t" + ai.name);
         }
+        const std::string v2_file = v1.to() + "/" + kV2File;
         if (text_.empty()) {
             if (!all.empty()) {
-                notices_.push_back("NO DEFINITION: " + joined(all) + " will start on v2 with no definition, the text that says "
-                                   "who each is: " +
-                                   (of_profile.empty() ? std::string("v1's drivers names no profile (nexus_policy ai-driver) for them")
-                                                       : "there is no " + std::string(kFile) + " in " + of_profile.begin()->first) +
-                                   "; put one in " + kV2File);
+                notices_.push_back(std::string(kNoDefinition) + joined(all) + " will start on v2 with no definition, the text that "
+                                   "says who each is: " +
+                                   (!of_profile.empty() ? "there is no " + std::string(kFile) + " in " + of_profile.begin()->first
+                                    : unknown_form      ? std::string("no driver line of v1's drivers that runs nexus_policy ai-driver "
+                                                                      "is of a form this import knows")
+                                                        : std::string("v1's drivers names no profile (nexus_policy ai-driver) for them")) +
+                                   "; put one at " + v2_file);
             }
         } else {
             if (!without.empty()) {
-                notices_.push_back("NO DEFINITION in v1 for " + joined(without) + ": their harness's line in v1's drivers names no "
+                notices_.push_back("NO DEFINITION in v1 for " + joined(without) + ": that harness's line in v1's drivers names no "
                                    "profile with an " + std::string(kFile) + ". With the file v2 asks the registry for every AI's, "
-                                   "and starts none it has none for: give each a startup object there first");
+                                   "and starts no conversation it has none for on that harness");
+            }
+            if (!other_harness.empty()) {
+                notices_.push_back("v1's drivers runs an AI on another harness than its account's, and v2 on its account's: " +
+                                   joined(other_harness) + ". v2 starts none whose harness is not the one the registry says: "
+                                   "give each an account of the harness it is to have");
             }
             notices_.push_back(std::string(kFile) + " is carried from " + from + "; the import runs no program, so check, as "
-                               "v2's login and in its environment, that " + program_ + " answers `friend show <AI> --json`, and "
-                               "with a startup object, for each of: " + joined(all));
+                               "v2's login and in its environment, that " + program_ + " answers `friend show <AI> --json` with a "
+                               "startup object and this harness for each of: " + joined(asked));
         }
-        for (const std::string& ai : text_.empty() ? all : without) notes_.push_back("no_definition\t" + ai);
         for (const auto& [dir, text] : of_profile) {
             if (v1.profile_has(dir, "work-routes.json")) {
                 notices_.push_back("v1's " + dir + "/work-routes.json (an AI's second repository, GitHub login or bench) is not "

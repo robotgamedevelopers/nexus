@@ -460,13 +460,17 @@ def main():
     known = json.loads(roster or b"{}")
     known, files = known.get("ais", known.get("friends", [])), []
     for ai in known:
-        account = ai.get("default") or (ai.get("accounts") or [""])[0]
-        words = by.get(says.get(ai["name"].encode(), provider.get(account, "").encode()), [])
-        cut = next((n for n in range(len(words) - 6) if words[n:n + 3] == [b"-I", b"-m", b"nexus_policy"] and
-                    words[n + 3] in (b"ai-driver", b"friend-driver")), None)
-        files.append(read(os.path.join(words[cut + 4], b"identities.json")) if cut is not None else None)
-    one = next((f for f in files if f), b"")
-    print("identities", int(bool(one)), "sha256", sha(one), "ais", len(known), "without_definition", sum(not f for f in files))
+        name = ai["name"].encode()
+        runs = {says[name]} if name in says else {provider.get(a, "").encode() for a in ai.get("accounts", [])}
+        mine = []
+        for words in (by.get(harness, []) for harness in runs):
+            cut = next((n for n in range(len(words) - 6) if words[n:n + 3] == [b"-I", b"-m", b"nexus_policy"] and
+                        words[n + 3] in (b"ai-driver", b"friend-driver")), None)
+            mine.append(read(os.path.join(words[cut + 4], b"identities.json")) if cut is not None else None)
+        files.append(mine)
+    one = next((f for mine in files for f in mine if f), b"")
+    print("identities", int(bool(one)), "sha256", sha(one), "ais", len(known), "without_definition",
+          sum(not all(mine) for mine in files))
     print("roster", sha((read(os.path.join(config, "accounts.json")) or b"") + b"\n" + (roster or b"")))
 
 

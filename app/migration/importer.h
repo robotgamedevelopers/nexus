@@ -68,6 +68,10 @@ inline constexpr const char* kV1GatedWakeKind = "import.v1_wake";
 inline constexpr const char* kV1PendingKind = "import.v1_pending";
 inline constexpr const char* kV1GatedMailKind = "import.v1_mail";
 
+// How the first notice of an import whose AIs have no definition begins (importer_identities.cpp): the release says it again,
+// unless the file has been put there since (importer_gate.cpp).
+inline constexpr const char* kNoDefinition = "NO DEFINITION: ";
+
 // ---- The v1 side: read only ----
 
 // What a read checks on the file it opened, by fstat, before a byte of it is read. A file v1 wrote under a bound is
@@ -148,7 +152,8 @@ public:
 
     // One file of a directory v1's own configuration names, which may be outside the three (importer_identities.cpp: the
     // server's profile), read by the same rules and in the same snapshot. Nothing else there is ever read. `dir` is absolute;
-    // one that is missing, or a link (v1 opens none), has no file: exists = false. In the receipt as "profile:<dir>/<name>".
+    // one that is missing, or a link (v1 opens none), has no file: exists = false. In the receipt as "profile:<dir>/<name>",
+    // with kV1Absent for one that is not there.
     [[nodiscard]] Status read_profile_file(const std::string& dir, const std::string& name, std::size_t max_bytes,
                                            std::string& out, bool& exists);
     // Whether such a directory has `name`, looked at and not read, nor in the receipt.
