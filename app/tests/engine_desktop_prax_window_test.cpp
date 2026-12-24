@@ -49,6 +49,9 @@ std::size_t count_near(const std::vector<std::uint8_t>& rgba, std::uint32_t widt
 
 // The window's clock, for paint and input alike (frame_time_override): held, and moved on by the test.
 double g_now = 0.0;
+// What the system says of moving pictures, and how often it was asked.
+engine::WindowComfort g_comfort;
+int g_asked = 0;
 
 void test_prax_header(const char* repo_root) {
     Scratch state("nexus-prax-window");
@@ -528,6 +531,10 @@ void test_live_edits(const char* repo_root) {
         return engine::AnimationClock::Clock::time_point{} +
                std::chrono::duration_cast<engine::AnimationClock::Clock::duration>(std::chrono::duration<double>(g_now));
     };
+    config.window_comfort = [] {
+        ++g_asked;
+        return g_comfort;
+    };
     config.window_painter = window_prax::make_prax_painter();
     g_now = 0.0;
     engine::UnifiedServerEngine server(config);
@@ -661,6 +668,41 @@ void test_live_edits(const char* repo_root) {
     require(std::equal(good.begin(), good.begin() + 74 * kW * 4, rgba.begin()) &&
                 desktop.window().starlark_last_error().empty(),
             "mended, the line is gone");
+
+    // Reduce Motion, from the system to the pixels: the selected tab breathes, stands, and breathes again. The system is
+    // asked once a second, not at each frame.
+    const auto header_at = [&](double now) {
+        g_now = now;
+        draw();
+        return std::vector<std::uint8_t>(rgba.begin(), rgba.begin() + 55 * kW * 4);
+    };
+    const auto asked = g_asked;
+    require(header_at(100.25) != header_at(100.75), "the selected tab breathes");
+    require(g_asked == asked + 1, "and one second asks the system once");
+    g_comfort.reduced_motion = true;
+    const auto still = header_at(102.0);
+    require(still == header_at(102.5) && still == header_at(103.7), "under Reduce Motion the header stands still");
+    require(!desktop.window().window_host()->wants_frame(g_now), "and asks for no frame");
+    g_comfort.reduced_motion = false;
+    require(header_at(105.25) != header_at(105.75), "it is heard while the window runs");
+
+    // On battery, with ten seconds set: the tab breathes until ten seconds after the last key, and again at the next.
+    edited("\"battery_animation_idle_seconds\": 0", "\"battery_animation_idle_seconds\": 10");
+    g_comfort.saving_power = true;
+    const auto key_at = [&](double now) {
+        g_now = now;
+        nexus::core::interface::Input key;
+        key.kind = nexus::core::interface::InputKind::key_down;
+        key.key_sym = 0xFFE1u;      // Shift alone: it does nothing else
+        desktop.window().route_input(key);
+    };
+    key_at(110.0);
+    require(header_at(112.25) != header_at(112.75), "it breathes for a while after a key");
+    const auto rested = header_at(121.25);
+    require(rested == header_at(121.75) && !desktop.window().window_host()->wants_frame(g_now), "and then stands still");
+    key_at(130.0);
+    require(header_at(131.25) != header_at(131.75), "until the next key");
+    g_comfort.saving_power = false;
     g_now = 0.0;
 }
 

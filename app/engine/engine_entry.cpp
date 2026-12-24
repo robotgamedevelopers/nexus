@@ -34,6 +34,7 @@ NEXUS_APP_EXPORT int nexus_app_run_window(NexusAppRunOptions* options) {
     // Links open in the system's browser: it lives as long as the window's run below.
     nexus::app::engine::UrlOpener opener(nexus::app::engine::system_browser());
     cfg.open_url = [&opener](const std::string& url) { return opener.open(url); };
+    cfg.window_comfort = nexus::app::engine::system_window_comfort;
 #if defined(NEXUS_WINDOW_MODULE)
     // The window role draws with the Prax window (roadmap row 4.3), from the window module beside this one (in an
     // install, apps/<build id>/, where core placed both from its signed package): loaded here, by the window role

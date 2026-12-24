@@ -8,6 +8,7 @@
 //
 //   session, look ("none", "grey", "pulse", "red", "outline"), agents, nudges (one more at each nudge), still
 //   others: [{"session", "look", "agents"}], the sessions not showing: their strips keep their own time
+//   battery_idle_seconds: while the machine saves power, how long after the last key or press it still moves; 0 always
 //   room, the row's width; share_percent and person_max_percent of it
 //   cell_width, cell_height, radius, gap, outline_width                       px
 //   off, on (#rrggbb): a dark cell and a lit lamp; broken {"l", "c", "h"}, OKLCH

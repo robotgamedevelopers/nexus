@@ -51,6 +51,8 @@ public:
         ++paints;
         facts = f.facts;
         edits = f.edits;
+        comfort = f.comfort;
+        last_input_s = f.last_input_s;
         if (fails) return false;
         f.rgba->assign(static_cast<std::size_t>(f.width_px) * f.height_px * 4u, 7);
         for (auto& e : says) events.push_back(e);
@@ -90,6 +92,8 @@ public:
     bool takes = false, has_keyboard = false, keeps = false, holds = false, fails = false, writes = false;
     bool menus = false;
     const engine::WindowFacts* facts = nullptr;
+    engine::WindowComfort comfort;
+    double last_input_s = 0.0;
     engine::WindowEdits* edits = nullptr;
     std::uint64_t seen_in_cancel = 0;
     bool read_in_cancel = false, wrote_in_cancel = false;
@@ -147,6 +151,7 @@ struct Rig {
     std::uint64_t scripts = 1;
     std::string script_error;
     double now = 1.0;
+    engine::WindowComfort said;
     std::vector<std::uint8_t> rgba;
 
     void write(const std::string& text) {
@@ -176,6 +181,7 @@ struct Rig {
         c.script_error = script_error;
         c.scripts = scripts;
         c.time_s = now;
+        c.comfort = said;
         return c;
     }
     bool paint(std::string* why = nullptr) {
@@ -199,6 +205,37 @@ struct Rig {
         return host.input(context(), e);
     }
 };
+
+// The system's say of moving pictures goes to the painter with each frame, and the time of the last key or press.
+void comfort() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    rig.now = 500.0;
+    check(rig.paint() && !rig.painter->comfort.reduced_motion && !rig.painter->comfort.saving_power, "nothing said");
+    check(rig.painter->last_input_s == -100.0, "a new window's last key is long ago");
+    rig.said = {true, true};
+    rig.now = 501.0;
+    ci::Input passing;
+    passing.kind = ci::InputKind::pointer_move;
+    (void)rig.host.input(rig.context(), passing);
+    check(rig.paint() && rig.painter->comfort.reduced_motion && rig.painter->comfort.saving_power, "both said");
+    check(rig.painter->last_input_s == -100.0, "a pointer passing by is no input");
+    (void)rig.press();
+    check(rig.paint() && rig.painter->last_input_s == 501.0, "a press is");
+    rig.now = 502.0;
+    (void)rig.key('a');
+    check(rig.paint() && rig.painter->last_input_s == 502.0, "and a key");
+    for (const auto kind : {ci::InputKind::text, ci::InputKind::paste}) {
+        rig.now += 1.0;
+        ci::Input words;
+        words.kind = kind;
+        words.text = "a";
+        (void)rig.host.input(rig.context(), words);
+        check(rig.paint() && rig.painter->last_input_s == rig.now, "and text, typed or pasted");
+    }
+}
 
 void still_window() {
     Rig rig;
@@ -788,6 +825,7 @@ void actions() {
 }  // namespace
 
 int main() {
+    comfort();
     still_window();
     failures_keep_the_window();
     bad_settings();

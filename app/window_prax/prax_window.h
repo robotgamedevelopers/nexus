@@ -77,6 +77,8 @@ public:
     void set_page_host(const PageHost* host);
     // What the elements write themselves; null for nothing. It outlives its use.
     void set_edits(engine::WindowEdits* edits);
+    // What the system says of moving pictures, and when the person last typed or pressed, for the next runs.
+    void set_comfort(const engine::WindowComfort& comfort, double last_input_s);
     // The hand-drawn window's picture for the next runs; its pixels are read during them.
     void set_legacy(const engine::LegacyPicture& picture);
 

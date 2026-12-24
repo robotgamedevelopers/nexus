@@ -34,25 +34,32 @@ std::uint64_t kit_id_of(std::string_view id) {
 struct PulseSpec {
     PrColor color{};
     double opacity = 1, energy = 0, pulse = 0, flash = 0, period = 1, flash_seconds = 1;
+    double battery_idle_seconds = 0;    // Frame::idle_animation
 
     bool read(Reader& r, const JsonValue& node, const std::string& at) {
         std::optional<PrColor> ink;
-        std::optional<double> o, e, p, f, t, s;
+        std::optional<double> o, e, p, f, t, s, battery;
         if (!r.color(node, "color", ink, at) || !r.number(node, "opacity", 0, 1, o, at) ||
             !r.number(node, "energy", 0, 100, e, at) || !r.number(node, "pulse", -10, 10, p, at) ||
             !r.number(node, "flash", -10, 10, f, at) || !r.number(node, "period", 0.001, 3600, t, at) ||
-            !r.number(node, "flash_seconds", 0.001, 3600, s, at)) {
+            !r.number(node, "flash_seconds", 0.001, 3600, s, at) ||
+            !r.number(node, "battery_idle_seconds", 0, 3600, battery, at)) {
             return false;
         }
         if (!ink || !o || !e || !p || !f || !t || !s) {
             return r.fail(at + " needs color, opacity, energy, pulse, flash, period and flash_seconds");
         }
-        *this = PulseSpec{*ink, *o, *e, *p, *f, *t, *s};
+        *this = PulseSpec{*ink, *o, *e, *p, *f, *t, *s, battery.value_or(0)};
         return true;
     }
 
-    PrColor at(double now, double since) const {
+    // `moves` false: still, at its own opacity.
+    PrColor at(double now, double since, bool moves) const {
         PrColor fill = color;
+        if (!moves) {
+            fill.a = static_cast<float>(std::clamp(opacity, 0.0, 1.0));
+            return fill;
+        }
         const double age = std::max(0.0, now - since);
         const double phase = now * 6.283185307179586 / period;
         fill.a = static_cast<float>(std::clamp(
@@ -279,7 +286,7 @@ public:
 
     bool wants_frame(double) const override {
         const std::size_t at = spec_.selected();
-        return at < spec_.tabs.size() && spec_.tabs[at].pulse.has_value();
+        return at < spec_.tabs.size() && spec_.tabs[at].pulse.has_value() && pulsing_;
     }
 
     void add_to(TabSpan& span) const override {
@@ -423,7 +430,10 @@ private:
     PrLayoutNode declare_tab(Frame& f, PrLayoutNode strip, const TabSpec& spec) {
         const PrLayoutNode tab = prKitTab(f.kit, strip, PrKitTab{.id = spec.kit_id, .disabled = false});
         std::optional<PrColor> fill = spec.background;
-        if (spec.pulse) fill = spec.pulse->at(f.time_s, since_s_);
+        if (spec.pulse) {
+            pulsing_ = f.idle_animation(spec.pulse->battery_idle_seconds, since_s_);
+            fill = spec.pulse->at(f.time_s, since_s_, pulsing_);
+        }
         const bool quiet = quiet_ && !spec.selected;
         if (fill || spec.radius || !spec.bottom_rule || quiet) {
             f.restyle_decoration(tab, [&](PrLayoutDecorationStyle& decoration) {
@@ -505,6 +515,7 @@ private:
     PrKitTabMove dropped_{};            // the tab that left a strip for this one, or this one for none, this round
     bool quiet_ = false;
     std::string since_id_;              // the selected tab, and since when
+    bool pulsing_ = false;      // the selected tab's fill moved in the last round
     double since_s_ = 0.0;
     std::string press_;                 // the tab a held press began on, empty for none
     bool press_selected_ = false;
