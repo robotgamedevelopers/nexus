@@ -9,6 +9,7 @@
 #include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/bus_wake_sink.h"
+#include "app/engine/client_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/dashboard_tabs.h"
 #include "app/engine/roster_selection.h"
@@ -3353,6 +3354,31 @@ sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, 
     return win_sync_->send_command(sync::kCmdSessionSubmitPrompt, payload, out_cmd_seq);
 }
 
+void UnifiedWindowEngine::window_restart_failed(const std::string& why) {
+    std::fprintf(stderr, "nexus window: the restart failed: %s; this window goes on\n", why.c_str());
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (!starlark_ || !tab || tab->session_id == 0) return;
+    const auto line = starlark_->call("scripts/views/window_words.star", "restart_failed",
+                                      "[" + starlark::detail::json_escape(why) + "]");
+    starlark::detail::JsonValue value;
+    std::string error;
+    if (!line.ok || !starlark::detail::parse_json(line.result_json, value, error) || !value.as_string()) return;
+    shell_.append_session_command_notice(tab->session_id, *value.as_string());
+}
+
+// /quit and /restart window are the window's own: taken from the draft, and no message goes to the server or any AI.
+bool UnifiedWindowEngine::take_window_command(std::uint64_t sid) {
+    auto& typed = shell_.draft_for_session(sid);
+    const auto route = route_slash_command(starlark_.get(), typed.text);
+    if (!route || (route->op != "quit_window" && route->op != "restart_window")) return false;
+    shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), typed.text);
+    typed.text.clear();
+    typed.caret = typed.selection_anchor = 0;
+    checkpoint_composers();
+    ask_client(route->op == "quit_window" ? client_channel::Request::quit : client_channel::Request::restart);
+    return true;
+}
+
 static constexpr char kCmdSessionCreate[] = "session.create";
 static constexpr char kKindSessionCreate[] = "session_create_outbox";
 static constexpr std::size_t kMaxSessionAiBytes = 255;
@@ -3943,6 +3969,24 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     return Status{};
 }
 
+void UnifiedServerEngine::clear_window_views() {
+    if (!attention_) return;
+    attention_->link_ended();
+    if (const auto gone = attention_->flush(); !gone.is_ok()) {
+        std::fprintf(stderr, "nexus engine: a window's view was not cleared: %s\n", gone.message().c_str());
+    }
+}
+
+void UnifiedServerEngine::sync_link_ended(sync::ChannelTransport& transport) {
+    if (!server_sync_ || active_sync_conn_id_ == 0) return;
+    server_sync_->unbind_connection(active_sync_conn_id_);
+    active_sync_conn_id_ = next_sync_conn_id_++;
+    server_sync_->set_active_connection(active_sync_conn_id_);
+    // The private channel begins anew too, so that an AI's ask finds no window while there is none.
+    if (secrets_) secrets_->attach(transport);
+    clear_window_views();
+}
+
 void UnifiedServerEngine::stop_sync_channel() {
     if (secrets_) secrets_->detach();
     if (server_sync_) {
@@ -3952,12 +3996,7 @@ void UnifiedServerEngine::stop_sync_channel() {
         }
         server_sync_->stop();
         server_sync_.reset();  // The caller may now destroy the borrowed transport.
-        if (attention_) {
-            attention_->link_ended();
-            if (const auto gone = attention_->flush(); !gone.is_ok()) {
-                std::fprintf(stderr, "nexus engine: a window's view was not cleared: %s\n", gone.message().c_str());
-            }
-        }
+        clear_window_views();
     }
 }
 
@@ -6791,6 +6830,7 @@ Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& da
     restore_roster_selection_ = false;
     roster_selection_ready_ = false;
     awaiting_window_handover_ = false;
+    sounds_->read_again();      // the window before this one may have been told /quiet since this one started
     checkpoint_composers();
     return {};
 }
@@ -6862,6 +6902,9 @@ public:
         }
         return sync::Status::ok();
     }
+
+    // The window at the other end is gone: what was half read from it goes with it.
+    void forget_link() { incoming_.clear(); }
 
     Status flush_startup() {
         for (const auto& ch : before_ready_) {
@@ -6994,6 +7037,11 @@ public:
             if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
             if (!synced.ok()) return synced;
             return push_drivers();
+        }
+        if (client_channel::is_link(ch, core::interface::ChannelOp::close)) {
+            transport_.forget_link();
+            eng_.sync_link_ended(transport_);
+            return host_.send_channel(conn_, client_channel::link_open());
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
@@ -7182,6 +7230,10 @@ public:
             if (Status st = transport_.accept(ch); !st.ok()) return st;
             return tick_link();
         }
+        if (std::string why; client_channel::decode_restart_failed(ch, why)) {
+            win_.window_restart_failed(why);
+            return Status{};
+        }
         if (win_.overlay_heard(ch)) {
             win_.refresh_overlay(/*reload=*/false);
             return say_overlay();
@@ -7205,15 +7257,23 @@ public:
             return host_.send_channel(conn_, reply);
         }
         if (ch.name == "nexus.runtime.drain") {
+            // Saved, and found to fit, before the drain begins: a refusal leaves this window as it was, holding it all.
+            const auto refuse = [&](const std::string& reason) {
+                return host_.send_channel(conn_, {core::interface::ChannelOp::close, ch.id, ch.name, reason, {}});
+            };
+            core::interface::Message frame{};
+            frame.kind = core::interface::MessageKind::handover;
+            frame.handover.side = core::interface::Side::window;
+            frame.handover.generation = last_gen_ + 1;
+            auto& ho = frame.handover.payload;
+            if (!ch.payload.empty()) ho = ch.payload;
+            else if (Status st = win_.save_handover(ho); !st.ok()) return refuse(st.what);
+            std::vector<std::uint8_t> encoded;
+            if (Status st = core::interface::encode_message(frame, host_.config().limits.max_frame_bytes, encoded);
+                !st.ok()) return refuse(st.what);
             if (Status ds = host_.begin_drain(); !ds.ok()) return ds;
             if (Status fs = host_.flush_channels(conn_); !fs.ok()) return fs;
-            std::vector<std::uint8_t> ho;
-            if (!ch.payload.empty()) {
-                ho = ch.payload;
-            } else {
-                if (Status st = win_.save_handover(ho); !st.ok()) return st;
-            }
-            return host_.emit_handover(conn_, last_gen_ + 1, ho);
+            return host_.emit_handover(conn_, frame.handover.generation, ho);
         }
         return Status{};
     }
@@ -7256,9 +7316,13 @@ private:
     std::uint64_t frame_seq_ = 0;
     std::uint64_t last_gen_ = 0;
 
+    // What the window asks of core: of its overlay, and of itself.
     Status say_overlay() {
         for (const auto& said : win_.overlay().take()) {
             if (Status st = host_.send_channel(conn_, said); !st.ok()) return st;
+        }
+        for (const auto request : win_.take_client_requests()) {
+            if (Status st = host_.send_channel(conn_, client_channel::encode(request)); !st.ok()) return st;
         }
         return Status{};
     }
@@ -7495,6 +7559,9 @@ int run_unified_l6_side(
         return static_cast<int>(st.code);
     }
     while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
+        // The parent may have nothing to say for as long as it likes (a menu held open, the Mac asleep): only a message
+        // that has begun is timed.
+        while (!wait_for_message(borrowed.handle, 1000)) {}
         Status s = host.recv_once(borrowed.handle, handler);
         if (!s.ok()) {
             if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;

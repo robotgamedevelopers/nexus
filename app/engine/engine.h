@@ -16,6 +16,7 @@
 #include "app/engine/committed_definition.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/engine/attention_facts.h"
+#include "app/engine/client_channel.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
@@ -376,6 +377,10 @@ public:
     [[nodiscard]] core::platform::Status start_sync_channel(
         sync::ChannelTransport& transport, sync::ServerOptions options = {});
     void stop_sync_channel();
+    // The window at the other end of the channel is gone and another follows on the same one: what was half said to or
+    // by it is dropped, and the next one's hello begins anew.
+    void sync_link_ended(sync::ChannelTransport& transport);
+    void clear_window_views();
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
@@ -708,6 +713,12 @@ public:
     WindowOverlay& overlay() noexcept { return overlay_; }
     // Core's word of the overlay: its sound plays. False for a channel that is something else.
     bool overlay_heard(const core::interface::Channel& channel);
+    // What the window asks of the program it is a child of (/restart window, /quit), oldest first, for its host to send.
+    // A host that is not such a child sends nothing on: the command is taken, and the window stays.
+    void ask_client(client_channel::Request request) { client_requests_.push_back(request); }
+    std::vector<client_channel::Request> take_client_requests() { return std::exchange(client_requests_, {}); }
+    void window_restart_failed(const std::string& why);
+    bool take_window_command(std::uint64_t sid);
     // The overlay's settings as the layer and the scripts have them now, once the window has the server's layer. `reload`
     // looks for edited scripts first, as a frame does, for a window that draws none: once a second, as v1 did.
     void refresh_overlay(bool reload);
@@ -790,6 +801,7 @@ private:
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
     std::unique_ptr<WindowSounds> sounds_;
+    std::vector<client_channel::Request> client_requests_;
     WindowOverlay overlay_;
     AnimationClock::Clock::time_point next_script_look_{};
     std::uint64_t drawn_scripts_ = 0;     // script_changes_ as of the last frame

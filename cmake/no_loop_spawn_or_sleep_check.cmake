@@ -50,10 +50,13 @@ set(PINNED_ALLOW_ENTRIES
     # run_unified_l6_side's own idle wait, between two steps with nothing to do: ::poll on the parent's connection (Windows: a slice of
     # sleep_for). It takes the place of the blocking recv_once there, and ends at once when a message comes.
     "app/engine/server_pace.cpp=2"
-    # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
-    "app/engine/macos_client_main.mm=4"
     # Event-loop wakeup multiplexer ::poll on non-blocking per-seat MCP listeners/streams (wait_for_io, <=5ms).
     "app/engine/seat_endpoints.cpp=1"
+    # The program with the window, parent of the server's and the window's processes (Process::spawn, ::poll of 0 ms, and
+    # the end's sleep_for), not the server RPC loop.
+    "app/engine/application_pair.cpp=3"
+    # Nexus.app's own loop (Presenter::wait, for the display, the person or a child), not the server RPC loop.
+    "app/engine/macos_client_main.mm=1"
 )
 
 if(DEFINED EXTRA_ALLOW_FILE AND NOT "${EXTRA_ALLOW_FILE}" STREQUAL "")
