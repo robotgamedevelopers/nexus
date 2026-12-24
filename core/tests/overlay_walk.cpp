@@ -40,7 +40,7 @@ const char* phase_name(win::TogglePhase p) {
     return "?";
 }
 
-struct Reached { int reveals = 0, stale = 0, fades = 0, cancelled = 0, reversed = 0, refused = 0, restored = 0, lost = 0; };
+struct Reached { int reveals = 0, stale = 0, fades = 0, cancelled = 0, reversed = 0, refused = 0, restored = 0, lost = 0, switched = 0; };
 
 }  // namespace
 
@@ -91,6 +91,7 @@ int main(int argc, char** argv) {
         reached.refused += s.op == OverlayOp::key_check && hides;
         reached.restored += s.op == OverlayOp::restore;
         reached.lost += s.op == OverlayOp::observe && hides;
+        reached.switched += s.op == OverlayOp::switched && hides;
         if (motion_trace) return;
         switch (s.op) {
             case OverlayOp::hotkey: return record("hotkey", s.act);
@@ -123,9 +124,11 @@ int main(int argc, char** argv) {
             case 3: if (rng.below(3) == 0) overlay.present(now); break;
             case 4: if (rng.below(3) == 0) overlay.dismiss(now); break;
             case 5:
-                if (rng.below(4) != 0) break;
+                if (rng.below(2) != 0) break;
                 if (args.faulty == "switchkept") {
-                    if (!motion_trace && overlay.active()) record("switch", OverlayAct::none);
+                    if (motion_trace || !overlay.active()) break;
+                    record("switch", OverlayAct::none);
+                    ++reached.switched;
                 } else {
                     overlay.note_switched_away();
                 }
@@ -164,12 +167,15 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "overlay_walk: only %zu records\n", records.size());
         return 1;
     }
-    // A walk that never did one of these checks too little.
+    // A walk that never did one of these checks too little, and a planted fault must have fired.
+    if (args.faulty == "switchkept" && reached.switched == 0) return 1;
     if (args.faulty.empty() && (reached.reveals == 0 || reached.stale == 0 || reached.fades == 0 || reached.cancelled == 0 ||
-                                reached.reversed == 0 || reached.refused == 0 || reached.restored == 0 || reached.lost == 0)) {
+                                reached.reversed == 0 || reached.refused == 0 || reached.restored == 0 || reached.lost == 0 ||
+                                reached.switched == 0)) {
         std::fprintf(stderr, "overlay_walk: seed %u reached too little: reveals %d, stale frames %d, fades %d, cancelled %d, "
-                     "reversed %d, refused %d, restored %d, lost %d\n", args.seed, reached.reveals, reached.stale,
-                     reached.fades, reached.cancelled, reached.reversed, reached.refused, reached.restored, reached.lost);
+                     "reversed %d, refused %d, restored %d, lost %d, switched %d\n", args.seed, reached.reveals, reached.stale,
+                     reached.fades, reached.cancelled, reached.reversed, reached.refused, reached.restored, reached.lost,
+                     reached.switched);
         return 1;
     }
     return walk::write(args.out, module, records, "") ? 0 : 1;
