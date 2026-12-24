@@ -2273,6 +2273,9 @@ Status UnifiedServerEngine::open_components(
             return Status{Code::os, 0, "could not publish the AIs' facts: " + published.message()};
         }
     }
+    picker_facts_ = std::make_unique<PickerFacts>(*store_, *drivers_, [this](const std::string& sid, const std::string& ai) {
+        return cfg_.allow_window_prompt && cfg_.allow_window_prompt(sid, ai);
+    });
     attention_ = std::make_unique<AttentionFacts>(*store_, [this]() -> std::uint64_t {
         if (!starlark_) return 0;
         const auto said = starlark_->call("scripts/policy/attention.star", "long_turn_seconds", "[]");
@@ -3025,6 +3028,7 @@ void UnifiedServerEngine::close() {
     starlark_caps_.reset();
     ai_facts_.reset();
     attention_.reset();
+    picker_facts_.reset();
     cursor_.reset();
     bus_.reset();
     bus_wake_sink_.reset();
@@ -3850,6 +3854,11 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (ai_facts_) {
             if (const auto facts = ai_facts_->tick(steady_ms); !facts.is_ok()) {
                 std::fprintf(stderr, "nexus engine: the AIs' facts were not written: %s\n", facts.message().c_str());
+            }
+        }
+        if (picker_facts_) {
+            if (const auto pickers = picker_facts_->tick(); !pickers.is_ok()) {
+                std::fprintf(stderr, "nexus engine: what the pickers choose from was not written: %s\n", pickers.message().c_str());
             }
         }
         if (attention_) {

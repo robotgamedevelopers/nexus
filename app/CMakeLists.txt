@@ -227,6 +227,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/ai_facts.cpp
         engine/attention_facts.h
         engine/attention_facts.cpp
+        engine/picker_facts.h
+        engine/picker_facts.cpp
         engine/session_actions.cpp
         engine/prompt_keys.cpp
         engine/secret_service.h
