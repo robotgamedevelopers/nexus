@@ -229,11 +229,11 @@ int main(int argc, char** argv) {
             const bool at_end_only = !streams.wants_read(i) && !s.eof &&
                                      s.err == engine::SeatStream::Closed::no && p.inq.empty() && p.shut;
             if ((streams.wants_read(i) && (!p.inq.empty() || p.shut)) || at_end_only) choices.push_back({4, c, 4});
-            if (streams.can_dispatch(i)) choices.push_back({5, c, 4});
+            if (streams.can_dispatch(i)) choices.push_back({5, c, 6});
             if (p.calls > 0) choices.push_back({6, c, 1});
             if (s.err == engine::SeatStream::Closed::no && !can_flush &&
                 ((s.pending_tx() > 0 && s.taken == 0) || s.stall_ms > 0 || s.taken > 0 || (s.eof && p.calls > 0 && p.gone))) {
-                choices.push_back({7, c, 2});
+                choices.push_back({7, c, p.gone && p.calls > 0 ? 6u : 2u});
             }
             if (streams.closable(i)) choices.push_back({8, c, 4});
         }
@@ -310,7 +310,10 @@ int main(int argc, char** argv) {
             }
             case 6: {
                 const std::size_t a = kAnswerSizes[rnd.below(2)];
+                const std::size_t tx_before = streams.at(i).pending_tx();
                 streams.answer(host, p.id, std::string(a, 'a'), /*closes_call=*/true);
+                // Only an answer that comes later can find ConnTxCap queued behind the one being sent.
+                if (a + 1u != kOwed && streams.at(i).pending_tx() - tx_before == kOwed) ++n_replaced;
                 --p.calls;
                 emit("complete", ch.c, 'x', a);
                 break;
@@ -355,9 +358,9 @@ int main(int argc, char** argv) {
                  "calls answered later %zu, streams ended with calls open %zu\n",
                  n_skip_limit, n_skip_budget, n_refused_at_dispatch, n_replaced, n_small_past, n_stall_close,
                  n_abandoned, n_eof_close_after_calls, n_eof_waited, n_deferred, n_shut_with_calls);
-    if (n_skip_limit == 0 || n_skip_budget == 0 || n_stall_close == 0 || n_abandoned == 0 ||
+    if (n_replaced == 0 || n_skip_limit == 0 || n_skip_budget == 0 || n_stall_close == 0 || n_abandoned == 0 ||
         n_eof_close_after_calls == 0 || n_eof_waited == 0) {
-        std::fprintf(stderr, "walk: this seed did not reach a refusal past the limit, one at the budget, a stalled "
+        std::fprintf(stderr, "walk: this seed did not reach an answer replaced, a refusal past the limit, one at the budget, a stalled "
                              "close, an ended stream abandoned with its calls, an end-of-stream close after waiting on calls, and an ended "
                              "stream waiting on its "
                              "calls; choose another\n");
