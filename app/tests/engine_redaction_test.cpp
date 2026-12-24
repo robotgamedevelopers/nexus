@@ -725,7 +725,7 @@ void test_driver_env_allow_list_from_engine() {
     const fs::path base = tmp_guard.path;
     std::error_code ec;
     fs::create_directories(base, ec);
-    const std::string acct = (base / "acct").string();
+    const std::string acct = (base / "accounts").string();
     fs::create_directories(acct, ec);
 
     vault::PqIdentity emma_id;
@@ -763,7 +763,8 @@ void test_driver_env_allow_list_from_engine() {
     CHECK(eng.drivers().walled_system_reach() == nexus::app::wall::linux_system_roots());
 #endif
     const std::set<std::string> common = {
-        "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
+        "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
+        "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
         // Row 1.20: git's and ssh's no-prompt names, every vendor harness.
         "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
@@ -774,6 +775,7 @@ void test_driver_env_allow_list_from_engine() {
         scfg.ai_name = "emma";
         scfg.harness = h;
         scfg.binary = std::string("/opt/vendor/bin/") + id;
+        scfg.account = id;
         scfg.account_home = acct + "/" + id;
         fs::create_directories(scfg.account_home, ec);
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
@@ -790,7 +792,7 @@ void test_driver_env_allow_list_from_engine() {
     };
     if (const auto* env = start("claude", drv::Harness::Claude)) {
         std::set<std::string> expected = common;
-        expected.insert({"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CONFIG_DIR", "LOGNAME", "SHELL", "TERM", "USER"});
+        expected.insert({"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "LOGNAME", "SHELL", "TERM", "USER"});
         CHECK(env_names(*env) == expected);
         CHECK(env->count("PATH") == 1 && env->at("PATH") == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
         CHECK(env->count("USER") == 1 && env->at("USER") == "person");
@@ -853,7 +855,8 @@ void test_driver_env_from_real_process_env() {
         scfg.ai_name = "emma";
         scfg.harness = drv::Harness::Claude;
         scfg.binary = "/opt/vendor/bin/claude";
-        scfg.account_home = (base / "acct").string();
+        scfg.account = "acct";
+        scfg.account_home = (base / "accounts" / "acct").string();
         fs::create_directories(scfg.account_home, ec);
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
         const std::size_t before = mock_host.spawned_specs().size();
