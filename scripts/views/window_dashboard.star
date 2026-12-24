@@ -100,6 +100,8 @@ def view(state, layer = {}):
         "url": board["url"],
         "id": board.get("profile", ""),
         "shown": bool(shown),
+        # Under a card, whose field may be a secret's, and with no server, it stays as it is and hears no key.
+        "held": bool(state.get("modal", {}).get("open")) or bool(state.get("link", {}).get("holds")),
         "home": asks.get("home", 0),
         "reload": asks.get("reload", 0),
         "background_updates": config["ui_flags"].get("dashboard_background_updates", True),

@@ -36,9 +36,20 @@ std::string read_file(const fs::path& path) {
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
-bool says(Desktop& desk, std::uint64_t sid, const std::string& words) {
-    return desk.shell().problem_lines().of(sid).find(words) != std::string::npos;
-}
+// Whether the window said it: remembered from round to round, since a line goes with the next one in its place.
+struct Said {
+    Desktop& desk;
+    std::uint64_t sid;
+    std::string all;
+    void look() {
+        const auto line = desk.shell().problem_lines().of(sid);
+        if (all.find(line) == std::string::npos) all += line + "\n";
+    }
+    bool has(const std::string& words) {
+        look();
+        return all.find(words) != std::string::npos;
+    }
+};
 
 struct World {
     Scratch state{"nexus-unsent-file"};
@@ -93,16 +104,18 @@ std::uint64_t show_alpha(Desktop& desk) {
 void finish(World& w, Desktop& desk, engine::UnifiedServerEngine& server, std::uint64_t sid) {
     test::enqueue_completion(w.host, "alpha", "done", "done");
     require(desk.pump_until([&] { return server.drivers().session(std::to_string(sid))->open_turn == 0; }), "the turn ends");
+    desk.pump();   // the window has it too
 }
 
 // Sends `words`, and returns once alpha's driver has them. The rounds draw frames and write files, whose time is the
 // machine's own, so the wait has a bound in rounds and none in seconds.
-void prompt(World& w, Desktop& desk, std::uint64_t sid, const std::string& words) {
+void prompt(World& w, Desktop& desk, std::uint64_t sid, const std::string& words, Said* said = nullptr) {
     const int before = w.times(words);
     require(desk.window().submit_session_prompt(std::to_string(sid), words).is_ok(), ("sent: " + words).c_str());
     for (int i = 0; i < 400 && w.times(words) == before; ++i) {
         (void)desk.window().flush_composer_checkpoint_for_test();
         desk.pump(1);
+        if (said != nullptr) said->look();
     }
     require(w.times(words) == before + 1, ("the AI has it: " + words).c_str());
     require(desk.pump_until([&] { return desk.window_sync()->pending_command_count() == 0; }), "and it is answered");
@@ -118,6 +131,8 @@ void unreadable(const char* repo_root, const std::string& what, const std::strin
     {
         Desktop desk(server, w.config);
         const auto sid = show_alpha(desk);
+        Said said{desk, sid, {}};
+        require(said.has("could not be read"), (what + ": the conversation says so").c_str());
         prompt(w, desk, sid, "after " + what);
         require(desk.window().send_session_action(sync::kCmdSessionStop, sid).is_ok(), "a stop is sent");
         require(desk.pump_until([&] { return w.interrupts > 0; }), (what + ": a stop reaches the AI").c_str());
@@ -125,8 +140,7 @@ void unreadable(const char* repo_root, const std::string& what, const std::strin
         require(aside.size() == 1 && fs::file_size(aside[0]) == (size != 0 ? size : broken.size()) &&
                     (size != 0 || read_file(aside[0]) == broken),
                 (what + ": the file is kept whole under another name").c_str());
-        require(says(desk, sid, "could not be read") && says(desk, sid, aside[0].string()),
-                (what + ": the conversation says so, and where it is").c_str());
+        require(said.has(aside[0].string()), (what + ": and where it is").c_str());
         desk.shell().draft_for_session(sid).text = "typed since";
         require(desk.window().flush_composer_checkpoint_for_test().ok(), "what is typed is kept again");
     }
@@ -134,7 +148,7 @@ void unreadable(const char* repo_root, const std::string& what, const std::strin
     Desktop desk(server, w.config);
     const auto sid = show_alpha(desk);
     require(desk.shell().draft_for_session(sid).text == "typed since" && w.set_aside().size() == 1 &&
-                !says(desk, sid, "could not be read"),
+                !Said{desk, sid, {}}.has("could not be read"),
             (what + ": the next window has what was typed").c_str());
 }
 
@@ -165,13 +179,14 @@ void unwritable(const char* repo_root) {
         finish(w, desk, server, sid);
         require(desk.window().flush_composer_checkpoint_for_test().ok() && fs::exists(w.file()), "the file is written");
         fs::rename(there, away);
-        prompt(w, desk, sid, "unkept one");
+        Said said{desk, sid, {}};
+        prompt(w, desk, sid, "unkept one", &said);
         finish(w, desk, server, sid);
+        // Said as soon as it holds a command up, with the file's name.
+        require(said.has("is not being saved") && said.has(w.file().string()), "the conversation says so");
         prompt(w, desk, sid, "unkept two");
         require(desk.window().send_session_action(sync::kCmdSessionStop, sid).is_ok(), "a stop is sent");
         require(desk.pump_until([&] { return w.interrupts > 0; }), "and reaches the AI");
-        require(desk.pump_until([&] { return says(desk, sid, "is not being saved"); }) && says(desk, sid, w.file().string()),
-                "the conversation says so, once, with the file's name");
         finish(w, desk, server, sid);
         // A window that takes over has the commands' numbers, and what was typed.
         desk.shell().draft_for_session(sid).text = "typed unkept";
@@ -190,7 +205,7 @@ void unwritable(const char* repo_root) {
     for (const char* words : {"written down", "unkept one", "unkept two", "unkept three", "after the restart"}) {
         require(w.times(words) == 1, words);
     }
-    require(desk.window().flush_composer_checkpoint_for_test().ok() && !says(desk, sid, "is not being saved"), "and is kept again");
+    require(desk.window().flush_composer_checkpoint_for_test().ok() && !Said{desk, sid, {}}.has("is not being saved"), "and is kept again");
 }
 
 // Once the file can be written again it has the commands again: one that had no answer when its window ended is sent by
@@ -273,12 +288,21 @@ void handed_to_one_without_a_file(const char* repo_root) {
     const auto sid = show_alpha(desk);
     prompt(w, desk, sid, "answered before");
     finish(w, desk, server, sid);
+    // Damaged, and nothing can be written beside it: this window leaves it too, so the server has not heard of the lineage
+    // it hands on, and learns from the next window's hello alone that the first command of it was answered.
     desk.link().set_outage(true);
-    require(desk.window().submit_session_prompt(std::to_string(sid), "handed on").is_ok(), "a prompt with no link");
-    std::vector<std::uint8_t> handover;
-    require(desk.window().save_handover(handover).ok(), "hand over");
     write_fixture(w.file(), "damaged since");
     fs::permissions(there, fs::perms::owner_read | fs::perms::owner_exec);
+    const auto lineage = desk.window_sync()->client_epoch();
+    require(desk.window().submit_session_prompt(std::to_string(sid), "handed on").is_ok(), "a prompt with no link");
+    std::vector<std::uint8_t> handover;
+    const bool handed = desk.window().save_handover(handover).ok();
+    if (!handed || desk.window_sync()->client_epoch() == lineage) {
+        fs::permissions(there, fs::perms::owner_all);
+        // A login that may write anywhere (root, in a container) has no such directory: there is nothing to see.
+        require(handed && fs::file_size(w.file()) != std::string("damaged since").size(), "hand over under a lineage of its own");
+        return;
+    }
     {
         Desktop next(server, w.config, &handover);
         const bool sent = next.pump_until([&] { return w.times("handed on") == 1; });
@@ -302,8 +326,14 @@ void over_the_limit(const char* repo_root) {
         image.original_bytes.assign(engine::ComposerCheckpoint::kMaxBytes / 2 + 1, 7);
         desk.shell().draft_for_session(1000000 + other).quoted_images.push_back(std::move(image));
     }
+    Said said{desk, sid, {}};
+    (void)desk.window().flush_composer_checkpoint_for_test();
+    for (int i = 0; i < 2000 && !said.has("more than 64 MiB"); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        (void)desk.window().tick_window_sync();
+    }
+    require(said.has("more than 64 MiB"), "the conversation says why nothing is saved");
     prompt(w, desk, sid, "beside the images");
-    require(desk.pump_until([&] { return says(desk, sid, "is not being saved"); }), "the conversation says so");
 }
 
 std::string of_a_later_format() {
