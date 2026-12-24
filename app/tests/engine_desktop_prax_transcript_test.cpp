@@ -185,9 +185,11 @@ void test_conversation(const char* repo_root) {
                     .ok(),
                 "render a frame");
     };
+    std::size_t once = 0;   // what it takes when it shows for the first time
     const auto stands = [&](const std::string& when) {
-        if (bubbles() > 40000) return;
-        throw std::runtime_error("the message shows " + when + ": " + std::to_string(bubbles()) + " px, from " + said_state());
+        if (once == 0) once = bubbles();
+        if (bubbles() > 40000 && 2 * bubbles() < 3 * once) return;   // there, and not twice
+        throw std::runtime_error("the message shows once " + when + ": " + std::to_string(bubbles()) + " px, from " + said_state());
     };
     std::string long_words = "Look at this";
     for (int i = 0; i < 12; ++i) long_words += " and then at the next one";
