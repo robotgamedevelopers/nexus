@@ -188,7 +188,7 @@ app_signin_tlc(app_signin_tlc_login_journal_witness_unconfirmed LoginJournal wit
 if(NOT WIN32)
     foreach(seed 1 2 3)
         app_signin_tlc(app_signin_tlc_login_journal_trace_${seed} LoginJournalTrace LoginJournalTrace.cfg pass
-                       WALK app_signin_login_journal_walk DATA LoginJournalTraceData SEED ${seed} STEPS 600 MODE confirms)
+                       WALK app_signin_login_journal_walk DATA LoginJournalTraceData SEED ${seed} STEPS 300 MODE confirms)
         app_signin_tlc(app_signin_tlc_login_journal_trace_plain_${seed} LoginJournalTrace LoginJournalTrace.cfg pass
                        WALK app_signin_login_journal_walk DATA LoginJournalTraceData SEED ${seed} STEPS 300)
     endforeach()

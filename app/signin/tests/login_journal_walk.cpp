@@ -121,6 +121,7 @@ struct Walk {
         pending = change;
     }
 
+    unsigned asks = 0;
     bool open() {
         LoginHome::Env env;
         env.step = [this](const char* change) { changes(change); };
@@ -132,7 +133,8 @@ struct Walk {
                     record("renew");
                     ++count["renewed-meanwhile"];
                 }
-                switch (pick(6)) {
+                const auto drawn = pick(6);  // each answer once first, whatever is drawn; then as drawn
+                switch (asks < 3 ? asks++ : drawn) {
                     case 0: ++count["said-no"]; return LoginHome::Confirmed::No;
                     case 1: ++count["out-of-reach"]; return LoginHome::Confirmed::Unreachable;
                     case 2:
