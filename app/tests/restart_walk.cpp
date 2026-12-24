@@ -155,7 +155,8 @@ std::string hello_line() {
 
 // The first line the Claude CLI writes: its session.
 std::string claude_init_line(int tab) {
-    return std::string(R"({"type":"system","subtype":"init","session_id":"vend-)") + kTabLabel[tab] + R"("})";
+    return std::string(R"({"type":"system","subtype":"init","session_id":"vend-)") + kTabLabel[tab] +
+           R"(","claude_code_version":"2.1.322"})";
 }
 
 // The value of a string field in a line of JSON the adapters wrote (no escapes in what the walk looks for).
