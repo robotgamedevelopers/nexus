@@ -59,7 +59,6 @@ std::string signature_of(const std::string& path) {
     return std::to_string(s.st_dev) + ":" + std::to_string(s.st_ino) + ":" + std::to_string(s.st_size) + ":" +
            std::to_string(static_cast<long long>(s.st_mtime));
 }
-#endif
 
 // v1's envelope on disk before its acknowledgement: false when it could not be made durable.
 bool keep_envelope(const std::string& state_dir, const std::string& address, const std::string& inbox,
@@ -74,14 +73,10 @@ bool keep_envelope(const std::string& state_dir, const std::string& address, con
 }
 
 bool is_kept(const std::string& state_dir, const std::string& address, const std::string& inbox, const std::string& id) {
-#if defined(_WIN32)
-    (void)state_dir, (void)address, (void)inbox, (void)id;
-    return false;
-#else
     struct stat st{};
     return ::lstat(kept_envelope_path(state_dir, address, inbox, id).c_str(), &st) == 0 && S_ISREG(st.st_mode);
-#endif
 }
+#endif
 
 }  // namespace
 
@@ -364,9 +359,10 @@ OutsideRunner::Started WalledOutsideRunner::start_send(const std::string& key, c
         std::lock_guard<std::mutex> lk(sink->mu);
         sink->events.push_back(std::move(ev));
     });
-    // A refusal is the runner's, before anything ran (no such program, no worker): v1's words for it.
     if (st.ok()) ++sends_;
-    return {st.ok(), {}};
+    // A refusal is the runner's, before anything ran (no such program, one that others may write): v1's words for a
+    // program that could not be run.
+    return {st.ok(), st.ok() ? std::string() : std::string("the server could not run nova-secrets and nova-bus")};
 }
 
 OutsideRunner::Started WalledOutsideRunner::start_query(std::uint64_t ticket) {

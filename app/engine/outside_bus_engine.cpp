@@ -7,6 +7,7 @@
 #include "app/engine/store_health.h"
 #include "app/starlark/json_lite.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -98,6 +99,11 @@ void UnifiedServerEngine::open_outside_bus(const ConfiguredRoster& loaded, const
         for (const std::string& sid : drivers_->session_ids()) {
             const auto* snap = drivers_->session(sid);
             if (snap == nullptr || outside_elsewhere_.count(snap->config.ai_name) != 0) continue;
+            // A session may outlive its AI's place on the roster: only an AI of this server has an inbox here.
+            if (!roster_ais_.empty() &&
+                std::find(roster_ais_.begin(), roster_ais_.end(), snap->config.ai_name) == roster_ais_.end()) {
+                continue;
+            }
             out.emplace(snap->config.ai_name, std::string(drivers::harness_name(snap->config.harness)));
         }
         return out;

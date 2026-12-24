@@ -12,7 +12,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -497,6 +499,63 @@ void a_registry_that_fails_takes_nothing() {
     CHECK(r.runner->live.size() == 2);
 }
 
+void hooks_only_its_own_ais() {
+    // A roster of two, one of whom works on another machine, and a session left by an AI no longer on it.
+    const auto dir = std::filesystem::current_path() / "outside_bus_roster_file";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir / "nexus-config", ec);
+    {
+        std::ofstream(dir / "nexus-config" / "accounts.json")
+            << R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
+               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})";
+        std::ofstream(dir / "nexus-config" / "ais.json")
+            << R"({"version":2,"ais":[{"name":"ada","accounts":["fixture"],"admin":true},)"
+               R"({"name":"bo","accounts":["fixture"],"admin":false,)"
+               R"("instances":[{"name":"far","machine":"far-machine","dir":"/made/up/bo"}]}]})";
+    }
+    bus::ManualClock clock;
+    drivers::MockProcessHost host;
+    auto runner = std::make_shared<FakeRunner>();
+    runner->roster = "nexus-bus-roster-v1\n";
+    for (const char* name : {"ada", "bo", "gone"}) {
+        runner->roster += std::string(name) + "\tmock\t127.0.0.1:6400\tsandbox\n";
+    }
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir.string();
+    cfg.machine_name = "here-machine";
+    cfg.clock_override = &clock;
+    cfg.driver_process_host_override = &host;
+    cfg.async_jobs_manual_executor = true;
+    cfg.outside_bus = engine::OutsideNames::Bare;
+    cfg.outside_runner_override = runner;
+    {
+        engine::UnifiedServerEngine eng(cfg);
+        const auto opened = eng.open();
+        if (!opened.ok()) std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+        CHECK(opened.ok());
+        int n = 900;
+        for (const char* name : {"ada", "bo", "gone"}) {
+            drivers::SessionConfig sc;
+            sc.session_id = std::to_string(++n);
+            sc.ai_name = name;
+            sc.harness = drivers::Harness::Mock;
+            sc.binary = "/bin/mock";
+            sc.project_dir = dir.string();
+            CHECK(eng.drivers().create_or_update_session(sc).is_ok());
+        }
+        for (int i = 0; i < 4; ++i) {
+            clock.advance(3000);
+            (void)eng.tick_bus();
+            (void)eng.drain_async_completions();
+        }
+        CHECK(runner->live.size() == 1 && runner->generation_of("ada") != 0);
+        CHECK(eng.outside_names("ada") == (std::set<std::string>{"bo", "gone"}));
+        runner->lost = true;
+    }
+    std::filesystem::remove_all(dir, ec);
+}
+
 void outside_names() {
     Rig r("names");
     CHECK(r.eng->outside_names("beta") == std::set<std::string>{"walnut"});  // never this server's own
@@ -549,6 +608,7 @@ int main() {
     an_old_nova_bus_is_not_tried_again();
     what_cannot_be_delivered_is_kept();
     a_registry_that_fails_takes_nothing();
+    hooks_only_its_own_ais();
     outside_names();
     close_releases();
     unfinished_send_is_told();
