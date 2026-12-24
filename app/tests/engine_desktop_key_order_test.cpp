@@ -252,12 +252,12 @@ void run(const std::string& repo_root) {
         text("p");
         draw();
         if (a.holder == KeyHolder::Page) fine(settle([&] { return count() != heard; }, 2000), "the press is the page's");
+        // The page takes what it was given; from here on it is given nothing. (A card dims it: its count is read again after.)
+        if (a.holder == KeyHolder::Page) (void)settle([] { return false; }, 20);
+        const int quiet = a.holder == KeyHolder::Page ? count() : 0;
         b.open();
         fine(settle([&] { return holder() == b.holder; }, 200), std::string("it has the keys, not ") + engine::key_holder_name(holder()));
         draw(2);
-        // The page takes what it had already been given; from here on it is given nothing.
-        if (a.holder == KeyHolder::Page) (void)settle([] { return false; }, 20);
-        const int quiet = a.holder == KeyHolder::Page ? count() : 0;
         const auto before = told();
         send(ci::InputKind::key_down, 'p', 0, true);
         text("p");
@@ -298,7 +298,8 @@ void run(const std::string& repo_root) {
         }
         if (a.holder == KeyHolder::Page) {
             (void)settle([] { return false; }, 40);
-            fine(count() == quiet, "the page heard nothing of it: " + std::to_string(count()) + ", not " + std::to_string(quiet));
+            // But that the key it held was let go, once, if it is told so at all.
+            fine(count() == quiet || count() == quiet + 1, "the page heard nothing of it: " + std::to_string(count()) + ", not " + std::to_string(quiet));
         }
         if (b.holder == KeyHolder::SessionMenu) front(alpha);   // Return may have picked the other session
         typed_into(a, where + ", and it is gone");
