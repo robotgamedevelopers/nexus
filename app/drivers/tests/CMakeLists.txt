@@ -8,6 +8,10 @@ else()
     set(app_drivers_test_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
 endif()
 
+# How a session's transcript is kept: its trace walk (models/AppSessionRecordTrace.tla).
+add_executable(app_drivers_session_record_walk session_record_walk.cpp)
+target_link_libraries(app_drivers_session_record_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_session_record_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
@@ -61,6 +65,16 @@ if(APP_DRIVERS_TESTS)
 
     add_test(NAME app_drivers_stop COMMAND app_drivers_test --stop)
     set_tests_properties(app_drivers_stop PROPERTIES LABELS unit TIMEOUT 60)
+
+    # How a session is kept in the store, its transcript as a log (session_record.h), and what that costs (run by hand).
+    add_executable(app_drivers_session_record_test session_record_test.cpp)
+    target_link_libraries(app_drivers_session_record_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_record_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_session_record COMMAND app_drivers_session_record_test)
+    set_tests_properties(app_drivers_session_record PROPERTIES LABELS unit TIMEOUT 60)
+    add_executable(app_drivers_session_record_bench EXCLUDE_FROM_ALL session_record_bench.cpp)
+    target_link_libraries(app_drivers_session_record_bench PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_record_bench PRIVATE ${app_drivers_test_warnings})
 
     add_test(NAME app_drivers_functional COMMAND app_drivers_test --functional)
     set_tests_properties(app_drivers_functional PROPERTIES LABELS functional TIMEOUT 60)

@@ -195,6 +195,9 @@ public:
                        std::uint64_t* out_version = nullptr) const;
     std::vector<Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
 
+    // The keys of a kind, in order, with no value copied.
+    std::vector<std::string> keys(const std::string& kind) const;
+
     // Zero returns no entries. A positive limit counts matches, then includes all
     // remaining matches in the last transaction. Resume with the last tx_seq.
     std::vector<HistoryEntry> history(const std::string& kind = {}, const std::string& key = {},

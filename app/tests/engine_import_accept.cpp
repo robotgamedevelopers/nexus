@@ -81,7 +81,8 @@ int counts(const std::string& dir) {
     std::map<std::uint64_t, drivers::SessionSnapshot> sessions;
     for (const auto& r : st->list(std::string(drivers::DriverSessionManager::kSessionKind))) {
         drivers::SessionSnapshot s;
-        if (!drivers::decode_session_record(store::ByteSpan(r.value), s).is_ok()) return fail("a session does not decode");
+        bool move_over = false;
+        if (!drivers::SessionRecords(*st).load(r, s, move_over).is_ok()) return fail("a session does not decode");
         sessions[std::stoull(r.key)] = std::move(s);
     }
     std::printf("sessions %zu next %llu\n", sessions.size(), ull(meta.next_session_id));
@@ -268,7 +269,16 @@ int main(int argc, char** argv) {
     if (mode == "counts") return counts(argv[2]);
     if (mode == "resolve") return resolve(argv[2]);
     if (mode == "fixture") {
-        mig::testing::make_v1_for_gate(argv[2]);
+        // As make_v1_for_gate, with a past of alder's that a /clear put behind it: neither side may count a thing of it.
+        mig::V1StoreState st = mig::testing::fixture_store_for_gate();
+        auto& alder = st.sessions[1].transcript;
+        const std::string held = "nx-2-99999999999999999999999999999999";
+        mig::V1Entry mail = mig::testing::fixture_entry(5, "nexus/birch\nOld seeds\n\nForget these.", mig::testing::kT0 + 100);
+        mail.bus_prompt = "Nexus message from birch (id " + held + ")\nSent: 2026-09-21T13:40:00Z\n\nOld seeds";
+        alder.insert(alder.begin(), {mig::testing::fixture_entry(0, "Forget the fence.", mig::testing::kT0 + 50), mail,
+                                     mig::testing::fixture_entry(4, "Context cleared.", mig::testing::kT0 + 200)});
+        st.raw_applied["nexus:held:1:" + held] = 1;
+        mig::testing::make_v1_from(argv[2], st);
         return 0;
     }
     std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture <directory>\n");

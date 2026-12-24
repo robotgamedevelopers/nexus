@@ -10,7 +10,7 @@
 // the gate's phase, what the v2 store holds back and what it has live, and whether an engine has the store open.
 //
 //   held back   wake:<id> in import.v1_wake, owed:<session> in import.v1_pending, held:<id> in import.v1_mail
-//   live        wake:<id> in bus.wake, owed:<session> a driver record with an open turn or a queue, held:<id> one of
+//   live        wake:<id> in bus.wake, owed:<session> a driver record with an open turn, a RETURNED owed or a queue, held:<id> one of
 //               the held messages in bus.msg
 //
 // v1 starts only while nothing of its is live (the model's rule: after a release v1 is retired).
@@ -90,7 +90,7 @@ public:
             if (!drivers::decode_session_record(store::ByteSpan(rec.value), s).is_ok()) {
                 die("a session record does not decode");
             }
-            if (s.open_turn != 0 || !s.queue.empty()) h.live.insert("owed:" + rec.key);
+            if (s.open_turn != 0 || s.return_owed != 0 || !s.queue.empty()) h.live.insert("owed:" + rec.key);
         }
         for (const auto& rec : st.list(kV1GatedMailKind)) h.gated.insert("held:" + rec.key);
         for (const auto& rec : st.list("bus.msg")) {

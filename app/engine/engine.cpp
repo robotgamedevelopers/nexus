@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/server_guid.h"
 #include "app/engine/outbound_tools.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
@@ -1500,24 +1501,6 @@ private:
 };
 
 namespace {
-
-// Mints a random UUID (version 4) for a first start. Randomness comes from the platform
-// CSPRNG, the same source as the install link key.
-Status generate_server_guid(std::string& out) {
-    std::uint8_t bytes[16];
-    if (const Status gs = core::platform::random_bytes(bytes, sizeof(bytes)); !gs.ok()) return gs;
-    bytes[6] = static_cast<std::uint8_t>((bytes[6] & 0x0f) | 0x40);
-    bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3f) | 0x80);
-    static constexpr char kHex[] = "0123456789abcdef";
-    out.clear();
-    out.reserve(36);
-    for (int i = 0; i < 16; ++i) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) out.push_back('-');
-        out.push_back(kHex[bytes[i] >> 4]);
-        out.push_back(kHex[bytes[i] & 0x0f]);
-    }
-    return Status{};
-}
 
 std::string scan_global_id(const store::Bytes& raw) {
     // Session records are JSON objects whose keys dump in sorted order, so the id is

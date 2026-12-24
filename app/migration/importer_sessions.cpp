@@ -4,8 +4,8 @@
 // predecessor (importer.h, importer_v1_state.h).
 //
 // What maps to what (v1.0.80 src/store/store.h; v2 app/drivers/sessions.h, app/bus/types.h):
-//   a session's id          kept: v1's ids are the bus's ids, and the bus's next id is v1's next. v2 mints its own
-//                           server id at its first open (engine.cpp resolve_server_guid); v1's sessions stay reachable
+//   a session's id          kept: v1's ids are the bus's ids, and the bus's next id is v1's next. v2's own
+//                           server id is drawn here, as the engine would at its first open (server_guid.h); v1's sessions stay reachable
 //                           as <v1 server id>.<id> through the predecessor, below v1's next id.
 //   info                    the AI, the harness, the account, the model and the effort; the instance (v1's empty is
 //                           the default, "local"); /name as the bus slug; closed or archived as archived. The AI's
@@ -33,6 +33,11 @@
 //   the person's stop       an AI v1's store has stopped ("nexus:stopped:<ai>", v1 Hub::stopped: an odd count) is stopped
 //                           in v2 too, on the bus and in each of its sessions: nothing but the person's prompt opens a
 //                           turn of it, whatever the gate later gives it. v1's store does not say since when.
+//   before a /clear         not carried: v1 keeps it and shows it no more (importer_v1_state.h v1_context_start). A held
+//                           message there is held no more either.
+//   a very long session     whole: each entry is a record of its own (app/drivers/session_record.h). What cannot be kept, an
+//                           entry, everything else of a session, or what v1 owes one, over what one record holds, is
+//                           refused by the session's number and the size, before --to is made.
 //   not carried             the harness's own session id (the harness home v2 runs it in is not v1's, row 5.4); goals
 //                           and the driver's tags.
 #include "importer.h"
@@ -40,7 +45,9 @@
 #include "importer_v1_state.h"
 
 #include "../bus/types.h"
+#include "../drivers/session_record.h"
 #include "../drivers/sessions.h"
+#include "../engine/server_guid.h"
 #include "../store/schema.h"
 #include "../store/store.h"
 
@@ -63,12 +70,14 @@ const store::SchemaVersion kPendingSchema{1, 0, 1};
 
 using Item = drivers::SessionSnapshot::TranscriptItem;
 
-// v1's transcript as the v2 driver keeps one, with each entry's time; `turns` is the last turn it opened.
+// v1's transcript as the v2 driver keeps one, since the last /clear, with each entry's time; `turns` is the last turn it
+// opened.
 std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64_t& turns) {
     std::vector<Item> out;
     out.reserve(entries.size());
     turns = 0;
-    for (const V1Entry& e : entries) {
+    for (std::size_t i = v1_context_start(entries); i < entries.size(); ++i) {
+        const V1Entry& e = entries[i];
         Item it;
         it.text = e.text;
         it.peer = e.peer;
@@ -98,12 +107,15 @@ std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64
     return out;
 }
 
+// Where a session's record names v2's server, until write() has its id: as long as one.
+constexpr char kNoServer[] = "00000000-0000-4000-8000-000000000000";
+
 class SessionsKind final : public ImportKind {
 public:
     std::string_view name() const noexcept override { return kKind; }
 
     Status read(V1Source& v1) override {
-        records_.clear();  // a run may read v1 again (a v1 still running): each read starts over
+        snaps_.clear();  // a run may read v1 again (a v1 still running): each read starts over
         pending_.clear();
         bs_ = bus::BusState{};
         sessions_ = 0;
@@ -126,11 +138,42 @@ public:
         if (store_.sessions.empty()) return Status::Ok();
         // Built here, before --to is touched, so that a session v2's store cannot hold refuses with nothing written.
         build();
-        for (const auto& [key, bytes] : records_) {
-            if (bytes.size() > store::kMaxValueBytes) {
-                return Status::Refused("import: sessions: v1 session " + key + " is " + std::to_string(bytes.size()) +
-                                       " bytes as a v2 session record, over the " +
-                                       std::to_string(store::kMaxValueBytes) + " v2's store holds in one");
+        for (const auto& snap : snaps_) {
+            const std::string who = "import: sessions: v1 session " + snap.config.session_id + " of " + snap.config.ai_name;
+            const std::string most = " bytes, over the " + std::to_string(store::kMaxValueBytes) + " v2's store holds in one record";
+            if (const std::size_t n = drivers::encode_session_head(snap).size(); n > store::kMaxValueBytes) {
+                return Status::Refused(who + " is " + std::to_string(n) + most);
+            }
+            for (std::size_t i = 0; i < snap.transcript.size(); ++i) {
+                // An escaped byte is at most six: the entry is encoded only when it could be too long.
+                if (snap.transcript[i].text.size() < store::kMaxValueBytes / 8) continue;
+                if (const std::size_t n = drivers::encode_transcript_item(snap.transcript[i]).size(); n > store::kMaxValueBytes) {
+                    return Status::Refused(who + ": its entry " + std::to_string(i + 1) + " is " + std::to_string(n) + most);
+                }
+            }
+        }
+        // What v1 owes goes into the session's record at the release (importer_gate.cpp), and is longer there than in the
+        // record it waits in: measured as it will be, so that no import is made that can never be released.
+        for (auto& snap : snaps_) {
+            const auto owed = std::find_if(pending_.begin(), pending_.end(),
+                                           [&](const auto& p) { return p.first == snap.config.session_id; });
+            if (owed == pending_.end()) continue;
+            const std::uint64_t id = std::stoull(snap.config.session_id);
+            const V1Session& s = store_.sessions.at(id);
+            const auto add = [&](std::string text) {
+                snap.queue.push_back(drivers::SessionSnapshot::QueuedPrompt{std::move(text), false, false, false});
+            };
+            add(std::string(kV1InterruptedPrompt));
+            add(std::string(kV1ContinueNote) + s.driver.continuation_prompt);
+            for (std::string& p : waiting_of(id, s)) add(std::move(p));
+            for (const std::string& p : s.queue) add(p);
+            const std::size_t n = drivers::encode_session_head(snap).size();
+            snap.queue.clear();
+            if (n > store::kMaxValueBytes) {
+                return Status::Refused("import: sessions: v1 session " + snap.config.session_id + " of " +
+                                       snap.config.ai_name + " with its waiting prompts is " + std::to_string(n) +
+                                       " bytes, over the " + std::to_string(store::kMaxValueBytes) +
+                                       " v2's store holds in one record");
             }
         }
         sessions_ = store_.sessions.size();
@@ -140,7 +183,7 @@ public:
 
     Status write(V1Source&, ImportSink& v2) override {
         // Checksum: SHA-256 over "<kind>\n<key>\n<length>\n<bytes>" for each record written, in the order written
-        // (the driver session records by id, what v1 still owes by id, then bus.meta). Count: the sessions.
+        // (the driver session records by id, what v1 still owes by id, then bus.meta), as they are without v2's server id (importer.h KindTally). Count: the sessions.
         std::string summed;
         tally_ = KindTally{};
         notices_ = read_notices_;
@@ -157,28 +200,35 @@ public:
                                "id was minted for this import: " + v1_id);
         }
         bs_.predecessors.assign(1, bus::PredecessorServer{v1_id, bs_.next_session_id});
+        // The id v2's server is to have, which the engine would else mint at its first open and stamp every session's record
+        // with, a commit each (engine.cpp resolve_server_guid, DriverSessionManager::recover_from_store). The checksum is
+        // over what comes of v1 alone, so that two imports of one v1 agree (importer.h KindTally).
         const std::string meta = bus::encode_meta(bs_);
-
+        std::string guid;
+        if (const auto minted = engine::generate_server_guid(guid); !minted.ok()) {
+            return Status::IoError("import: sessions: no id for v2's server: " + minted.what);
+        }
+        bs_.server_guid = guid;
+        const std::string stamped_meta = bus::encode_meta(bs_);
         std::unique_ptr<store::Store> st;
         if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
-        const auto committed = st->transact([&](store::Transaction& tx) {
-            for (auto& [key, bytes] : records_) {
-                if (auto s = tx.put(std::string(drivers::DriverSessionManager::kSessionKind), key, bytes,
-                                    store::SchemaVersion{1, 1, 1});
-                    !s.is_ok()) {
-                    return s;
-                }
-            }
+        // Kept as v2's own server keeps them, by its writer; a very long one in transactions of its own, which the import's
+        // marker covers. The checksum is over each session whole, whatever records it is kept in.
+        std::vector<const drivers::SessionSnapshot*> all;
+        for (drivers::SessionSnapshot& snap : snaps_) {
+            const store::Bytes bytes = drivers::encode_session_record(snap);
+            summed += std::string(drivers::DriverSessionManager::kSessionKind) + "\n" + snap.config.session_id + "\n" +
+                      std::to_string(bytes.size()) + "\n" + std::string(bytes.begin(), bytes.end());
+            snap.global_id = guid + "." + snap.config.session_id;  // v2 sets aside a session that names another server
+            all.push_back(&snap);
+        }
+        const auto committed = drivers::SessionRecords(*st).commit(all, [&](store::Transaction& tx) {
             for (auto& [key, bytes] : pending_) {
                 if (auto s = tx.put(kV1PendingKind, key, bytes, kPendingSchema); !s.is_ok()) return s;
             }
-            return tx.put("bus.meta", "state", store::Bytes(meta.begin(), meta.end()));
+            return tx.put("bus.meta", "state", store::Bytes(stamped_meta.begin(), stamped_meta.end()));
         });
         if (!committed.is_ok()) return Status::IoError("import: sessions: " + committed.message());
-        for (const auto& [key, bytes] : records_) {
-            summed += std::string(drivers::DriverSessionManager::kSessionKind) + "\n" + key + "\n" +
-                      std::to_string(bytes.size()) + "\n" + std::string(bytes.begin(), bytes.end());
-        }
         for (const auto& [key, bytes] : pending_) {
             summed += std::string(kV1PendingKind) + "\n" + key + "\n" + std::to_string(bytes.size()) + "\n" +
                       std::string(bytes.begin(), bytes.end());
@@ -209,7 +259,6 @@ private:
 
     // What write() puts, from what read() read: the records, what v1 still owes, and the registry.
     void build() {
-        auto& records = records_;
         auto& pending = pending_;
         bus::BusState& bs = bs_;
         std::map<std::string, std::uint64_t> uid_of;
@@ -238,7 +287,8 @@ private:
             sep.slug = s.info.name;
             sep.archived = s.info.closed || s.info.archived;
             sep.authoritative_acceptance = true;
-            sep.has_replied = std::any_of(s.transcript.begin(), s.transcript.end(),
+            const auto context = s.transcript.begin() + static_cast<std::ptrdiff_t>(v1_context_start(s.transcript));
+            sep.has_replied = std::any_of(context, s.transcript.end(),
                                           [](const V1Entry& e) { return e.kind == 1u; });
             const bool continuing = !sep.archived && sep.instance == "local" && bs.continuing_sessions.count(uid) == 0;
             if (continuing) bs.continuing_sessions[uid] = id;
@@ -246,6 +296,7 @@ private:
 
             drivers::SessionSnapshot snap;
             snap.config.session_id = std::to_string(id);
+            snap.global_id = std::string(kNoServer) + "." + snap.config.session_id;  // write() puts the id in
             snap.config.ai_name = s.info.ai_name;
             snap.config.harness = *drivers::parse_harness(s.info.harness);
             snap.config.account = s.info.account;
@@ -260,7 +311,7 @@ private:
             std::uint64_t turns = 0;
             snap.transcript = transcript_of(s.transcript, turns);
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
-            records.emplace_back(snap.config.session_id, drivers::encode_session_record(snap));
+            snaps_.push_back(snap);
             const std::vector<std::string> waiting = waiting_of(id, s);
             std::string continuation = s.driver.continuation_prompt;
             if (s.info.closed || s.info.archived) {
@@ -305,7 +356,8 @@ private:
                 (back != store_.raw_applied.end() && back->first.compare(0, returned.size(), returned) == 0)) {
                 continue;
             }
-            const auto e = std::find_if(s.transcript.begin(), s.transcript.end(), [&mail](const V1Entry& x) {
+            const auto context = s.transcript.begin() + static_cast<std::ptrdiff_t>(v1_context_start(s.transcript));
+            const auto e = std::find_if(context, s.transcript.end(), [&mail](const V1Entry& x) {
                 return x.kind == 5u && v1_native_id(x.bus_prompt) == mail;
             });
             if (e == s.transcript.end()) continue;
@@ -331,7 +383,8 @@ private:
     bool has_roster_ = false;
     std::string epoch_;
     std::size_t sessions_ = 0;
-    std::vector<std::pair<std::string, store::Bytes>> records_, pending_;
+    std::vector<drivers::SessionSnapshot> snaps_;
+    std::vector<std::pair<std::string, store::Bytes>> pending_;
     bus::BusState bs_;
     std::vector<std::string> read_notices_, notices_;
     KindTally tally_;

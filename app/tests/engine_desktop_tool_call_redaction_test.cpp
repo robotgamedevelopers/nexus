@@ -60,9 +60,7 @@ void require_no_raw_secret_anywhere(engine::UnifiedServerEngine& server,
             require(!bytes_contain(wrec->value, kDummySecret), context);
         }
     }
-    if (const auto drec = server.store().get(drivers::DriverSessionManager::kSessionKind, sid)) {
-        require(!bytes_contain(drec->value, kDummySecret), context);
-    }
+    require(test::stored_session_bytes(server, sid).find(kDummySecret) == std::string::npos, context);
 }
 
 void require_settled_redacted_transcript(engine::UnifiedServerEngine& server,
