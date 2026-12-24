@@ -24,6 +24,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME muse_terminal_unit COMMAND muse_terminal_test)
     set_tests_properties(muse_terminal_unit PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Row 2.3, the adapter's part: the session-open's answer binds the id; an ACP load's replay is dropped.
+    add_executable(app_drivers_session_open_test session_open_test.cpp)
+    target_link_libraries(app_drivers_session_open_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_open_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_session_open COMMAND app_drivers_session_open_test)
+    set_tests_properties(app_drivers_session_open PROPERTIES LABELS unit TIMEOUT 60)
+
     add_executable(fake_vendor_cli fake_vendor_cli.cpp)
     target_link_libraries(fake_vendor_cli PRIVATE nexus_app_drivers)
     target_compile_options(fake_vendor_cli PRIVATE ${app_drivers_test_warnings})
