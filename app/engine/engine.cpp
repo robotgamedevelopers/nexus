@@ -1651,7 +1651,7 @@ Status UnifiedServerEngine::open_components(
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
-    roster_account_lists_ = std::move(loaded.account_lists);
+    roster_account_lists_ = loaded.account_lists;  // read again below (provision_primary_drivers)
     roster_account_names_ = std::move(loaded.account_names);
     roster_account_emails_ = std::move(loaded.account_emails);
     std::error_code ec;
