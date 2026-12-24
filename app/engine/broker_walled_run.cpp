@@ -11,16 +11,30 @@ WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncCo
     req.caller_ai = caller.ai_name;
     req.conn = conn;
     req.tool_name = plan.tool;
-    // The runner runs the admin's seat unwalled and every other seat inside its own wall; the seat is the server's
-    // record for this connection, never the plan's.
-    req.mode = WalledRunMode::SeatWorkspace;
+    // The broker's own run, as v1 runs gh and ssh outside the AI's sandbox: none of the seat's roots, under a wall
+    // of its own that grants a scratch directory (its HOME and working directory) and the plan's broker grant.
+    // The seat is still the server's record for this connection: who asked, never the plan.
+    req.mode = WalledRunMode::BrokerOwned;
     req.argv = plan.spec.argv;
     if (req.argv.empty()) req.argv.push_back(plan.spec.program);
     else req.argv[0] = plan.spec.program;
     req.server_env = plan.spec.env;
-    req.working_directory = plan.spec.cwd;
-    // ssh and gh reach the network: at most the ports the seat's own session has.
-    req.inherit_session_net_tcp = true;
+    req.broker_grant.read_dirs = plan.grant_read_dirs;
+    req.broker_grant.net_tcp = plan.grant_net_tcp;
+    if (plan.copy_in_scratch && plan.action == "copy_to") {
+        req.broker_before = [plan](const std::string& scratch) -> core::platform::Status {
+            std::string why;
+            if (broker::stage_copy_into(plan, scratch, why)) return {};
+            return core::platform::Status{core::platform::Code::invalid, 0, why};
+        };
+    } else if (plan.copy_in_scratch && plan.action == "copy_from") {
+        req.broker_after = [plan](const std::string& scratch, const WalledBackendOutcome& out) -> core::platform::Status {
+            if (out.signaled || out.exit_code != 0) return {};  // scp failed: nothing to commit, its words answer
+            std::string why;
+            if (broker::commit_copy_from(plan, scratch, why)) return {};
+            return core::platform::Status{core::platform::Code::invalid, 0, why};
+        };
+    }
     req.timeout_ms = plan.timeout_ms;
     req.command_hint = plan.what.empty() ? plan.tool : plan.what;
     return req;

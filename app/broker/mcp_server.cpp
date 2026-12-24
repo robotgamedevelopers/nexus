@@ -551,11 +551,12 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     }
 
     if ((tool_name == "nexus_ssh" || tool_name == "nexus_github") && config_.broker_run && reply) {
-        // Row 1.12: planned here, run by the host's walled runner off the loop, finished here when it ends.
+        // Row 1.12: planned here, run by the host's walled runner off the loop as the broker's own run, finished
+        // here when it ends. A copy is staged in the run's scratch directory by the runner's worker.
         auto plan = std::make_shared<BrokerRunPlan>(
             tool_name == "nexus_ssh"
                 ? plan_ssh(caller, tool_args, policy, config_.directory, config_.inherited_env,
-                           config_.directory.supported_ssh_key_algorithms)
+                           config_.directory.supported_ssh_key_algorithms, /*copy_in_scratch=*/true)
                 : plan_github(caller, tool_args, policy, config_.directory, config_.inherited_env));
         if (!plan->ready) return make_tool_response(id, tool_name, plan->refusal, caller, start_ms);
         auto shared_reply = std::make_shared<Reply>(std::move(reply));

@@ -1,5 +1,5 @@
 // Row 1.12 (t-sp-ssh-github), functional: nexus_github through the real walled runner backend (real processes, a
-// real clock), as the admin's seat. A stand-in gh (a shell script) prints the token it was given and its arguments;
+// real clock), as the broker's own run for the admin's seat. A stand-in gh (a shell script) prints the token it was given and its arguments;
 // the answer must hold the runner's redaction, never the token, and a gh that outlives its own timeoutSeconds must
 // be stopped and answered with v1's words. Every wait here is bounded. POSIX only (registered so in CMake).
 #include "app/broker/mcp_server.h"
@@ -35,11 +35,17 @@ int g_failures = 0;
 
 bool contains(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
 
-class RefusingWall final : public engine::SeatWallBuilder {
+// No OS wall here (app_engine_broker_run_functional_test runs the real one): a broker run's argv passes as it is,
+// and a seat run is refused, so only BrokerOwned can run.
+class PassThroughBrokerWall final : public engine::SeatWallBuilder {
 public:
     Status wrap_seat_argv(const engine::SeatWallRequest&, std::vector<std::string>&, std::vector<std::string>&,
                           std::vector<int>&) const override {
-        return Status{nexus::core::platform::Code::invalid, 0, "no wall in this test: the admin's seat runs unwalled"};
+        return Status{nexus::core::platform::Code::invalid, 0, "no seat wall in this test"};
+    }
+    Status wrap_broker_argv(const engine::BrokerWallRequest&, std::vector<std::string>&, std::vector<std::string>&,
+                            std::vector<int>&) const override {
+        return Status{};
     }
 };
 
@@ -92,12 +98,13 @@ int main() {
     engine::AsyncJobCoordinator coord(false);
     CHECK(coord.open_wakeup().ok());
     const engine::AsyncConnectionTag conn = coord.open_connection(3);
-    RefusingWall wall;
+    PassThroughBrokerWall wall;
     engine::WalledRunnerConfig wcfg;
     wcfg.state_dir = (base / "state").string();
     wcfg.wall_builder = &wall;
     wcfg.backend = engine::make_os_walled_process_backend();
     wcfg.clock_ms = steady_ms;
+    wcfg.broker_root = (base / "broker").string();
     const std::string work_s = work.string();
     wcfg.seat_lookup = [work_s](std::string_view ai, engine::AsyncConnectionTag) -> std::optional<engine::WalledSeatConfig> {
         if (ai != "ada") return std::nullopt;

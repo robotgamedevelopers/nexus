@@ -7,8 +7,11 @@
 // environment after its plan, wipes from this process once the program is spawned, and redacts from what it prints.
 // Nothing here runs, waits or sleeps: the runner runs the program off the loop and calls back on it.
 //
+// The run is the broker's own (WalledRunMode::BrokerOwned): v1 runs gh and ssh outside the AI's sandbox, as the
+// server login. It gets none of the seat's roots; its wall grants a scratch directory and the plan's broker grant.
+// A copy is staged in that scratch directory by the runner's worker (stage_copy_into, commit_copy_from), off the loop.
 // Identity is the connection's: the request names the caller the transport bound and the connection's tag; the
-// runner resolves the seat (and whether it is the admin's, run unwalled, or walled) from the server's own records.
+// runner resolves the seat from the server's own records, and refuses a caller it does not know.
 #pragma once
 
 #include "app/broker/ssh_github.h"
