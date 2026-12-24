@@ -2048,6 +2048,8 @@ void HarnessAdapter::withdraw_untaken_steers() {
 }
 
 bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms) {
+    // Muse takes one into the turn it names, so not before its answer named it (v1 muse_turn's steering, 2932).
+    if (harness_ == Harness::Muse && turn_active_ && muse_reply_turn_id_.empty()) return false;
     if (harness_ != Harness::Antigravity || unbounded_queue_steers_) return true;
     advance_clock(now_ms);
     return !prompt_generating_ && !handoff_pending();

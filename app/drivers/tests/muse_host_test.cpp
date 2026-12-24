@@ -1,0 +1,349 @@
+// What nexus writes to a Muse host, against what v1.0.80 writes (muse_host.cpp, muse_boot.h, adapters.cpp). The recorded
+// Muse 1.4.25 sessions (drivers/rpc/fixtures, read here, never compiled) hold every request Muse accepted: nexus's own must
+// be the same ones, in the same order, with the same fields. Mock processes; no real time, sockets or network.
+#include "json.h"
+#include "muse_answers.h"
+#include "sessions.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+namespace fs = std::filesystem;
+
+#define CHECK(x)                                                               \
+    do {                                                                       \
+        if (!(x)) {                                                            \
+            std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #x); \
+            std::exit(1);                                                      \
+        }                                                                      \
+    } while (0)
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    std::vector<JsonValue> written;
+    std::string refuse;  // a method Muse refuses
+    bool answers = true;
+    std::string open_answer;  // instead of muse_answers' session
+    std::string roster;       // instead of an empty one
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    std::uint64_t now = 1765000000000ULL;
+
+    explicit Rig(const std::string& model = "", bool tools = false) {
+        host.set_reply_handler([this](std::string_view line) {
+            JsonValue v;
+            CHECK(parse_json(line, v).is_ok());
+            written.push_back(v);
+            const std::string method = v.get_str("method").value_or("");
+            if (!answers || !v.get("id")) return std::vector<std::string>{};
+            const std::string id = v.get("id")->dump();
+            if (method == refuse)
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id +
+                                                R"(,"error":{"code":-32602,"message":"not\n this"}})"};
+            if (!open_answer.empty() && (method == "session/start" || method == "session/resume"))
+                return std::vector<std::string>{muse_answers::result(id, open_answer)};
+            if (!roster.empty() && method == "subagent/list")
+                return std::vector<std::string>{muse_answers::result(id, roster)};
+            return muse_answers::at_start(line, "root", "model-a");
+        });
+        CHECK(st::Store::open(mem, "muse-host", st::OpenOptions{}, store).is_ok());
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        SessionConfig cfg;
+        cfg.session_id = "s";
+        cfg.ai_name = "ada";
+        cfg.harness = Harness::Muse;
+        cfg.binary = "/bin/driver";
+        static int made = 0;
+        const fs::path home = fs::current_path() / "muse-host-homes" / std::to_string(++made);
+        fs::create_directories(home);
+        cfg.account_home = home.string();
+        cfg.project_dir = home.string();
+        cfg.model = model;
+        cfg.include_project_tools = tools;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    const SessionSnapshot& snap() const { return *mgr->session("s"); }
+    void polls(int n = muse_answers::kStartPolls) {
+        for (int i = 0; i < n; ++i) (void)mgr->poll_session("s", 0, now += 10);
+    }
+    void prompt(const char* text) { CHECK(mgr->submit_prompt("s", text, nullptr, false, now += 10).is_ok()); }
+    void say(const std::string& line) {
+        host.enqueue_stdout_all(line);
+        polls(1);
+    }
+    std::vector<std::string> methods() const {
+        std::vector<std::string> out;
+        for (const auto& w : written) out.push_back(w.get_str("method").value_or("answer"));
+        return out;
+    }
+    const JsonValue& last(const std::string& method) const {
+        for (auto it = written.rbegin(); it != written.rend(); ++it) {
+            if (it->get_str("method") == method) return *it;
+        }
+        std::fprintf(stderr, "%s was never written\n", method.c_str());
+        std::exit(1);
+    }
+    std::size_t count(const std::string& method) const {
+        std::size_t n = 0;
+        for (const auto& w : written) n += w.get_str("method") == method ? 1 : 0;
+        return n;
+    }
+    void choose(const char* model, const char* effort = "") {
+        SessionConfig c = snap().config;
+        c.model = model;
+        c.effort = effort;
+        CHECK(mgr->create_or_update_session(c).is_ok());
+    }
+};
+
+std::set<std::string> fields(const JsonValue& request) {
+    std::set<std::string> out;
+    const JsonValue* params = request.get("params");
+    if (const auto* o = params ? params->as_object() : nullptr) {
+        for (const auto& [k, _] : *o) out.insert(k);
+    }
+    return out;
+}
+
+// A recorded session's requests to Muse, by method, the first of each.
+std::vector<JsonValue> recorded(const char* name) {
+    std::ifstream in(fs::path(NEXUS_RPC_FIXTURES) / name, std::ios::binary);
+    std::stringstream text;
+    text << in.rdbuf();
+    JsonValue doc;
+    CHECK(parse_json(text.str(), doc, std::size_t{8} << 20).is_ok());
+    std::vector<JsonValue> out;
+    for (const auto& row : *doc.get("wire")->as_array()) {
+        const auto& r = *row.as_array();
+        if (r.size() > 2 && r[1].as_string() && *r[1].as_string() == "out" && r[2].get_str("method")) out.push_back(r[2]);
+    }
+    CHECK(!out.empty());
+    return out;
+}
+
+bool is_uuid7(const JsonValue& request) {
+    const std::string id = request.get("params")->get_str("commandId").value_or("");
+    return id.size() == 36 && id[8] == '-' && id[13] == '-' && id[14] == '7' && id[18] == '-' && id[23] == '-' &&
+           id.compare(0, 13, "019af3a9-3000") != 0 && id[0] == '0' && id[1] == '1';
+}
+
+// v1 backends.py:2850-2912 and 3002-3020, and the recorded wire: the order, and each request's fields.
+void the_start_and_the_first_turn_are_v1s() {
+    Rig r;
+    r.prompt("hello");
+    r.polls();
+    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "account/read", "usage/refresh",
+                                                   "session/start", "view/subscribe", "subagent/list", "turn/start"}));
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"status":"accepted","turnId":"t1"})"));
+    CHECK(r.mgr->steer_open_turn("s", "and this", true, nullptr, r.now += 10).is_ok());
+    r.polls(1);
+    CHECK(r.mgr->stop_open_turn("s").is_ok());
+
+    std::set<std::string> met;
+    std::vector<std::string> order;
+    for (const char* file : {"muse-1.4.25-steer-late.json", "muse-1.4.25-subagent-interrupt-after-turn.json"}) {
+        for (const auto& theirs : recorded(file)) {
+            const std::string method = *theirs.get_str("method");
+            if (method == "approval/decide" || !met.insert(method).second) continue;
+            const JsonValue& ours = r.last(method);
+            std::set<std::string> want = fields(theirs), got = fields(ours);
+            if (method == "session/start") want.erase("config");          // the served tools: this session has none
+            if (method == "turn/start") got.erase("displayText");         // v1's own, not the recording client's
+            if (method == "turn/interrupt") got.erase("turnId");          // likewise (backends.py:3022-3026)
+            if (want != got) std::fprintf(stderr, "%s: %s against %s\n", method.c_str(), ours.dump().c_str(), theirs.dump().c_str());
+            CHECK(want == got);
+        }
+    }
+    CHECK((met == std::set<std::string>{"initialize", "initialized", "session/start", "view/subscribe", "turn/start",
+                                        "turn/steer", "turn/interrupt"}));
+    CHECK(!r.written[1].get("id"));
+    for (const char* method : {"session/start", "turn/start", "turn/steer", "turn/interrupt"}) CHECK(is_uuid7(r.last(method)));
+    CHECK(r.last("session/start").get("params")->get_str("approvalMode") == "promptUnmatched");
+    CHECK(r.last("view/subscribe").get("params")->get_str("after") == "v10:root:1");
+    CHECK(r.last("turn/start").get("params")->get_str("displayText") == "hello");
+    CHECK(r.last("turn/steer").get("params")->get_str("expectedTurnId") == "t1");
+    CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "t1");
+}
+
+// Each request waits for the answer to the one before, and the prompt for them all.
+void nothing_is_asked_ahead() {
+    Rig r;
+    r.answers = false;
+    r.prompt("hello");
+    for (std::size_t asked = 1; asked <= 6; ++asked) {
+        const std::size_t ids = [&] {
+            std::size_t n = 0;
+            for (const auto& w : r.written) n += w.get("id") ? 1 : 0;
+            return n;
+        }();
+        CHECK(ids == asked);
+        CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 0);
+        r.polls(2);
+        for (const auto& l : muse_answers::at_start(r.written.back().dump(), "root")) r.host.enqueue_stdout_all(l);
+        r.polls(1);
+    }
+    CHECK(r.snap().open_turn != 0 && r.count("turn/start") == 1);
+}
+
+// v1 backends.py:2868-2911: a conversation resumed, with another approval mode, on another model, with sub-agents that a
+// host left (fixtures and muse_sweep).
+void a_resumed_conversation_is_settled() {
+    Rig r("model-b");
+    r.prompt("hello");
+    r.polls();
+    CHECK(r.last("session/start").get("params")->get_str("modelId") == "model-b");
+    CHECK(r.count("session/setModel") == 1);  // the stand-in opened it on model-a
+    CHECK(r.last("session/setModel").get("params")->get("model")->get_str("modelId") == "model-b");
+    r.host.exit_all(0);
+    r.polls(3);
+    CHECK(!r.snap().driver_alive);
+    r.written.clear();
+    r.open_answer = R"({"session":{"sessionId":"root","modelId":"model-a","approvalMode":{"mode":"denyUnmatched"}},"viewCursor":"v:7"})";
+    r.roster = R"({"subagents":[{"subagentId":"c1","controlStatus":"running"},{"subagentId":"c2","controlStatus":"resultReady"},)"
+               R"({"subagentId":"c3","controlStatus":"recoveryPending"},{"subagentId":"c4","controlStatus":"closed"}]})";
+    r.prompt("again");
+    r.polls(12);
+    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "account/read", "usage/refresh",
+                                                   "session/resume", "session/setApprovalMode", "session/setModel",
+                                                   "view/subscribe", "subagent/list", "subagent/close", "subagent/close",
+                                                   "turn/start"}));
+    const JsonValue* resume = r.last("session/resume").get("params");
+    CHECK((fields(r.last("session/resume")) ==
+           std::set<std::string>{"commandId", "sessionId", "excludeItems", "missingInputAssets"}));
+    CHECK(resume->get_bool("excludeItems") == true && resume->get_str("missingInputAssets") == "report");
+    CHECK(r.last("session/setApprovalMode").get("params")->get_str("mode") == "promptUnmatched");
+    CHECK(r.last("subagent/close").get("params")->get_str("subagentId") == "c3");
+    CHECK((fields(r.last("subagent/close")) == std::set<std::string>{"commandId", "sessionId", "subagentId", "reason"}));
+    for (const char* method : {"session/resume", "session/setApprovalMode", "session/setModel", "subagent/close"})
+        CHECK(is_uuid7(r.last(method)));
+}
+
+// v1 backends.py:3010-3016: a model chosen since goes first, as a struct, and the prompt waits for its answer; an effort
+// goes with the prompt, as reasoningEffort. Neither is ever a field of turn/start by v2's old names.
+void a_model_and_an_effort_chosen_since_reach_muse() {
+    Rig r("model-a");
+    r.prompt("one");
+    r.polls();
+    CHECK(r.count("session/setModel") == 0);
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    r.choose("model-b", "high");
+    r.answers = false;
+    r.prompt("two");
+    CHECK(r.written.back().get_str("method") == "session/setModel" && r.snap().open_turn == 2);
+    CHECK(r.mgr->steer_open_turn("s", "and three", true, nullptr, r.now += 10).is_ok());
+    r.polls(2);
+    CHECK(r.written.back().get_str("method") == "session/setModel");
+    r.say(muse_answers::result(r.written.back().get("id")->dump(), "{}"));
+    const JsonValue start = r.last("turn/start");
+    CHECK(start.get("params")->get_str("displayText") == "two" && start.get("params")->get_str("reasoningEffort") == "high");
+    CHECK(!start.get("params")->get("model") && !start.get("params")->get("effort"));
+    CHECK(r.written.back().get_str("method") == "turn/start");  // the steer names its turn, so it waits for the answer
+    r.say(muse_answers::result(start.get("id")->dump(), R"({"turnId":"t2"})"));
+    CHECK(r.written.back().get("params")->get_str("expectedTurnId") == "t2");
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t2","terminal":"completed"}})");
+    r.prompt("four");
+    CHECK(r.count("session/setModel") == 1);
+}
+
+// Muse refuses the model: the turn fails with its words, and the next prompt asks again.
+void a_refused_model_fails_the_turn() {
+    Rig r("model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    r.choose("model-b");
+    r.refuse = "session/setModel";
+    r.prompt("two");
+    r.polls(2);
+    CHECK(r.snap().open_turn == 0 && r.snap().last_turn_errored && r.count("turn/start") == 1);
+    CHECK(r.snap().last_error_message == "The harness refused session/setModel: not this");
+    r.refuse.clear();
+    r.prompt("three");
+    r.polls(2);
+    CHECK(r.count("session/setModel") == 2 && r.last("turn/start").get("params")->get_str("displayText") == "three");
+}
+
+// The person stops the turn while it waits for the model: its prompt never goes, and the turn ends at the answer.
+void a_stop_before_the_prompt_goes_ends_the_turn() {
+    Rig r("model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    r.choose("model-b");
+    r.answers = false;
+    r.prompt("two");
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.count("turn/interrupt") == 0);
+    r.say(muse_answers::result(r.written.back().get("id")->dump(), "{}"));
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored && r.count("turn/start") == 1);
+}
+
+// A refusal on the way fails the start with v1's words, the prompt is kept, and a refused roster does not matter.
+void a_refused_step_fails_the_start() {
+    for (const char* step : {"initialize", "session/start", "view/subscribe"}) {
+        Rig r;
+        r.refuse = step;
+        r.prompt("hello");
+        r.polls();
+        CHECK(r.count("turn/start") == 0 && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+        CHECK(r.snap().last_error_message == std::string("The harness refused ") + step + ": not this");
+    }
+    Rig r;
+    r.refuse = "subagent/list";
+    r.prompt("hello");
+    r.polls();
+    CHECK(r.count("turn/start") == 1 && !r.snap().last_turn_errored);
+}
+
+// v1's 45 s for each call (driver.py Rpc.call), by its name.
+void a_step_not_answered_fails_the_start() {
+    Rig r;
+    r.answers = false;
+    r.prompt("hello");
+    r.polls(1);
+    r.say(muse_answers::result(r.written.back().get("id")->dump(), "{}"));
+    r.now += 44'980;
+    r.polls(1);
+    CHECK(r.snap().driver_alive);
+    r.now += 10;
+    r.polls(1);
+    CHECK(!r.snap().driver_alive);
+    CHECK(r.snap().last_error_message.find("no answer to account/read within 45 s") != std::string::npos);
+}
+
+}  // namespace
+
+int main() {
+#define RUN(call)                       \
+    do {                                \
+        std::printf("RUN %s\n", #call); \
+        std::fflush(stdout);            \
+        call;                           \
+    } while (0)
+    RUN(the_start_and_the_first_turn_are_v1s());
+    RUN(nothing_is_asked_ahead());
+    RUN(a_resumed_conversation_is_settled());
+    RUN(a_model_and_an_effort_chosen_since_reach_muse());
+    RUN(a_refused_model_fails_the_turn());
+    RUN(a_stop_before_the_prompt_goes_ends_the_turn());
+    RUN(a_refused_step_fails_the_start());
+    RUN(a_step_not_answered_fails_the_start());
+    std::printf("PASS muse_host_test\n");
+    return 0;
+}

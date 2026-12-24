@@ -34,7 +34,7 @@ constexpr std::string_view kCloseReason =
 std::string new_muse_command_id(std::uint64_t now_ms) {
     std::uint64_t bits = 0;
     static std::uint64_t used = 0;
-    if (!nexus::platform::random_bytes(&bits, sizeof bits).ok()) bits = (now_ms << 20) + ++used;
+    if (!nexus::core::platform::random_bytes(&bits, sizeof bits).ok()) bits = (now_ms << 20) + ++used;
     return agent_requests::muse_command_id(now_ms, bits & 0x3FFFFFFFFFFFFFFFULL);
 }
 

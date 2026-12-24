@@ -303,3 +303,21 @@ endforeach()
 # noback leaves the program answering nothing, after which few steps can happen: a shorter walk.
 app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_noback VendorUpdateTrace VendorUpdateTrace.cfg deadlock
                 WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 1 STEPS 40 FAULTY noback)
+
+# A Muse host's start and the model a prompt runs on (app/drivers/muse_host.cpp): one request after another, the prompt last.
+app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
+foreach(w Early NoModel)
+    string(TOLOWER ${w} lower)
+    app_drivers_tlc(app_drivers_tlc_muse_host_${lower} MuseHost witnesses/WMuseHost${w}.cfg invariant
+                    PROPERTY PromptInPlace NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6)
+    app_drivers_tlc(app_drivers_tlc_muse_host_trace_${seed} MuseHostTrace MuseHostTrace.cfg pass
+                    WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Faulty walks: the stand-in answers two requests the code did not wait for, or is given the prompt on the old model.
+foreach(fault unasked oldmodel)
+    app_drivers_tlc(app_drivers_tlc_muse_host_trace_faulty_${fault} MuseHostTrace MuseHostTrace.cfg invariant
+                    PROPERTY TraceMatches
+                    WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()
