@@ -26,8 +26,9 @@ inline std::size_t utf8_step(std::string_view s, std::size_t i) {
 }
 
 // How deep a service's JSON answer may nest. Python's reader, v1's, took about a thousand levels; 64, the broker's own
-// bound, would let one deeply nested post in a feed lose the whole list.
-inline constexpr int kServiceJsonDepth = 256;
+// bound, would let one deeply nested post in a feed lose the whole list. The reader recurses on a job's thread, whose stack is
+// 512 KiB on macOS (outbound_bsky_test reads this deep on such a stack).
+inline constexpr int kServiceJsonDepth = 128;
 
 // `s` with U+FFFD for every byte that is part of no valid character, as v1's Python decoded an answer
 // (errors="replace"): what a tool answers is always UTF-8.

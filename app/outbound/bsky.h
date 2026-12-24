@@ -1,7 +1,8 @@
 // nexus application: nexus_bsky's calls (roadmap row 1.11), as v1.0.80 made them (src/server/bsky_call.cpp): a session
-// is created with the AI's app password, leased from the vault into that one request and wiped after it, then the one
-// action's AT Protocol requests run on the session's token, each over HttpsClient, so hybrid post-quantum only. Answers
-// and errors are v1's words. It blocks: it runs on a job's worker, never on the engine's loop.
+// is created with the AI's app password, leased from the vault into that one request, then the one
+// action's AT Protocol requests run on the session's token, each over HttpsClient, so hybrid post-quantum only. A copy of the
+// password is kept until the call ends, to take it out of what the server says, and wiped then. Answers and errors are
+// v1's words. It blocks: it runs on a job's worker, never on the engine's loop.
 #pragma once
 
 #include <atomic>

@@ -1,11 +1,15 @@
 // Unit tests of nexus_bsky's calls (app/outbound/bsky.h) against a scripted AT Protocol server in the in-process fake
 // (fake_tls.h): no sockets, no real time. Expected words are v1.0.80's (src/server/bsky_call.cpp).
+#include <pthread.h>
+
 #include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
 
+#include "app/broker/json.h"
 #include "app/outbound/bsky.h"
+#include "app/outbound/text.h"
 #include "check.h"
 #include "fake_tls.h"
 
@@ -204,6 +208,31 @@ void test_failures() {
     CHECK(stopped.run(q).outcome == ob::Outcome::cancelled && !has(stopped.sent(), "createRecord"));
 }
 
+// An answer as deep as the client reads, and one far deeper, on a thread with macOS's stack for one (512 KiB). Catches a
+// depth raised past what a job's thread can hold: the whole engine would end, not the call.
+void test_deep_json() {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    CHECK(pthread_attr_setstacksize(&attr, 512 * 1024) == 0);
+    pthread_t thread;
+    int read = 0;
+    const auto run = [](void* out) -> void* {
+        const auto parse = [](std::size_t depth) {
+            nexus::app::broker::JsonValue v;
+            std::string why, text;
+            for (std::size_t i = 0; i < depth; ++i) text += "{\"x\":[";
+            for (std::size_t i = 0; i < depth; ++i) text += "]}";
+            return nexus::app::broker::parse_json(text, v, why, false, std::size_t(1) << 20, ob::kServiceJsonDepth);
+        };
+        *static_cast<int*>(out) = (parse(static_cast<std::size_t>(ob::kServiceJsonDepth) / 2) ? 1 : 0) + (parse(50000) ? 0 : 2);
+        return nullptr;
+    };
+    CHECK(pthread_create(&thread, &attr, run, &read) == 0);
+    pthread_join(thread, nullptr);
+    pthread_attr_destroy(&attr);
+    CHECK(read == 3);
+}
+
 // v1's checks of a request.
 void test_validation() {
     std::string why;
@@ -250,6 +279,7 @@ int main() {
     test_reply();
     test_follow();
     test_failures();
+    test_deep_json();
     test_validation();
     return check::finish("outbound_bsky_test");
 }

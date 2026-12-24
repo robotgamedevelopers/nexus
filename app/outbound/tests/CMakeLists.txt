@@ -54,6 +54,8 @@ outbound_test(app_outbound_discord_test outbound_discord_test.cpp unit)
 
 # nexus_bsky's calls, against a scripted AT Protocol server in the fake.
 outbound_test(app_outbound_bsky_test outbound_bsky_test.cpp unit)
+find_package(Threads REQUIRED)
+target_link_libraries(app_outbound_bsky_test PRIVATE Threads::Threads)
 
 # The same walk over nexus_mail list sessions (a conversation: a read before the first send, sends after reads), with
 # a bound of 400 bytes (models/OutboundCallMailTrace.cfg).
