@@ -238,7 +238,7 @@ int connect_small_rcvbuf(const std::string& path) {
 
 // A TCP connection (loopback) with unsent data and an hour of SO_LINGER, its peer never reading: whoever closes the
 // last copy of it waits that hour, unless the linger is taken off first. `peer` is the other end, kept open.
-int lingering_tcp(int& listener, int& peer) {
+int lingering_tcp(int& listener, int& peer, int seconds = 3600) {
     listener = ::socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in at{};
     at.sin_family = AF_INET;
@@ -259,7 +259,7 @@ int lingering_tcp(int& listener, int& peer) {
     for (int i = 0; i < 4096 && ::write(fd, fill.data(), fill.size()) > 0; ++i) {
     }
     (void)::fcntl(fd, F_SETFL, fl);  // a close waits out the linger only on a blocking socket on some systems
-    struct linger hour{1, 3600};
+    struct linger hour{1, seconds};
     CHECK(::setsockopt(fd, SOL_SOCKET, SO_LINGER, &hour, sizeof(hour)) == 0);
     return fd;
 }
@@ -1363,6 +1363,58 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
         for (const int fd : {cfd, l1, p1, l2, p2}) ::close(fd);
         for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+    }
+
+    // ---- (r) The same socket inside another, inside the one that is passed, where no option can be set on it: the close
+    //          waits out the linger, and only this AI's own closes and reads wait with it ----
+    {
+        drivers::SessionConfig sa;
+        sa.session_id = "51";
+        sa.ai_name = "seat_a";
+        sa.harness = drivers::Harness::Claude;
+        drivers::DriverSessionManager::SeatMcpBinding a2, b2;
+        CHECK(seps->acquire(sa, /*admin=*/true, /*is_child=*/false, a2).is_ok());
+        drivers::SessionConfig sb = sa;
+        sb.session_id = "62";
+        sb.ai_name = "seat_b";
+        CHECK(seps->acquire(sb, /*admin=*/true, /*is_child=*/false, b2).is_ok());
+        const int cfd = connect_unix_stream(a2.mcp_socket);
+        const int other = connect_unix_stream(b2.mcp_socket);
+        CHECK(cfd >= 0 && other >= 0);
+        eng.pump_seat_endpoints();
+        int l = -1, p = -1, in[2] = {-1, -1}, out[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, in) == 0 && ::socketpair(AF_UNIX, SOCK_STREAM, 0, out) == 0);
+        CHECK(send_with_fd(in[1], "x", lingering_tcp(l, p, 20)));
+        CHECK(send_with_fd(out[1], "x", in[0]));
+        ::close(in[1]);
+        CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/list\"}\n", out[0]));
+        ::close(out[1]);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(write_line_fd(other, batch_call(82)));
+        std::string rx, rx_other;
+        std::vector<std::string> lines, lines_other;
+        pump_until_lines(eng, other, rx_other, lines_other, 1, 200);
+        CHECK(lines_other.size() == 1u && lines_other[0].find("\"id\":82") != std::string::npos);
+        // The connection that passed it goes away too, and its endpoint with it.
+        ::close(cfd);
+        eng.pump_seat_endpoints();
+        seps->release("51", false);
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (took >= 10.0) std::fprintf(stderr, "the loop waited %.1f s for a nested lingering socket\n", took);
+        CHECK(took < 10.0);
+        // The peer gone, the linger ends: the AI's next endpoint is read as before.
+        ::close(p);
+        ::close(l);
+        drivers::DriverSessionManager::SeatMcpBinding a3;
+        CHECK(seps->acquire(sa, /*admin=*/true, /*is_child=*/false, a3).is_ok());
+        const int again = connect_unix_stream(a3.mcp_socket);
+        CHECK(again >= 0 && write_line_fd(again, batch_call(83)));
+        pump_until_lines(eng, again, rx, lines, 1, 400);
+        CHECK(lines.size() == 1u && lines[0].find("\"id\":83") != std::string::npos);
+        ::close(again);
+        ::close(other);
+        seps->release("51", false);
+        seps->release("62", false);
     }
 
     // ---- (e) Live Antigravity room/.agents/mcp_config.json points to is_child=true Unix socket ----
