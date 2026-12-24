@@ -16,6 +16,14 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#if defined(_WIN32)
+#include <process.h>
+#define NEXUS_TEST_PID _getpid
+#else
+#include <unistd.h>
+#define NEXUS_TEST_PID getpid
+#endif
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -183,7 +191,11 @@ struct Rig {
         cfg.project_dir = "/srv/project";
         // Grok and Antigravity refuse to start without an account home (wall_spec.cpp); a path only, never made.
         // Muse's would be written to (its room), so it has none.
-        if (h == Harness::Grok || h == Harness::Antigravity) cfg.account_home = "/srv/accounts/acct-a";
+        if (h == Harness::Grok || h == Harness::Antigravity) {
+            // Their start writes the account's home: one of this test's own.
+            // (The cases run side by side, so each process has its own.)
+            cfg.account_home = std::filesystem::absolute("sign-in-home-" + std::to_string(NEXUS_TEST_PID())).string();
+        }
         cfg.include_project_tools = false;
         REQUIRE(mgr->create_or_update_session(cfg).is_ok());
     }
@@ -888,7 +900,7 @@ const char* harness_label(Harness h) {
 }
 
 bool is_open(Harness h, const std::string& method) {
-    if (h == Harness::Muse) return method == "session/start";
+    if (h == Harness::Muse) return method == "session/start" || method == "session/resume";
     if (h == Harness::Codex) return method == "thread/start" || method == "thread/resume";
     return method == "session/new" || method == "session/load";
 }
@@ -1243,10 +1255,10 @@ void codex_account_read_never_answered() {
     Rig r;
     rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t) { return std::string(); }}});
     CHECK(r.host.wrote("\"account/read\"") == 1);
-    r.poll("v1", 1004 + 29'000);
+    r.poll("v1", 1004 + 44'000);
     CHECK(r.s("v1").last_error_code.empty());
     CHECK(r.s("v1").queue.size() == 1);
-    r.poll("v1", 1004 + 31'000);
+    r.poll("v1", 1004 + 46'000);
     codex_boot_failed_keeping_the_login(r, "account check timed out");
 }
 

@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <cstdio>
 #include "sessions.h"
+#include "login_words.h"
 #include "startup_text.h"
 #include "muse_resume_read.h"
 #include "peer_start.h"
@@ -1893,21 +1894,6 @@ bool session_was_lost(std::string_view words) {
     return false;
 }
 
-// v1's test of an open refused for want of a login (driver.py:552-560).
-bool refused_login(const JsonValue& err, std::string_view words) {
-    const auto code = err.get_i64("code");
-    if (code != -32000 && code != -32001) return false;
-    std::string detail = lowered(words);
-    const auto keep = [](char c) { return c != '.' && c != ' '; };
-    detail.erase(detail.begin(), std::find_if(detail.begin(), detail.end(), keep));
-    detail.erase(std::find_if(detail.rbegin(), detail.rend(), keep).base(), detail.end());
-    for (const char* s : {"auth required", "authentication required", "unauthorized", "invalid token", "invalid_grant",
-                          "not authenticated", "not logged in"}) {
-        if (detail == s) return true;
-    }
-    return false;
-}
-
 }  // namespace
 
 Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_ms) {
@@ -1963,11 +1949,15 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             const JsonValue* err = doc.get("error");
             const std::string words = err ? err->get_str("message").value_or("") : std::string();
             if (loading && session_was_lost(words)) return reopen_lost_session(rt, now_ms);
-            if (err && refused_login(*err, words)) {
+            // v1's test of an open refused for want of a login (login_words.h, driver.py:540-582), or of one whose network
+            // failed, which keeps the login.
+            const auto login = err ? rpc_login_refusal(method, *err, std::nullopt) : std::nullopt;
+            if (login && login->code == proto::ErrorCode::NoCredential) {
                 hold_for_sign_in(rt, 0, now_ms);
                 rt.refused_login = false;  // fail_codex_boot ends this driver
                 return fail_codex_boot(rt, "The harness refused " + method + ": " + words);
             }
+            if (login) return fail_codex_boot(rt, login->cause);
             return fail_codex_boot(rt, words.empty() ? "The harness refused " + method + "."
                                                      : "The harness refused " + method + ": " + words);
         }
