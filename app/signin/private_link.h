@@ -31,7 +31,8 @@
 //
 // What a window can make the server do is bounded by what the window takes: the server reads nothing more from it while
 // something for it is still unsent, reads one bounded piece a tick, and makes at most one key a tick, for the newest
-// Open. A window that floods, or never reads, stops its own channel and nothing else.
+// Open. What a window sends past that waits on its own link, which refuses it more (core/link) or, between core's own
+// two children, ends that pair.
 //
 // models/PrivateLink.tla is the model, bound by tests/private_link_walk.cpp.
 #pragma once

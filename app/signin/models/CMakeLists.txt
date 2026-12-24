@@ -7,7 +7,7 @@ function(app_signin_tlc name module cfg expect)
     set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/${name} -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}
              -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect})
     foreach(one PROPERTY DATA SEED STEPS FAULTY MODE)
-        if(T_${one})
+        if(DEFINED T_${one})     # a fault is named "off", which is false to if()
             list(APPEND defs -D${one}=${T_${one}})
         endif()
     endforeach()

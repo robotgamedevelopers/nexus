@@ -1528,8 +1528,7 @@ bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
     if (text.empty() || !lock_.input(now_sec)) return false;
     if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
         // Typed or pasted, it is the dialog's alone, and goes nowhere else whatever of it the dialog refuses.
-        while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) text.remove_suffix(1);
-        for (const char c : text) (void)secrets_.type_char(c);
+        (void)secrets_.insert_text(text);
         refresh_secret_overlay();
         return true;
     }

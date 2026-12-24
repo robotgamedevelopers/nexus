@@ -325,7 +325,7 @@ void SignInHub::report_signed_in(const std::string& name, bool in) {
     }
     // No sign-in here for its provider: nexus itself asks for the login by one paste, unless a request for it is open
     // or its value held already.
-    if (keeper_ == nullptr || loginFile(a->provider).empty() || desk_.busy(name)) return;
+    if (!env_.pastes_sign_in || keeper_ == nullptr || loginFile(a->provider).empty() || desk_.busy(name)) return;
     (void)ask_secret(SecretAsker{}, name, loginFile(a->provider), std::string());
 }
 
