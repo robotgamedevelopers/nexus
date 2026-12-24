@@ -2,7 +2,6 @@
 
 #include "bubble.h"
 #include "kit_names.h"
-#include "reply_draw.h"
 #include "reply_look.h"
 #include "reply_markdown.h"
 
@@ -38,6 +37,26 @@ using window::PromptShown;
 constexpr float kAreaPadding = 2 * 4 + 2;
 
 constexpr std::pair<std::string_view, Motion> kMotions[] = {{"ease", Motion::Ease}, {"linear", Motion::Linear}};
+
+PrLayoutLength px(float v) { return prLayoutLengthPx(v); }
+
+template <typename Edit>
+void restyle_font(Frame& f, PrLayoutNode node, Edit&& edit) {
+    f.restyle(node, [&](PrLayoutStyle& record) {
+        auto font = prLayoutFontStyleRecord(f.tree, record.groups[PrLayoutGroup_Font]);
+        edit(font);
+        record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(f.tree, &font);
+    });
+}
+
+PrLayoutShadow shadow(float blur, float spread, PrColor16 color, bool inset) {
+    PrLayoutShadow out{};
+    out.blur = blur;
+    out.spread = spread;
+    out.color = color;
+    out.inset = inset;
+    return out;
+}
 
 PrColor faded(PrColor c, float alpha) {
     c.a = alpha;
@@ -561,8 +580,12 @@ PrTextFont* Prompt::face(Frame& f, const PrTextFont* like, bool mono, float weig
         for (auto& kept : faces_) prTextFontRelease(kept.font);
         faces_.clear();
     }
-    const PrTextFontDesc desc{.set = theme.fonts, .families = mono ? &theme.mono : &theme.ui, .familyCount = 1, .style = style,
-                              .locale = prTextFontLocale(like)};
+    PrTextFontDesc desc{};
+    desc.set = theme.fonts;
+    desc.families = mono ? &theme.mono : &theme.ui;
+    desc.familyCount = 1;
+    desc.style = style;
+    desc.locale = prTextFontLocale(like);
     faces_.push_back({mono, prTextFontCreate(&desc)});
     return faces_.back().font;
 }
@@ -582,11 +605,11 @@ void Prompt::code_look(Frame& f, PrLayoutNode node) {
         font.font = face(f, font.font, true, style.weight, false, size);
         font.lineHeight = prLayoutLineHeightPx(size * code.line_height);
     });
-    f.restyle_box(node, [&](PrLayoutBoxStyle& box) { set_padding(box, 0, code.padding, 0, code.padding); });
+    f.restyle_box(node, [&](PrLayoutBoxStyle& box) { box.padding[PrRectSide_Left] = box.padding[PrRectSide_Right] = px(code.padding); });
     if (!code.chip) return;
     f.restyle_decoration(node, [&](PrLayoutDecorationStyle& d) {
         d.background = prColor16FromColor(code.fill);
-        set_radius(d, code.radius);
+        for (auto& corner : d.radii) corner = px(code.radius);
     });
 }
 
@@ -882,14 +905,12 @@ void Prompt::caret(Frame& f, PrLayoutNode box, PrLayoutNode edit) {
     std::uint32_t count = 0;
     const double alpha = std::round(std::clamp(look.glow_strength * light * light, 0.0, 1.0) * 64) / 64;
     if (alpha > 0 && look.glow_radius > 0) {
-        shadows[count++] = PrLayoutShadow{.blur = look.glow_radius * 0.45f,
-                                          .color = prColor16FromColor(faded(body, static_cast<float>(alpha * 0.7)))};
-        shadows[count++] = PrLayoutShadow{.blur = look.glow_radius * 1.1f,
-                                          .color = prColor16FromColor(faded(body, static_cast<float>(alpha * 0.55)))};
+        shadows[count++] = shadow(look.glow_radius * 0.45f, 0, prColor16FromColor(faded(body, static_cast<float>(alpha * 0.7))), false);
+        shadows[count++] = shadow(look.glow_radius * 1.1f, 0, prColor16FromColor(faded(body, static_cast<float>(alpha * 0.55))), false);
     }
     const auto body16 = prColor16FromColor(body), core16 = prColor16FromColor(core);
     if (std::memcmp(&body16, &core16, sizeof body16) != 0) {
-        shadows[count++] = PrLayoutShadow{.blur = width * 0.55f, .spread = width * 0.06f, .color = body16, .inset = true};
+        shadows[count++] = shadow(width * 0.55f, width * 0.06f, body16, true);
     }
     BoxStyles block;
     block.box.position = PrLayoutPosition_Absolute;
