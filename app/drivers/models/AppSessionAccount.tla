@@ -6,7 +6,8 @@
    account whose limit it says it hit.
 
    A choice never cuts a turn or a child agent: it waits, stored, and is
-   taken in the step that finds neither. The prompts that waited go on it.
+   taken in the step that finds neither, or finds the account out, where a
+   child agent can do nothing more. The prompts that waited go on it.
 
    Fault selects a broken variant for the reversed witnesses:
      "cut"    the choice is taken at once, whatever runs
@@ -38,7 +39,7 @@ State(a, n, t, k, w, o, h, r, sk) ==
 
 \* The chosen account taken (apply_next_account): the limit and its hold were the old account's.
 Taken(x) ==
-    IF x.next # 0 /\ ((~x.turn /\ x.kids = 0 /\ Fault # "stuck") \/ Fault = "cut")
+    IF x.next # 0 /\ ((~x.turn /\ (x.kids = 0 \/ x.out # 0) /\ Fault # "stuck") \/ Fault = "cut")
     THEN [x EXCEPT !.acct = x.next, !.next = 0, !.turn = FALSE, !.kids = 0, !.out = 0, !.real = x.next]
     ELSE x
 
@@ -76,7 +77,7 @@ Choose(a) ==
     /\ a # shown
     /\ Set(IF go THEN Opened(y) ELSE y)
     /\ want' = a
-    /\ cuts' = (cuts \/ (turn /\ ~y.turn) \/ (y.kids < kids))
+    /\ cuts' = (cuts \/ (turn /\ ~y.turn) \/ (y.kids < kids /\ out = 0))
     /\ UNCHANGED hit
 
 Done ==
@@ -133,6 +134,6 @@ LimitIsItsAccounts == out # 0 => out \in hit
 \* The session's account is the one its driver bills.
 BillsWhatItSays == real = acct
 
-\* With nothing running, the choice has been taken.
-TakenWhenIdle == ~turn /\ kids = 0 => next = 0
+\* With nothing running that could go on, the choice has been taken.
+TakenWhenIdle == ~turn /\ (kids = 0 \/ out # 0) => next = 0
 =============================================================================

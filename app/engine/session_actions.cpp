@@ -58,8 +58,8 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
         return drivers_->take_queue(sid, *join->second.as_string(), now_ms);
     }
 
-    if (row.action == sync::kCmdSessionClose) return close_session(sid, now_ms);
-    if (row.action == sync::kCmdSessionSetAccount) return choose_account(sid, row.prompt, now_ms);
+    if (row.action == sync::kCmdSessionClose) return close_session(sid);
+    if (row.action == sync::kCmdSessionSetAccount) return choose_account(sid, row.prompt, row.request_id, now_ms);
 
     const bool model = row.action == sync::kCmdSessionSetModel;
     if (!model && row.action != sync::kCmdSessionSetEffort)
@@ -73,7 +73,7 @@ std::optional<std::string> UnifiedServerEngine::setting_refusal(const std::strin
     const auto* snap = drivers_->session(sid);
     const auto answer = ask_game(starlark_.get(), "scripts/policy/session_settings.star", "setting_refused",
                                  std::string("[\"") + (model ? "model" : "effort") + "\"," + jl::json_escape(text) +
-                                     ",\"" + std::string(snap ? drivers::harness_name(snap->config.harness) : "") + "\"]");
+                                     ",\"" + std::string(snap ? drivers::harness_name(snap->shown_harness()) : "") + "\"]");
     // A script that fails (said in the log) refuses nothing: the harness still judges what it is told.
     if (!answer || !answer->as_string()) return std::nullopt;
     return *answer->as_string();

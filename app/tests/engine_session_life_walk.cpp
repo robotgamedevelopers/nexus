@@ -23,7 +23,7 @@ using namespace nexus::app;
 using namespace nexus::app::test;
 
 constexpr std::uint64_t kMaxId = 24;
-constexpr std::size_t kMaxQueue = 2;
+constexpr std::size_t kMaxQueue = 3;
 
 class Walk {
 public:
@@ -56,7 +56,7 @@ public:
     }
 
     // Closes of the last session, loads, and both cut short were seen; or the fault fired.
-    bool seen() const { return faulty_ ? fault_fired_ : last_closed_ && cut_close_ && cut_load_ && said_; }
+    bool seen() const { return faulty_ ? fault_fired_ : last_closed_ && cut_close_ && cut_load_ && said_ && handed_on_; }
     const std::vector<std::string>& records() const { return records_; }
 
 private:
@@ -123,7 +123,7 @@ private:
         const auto open = open_ids();
         const auto archived = sessions(true);
         const std::uint64_t made = open.size() + archived.size();
-        switch (rng_.below(8)) {
+        switch (rng_.below(9)) {
             case 0:
                 if (made >= kMaxId || open.size() > 3) return;
                 (void)act("session.create", store::Bytes{'a', 'd', 'a'}, false);
@@ -139,7 +139,8 @@ private:
                 const auto id = pick(open);
                 const bool last = open.size() == 1;
                 if (last && made >= kMaxId) return;
-                const bool waits = !snap(id).queue.empty();
+                bool waits = false, mail = false;
+                for (const auto& p : snap(id).queue) (p.is_peer ? mail : waits) = true;
                 if (faulty_ && waits && !last) {
                     require(server_->bus().archive_session(id).ok, "archive in the bus alone");
                     pump();
@@ -150,7 +151,17 @@ private:
                 last_closed_ = last_closed_ || last;
                 cut_close_ = cut_close_ || cut;
                 said_ = said_ || waits;
+                handed_on_ = handed_on_ || mail;
                 return record("close", id, cut);
+            }
+            case 7: {
+                // As the bus gives a driver at work another AI's message.
+                const auto id = pick(open);
+                if (snap(id).open_turn == 0 || snap(id).queue.size() >= kMaxQueue) return;
+                require(server_->drivers().submit_prompt(sid(id), "mail " + std::to_string(++prompts_), nullptr, true).is_ok(),
+                        "mail");
+                pump();
+                return record("mail", id, false);
             }
             default: {
                 if (archived.empty()) return;
@@ -171,20 +182,22 @@ private:
     void record(const std::string& op, std::uint64_t id, bool cut) {
         const auto open = open_ids();
         const auto archived = sessions(true);
-        std::set<std::uint64_t> turn;
+        std::set<std::uint64_t> turn, down;
         std::string q = "<<", said = "<<";
         for (std::uint64_t k = 1; k <= kMaxId; ++k) {
-            std::size_t waits = 0, listed = 0;
+            std::string waits = "<<";
+            std::size_t listed = 0;
             if (open.count(k) != 0 || archived.count(k) != 0) {
                 const auto& s = snap(k);
                 if (s.open_turn != 0) turn.insert(k);
-                waits = s.queue.size();
+                if (s.driver_down) down.insert(k);
+                for (const auto& p : s.queue) waits += std::string(waits.size() > 2 ? ", " : "") + (p.is_peer ? "\"m\"" : "\"p\"");
                 for (const auto& t : s.transcript) {
                     if (t.text.rfind("Not sent:", 0) != 0) continue;
                     for (auto at = t.text.find("\n\u2022"); at != std::string::npos; at = t.text.find("\n\u2022", at + 1)) ++listed;
                 }
             }
-            q += (k > 1 ? ", " : "") + std::to_string(waits);
+            q += (k > 1 ? ", " : "") + waits + ">>";
             said += (k > 1 ? ", " : "") + std::to_string(listed);
         }
         // What a window is shown is what is open.
@@ -192,9 +205,14 @@ private:
         for (const auto& r : window_->list("roster")) {
             if (r.key.rfind("session:", 0) == 0) shown.insert(std::strtoull(r.key.c_str() + 8, nullptr, 10));
         }
-        require(shown == open || faulty_, "the window's list is the open sessions");
+        // The cursor keeps a session's facts while it is open, and none after.
+        for (const auto k : shown) {
+            require(server_->store().get(sync::kKindSessionInfo, sid(k)).has_value() || faulty_, "an open session has its facts");
+        }
+        for (const auto& r : server_->store().list(sync::kKindSessionInfo)) shown.insert(std::strtoull(r.key.c_str(), nullptr, 10));
         records_.push_back("[op |-> \"" + op + "\", id |-> " + std::to_string(id) + ", cut |-> " + walk::boolean(cut) +
-                           ", open |-> " + set_of(open) + ", arch |-> " + set_of(archived) + ", turn |-> " + set_of(turn) +
+                           ", open |-> " + set_of(open) + ", arch |-> " + set_of(archived) + ", listed |-> " + set_of(shown) +
+                           ", turn |-> " + set_of(turn) + ", down |-> " + set_of(down) +
                            ", stopped |-> " + walk::boolean(server_->bus().stopped("ada")) + ", q |-> " + q +
                            ">>, said |-> " + said + ">>]");
     }
@@ -212,7 +230,7 @@ private:
     unsigned armed_ = 0;
     bool fired_ = false;
     std::size_t prompts_ = 0;
-    bool last_closed_ = false, cut_close_ = false, cut_load_ = false, said_ = false, fault_fired_ = false;
+    bool last_closed_ = false, cut_close_ = false, cut_load_ = false, said_ = false, handed_on_ = false, fault_fired_ = false;
     std::vector<std::string> records_;
 };
 

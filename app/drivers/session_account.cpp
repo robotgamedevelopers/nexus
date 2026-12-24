@@ -4,7 +4,8 @@
 //
 //   - A running turn is never cut for a change of account, and what it says of its account's credits is said of the
 //     account it runs on: the choice waits (SessionSnapshot::next_account, stored) until no turn is open and no child
-//     agent runs, then the driver is ended and the next starts on the chosen account.
+//     agent runs, then the driver is ended and the next starts on the chosen account. A limit ends the wait for a child
+//     agent: on an account that is out, neither it nor the session can go on.
 //   - Limits, a sign-in hold and the red they left were the old account's, and go with it.
 //   - An account of the same harness goes on in the same harness session: one home holds an AI's sessions whatever
 //     account it uses. Another harness has none of them: it starts afresh, on its own default model and effort, and its
@@ -84,10 +85,12 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     Runtime& rt = it->second;
     if (change.next.account.empty()) return Status::refused("a session's account needs a name");
     const auto& cfg = rt.snap.config;
-    const auto& showing = rt.snap.next_account ? rt.snap.next_account->account : cfg.account;
-    if (showing == change.next.account) return Status::ok();
+    if (rt.snap.shown_account() == change.next.account) return Status::ok();
+    // A choice carried out and cut short before that was recorded comes again: "the next account" is not one further.
+    if (!change.request.empty() && change.request == rt.snap.account_request) return Status::ok();
 
     const auto was = rt.snap.next_account;
+    const auto was_request = std::exchange(rt.snap.account_request, change.request);
     const auto entries = rt.snap.transcript.size();
     // Back to the account the driver runs on before the change was made: nothing changes for it.
     if (change.next.account == cfg.account) {
@@ -95,11 +98,10 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     } else {
         rt.snap.next_account = std::move(change.next);
     }
-    if (!change.notice.empty()) {
-        rt.snap.transcript.push_back(Item{Item::Kind::Notice, rt.snap.open_turn, scrub_text(change.notice)});
-    }
+    if (!change.notice.empty()) push_notice(rt, change.notice);
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
         rt.snap.next_account = was;
+        rt.snap.account_request = was_request;
         rt.snap.transcript.resize(entries);
         return ps;
     }
@@ -116,7 +118,7 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
             return ps;
         }
     }
-    return drain_queue_internal(rt, now_ms);
+    return change.at_open ? Status::ok() : drain_queue_internal(rt, now_ms);
 }
 
 Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_ms) {
@@ -124,10 +126,12 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         rt.codex_boot_reaping) {
         return Status::ok();
     }
-    if (rt.proc && rt.snap.driver_alive && rt.snap.child_count != 0) return Status::ok();
-    // Idle: nothing is cut, and nothing is owed a notice.
+    if (rt.proc && rt.snap.driver_alive && rt.snap.child_count != 0 && !rt.snap.credits.out()) return Status::ok();
     if (rt.proc) {
+        const bool agents = rt.snap.child_count != 0;
         stop_for_wall_change(rt);
+        if (agents) rt.snap.last_return_notice = "RETURNED: your driver was ended with its child agents: their account was out, "
+                                                 "and the person switched to another.";
         release_runtime_seat_mcp(rt);
     }
     ++rt.driver_number;     // what is left of the old driver's output is not the next one's
@@ -139,8 +143,8 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         // One switched again before its first turn has said nothing there: the summary owed is still the whole of it.
         if (snap.summary_owed.empty()) snap.summary_owed = summary_of(snap);
         snap.vendor_session_id.clear();
-        snap.config.model.clear();
-        snap.config.effort.clear();
+        snap.config.model = next.model;
+        snap.config.effort = next.effort;
         snap.meter.reset();
     }
     snap.config.account = next.account;
@@ -167,11 +171,21 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     return persist_session(snap);
 }
 
-Status DriverSessionManager::set_aside_session(const std::string& session_id, std::string_view unsent_heading) {
+Status DriverSessionManager::take_back_session(const std::string& session_id) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    if (!it->second.snap.closed) return Status::ok();
+    it->second.snap.closed = false;
+    return persist_session(it->second.snap);
+}
+
+Status DriverSessionManager::set_aside_session(const std::string& session_id, std::string_view unsent_heading,
+                                               const std::string& carry_to) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     auto& snap = rt.snap;
+    const auto heir = carry_to == session_id ? sessions_.end() : sessions_.find(carry_to);
     if (rt.proc) {
         (void)rt.proc->terminate(true);
         rt.proc.reset();
@@ -179,9 +193,18 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     }
     rt.started_key.clear();
     std::vector<std::string> unsent;
-    for (auto& steer : snap.pending_steers) unsent.push_back(std::move(steer.text));
+    std::size_t carried = 0;
+    const auto leave = [&](std::string text, bool persons) {
+        if (persons || heir == sessions_.end()) {
+            unsent.push_back(std::move(text));
+        } else {
+            heir->second.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(text), true, false});
+            ++carried;
+        }
+    };
+    for (auto& steer : snap.pending_steers) leave(std::move(steer.text), steer.person);
     for (auto& prompt : snap.queue) {
-        if (!prompt.is_wake) unsent.push_back(std::move(prompt.text));
+        if (!prompt.is_wake) leave(std::move(prompt.text), !prompt.is_peer);
     }
     snap.pending_steers.clear();
     snap.queue.clear();
@@ -189,6 +212,9 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.take = {};
     rt.settings = {};
     rt.restart_pending = false;
+    rt.restart_requested_by_person = false;
+    rt.restart_since_ms.reset();
+    snap.closed = true;
     snap.wake_pending = false;
     snap.return_owed = 0;
     snap.return_carried = false;
@@ -201,7 +227,16 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         for (const auto& text : unsent) said += "\n\u2022 " + text;
         snap.transcript.push_back(Item{Item::Kind::Notice, 0, std::move(said)});
     }
-    return persist_session(snap);
+    if (carried == 0) return persist_session(snap);
+    const Status moved = store_.transact([&](store::Transaction& tx) {
+        const auto put = [&](const SessionSnapshot& s) {
+            return tx.put(std::string(kSessionKind), s.config.session_id, serialize_session(s), store::SchemaVersion{1, 1, 1});
+        };
+        const auto first = put(snap);
+        return first.is_ok() ? put(heir->second.snap) : first;
+    });
+    if (!moved.is_ok()) return moved;       // the store is done for: the server ends, and the next has it as it was
+    return drain_queue_internal(heir->second, last_now_ms_);
 }
 
 } // namespace nexus::app::drivers

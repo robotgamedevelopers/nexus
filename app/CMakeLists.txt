@@ -1305,6 +1305,10 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY OneFreshEach NODEADLOCK)
             engine_tlc(app_engine_tlc_session_life_silent EngineSessionLife witnesses/WEngineSessionLifeSilent.cfg
                        invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_session_life_drop EngineSessionLife witnesses/WEngineSessionLifeDrop.cfg
+                       invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_session_life_early EngineSessionLife witnesses/WEngineSessionLifeEarly.cfg
+                       invariant PROPERTY ShownIsOpen NODEADLOCK)
             engine_tlc(app_engine_tlc_session_life_asis EngineSessionLife witnesses/WEngineSessionLifeAsIs.cfg
                        invariant PROPERTY ArchivedIsStill NODEADLOCK)
             foreach(seed 1 2 3)

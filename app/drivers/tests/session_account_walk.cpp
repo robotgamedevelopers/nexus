@@ -119,7 +119,7 @@ private:
             fault_fired_ = true;
         } else {
             DriverSessionManager::AccountChange change;
-            change.next = {account(to), Harness::Claude, program(to), ""};
+            change.next = {account(to), Harness::Claude, program(to), "", "", ""};
             change.notice = "Switched to " + account(to);
             change.go_on = "go on";
             ok(mgr_->set_account(kSid, std::move(change), ++now_), "choose");
@@ -127,6 +127,7 @@ private:
         waited_turn_ = waited_turn_ || (open_before && snap().next_account);
         waited_agent_ = waited_agent_ || (!open_before && snap().next_account);
         lifted_ = lifted_ || (out_before && !snap().credits.out());
+        if (snap().child_count == 0) agents_.clear();   // a limit ends the wait for them
         went_on_ = went_on_ || (!open_before && queued == 0 && snap().open_turn != 0);
         record("choose", to);
     }
@@ -149,6 +150,7 @@ private:
             case 5:
                 if (!open || below(3) != 0) return;
                 say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+                if (snap().child_count == 0) agents_.clear();
                 return record("limit");
             case 6:
                 if (!open || agents_.size() >= kMaxKids || below(2) != 0) return;

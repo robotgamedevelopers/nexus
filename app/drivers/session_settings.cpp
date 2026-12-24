@@ -32,18 +32,21 @@ Status DriverSessionManager::set_model_or_effort(const std::string& session_id, 
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     auto& cfg = rt.snap.config;
-    std::string& setting = model ? cfg.model : cfg.effort;
-    std::string next = scrub_text(text);
-    if (setting == next) return Status::ok();
-    std::swap(setting, next);
+    // On its way to another harness, a choice is that one's (session_account.cpp).
+    const bool next = rt.snap.harness_changes();
+    std::string& setting = next ? (model ? rt.snap.next_account->model : rt.snap.next_account->effort)
+                                : (model ? cfg.model : cfg.effort);
+    std::string value = scrub_text(text);
+    if (setting == value) return Status::ok();
+    std::swap(setting, value);
     const Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
-        std::swap(setting, next);
+        std::swap(setting, value);
         return ps;
     }
-    if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
-    log_line("nexus drivers[" + session_id + "]: model: " + (cfg.model.empty() ? "default" : cfg.model) + ", effort " +
-             (cfg.effort.empty() ? "default" : cfg.effort));
+    if (rt.adapter && !next) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
+    log_line("nexus drivers[" + session_id + "]: model: " + (rt.snap.shown_model().empty() ? "default" : rt.snap.shown_model()) +
+             ", effort " + (rt.snap.shown_effort().empty() ? "default" : rt.snap.shown_effort()));
     return Status::ok();
 }
 

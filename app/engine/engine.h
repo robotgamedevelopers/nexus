@@ -448,14 +448,19 @@ private:
     std::string unsent_heading();
     sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;
     drivers::Status load_session(const std::string& sid);
-    drivers::Status close_session(const std::string& sid, std::uint64_t now_ms);
-    drivers::Status choose_account(const std::string& sid, const std::string& choice, std::uint64_t now_ms);
+    drivers::Status close_session(const std::string& sid);
+    drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
+                                   std::uint64_t now_ms);
+    // At open: a close the server went in the middle of is finished, and a session whose account its AI no longer has,
+    // or that nothing here can run, goes to its AI's own.
+    drivers::Status settle_closed_sessions();
+    void settle_accounts();
+    drivers::Status finish_close(const std::string& sid, std::uint64_t id);
     bool account_linked(const std::string& ai, const std::string& account) const;
     std::string state_path(const std::string& below) const;
     // How a session of the AI runs on the account; nullopt when nothing here runs its provider's harness.
     std::optional<drivers::SessionSnapshot::NextAccount> account_launch(const std::string& ai,
                                                                         const std::string& account) const;
-    drivers::Status stop_ai_of(const std::string& sid, std::uint64_t now_ms);    // the /stop path itself
     store::Status make_session_like(const std::string& ai, const std::string& sid);
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);

@@ -96,8 +96,12 @@ Bytes serialize_session(const SessionSnapshot& s) {
         next["harness"] = std::string(harness_name(s.next_account->harness));
         next["binary"] = s.next_account->binary;
         next["account_home"] = s.next_account->account_home;
+        next["model"] = s.next_account->model;
+        next["effort"] = s.next_account->effort;
         o["next_account"] = JsonValue(std::move(next));
     }
+    if (!s.account_request.empty()) o["account_request"] = s.account_request;
+    if (s.closed) o["closed"] = true;
     if (!s.summary_owed.empty()) o["summary_owed"] = s.summary_owed;
     if (s.last_turn_errored) {
         o["last_turn_errored"] = true;
@@ -233,8 +237,12 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
         const auto account = next->get_str("account").value_or("");
         if (!harness || account.empty()) return Status::failed("invalid next_account");
         out.next_account = SessionSnapshot::NextAccount{account, *harness, next->get_str("binary").value_or(""),
-                                                        next->get_str("account_home").value_or("")};
+                                                        next->get_str("account_home").value_or(""),
+                                                        next->get_str("model").value_or(""),
+                                                        next->get_str("effort").value_or("")};
     }
+    out.account_request = doc.get_str("account_request").value_or("");
+    out.closed = doc.get_bool("closed").value_or(false);
     out.summary_owed = doc.get_str("summary_owed").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
@@ -1371,6 +1379,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    if (rt.snap.closed) return Status::refused("session " + session_id + " is closed");
     if (!reap_failed_codex_boot(rt)) return Status::refused("Codex driver is still stopping. Retry after it exits.");
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     const auto decision = launch_key(rt.snap.config, admin);
@@ -2543,6 +2552,8 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     Runtime fresh;
     fresh.snap.global_id = current.snap.global_id;
     fresh.snap.config = current.snap.config;
+    fresh.snap.next_account = current.snap.next_account;
+    fresh.snap.account_request = current.snap.account_request;
     fresh.snap.next_turn = current.snap.next_turn;
     fresh.snap.sign_in_held = current.snap.sign_in_held;
     fresh.snap.stopped_by_person = current.snap.stopped_by_person;
@@ -3558,10 +3569,7 @@ Status DriverSessionManager::seal_growing_text(const std::string& session_id) {
     return persist_session(it->second.snap);
 }
 
-Status DriverSessionManager::append_mid_turn_notice(const std::string& session_id, std::string notice_text) {
-    auto it = sessions_.find(session_id);
-    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    Runtime& rt = it->second;
+void DriverSessionManager::push_notice(Runtime& rt, std::string_view text) {
     if (!faults_.allow_unsealed_notice_order) {
         // Seal visible text now. The redactor keeps its unfinished suffix
         // across the notice and reports where the cut lands once it is safe.
@@ -3574,8 +3582,14 @@ Status DriverSessionManager::append_mid_turn_notice(const std::string& session_i
         }
     }
     rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-        SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, scrub_text(notice_text)});
-    return persist_session(rt.snap);
+        SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, scrub_text(text)});
+}
+
+Status DriverSessionManager::append_mid_turn_notice(const std::string& session_id, std::string notice_text) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    push_notice(it->second, notice_text);
+    return persist_session(it->second.snap);
 }
 
 Status DriverSessionManager::apply_model_effort_command(const std::string& session_id, bool model_command,
@@ -3583,19 +3597,22 @@ Status DriverSessionManager::apply_model_effort_command(const std::string& sessi
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
-    auto& cfg = rt.snap.config;
+    // On its way to another harness, a choice is that one's (session_account.cpp).
+    const bool next = rt.snap.harness_changes();
+    std::string& its_model = next ? rt.snap.next_account->model : rt.snap.config.model;
+    std::string& its_effort = next ? rt.snap.next_account->effort : rt.snap.config.effort;
     if (model.empty() && effort.empty()) {
-        const auto& current = model_command ? cfg.model : cfg.effort;
+        const auto& current = model_command ? its_model : its_effort;
         return append_mid_turn_notice(session_id, std::string(model_command ? "Model: " : "Effort: ") +
                                       (current.empty() ? "default" : current));
     }
 
-    const std::string previous_model = cfg.model;
-    const std::string previous_effort = cfg.effort;
-    if (!model.empty()) cfg.model = scrub_text(model);
-    if (!effort.empty()) cfg.effort = scrub_text(effort);
-    std::string notice = model_command ? "Model set to `" + cfg.model + "`" : "Effort set to `" + cfg.effort + "`";
-    if (model_command && !effort.empty()) notice += " with `" + cfg.effort + "` effort";
+    const std::string previous_model = its_model;
+    const std::string previous_effort = its_effort;
+    if (!model.empty()) its_model = scrub_text(model);
+    if (!effort.empty()) its_effort = scrub_text(effort);
+    std::string notice = model_command ? "Model set to `" + its_model + "`" : "Effort set to `" + its_effort + "`";
+    if (model_command && !effort.empty()) notice += " with `" + its_effort + "` effort";
 
     // Persist settings and their notice together. Update the live adapter only after commit.
     auto previous_text = rt.snap.growing_text;
@@ -3603,14 +3620,14 @@ Status DriverSessionManager::apply_model_effort_command(const std::string& sessi
     const auto previous_transcript_size = rt.snap.transcript.size();
     const auto status = append_mid_turn_notice(session_id, notice);
     if (!status.is_ok()) {
-        cfg.model = previous_model;
-        cfg.effort = previous_effort;
+        its_model = previous_model;
+        its_effort = previous_effort;
         rt.snap.growing_text = std::move(previous_text);
         rt.snap.growing_continuing = previous_continuing;
         rt.snap.transcript.resize(previous_transcript_size);
         return status;
     }
-    if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
+    if (rt.adapter && !next) rt.adapter->set_parent_model_effort(its_model, its_effort);
     return status;
 }
 

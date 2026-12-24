@@ -59,7 +59,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
     bool busy = false;
     bool alive = false;
     for (const auto& [sid, rt] : sessions_) {
-        if (rt.snap.config.ai_name != name) continue;
+        if (rt.snap.config.ai_name != name || rt.snap.closed) continue;
         sids.push_back(sid);
         busy = busy || rt.snap.open_turn != 0 || rt.snap.child_count != 0;
         alive = alive || (rt.snap.driver_alive && rt.proc != nullptr);

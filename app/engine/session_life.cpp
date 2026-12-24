@@ -4,10 +4,10 @@
 //
 // Each is carried out after its commit, and done again whole when a crash cut it short: every step here changes nothing
 // the second time. The order is what makes that safe (app/engine/models/EngineSessionLife.tla):
-//   - a close ends the driver and lists the prompts that waited before the session leaves; the AI's last session is
-//     closed only once a fresh one is there for it, so an AI is never without a session, and what waits for it in the
-//     bus goes to one that is open;
-//   - a load cleans what the session's driver left before the session is back.
+//   - the AI's last session is closed only once a fresh one is there for it, so an AI is never without a session;
+//   - a close ends the driver, lists the person's prompts that waited and hands other AIs' to a session that stays,
+//     before the session leaves; what waits for it in the bus follows (BusEngine::archive_session);
+//   - what shows it is closed last, and at open for a close that was cut short there.
 // Every word said is the game's (scripts/policy/session_life.star, scripts/policy/account_choice.star).
 #include "app/engine/engine.h"
 #include "app/starlark/json_lite.h"
@@ -60,61 +60,113 @@ drivers::Status UnifiedServerEngine::load_session(const std::string& sid) {
     const auto* snap = drivers_->session(sid);
     if (snap == nullptr) return drivers::Status::not_found("no archived session " + sid);
     const std::string ai = snap->config.ai_name;
-    if (window_session_allowed(sid, window_prompt_routes())) return drivers::Status::ok();     // open already
-    if (const auto cleaned = drivers_->set_aside_session(sid, unsent_heading()); !cleaned.is_ok()) return cleaned;
+    if (window_session_allowed(sid, window_prompt_routes()) && !snap->closed) return drivers::Status::ok();    // open already
+    if (!snap->closed) {
+        // Archived by something other than a close here: what its driver left is cleaned all the same.
+        if (const auto cleaned = drivers_->set_aside_session(sid, unsent_heading()); !cleaned.is_ok()) return cleaned;
+    }
     // An account taken off the AI while the session was away, or a session an import brought with no program to run:
     // its AI's own account.
-    const auto& shown = drivers_->session(sid)->shown_account();
-    const bool usable = account_linked(ai, shown);
-    if (const auto launch = account_launch(ai, usable ? shown : seat_account(ai));
-        launch && (!usable || drivers_->session(sid)->config.binary.empty())) {
-        if (!usable) {
-            if (const auto moved = drivers_->set_account(sid, {*launch, {}, {}}); !moved.is_ok()) return moved;
-        } else {
-            auto config = drivers_->session(sid)->config;
-            config.binary = launch->binary;
-            if (config.account_home.empty()) config.account_home = launch->account_home;
-            if (config.project_dir.empty()) config.project_dir = state_path("work/" + ai);
-            if (const auto filled = drivers_->create_or_update_session(config); !filled.is_ok()) return filled;
-        }
+    const std::string shown = drivers_->session(sid)->shown_account();
+    if (!account_linked(ai, shown)) {
+        const auto own = account_launch(ai, seat_account(ai));
+        if (!own) return drivers::Status::refused("the account " + shown + " is no longer " + ai + "'s, and nothing runs its own");
+        if (const auto moved = drivers_->set_account(sid, {*own, {}, {}, {}, false}); !moved.is_ok()) return moved;
+    } else if (const auto launch = account_launch(ai, shown); launch && drivers_->session(sid)->config.binary.empty()) {
+        auto config = drivers_->session(sid)->config;
+        config.binary = launch->binary;
+        if (config.account_home.empty()) config.account_home = launch->account_home;
+        if (config.project_dir.empty()) config.project_dir = state_path("work/" + ai);
+        if (const auto filled = drivers_->create_or_update_session(config); !filled.is_ok()) return filled;
     }
     const auto restored = bus_->restore_session(std::stoull(sid), ai);
     if (!restored.ok) return drivers::Status::failed(restored.message);
-    if (const auto shown_now = publish_roster_sessions(); !shown_now.is_ok()) {
-        return drivers::Status::failed(shown_now.message());
+    if (const auto back = drivers_->take_back_session(sid); !back.is_ok()) return back;
+    const auto listed = publish_roster_sessions();
+    return listed.is_ok() ? drivers::Status::ok() : drivers::Status::failed(listed.message());
+}
+
+drivers::Status UnifiedServerEngine::close_session(const std::string& sid) {
+    if (!cfg_.local_roster_window) return drivers::Status::refused("session.close requires a trusted local window");
+    const auto* snap = drivers_->session(sid);
+    if (snap == nullptr) return drivers::Status::not_found("no session " + sid);
+    const std::string ai = snap->config.ai_name;
+    const std::uint64_t id = std::stoull(sid);
+    // The AI's open session with the lowest id but this one, as its mail's next inbox; 0 for none.
+    const auto heir = [&] {
+        std::uint64_t lowest = 0;
+        const auto routes = window_prompt_routes();
+        for (const auto& s : routes.sessions) {
+            if (s.id != id && !s.archived && local_session_of(s, ai) && (lowest == 0 || s.id < lowest)) lowest = s.id;
+        }
+        return lowest;
+    };
+    if (heir() == 0) {
+        if (roster_session_template(ai, sid) == nullptr) {
+            return drivers::Status::refused("the last session of " + ai + " stays open: no other can be made for it");
+        }
+        // Closing an AI's last session is its blank slate: the AI is stopped, as by /stop, and has a fresh session.
+        const auto stopped = bus_->stop_by_person(bus::ascii_lower(ai));
+        if (!stopped.ok) return drivers::Status::failed(stopped.message);
+        if (const auto made = make_session_like(ai, sid); !made.is_ok()) return drivers::Status::failed(made.message());
+    }
+    const std::uint64_t next = heir();
+    if (next == 0) return drivers::Status::failed("no fresh session was made for " + ai);
+    // A stopped AI's session holds what it is handed until the person prompts.
+    if (bus_->stopped(bus::ascii_lower(ai))) {
+        if (const auto held = drivers_->blank_slate(std::to_string(next)); !held.is_ok()) return held;
+    }
+    if (const auto aside = drivers_->set_aside_session(sid, unsent_heading(), std::to_string(next)); !aside.is_ok()) {
+        return aside;
+    }
+    if (const auto gone = finish_close(sid, id); !gone.is_ok()) return gone;
+    const auto listed = publish_roster_sessions();
+    return listed.is_ok() ? drivers::Status::ok() : drivers::Status::failed(listed.message());
+}
+
+drivers::Status UnifiedServerEngine::finish_close(const std::string& sid, std::uint64_t id) {
+    const auto archived = bus_->archive_session(id);
+    if (!archived.ok) return drivers::Status::failed(archived.message);
+    published_activity_.erase(id);
+    if (!cursor_->is_open(id)) return drivers::Status::ok();
+    const auto gone = cursor_->close_session(id);
+    return gone.is_ok() ? drivers::Status::ok() : drivers::Status::failed("session " + sid + ": " + gone.message);
+}
+
+drivers::Status UnifiedServerEngine::settle_closed_sessions() {
+    const auto state = bus_->snapshot();
+    for (const auto& s : state.sessions) {
+        if (!s.archived || s.instance != "local") continue;
+        const auto sid = std::to_string(s.id);
+        const auto* snap = drivers_->session(sid);
+        if (snap == nullptr) continue;
+        // One an import brought: nothing of nexus's may start it until the person loads it.
+        if (!snap->closed) {
+            if (const auto aside = drivers_->set_aside_session(sid, unsent_heading()); !aside.is_ok()) return aside;
+        }
+        if (cursor_->is_open(s.id)) {
+            if (const auto gone = finish_close(sid, s.id); !gone.is_ok()) return gone;
+        }
     }
     return drivers::Status::ok();
 }
 
-drivers::Status UnifiedServerEngine::close_session(const std::string& sid, std::uint64_t now_ms) {
-    if (!cfg_.local_roster_window) return drivers::Status::refused("session.close requires a trusted local window");
-    const std::string ai = drivers_->session(sid)->config.ai_name;
-    const std::uint64_t id = std::stoull(sid);
-    const auto another_open = [&] {
-        const auto routes = window_prompt_routes();
-        return std::any_of(routes.sessions.begin(), routes.sessions.end(), [&](const auto& s) {
-            return s.id != id && !s.archived && local_session_of(s, ai);
-        });
-    };
-    const bool last = !another_open();
-    if (last && roster_session_template(ai, sid) == nullptr) {
-        return drivers::Status::refused("the last session of " + ai + " stays open: no other can be made for it");
+void UnifiedServerEngine::settle_accounts() {
+    for (const auto& sid : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(sid);
+        const std::string ai = snap->config.ai_name;
+        const std::string shown = snap->shown_account();
+        if (shown.empty() || snap->closed || snap->config.harness == drivers::Harness::Mock ||
+            std::find(roster_ais_.begin(), roster_ais_.end(), ai) == roster_ais_.end() ||
+            (account_linked(ai, shown) && account_launch(ai, shown))) {
+            continue;
+        }
+        const auto own = account_launch(ai, seat_account(ai));
+        if (!own || own->account == shown) continue;
+        const auto moved = drivers_->set_account(sid, {*own, {}, {}, {}, true});
+        std::fprintf(stderr, "nexus-server: session %s (%s): account %s -> %s%s%s\n", sid.c_str(), ai.c_str(), shown.c_str(),
+                     own->account.c_str(), moved.is_ok() ? "" : ": ", moved.is_ok() ? "" : moved.message().c_str());
     }
-    if (const auto aside = drivers_->set_aside_session(sid, unsent_heading()); !aside.is_ok()) return aside;
-    if (last) {
-        // Closing an AI's last session is its blank slate: the AI is stopped, as by /stop, and has a fresh session.
-        if (const auto stopped = stop_ai_of(sid, now_ms); !stopped.is_ok()) return stopped;
-        if (const auto made = make_session_like(ai, sid); !made.is_ok()) return drivers::Status::failed(made.message());
-        if (!another_open()) return drivers::Status::failed("no fresh session was made for " + ai);
-    }
-    const auto archived = bus_->archive_session(id);
-    if (!archived.ok) return drivers::Status::failed(archived.message);
-    if (const auto gone = cursor_->close_session(id); !gone.is_ok() && gone.code != sync::Code::NotFound) {
-        return drivers::Status::failed(gone.message);
-    }
-    published_activity_.erase(id);
-    if (const auto shown = publish_roster_sessions(); !shown.is_ok()) return drivers::Status::failed(shown.message());
-    return drivers::Status::ok();
 }
 
 bool UnifiedServerEngine::account_linked(const std::string& ai, const std::string& account) const {
@@ -144,12 +196,13 @@ std::optional<drivers::SessionSnapshot::NextAccount> UnifiedServerEngine::accoun
     // One home an AI has for a harness, whatever account it uses there (provision_primary_drivers).
     return drivers::SessionSnapshot::NextAccount{
         account, *harness, binary->second,
-        state_path("harness/" + std::string(drivers::harness_name(*harness)) + "/" + ai)};
+        state_path("harness/" + std::string(drivers::harness_name(*harness)) + "/" + ai), {}, {}};
 }
 
 drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, const std::string& choice,
-                                                    std::uint64_t now_ms) {
+                                                    const std::string& request, std::uint64_t now_ms) {
     const auto* snap = drivers_->session(sid);
+    if (!request.empty() && snap->account_request == request) return drivers::Status::ok();    // done, and cut short after
     const std::string ai = snap->config.ai_name;
     // What the game judges the choice by: the AI's accounts in the order ais.json links them.
     std::string accounts;
@@ -166,9 +219,7 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
         }
     }
     const std::string args = "[{\"ai\":" + jl::json_escape(ai) + ",\"current\":" + jl::json_escape(snap->shown_account()) +
-                             ",\"harness\":\"" + std::string(drivers::harness_name(snap->config.harness)) +
-                             "\",\"running\":" + jl::json_escape(snap->config.account) +
-                             ",\"choice\":" + jl::json_escape(choice) + ",\"accounts\":[" + accounts + "]}]";
+                             ",\"own\":" + jl::json_escape(seat_account(ai)) + ",\"choice\":" + jl::json_escape(choice) + ",\"accounts\":[" + accounts + "]}]";
     const auto called = starlark_ ? starlark_->call("scripts/policy/account_choice.star", "choose_account", args)
                                   : starlark::CallResult{};
     jl::JsonValue value;
@@ -187,7 +238,7 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
     if (account.empty()) return drivers::Status::ok();       // the one it has
     const auto launch = account_linked(ai, account) ? account_launch(ai, account) : std::nullopt;
     if (!launch) return drivers::Status::refused("account_choice.star chose an account that is not one of " + ai + "'s");
-    return drivers_->set_account(sid, {*launch, text("notice"), text("go_on")}, now_ms);
+    return drivers_->set_account(sid, {*launch, text("notice"), text("go_on"), request, false}, now_ms);
 }
 
 sync::Status UnifiedWindowEngine::load_session(std::uint64_t session_id) {

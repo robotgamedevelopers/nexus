@@ -879,6 +879,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.project_dir = (root / "work" / ai).string();
         const auto* existing = manager.session(config.session_id);
         if (existing != nullptr) {
+            if (existing->next_account) continue;       // its turn's end takes it there, with that account's settings
             // The person may have put the session on another of the AI's accounts (session_life.cpp): it stays there.
             const auto& links = i < roster.account_lists.size() ? roster.account_lists[i] : roster.accounts;
             const auto chosen = std::find_if(roster.account_records.begin(), roster.account_records.end(),
@@ -2109,6 +2110,7 @@ Status UnifiedServerEngine::open_components(
     }
 
     if (!binaries.empty()) {
+        settle_accounts();
         if (const auto provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
                                                                  bus_->snapshot(), *drivers_);
             !provisioned.ok()) return provisioned;
@@ -3312,10 +3314,6 @@ store::Status UnifiedServerEngine::make_session_like(const std::string& ai, cons
     return asked.is_ok() ? provision_window_sessions() : asked;
 }
 
-drivers::Status UnifiedServerEngine::stop_ai_of(const std::string& sid, std::uint64_t now_ms) {
-    return apply_slash_command(*drivers_, *bus_, sid, SlashRoute{"stop", {}}, now_ms);
-}
-
 store::Status UnifiedServerEngine::publish_roster_sessions() {
     const auto state = bus_->snapshot();
     if (state.server_guid.empty()) return store::Status::failed("could not read bus session registry");
@@ -3413,6 +3411,7 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
 
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
     if (recover_prompts_) {
+        if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
             return record_prompt_result(row, nullptr);
         });
@@ -3433,7 +3432,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             }
             return result;
         }
-        if (window_session_allowed(row.session_id, window_prompt_routes())) {
+        // A close done again finds the session archived already, and finishes.
+        if (row.action == sync::kCmdSessionClose || window_session_allowed(row.session_id, window_prompt_routes())) {
             const bool is_action = !row.action.empty();
             const bool takes_queue = row.action == sync::kCmdSessionTakeQueue;
             const bool is_stop = row.action == sync::kCmdSessionStop;

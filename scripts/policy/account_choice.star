@@ -21,8 +21,29 @@ def _named(accounts, name):
     return None
 
 def _shown(account):
+    """The account as the person knows it."""
     label = account["label"] or account["name"]
     return account["email"] + " (" + label + ")" if account["email"] else label
+
+def _one_sign_in(ask, account):
+    """The account whose sign-in the AI's home for this harness holds, when it holds one: the AI's own account, else the
+    first linked."""
+    if account["harness"] in SEVERAL_ACCOUNTS:
+        return account["name"]
+    same = [a["name"] for a in ask["accounts"] if a["harness"] == account["harness"]]
+    return ask["own"] if ask["own"] in same else same[0]
+
+def _refused(ask, account):
+    """Why the session cannot go to a linked account; None when it can."""
+    harness = NAMES.get(account["harness"], account["harness"])
+    if not account["runs"]:
+        return ("The account was not changed: nexus has no " + harness + " program to run " + account["name"] +
+                " with. Name it in driver-launch.json and restart nexus.")
+    signed_in = _one_sign_in(ask, account)
+    if account["name"] != signed_in:
+        return ("The account was not changed: " + ask["ai"] + " has one " + harness + " sign-in, for " + signed_in +
+                ", and " + account["name"] + " needs one of its own.")
+    return None
 
 def choose_account(ask):
     """{"account", "notice", "go_on"} for the account to go to, {"refused": why} or {} for the one it has."""
@@ -32,7 +53,11 @@ def choose_account(ask):
             return {"refused": "The account was not changed: there is no account command " + choice[1:] + "."}
         if not accounts:
             return {"refused": "Link an account to " + ai + " in ais.json to switch accounts."}
-        names = [a["name"] for a in accounts]
+        # Over the ones it could not go to.
+        steps = [a for a in accounts if a["name"] == current or not _refused(ask, a)]
+        names = [a["name"] for a in steps]
+        if not names:
+            return {"refused": _refused(ask, accounts[0])}
         to = (names.index(current) if current in names else 0) + STEPS[choice]
         choice = names[to % len(names) if WRAP else max(0, min(to, len(names) - 1))]
     if choice == current:
@@ -41,16 +66,12 @@ def choose_account(ask):
     if account == None:
         return {"refused": "The account was not changed: " + choice + " is not one of " + ai + "'s accounts. Link it to " +
                            ai + " first: add it to " + ai + "'s \"accounts\" in ais.json and restart nexus."}
-    harness = NAMES.get(account["harness"], account["harness"])
-    if not account["runs"]:
-        return {"refused": "The account was not changed: nexus has no " + harness + " program to run " + choice +
-                           " with. Name it in driver-launch.json and restart nexus."}
-    if account["harness"] == ask["harness"] and choice != ask["running"] and account["harness"] not in SEVERAL_ACCOUNTS:
-        return {"refused": "The account was not changed: " + ai + " has one " + harness +
-                           " sign-in at a time, and this session uses it as " + ask["running"] + "."}
+    why = _refused(ask, account)
+    if why:
+        return {"refused": why}
     return {"account": choice, "notice": "Switched to " + _shown(account), "go_on": GO_ON}
 
-def _ask(choice, current = "work", harness = "claude", **more):
+def _ask(choice, current = "work", own = "work"):
     accounts = [
         {"name": "work", "label": "Work", "email": "ada@example.com", "harness": "claude", "runs": True},
         {"name": "home", "label": "", "email": "", "harness": "claude", "runs": True},
@@ -58,38 +79,38 @@ def _ask(choice, current = "work", harness = "claude", **more):
         {"name": "code-2", "label": "", "email": "", "harness": "codex", "runs": True},
         {"name": "muse", "label": "", "email": "", "harness": "muse", "runs": False},
     ]
-    return choose_account(dict({"ai": "ada", "current": current, "running": current, "harness": harness, "choice": choice, "accounts": accounts}, **more))
+    return choose_account({"ai": "ada", "current": current, "own": own, "choice": choice, "accounts": accounts})
 
 def test_choose_account():
     cases = [
-        ("home", "work", "claude", "home"),
-        ("work", "work", "claude", None),
-        ("+next", "work", "claude", "home"),
-        ("+previous", "home", "claude", "work"),
-        ("+next", "gone", "claude", "home"),
-        ("code", "work", "claude", "code"),
-        ("work", "code", "codex", "work"),
+        ("home", "work", "home"),
+        ("work", "work", None),
+        ("+next", "work", "home"),
+        ("+previous", "home", "work"),
+        ("+next", "gone", "home"),
+        ("+next", "code", "work"),      # past the second Codex account and the one with no program
+        ("+previous", "work", "code"),
+        ("code", "work", "code"),
+        ("work", "code", "work"),
     ]
-    for choice, current, harness, want in cases:
-        got = _ask(choice, current, harness)
+    for choice, current, want in cases:
+        got = _ask(choice, current)
         if got.get("account") != want or "refused" in got:
             fail(repr((choice, current)) + ": " + repr(got))
     if _ask("work", "home")["notice"] != "Switched to ada@example.com (Work)" or _ask("home")["notice"] != "Switched to home":
         fail("the notice names the account as the person knows it")
 
 def test_refused():
-    for choice, current, harness, word in [
-        ("nobody", "work", "claude", "is not one of ada's accounts"),
-        ("muse", "work", "claude", "no Muse program"),
-        ("code-2", "code", "codex", "one Codex sign-in"),
-        ("+sideways", "work", "claude", "no account command sideways"),
+    for choice, current, word in [
+        ("nobody", "work", "is not one of ada's accounts"),
+        ("muse", "work", "no Muse program"),
+        ("code-2", "code", "one Codex sign-in, for code,"),
+        ("code-2", "work", "one Codex sign-in, for code,"),
+        ("+sideways", "work", "no account command sideways"),
     ]:
-        if word not in _ask(choice, current, harness).get("refused", ""):
+        if word not in _ask(choice, current).get("refused", ""):
             fail("took " + choice)
-    if "refused" not in choose_account({"ai": "ada", "current": "", "running": "", "harness": "claude", "choice": "+next", "accounts": []}):
+    if _ask("code-2", "work", own = "code-2").get("account") != "code-2" or "refused" not in _ask("code", "work", own = "code-2"):
+        fail("the AI's own account is the one signed in")
+    if "refused" not in choose_account({"ai": "ada", "current": "", "own": "", "choice": "+next", "accounts": []}):
         fail("stepped through no accounts")
-
-def test_back_before_the_switch():
-    # Chosen while a turn ran on code, then chosen back: the harness has not moved yet.
-    if _ask("code", "work", "codex", running = "code").get("account") != "code":
-        fail("the way back to the account still running was refused")
