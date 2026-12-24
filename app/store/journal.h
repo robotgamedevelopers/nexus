@@ -4,6 +4,7 @@
 #include "fs.h"
 #include "status.h"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -48,6 +49,7 @@ public:
         SplitWrite,
         IgnoreMidCorrupt,
         AcceptBadMajor,
+        DropCompactionTail,  // publish_compaction writes an empty log, as an in-line compaction's swap does
     };
 
     struct Batch {
@@ -105,7 +107,30 @@ public:
     Status compact_streamed(std::uint64_t seq, std::uint16_t min_reader_major, std::uint64_t payload_bytes,
                             std::uint32_t payload_crc, bool wide, const PieceProducer& produce);
     std::uint64_t max_payload() const { return max_payload_; }
-    void close() { log_.reset(); open_ = false; }
+    void close() { log_.reset(); open_ = false; clear_compaction_mark(); }
+
+    // Compaction off the owner's thread (compaction.cpp).
+    // Marks the durable end of the log: the snapshot is built at its seq, and the log's bytes before it never change
+    // while the mark stands.
+    Status mark_compaction(std::uint64_t& marked_seq, std::uint64_t& marked_bytes);
+    void clear_compaction_mark() { marked_ = false; mark_seq_ = 0; mark_bytes_ = 0; }
+    bool compaction_marked() const { return marked_; }
+    // The log's durable length, readable on any thread: the bytes before it are synced and stay as they are.
+    std::shared_ptr<const std::atomic<std::uint64_t>> durable_bytes_cell() const { return durable_cell_; }
+    // Any thread, no Journal: the snapshot and the batches in the log's first log_bytes bytes, checked as open checks
+    // them, with the batches the snapshot already holds left out.
+    static Status read_compaction_base(Fs& fs, const std::string& dir, std::uint16_t reader_major,
+                                       std::uint64_t marked_bytes, Recovery& out);
+    // Any thread, no Journal: writes the snapshot of the state at seq to snapshot.tmp, synced, a piece at a time
+    // (SNA3 when sna3, else SNA2). `produce` hands exactly payload_bytes bytes whose CRC-32C is payload_crc, else
+    // the file is removed and the write fails.
+    static Status write_snapshot_tmp(Fs& fs, const std::string& dir, std::uint64_t seq,
+                                     std::uint16_t min_reader_major, std::uint64_t payload_bytes,
+                                     std::uint32_t payload_crc, bool sna3, const PieceProducer& produce);
+    // Owner thread. The worker has made the snapshot at the marked seq durable and copied the log's bytes from the
+    // mark up to `copied_until` into log.new, synced: the batches committed since are appended to it, and it becomes
+    // the log. Every failure after the first directory change is sticky: the journal refuses writes until reopened.
+    Status publish_compaction(std::uint64_t seq, std::uint64_t copied_until);
 
     void set_max_payload_for_test(std::uint64_t n) { max_payload_ = n; }
     std::uint64_t last_seq() const { return last_seq_; }
@@ -115,6 +140,10 @@ public:
 
 private:
     std::string path(const char* name) const { return dir_ + "/" + name; }
+    // dir's snapshot, its header, size and payload CRC checked a piece at a time, as open checks it; out then names
+    // the file and where its payload is.
+    static Status check_snapshot(Fs& fs, const std::string& dir, std::uint16_t reader_major, bool accept_bad_major,
+                                 Recovery& out);
     Status fail_unsynced(Status cause);
     Status check_writable() const;
     Status check_log_size() const;
@@ -138,6 +167,14 @@ private:
     std::uint64_t durable_bytes_ = 0;
     std::uint64_t max_payload_ = kMaxPayloadBytes;
     Bytes batch_scratch_;
+
+    void publish_durable_bytes() { durable_cell_->store(durable_bytes_, std::memory_order_release); }
+    Status fail_sticky(Status cause);
+
+    bool marked_ = false;
+    std::uint64_t mark_seq_ = 0;
+    std::uint64_t mark_bytes_ = 0;
+    std::shared_ptr<std::atomic<std::uint64_t>> durable_cell_ = std::make_shared<std::atomic<std::uint64_t>>(0);
 };
 
 } // namespace nexus::app::store

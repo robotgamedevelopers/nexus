@@ -18,6 +18,28 @@ set_tests_properties(app_store_unit PROPERTIES LABELS unit TIMEOUT 60)
 add_test(NAME app_store_functional COMMAND app_store_test --functional WORKING_DIRECTORY ${run_dir})
 set_tests_properties(app_store_functional PROPERTIES LABELS functional TIMEOUT 60)
 
+add_executable(app_store_compaction_test store_compaction_test.cpp)
+target_compile_definitions(app_store_compaction_test PRIVATE ${test_defs})
+target_link_libraries(app_store_compaction_test PRIVATE nexus_app_store Threads::Threads)
+target_compile_options(app_store_compaction_test PRIVATE ${app_store_warnings})
+add_test(NAME app_store_compaction_unit COMMAND app_store_compaction_test --unit WORKING_DIRECTORY ${run_dir})
+set_tests_properties(app_store_compaction_unit PROPERTIES LABELS unit TIMEOUT 60)
+set(compaction_run_dir ${CMAKE_CURRENT_BINARY_DIR}/run_compaction)
+file(MAKE_DIRECTORY ${compaction_run_dir})
+add_test(NAME app_store_compaction_functional COMMAND app_store_compaction_test --functional
+         WORKING_DIRECTORY ${compaction_run_dir})
+set_tests_properties(app_store_compaction_functional PROPERTIES LABELS functional TIMEOUT 120)
+
+# Not a test: times compaction on a large store (in line, and begin / off-thread build / finish) for the record.
+add_executable(app_store_compaction_bench compaction_bench.cpp)
+target_link_libraries(app_store_compaction_bench PRIVATE nexus_app_store Threads::Threads)
+target_compile_options(app_store_compaction_bench PRIVATE ${app_store_warnings})
+
+add_executable(app_store_compaction_walk store_compaction_walk.cpp)
+target_compile_definitions(app_store_compaction_walk PRIVATE ${test_defs})
+target_link_libraries(app_store_compaction_walk PRIVATE nexus_app_store)
+target_compile_options(app_store_compaction_walk PRIVATE ${app_store_warnings})
+
 add_executable(app_store_walk store_walk.cpp)
 target_compile_definitions(app_store_walk PRIVATE ${test_defs})
 target_link_libraries(app_store_walk PRIVATE nexus_app_store)

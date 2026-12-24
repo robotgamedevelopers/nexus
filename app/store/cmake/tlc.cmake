@@ -8,7 +8,9 @@
 #             as the invariant TLC found violated; deadlock needs TLC's "Deadlock reached"
 #   PROPERTY  with invariant: the invariant whose violation is expected
 #   WALK      optional: a walk program, run first as `WALK SEED STEPS WORK/DATA.tla [--faulty-FAULTY]`; it writes the
-#             trace module DATA (the module name, e.g. CoreLockTraceData) and must write at least STEPS records
+#             trace module DATA (the module name, e.g. CoreLockTraceData) and must write at least STEPS records,
+#             except a faulty walk checked with EXPECT invariant that says "walk: stopped early" (its fault left the
+#             real objects where the walk cannot go on, as a refused open): TLC must still find the violation
 #   DATA, SEED, STEPS, FAULTY   with WALK
 #   NODEADLOCK  ON passes -deadlock (a spec whose bounded behaviours end), never with EXPECT deadlock
 #
@@ -58,7 +60,11 @@ if(DEFINED WALK AND NOT WALK STREQUAL "")
     if(NOT walk_out MATCHES "records ([0-9]+)")
         message(FATAL_ERROR "tlc.cmake: the walk did not say how many records it wrote")
     endif()
-    if(CMAKE_MATCH_1 LESS STEPS)
+    set(stopped_early OFF)
+    if(EXPECT STREQUAL "invariant" AND DEFINED FAULTY AND NOT FAULTY STREQUAL "" AND walk_out MATCHES "walk: stopped early")
+        set(stopped_early ON)
+    endif()
+    if(CMAKE_MATCH_1 LESS STEPS AND NOT stopped_early)
         message(FATAL_ERROR "tlc.cmake: the walk wrote ${CMAKE_MATCH_1} records, fewer than its ${STEPS} steps")
     endif()
 endif()

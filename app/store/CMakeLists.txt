@@ -53,6 +53,7 @@ add_library(nexus_app_store STATIC
     journal.cpp
     store.h
     store.cpp
+    compaction.cpp
     snapshot_stream.h
     snapshot_stream.cpp
 )
