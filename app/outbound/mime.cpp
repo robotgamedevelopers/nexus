@@ -87,6 +87,7 @@ std::uint32_t next_cp(std::string_view s, std::size_t& i) {
 
 std::string base64_decode(std::string_view in) {
     std::string out;
+    out.reserve(in.size() / 4 * 3 + 3);
     std::uint32_t acc = 0;
     int bits = 0;
     for (const char c : in) {
@@ -192,9 +193,11 @@ std::string encode_words(std::string_view text) {
     return out;
 }
 
-// The parts of a multipart body, by its boundary (RFC 2046 5.1.1).
-std::vector<std::string_view> split_parts(std::string_view body, std::string_view boundary) {
-    std::vector<std::string_view> parts;
+// Gives `take` each part of a multipart body, by its boundary (RFC 2046 5.1.1), until it answers false; how many it
+// gave. One at a time: a list of them could be many times the message.
+template <typename Take>
+std::size_t split_parts(std::string_view body, std::string_view boundary, Take&& take) {
+    std::size_t parts = 0;
     if (boundary.empty()) return parts;
     const std::string delim = "--" + std::string(boundary);
     std::size_t pos = 0;
@@ -213,7 +216,8 @@ std::vector<std::string_view> split_parts(std::string_view body, std::string_vie
                     // The line break before a delimiter belongs to the delimiter.
                     if (end > part_start && body[end - 1] == '\n') --end;
                     if (end > part_start && body[end - 1] == '\r') --end;
-                    parts.push_back(body.substr(part_start, end - part_start));
+                    ++parts;
+                    if (!take(body.substr(part_start, end - part_start))) return parts;
                 }
                 if (close) return parts;
                 part_start = eol == std::string_view::npos ? body.size() : eol + 1;
@@ -223,16 +227,21 @@ std::vector<std::string_view> split_parts(std::string_view body, std::string_vie
         pos = eol + 1;
     }
     // No closing delimiter (a message cut short): the last part runs to the end, as Python's parser reads it.
-    if (part_start != std::string_view::npos) parts.push_back(body.substr(part_start));
+    if (part_start != std::string_view::npos) {
+        ++parts;
+        take(body.substr(part_start));
+    }
     return parts;
 }
 
 std::string part_text(const Message& part) {
     // Line endings stay as they came (CRLF from IMAP), as Python's get_content() left them in v1; sanitize then makes
     // each CR a space, as v1's did.
-    const std::string decoded = decode_transfer(part.body, get(part, "Content-Transfer-Encoding"));
     const std::string charset = param(get(part, "Content-Type"), "charset");
-    std::string text = to_utf8(decoded, charset);
+    const std::string encoding = lower(trim(get(part, "Content-Transfer-Encoding")));
+    std::string text = encoding == "base64" || encoding == "quoted-printable"
+                           ? to_utf8(decode_transfer(part.body, encoding), charset)
+                           : to_utf8(part.body, charset);
     // Said before the text, which may be cut; and not of a part with no text, which would hide the HTML beside it.
     if (!knows_charset(charset) && !trim(text).empty()) {
         text = "[nexus: this text is in the charset " + clean_header_value(charset).substr(0, 40) +
@@ -241,9 +250,31 @@ std::string part_text(const Message& part) {
     return text;
 }
 
+// Texts joined with a line break between them, as "\n".join did, without keeping each.
+struct Joined {
+    std::string text;
+    bool any = false;
+    void add(std::string next) {
+        if (!any) {
+            text = std::move(next);
+        } else {
+            text += '\n';
+            text += next;
+        }
+        any = true;
+    }
+};
+
+// str.strip() where the text lies.
+void trim_in_place(std::string& s) {
+    const std::string_view kept = trim(s);
+    const std::size_t from = kept.empty() ? s.size() : static_cast<std::size_t>(kept.data() - s.data());
+    s.erase(from + kept.size());
+    s.erase(0, from);
+}
+
 // False when the message nests deeper than kMaxDepth or the walk was cancelled (out says which).
-bool walk(const Message& m, int depth, std::vector<std::string>& plain, std::vector<std::string>& html,
-          Body& out, const std::atomic<bool>* cancel) {
+bool walk(const Message& m, int depth, Joined& plain, Joined& html, Body& out, const std::atomic<bool>* cancel) {
     if (cancel != nullptr && cancel->load(std::memory_order_acquire)) {
         out.cancelled = true;
         return false;
@@ -256,10 +287,11 @@ bool walk(const Message& m, int depth, std::vector<std::string>& plain, std::vec
         }
         // A message inside this one (forwarded, or the original in a bounce): walked into, as msg.walk() did.
         if (type == "message/rfc822") return walk(parse(m.body), depth + 1, plain, html, out, cancel);
-        for (const std::string_view raw : split_parts(m.body, param(get(m, "Content-Type"), "boundary"))) {
-            if (!walk(parse(raw), depth + 1, plain, html, out, cancel)) return false;
-        }
-        return true;
+        bool going = true;
+        split_parts(m.body, param(get(m, "Content-Type"), "boundary"), [&](std::string_view raw) {
+            return going = walk(parse(raw), depth + 1, plain, html, out, cancel);
+        });
+        return going;
     }
     const std::string disposition_value = get(m, "Content-Disposition");
     const std::string disposition = lower(trim(std::string_view(disposition_value).substr(0, disposition_value.find(';'))));
@@ -269,8 +301,8 @@ bool walk(const Message& m, int depth, std::vector<std::string>& plain, std::vec
         out.attachments.push_back(clean_header_value(filename.empty() ? std::string("attachment") : filename));
         return true;
     }
-    if (type == "text/plain") plain.push_back(part_text(m));
-    else if (type == "text/html") html.push_back(part_text(m));
+    if (type == "text/plain") plain.add(part_text(m));
+    else if (type == "text/html") html.add(part_text(m));
     return true;
 }
 
@@ -292,13 +324,15 @@ std::string strip_tags(std::string_view html) {
         }
         out.push_back(html[i]);
     }
-    std::string collapsed;
-    collapsed.reserve(out.size());
-    for (const char c : out) {
-        if ((c == ' ' || c == '\t') && !collapsed.empty() && collapsed.back() == ' ') continue;
-        collapsed.push_back(c == '\t' ? ' ' : c);
+    std::size_t kept = 0;  // runs of spaces and tabs become one space, where the text lies
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const char c = out[i] == '\t' ? ' ' : out[i];
+        if (c == ' ' && kept > 0 && out[kept - 1] == ' ') continue;
+        out[kept++] = c;
     }
-    return std::string(trim(collapsed));
+    out.resize(kept);
+    trim_in_place(out);
+    return out;
 }
 
 // The next position of `needle` at or after `from`, remembered: when the queries never go backwards, each part of the
@@ -322,8 +356,17 @@ private:
 
 }  // namespace
 
+// The headers nexus reads. The others are not kept: a message may hold millions, each many times its own size.
+static bool is_read(std::string_view name) {
+    static constexpr std::array<std::string_view, 11> kNames = {
+        "From", "To", "Reply-To", "Cc", "Date", "Subject", "Message-ID", "References", "Content-Type",
+        "Content-Transfer-Encoding", "Content-Disposition"};
+    return std::any_of(kNames.begin(), kNames.end(), [&](std::string_view n) { return ieq(n, name); });
+}
+
 Message parse(std::string_view raw) {
     Message m;
+    bool any = false, kept = false;  // a header came; the last one was kept
     std::size_t pos = 0;
     while (pos < raw.size()) {
         std::size_t eol = raw.find('\n', pos);
@@ -335,14 +378,18 @@ Message parse(std::string_view raw) {
             m.body = raw.substr(pos);
             return m;
         }
-        if ((line.front() == ' ' || line.front() == '\t') && !m.headers.empty()) {
+        if ((line.front() == ' ' || line.front() == '\t') && any) {
+            if (!kept) continue;
             m.headers.back().value += " ";
             m.headers.back().value += std::string(trim(line));
             continue;
         }
         const std::size_t colon = line.find(':');
         if (colon == std::string_view::npos || colon == 0) continue;  // not a header: skipped, as the parser defects
-        m.headers.push_back(Header{std::string(trim(line.substr(0, colon))), std::string(trim(line.substr(colon + 1)))});
+        const std::string_view name = trim(line.substr(0, colon));
+        any = true;
+        kept = is_read(name) && !has(m, name);  // get() answers the first of a name
+        if (kept) m.headers.push_back(Header{std::string(name), std::string(trim(line.substr(colon + 1)))});
     }
     return m;
 }
@@ -506,32 +553,23 @@ bool has_header_break(std::string_view s) {
 }
 
 Body extract_body(const Message& m, const std::atomic<bool>* cancel) {
-    std::vector<std::string> plain, html;
+    Joined plain, html;
     Body out;
     const std::string type = media_type(get(m, "Content-Type"));
     const bool no_parts = type.rfind("multipart/", 0) == 0 &&
-                          split_parts(m.body, param(get(m, "Content-Type"), "boundary")).empty();
+                          split_parts(m.body, param(get(m, "Content-Type"), "boundary"),
+                                      [](std::string_view) { return false; }) == 0;
     if (!no_parts && (type.rfind("multipart/", 0) == 0 || type == "message/rfc822")) {
         if (!walk(m, 0, plain, html, out, cancel)) return out;
     } else if (type == "text/html") {
-        html.push_back(part_text(m));
+        html.add(part_text(m));
     } else {
-        plain.push_back(part_text(m));
+        plain.add(part_text(m));
     }
-    std::string joined;
-    for (std::size_t i = 0; i < plain.size(); ++i) {
-        if (i > 0) joined += "\n";
-        joined += plain[i];
-    }
-    std::string body(trim(joined));
-    if (body.empty() && !html.empty()) {
-        std::string all;
-        for (std::size_t i = 0; i < html.size(); ++i) {
-            if (i > 0) all += "\n";
-            all += html[i];
-        }
-        body = strip_tags(all);
-    }
+    std::string body = std::move(plain.text);
+    trim_in_place(body);
+    if (body.empty() && html.any) body = strip_tags(html.text);
+    html = Joined{};
     body = sanitize(body);
     if (body.size() > kMaxReadBytes) {
         std::size_t cut = kMaxReadBytes;

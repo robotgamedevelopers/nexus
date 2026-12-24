@@ -13,6 +13,7 @@ add_library(nexus_app_outbound STATIC
     connection.h
     connection.cpp
     https_client.cpp
+    answer_room.h
     bsky.h
     bsky.cpp
     cram_md5.h

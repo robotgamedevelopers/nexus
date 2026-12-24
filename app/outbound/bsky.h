@@ -13,6 +13,7 @@
 #include <string_view>
 #include <utility>
 
+#include "app/outbound/answer_room.h"
 #include "app/outbound/outbound.h"
 
 namespace nexus::app::outbound {
@@ -56,9 +57,10 @@ std::size_t bsky_graphemes(std::string_view utf8);
 
 class BskyClient {
 public:
-    // `unix_ms` is the time of day, for a record's createdAt.
-    BskyClient(TlsBackend& backend, SecretSource* secrets, ClockMsFn clock, std::function<std::int64_t()> unix_ms)
-        : backend_(backend), secrets_(secrets), clock_(std::move(clock)), unix_ms_(std::move(unix_ms)) {}
+    // `unix_ms` is the time of day, for a record's createdAt; `room`, where a large answer waits its turn to be parsed.
+    BskyClient(TlsBackend& backend, SecretSource* secrets, ClockMsFn clock, std::function<std::int64_t()> unix_ms,
+               AnswerRoom* room = nullptr)
+        : backend_(backend), secrets_(secrets), clock_(std::move(clock)), unix_ms_(std::move(unix_ms)), room_(room) {}
     BskyAnswer run(const BskyAccount& account, const BskyRequest& req, const std::atomic<bool>& cancel) const;
 
 private:
@@ -66,6 +68,7 @@ private:
     SecretSource* secrets_;
     ClockMsFn clock_;
     std::function<std::int64_t()> unix_ms_;
+    AnswerRoom* room_;
 };
 
 }  // namespace nexus::app::outbound

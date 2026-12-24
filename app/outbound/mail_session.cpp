@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -100,10 +101,12 @@ constexpr std::size_t kSmtpMaxLine = 8192;
 // buffer grows only by moving to a new one after wiping the old, is wiped whole when done, and every line and literal
 // is scrubbed before the caller sees it. Reading is linear: consumed bytes are skipped by an offset, and the buffer is
 // compacted only when the consumed part is the larger.
+// Before a long line or a literal is read, the call takes room for it (answer_room.h); an answer's room is given back
+// when the next command begins, when what was read of it is gone.
 class Wire {
 public:
-    Wire(Connection& conn, std::size_t max_line, const char* line_too_long)
-        : conn_(conn), buf_(16384), max_line_(max_line), line_too_long_(line_too_long) {}
+    Wire(Connection& conn, std::size_t max_line, const char* line_too_long, AnswerRoom* room, std::string ai)
+        : conn_(conn), buf_(16384), max_line_(max_line), line_too_long_(line_too_long), room_(room), ai_(std::move(ai)) {}
     Wire(const Wire&) = delete;
     Wire& operator=(const Wire&) = delete;
     ~Wire() { wipe_all(in_); }
@@ -123,21 +126,51 @@ public:
             }
             scan_ = in_.size() - pos_;
             if (scan_ > max_line_) return Stop{Outcome::failed, line_too_long_};
+            // One over 32 KiB may be as long as a line may: the buffer, the line and its copies.
+            if (scan_ > 32768 && charged_ < max_line_) {
+                if (auto stop = charge(max_line_)) return stop;
+            }
             if (auto stop = fill()) return stop;
         }
     }
 
     std::optional<Stop> bytes(std::size_t n, std::string& out) {
-        while (in_.size() - pos_ < n) {
-            if (auto stop = fill()) return stop;
+        if (auto stop = charge(n)) return stop;
+        out.clear();
+        // Reserved once, so that it does not move as it grows; a size no mail has is not believed before it comes.
+        out.reserve(std::min(n, std::size_t(64) << 20));
+        const std::size_t have = std::min(n, in_.size() - pos_);
+        out.assign(in_, pos_, have);
+        consume(have);
+        while (out.size() < n) {
+            std::size_t got = 0;
+            if (auto stop = receive(n - out.size(), got)) return stop;
+            grow_append(out, 0, got);
+            vault::wipe_memory(buf_.data(), got);
         }
-        out.assign(in_, pos_, n);
-        consume(n);
         conn_.scrub(out);
         return std::nullopt;
     }
 
+    // The answers read so far are gone: their room is free.
+    void forget() {
+        hold_.give_back();
+        charged_ = 0;
+    }
+
 private:
+    // Room for `n` more bytes beside what this answer already took. All of it is asked for anew: a call never waits while
+    // it holds room, or two could wait for each other.
+    std::optional<Stop> charge(std::size_t n) {
+        if (room_ == nullptr) return std::nullopt;
+        charged_ = n > SIZE_MAX - charged_ ? SIZE_MAX : charged_ + n;
+        if (room_->take(hold_, ai_, charged_, kMailCostPerByte, [this] { return conn_.stopped().has_value(); })) {
+            return std::nullopt;
+        }
+        if (auto stop = conn_.stopped()) return stop;
+        return Stop{Outcome::cancelled, "cancelled"};
+    }
+
     void consume(std::size_t n) {
         vault::wipe_memory(&in_[pos_], n);
         pos_ += n;
@@ -148,31 +181,42 @@ private:
         }
     }
 
-    void append(const std::uint8_t* data, std::size_t n) {
-        if (in_.size() + n > in_.capacity()) {
-            // Move to a larger buffer (dropping what was consumed), wiping the old one before it is freed.
+    // Appends the `n` bytes in buf_ to `to`. When it must move to a larger buffer it drops the first `consumed` bytes and
+    // wipes the old one before it is freed; true when it did.
+    bool grow_append(std::string& to, std::size_t consumed, std::size_t n) {
+        const bool moves = to.size() + n > to.capacity();
+        if (moves) {
             std::string bigger;
-            bigger.reserve(std::max<std::size_t>(2 * (in_.size() - pos_ + n), 4096));
-            bigger.append(in_, pos_, std::string::npos);
-            wipe_all(in_);
-            in_.swap(bigger);
-            pos_ = 0;
+            bigger.reserve(std::max<std::size_t>(2 * (to.size() - consumed + n), 4096));
+            bigger.append(to, consumed, std::string::npos);
+            wipe_all(to);
+            to.swap(bigger);
         }
-        in_.append(reinterpret_cast<const char*>(data), n);
+        to.append(reinterpret_cast<const char*>(buf_.data()), n);
+        return moves;
     }
 
     std::optional<Stop> fill() {
+        std::size_t got = 0;
+        if (auto stop = receive(buf_.size(), got)) return stop;
+        if (grow_append(in_, pos_, got)) pos_ = 0;
+        vault::wipe_memory(buf_.data(), got);
+        return std::nullopt;
+    }
+
+    // Reads at most `most` bytes into buf_.
+    std::optional<Stop> receive(std::size_t most, std::size_t& got) {
         const std::size_t max = conn_.max_bytes();  // 0: no bound, as v1
-        std::size_t want = buf_.size();
+        std::size_t want = std::min(most, buf_.size());
         if (max != 0) want = std::min(want, max + 1 > total_ ? max + 1 - total_ : std::size_t(1));
         IoResult r;
         if (auto stop = conn_.read(buf_.data(), want, r)) return stop;
         if (r.io == Io::closed) return Stop{Outcome::failed, "the server closed the connection"};
-        append(buf_.data(), r.bytes);
-        vault::wipe_memory(buf_.data(), r.bytes);
+        got = r.bytes;
         total_ += r.bytes;
         conn_.kept(total_);
         if (max != 0 && total_ > max) {
+            vault::wipe_memory(buf_.data(), got);
             return Stop{Outcome::too_large, "the server's answers are larger than " + std::to_string(max) + " bytes"};
         }
         return std::nullopt;
@@ -186,6 +230,10 @@ private:
     std::size_t total_ = 0;
     std::size_t max_line_;
     const char* line_too_long_;
+    AnswerRoom* room_;
+    std::string ai_;
+    AnswerRoom::Hold hold_;
+    std::size_t charged_ = 0;  // the bytes hold_ is for
 };
 
 std::optional<Stop> send_text(Connection& conn, const std::string& text) {
@@ -230,6 +278,7 @@ public:
     std::optional<Stop> command(const std::string& tag, const std::uint8_t* data, std::size_t size,
                                 std::vector<Untagged>& untagged, Tagged& done) {
         untagged.clear();
+        wire_.forget();
         if (auto stop = conn_.send(data, size, true)) return stop;
         for (;;) {
             std::string line;
@@ -297,11 +346,11 @@ bool has_flag(std::string_view meta, std::string_view flag) {
 }
 
 // The first untagged FETCH answer that carries a literal: its text (with FLAGS) and the literal.
-bool fetch_bytes(const std::vector<Untagged>& untagged, std::string& meta, std::string& bytes) {
-    for (const Untagged& u : untagged) {
+bool fetch_bytes(std::vector<Untagged>& untagged, std::string& meta, std::string& bytes) {
+    for (Untagged& u : untagged) {
         if (u.text.find("FETCH") != std::string::npos && !u.literals.empty()) {
             meta = u.text;
-            bytes = u.literals.front();
+            bytes = std::move(u.literals.front());
             return true;
         }
     }
@@ -313,11 +362,11 @@ class ImapSession {
 public:
     ImapSession(TlsBackend& backend, SecretSource* secrets, const ClockMsFn& clock,
                 const HttpsClient::Observer& observer, const std::atomic<bool>& cancel, const MailAccount& account,
-                std::size_t bound, std::uint64_t timeout_ms)
+                const MailEnv& env, std::uint64_t timeout_ms)
         : account_(account),
           credential_(Credential{account.seat, account.secret_name, Credential::Into::header, "", "", ""}),
-          conn_(backend, secrets, clock, observer, cancel, timeout_ms, bound, credential_),
-          wire_(conn_, kImapMaxLine, "got more than 1000000 bytes"),
+          conn_(backend, secrets, clock, observer, cancel, timeout_ms, env.session_bytes, credential_),
+          wire_(conn_, kImapMaxLine, "got more than 1000000 bytes", env.room, account.seat),
           imap_(conn_, wire_) {}
 
     // Opens, reads the greeting, logs in and examines `folder` (read-only, as v1's select(readonly=True)).
@@ -498,7 +547,7 @@ public:
         : account_(account),
           credential_(Credential{account.seat, account.secret_name, Credential::Into::header, "", "", ""}),
           conn_(backend, secrets, clock, observer, cancel, timeout_ms, bound, credential_),
-          wire_(conn_, kSmtpMaxLine, "SMTP send failed: Line too long.") {}
+          wire_(conn_, kSmtpMaxLine, "SMTP send failed: Line too long.", nullptr, {}) {}
 
     Connection& conn() { return conn_; }
 
@@ -883,13 +932,13 @@ MailAnswer MailClient::run_sessions(const std::string& ai, const MailAccount& ac
     }
 
     if (req.action == "list") {
-        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, left());
+        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_, left());
         if (auto stop = s.begin(req.folder)) return end(s, stop, {});
         std::vector<Untagged> untagged;
         Tagged done;
         if (auto stop = s.imap().command("UID SEARCH ALL", untagged, done)) return end(s, stop, {});
         if (done.status != "OK") return end(s, Stop{Outcome::failed, "IMAP SEARCH failed"}, {});
-        std::vector<std::string> uids;
+        std::deque<std::string> uids;  // the last ones, as many as the list shows
         for (const Untagged& u : untagged) {
             if (u.text.rfind("* SEARCH", 0) != 0) continue;
             std::string_view rest = std::string_view(u.text).substr(8);
@@ -898,6 +947,7 @@ MailAnswer MailClient::run_sessions(const std::string& ai, const MailAccount& ac
                 const std::size_t sp = rest.find(' ');
                 const std::string_view tok = rest.substr(0, sp);
                 if (valid_uid(tok)) uids.emplace_back(tok);
+                if (uids.size() > static_cast<std::size_t>(req.limit)) uids.pop_front();
                 if (sp == std::string_view::npos) break;
                 rest.remove_prefix(sp);
             }
@@ -916,16 +966,19 @@ MailAnswer MailClient::run_sessions(const std::string& ai, const MailAccount& ac
             const std::string subject = mime::has(hdr, "Subject") && !mime::get(hdr, "Subject").empty()
                                             ? mime::get(hdr, "Subject") : std::string("(no subject)");
             const std::string from = mime::get(hdr, "From").empty() ? std::string("unknown") : mime::get(hdr, "From");
-            lines.push_back("- uid=" + mime::sanitize(u) + (has_flag(meta, "\\Seen") ? "" : " *unread*") + " [" +
+            std::string line = "- uid=" + mime::sanitize(u) + (has_flag(meta, "\\Seen") ? "" : " *unread*") + " [" +
                             mime::clean_header_value(mime::get(hdr, "Date")) + "] from=" +
-                            mime::clean_header_value(from) + " subject=" + mime::clean_header_value(subject));
+                            mime::clean_header_value(from) + " subject=" + mime::clean_header_value(subject);
+            // The answer is cut at kMaxMailReplyBytes: no more of a header is kept than it can show.
+            if (line.size() > kMaxMailReplyBytes) line.assign(line, 0, kMaxMailReplyBytes);
+            lines.push_back(std::move(line));
         }
         if (auto stop = s.logout()) return end(s, stop, {});
         return end(s, std::nullopt, join(lines, "\n"));
     }
 
     if (req.action == "read") {
-        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, left());
+        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_, left());
         if (auto stop = s.begin(req.folder)) return end(s, stop, {});
         std::vector<Untagged> untagged;
         Tagged done;
@@ -979,7 +1032,7 @@ MailAnswer MailClient::run_sessions(const std::string& ai, const MailAccount& ac
         out.to = req.to;
         out.subject = req.subject;
     } else {
-        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, left());
+        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_, left());
         if (auto stop = s.begin(req.folder)) return end(s, stop, {});
         std::vector<Untagged> untagged;
         Tagged done;

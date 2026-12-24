@@ -417,7 +417,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     const bool with_work = static_cast<bool>(spec.work);
     // One that holds a descriptor needs a slot first (descriptor_slots.h).
     const bool holds = with_work && spec.holds_descriptor;
-    const bool waits = holds && !descriptor_slots_.has_room();
+    const bool waits = holds && !descriptor_slots_.may_start(key);
     Room& room = room_of(key, spec.reserved_room);
     const bool start_now = with_work && !waits && room.queue.empty() && room.busy_workers < max_workers_;
     if (start_now) {

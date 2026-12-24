@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 
+#include "app/outbound/answer_room.h"
 #include "app/outbound/outbound.h"
 
 namespace nexus::app::outbound {
@@ -46,14 +47,16 @@ bool validate_discord_request(const DiscordRequest& req, std::string& why);
 
 class DiscordClient {
 public:
-    DiscordClient(TlsBackend& backend, SecretSource* secrets, ClockMsFn clock)
-        : backend_(backend), secrets_(secrets), clock_(std::move(clock)) {}
+    // `room`: where a large answer waits its turn to be parsed.
+    DiscordClient(TlsBackend& backend, SecretSource* secrets, ClockMsFn clock, AnswerRoom* room = nullptr)
+        : backend_(backend), secrets_(secrets), clock_(std::move(clock)), room_(room) {}
     DiscordAnswer run(const DiscordAccount& account, const DiscordRequest& req, const std::atomic<bool>& cancel) const;
 
 private:
     TlsBackend& backend_;
     SecretSource* secrets_;
     ClockMsFn clock_;
+    AnswerRoom* room_;
 };
 
 }  // namespace nexus::app::outbound

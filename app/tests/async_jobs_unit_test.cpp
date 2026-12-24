@@ -595,6 +595,39 @@ void test_no_ai_waits_for_another() {
     for (const char* ai : {"rowan", "Rowan", "stella"})
         CHECK(coord.snapshot_job(submit(ai))->state == engine::AsyncJobState::running);
     CHECK(coord.queued_job_count() == engine::kMaxAsyncWorkers);
+
+// Of three slots one AI takes two: the last is another AI's, whose first call starts at once. When a slot comes back it is
+// not given to the AI that holds the rest. Catches one AI's long calls keeping every other AI waiting.
+void test_the_last_slot_is_kept() {
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+    coord.set_descriptor_slots(3);
+    const auto conn = coord.open_connection(1);
+    const auto submit = [&](const char* ai) {
+        engine::AsyncJobSpec spec;
+        spec.ai_name = ai;
+        spec.conn = conn;
+        spec.tool_name = "nexus_mail";
+        spec.holds_descriptor = true;
+        spec.work = [](const std::atomic<bool>&) { return std::string("sent"); };
+        std::uint64_t id = 0;
+        CHECK(coord.submit(std::move(spec), &id).ok());
+        return id;
+    };
+    const auto waiting = [&](std::uint64_t id) {
+        const auto s = coord.snapshot_job(id);
+        return s.has_value() && s->waiting;
+    };
+    const auto a = submit("emma");
+    const auto b = submit("emma");
+    const auto c = submit("emma");
+    CHECK(!waiting(a) && !waiting(b) && waiting(c));
+    const auto d = submit("ada");
+    CHECK(!waiting(d) && waiting(c));
+    CHECK(coord.finish_manual_worker(d));
+    CHECK(waiting(c));  // the slot ada gave back is kept again
+    CHECK(coord.finish_manual_worker(a));
+    CHECK(!waiting(c));
+    coord.shutdown();
 }
 
 }  // namespace
@@ -604,6 +637,7 @@ int main() {
     test_throwing_worker_and_throwing_reply_and_abort_silent();
     test_pruning_dropped_completions_and_limits_and_stop();
     test_waiting_for_a_descriptor_slot();
+    test_the_last_slot_is_kept();
     test_1025_and_2048_jobs_all_complete();
     test_queued_cancel_stop_close_and_deadline_from_start();
     test_queued_jobs_start_in_submission_order();

@@ -21,7 +21,7 @@ struct Header {
 };
 
 struct Message {
-    std::vector<Header> headers;
+    std::vector<Header> headers;  // those nexus reads, the first of each name
     std::string_view body;  // the bytes after the blank line, as received: a view into the raw message, never a copy
 };
 

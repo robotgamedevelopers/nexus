@@ -466,18 +466,21 @@ std::shared_ptr<OutboundTools> make_outbound_tools(const std::string& state_dir,
                     .count());
         };
         env.unique_token = message_token;
+        tools->room = std::make_unique<outbound::AnswerRoom>();
+        env.room = tools->room.get();
         const outbound::ClockMsFn clock = [] {
             return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                   std::chrono::steady_clock::now().time_since_epoch())
                                                   .count());
         };
         tools->mail = std::make_shared<const outbound::MailClient>(*tools->backend, tools->secrets.get(), clock, env);
-        tools->discord = std::make_shared<const outbound::DiscordClient>(*tools->backend, tools->secrets.get(), clock);
+        tools->discord = std::make_shared<const outbound::DiscordClient>(*tools->backend, tools->secrets.get(), clock,
+                                                                          tools->room.get());
         tools->bsky = std::make_shared<const outbound::BskyClient>(*tools->backend, tools->secrets.get(), clock, [] {
             return static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                  std::chrono::system_clock::now().time_since_epoch())
                                                  .count());
-        });
+        }, tools->room.get());
     }
     return tools;
 }

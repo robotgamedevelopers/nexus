@@ -33,6 +33,7 @@ struct OutboundTools {
     std::unique_ptr<outbound::TlsBackend> backend;  // null: no TLS library is linked (no_backend_why says so)
     std::string no_backend_why;
     std::unique_ptr<outbound::SecretSource> secrets;
+    std::unique_ptr<outbound::AnswerRoom> room;  // every call's large answers share it; before the clients that use it
     std::shared_ptr<const outbound::MailClient> mail;  // null with backend
     std::shared_ptr<const outbound::DiscordClient> discord;  // null with backend
     std::shared_ptr<const outbound::BskyClient> bsky;  // null with backend

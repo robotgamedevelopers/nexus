@@ -54,3 +54,15 @@ foreach(seed 1 2 3)
 endforeach()
 outbound_tlc(app_outbound_tlc_mail_trace_faulty OutboundCallTrace OutboundCallMailTrace.cfg invariant PROPERTY Matches
              WALK app_outbound_mail_walk DATA OutboundCallTraceData SEED 1 STEPS 400 FAULTY keep-secret)
+
+# AnswerRoom.tla: the memory large answers share, its reversed witnesses, and the walk of the real queue.
+outbound_tlc(app_outbound_tlc_room AnswerRoom AnswerRoom.cfg pass)
+outbound_tlc(app_outbound_tlc_room_over AnswerRoom witnesses/WAnswerRoomOver.cfg invariant PROPERTY WithinRoom)
+outbound_tlc(app_outbound_tlc_room_lost AnswerRoom witnesses/WAnswerRoomLost.cfg invariant PROPERTY WaitsOnlyForRoom)
+outbound_tlc(app_outbound_tlc_room_in_order AnswerRoom witnesses/WAnswerRoomInOrderOnly.cfg action PROPERTY TakesTurns)
+foreach(seed 1 2 3)
+    outbound_tlc(app_outbound_tlc_room_trace_${seed} AnswerRoomTrace AnswerRoomTrace.cfg pass
+                 WALK app_outbound_answer_room_walk DATA AnswerRoomTraceData SEED ${seed} STEPS 100)
+endforeach()
+outbound_tlc(app_outbound_tlc_room_trace_bad AnswerRoomTrace AnswerRoomTrace.cfg invariant PROPERTY Matches
+             WALK app_outbound_answer_room_walk DATA AnswerRoomTraceData SEED 1 STEPS 100 FAULTY stuck)

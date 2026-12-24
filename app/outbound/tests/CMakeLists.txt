@@ -52,9 +52,25 @@ outbound_test(app_outbound_mail_test outbound_mail_test.cpp unit)
 # nexus_discord's calls, against a scripted Discord API in the fake.
 outbound_test(app_outbound_discord_test outbound_discord_test.cpp unit)
 
+# The room large answers share: its queue, the calls that wait in it, and what a mail's text costs (counted, by an
+# allocator of the test's own).
+outbound_test(app_outbound_answer_room_test answer_room_test.cpp unit)
+target_link_libraries(app_outbound_answer_room_test PRIVATE Threads::Threads)
+
+# The walk of models/AnswerRoom.tla over the real queue; run here too, so a case never met fails in every build.
+add_executable(app_outbound_answer_room_walk answer_room_walk.cpp)
+target_link_libraries(app_outbound_answer_room_walk PRIVATE nexus_app_outbound)
+target_include_directories(app_outbound_answer_room_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(app_outbound_answer_room_walk PRIVATE ${outbound_warnings})
+set(room_walk_dir ${CMAKE_CURRENT_BINARY_DIR}/run/app_outbound_answer_room_walk_smoke)
+file(MAKE_DIRECTORY ${room_walk_dir})
+add_test(NAME app_outbound_answer_room_walk_smoke
+         COMMAND app_outbound_answer_room_walk 1 100 ${room_walk_dir}/AnswerRoomTraceData.tla
+         WORKING_DIRECTORY ${room_walk_dir})
+set_tests_properties(app_outbound_answer_room_walk_smoke PROPERTIES LABELS unit TIMEOUT 30)
+
 # nexus_bsky's calls, against a scripted AT Protocol server in the fake.
 outbound_test(app_outbound_bsky_test outbound_bsky_test.cpp unit)
-find_package(Threads REQUIRED)
 target_link_libraries(app_outbound_bsky_test PRIVATE Threads::Threads)
 
 # The same walk over nexus_mail list sessions (a conversation: a read before the first send, sends after reads), with

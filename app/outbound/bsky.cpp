@@ -183,9 +183,9 @@ public:
 class Session {
 public:
     Session(TlsBackend& backend, SecretSource* secrets, const ClockMsFn& clock, const BskyAccount& account,
-            const std::atomic<bool>& cancel)
+            const std::atomic<bool>& cancel, AnswerRoom* room)
         : password_(secrets), first_(backend, &password_, clock), rest_(backend, &session_, clock), clock_(clock), account_(account),
-          cancel_(cancel), end_(now() + kBskyTimeoutMs) {
+          cancel_(cancel), room_(room), end_(now() + kBskyTimeoutMs) {
         while (!account_.pds.empty() && account_.pds.back() == '/') account_.pds.pop_back();
     }
 
@@ -217,6 +217,7 @@ public:
     // The answer's JSON object (an empty one for no body); false with `stop` set.
     bool call(const char* method, const std::string& name, const std::string& query, const JsonValue* body,
               JsonValue& out, std::uint64_t timeout_ms = kBskyRequestTimeoutMs) {
+        forget(out);
         HttpsCall c = request(method, name, query, body);
         Credential token;
         token.seat = account_.seat;
@@ -224,6 +225,12 @@ public:
         token.prefix = "Bearer ";
         c.credential = token;
         return judge(name, send(rest_, c, timeout_ms), out);
+    }
+
+    // The last answer is done with: it goes, and its room with it.
+    void forget(JsonValue& out) {
+        out = JsonValue::make_null();
+        hold_.give_back();
     }
 
     // True when the call must end whatever the last request was for: it was stopped, or its time is up.
@@ -278,14 +285,15 @@ private:
             case Outcome::ok: break;
             case Outcome::cancelled: return fail("cancelled", Outcome::cancelled);
             case Outcome::timed_out:
-                if (now() >= end_) {
-                    return fail("Bluesky call timed out after " + std::to_string(kBskyTimeoutMs / 1000) + " s.",
-                                Outcome::timed_out);
-                }
+                if (now() >= end_) return too_late();
                 return fail(name + " timed out after " + std::to_string(timeout_ms_ / 1000) + "s", Outcome::timed_out);
             case Outcome::refused: return fail(a.error, Outcome::refused);
             case Outcome::failed: return fail(name + " request failed: " + a.error);
             case Outcome::too_large: return fail(name + " failed: " + a.error);
+        }
+        if (room_ != nullptr &&
+            !room_->take(hold_, account_.seat, a.body.size(), kJsonCostPerByte, [this] { return over(); })) {
+            return cancel_.load(std::memory_order_acquire) ? fail("cancelled", Outcome::cancelled) : too_late();
         }
         const std::string body = replace_invalid_utf8(a.body);
         std::string why;
@@ -306,6 +314,10 @@ private:
             detail += ": " + cut(body, 200);
         }
         return fail(name + " failed (" + detail + ")");
+    }
+
+    bool too_late() {
+        return fail("Bluesky call timed out after " + std::to_string(kBskyTimeoutMs / 1000) + " s.", Outcome::timed_out);
     }
 
     // v1's sanitize's secrets: the password, both tokens, and whatever follows "Bearer". Of cleaned text, as it is shown: a
@@ -335,6 +347,8 @@ private:
     const ClockMsFn& clock_;
     BskyAccount account_;
     const std::atomic<bool>& cancel_;
+    AnswerRoom* room_;
+    AnswerRoom::Hold hold_;  // for the last answer, parsed
     std::uint64_t end_;
     std::uint64_t timeout_ms_ = 0;
 };
@@ -555,7 +569,7 @@ BskyAnswer BskyClient::run(const BskyAccount& account, const BskyRequest& req, c
         refused.error = "Invalid Bluesky credential resolution.";
         return refused;
     }
-    Session s(backend_, secrets_, clock_, account, cancel);
+    Session s(backend_, secrets_, clock_, account, cancel, room_);
     if (!s.open()) return *s.stop;
 
     JsonValue out;
@@ -605,6 +619,7 @@ BskyAnswer BskyClient::run(const BskyAccount& account, const BskyRequest& req, c
             s.fail("Could not resolve parent post CID for reply.");
             return *s.stop;
         }
+        s.forget(out);
         JsonValue reply = JsonValue::make_object();
         reply.set("root", strings({{"uri", root_uri}, {"cid", root_cid.empty() ? parent_cid : root_cid}}));
         reply.set("parent", strings({{"uri", req.uri}, {"cid", parent_cid}}));

@@ -1,0 +1,177 @@
+// nexus application: the memory the answers of outbound calls may take, all calls together. v1 read each answer in a
+// process of its own; v2 reads them in the server, where hundreds of `read` calls on one large mail would take all of
+// it. A call asks for room before it reads or parses a large answer, waits its turn when there is none, and is never
+// refused: an answer larger than the whole room is read alone. The AIs take turns, the one that holds the least first,
+// so one AI's many large answers do not hold up another's; within an AI, in order. Small answers do not ask.
+#pragma once
+
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string>
+#include <utility>
+
+namespace nexus::app::outbound {
+
+inline constexpr std::size_t kAnswerRoomBytes = 256u << 20;
+inline constexpr std::size_t kSmallAnswerCost = 256u << 10;  // no more is taken without asking
+
+// What a mail's n bytes cost while its text is taken out: the bytes, the decoded text (at most 3 for 1, U+FFFD for each
+// byte that is no character), and its copies.
+inline constexpr std::size_t kMailCostPerByte = 8;
+// What a JSON answer's bytes cost once parsed: a value of some 110 bytes for every two ("0,"), and the array it grows
+// out of.
+inline constexpr std::size_t kJsonCostPerByte = 170;
+
+// Who holds how much and who waits. Pure: no thread, no clock. The model is models/AnswerRoom.tla; answer_room_walk
+// binds it to this class.
+class RoomQueue {
+public:
+    explicit RoomQueue(std::size_t room) : room_(room) {}
+
+    // `id` is larger than every one before. Afterwards holds(id) says whether it is in or waits.
+    void ask(std::uint64_t id, const std::string& ai, std::size_t bytes) {
+        entries_.emplace(id, Entry{ai, bytes, false});
+        settle();
+    }
+    // Done, or waits no longer.
+    void leave(std::uint64_t id) {
+        const auto it = entries_.find(id);
+        if (it == entries_.end()) return;
+        if (it->second.in) {
+            held_ -= it->second.bytes;
+            const auto by = held_by_.find(it->second.ai);
+            by->second -= it->second.bytes;
+            if (by->second == 0) held_by_.erase(by);
+        }
+        entries_.erase(it);
+        settle();
+    }
+    bool holds(std::uint64_t id) const {
+        const auto it = entries_.find(id);
+        return it != entries_.end() && it->second.in;
+    }
+    bool waits(std::uint64_t id) const {
+        const auto it = entries_.find(id);
+        return it != entries_.end() && !it->second.in;
+    }
+    std::size_t held() const { return held_; }
+
+private:
+    struct Entry {
+        std::string ai;
+        std::size_t bytes;
+        bool in;
+    };
+
+    void settle() {
+        for (;;) {
+            auto best = entries_.end();
+            std::size_t least = 0;
+            for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+                if (it->second.in) continue;
+                const auto by = held_by_.find(it->second.ai);
+                const std::size_t holds = by == held_by_.end() ? 0 : by->second;
+                if (best == entries_.end() || holds < least) {
+                    best = it;
+                    least = holds;
+                }
+            }
+            // The one whose turn it is, or nobody: a smaller one behind it does not pass, or a large one might wait for ever.
+            if (best == entries_.end()) return;
+            Entry& e = best->second;
+            if (held_ != 0 && (held_ >= room_ || e.bytes > room_ - held_)) return;
+            e.in = true;
+            held_ += e.bytes;
+            if (e.bytes != 0) held_by_[e.ai] += e.bytes;
+        }
+    }
+
+    std::size_t room_;
+    std::size_t held_ = 0;
+    std::map<std::string, std::size_t> held_by_;
+    std::map<std::uint64_t, Entry> entries_;  // by id, so in the order they asked
+};
+
+class AnswerRoom {
+public:
+    explicit AnswerRoom(std::size_t room = kAnswerRoomBytes) : queue_(room) {}
+
+    // Room taken, until it goes.
+    class Hold {
+    public:
+        Hold() = default;
+        Hold(Hold&& other) noexcept : room_(std::exchange(other.room_, nullptr)), id_(other.id_) {}
+        Hold& operator=(Hold&& other) noexcept {
+            if (this != &other) {
+                give_back();
+                room_ = std::exchange(other.room_, nullptr);
+                id_ = other.id_;
+            }
+            return *this;
+        }
+        ~Hold() { give_back(); }
+        void give_back() {
+            if (AnswerRoom* room = std::exchange(room_, nullptr)) room->leave(id_);
+        }
+
+    private:
+        friend class AnswerRoom;
+        AnswerRoom* room_ = nullptr;
+        std::uint64_t id_ = 0;
+    };
+
+    // Gives back what `hold` has, then blocks until `units` times `each` bytes are `ai`'s. False when `over` said first
+    // that the call has ended. On a job's worker only, never on the engine's loop.
+    bool take(Hold& hold, const std::string& ai, std::size_t units, std::size_t each, const std::function<bool()>& over) {
+        hold.give_back();
+        const std::size_t bytes = units > SIZE_MAX / each ? SIZE_MAX : units * each;
+        if (bytes <= kSmallAnswerCost) return true;
+        std::unique_lock<std::mutex> lock(mu_);
+        const std::uint64_t id = ++last_id_;
+        queue_.ask(id, ai, bytes);
+        while (!queue_.holds(id)) {
+            if (over()) {
+                queue_.leave(id);
+                turn_.notify_all();
+                return false;
+            }
+            // Woken at its turn; the bound is for `over`, which has no way to wake it.
+            turn_.wait_for(lock, std::chrono::milliseconds(50));
+        }
+        if (queue_.held() > most_) most_ = queue_.held();
+        turn_.notify_all();
+        hold.room_ = this;
+        hold.id_ = id;
+        return true;
+    }
+
+    std::size_t held() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return queue_.held();
+    }
+    // The most ever held at once.
+    std::size_t most_held() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return most_;
+    }
+
+private:
+    void leave(std::uint64_t id) {
+        std::lock_guard<std::mutex> lock(mu_);
+        queue_.leave(id);
+        turn_.notify_all();
+    }
+
+    mutable std::mutex mu_;
+    std::condition_variable turn_;
+    RoomQueue queue_;
+    std::uint64_t last_id_ = 0;
+    std::size_t most_ = 0;
+};
+
+}  // namespace nexus::app::outbound
