@@ -161,8 +161,8 @@ sandbox, which would be a second one round each command, is off: macOS refuses a
 - **What git runs is kept from a limited AI in one place only: the repository at the top of its work directory, on macOS.**
   There it cannot write `.git/hooks`, `.git/config` or `.git/commondir`, nor a `.git` that is a file, nor move `.git`
   away. Its own commits, branches and tags work. Not covered: a repository the AI makes there itself, until its next
-  start; any repository in a directory below, which git also enters from the top when it is a submodule; and everything on
-  Linux, whose wall cannot hold a read-only place inside a writable one. So using git as yourself in an AI's directory
+  start; a repository elsewhere in the work directory that a `.git` file or link names; any repository in a directory
+  below, which git also enters from the top when it is a submodule; and everything on Linux, whose wall cannot hold a read-only place inside a writable one. So using git as yourself in an AI's directory
   can run what the AI wrote: look first, or work on a clone.
 - **`limit_keeps_out` inside an AI's own directory** is held on macOS and refused on Linux, for the same reason: the AI does
   not start, and says why.

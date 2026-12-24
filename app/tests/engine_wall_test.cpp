@@ -2476,7 +2476,9 @@ done
                     const auto named = keep_out_start(ada_work.parent_path(), {beside.string()});
                     CHECK(!named.is_ok() && named.message().find("grant_inside_deny") != std::string::npos);
                     const auto around = keep_out_start(ada_work.parent_path(), {ada_work.parent_path().parent_path().string()});
-                    CHECK(!around.is_ok());
+                    if (around.message().find("grant_inside_deny") == std::string::npos)
+                        std::fprintf(stderr, "a read directory around the place: %s\n", around.message().c_str());
+                    CHECK(!around.is_ok() && around.message().find("grant_inside_deny") != std::string::npos);
                     // Its own directory is open to it, and the rest of the place is not.
                     write_file(beside / "secret.txt", "KEPT_OUT");
                     write_file(ada_work / "own.txt", "OWN");

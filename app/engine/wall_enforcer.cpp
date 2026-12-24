@@ -2223,8 +2223,7 @@ Status claude_short_tmp(const std::string& tmp, std::string& out) {
     char name[16];
     std::snprintf(name, sizeof(name), "/nx-%08x", h);
     char real[PATH_MAX];
-    // Made, or found, private (0700) and this login's, and never through a link; its mode is put back when it was
-    // changed, or an AI could stop its own next start.
+    // Made, or found, private (0700) and this login's, and never through a link; a mode the AI widened is put back.
     return ensure_owned_0700_subdir(::realpath("/tmp", real) != nullptr ? real : "/tmp", name + 1, false, out);
 }
 #endif
