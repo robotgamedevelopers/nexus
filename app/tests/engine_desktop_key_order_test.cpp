@@ -301,7 +301,10 @@ void run(const std::string& repo_root) {
             // But that the key it held was let go, once, if it is told so at all.
             fine(count() == quiet || count() == quiet + 1, "the page heard nothing of it: " + std::to_string(count()) + ", not " + std::to_string(quiet));
         }
-        if (b.holder == KeyHolder::SessionMenu) front(alpha);   // Return may have picked the other session
+        if (b.holder == KeyHolder::SessionMenu) {   // Return may have picked the other session
+            act(("[{\"do\":\"select_session\",\"id\":\"" + std::to_string(alpha.session_id) + "\"}]").c_str());
+            draw(2);
+        }
         typed_into(a, where + ", and it is gone");
     };
 
