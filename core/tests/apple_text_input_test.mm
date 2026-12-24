@@ -158,6 +158,24 @@ int main() {
         CHECK([view popInput:output] && output.kind == InputKind::text && std::string(output.text, output.text_len) == "😊界");
         CHECK([view popInput:output] && output.kind == InputKind::key_down && output.key_code == 36);
         CHECK(![view popInput:output]);
+
+        // An event still being made keeps its place, and what comes after waits for it; one that came to nothing does not.
+        while ([view popInput:output]) {}
+        const std::uint64_t image = [view holdPlace];
+        WindowEvent enter{};
+        enter.kind = InputKind::key_down;
+        enter.key_sym = 13;
+        [view queueInput:enter];
+        CHECK(![view popInput:output]);
+        WindowEvent paste{};
+        paste.kind = InputKind::paste;
+        [view fillPlace:image with:&paste];
+        CHECK([view popInput:output] && output.kind == InputKind::paste);
+        CHECK([view popInput:output] && output.key_sym == 13 && ![view popInput:output]);
+        const std::uint64_t nothing = [view holdPlace];
+        [view queueInput:enter];
+        [view fillPlace:nothing with:nullptr];
+        CHECK([view popInput:output] && output.key_sym == 13);
     }
     return check::finish("core_apple_text_input_test");
 }

@@ -1,5 +1,6 @@
 // nexus core, layer 8: the overlay on macOS (window/apple_overlay.h).
 #import "window/apple_overlay.h"
+#include "window/apple_wake.h"
 
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
@@ -433,7 +434,10 @@ OSStatus AppleOverlay::hotkey_event(EventHandlerCallRef, EventRef event, void* c
     if (status != noErr || id.signature != kHotkeyId.signature || id.id != kHotkeyId.id) return eventNotHandledErr;
     auto& self = *static_cast<AppleOverlay*>(context);
     @autoreleasepool {
-        if (self.press_.update(GetEventKind(event) == kEventHotKeyPressed)) self.press();
+        if (self.press_.update(GetEventKind(event) == kEventHotKeyPressed)) {
+            self.press();
+            post_wake();  // the overlay's first frame is asked for now, not at the hidden window's next tick
+        }
     }
     return noErr;
 }

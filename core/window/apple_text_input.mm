@@ -17,6 +17,7 @@ using nexus::core::window::WindowEvent;
     bool compositionEvent_;
     bool commandEvent_;
     bool discarding_;
+    std::uint64_t lastPlace_;
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -47,6 +48,20 @@ using nexus::core::window::WindowEvent;
 
 - (void)queueInput:(const WindowEvent&)event { input_.push_back(event); }
 
+- (std::uint64_t)holdPlace {
+    WindowEvent place{};
+    place.pending = ++lastPlace_;
+    input_.push_back(place);
+    return lastPlace_;
+}
+
+- (void)fillPlace:(std::uint64_t)place with:(const WindowEvent*)event {
+    const auto at = std::find_if(input_.begin(), input_.end(), [&](const WindowEvent& e) { return e.pending == place; });
+    if (at == input_.end()) return;
+    if (event != nullptr) *at = *event;
+    else input_.erase(at);
+}
+
 - (void)setTextCaretFraction:(NSRect)caret {
     if (NSEqualRects(caret, textCaretFraction_)) return;
     textCaretFraction_ = caret;
@@ -54,7 +69,7 @@ using nexus::core::window::WindowEvent;
 }
 
 - (bool)popInput:(WindowEvent&)event {
-    if (input_.empty()) return false;
+    if (input_.empty() || input_.front().pending != 0) return false;
     event = input_.front();
     input_.pop_front();
     return true;

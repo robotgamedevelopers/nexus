@@ -88,6 +88,8 @@ struct WindowEvent {
     std::uint64_t image_bytes = 0;
     std::shared_ptr<platform::Handle> image;  // the file the PNG is in; sent with the event
     bool read_failed = false;
+    // Not whole yet: its place among the input is kept, and nothing after it is taken, until it is (0: whole). Never sent.
+    std::uint64_t pending = 0;
 };
 
 // The prompt caret in top-left coordinates of the surface, in pixels.

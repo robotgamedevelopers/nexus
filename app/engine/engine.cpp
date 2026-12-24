@@ -5853,7 +5853,7 @@ public:
         // Nothing changed since the last frame core took: say so, and core keeps showing it (interface minor 1). No
         // surface is written, and none is shown again.
         const ShownFrame shown{w, h, scale, caret != nullptr ? *caret : core::window::TextCaret{}};
-        if (host_.agreed_minor() >= 1 && surface_ && shown == shown_ && frame_rgba_ == shown_rgba_) {
+        if (host_.agreed_minor() >= 1 && !tick.must_draw && surface_ && shown == shown_ && frame_rgba_ == shown_rgba_) {
             if (Status us = host_.submit_unchanged(conn_, tick.frame_number); !us.ok()) return us;
             return host_.send_heartbeat(conn_, tick.frame_number);
         }
