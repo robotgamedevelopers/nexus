@@ -33,6 +33,7 @@ struct DriverLog {
     std::deque<std::string> pending;
     std::optional<int> exits;
     bool refuse_writes = false;
+    std::vector<drivers::proto::OversizedLine> oversized;  // lines longer than nexus reads
 };
 
 class ScriptedHandle final : public drivers::ProcessHandle {
@@ -58,6 +59,10 @@ public:
         return drivers::Status::ok();
     }
     std::int64_t pid() const override { return pid_; }
+    void take_oversized_lines(std::vector<drivers::proto::OversizedLine>& out) override {
+        out.insert(out.end(), log_.oversized.begin(), log_.oversized.end());
+        log_.oversized.clear();
+    }
 
 private:
     bool gone() const { return ended_ || log_.exits.has_value(); }

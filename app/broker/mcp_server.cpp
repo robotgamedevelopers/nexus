@@ -657,11 +657,17 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                 result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", "list",
                                            decision.domain, {}};
             } else {
-                const DutyAnswer native = config_.peer_bus_host->peer_ledger(caller);
-                result.ok = native.ok;
-                result.refused = !native.ok;
-                if (native.ok && !ledger_.list(caller.ai_name).empty()) result.text = native.text + "\n" + result.text;
-                else result.text = native.text;
+                // An AI the bus does not know still has what it declared, which `result` holds.
+                if (DutyAnswer native = config_.peer_bus_host->peer_ledger(caller); native.ok) {
+                    if (ledger_.list(caller.ai_name).empty()) {
+                        result.text = native.text;
+                    } else {
+                        // What it declared is in flight too (v1 src/sync/ledger.cpp inFlight).
+                        constexpr std::string_view kNothing = "\nNothing is in flight.";
+                        if (const auto at = native.text.find(kNothing); at != std::string::npos) native.text.erase(at, kNothing.size());
+                        result.text = native.text + "\n" + result.text;
+                    }
+                }
             }
         }
     } else if (tool_name == "nexus_secrets") {

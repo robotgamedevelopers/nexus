@@ -337,7 +337,18 @@ void own_list_is_the_ledger() {
     ada.session_id = w.id("ada");
     const std::string list = w.eng->broker().handle_json(
         ada, R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_own","arguments":{"action":"list"}}})");
+    check(!has(list, "Nothing is in flight"), "with a message out, something is");
     check(has(list, "[nexus: your ledger]") && has(list, "Results") && has(list, "bo is off duty"), "the list is v1's ledger", list);
+    // With nothing but declared work, it is not said that nothing is in flight.
+    broker::CallerContext bo = ada;
+    bo.ai_name = "bo";
+    bo.session_id = w.id("bo");
+    (void)w.eng->broker().handle_json(
+        bo, R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nexus_own","arguments":{"action":"declare","what":"a benchmark"}}})");
+    const std::string declared = w.eng->broker().handle_json(
+        bo, R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nexus_own","arguments":{"action":"list"}}})");
+    check(has(declared, "a benchmark") && !has(declared, "You sent, not yet"), "bo's list has what he declared", declared);
+    check(!has(declared, "Nothing is in flight"), "and does not say that nothing is in flight", declared);
 }
 
 // The server reads its roster when it starts: an AI the bus did not know before is told then, and nothing else is.
@@ -466,6 +477,44 @@ void a_restarted_ai_is_still_stopped() {
     check(has(rig.mail->friend_notes_ready("ada").notes[0], "bo was prompted again: its stop is over."), "and then they are");
 }
 
+// A turn the harness wakes itself for carries the notes too, its wake with words or without (v1 supervisor.cpp:2414).
+void a_wake_carries_the_notes() {
+    for (const char* words : {"your sub-agent is done", ""}) {
+        friends_rig::Rig rig;
+        rig.add("ada");
+        rig.add("bo");
+        rig.observe();
+        (void)rig.person("bo", "work");
+        rig.observe();
+        rig.log("bo").exits = 9;
+        rig.poll("bo");
+        rig.observe();
+        const std::size_t before = rig.log("ada").written.size();
+        drivers::proto::Wake wake;
+        wake.prompt = words;
+        rig.says("ada", wake);
+        const auto& log = rig.log("ada").written;
+        check(log.size() == before + 1 && has(log.back(), words) && has(log.back(), "Bo offline (driver down)"),
+              std::string("a wake with \"") + words + "\" carries the notes", log.empty() ? "" : log.back());
+        check(rig.mail->friend_notes_ready("ada").notes.empty(), "and they are given");
+    }
+}
+
+// A usage report in a harness's meter counts as any other.
+void a_meters_quota_is_a_report() {
+    friends_rig::Rig rig;
+    rig.add("ada");
+    rig.observe();
+    drivers::proto::MeterUpdate meter;
+    drivers::proto::Quota quota;
+    quota.minutes = 300;
+    quota.used_percent = 96;
+    meter.quota = {quota};
+    rig.says("ada", meter);
+    rig.look("ada");
+    check(rig.facts->read(rig.clock.now_ms())[0].least_left == 4u, "4% left is read from the meter");
+}
+
 // A driver nexus stopped did not end by itself.
 void nexus_says_what_it_ended() {
     World w("friends_ended");
@@ -478,6 +527,14 @@ void nexus_says_what_it_ended() {
     w.run();
     const std::string who = w.eng->who("ada", "bo");
     check(has(who, "\nbo\tlast driver end\tended by nexus: its place changed\n"), "who says nexus ended it", who);
+    // One stopped for a line longer than nexus reads, whose exit is seen like any other's.
+    w.start("bo");
+    (void)w.person("bo", "again");
+    w.log("bo").oversized.push_back({});
+    w.run();
+    const std::string over = w.eng->who("ada", "bo");
+    check(has(over, ": ended by nexus: The harness sent an RPC line longer than the ") && !has(over, "ended by itself"),
+          "nor did one stopped for a line too long", over);
 }
 
 void a_kind_turned_off_stays_off() {
@@ -514,6 +571,8 @@ int main() {
     a_clear_is_no_recovery();
     a_turn_carries_the_latest_news();
     a_restarted_ai_is_still_stopped();
+    a_wake_carries_the_notes();
+    a_meters_quota_is_a_report();
     nexus_says_what_it_ended();
     a_kind_turned_off_stays_off();
     std::printf("engine_friends_test: %d checks, %d failed\n", g_checks, g_failed);

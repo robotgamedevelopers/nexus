@@ -513,6 +513,10 @@ struct DriverContinuation {
         dst.refused_steers = src.refused_steers;
         dst.concurrent_steer_sent = src.concurrent_steer_sent;
         dst.meter = src.meter;
+        // Its reports were numbered by the server before this one: here they are readings kept, not news.
+        if (dst.meter) {
+            for (auto& q : dst.meter->quota) q.report = 0;
+        }
         dst.features = src.features;
     }
 
@@ -3150,8 +3154,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (mu->cost_usd) rt.snap.meter->cost_usd = mu->cost_usd;
         if (!mu->quota.empty()) {
             rt.snap.meter->quota.clear();
+            const std::uint64_t report = ++rt.snap.quota_reports;
             for (const auto& qi : mu->quota) {
-                rt.snap.meter->quota.push_back(MeterQuota{qi.minutes, static_cast<double>(qi.used_percent), qi.model});
+                rt.snap.meter->quota.push_back(MeterQuota{qi.minutes, static_cast<double>(qi.used_percent), qi.model, report});
             }
         }
         return Status::ok();
