@@ -569,7 +569,7 @@ Body extract_body(const Message& m, const std::atomic<bool>* cancel) {
     std::string body = std::move(plain.text);
     trim_in_place(body);
     if (body.empty() && html.any) body = strip_tags(html.text);
-    html = Joined{};
+    std::string().swap(html.text);  // its memory goes before the next copy
     body = sanitize(body);
     if (body.size() > kMaxReadBytes) {
         std::size_t cut = kMaxReadBytes;
