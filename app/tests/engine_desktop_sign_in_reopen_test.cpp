@@ -195,7 +195,6 @@ void test_sign_in_held_queued_prompt_survives_reopen(const char* repo_root) {
 
         const auto alpha = desktop.tab("alpha");
         require(alpha.session_id == alpha_id, "reopen #1 kept alpha session identity");
-        desktop.put_away_login_ask();
         desktop.select(alpha);
 
         // Pump several rounds on sign_in_held reopen -> MUST NOT auto-spawn or auto-drain!

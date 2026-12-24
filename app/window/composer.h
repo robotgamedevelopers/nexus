@@ -92,20 +92,31 @@ inline bool hold(DraftState& draft) {
     return true;
 }
 
-// Text that was sent and came back (refused, or its upload failed) is held again: after what came back before it, which
-// was sent before it, and ahead of what was held since.
-inline void hold_again(DraftState& draft, std::string text) {
-    if (text.empty()) return;
-    const auto at = std::min(draft.held_returned, draft.held_text.size());
-    if (at > 0) text.insert(0, kHeldJoin);
-    draft.held_returned = at + text.size();
-    if (at == 0 && !draft.held_text.empty()) text += kHeldJoin;
-    draft.held_text.insert(at, text);
-}
+// The place of a message among those of its session, by the command that carries it; and of one that no command carries
+// yet, its files still on their way, pressed after the command `last`.
+inline std::uint64_t order_of_command(std::uint64_t id) noexcept { return 2 * id; }
+inline std::uint64_t pressed_after(std::uint64_t last) noexcept { return 2 * last + 1; }
 
-// The images of a message that came back wait again, ahead of those quoted since.
-inline void quote_again(DraftState& draft, std::vector<QuotedImageRef> images) {
-    draft.quoted_images.insert(draft.quoted_images.begin(), std::make_move_iterator(images.begin()),
+// A message that was sent and came back (refused, or its upload failed) is held again, and its images wait again: in the
+// order the person pressed them, which is not always the order they come back in, and ahead of what was held and quoted
+// since.
+inline void hold_again(DraftState& draft, std::uint64_t order, std::string text, std::vector<QuotedImageRef> images = {}) {
+    if (text.empty() && images.empty()) return;
+    std::size_t at = 0, image_at = 0;
+    auto place = draft.returned.begin();
+    for (; place != draft.returned.end() && place->order <= order; ++place) {
+        if (place->bytes != 0) at += place->bytes + kHeldJoin.size();
+        image_at += place->images;
+    }
+    draft.returned.insert(place, ReturnedMessage{order, text.size(), images.size()});
+    if (!text.empty()) {
+        if (at < draft.held_text.size()) text += kHeldJoin;
+        else if (!draft.held_text.empty()) text.insert(0, kHeldJoin);
+        draft.held_text.insert(std::min(at, draft.held_text.size()), text);
+    }
+    // The newest image can have been taken away since: what is left is still in order.
+    const auto first = static_cast<std::ptrdiff_t>(std::min(image_at, draft.quoted_images.size()));
+    draft.quoted_images.insert(draft.quoted_images.begin() + first, std::make_move_iterator(images.begin()),
                                std::make_move_iterator(images.end()));
 }
 
@@ -116,12 +127,27 @@ inline void type_again(DraftState& draft, std::string text) {
     draft.caret = draft.selection_anchor = draft.text.size();
 }
 
+// The messages that came back and are all sent again are forgotten: a prompt with none is written as it was before them.
+inline void forget_sent(DraftState& draft) {
+    draft.returned.erase(std::remove_if(draft.returned.begin(), draft.returned.end(),
+                                        [](const ReturnedMessage& m) { return m.bytes == 0 && m.images == 0; }),
+                         draft.returned.end());
+}
+
 // The message a send takes: the held text, then the draft. Both are then empty; the images stay for the caller.
 inline std::string take(DraftState& draft) {
     (void)hold(draft);
     clear_text(draft);
-    draft.held_returned = 0;
+    for (auto& message : draft.returned) message.bytes = 0;
+    forget_sent(draft);
     return std::exchange(draft.held_text, {});
+}
+
+// The images a send takes with it.
+inline std::vector<QuotedImageRef> take_images(DraftState& draft) {
+    for (auto& message : draft.returned) message.images = 0;
+    forget_sent(draft);
+    return std::exchange(draft.quoted_images, {});
 }
 
 // Everything the person has not sent. False when there was nothing to clear.
@@ -144,6 +170,7 @@ struct SentPrompt {
     // A message that went with files: the person's own words and his images, which `text` has as the files' places.
     std::string typed{};
     std::vector<QuotedImageRef> images{};
+    std::string placed{};    // the text the server was sent, with the files' places in it
 
     bool with_files() const noexcept { return !images.empty(); }
 };
@@ -155,10 +182,9 @@ inline void take_back(DraftState& draft, SentPrompt sent) {
     if (sent.slash_position) {
         type_again(draft, std::move(sent.text));
     } else if (sent.with_files()) {
-        hold_again(draft, std::move(sent.typed));
-        quote_again(draft, std::move(sent.images));
+        hold_again(draft, order_of_command(sent.id), std::move(sent.typed), std::move(sent.images));
     } else {
-        hold_again(draft, std::move(sent.text));
+        hold_again(draft, order_of_command(sent.id), std::move(sent.text));
     }
 }
 
@@ -182,6 +208,7 @@ public:
             return out;
         }
         at->typed.clear();      // the server has the files
+        at->placed.clear();
         at->images.clear();
         SentPrompt out = *at;
         if (at->slash_position) prompts_.erase(at);

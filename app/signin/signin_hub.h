@@ -88,6 +88,8 @@ public:
         std::function<void(SessionId session, const std::string& account)> switch_account;
         // Whether the provider holds a login for the account now (v1's probe): asked before an enrolment is believed.
         std::function<bool(const std::string& account)> probe;
+        // Whether a pasted login signs anything in. When it does not, nexus never asks for one of itself.
+        bool pastes_sign_in = true;
         // The account became signed in: its held sessions go on (v1 Responder::signedIn).
         std::function<void(const std::string& account)> signed_in;
         // A line for one session's conversation: a function of secret_words.star and its text arguments. Only for a

@@ -58,9 +58,16 @@ public:
     }
     void declare(Frame& f, PrLayoutNode parent) override {
         f_ = &f;
+        motion_->take_up(f);
         entries_ = f.facts().transcript(session_)->entries;
         heights();
         group();
+        // Entries that came before the ones there were: the view stands on the same one, as the transcript has it.
+        const std::uint64_t first = entries_->empty() ? 0 : entries_->front().entry_seq;
+        if (first_ > first && anchor_ && motion_->scrolled(session_)) {
+            motion_->stand(session_, *anchor_ + static_cast<float>(first_ - first) * heights_.at(0));
+        }
+        first_ = first;
         PrKitBoxStyle style{};
         style.overflow = PrKitOverflow_ScrollY;
         style.place.flex = PrKitFlex_Fill;
@@ -89,7 +96,10 @@ public:
         }
         motion_->declared(f, *this);
     }
-    void laid_out(Frame& f) override { motion_->laid_out(f, *this); }
+    void laid_out(Frame& f) override {
+        motion_->laid_out(f, *this);
+        anchor_ = motion_->laid_at();
+    }
     bool event(Frame& f, const PrAppEvent& e) override {
         return motion_->event(f, *this, e);
     }
@@ -155,6 +165,8 @@ private:
     std::vector<Item> items_;
     std::vector<float> heights_;
     Frame* f_ = nullptr;
+    std::uint64_t first_ = 0;
+    std::optional<float> anchor_;
 };
 
 std::unique_ptr<Element> make_test_transcript() { return std::make_unique<TestTranscript>(); }
@@ -185,12 +197,23 @@ struct Facts final : engine::WindowFacts {
     }
     void add(std::uint64_t id, std::string text, bool continues = false) {
         sync::SyncedTranscriptEntry e;
-        e.entry_seq = sessions[id].size() + 1;
+        e.entry_seq = sessions[id].empty() ? 1000 : sessions[id].back().entry_seq + 1;
         e.text = std::move(text);
         e.continues = continues;
         sessions[id].push_back(std::move(e));
     }
 };
+
+// Older entries of a session, before the ones it has.
+void history(Facts& facts, std::uint64_t session, int count) {
+    auto& entries = facts.sessions[session];
+    for (int i = 0; i < count; ++i) {
+        sync::SyncedTranscriptEntry e;
+        e.entry_seq = entries.front().entry_seq - 1;
+        e.text = "older " + std::to_string(i);
+        entries.insert(entries.begin(), std::move(e));
+    }
+}
 
 struct Edits final : engine::WindowEdits {
     std::map<std::string, engine::WindowClip> clips;
@@ -215,7 +238,7 @@ struct Rig {
     Edits edits;
     std::uint64_t session = 1, serial = 0, focus = 0;
     std::string what, query, layer = "{}";
-    bool find = false, transcript = true;
+    bool find = false, transcript = true, selected = false;
     double time = 1.0;
     std::vector<std::string> events;
 
@@ -239,7 +262,7 @@ struct Rig {
             "{\"window\":{\"platform\":\"linux\"},\"session\":{\"id\":\"1\"},\"find\":{\"open\":" +
             std::string(find ? "true" : "false") + ",\"query\":\"" + query + "\",\"focus\":" + std::to_string(focus) +
             ",\"current\":0,\"total\":0,\"capped\":false},\"transcript\":{\"serial\":" + std::to_string(serial) +
-            ",\"session\":\"" + std::to_string(session) + "\",\"what\":\"" + what + "\",\"selected\":false}}";
+            ",\"session\":\"" + std::to_string(session) + "\",\"what\":\"" + what + "\",\"selected\":" + (selected ? "true" : "false") + "}}";
         std::string children = call("find_bar", state);
         children.pop_back();
         if (transcript) {
@@ -392,6 +415,81 @@ void a_wheels_notch_glides_all_the_way() {
     check(std::fabs(r.top(30) - there) < 0.5f, "and rests");
 }
 
+// History that arrives above takes nothing from a scroll of the same frame, nor from a wheel's glide under way.
+void history_above_takes_no_scroll() {
+    Rig r;
+    lines(r.facts, 1, 80);
+    r.tree();
+    r.frame();
+    (void)r.input(InputKind::scroll, 200, 150, 600);
+    r.frame();
+    const float before = r.top(40);
+    history(r.facts, 1, 10);
+    (void)r.input(InputKind::scroll, 200, 150, 30);
+    check(std::fabs(r.top(50) - before - 30) < 1.0f, "the scroll of its frame counts: " + std::to_string(r.top(50) - before));
+
+    const auto glide = [&](bool with_history) {
+        const std::size_t at = r.facts.sessions[1].size() - 40;
+        const float from = r.top(at);
+        core::interface::Input notch;
+        notch.kind = InputKind::scroll;
+        notch.x = 200;
+        notch.y = 150;
+        notch.dy = 3 * core::interface::kScrollLinePoints;
+        notch.scroll_lines = true;
+        r.window.push(notch);
+        r.frame();
+        r.frame();
+        if (with_history) history(r.facts, 1, 10);
+        for (int i = 0; i < 60; ++i) r.frame();
+        return r.top(r.facts.sessions[1].size() - 40) - from;
+    };
+    const float alone = glide(false), with = glide(true);
+    check(alone > 40 && std::fabs(with - alone) < 1.5f,
+          "a glide goes as far with history arriving: " + std::to_string(with) + ", not " + std::to_string(alone));
+}
+
+// The same for the scroll that leaves the end: the page comes in its very frame, or while a wheel's turn has moved nothing.
+void history_takes_nothing_from_leaving_the_end() {
+    const auto leave = [](bool wheel, int before, bool with_history) {
+        Rig r;
+        lines(r.facts, 1, 80);
+        r.tree();
+        r.frame();
+        const float from = r.top(60);
+        core::interface::Input up;
+        up.kind = InputKind::scroll;
+        up.x = 200;
+        up.y = 150;
+        up.dy = wheel ? 3 * core::interface::kScrollLinePoints : 45;
+        up.scroll_lines = wheel;
+        r.window.push(up);
+        for (int i = 0; i < before; ++i) r.frame();
+        if (with_history) history(r.facts, 1, 10);
+        for (int i = 0; i < 60; ++i) r.frame();
+        return r.top(with_history ? 70 : 60) - from;
+    };
+    for (const bool wheel : {false, true}) {
+        for (int before = 0; before < 4; ++before) {
+            const float alone = leave(wheel, before, false), with = leave(wheel, before, true);
+            check(alone > 40 && std::fabs(with - alone) < 1.5f,
+                  std::string(wheel ? "a wheel" : "a trackpad") + " leaves the end, history " + std::to_string(before) +
+                      " frames later: " + std::to_string(with) + ", not " + std::to_string(alone));
+        }
+    }
+    // A view nobody moves stays at its end.
+    Rig r;
+    lines(r.facts, 1, 80);
+    r.tree();
+    r.frame();
+    history(r.facts, 1, 10);
+    r.frame();
+    r.facts.add(1, "after");
+    r.frame();
+    r.frame();
+    check(r.seen(90), "at its end, history moves nothing and it follows");
+}
+
 void the_keys_scroll() {
     Rig r;
     lines(r.facts, 1, 80);
@@ -408,11 +506,12 @@ void the_keys_scroll() {
     r.ask("top");
     r.frame();
     check(r.seen(0), "to the oldest");
+    r.facts.add(1, "in the same frame as the key");
     r.ask("bottom");
     r.facts.add(1, "after");
     r.frame();
     r.frame();
-    check(r.seen(80), "to the newest, and following");
+    check(r.seen(81), "to the newest, whatever came with the key, and following");
 }
 
 void each_session_keeps_its_place() {
@@ -485,6 +584,94 @@ void find_shows_each_match() {
     r.ask("find_previous");
     count = r.said("find_count");
     check(count.find("\"current\":5") != std::string::npos && r.seen(84), "past the oldest is the newest: " + count);
+}
+
+void a_find_with_no_match_pulls_nothing_later() {
+    Rig r;
+    lines(r.facts, 1, 80);
+    r.tree();
+    r.frame();
+    (void)r.input(InputKind::scroll, 200, 150, 900);
+    r.find = true;
+    r.query = "rare";
+    r.ask("find_open");
+    r.frame();
+    const float held = r.top(30);
+    r.facts.add(1, "a rare word");
+    for (int i = 0; i < 5; ++i) r.frame();
+    check(std::fabs(r.top(30) - held) < 0.5f, "a match that arrives later moves nothing");
+}
+
+void the_field_keeps_to_itself() {
+    Rig r;
+    r.facts.add(1, "words");
+    r.find = true;
+    r.focus = 1;
+    r.query = "some words";
+    r.tree();
+    r.frame();
+    const auto key = [&](std::uint32_t sym, std::uint32_t modifiers = 0) {
+        core::interface::Input in;
+        in.kind = InputKind::key_down;
+        in.key_sym = sym;
+        in.modifiers = modifiers;
+        return in;
+    };
+    namespace mod = core::interface::mod;
+    check(r.window.keyboard(key('q')) && r.window.keyboard(key('v', mod::super)), "the field has the keys that edit it");
+    check(!r.window.keyboard(key('w', mod::super)) && !r.window.keyboard(key('n', mod::alt)) &&
+              !r.window.keyboard(key(0xFF52, mod::super)) && !r.window.keyboard(key(0xFF0D)),
+          "and none of the window's");
+    for (const std::uint32_t more : {mod::shift, mod::alt}) {
+        check(!r.window.offer(key('x', mod::super | more)) && !r.window.keyboard(key('x', mod::super | more)) &&
+                  !r.window.keyboard(key('c', mod::control | more)),
+              "a cut or a copy with another key held is not one of them: the kit's would delete and copy nothing");
+    }
+    check(!r.window.keyboard(key('y', mod::super)), "nor one that edits nothing");
+    check(r.window.keyboard(key('x', mod::shift)) && r.window.keyboard(key('y')), "a capital is typed");
+    // All of it is selected, as the bar opens.
+    r.edits.refuse = true;
+    check(r.window.offer(key('x', mod::super)), "a cut is taken");
+    r.frame();
+    check(r.said("text_changed").empty(), "and deletes nothing the clipboard did not take");
+    r.edits.refuse = false;
+    r.selected = true;
+    r.tree();
+    r.frame();
+    check(!r.window.offer(key('c', mod::super)) && r.edits.copied.text.empty(),
+          "while something is selected in the transcript, a copy is that one's");
+    r.selected = false;
+    r.tree();
+    r.frame();
+    check(r.window.offer(key('c', mod::super)) && r.edits.copied.text == "some words", "a copy copies");
+    check(r.window.offer(key('x', mod::super)), "a cut");
+    r.frame();
+    check(r.said("text_changed").find("\"text\":\"\"") != std::string::npos, "deletes what it copied");
+    check(!r.window.offer(key('c', mod::super)), "with nothing selected the key is not the field's");
+
+    // The bar goes and comes back with its session: its field takes no keyboard then.
+    r.window.blur();
+    r.find = false;
+    r.tree();
+    r.frame();
+    r.find = true;
+    r.tree();
+    r.frame();
+    check(!r.window.keyboard(key('q')), "a bar that comes back leaves the keyboard where it is");
+    ++r.focus;
+    r.tree();
+    r.frame();
+    check(r.window.keyboard(key('q')), "one that is asked for takes it");
+
+    // A new element says that nothing is selected, whatever the one before it said.
+    r.transcript = false;
+    r.tree();
+    r.frame();
+    r.said("");
+    r.transcript = true;
+    r.tree();
+    r.frame();
+    check(r.said("transcript_selection").find("false") != std::string::npos, "a new transcript has nothing selected");
 }
 
 void a_drag_selects_and_copies() {
@@ -590,11 +777,14 @@ void the_layer_is_live() {
     Pixels before, after;
     std::string error;
     check(r.window.render(before, error), error);
-    r.layer = "{\"ui_colors\":{\"find_current\":\"#00ff00\"},\"ui_text\":{\"find_next\":\"later\"}}";
+    r.layer = "{\"ui_colors\":{\"find_current\":\"#00ff00\"}}";
     r.tree();
     r.frame();
     check(r.window.render(after, error), error);
     check(before.rgba != after.rgba, "a colour of the layer is drawn on the next frame");
+    r.layer = "{\"ui_text\":{\"find_next\":\"later\"}}";
+    r.tree();
+    r.frame();
     check(r.window.box("find-next")->text == "later", "and a word");
 }
 
@@ -607,9 +797,13 @@ int main() {
     the_view_follows_the_end_and_the_person();
     a_small_scroll_leaves_the_end();
     a_wheels_notch_glides_all_the_way();
+    history_above_takes_no_scroll();
+    history_takes_nothing_from_leaving_the_end();
     the_keys_scroll();
     each_session_keeps_its_place();
     find_shows_each_match();
+    a_find_with_no_match_pulls_nothing_later();
+    the_field_keeps_to_itself();
     a_drag_selects_and_copies();
     a_copied_image_is_decoded_as_displayed();
     the_layer_is_live();

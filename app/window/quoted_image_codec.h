@@ -30,4 +30,30 @@ inline bool read_quoted_image(store::Reader& r, QuotedImageRef& image) {
     return known;
 }
 
+// A draft's messages that came back.
+inline void write_returned(store::Writer& w, const DraftState& draft) {
+    w.u32(static_cast<std::uint32_t>(draft.returned.size()));
+    for (const auto& message : draft.returned) {
+        w.u64(message.order);
+        w.u64(message.bytes);
+        w.u64(message.images);
+    }
+}
+
+// False for lengths that the held text, read before it, does not have.
+inline bool read_returned(store::Reader& r, DraftState& draft) {
+    const auto count = r.u32();
+    std::uint64_t bytes = 0;
+    for (std::uint32_t i = 0; i < count && r.ok(); ++i) {
+        ReturnedMessage message;
+        message.order = r.u64();
+        message.bytes = r.u64();
+        message.images = r.u64();
+        if (message.bytes > draft.held_text.size() - bytes || message.images > 0xffffffffu) return false;
+        bytes += message.bytes;
+        draft.returned.push_back(message);
+    }
+    return r.ok();
+}
+
 }  // namespace nexus::app::window

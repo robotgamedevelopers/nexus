@@ -1068,7 +1068,7 @@ void expire_light(const ReplyLook::Glyph& look, GlyphTrail& trail, double now_s)
 namespace {
 
 // The reply alone is its own sink: each part of it can be asked for by "<key>/<part>", an image by "<key>/image", a link
-// by "<key>/<url>", and how many text layouts were made so far by "<key>/shapings".
+// by "<key>/<url>", and what was shaped and parsed so far by "<key>/shapings".
 class Reply final : public Element, private ReplySink {
 public:
     bool read(Reader& r, const JsonValue& node, const std::string& where) override {
@@ -1134,7 +1134,8 @@ public:
             });
             f.remember(given_key() + "/" + name, node, std::move(shown));
         }
-        f.remember(given_key().empty() ? std::string() : given_key() + "/shapings", node_, std::to_string(drawer_.shapings()));
+        f.remember(given_key().empty() ? std::string() : given_key() + "/shapings", node_,
+                   std::to_string(drawer_.shapings()) + " shaped, " + std::to_string(drawer_.parses()) + " parsed");
         const PrRect r = f.bounds(node_);
         const float width = r.right - r.left;
         if (width < 1 || width == width_) return;

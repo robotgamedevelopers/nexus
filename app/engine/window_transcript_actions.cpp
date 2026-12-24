@@ -112,8 +112,8 @@ bool quote_clip(const WindowActionContext& c, const JsonValue& action, std::stri
     const auto* clip = handed_over(c, action, why);
     if (clip == nullptr || !shown(c, why)) return false;
     auto& draft = c.shell.draft_for_session(c.shell.transcript_control().session());
-    c.shell.end_prompt_history();
     if (clip->image != nullptr) {
+        c.shell.end_prompt_history();
         window::QuotedImageRef image;
         image.path = clip->image_path;
         image.alt = clip->image_alt;
@@ -122,6 +122,8 @@ bool quote_clip(const WindowActionContext& c, const JsonValue& action, std::stri
         draft.quoted_images.push_back(std::move(image));
     } else {
         std::string quote = window::quoteForPrompt(clip->text, draft.text);
+        if (quote.empty()) return true;   // nothing to quote: the draft and its caret stay
+        c.shell.end_prompt_history();
         const std::size_t room = draft.text.size() < kPromptBytes ? kPromptBytes - draft.text.size() : 0;
         if (quote.size() > room) {
             std::size_t n = room;   // cut before a character's first byte
