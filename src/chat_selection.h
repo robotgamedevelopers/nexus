@@ -102,7 +102,7 @@ private:
     bool touching_ = false;
     std::string text_;
     std::optional<Quote> quote_;
-    void select(PrLayoutTextPosition end);
+    void select(PrLayoutTextPosition end, bool released);
 };
 
 } // namespace nexus

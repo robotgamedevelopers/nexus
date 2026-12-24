@@ -752,6 +752,8 @@ struct View {
     std::size_t promptStyledTab = 0;    // the tab (Tab::id) whose prompt the last round styled
     std::uint64_t promptRestyles = 0;   // the key of the point read to run one more round (promptRestyleRound)
     ChatSelection selection;
+    // A selection can vanish on a transcript refresh or a modal opening. Only a tap dismisses editing beyond that.
+    bool outputFocused() const { return promptDismissed || selection.hasAI(); }
     bool promptPointerDown = false;
     std::optional<uint32_t> marginAnchor;
     // Writes the text to the clipboard, true when it did. It plays nothing: the view sounds the copy once, on the
