@@ -77,9 +77,11 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`header`, `tab_title`) | editing the file |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
-| What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | as above |
+| What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | the next press |
+| The prompt's keys, the sound of each press and its order, and when a send is refused | the layer's `ui_keys` and `clear_draft_keys`; `scripts/views/window_prompt.star` (`prompt_chords`, `prompt_actions`) | the next press |
 | The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
 | `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
+| The knight rider bar and the state cursor: its colours, sizes, motion, timings, how wide it grows, the badge's word | the layer's `transcript_style.scanner_*`, `ui_style.scanner_*` and `cursor_*`, `prompt_style.caret_*`; their defaults and what they do in `scripts/views/window_scanner.star` | the next frame |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,

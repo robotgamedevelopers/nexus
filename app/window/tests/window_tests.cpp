@@ -156,7 +156,7 @@ void test_session_menu_renders_and_selects_visible_rows() {
     CHECK(has_color_in_row(menu, work->rect, 0x86C5FFFFu));
     CHECK(has_color_in_row(menu, broke->rect, 0xEA3D38FFu));
     CHECK(has_color_in_row(menu, idle->rect, 0x777777FFu));
-    CHECK(has_color_in_row(menu, credits->rect, 0xEA3D38FFu));
+    CHECK(has_color_in_row(menu, credits->rect, 0x777777FFu));     // out of credits at rest is grey, as any stop (v1.0.80)
     const auto work_point = work->rect;
     const auto broken_point = broke->rect;
     shell.move_session_menu_pointer(broken_point.x + 2, broken_point.y + 3);

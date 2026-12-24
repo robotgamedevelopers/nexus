@@ -148,7 +148,7 @@ void caretIsTheOppositePip() {
         const double t = f / 60.0;
         CHECK(pip.opposite(t) == pip.light(t + 0.75));
         const double cycle = t / 1.5;
-        CHECK(pip.light(t) == std::lerp(0.12, 1.0, nexus::app::window::sampleCurve(kCurve, cycle - std::floor(cycle), nexus::app::window::Motion::Ease)));
+        CHECK(pip.light(t) == nexus::app::window::lerp(0.12, 1.0, nexus::app::window::sampleCurve(kCurve, cycle - std::floor(cycle), nexus::app::window::Motion::Ease)));
         CHECK(pip.opposite(t) == pip.opposite(t));
         CHECK(pip.light(t) >= 0.12 && pip.light(t) <= 1.0);
     }
