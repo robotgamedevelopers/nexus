@@ -182,7 +182,9 @@ void test_terminals(const char* repo_root) {
         // A title no state could carry as it is: the window goes on.
         w.run("t=$(printf '%0600d' 0 | sed 's/0/\xC3\xA9/g'); printf '\\033]2;x%s\\377\\007' \"$t\"; echo long-$((6*7))");
         require(w.shows(first, "long-42"), "a long title");
-        require(w.until([&] { return w.tabs()[0].title.size() == 511; }), "is cut between two characters");
+        const bool cut = w.until([&] { return w.tabs()[0].title.size() == 511; });
+        if (!cut) std::cerr << "its tab has " << w.tabs()[0].title.size() << " bytes: " << w.tabs()[0].title << "\n";
+        require(cut, "is cut between two characters");
         w.run("clear; printf '\033]2;my title\007'");
         require(w.until([&] { return w.tabs()[0].title == "my title"; }), "and the window still follows");
 
