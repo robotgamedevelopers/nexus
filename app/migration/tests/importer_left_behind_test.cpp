@@ -51,7 +51,7 @@ struct Run {
         if (char* made = ::mkdtemp(tmpl.data())) path = made;
         v1 = path + "/v1";
         client = path + "/client";
-        fixture_put(v1 + "/house/edges", "nexus-house edges 1\n");
+        fixture_put(v1 + "/house/edges", "nexus-house-edges 1\n");
         fixture_put(client + "/hide-mode.txt", "nexus hide mode 1\nshow\n");
     }
     ~Run() {
