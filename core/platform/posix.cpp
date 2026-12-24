@@ -1155,6 +1155,9 @@ Status Listener::listen(const std::string& name, Listener& out) {
     Handle socket(make_socket(SOCK_STREAM));
     if (!socket.valid()) return from_errno(call + ": socket");
     int fd = static_cast<int>(socket.get());
+#if defined(__linux__)
+    if (::fchmod(fd, 0600) != 0) return from_errno(call + ": fchmod");
+#endif
     if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) {
         if (errno != EADDRINUSE) return from_errno(call + ": bind");
         // Something is at the path: with the lock ours, a socket there is a dead listener's (replaced); a file that is
@@ -1165,32 +1168,24 @@ Status Listener::listen(const std::string& name, Listener& out) {
         if (::unlink(name.c_str()) != 0) return from_errno(call + ": unlink the dead listener's socket");
         if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) return from_errno(call + ": bind");
     }
-    // Mode 0600, in the directory the socket was bound in, and only after a read-back that the name is still a
-    // socket. chmod on the path follows a symlink standing there and would leave this socket at the mode bind gave it
-    // (0777 masked by the umask), so another user could connect.
-    const std::string parent = directory_of(name);
-    const std::size_t slash = name.find_last_of('/');
-    const std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
-    int dfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    while (dfd < 0 && errno == EINTR) dfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dfd < 0) {
-        Status r = from_errno(call + ": open directory " + parent);
+    // The socket is its owner's alone before anything can connect, and nothing here changes a file by a path that could
+    // now name another. Linux: the mode given to the socket before the bind is the one its name was made with (a umask
+    // can only take from it). Elsewhere the name is changed after, never through a link.
+    struct stat bound;
+#if defined(__linux__)
+    const int made = 0;
+#else
+    const int made = ::fchmodat(AT_FDCWD, name.c_str(), 0600, AT_SYMLINK_NOFOLLOW);
+#endif
+    if (made != 0 || ::lstat(name.c_str(), &bound) != 0) {
+        Status r = from_errno(call + ": make the socket its owner's alone");
         ::unlink(name.c_str());
         return r;
     }
-    Handle dir(dfd);
-    struct stat back;
-    if (::fstatat(dfd, base.c_str(), &back, AT_SYMLINK_NOFOLLOW) != 0) {
-        Status r = from_errno(call + ": read back " + name);
+    if (!S_ISSOCK(bound.st_mode)) return refuse(Code::exists, 0, call + ": a file that is not a socket is there");
+    if ((bound.st_mode & 0777) != 0600 || ::listen(fd, 64) != 0) {
+        Status r = from_errno(call + ": listen, as its owner's alone");
         ::unlink(name.c_str());
-        return r;
-    }
-    if (!S_ISSOCK(back.st_mode)) return refuse(Code::exists, 0, call + ": a file that is not a socket is there");
-    int chmod_rc;
-    while ((chmod_rc = ::fchmodat(dfd, base.c_str(), 0600, 0)) != 0 && errno == EINTR) {}
-    if (chmod_rc != 0 || ::listen(fd, 64) != 0) {
-        Status r = from_errno(call + ": chmod and listen");
-        ::unlinkat(dfd, base.c_str(), 0);
         return r;
     }
     out.close();

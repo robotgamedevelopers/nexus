@@ -49,6 +49,8 @@ target_link_libraries(core_window_test PRIVATE Threads::Threads)
 # must see both orders; and core's peak memory with every external-surface slot in use. Linux only: its one user is
 # window/linux.cpp, so elsewhere these would test code no build ships (and lengthen the 2-minute Windows legs).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    core_test(core_listener_name_test listener_name_test.cpp functional)
+    target_link_options(core_listener_name_test PRIVATE -Wl,--wrap=chmod,--wrap=fchmodat,--wrap=listen)
     core_test(core_window_scratch_test window_scratch_test.cpp unit nexus_core_window)
     target_link_libraries(core_window_scratch_test PRIVATE Threads::Threads)
     core_test(core_window_scratch_peak window_scratch_peak.cpp functional nexus_core_window)

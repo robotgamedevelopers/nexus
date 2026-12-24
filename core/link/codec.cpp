@@ -313,19 +313,14 @@ Status Aes256OcbCipher::derive(const std::uint8_t id[kWireSessionBytes], std::ui
     return Status{};
 }
 
-Status Aes256OcbCipher::peer_for(const std::uint8_t id[kWireSessionBytes]) {
-    if (have_peer_ && std::memcmp(peer_id_.data(), id, kWireSessionBytes) == 0) return Status{};
+Status Aes256OcbCipher::session_for(const std::uint8_t id[kWireSessionBytes], crypto::OcbSession& out) const {
     std::array<std::uint8_t, kAes256KeyBytes> key{};
-    if (Status ds = derive(id, key.data()); !ds.ok()) {
-        secure_zero(key.data(), key.size());
-        return ds;
+    Status ds = derive(id, key.data());
+    if (ds.ok()) {
+        if (const auto s = out.init_pq(key.data(), key.size()); !s.ok()) ds = Status{Code::invalid, 0, s.what};
     }
-    const auto s = peer_session_.init_pq(key.data(), key.size());
     secure_zero(key.data(), key.size());
-    if (!s.ok()) return Status{Code::invalid, 0, s.what};
-    std::memcpy(peer_id_.data(), id, kWireSessionBytes);
-    have_peer_ = true;
-    return Status{};
+    return ds;
 }
 
 Status Aes256OcbCipher::create(const std::vector<std::uint8_t>& key, Aes256OcbCipher& out) {
@@ -337,14 +332,7 @@ Status Aes256OcbCipher::create(const std::vector<std::uint8_t>& key, Aes256OcbCi
         const auto r = platform::random_bytes(fresh.session_id_.data(), fresh.session_id_.size());
         if (!r.ok()) return Status{Code::os, r.os_error, r.what};
     } while (std::all_of(fresh.session_id_.begin(), fresh.session_id_.end(), [](std::uint8_t b) { return b == 0; }));
-    std::array<std::uint8_t, kAes256KeyBytes> derived{};
-    if (Status ds = fresh.derive(fresh.session_id_.data(), derived.data()); !ds.ok()) {
-        secure_zero(derived.data(), derived.size());
-        return ds;
-    }
-    const auto s = fresh.session_.init_pq(derived.data(), derived.size());
-    secure_zero(derived.data(), derived.size());
-    if (!s.ok()) return Status{Code::invalid, 0, s.what};
+    if (Status ds = fresh.session_for(fresh.session_id_.data(), fresh.session_); !ds.ok()) return ds;
     fresh.ready_ = true;
     out = std::move(fresh);
     return Status{};
@@ -373,7 +361,13 @@ Status Aes256OcbCipher::open(const std::uint8_t* pkt, std::size_t len, std::uint
     if (!pkt || len < kWireHeaderBytes + kWireTagBytes ||
         std::all_of(pkt, pkt + kWireSessionBytes, [](std::uint8_t b) { return b == 0; }))
         return Status{Code::invalid, 0, "invalid link v2 packet"};
-    if (Status ps = peer_for(pkt); !ps.ok()) return ps;
+    // A packet under another id is tried under that id's key, and only one that opens makes it the peer's: anybody can
+    // send a made-up id.
+    const bool known = have_peer_ && std::memcmp(peer_id_.data(), pkt, kWireSessionBytes) == 0;
+    crypto::OcbSession fresh;
+    if (!known) {
+        if (Status ps = session_for(pkt, fresh); !ps.ok()) return ps;
+    }
     const auto* body = pkt + kWireHeaderBytes;
     const auto n = len - kWireHeaderBytes - kWireTagBytes;
     const std::uint64_t seq = get_u64_be(pkt + kWireSessionBytes);
@@ -381,10 +375,15 @@ Status Aes256OcbCipher::open(const std::uint8_t* pkt, std::size_t len, std::uint
     crypto::make_mosh_nonce(seq, nonce);
     auto& plaintext = rx_scratch_;
     plaintext.resize(n);
-    const auto s = peer_session_.open(nonce, nullptr, 0, body, n, body + n, plaintext.data());
+    const auto s = (known ? peer_session_ : fresh).open(nonce, nullptr, 0, body, n, body + n, plaintext.data());
     secure_zero(nonce, sizeof nonce);
     if (s.ok()) {
         dseq = seq;
+        if (!known) {
+            std::memcpy(peer_id_.data(), pkt, kWireSessionBytes);
+            peer_session_ = std::move(fresh);
+            have_peer_ = true;
+        }
         out.assign(plaintext.begin(), plaintext.end());
         if (n) secure_zero(plaintext.data(), n);
         return Status{};

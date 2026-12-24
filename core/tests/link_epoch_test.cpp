@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "check.h"
+#include "crypto/pq_sign.h"
 #include "link/link.h"
 #include "platform/platform.h"
 
@@ -205,6 +206,48 @@ void test_link_start_prefix() {
         CHECK(peer.open(bad.data(), bad.size(), got, decoded).code == link::Code::auth_failed);
     }
     CHECK(ids.size() == 4);
+}
+
+// The key a packet is sealed under is its cipher's own, made of the pairing key and the id in the packet, never the
+// pairing key: two clients of one pairing may send the same sequence. The key is worked out here again from RFC 5869,
+// with the offsets written out, so that a change of the wire format fails here.
+void test_link_session_key() {
+    namespace crypto = nexus::core::crypto;
+    const std::vector<std::uint8_t> text{7, 7, 0, 9};
+    link::Aes256OcbCipher sender;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(kKey, sender));
+    std::vector<std::uint8_t> packet;
+    CHECK_LINK_OK(sender.seal(5, text.data(), text.size(), packet));
+    const auto opens = [&](const std::vector<std::uint8_t>& key, const std::uint8_t* nonce, std::size_t head) {
+        crypto::OcbSession session;
+        std::vector<std::uint8_t> plain(text.size());
+        return packet.size() == head + text.size() + 16 && session.init_pq(key.data(), key.size()).ok() &&
+               session.open(nonce, nullptr, 0, packet.data() + head, text.size(), packet.data() + head + text.size(),
+                            plain.data()).ok() && plain == text;
+    };
+    const std::uint8_t counted[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5};
+    CHECK(!opens(kKey, packet.data(), 12));  // under the pairing key, with a nonce sent whole
+    for (std::size_t head : {8u, 12u, 24u}) CHECK(!opens(kKey, counted, head));
+    CHECK(packet.size() == 16 + 8 + text.size() + 16);
+    if (packet.size() < 24) return;
+    const auto prk = crypto::hmac_sha256(packet.data(), 16, kKey.data(), kKey.size());
+    std::string info = "nexus-link-session-v1";
+    info.push_back('\x01');
+    const auto own = crypto::hmac_sha256(prk.data(), prk.size(), reinterpret_cast<const std::uint8_t*>(info.data()), info.size());
+    CHECK(opens(own, counted, 24));
+
+    // A packet with a made-up id opens nothing and leaves the peer's session as it was.
+    link::Aes256OcbCipher peer;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(kKey, peer));
+    std::uint64_t got = 0;
+    std::vector<std::uint8_t> decoded, forged = packet;
+    forged[0] ^= 0x5a;
+    forged[1] |= 1;
+    for (int i = 0; i < 3; ++i) {
+        CHECK_LINK_OK(peer.open(packet.data(), packet.size(), got, decoded));
+        CHECK(got == 5 && decoded == text);
+        CHECK(peer.open(forged.data(), forged.size(), got, decoded).code == link::Code::auth_failed);
+    }
 }
 
 void test_layout_and_counter_exhaustion() {
@@ -556,6 +599,7 @@ void test_file_store_restarts() {
 
 int main() {
     test_link_start_prefix();
+    test_link_session_key();
     test_layout_and_counter_exhaustion();
     test_no_session_without_store();
     test_epochs_used_up();

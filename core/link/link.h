@@ -77,7 +77,7 @@ public:
 private:
     void wipe_secrets() noexcept;
     Status derive(const std::uint8_t id[kWireSessionBytes], std::uint8_t out_key[kAes256KeyBytes]) const;
-    Status peer_for(const std::uint8_t id[kWireSessionBytes]);
+    Status session_for(const std::uint8_t id[kWireSessionBytes], nexus::core::crypto::OcbSession& out) const;
     nexus::core::crypto::OcbSession session_;
     nexus::core::crypto::OcbSession peer_session_;
     std::array<std::uint8_t, kAes256KeyBytes> master_{};
