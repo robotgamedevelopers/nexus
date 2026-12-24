@@ -26,10 +26,10 @@ class MuseImages(unittest.IsolatedAsyncioTestCase):
     async def test_start_resume_and_steer(self):
         for resume in (None, "session"):
             with self.subTest(resume=resume):
-                calls = {}
+                calls = []
 
                 async def call(method, params=None, **kwargs):
-                    calls[method] = params
+                    calls.append((method, params))
                     if method in ("session/start", "session/resume"):
                         return {"session": {"sessionId": "session", "approvalMode": {"mode": backends.MUSE_APPROVAL}},
                                 "viewCursor": "0"}
@@ -55,14 +55,19 @@ class MuseImages(unittest.IsolatedAsyncioTestCase):
                         patch.object(backends, "pasted_images", side_effect=pastes) as read:
                     await backends.muse(rpc, turn)
                 self.assertEqual([c.args for c in read.call_args_list], [(PASTE, "/work"), ("compare " + SECOND, "/work")])
-                session = calls["session/resume" if resume else "session/start"]
+                # A duplicate command must fail even when both copies have identical image bytes.
+                turns = [(method, params) for method, params in calls if method in ("turn/start", "turn/steer")]
+                self.assertEqual([method for method, _ in turns], ["turn/start", "turn/steer"])
+                (_, start), (_, steer_request) = turns
+                session_method = "session/resume" if resume else "session/start"
+                [session] = [params for method, params in calls if method == session_method]
                 self.assertEqual(session["config"]["mcpServers"]["nexus"]["framing"], "lineDelimitedJson")
                 image = {"type": "image", "mediaType": "image/png", "base64Data": B64, "width": 1, "height": 1}
                 prefix = [] if resume else [{"type": "text", "text": "instructions\n\n"}]
-                self.assertEqual(calls["turn/start"]["input"], prefix + [{"type": "text", "text": PASTE}, image])
-                self.assertEqual(calls["turn/start"]["displayText"], PASTE)
+                self.assertEqual(start["input"], prefix + [{"type": "text", "text": PASTE}, image])
+                self.assertEqual(start["displayText"], PASTE)
                 pair = {**image, "width": 2, "base64Data": base64.b64encode(PAIR).decode("ascii")}
-                self.assertEqual(calls["turn/steer"]["input"], [{"type": "text", "text": "compare " + SECOND}, pair])
+                self.assertEqual(steer_request["input"], [{"type": "text", "text": "compare " + SECOND}, pair])
 
     async def test_mcp_image_survives_text_spill_and_reconnect(self):
         # Keep the actual project tool dispatcher, answer cap, reconnect note and JSON framing. The room,
