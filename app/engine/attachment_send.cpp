@@ -62,15 +62,14 @@ std::string quote_for_prompt(std::string_view selected, std::string_view before)
     return out + "\n";
 }
 
-// v1 View::goalSetText: the goal of a `/goal <text>` line, else empty.
+}  // namespace
+
 std::string goal_set_text(const std::string& text) {
     static constexpr std::string_view kGoal = "/goal ";
     if (text.compare(0, kGoal.size(), kGoal) != 0) return {};
     const auto start = text.find_first_not_of(" \t", kGoal.size());
     return start == std::string::npos ? std::string() : text.substr(start);
 }
-
-}  // namespace
 
 std::string UnifiedWindowEngine::attachment_words(const char* fn, const std::string& args_json) const {
     const auto said = call_view("scripts/views/attachments.star", fn, args_json);
@@ -201,6 +200,7 @@ void UnifiedWindowEngine::send_composed_draft(std::uint64_t sid, const std::stri
             sid, attachment_words("attachment_prompt_failed_text", "[" + jl::json_escape(result.message) + "]"));
         return;
     }
+    shell_.own_prompt_sent(sid);
     draft_submissions_.emplace(sid, DraftSubmission{seq, text, std::nullopt, typed});
     checkpoint_composers();
 }

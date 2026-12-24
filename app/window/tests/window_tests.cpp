@@ -951,7 +951,7 @@ void test_r239_knight_rider_cursor_and_a10_sync() {
     CHECK(bar.on_nudge(true));
 }
 
-void test_terminal_kinetic_scroll_and_audio_cues() {
+void test_terminal_kinetic_scroll_and_sound_events() {
     TerminalTabView term(99, 40, 6);
     term.feed_output("\x1b]2;build-shell\x07line0\nline1\n\x1b[32mgreen line\x1b[0m\nline3\nline4\nline5\nline6\nline7\n");
     CHECK(term.title() == "build-shell");
@@ -965,22 +965,17 @@ void test_terminal_kinetic_scroll_and_audio_cues() {
     for (int i = 0; i < 60; ++i) term.scroll().tick(0.016, false);
     CHECK(term.scroll().offset() <= term.scroll().max_offset());
 
-    UiAudioEngine audio;
-    std::vector<CueSlot> heard;
-    audio.set_sink([&](CueSlot slot, const SynthesizedCue& pcm) {
-        heard.push_back(slot);
-        CHECK(!pcm.samples.empty());
-        CHECK(pcm.peak_abs > 0.0f && pcm.peak_abs <= 0.25f);
-    });
-    // Locked window NEVER plays audio!
-    CHECK(!audio.play(CueSlot::Send, false, 1.0));
+    SoundEvents sounds;
+    std::vector<std::string> heard;
+    sounds.set_sink([&](const char* event) { heard.emplace_back(event); });
+    // A locked window raises no sound, nor one that puts back a selection it kept.
+    CHECK(!sounds.raise(sound_event::kPromptSent, false));
+    sounds.set_held(true);
+    CHECK(!sounds.raise(sound_event::kTabSelected, true));
+    sounds.set_held(false);
     CHECK(heard.empty());
-    CHECK(audio.suppressed_count() == 1);
-    // Unlocked window plays synthesized cues!
-    CHECK(audio.play(CueSlot::Send, true, 1.1));
-    CHECK(heard.size() == 1);
-    // Zero-gain silent slot emits nothing!
-    CHECK(synthesize_cue(CueSpec{440, 440, 50, 0.0f, 1, false, 0}).samples.empty());
+    CHECK(sounds.raise(sound_event::kPromptSent, true));
+    CHECK(heard == std::vector<std::string>{"prompt_sent"});
 }
 
 void test_client_lock_platforms_blanking_and_starlark_refusal() {
@@ -3678,7 +3673,7 @@ int main() {
     test_ordered_list_viewport();
     test_transcript_slot_rich_display_and_search_offsets();
     test_r239_knight_rider_cursor_and_a10_sync();
-    test_terminal_kinetic_scroll_and_audio_cues();
+    test_terminal_kinetic_scroll_and_sound_events();
     test_client_lock_platforms_blanking_and_starlark_refusal();
     test_all_32_widgets_virtual_scroll_modal_and_diagnostic_banner();
     test_window_handover_roundtrip_and_crc_corruption();
