@@ -156,7 +156,8 @@ done
         const auto* birch = eng.drivers().session("2");
         check(birch != nullptr && birch->open_turn == 0 && birch->return_owed >= 1,
               "birch's open v1 turn is cut, RETURNED owed");
-        check(birch != nullptr && birch->queue.size() == 4, "birch's owed prompts are queued");
+        check(birch != nullptr && birch->queue.size() == 5 && birch->queue.front().is_wake,
+              "birch is told to go on with the cut turn, ahead of its four owed prompts");
 
         const auto* alder = eng.drivers().session("1");
         check(alder != nullptr && alder->queue.size() == 1 && alder->queue[0].text == "And the gate?",

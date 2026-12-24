@@ -299,19 +299,24 @@ private:
             }
             // As v1's own start (src/server/supervisor.cpp, the constructor): the request a turn that was open had been
             // continuing is not sent again, for it may have run already; one still to be continued goes, told so; and an
-            // AI that was working with no turn open is owed the word that it was interrupted.
+            // AI that was working with no turn open is owed the word that it was interrupted. Cut at work, in a turn or
+            // out of one, it is told to go on, ahead of what waits: the turn is cut here, so v2's restart recovery finds
+            // none to say it for. Not one the person stopped, and once: v1 may have said it already.
+            const bool told = !o.waiting.empty() && (o.waiting.front() == kV1InterruptedPrompt ||
+                                                     o.waiting.front() == kV1SwitchedPrompt);
             if (o.open_turn == 0 && !o.continuation.empty()) {
                 front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
                                        false, true});
                 ++rep_.shown_prompts;
-            } else if (o.open_turn == 0 && o.working != 0 &&
-                       (o.waiting.empty() || (o.waiting.front() != kV1InterruptedPrompt &&
-                                              o.waiting.front() != kV1SwitchedPrompt))) {  // v1 says it once
-                // In the words v2's own restart recovery uses (DriverSessionManager::recover_from_store).
-                ++snap.return_owed;
-                snap.last_return_notice =
-                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
-                ++rep_.interrupted;
+            } else if ((o.open_turn != 0 || o.working != 0) && !told) {
+                if (o.open_turn == 0) {
+                    // In the words v2's own restart recovery uses (DriverSessionManager::recover_from_store).
+                    ++snap.return_owed;
+                    snap.last_return_notice =
+                        "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
+                    ++rep_.interrupted;
+                }
+                if (!snap.stopped_by_person) front.push_back(Queued{std::string(kV1InterruptedPrompt), false, true});
             }
             for (const std::string& p : o.waiting) {
                 if (p.compare(0, kV1PendingGoalClear.size(), kV1PendingGoalClear) == 0) {

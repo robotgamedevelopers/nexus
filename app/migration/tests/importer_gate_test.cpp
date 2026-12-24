@@ -9,13 +9,13 @@
 //                     v1 with no store directory, and the v2 store held open (a running v2 engine); v1's lock is let go
 //                     after each (it can be taken again)
 //   release           v1 stopped: the counts; both wakes are bus.wake records with the bytes they were held with and
-//                     none is left gated; birch's record has v1's open turn and, in its queue, the continuation and
+//                     none is left gated; birch's record has v1's open turn and, in its queue, the word to go on and
 //                     the waiting prompts (alder's message as peer), shown, then the person's queued prompt, not
 //                     shown; the request that turn was continuing is not sent again, the message written in it is; the
 //                     goal clear is dropped with a notice; alder's queue is the person's queued prompt, not shown; the
 //                     held message is Queued in the bus and its v1 entry gone; no import.v1_pending record is left
 //   as_v1_starts      a request still to be continued goes with v1's words; an AI working with no turn open is owed the
-//                     word; an archived session is given nothing, and its held mail stays Held
+//                     word, and told to go on; an archived session is given nothing, and its held mail stays Held
 //   wrong_directory   a copy of the v1 directory that was imported is refused
 //   second_release    a second release changes nothing and counts 0
 //   uncertain_release the release's commit is in place but its last directory sync failed: told as not known, with "do not
@@ -305,7 +305,11 @@ void gate() {
         {"And the shed roof.", {false, true}},
         {"Then the hedge.", {false, false}},
     };
-    check(birch.queue.size() == want.size(), "birch's queue holds four prompts (" +
+    check(!birch.queue.empty() && birch.queue.front().text == kV1InterruptedPrompt && birch.queue.front().is_wake &&
+              !birch.queue.front().is_peer,
+          "birch, cut in a turn, is told to go on, ahead of what waits");
+    if (!birch.queue.empty()) birch.queue.pop_front();
+    check(birch.queue.size() == want.size(), "birch's queue then holds four prompts (" +
                                                  std::to_string(birch.queue.size()) + ")");
     for (std::size_t i = 0; i < std::min(want.size(), birch.queue.size()); ++i) {
         const auto& q = birch.queue[i];
@@ -410,6 +414,12 @@ void as_v1_starts() {
           "with no turn cut, no message is given again");
     check(snap("1").return_owed == 1 && snap("1").last_return_notice.rfind("RETURNED: ", 0) == 0,
           "alder, working when v1 stopped, is owed the word of it, and the word is there");
+    const auto alder = snap("1");
+    check(alder.queue.size() == 2 && alder.queue[0].text == kV1InterruptedPrompt && alder.queue[0].is_wake &&
+              alder.queue[1].text == "And the gate?",
+          "and it is told to go on, ahead of the person's prompt");
+    check(std::none_of(birch.queue.begin(), birch.queue.end(), [](const auto& q) { return q.is_wake; }),
+          "birch, with a request to continue, is not told so as well");
     check(snap("3").queue.empty(), "the archived session is given nothing");
     store::Record rec;
     bus::BusMessage m;

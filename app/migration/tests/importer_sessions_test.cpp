@@ -19,7 +19,8 @@
 //   stopped_stays_stopped    an AI the person stopped in v1 is stopped in v2, on the bus and in its session, also after
 //                            the gate gave the session what v1 owed it; one prompted since is not
 //   too_long_is_no_length    a session over 64 MiB arrives whole, kept as v2's own server keeps one
-//   too_long_an_entry_refuses  an entry no record can hold refuses by session and size, before --to exists
+//   too_long_an_entry_refuses  an entry no record can hold refuses by session and size, before --to exists;
+//                            so do prompts v1 never sent
 //   cleared_stays_cleared    nothing from before a /clear is shown, held or counted as a reply
 //
 // No real time, no network; everything lives under the test's own working directory.
@@ -379,6 +380,8 @@ void stopped_stays_stopped() {
                   drivers::decode_session_record(store::ByteSpan(rec.value), s).is_ok() && !s.queue.empty(),
               std::string("session ") + sid + " holds what v1 owed it");
         check(s.stopped_by_person == want, std::string("session ") + sid + (want ? " is stopped" : " is not stopped"));
+        check(std::none_of(s.queue.begin(), s.queue.end(), [](const auto& q) { return q.is_wake; }),
+              "neither is told to go on: the one was not cut, the other the person stopped");
     }
 }
 
@@ -448,6 +451,17 @@ void too_long_an_entry_refuses() {
               got.message.find(" is 6710") != std::string::npos && got.message.find("over the 67108864") != std::string::npos,
           "it names the session, the entry and the size: " + got.message);
     check(!fs::exists(to), "and --to is never made");
+
+    TempDir t2;
+    const std::string v1_waiting = t2.path + "/v1", to_waiting = t2.path + "/v2";
+    V1StoreState waiting = fixture_store();
+    waiting.sessions[1].queue.assign(2, std::string(static_cast<std::size_t>(store::kMaxValueBytes) / 2, 'x'));
+    make_v1_from(v1_waiting, waiting);
+    const Status unsent = import(v1_waiting, to_waiting, rep);
+    check(unsent.code == StatusCode::Refused &&
+              unsent.message.find("v1 session 1 of alder: its waiting prompts are 6710") != std::string::npos,
+          "so are waiting prompts no record holds: " + unsent.message);
+    check(!fs::exists(to_waiting), "and --to is never made for them");
 }
 
 // What stands before a /clear (v1's entry of kind 4) stays in v1, as v1's own server shows it no more: the tab begins after

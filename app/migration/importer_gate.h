@@ -24,7 +24,7 @@
 //                         (src/server/drivers.cpp startSession, src/server/supervisor.cpp the constructor): v1's open
 //                         turn (when it had one) cut, and the AI owed its RETURNED notice, by the code v2's restart
 //                         recovery uses (SessionSnapshot::cut_by_restart); then, at the front of the driver's
-//                         queue, in order: a request still to be continued (only when no turn was open: one that was may
+//                         queue, in order: the word to go on, for an AI cut at work that the person had not stopped; a request still to be continued (only when no turn was open: one that was may
 //                         have run already), the prompts waiting for v1's driver, the person's queued prompts. The first
 //                         two have their transcript entries already (v1 wrote them: src/server/supervisor.cpp
 //                         effect(Prompt), src/sync/hub.cpp deliverBus), so they are queued shown and open their turn with

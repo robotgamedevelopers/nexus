@@ -36,8 +36,8 @@
 //   before a /clear         not carried: v1 keeps it and shows it no more (importer_v1_state.h v1_context_start). A held
 //                           message there is held no more either.
 //   a very long session     whole: each entry is a record of its own (app/drivers/session_record.h). What cannot be kept, an
-//                           entry or everything else of a session over what one record holds, is refused by the session's
-//                           number and the size, before --to is made.
+//                           entry, everything else of a session, or what v1 owes one, over what one record holds, is
+//                           refused by the session's number and the size, before --to is made.
 //   not carried             the harness's own session id (the harness home v2 runs it in is not v1's, row 5.4); goals
 //                           and the driver's tags.
 #include "importer.h"
@@ -150,6 +150,14 @@ public:
                 if (const std::size_t n = drivers::encode_transcript_item(snap.transcript[i]).size(); n > store::kMaxValueBytes) {
                     return Status::Refused(who + ": its entry " + std::to_string(i + 1) + " is " + std::to_string(n) + most);
                 }
+            }
+        }
+        for (const auto& [id, bytes] : pending_) {
+            if (bytes.size() > store::kMaxValueBytes) {
+                return Status::Refused("import: sessions: v1 session " + id + " of " +
+                                       store_.sessions.at(std::stoull(id)).info.ai_name + ": its waiting prompts are " +
+                                       std::to_string(bytes.size()) + " bytes, over the " +
+                                       std::to_string(store::kMaxValueBytes) + " v2's store holds in one record");
             }
         }
         sessions_ = store_.sessions.size();
