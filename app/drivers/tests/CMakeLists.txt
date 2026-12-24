@@ -148,6 +148,102 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_restart COMMAND app_drivers_restart_test)
     set_tests_properties(app_drivers_restart PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Sign-in as v1.0.80 does it (roadmap row 2.5, t-sp-sign-in): one ctest per v1 case (sign_in_test.cpp says where
+    # v1 does each). A case v2 fails today is marked below, with why, and passes only by printing its own CHECK_V1
+    # line at the check v2 fails today (PASS_REGULAR_EXPRESSION): a failure anywhere else, an abort, a sanitizer's exit
+    # or a wrapper's exit code never passes it, and a marked case that starts to pass fails until it is unmarked.
+    add_executable(app_drivers_sign_in_test sign_in_test.cpp)
+    target_link_libraries(app_drivers_sign_in_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_sign_in_test PRIVATE ${app_drivers_test_warnings})
+    set(app_drivers_sign_in_cases
+        hold_on_no_credential
+        held_driver_is_ended
+        person_prompt_after_hold_starts_again
+        person_prompt_on_the_held_primary_is_refused
+        peer_prompt_while_held_is_kept
+        wake_while_held_waits
+        hold_covers_every_session_on_the_account
+        sign_in_releases_every_session_on_the_account
+        exactly_one_waiting_prompt_after_sign_in
+        sign_in_with_nothing_waiting_starts_nothing
+        cut_turn_gets_one_go_on_after_sign_in
+        waiting_prompt_settles_the_go_on
+        output_never_lifts_the_account_hold
+        restart_forgets_the_hold
+        admin_start_never_passes_a_sign_in_hold
+        signin_command_does_not_lift_the_hold
+        unreachable_is_not_a_hold
+        claude_authentication_failed
+        claude_account_refusals
+        claude_auth_failed_without_network_is_unreachable
+        claude_limits_are_not_sign_in
+        rpc_session_refusal_grok
+        rpc_session_refusal_antigravity
+        rpc_session_refusal_muse
+        rpc_refusal_other_words_is_not_sign_in
+        rpc_prompt_refusal_is_not_sign_in
+        rpc_refusal_without_network_is_unreachable
+        codex_account_read_signed_out
+        codex_chatgpt_account_is_signed_in
+        muse_account_read_signed_out
+        muse_uncertain_subscription_keeps_the_login
+        grok_free_tier
+        antigravity_free_tier
+        paid_tiers_are_signed_in
+        antigravity_verification_is_not_sign_in)
+    # What v2 does not do yet, each case with why (audit 2026-12-22 02-drivers F-H7, fable M17 / drivers L10).
+    set(app_drivers_sign_in_expected_fail
+        # The held driver is left running; v1 ends it at the turn's done, or at once with no turn open.
+        held_driver_is_ended
+        # A person's prompt is refused while held: v1's hub branch, which v2 matches (person_prompt_on_the_held_primary_
+        # is_refused). v1's supervisor branch, for a non-primary session not on a Claude account with an email, starts
+        # a driver again; the driver layer has no input saying which branch applies (row 2.5 part 4, the engine).
+        person_prompt_after_hold_starts_again
+        # A wake refused for the hold clears driver_down first (send_automated_wake), so the held session is saved as
+        # not down.
+        wake_while_held_waits
+        # The hold is per session; v1's is the account's.
+        hold_covers_every_session_on_the_account
+        sign_in_releases_every_session_on_the_account
+        output_never_lifts_the_account_hold
+        # Nothing is owed for a turn the missing login cut.
+        cut_turn_gets_one_go_on_after_sign_in
+        # The hold is stored and outlives a server restart; v1 keeps it for the run only.
+        restart_forgets_the_hold
+        # v2's own /signin command lifts the hold with no login; v1 has no such command ("/signin" is a prompt).
+        signin_command_does_not_lift_the_hold
+        # No adapter makes NoCredential: Claude's typed auth errors are not read.
+        claude_authentication_failed
+        claude_account_refusals
+        # An ACP or Muse session refusal for auth is a harness failure.
+        rpc_session_refusal_grok
+        rpc_session_refusal_antigravity
+        rpc_session_refusal_muse
+        # Codex and Muse never send account/read (nor Muse usage/refresh), Grok never _x.ai/billing, and Antigravity's
+        # tier is not read.
+        codex_account_read_signed_out
+        muse_account_read_signed_out
+        grok_free_tier
+        antigravity_free_tier)
+    foreach(case IN LISTS app_drivers_sign_in_cases)
+        add_test(NAME app_drivers_sign_in_${case} COMMAND app_drivers_sign_in_test ${case})
+        set_tests_properties(app_drivers_sign_in_${case} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
+    list(JOIN app_drivers_sign_in_cases "," app_drivers_sign_in_list)
+    add_test(NAME app_drivers_sign_in_list COMMAND app_drivers_sign_in_test --check-list "${app_drivers_sign_in_list}")
+    set_tests_properties(app_drivers_sign_in_list PROPERTIES LABELS unit TIMEOUT 60)
+    foreach(case IN LISTS app_drivers_sign_in_expected_fail)
+        if(NOT case IN_LIST app_drivers_sign_in_cases)
+            message(FATAL_ERROR "app_drivers_sign_in: ${case} is marked to fail but is no case")
+        endif()
+        # Passes only on the case's own CHECK_V1 line: never on an abort, a sanitizer's exit or a wrapper's code.
+        # PASS_REGULAR_EXPRESSION ignores the exit code, and LeakSanitizer reports at exit, after that line: a
+        # sanitizer's report fails the case whatever it printed before.
+        set_tests_properties(app_drivers_sign_in_${case} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "V1 BEHAVIOUR NOT MET \\[${case}\\]"
+                             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+    endforeach()
+
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)
 endif()
