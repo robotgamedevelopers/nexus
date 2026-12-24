@@ -10,7 +10,7 @@
 # Each directory must exist and every library target it links must exist in this configuration.
 # A missing directory or target is a configure error: a suite that silently drops out of both the gate
 # and the inverse step would leave that gap untested. Every test a directory registers gets the
-# v1-parity label, whatever labels its own CMakeLists.txt gives it.
+# v1-parity label, whatever labels its own CMakeLists.txt gives it, and fails on a sanitizer report.
 
 set(NEXUS_V1_PARITY_ROOT "${CMAKE_SOURCE_DIR}")
 set(NEXUS_V1_PARITY_ADDED "")
@@ -34,6 +34,9 @@ function(nexus_v1_parity_dir id)
     get_property(tests DIRECTORY "${dir}" PROPERTY TESTS)
     foreach(test IN LISTS tests)
         set_property(TEST ${test} DIRECTORY "${dir}" APPEND PROPERTY LABELS v1-parity)
+        # A sanitizer report or UBSan's "runtime error:" fails any parity test, gate or marked, even at exit 0
+        # (inverse_step.py also refuses it in a marked suite's output, whatever the exit).
+        set_property(TEST ${test} DIRECTORY "${dir}" APPEND PROPERTY FAIL_REGULAR_EXPRESSION "Sanitizer;runtime error:")
     endforeach()
     set(NEXUS_V1_PARITY_ADDED "${NEXUS_V1_PARITY_ADDED};${id}" PARENT_SCOPE)
 endfunction()

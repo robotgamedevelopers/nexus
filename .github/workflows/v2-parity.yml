@@ -4,8 +4,10 @@
 # -L is a regex, so the gate anchors v1-parity. An unanchored v1-parity would also match
 # v1-parity-expected-fail and v1-parity-not-run.
 # v1_parity_row67 carries v1-parity-not-run. It is not a pass and not an expected failure. v1_parity_ui is in the gate.
-# The inverse step is its own job. It fails a marked test that is Not Run, exits 2, passes outright,
-# or passes a different count than the TSV. gate.txt and not-run.tsv are checked for exact set equality
+# The inverse step is its own job. It fails a marked test that is Not Run, passes outright, passes a different
+# count than the TSV, exits other than 1 (2 is a broken rig: a SETUP check of common/v1_check.h failed; a sanitizer's
+# exit, a signal or a timeout is named), prints a sanitizer report or "runtime error:", has no V1-CARD line (every
+# card uses common/v1_check.h), or whose own expected_fail list is not exact. gate.txt and not-run.tsv are checked for exact set equality
 # against ctest -N for those labels.
 # The gate job builds v1_parity_gate_tests. The inverse job builds v1_parity_inverse_tests.
 # Neither builds the binaries the other job runs. The gate job builds v1_parity_ui_test.
@@ -73,11 +75,34 @@ jobs:
       - name: v1-parity gate
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           # One -LE. A second -LE is ignored, so both marks are one alternation.
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
+          # An exit code alone lets a gate card that returns 0 before it ran a check pass, so the run keeps every
+          # test's output (-T Test and JUnit, as the inverse job) and inverse_step.py --gate then requires each gate
+          # card's V1-CARD and PARITY lines, both with failed=0 (gate.txt names the few gate tests that are not cards).
+          parity_dir="$NEXUS_BUILD/parity-gate-lines"
+          rm -rf "$parity_dir" "$NEXUS_BUILD/Testing"
+          mkdir -p "$parity_dir"
+          export NEXUS_PARITY_DIR="$parity_dir"
+          junit="$NEXUS_BUILD/parity-gate-junit.xml"
+          gate_names="$NEXUS_BUILD/parity-gate-names.txt"
+          rm -f "$junit"
+          bash .github/ctest.sh -T Test --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
             -LE '^(v1-parity-expected-fail|v1-parity-not-run)$' \
+            --output-junit "$junit" --test-output-size-passed 1048576 --test-output-size-failed 1048576 \
             -j "$TEST_JOBS" --output-on-failure
+          ctest_rc=$?
+          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
+            -LE '^(v1-parity-expected-fail|v1-parity-not-run)$' -N \
+            | sed -n 's/^ *Test *#[0-9]*: //p' > "$gate_names"
+          python3 tests/behaviour/v1-parity/inverse_step.py --gate \
+            --gate-names "$gate_names" \
+            --gate-list tests/behaviour/v1-parity/gate.txt \
+            --junit "$junit" \
+            --build "$NEXUS_BUILD" \
+            --parity-dir "$parity_dir"
+          gate_rc=$?
+          [ "$ctest_rc" -eq 0 ] && [ "$gate_rc" -eq 0 ]
       - name: Job summary
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
@@ -151,8 +176,12 @@ jobs:
           gate_names="$NEXUS_BUILD/parity-gate-names.txt"
           notrun_names="$NEXUS_BUILD/parity-notrun-names.txt"
           rm -f "$junit"
+          # -T Test writes Testing/<stamp>/Test.xml, the one record of each test's exit value: the inverse step
+          # passes only exit 1 (2 is a broken rig; a sanitizer's exit, a signal or a timeout is red by name).
+          # The build directory is kept between runs, so an older Test.xml is removed first.
+          rm -rf "$NEXUS_BUILD/Testing"
           set +e
-          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' \
+          ctest -T Test --test-dir "$NEXUS_BUILD" -L '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' \
             --output-on-failure --output-junit "$junit" \
             --test-output-size-passed 1048576 --test-output-size-failed 1048576 \
             -j "$TEST_JOBS"
