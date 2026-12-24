@@ -2556,6 +2556,7 @@ void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms) {
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     if (rt.muse_model_req != 0) return Status::ok();  // the turn has not begun in Muse (muse_host.cpp)
+    if (rt.adapter->end_waits()) return Status::ok();  // it is over in the harness: what comes now is the next turn's
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();
@@ -3015,7 +3016,7 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
     const bool adopts = rt.adapter && rt.adapter->adopts_own_turn();
     const bool stopped = !stop_rule::opensByItself(rt.snap.stopped_by_person) || rt.snap.await_person;
     if (stopped || held_for_sign_in(rt) || rt.closing_since_ms || rt.snap.open_turn != 0 || !rt.snap.queue.empty()) {
-        if (adopts) rt.adapter->quell_own_turn();
+        if (adopts && (stopped || !rt.adapter->keeps_own_turn_untaken())) rt.adapter->quell_own_turn();
         // The person stopped the AI: a turn its harness begins itself is stopped too (v1 driver.ts stopOwn).
         if (adopts && stopped && rt.proc && !rt.closing_since_ms && rt.adapter->own_turn_running())
             (void)rt.proc->write_line(rt.adapter->encode_stop(rt.next_req_id++, 0, rt.snap.vendor_session_id));

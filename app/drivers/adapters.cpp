@@ -1818,6 +1818,7 @@ HarnessAdapter::TurnContextSnapshot HarnessAdapter::snapshot_turn_context() cons
         claude_own_turn_lines_, claude_finished_, claude_finished_commands_, claude_own_turn_quelled_,
         claude_quelled_ends_turn_, claude_own_result_held_, claude_own_results_held_, claude_own_ends_,
         claude_prompt_waits_, claude_hand_over_ms_, refused_untaken_,
+        own_turn_id_, own_turn_ids_, codex_turn_id_, codex_joining_, codex_agents_, muse_results_,
     };
 }
 
@@ -1852,6 +1853,13 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
     claude_prompt_waits_ = snap.claude_prompt_waits;
     claude_crossed_lines_.clear();
     claude_hand_over_ms_ = snap.claude_hand_over_ms;
+    own_turn_id_ = snap.own_turn_id;
+    own_turn_ids_ = snap.own_turn_ids;
+    codex_turn_id_ = snap.codex_turn_id;
+    codex_joining_ = snap.codex_joining;
+    codex_agents_ = snap.codex_agents;
+    muse_results_ = snap.muse_results;
+    own_turn_taken_ = false;
     parent_tools_.clear();
     agy_invoked_.clear();
     agy_managing_.clear();
@@ -1879,12 +1887,12 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
                                         bool is_wake, bool is_peer, std::uint64_t now_ms) {
     turn_active_ = true;
     p0_req_id_ = p0_req_id;
-    if (harness_ == Harness::Claude) {
+    if (harness_ == Harness::Claude || harness_ == Harness::Grok) {
         // Each finished task's result goes once: the turn that opens takes it (v1 driver.ts:1677-1678).
         claude_had_turn_ = true;
         claude_finished_.clear();
         claude_finished_commands_ = 0;
-        claude_hand_over_ms_.reset();
+        if (harness_ == Harness::Claude) claude_hand_over_ms_.reset();  // Grok's result still gets a turn of its own
         // Own turns held for a wake that a turn of nexus's crossed: each ends first, inside that turn, which is given
         // what they said (take_crossed_lines). One the manager dropped goes on being dropped, up to its result. While
         // one runs, the turn's prompt waits (prompt_waits).
@@ -1896,6 +1904,9 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
         claude_own_result_held_ = false;
         claude_own_results_held_ = 0;
     }
+    if (harness_ == Harness::Codex || harness_ == Harness::Muse) begin_past_own_turns();
+    held_end_.clear();
+    held_end_id_.clear();
     muse_turn_id_.clear();
     muse_reply_turn_id_.clear();
     muse_early_replies_.clear();
@@ -1962,6 +1973,12 @@ void HarnessAdapter::advance_clock(std::uint64_t now_ms) {
 
 void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
                                                 std::vector<proto::DriverMessage>& events_out) {
+    if (!held_end_.empty() && active_turn != 0 && now_ms >= held_end_since_ms_ + kClaudeSteerAckTimeoutMs) {
+        while (!steer_texts_.empty()) give_back_refused(steer_texts_.begin()->first);
+        codex_joining_ = false;
+        settle_turn_end(active_turn, events_out, now_ms);
+        return;
+    }
     if (harness_ != Harness::Claude || active_turn == 0 || !claude_awaiting_steer_ack_ || claude_steers_.empty()) {
         return;
     }
@@ -1988,6 +2005,7 @@ std::vector<std::string> HarnessAdapter::take_own_turn_lines() {
     claude_own_ends_ = claude_own_results_held_ - (claude_own_result_held_ ? 1u : 0u);
     claude_own_result_held_ = false;
     claude_own_results_held_ = 0;
+    own_turn_taken_ = true;
     return std::exchange(claude_own_turn_lines_, {});
 }
 
@@ -2015,6 +2033,7 @@ void HarnessAdapter::quell_own_turn() {
 void HarnessAdapter::drop_taken_own_turn(bool running) {
     claude_own_ends_ = 0;
     claude_own_turn_quelled_ = running;
+    own_turn_taken_ = false;
 }
 
 void HarnessAdapter::own_turn_ends_open_turn() {
@@ -2400,7 +2419,7 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
         case Harness::Codex:
         case Harness::Muse: {
             std::vector<PastedImagePart> imgs;
-            const std::string body = collect_prompt_with_images(prompt, image_scope_.cwd, true, imgs);
+            const std::string body = with_codex_results(collect_prompt_with_images(prompt, image_scope_.cwd, true, imgs));
             JsonValue::Array parts;
             JsonValue::Object item;
             item["type"] = "text";
@@ -2553,20 +2572,30 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
         case Harness::Grok: {
             JsonValue::Object p;
             p["sessionId"] = std::string(vendor_sid);
-            return build_jsonrpc_req(req_id, "session/cancel", JsonValue(std::move(p)));
+            // ACP's cancel is a notification, with no id (v1 driver.py:2061-2063, backends.py:2649).
+            JsonValue::Object note;
+            note["jsonrpc"] = "2.0";
+            note["method"] = "session/cancel";
+            note["params"] = JsonValue(std::move(p));
+            return JsonValue(std::move(note)).dump();
         }
         case Harness::Codex:
         case Harness::Muse: {
             JsonValue::Object p;
             p[harness_ == Harness::Codex ? "threadId" : "sessionId"] = std::string(vendor_sid);
-            if (harness_ == Harness::Codex && turn == reply_turn_ && !codex_turn_id_.empty())
+            if (harness_ == Harness::Codex && turn != 0 && turn == reply_turn_ && !codex_turn_id_.empty())
                 p["turnId"] = codex_turn_id_;
+            else if (harness_ == Harness::Codex && turn == 0 && own_turn_running())
+                p["turnId"] = own_turn_id_;
             if (harness_ == Harness::Muse) {
-                // v1 backends.py:3022-3026: an id of its own, and the turn it stops.
+                // v1 backends.py:2996-3000 and 3022-3026: an id of its own, and the turn it stops.
                 p["commandId"] = new_muse_command_id(muse_clock_ms_);
-                const std::string& runs = !muse_reply_turn_id_.empty() ? muse_reply_turn_id_ : muse_turn_id_;
+                const std::string& runs = own_turn_running()              ? own_turn_id_
+                                          : !muse_reply_turn_id_.empty() ? muse_reply_turn_id_
+                                                                         : muse_turn_id_;
                 if (!runs.empty()) p["turnId"] = runs;
             }
+            stop_calls_.insert(req_id);
             return build_jsonrpc_req(req_id, "turn/interrupt", JsonValue(std::move(p)));
         }
         case Harness::Mock:
@@ -2700,6 +2729,11 @@ bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t no
 void HarnessAdapter::muse_stuck_sent() {
     muse_spawns_.stuck_sent();
     muse_stuck_req_ = muse_last_steer_req_;
+    // Nexus's own line, no message of anybody's: never given back, and the turn's end does not wait for it.
+    if (const auto call = steer_calls_.find(muse_last_steer_req_); call != steer_calls_.end()) {
+        steer_texts_.erase(call->second);
+        steer_calls_.erase(call);
+    }
     muse_stuck_tried_ = true;
 }
 
@@ -2726,7 +2760,24 @@ void HarnessAdapter::tick_agent_requests(std::uint64_t now_ms) {
     keep_agent_answer(ans);
 }
 
+bool HarnessAdapter::acp_prompt_usage(const JsonValue& usage, proto::Usage& out) {
+    if (!parse_acp_usage_fields(usage, out)) return false;
+    uncache_input(out);
+    return true;
+}
+
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
+                                        std::vector<proto::DriverMessage>& events_out,
+                                        std::uint64_t now_ms) {
+    Status read = read_vendor_line(line, active_turn, events_out, now_ms);
+    if (read.is_ok()) {
+        settle_turn_end(active_turn, events_out, now_ms);
+        if (harness_ == Harness::Grok) grok_wake_after_turn(active_turn, events_out);
+    }
+    return read;
+}
+
+Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
                                         std::uint64_t now_ms) {
     events_out.clear();
@@ -2763,6 +2814,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     // A request the harness waits on is answered at once and is no event of the turn (swap row 2.4).
     if (answer_agent_request(doc, now_ms)) return Status::ok();
     if (take_codex_goal_answer(doc, events_out)) return Status::ok();
+    if (take_call_answer(doc)) return Status::ok();
 
     if ((harness_ == Harness::Claude || harness_ == Harness::Codex) && active_turn != reply_turn_) {
         reply_turn_ = active_turn;
@@ -3342,6 +3394,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* result = doc.get("result");
     const JsonValue* error_obj = doc.get("error");
 
+    claude_fed_ms_ = now_ms;
     // Row 2.3: the session-open's answer binds the session id; until it comes, an ACP load's notifications are its
     // replay of the conversation and are dropped, all but Grok's model list (v1 backends.py capture_replay, 2197-2202).
     bool open_answered = false;
@@ -3367,6 +3420,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     } else if (open_req_id_ != 0 && !open_loaded_id_.empty() && !doc.get("id") && is_load_replay(harness_, method)) {
         // Only notifications are replay. A request (id and method) is the agent waiting on an answer, during a load
         // as at any time (v1 driver.py Rpc.read 393-414); answer_agent_request above answers it.
+        return Status::ok();
+    }
+
+    if (harness_ == Harness::Grok && params && params->is_object() && !method.empty() &&
+        grok_own_line(line, method, *params, active_turn, events_out)) {
         return Status::ok();
     }
 
@@ -3498,6 +3556,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         return Status::ok();
     }
 
+    take_turn_start_answer(doc, active_turn);
     if (result && result->is_object()) {
         if (const auto id = doc.get_u64("id")) {
             if (auto it = login_requests_.find(*id); it != login_requests_.end()) {
@@ -3706,35 +3765,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         return Status::ok();
     }
 
-    if (harness_ == Harness::Codex && params && !vendor_sid_.empty()) {
-        const auto thread = params->get_str("threadId").value_or("");
-        if (active_children_.count(thread) && (method == "turn/completed" || method == "thread/closed")) {
-            record_child_end(thread);
-            events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
-            return Status::ok();
-        }
-        if (thread == vendor_sid_ && method == "item/completed") {
-            const auto* item = params->get("item");
-            if (item && item->get_str("type") == "subAgentActivity") {
-                const auto id = item->get_str("agentThreadId").value_or("");
-                const auto kind = item->get_str("kind").value_or("");
-                if (id.empty() || id == vendor_sid_) return Status::ok();
-                if ((kind == "started" || kind == "interacted") && active_turn != 0) {
-                    const auto turn = params->get_str("turnId").value_or("");
-                    if (!turn.empty() && (turn == codex_last_closed_id_ ||
-                        (!codex_turn_id_.empty() && turn != codex_turn_id_))) return Status::ok();
-                    const bool added = active_children_.count(id) == 0;
-                    record_child_start(id, item->get_str("agentPath").value_or(""),
-                                       item->get_str("model").value_or(""),
-                                       item->get_str("reasoningEffort").value_or(""));
-                    if (added) events_out.push_back(make_child_agents_msg());
-                } else if ((kind == "completed" || kind == "interrupted") && record_child_end(id)) {
-                    events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
-                }
-                return Status::ok();
-            }
-        }
-    }
+    if (params && take_own_turn_line(method, *params, line, active_turn, events_out)) return Status::ok();
+    if (params && take_codex_agent_line(method, *params, active_turn, events_out)) return Status::ok();
 
     if (harness_ == Harness::Codex && params &&
         (method == "turn/started" || method == "turn/completed" ||
@@ -3793,7 +3825,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     if (method == "session/update" && params) {
-        if (harness_ == Harness::Antigravity && !vendor_sid_.empty()) {
+        // A Grok sub-agent's session speaks on the same pipe: its words are never the AI's (v1 acp_update, 2587-2593).
+        if ((harness_ == Harness::Antigravity || harness_ == Harness::Grok) && !vendor_sid_.empty()) {
             if (const auto msg_sid = params->get_str("sessionId");
                 msg_sid && !msg_sid->empty() && *msg_sid != vendor_sid_) {
                 return Status::ok();
@@ -4188,7 +4221,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         const JsonValue* u = params->get("update");
         const std::string su = (u && u->is_object()) ? u->get_str("sessionUpdate").value_or("")
                                                      : params->get_str("sessionUpdate").value_or("");
-        if (su == "response_completed" || su == "turn_completed" || su == "tool_call_delta_chunk") {
+        const auto said_by = params->get_str("sessionId");
+        const bool of_child = said_by && !said_by->empty() && !vendor_sid_.empty() && *said_by != vendor_sid_;
+        if (!of_child && (su == "response_completed" || su == "turn_completed" || su == "tool_call_delta_chunk")) {
             (void)seal_text_block(active_turn, events_out);
             if (su == "response_completed") {
                 const JsonValue* usage_obj = (u && u->is_object()) ? u->get("usage") : params->get("usage");
@@ -4224,6 +4259,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                    u->get_str("model").value_or(""),
                                    grok_worker_effort(u->get_str("subagent_type").value_or("")));
             } else {
+                if (parent == vendor_sid_) note_grok_finished(*u, id, active_turn == 0);
                 // A parent can finish before its child. Keep only the active child's binding.
                 const auto binding = grok_child_parents_.find(id);
                 if (binding == grok_child_parents_.end() || binding->second != parent) return Status::ok();
@@ -4266,8 +4302,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 // v1 backends.py muse_turn 2962-2965: a completed agentMessage of this turn (the id its turn/start
                 // answer gave) in this session (2935) is one reply block, Turn.block (driver.py:1569-1571). An
                 // older turn's or a replayed one's never is; one seen before the answer is kept until the answer says
-                // whose it is. item/delta is not reply text in v1, so it is not here. Not here yet: the turn Muse
-                // starts by itself to give a sub-agent's results, which v1 adopts.
+                // whose it is. item/delta is not reply text in v1, so it is not here. The turn Muse begins by itself
+                // to give a sub-agent's results is named by its own turn/started (take_own_turn_line).
                 const auto session = params->get_str("sessionId");
                 const auto text = item->get_str("text");
                 const bool ours = active_turn != 0 && session && (vendor_sid_.empty() || *session == vendor_sid_) &&
@@ -4315,10 +4351,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         if (changed || shown) events_out.push_back(make_child_agents_msg());
                     } else {
                         (void)muse_spawns_.child_gone(key);
-                        if (record_child_end(key)) {
-                            events_out.push_back(
-                                make_child_agents_msg(live_children() == 0 && active_turn == 0));
-                        }
+                        note_muse_result(active_turn, *item);
+                        // No wake: Muse begins a turn itself to give the AI the results (take_own_turn_line).
+                        if (record_child_end(key)) events_out.push_back(make_child_agents_msg());
                     }
                 }
             } else if (muse_spawns_.call_seen(method, *item)) {
