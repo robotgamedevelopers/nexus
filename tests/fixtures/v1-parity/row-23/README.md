@@ -8,13 +8,16 @@ v1 sources (main, 01058c7a): 23925d62 (friend notes, hub), fa11243a (FriendPush.
 4415e1e6 (docs, tools.json), 36629dbc (the notify carry); roadmap #1340, #1342. All data here is synthetic: invented AI
 names (ada, bo, cy), an invented account (a@example.com), no time but relative offsets.
 
-Each case below is v1's behaviour as written in main 01058c7a (`git show 01058c7a:<path>`), with the line it comes from.
+Each case below is v1's behaviour at release v1.0.80 (`6f6b54693`, `git show v1.0.80:<path>`). The lines cited are
+main 01058c7a's (v1.0.73), where the cases were first written; every cited text is the same at v1.0.80, except that
+v1.0.80 added the kind `stalled` (86902f63b), so `kinds.txt` and every kind list in `notify.tsv` end with it
+(`v1.0.80:src/sync/friend_notes.cpp:12-14`, `v1.0.80:src/sync/hub.cpp:1052-1055` refusal and `:1071-1077` reply).
 
 ## Files
 
 | file | what | v1 source |
 |---|---|---|
-| `kinds.txt` | the 18 notify kinds, in v1's order (the order `notify` lists them and the refusal names them) | `src/sync/friend_notes.cpp:12-14` (`kNames`), `src/sync/friend_notes.h:85-88` (`NoteKind`), tools.json notify text (4415e1e6) |
+| `kinds.txt` | the 19 notify kinds, in v1's order (the order `notify` lists them and the refusal names them) | `src/sync/friend_notes.cpp:12-14` (`kNames`), `src/sync/friend_notes.h:85-88` (`NoteKind`), tools.json notify text (4415e1e6) |
 | `removed-kinds.txt` | names that are no kind any more: `human` | 23925d62 removes `Human`; `tests/store/durable_test.cpp:1585-1587` (`!kindNamed("human")`) |
 | `changes.tsv` | X01-X15: one friend `ada` read twice (before, after); the events v1 tells, as `kind: line` | `src/sync/friend_notes.cpp:187-245` (`FriendNotes::changes`); asserted in `tests/store/durable_test.cpp:1258-1340` |
 | `observe.tsv` | O01-O06: what a recipient (bo, cy) holds after `observe`, given its kinds off and whether it relies on ada | `src/sync/friend_notes.cpp:300-345` (`observe`, `reliedHardOffline` at 313: session-broke, off-duty, blocked break through a mute for a relied-on friend); `tests/store/durable_test.cpp:1430-1500` |
