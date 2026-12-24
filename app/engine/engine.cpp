@@ -5324,8 +5324,8 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
             usable = moved.ok();
             if (!usable) std::fprintf(stderr, "nexus window: composer checkpoint: not set aside: %s\n", moved.what.c_str());
             window_notices_.push_back(usable
-                ? std::pair{std::string("unsent_set_aside_text"), "[" + jl::json_escape(now_at) + "]"}
-                : std::pair{std::string("unsent_unreadable_text"), "[" + jl::json_escape(checkpoint->path()) + "]"});
+                ? std::pair{std::string("unsent_set_aside_text"), "[" + starlark::detail::json_escape(now_at) + "]"}
+                : std::pair{std::string("unsent_unreadable_text"), "[" + starlark::detail::json_escape(checkpoint->path()) + "]"});
         }
         if (!await_handover) {
             shell_.restore_composer_drafts(std::move(saved.drafts));
@@ -5894,8 +5894,8 @@ void UnifiedWindowEngine::say_window_notices() {
     // Said once for as long as it lasts: when it holds a command up, or did not pass by itself.
     if (failing && !said_not_kept_ && (commands_unkept_ || times > 1)) {
         said_not_kept_ = true;
-        window_notices_.emplace_back("unsent_not_kept_text", "[" + jl::json_escape(composer_checkpoint_->path()) + "," +
-                                                                 jl::json_escape(why) + "]");
+        window_notices_.emplace_back("unsent_not_kept_text", "[" + starlark::detail::json_escape(composer_checkpoint_->path()) + "," +
+                                                                 starlark::detail::json_escape(why) + "]");
     } else if (composer_checkpoint_ && composer_checkpoint_->saved()) {
         said_not_kept_ = false;
     }
