@@ -120,6 +120,12 @@ Handover ==
     /\ lost' = TRUE
     /\ UNCHANGED <<wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, told, untold, restarting>>
 
+\* /clear: a new conversation, which has been told nothing yet. The driver ends; the next prompt starts one.
+Clear ==
+    /\ alive' = FALSE /\ turn' = FALSE /\ down' = FALSE /\ wait' = "none" /\ restarting' = FALSE /\ told' = FALSE
+    /\ dropped' = dropped + q /\ q' = 0
+    /\ UNCHANGED <<stopped, given, sent, spawns, oks, stopEnded, lost, untold>>
+
 \* The server ends and starts again, and polls the session once. The wait is not stored and the queue is: what is
 \* queued asks its start again. A driver that ran is gone, as in DriverEnds. Fault "reopen-forgets": nothing asks.
 Reopen ==
@@ -128,7 +134,7 @@ Reopen ==
     /\ wait' = IF q > 0 /\ ~stopped /\ ~down' /\ Fault # "reopen-forgets" THEN "wanted" ELSE "none"
     /\ UNCHANGED <<stopped, q, given, sent, dropped, spawns, oks, stopEnded, ride>>
 
-Next == Submit \/ Take \/ LandOk \/ LandRefused \/ Stop \/ TurnEnds \/ DriverEnds \/ Start \/ Restart \/ Handover \/ Reopen
+Next == Submit \/ Take \/ LandOk \/ LandRefused \/ Stop \/ TurnEnds \/ DriverEnds \/ Start \/ Restart \/ Handover \/ Clear \/ Reopen
 
 Spec == Init /\ [][Next]_vars
 

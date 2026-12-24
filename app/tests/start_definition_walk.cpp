@@ -130,16 +130,18 @@ int main(int argc, char** argv) {
             emit("take");
             continue;
         }
-        switch (rnd.below(17)) {
+        switch (rnd.below(23)) {
             case 0:
             case 1:
             case 2:
+            case 3:
                 if (!mgr->submit_prompt("s1", "p" + std::to_string(now), nullptr, false, now).is_ok()) return 1;
                 jobs.on_ai_resumed(cfg.ai_name);
                 emit("submit");
                 break;
-            case 3:
             case 4:
+            case 5:
+            case 6:
                 if (w != Wait::Wanted) break;
                 if (mgr->take_wanted_definitions() != std::vector<std::string>{"s1"}) return 1;
                 {
@@ -156,8 +158,10 @@ int main(int argc, char** argv) {
                 }
                 emit("take");
                 break;
-            case 5:
-            case 6:
+            case 7:
+            case 8:
+            case 9:
+                if (w != Wait::Loading && rnd.below(4) != 0) break;  // mostly the answer somebody waits on
                 if (w == Wait::Loading && !answered()) {
                     (void)mgr->definition_landed("s1", drv::Status::refused("ended"), {}, now);
                 } else if (!mgr->definition_landed("s1", drv::Status::ok(), good, now).is_ok()) {
@@ -169,17 +173,18 @@ int main(int argc, char** argv) {
                 }
                 emit("ok");
                 break;
-            case 7:
+            case 10:
                 (void)mgr->definition_landed("s1", drv::Status::refused("made up"), {}, now);
                 emit("refused");
                 break;
-            case 8:
+            case 11:
                 if (!mgr->blank_slate("s1").is_ok()) return 1;
                 jobs.on_ai_stopped(cfg.ai_name);
                 emit("stop");
                 break;
-            case 9:
-            case 10:
+            case 12:
+            case 13:
+            case 14:
                 if (snap().open_turn == 0) break;
                 host.enqueue_stdout_all("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(prompt_id) +
                                         ",\"result\":{\"stopReason\":\"end_turn\"}}");
@@ -187,26 +192,33 @@ int main(int argc, char** argv) {
                 restarting = false;
                 emit("turn");
                 break;
-            case 11:
-            case 12:
+            case 15:
                 if (snap().open_turn != 0) restarting = true;
                 if (!mgr->restart_driver("s1", true, now).is_ok()) return 1;
                 jobs.on_ai_stopped(cfg.ai_name);  // after the start, as the engine's loop does it
                 emit("restart");
                 break;
-            case 13:
+            case 16:
                 if (!open() || !mgr->poll_session("s1", 0, now).is_ok()) return 1;
                 restarting = false;
                 emit("reopen");
                 break;
-            case 14:
-            case 15: {
+            case 17:
+            case 18:
+            case 19:
+            case 20: {
                 if (!snap().driver_alive || snap().open_turn != 0) break;
                 std::map<std::string, drv::HandoverProcessState> live;
                 if (!mgr->detach_session_for_handover("s1", live["s1"]).is_ok() || !open(live)) return 1;
                 emit("handover");
                 break;
             }
+            case 21:
+                if (!mgr->clear_session_context("s1").is_ok()) return 1;
+                told = false;
+                restarting = false;
+                emit("clear");
+                break;
             default:
                 if (restarting) break;
                 if (snap().driver_alive) {

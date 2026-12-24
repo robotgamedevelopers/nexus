@@ -1369,7 +1369,7 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NoneStranded NODEADLOCK)
             foreach(start_seed 1 2 3)
                 engine_tlc(app_engine_tlc_committed_start_trace_${start_seed} StartDefinitionTrace StartDefinitionTrace.cfg pass
-                           WALK app_start_definition_walk DATA StartDefinitionTraceData SEED ${start_seed} STEPS 120)
+                           WALK app_start_definition_walk DATA StartDefinitionTraceData SEED ${start_seed} STEPS 300)
             endforeach()
             engine_tlc(app_engine_tlc_committed_start_trace_bad StartDefinitionTrace StartDefinitionTrace.cfg
                        invariant PROPERTY Matches

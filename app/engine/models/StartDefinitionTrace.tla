@@ -18,6 +18,7 @@ Step(e) ==
       [] e.op = "restart" -> Restart
       [] e.op = "reopen"  -> Reopen
       [] e.op = "handover" -> Handover
+      [] e.op = "clear"   -> Clear
       [] OTHER            -> FALSE
 
 TraceInit == Init /\ cursor = 1
