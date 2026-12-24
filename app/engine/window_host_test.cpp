@@ -15,6 +15,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -96,6 +97,8 @@ public:
 
 const char* const kGame = R"STAR(
 def frame(state, layer = {}):
+    if layer.get("late"):
+        fail("wall-clock deadline exceeded (500 ms)")
     if layer.get("unresolved"):
         fail("the settings layer does not resolve")
     if layer.get("refused"):
@@ -109,6 +112,8 @@ def frame(state, layer = {}):
     return {"theme": {}, "view": {"kind": kind, "key": "EDIT " + title + " " + state["tabs"]["selected"]}}
 
 def event(state, event, layer = {}):
+    if event["kind"] == "late":
+        fail("wall-clock deadline exceeded (500 ms)")
     if event["kind"] == "broken":
         fail("the event cannot be answered")
     if event["kind"] == "pick":
@@ -347,6 +352,55 @@ void bad_settings() {
     }
 }
 
+// A call the scripting host ended for time: the last good window stays, with no line, and the game is asked again on the
+// next frame, without anything having changed. Three in a row are a script that is too slow, said once and not asked for
+// ever.
+void late_calls() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    rig.tab(2, "bo");
+    (void)rig.shell.select_tab(1, 0.0);
+    check(rig.paint(), "a good window");
+    const auto calls = [&, before = rig.host.frame_calls()]() mutable {
+        return rig.host.frame_calls() - std::exchange(before, rig.host.frame_calls());
+    };
+    const auto lined = [&] { return has(rig.painter->shown, " | "); };
+    for (int round = 0; round < 2; ++round) {
+        rig.layer = R"({"late":true})";
+        check(rig.paint() && calls() == 1 && has(rig.painter->shown, "EDIT ada") && !lined(), "late once: as it was, no line");
+        check(rig.paint() && calls() == 1 && !lined(), "asked again on the next frame, late again: no line yet");
+        rig.layer = "{}";
+        (void)rig.shell.select_tab(round == 0 ? 2 : 1, 0.0);
+        check(rig.paint() && calls() == 1 && has(rig.painter->shown, round == 0 ? "EDIT ada 2" : "EDIT ada 1") && !lined(),
+              "in time: the window as it is now");
+        check(rig.paint() && calls() == 0, "and then nothing is asked");
+    }
+    rig.layer = R"({"late":true})";
+    check(rig.paint() && rig.paint() && !lined() && rig.paint() && lined() && calls() == 3,
+          "three in a row are a script that is too slow, and it is said: " + rig.painter->shown);
+    for (int tick = 0; tick < 10; ++tick) (void)rig.paint();
+    check(calls() == 0 && lined(), "and not asked again until something changes");
+
+    rig.layer = "{}";
+    check(rig.paint() && !lined(), "a good one again");
+    rig.painter->takes = true;
+    rig.painter->says = {R"({"kind":"late"})"};
+    const auto events = rig.host.event_calls();
+    check(rig.press() && rig.host.event_calls() == events + 2, "an event refused for time is asked once more, at once");
+
+    // Before any good window there is nothing to keep: the hand-drawn picture stays, and the game is asked again.
+    Rig fresh;
+    fresh.write(kGame);
+    fresh.compile();
+    fresh.tab(1, "ada");
+    fresh.layer = R"({"late":true})";
+    check(!fresh.paint(), "late from the start: not drawn");
+    fresh.layer = "{}";
+    check(fresh.paint(), "then in time");
+}
+
 void locked() {
     Rig rig;
     rig.write(kGame);
@@ -440,6 +494,7 @@ int main() {
     still_window();
     failures_keep_the_window();
     bad_settings();
+    late_calls();
     events_and_actions();
     locked();
     actions();

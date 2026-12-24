@@ -52,6 +52,7 @@ std::string script(int live) {
     const std::string n = std::to_string(live);
     // A layer nothing draws with fails the call, or has its tree refused, by the script.
     return "def frame(state, layer = {}):\n"
+           "    if layer.get(\"late\"):\n        fail(\"wall-clock deadline exceeded (500 ms)\")\n"
            "    if layer.get(\"bad\"):\n" +
            std::string(live == 2 ? "        fail(\"no such setting\")\n"
                                  : "        return {\"theme\": {}, \"view\": {\"key\": \"refused\"}}\n") +
@@ -109,7 +110,7 @@ int main(int argc, char** argv) {
         std::uint64_t calls = 0;
         bool drawn = false;
         // Every other step on average paints, so that a change is met both alone and with others.
-        switch (rng() % 18u) {
+        switch (rng() % 22u) {
         case 0: op = "lock"; shell.client_lock() = window::ClientLock(60.0, true); break;
         case 1:
         case 2: op = "unlock"; shell.client_lock() = window::ClientLock(600.0, false); break;
@@ -120,6 +121,7 @@ int main(int argc, char** argv) {
         case 7: op = "break"; if (write("def broken(:\n")) return 4; break;
         case 8: op = "setting_good"; layer = "{}"; break;
         case 9: op = "setting_bad"; layer = "{\"bad\":true}"; break;
+        case 10: op = "setting_late"; layer = "{\"late\":true}"; break;
         default: {
             op = "paint";
             engine::WindowHost::Context context{shell, game};

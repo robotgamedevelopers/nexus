@@ -1006,6 +1006,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY LockedNamesNothing NODEADLOCK)
             engine_tlc(app_engine_tlc_window_host_silent EngineWindowHost witnesses/WEngineWindowHostSilent.cfg
                        invariant PROPERTY SaysWhenItIsOld NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_host_late EngineWindowHost witnesses/WEngineWindowHostAsksForEver.cfg
+                       invariant PROPERTY SaysWhenItIsOld NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)

@@ -9,6 +9,9 @@
 //   (window.star with_error); with a layer that does not resolve, or that gives what the engine refuses, the window is
 //   drawn with the last layer that did, or with v1's own settings before there was one.
 //
+//   A call refused for time (the script's EvalLimits) is not a broken script: the last good window stays, with no line,
+//   and the game is asked again on the next frame. The third such refusal in a row is said as any other failure is.
+//
 //   event(state, event, layer) gives a list of actions (app/engine/window_actions.h). It is called for what an element
 //   says happened (a tab chosen, a link pressed) and for a key press that no element took.
 //
@@ -79,6 +82,9 @@ private:
     // The game's frame for the state, over `layer`, given to the painter; false with why, from either.
     bool draw_with(const Context& context, const std::string& layer, Good& out, std::string& why);
     bool refresh(const Context& context, std::string& error);
+    // A call of the game that was refused because its time ran out. Twice running that says nothing of the script, and the
+    // window stays as it is and asks again; the third time in a row it is a script that is too slow.
+    bool late(bool ok, const std::string& why);
     // Says a failure on stderr, once for as long as it lasts, not on each change of the state meanwhile.
     void say(const char* what, const std::string& why);
     bool call(const Context& context, const char* fn, const std::string& args, std::string& out) const;
@@ -104,6 +110,7 @@ private:
     bool painted_ = false;      // the last frame drawn is the window's, not the hand-drawn picture alone
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
+    int late_ = 0;              // calls of frame refused for time, in a row
     std::string said_;          // what say() last said, empty once it is over
     std::vector<std::uint8_t> frame_;
     std::uint64_t frame_calls_ = 0;

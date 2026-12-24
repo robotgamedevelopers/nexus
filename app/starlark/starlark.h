@@ -21,11 +21,6 @@ struct ModuleSource {
     std::string source;
 };
 
-// No limit of wall time: an evaluation is bounded by its steps, ticks, heap and call stack alone. For the scripts that draw
-// a person's window, as v1.0.80 bounds its rules (policy/native/src/lib.rs: ticks and heap): how long a call takes is how
-// busy the machine is, and says nothing of whether the script is good.
-inline constexpr uint64_t kNoDeadline = UINT64_MAX;
-
 struct EvalLimits {
     uint64_t max_steps = 100000;
     uint64_t max_ticks = 0;

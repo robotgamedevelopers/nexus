@@ -15,6 +15,7 @@ Do(r) ==
       [] r.op = "break"   -> BreakScript
       [] r.op = "setting_good" -> SetSetting("good")
       [] r.op = "setting_bad"  -> SetSetting("bad")
+      [] r.op = "setting_late" -> SetSetting("late")
       [] r.op = "paint"   -> Paint
       [] OTHER            -> FALSE
 

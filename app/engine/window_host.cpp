@@ -8,6 +8,7 @@
 #include "app/engine/window_state.h"
 #include "app/starlark/json_lite.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <utility>
 
@@ -70,6 +71,24 @@ bool WindowHost::draw_with(const Context& c, const std::string& layer, Good& out
     return read_frame(json, out.theme, out.view, why) && painter_->show(out.theme, out.view, why);
 }
 
+namespace {
+
+// The scripting host's words for an evaluation it ended for time (app/starlark/rust/src/lib.rs EvalLimiter).
+bool out_of_time(const std::string& error) { return error.find("deadline exceeded") != std::string::npos; }
+
+constexpr int kLateInARow = 3;
+
+}  // namespace
+
+bool WindowHost::late(bool ok, const std::string& why) {
+    if (ok || !out_of_time(why)) {
+        late_ = 0;
+        return false;
+    }
+    late_ = std::min(late_ + 1, kLateInARow);
+    return late_ < kLateInARow;
+}
+
 void WindowHost::say(const char* what, const std::string& why) {
     std::string line = std::string(what) + ": " + why;
     if (line == said_) return;
@@ -84,7 +103,8 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
     std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_});
     const std::string* const given = c.layer_json;
-    if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
+    const bool ask_again = late_ > 0 && late_ < kLateInARow;
+    if (called_ && !ask_again && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
         c.script_error == script_error_ && event_error_ == drawn_event_error_ && state == state_) {
         error = failure_;
         return drawable_;
@@ -105,7 +125,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     Good made;
     std::string failure;
     bool ok = draw_with(c, layer_, made, failure);
-    if (!ok) {
+    if (!ok && !out_of_time(failure)) {
         // The layer does not resolve, or gives the window what the engine refuses (a text size out of its range): the
         // last one that drew, and v1's own settings before there is one.
         const std::string last = good_.layer.empty() ? "{}" : good_.layer;
@@ -113,10 +133,18 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         if (last != layer_ && draw_with(c, last, made, again)) {
             ok = true;
             say("the settings layer is not drawn, the last good one is", failure);
+        } else if (out_of_time(again)) {
+            failure = again;
         }
     }
     if (ok && c.script_error.empty() && event_error_.empty() && failure.empty()) said_.clear();
     const bool covered = hand_drawn_covers(c.shell);
+    if (late(ok, failure) && !covered && !good_.view.empty()) {
+        std::string why;
+        drawable_ = painter_->show(good_.theme, good_.view, why);
+        failure_.clear();
+        return drawable_;
+    }
     if (ok) {
         failure = !c.script_error.empty() ? c.script_error : event_error_;
         // The tree of a covered window is never the one a failing script falls back to, nor has it room for the line.
@@ -148,13 +176,16 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
 }
 
 bool WindowHost::ask(const Context& c, const std::string& event, std::string& actions) {
+    const std::string args = "[" + state_ + "," + event + "," + (good_.layer.empty() ? "{}" : good_.layer) + "]";
     ++event_calls_;
-    if (call(c, "event", "[" + state_ + "," + event + "," + (good_.layer.empty() ? "{}" : good_.layer) + "]", actions)) {
-        event_error_.clear();
-        return true;
+    bool ok = call(c, "event", args, actions);
+    if (!ok && out_of_time(actions)) {
+        // What the person did is not dropped for a call that ran out of time: it is asked once more, at once.
+        ++event_calls_;
+        ok = call(c, "event", args, actions);
     }
-    event_error_ = actions;
-    return false;
+    event_error_ = ok ? std::string() : actions;
+    return ok;
 }
 
 void WindowHost::act(const Context& c, const std::string& actions) {
