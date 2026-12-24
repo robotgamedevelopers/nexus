@@ -926,8 +926,10 @@ private:
         std::string text;
         std::optional<std::size_t> position;    // where it was typed, for the prompt's history
         std::optional<DraftUpload> upload;      // a goal's own files
+        std::uint64_t pressed = 0;              // which press of the window's: they go in that order, over all sessions
     };
     std::map<std::uint64_t, std::deque<AfterUpload>> after_uploads_;
+    std::uint64_t after_upload_presses_ = 0;
     std::uint64_t next_attachment_number_ = 0;
     // attachment_send.cpp
     bool begin_draft_send_with_images(std::uint64_t session_id, bool interrupt);

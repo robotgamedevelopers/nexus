@@ -453,7 +453,7 @@ void ReplyImageCache::deliver_unreachable(const std::string& key, std::string re
     ++it->second.tries;
     if (it->second.tries >= kMaxTries) {
         it->second.state = ReplyImageState::Refused;
-        it->second.refusal_reason = reason.empty() ? std::string("unreachable") : std::move(reason);
+        it->second.refusal_reason = reason.empty() ? "unreachable " + std::to_string(kMaxTries) : std::move(reason);
     } else {
         it->second.state = ReplyImageState::Wanted;
         order_.push_back(key);
