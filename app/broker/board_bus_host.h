@@ -29,13 +29,16 @@ public:
 
     bool visible(const std::string& ai, std::vector<BoardNoteInfo>& out, std::string& why) override;
     bool is_ai(const std::string& name, std::string& canonical) override;
+    // After each tick of the bus, which drops the records of notes taken 30 days ago: the files a taker never had whole
+    // go with them. A few names removed; a cut between leaves them to the next start's sweep.
+    void drop_outdated();
+
     bool may_post(const std::string& ai, const std::string& to, const std::string& text, std::string& why) override;
     bool post(const std::string& ai, const std::string& to, const std::string& text,
               const std::vector<BoardFileInfo>& files, BoardFiles::Stage* stage, std::string& id,
               std::string& why) override;
     std::shared_ptr<BoardFiles> files() override { return files_; }
-    bool take(const std::string& ai, const std::string& note_id, std::vector<std::string>& outdated,
-              std::string& why) override;
+    bool take(const std::string& ai, const std::string& note_id, std::string& why) override;
     std::string own_temp(const CallerContext& caller) override { return own_temp_ ? own_temp_(caller) : std::string(); }
 
     static constexpr const char* kAttachmentKind = "bus.board_attachment";

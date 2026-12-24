@@ -305,10 +305,12 @@ struct Walk {
                 idle = idle && !notes[k].job;
                 some = some || state(k) == "taken";
             }
-            if (!idle || !some || aged_all_) return false;
+            if (!idle || !some) return false;
             clock.advance(bus::kTakenKeptMs + 1);
-            aged_all_ = true;
-            record("age", 0);
+            (void)b->tick();
+            if (rnd.below(3) == 0) return cut("purgecut", 0), true;
+            host->drop_outdated();
+            record("purge", 0);
             return true;
         }
         const std::string s = state(n);
@@ -380,7 +382,6 @@ struct Walk {
         }
         if (s == "open") {
             begin_copy("board take", n);
-            aged_all_ = false;
             record("take", n);
             return true;
         }
@@ -403,7 +404,6 @@ struct Walk {
     }
 
     std::array<bool, kNotes + 1> secret_{};
-    bool aged_all_ = false;
 };
 
 }  // namespace

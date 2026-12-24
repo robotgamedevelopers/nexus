@@ -3,6 +3,8 @@
 #include "common/stop_rule.h"
 
 #include <algorithm>
+#include <utility>
+#include <iterator>
 #include <exception>
 #include <optional>
 #include <random>
@@ -2395,6 +2397,7 @@ std::string BusEngine::scheduled(std::string_view ai_name, std::uint64_t caller_
 std::size_t BusEngine::tick() {
     const std::uint64_t now_ms = clock_.now_ms();
     std::size_t fired_count = 0;
+    std::vector<BoardNote> dropped;
 
     struct ScrubbedWake {
         std::string subject;
@@ -2430,7 +2433,7 @@ std::size_t BusEngine::tick() {
             // Count only the committed attempt when a conflict retries this mutation.
             fired_count = 0;
             if (st.read_only) return Status::Ok();
-            drop_old_taken_notes(st, now_ms);
+            dropped = drop_old_taken_notes(st, now_ms);
             prune_retired_bridges(st, now_ms);
             release_held_if_ready_locked(st, now_ms);
 
@@ -2561,6 +2564,7 @@ std::size_t BusEngine::tick() {
             return Status::Ok();
         });
         if (!mst.ok) return 0;
+        std::move(dropped.begin(), dropped.end(), std::back_inserter(dropped_notes_));
     }
 
     if (opts_.auto_dispatch) dispatch_all();
@@ -2642,6 +2646,11 @@ Status BusEngine::board_read(std::string_view ai_name, std::string_view note_id,
         formatted_out = active_redactor(formatted_out);
     }
     return st_res;
+}
+
+std::vector<BoardNote> BusEngine::dropped_notes() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return std::exchange(dropped_notes_, {});
 }
 
 BoardTakeReceipt BusEngine::board_take(std::string_view ai_name, std::string_view note_id) {

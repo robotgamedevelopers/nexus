@@ -9,7 +9,8 @@ Step(r) ==
     CASE r.op = "cut"        -> Cut
       [] r.op = "restart"    -> Restart
       [] r.op = "started"    -> Started
-      [] r.op = "age"        -> Age
+      [] r.op = "purge"      -> Purge(Taken)
+      [] r.op = "purgecut"   -> PurgeCut(Taken)
       [] r.op = "moveput"    -> MovePut(r.n)
       [] r.op = "movecut"    -> MovePutCut(r.n)
       [] r.op = "moveerase"  -> MoveErase(r.n)

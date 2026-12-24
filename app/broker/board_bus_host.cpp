@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <map>
 #include <set>
 
 #include "app/bus/addressing.h"
@@ -161,23 +160,14 @@ bool BusBoardHost::post(const std::string& ai, const std::string& to, const std:
     return true;
 }
 
-bool BusBoardHost::take(const std::string& ai, const std::string& note_id, std::vector<std::string>& outdated,
-                        std::string& why) {
-    // A take also drops the records of notes taken 30 days ago (take_board_note): their files, if a taker never had
-    // them all, go with them.
-    std::map<std::string, std::string> had;
-    bus::BusState st;
-    if (files_ != nullptr && bus_.snapshot_checked(st).ok)
-        for (const bus::BoardNote& n : st.board)
-            if (!n.taken_by.empty() && !n.files.empty()) had.emplace(n.id, place_of(n, n.files.front()));
+void BusBoardHost::drop_outdated() {
+    for (const bus::BoardNote& n : bus_.dropped_notes())
+        if (files_ != nullptr && !n.files.empty()) files_->drop(place_of(n, n.files.front()));
+}
+
+bool BusBoardHost::take(const std::string& ai, const std::string& note_id, std::string& why) {
     const bus::BoardTakeReceipt rc = bus_.board_take(ai, note_id);
-    if (rc.status.ok) {
-        if (!had.empty() && bus_.snapshot_checked(st).ok) {
-            for (const bus::BoardNote& n : st.board) had.erase(n.id);
-            for (const auto& gone : had) outdated.push_back(gone.second);
-        }
-        return true;
-    }
+    if (rc.status.ok) return true;
     if (!rc.already_taken_by.empty())
         why = note_id + " was already taken by " + rc.already_taken_by + " at " +
               board_utc_time(rc.already_taken_at_ms) + ".";

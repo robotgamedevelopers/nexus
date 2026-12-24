@@ -60,9 +60,7 @@ public:
     // Where the notes' files are; null when this board keeps none. A worker may hold it past the host's end.
     virtual std::shared_ptr<BoardFiles> files() = 0;
     // Takes a note off, in one step: of any number of takers exactly one gets true. A loser's why names the taker.
-    // `outdated`: a place of each note whose record went with it (taken 30 days ago), for BoardFiles::drop.
-    virtual bool take(const std::string& ai, const std::string& note_id, std::vector<std::string>& outdated,
-                      std::string& why) = 0;
+    virtual bool take(const std::string& ai, const std::string& note_id, std::string& why) = 0;
     // The caller's own temporary directory, as an attach source beside its work directory; empty when none.
     virtual std::string own_temp(const CallerContext& caller) = 0;
 };

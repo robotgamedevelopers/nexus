@@ -64,7 +64,8 @@ Status read_board_note(const BusState& state, std::string_view ai_name, std::str
                        BoardNote& out, std::string& formatted_out);
 BoardTakeReceipt take_board_note(BusState& state, std::string_view ai_name, std::string_view note_id,
                                  std::uint64_t now_ms);
-void drop_old_taken_notes(BusState& state, std::uint64_t now_ms);
+// The notes dropped.
+std::vector<BoardNote> drop_old_taken_notes(BusState& state, std::uint64_t now_ms);
 std::vector<BoardNote> list_visible_board_notes(const BusState& state, std::string_view ai_name, bool include_taken);
 std::string format_board_text(const BusState& state, std::string_view ai_name, bool include_taken);
 

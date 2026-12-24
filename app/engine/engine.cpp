@@ -3687,6 +3687,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     (void)announce_bus_set_aside();
     std::size_t progressed = pump_seat_endpoints();
     progressed += bus_->tick();
+    if (board_host_) board_host_->drop_outdated();
     progressed += bus_->dispatch_all();
     return progressed;
 }

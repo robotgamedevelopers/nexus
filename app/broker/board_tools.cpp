@@ -546,28 +546,21 @@ std::optional<BrokerInfraResult> begin_board(const CallerContext& caller, const 
     if (!note_for(*host, ai, id, n, why)) return board_no(caller, action, why);
     std::vector<CopyOut> plan;
     if (!n.files.empty() && !plan_copy_out(dir, caller, n, n.files, plan, why)) return board_no(caller, action, why);
-    std::vector<std::string> outdated;
-    if (!host->take(ai, id, outdated, why)) return board_no(caller, action, why);
-    if (plan.empty() && outdated.empty()) return board_ok(caller, action, "Took " + id + " off the board.");
+    if (!host->take(ai, id, why)) return board_no(caller, action, why);
+    if (plan.empty()) return board_ok(caller, action, "Took " + id + " off the board.");
     auto done = std::make_shared<FileWork>();
-    job.work = [store = host->files(), done, plan, outdated](const std::atomic<bool>& cancel) {
-        if (store != nullptr)
-            for (const std::string& place : outdated) store->drop(place);
-        if (copy_out(store.get(), plan, cancel, done->copied, done->why) && !plan.empty())
-            store->drop(plan.front().file.place);
+    job.work = [store = host->files(), done, plan](const std::atomic<bool>& cancel) {
+        if (copy_out(store.get(), plan, cancel, done->copied, done->why)) store->drop(plan.front().file.place);
     };
     const auto kept = [caller, action, id](const std::string& reason) {
         return board_ok(caller, action, "Took " + id + " off the board, but " + reason + " Its files are kept: board "
                                         "save " + id + " copies them into your work directory.");
     };
-    job.finish = [caller, action, id, done, kept, work = plan.empty() ? std::string() : plan.front().to.work]() {
+    job.finish = [caller, action, id, done, kept, work = plan.front().to.work]() {
         if (!done->why.empty()) return kept(done->why);
         return board_ok(caller, action, "Took " + id + " off the board" + copied_text(done->copied, work) + ".");
     };
-    job.not_run = [caller, action, id, kept, files = !plan.empty()](const std::string& reason) {
-        return files ? kept("its files were not copied (" + reason + ").") :
-                       board_ok(caller, action, "Took " + id + " off the board.");
-    };
+    job.not_run = [kept](const std::string& reason) { return kept("its files were not copied (" + reason + ")."); };
     return std::nullopt;
 }
 

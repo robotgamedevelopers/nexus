@@ -1256,6 +1256,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY TakenHasFiles NODEADLOCK)
             engine_tlc(app_engine_tlc_board_files_erase_first BoardFiles witnesses/WBoardFilesEraseFirst.cfg
                        invariant PROPERTY OpenHasFiles NODEADLOCK)
+            engine_tlc(app_engine_tlc_board_files_no_purge BoardFiles witnesses/WBoardFilesNoPurge.cfg
+                       invariant PROPERTY NoOrphan NODEADLOCK)
             engine_tlc(app_engine_tlc_board_files_no_sweep BoardFiles witnesses/WBoardFilesNoSweep.cfg
                        invariant PROPERTY NoOrphan NODEADLOCK)
             foreach(seed 1 2 3 7)

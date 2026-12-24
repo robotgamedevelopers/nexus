@@ -147,6 +147,8 @@ public:
     std::string board(std::string_view ai_name, bool all = false) const;
     Status board_read(std::string_view ai_name, std::string_view note_id,
                       BoardNote& note_out, std::string& formatted_out) const;
+    // The notes ticks have dropped since the last call (taken 30 days ago), once their records are gone.
+    std::vector<BoardNote> dropped_notes();
     BoardTakeReceipt board_take(std::string_view ai_name, std::string_view note_id);
 
     // Raw stored BusState for tests and migration (app/migration/handover.cpp) only — not an AI/user read surface.
@@ -204,6 +206,7 @@ private:
     BusOptions opts_;
 
     mutable std::mutex mu_;
+    std::vector<BoardNote> dropped_notes_;
     bool aside_owed_maybe_ = true;  // false only after a load found no owed notice and no commit wrote one since
     std::map<std::string, RuntimeAvailability> avail_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
