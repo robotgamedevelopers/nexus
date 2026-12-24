@@ -3317,7 +3317,6 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
                                    std::uint64_t now_ms) {
     if (route) {
         const auto& [op, args] = *route;
-        if (op == "info" && args.empty()) return drivers.submit_user_command(sid, "/info");
         if (op == "usage" && args.empty()) return drivers.submit_user_command(sid, "/usage");
         if ((op == "stop" || op == "restart") && args.empty()) {
             if (drivers.session(sid) == nullptr) return drivers::Status::not_found("unknown session: " + sid);
@@ -3744,7 +3743,9 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
                 : refusal
-                ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
+                ? drivers_->append_answer(row.session_id, *refusal)
+                : route && answers_command(route->op)
+                ? answer_command(row.session_id, route->op, now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
@@ -4747,6 +4748,7 @@ void UnifiedServerEngine::load_committed_definitions() {
         if (snap == nullptr) continue;
         auto def = cfg_.committed_definition_source(snap->config.ai_name);
         if (!def.has_value()) continue;
+        pronouns_[snap->config.ai_name] = def->pronouns;
         (void)committed_loader_->load(id, std::move(*def));
     }
 }

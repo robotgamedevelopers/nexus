@@ -341,6 +341,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/secret_service.h
         engine/secret_service.cpp
         engine/session_life.cpp
+        engine/server_commands.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/seat_endpoints.h

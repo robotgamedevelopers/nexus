@@ -29,8 +29,6 @@
 
 namespace nexus::app::drivers {
 
-namespace {
-
 std::string utc_of(std::uint64_t now_ms) {
     const std::time_t secs = static_cast<std::time_t>(now_ms / 1000);
     std::tm tm{};
@@ -44,9 +42,8 @@ std::string utc_of(std::uint64_t now_ms) {
     return std::string(buf, n);
 }
 
-} // namespace
-
 bool DriverSessionManager::session_is_live(const std::string& session_id) const {
+    if (const auto it = sessions_.find(session_id); it != sessions_.end() && it->second.snap.closed) return false;
     if (!live_session_) return true;
     return live_session_(session_id);
 }

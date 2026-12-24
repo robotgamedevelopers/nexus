@@ -1,5 +1,6 @@
 // A session on another account (v1.0.80 src/sync/hub.cpp Hub::set, src/server/supervisor.cpp setAccount, retire and
-// accountSwitched, src/server/drivers.cpp summaryOf), and a session set aside when it is closed or loaded (Hub::loadSession).
+// accountSwitched, src/server/drivers.cpp summaryOf), one set aside when it is closed or loaded (Hub::loadSession), and one
+// compacted (Hub::applyMessage, src/server/supervisor.cpp resetContext).
 // The model of the account is models/AppSessionAccount.tla, bound by tests/session_account_walk.cpp.
 //
 //   - A running turn is never cut for a change of account, and what it says of its account's credits is said of the
@@ -65,7 +66,8 @@ std::string summary_of(const SessionSnapshot& snap) {
     for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
         const std::string who = it->kind == Item::Kind::AiText   ? "You: "
                                 : it->kind == Item::Kind::Notice ? "nexus: "
-                                : it->peer                       ? "Message bus: "
+                                : it->kind == Item::Kind::Tool   ? "Tool activity: "
+                                : it->kind == Item::Kind::Bus || it->peer ? "Message bus: "
                                                                  : "The person: ";
         if (left <= who.size() + 1) break;
         parts.push_back(who + tail_of(summary_lines(it->text), left - who.size() - 1) + "\n");
@@ -168,6 +170,32 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     configure_adapter_context(rt);
     if (!snap.config.binary.empty()) updater_.use(std::string(harness_name(snap.config.harness)), snap.config.binary);
     log_line("nexus drivers[" + snap.config.session_id + "]: account: " + snap.config.account);
+    return persist_session(snap);
+}
+
+Status DriverSessionManager::compact_session(const std::string& session_id, std::uint64_t now_ms) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    auto& snap = rt.snap;
+    if (snap.open_turn != 0 || !snap.queue.empty() || !snap.pending_steers.empty() || rt.restart || rt.start_owed ||
+        rt.codex_boot_reaping) {
+        return Status::refused("session " + session_id + " is at work");
+    }
+    const bool agents = snap.child_count != 0;
+    const bool down = snap.driver_down;
+    stop_for_wall_change(rt);
+    snap.driver_down = down;    // a hold (credits, a sign-in) is no matter of the context
+    if (agents) snap.last_return_notice = "RETURNED: your driver was ended with its child agents: the person compacted this conversation.";
+    ++rt.driver_number;     // what is left of the old driver's output is not the next one's
+    rt.settings = {};
+    snap.vendor_session_id.clear();
+    snap.goal.clear();      // held by the harness's own conversation, which ends
+    // Compacted again before a turn, the whole conversation is still here to tell.
+    snap.summary_owed = summary_of(snap);
+    if (!snap.summary_owed.empty())
+        snap.summary_owed = "[nexus: The person compacted this conversation at " + utc_of(now_ms) + ".]\n\n" + snap.summary_owed;
+    log_line("nexus drivers[" + session_id + "]: compacted by the person's /compact");
     return persist_session(snap);
 }
 

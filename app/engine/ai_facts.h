@@ -54,6 +54,11 @@ public:
     // Whether the last check found the AI cannot run (its idle sessions then show down, as v1 Hub::refresh).
     [[nodiscard]] bool not_ready(const std::string& ai) const;
 
+    // What is known of an account's login: Unknown for one accounts.json does not name, Unconfirmed for a refused one
+    // nexus has no sign-in of (v1 policy MessageState::loginState).
+    enum class Login { Unknown, SignedIn, SignedOut, Unconfirmed };
+    [[nodiscard]] Login login(const std::string& account) const;
+
     // What the next check of the AI would look at.
     [[nodiscard]] AiSubject subject(const std::string& ai) const;
     [[nodiscard]] sync::AiInfoRecord record(const std::string& ai) const;

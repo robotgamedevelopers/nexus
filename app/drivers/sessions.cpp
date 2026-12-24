@@ -3535,6 +3535,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     const std::uint64_t reading = rt.driver_number;
     for (const auto& ln : lines) {
         if (rt.restart && !says_up) says_up = line_says_up(rt.snap.config.harness, ln);
+        // Whatever a driver answers its opening with says what it offers too.
+        if (rt.codex_boot != Runtime::CodexBoot::Ready && catalog_answered(rt, ln, now_ms)) continue;
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, ln, now_ms);
             if (!bs.is_ok()) return bs;
@@ -4225,6 +4227,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     const std::uint64_t turn_at_read = rt.snap.open_turn;
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
         if (rt.stopped_for_oversized_line) return Status::ok();
+        if (rt.codex_boot != Runtime::CodexBoot::Ready && catalog_answered(rt, line, now_ms)) return Status::ok();
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, line, now_ms);
             if (bs.is_ok() && rt.codex_boot == Runtime::CodexBoot::Ready)

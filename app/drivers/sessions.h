@@ -243,6 +243,9 @@ struct CorruptSessionRecord {
     std::uint64_t quarantined_at_ms = 0;
 };
 
+// "2026-12-24T16:00:00Z", as nexus tells an AI a time (restart.cpp).
+std::string utc_of(std::uint64_t now_ms);
+
 class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
@@ -479,6 +482,9 @@ public:
     // write; with none, they are listed too. Done again, it changes nothing.
     Status set_aside_session(const std::string& session_id, std::string_view unsent_heading,
                              const std::string& carry_to = {});
+    // The person's /compact: a fresh harness session at the next turn, told so and the conversation's newest entries
+    // before its prompt. Nothing is written into the conversation. Refused with a turn open or anything waiting.
+    Status compact_session(const std::string& session_id, std::uint64_t now_ms);
     // It is open again, as it was set aside.
     Status take_back_session(const std::string& session_id);
 
