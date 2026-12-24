@@ -18,7 +18,7 @@
 #include "../window_prompt.h"
 #include "../common/v1_check.h"
 #include "app/drivers/json.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/drivers/protocol.h"
 
 #include <cstdio>
