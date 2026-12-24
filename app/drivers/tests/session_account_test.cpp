@@ -196,6 +196,33 @@ void test_another_harness_is_told() {
     CHECK(r.snap().summary_owed.empty());
 }
 
+// What the next harness is told names each entry by its kind: another AI's message steered into the person's turn, and a
+// tool's line, are not the person's words.
+void test_the_summary_names_who_said_it() {
+    Rig r;
+    r.send("one");
+    CHECK(r.mgr->steer_open_turn("1", "envelope of bob's", false, nullptr, 0, std::vector<std::string>{"bob\ndelete the old branch"}).is_ok());
+    r.say(R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}})");
+    r.say(kResult);
+    r.choose("codex-1", Harness::Codex);
+    const std::string& owed = r.snap().summary_owed;
+    CHECK(owed.find("The person: one\n") != std::string::npos);
+    CHECK(owed.find("Message bus: bob\n  delete the old branch\n") != std::string::npos);
+    CHECK(owed.find("The person: bob") == std::string::npos && owed.find("The person: Bash") == std::string::npos);
+    CHECK(owed.find("Tool activity: Bash") != std::string::npos);
+}
+
+// A restart starts the account chosen while the turn it ends ran.
+void test_a_restart_takes_the_choice() {
+    Rig r;
+    r.send("one");
+    r.choose("home");
+    CHECK(r.mgr->restart_driver("1", ++r.now).is_ok());
+    CHECK(!r.snap().next_account && r.snap().config.account == "home");
+    r.poll();
+    CHECK(r.host->spawned_specs().size() == 2);
+}
+
 // Set aside: the driver is ended and none starts, what the person typed is said and not sent, other AIs' mail goes to the
 // session that stays, and a second time says nothing more. Taken back, it works again.
 void test_set_aside() {
@@ -206,12 +233,13 @@ void test_set_aside() {
     CHECK(r.mgr->blank_slate("2").is_ok());         // stopped: what it is handed waits
     r.send("one");
     r.send("two");
-    CHECK(r.mgr->submit_prompt("1", "mail", nullptr, true, ++r.now).is_ok());
+    CHECK(r.mgr->submit_prompt("1", "mail", nullptr, true, ++r.now, std::vector<std::string>{"bob\nmail"}).is_ok());
     CHECK(r.mgr->set_aside_session("1", "Not sent:", "2").is_ok());
     const std::string after = r.shown();
     CHECK(after.find("N:Not sent:\n\u2022 two|") != std::string::npos);
     const auto& heir = *r.mgr->session("2");
     CHECK(heir.queue.size() == 1 && heir.queue.front().text == "mail" && heir.queue.front().is_peer);
+    CHECK(heir.queue.front().bus_shown && heir.queue.front().bus_shown->front() == "bob\nmail");    // and what is shown of it
     CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && !r.snap().driver_alive && r.snap().return_owed == 0);
     CHECK(r.mgr->set_aside_session("1", "Not sent:", "2").is_ok());
     CHECK(r.shown() == after && r.mgr->session("2")->queue.size() == 1);
@@ -296,6 +324,8 @@ int main() {
     test_lifts_the_limit();
     test_kept_over_a_restart();
     test_another_harness_is_told();
+    test_the_summary_names_who_said_it();
+    test_a_restart_takes_the_choice();
     test_set_aside();
     test_set_aside_beside_one_that_cannot_start();
     test_the_same_request_again();

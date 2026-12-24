@@ -208,6 +208,32 @@ void closed_and_loaded(const char* root) {
     require(r.open_sessions().size() == 2, "nothing was made of it");
 }
 
+// A session lit in the menu that no tab has shown is judged by what the server holds of it; and a close leaves a restart,
+// and the wait for the person after one, as they are.
+void closed_from_elsewhere(const char* root) {
+    Rig r(root);
+    const auto first = r.shown();
+    const auto second = r.another();
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "one");
+    require(r.desktop->pump_until([&] { return r.snap(second).open_turn != 0; }), "the AI works");
+    r.reopen();     // a window that has shown the first alone since it opened
+    require(r.desktop->shell().select_session(r.desktop->tab("alpha").tab_id, first, 0).is_ok(), "the first is shown");
+    r.desktop->pump();
+    r.desktop->shell().archive_lit_session(second);
+    window::KeyEvent close{window::KeyCode::CharW};
+    close.super_or_cmd = true;
+    (void)r.desktop->shell().key_press(close, 0);
+    require(r.desktop->shell().archive_question_open(), "work in it, never shown here: the person is asked");
+    r.press(kEscape);
+    r.desktop->pump();
+
+    r.answer = true;
+    require(r.server->drivers().restart_driver(std::to_string(first)).is_ok(), "a restart");
+    r.act(sync::kCmdSessionClose, second);
+    require(r.desktop->pump_until([&] { return r.snap(first).await_person && !r.snap(first).stopped_by_person; }),
+            "the close gave up no restart: it became ready, and waits for the person");
+}
+
 // The AI's last session: a fresh one is there, and the AI is stopped until the person prompts it.
 void the_last_one(const char* root) {
     Rig r(root);
@@ -283,9 +309,10 @@ int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         closed_and_loaded(argv[1]);
+        closed_from_elsewhere(argv[1]);
         the_last_one(argv[1]);
         another_account(argv[1]);
-        std::cout << "desktop session life: 3/3 phases passed\n";
+        std::cout << "desktop session life: 4/4 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
