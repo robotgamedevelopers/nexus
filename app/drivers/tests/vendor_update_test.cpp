@@ -428,7 +428,7 @@ void testEngine() {
         Engine npm(table());
         CHECK(npm.read(head + "before-link /h/.local/bin/claude\t/h/npm/claude/cli\nbefore-real /h/npm/claude/cli\n"
                               "end\n", &why));
-        CHECK(!npm.book("claude")->before_beside && !npm.book("claude")->before_real.empty());
+        CHECK(!npm.book("claude")->before_beside && npm.book("claude")->before_real.empty());  // not its updater's
         CHECK(!npm.next("claude", 1, daily, false));
         const auto q = npm.next("claude", 1, daily, true);
         CHECK(q && q->kind == StepKind::Recover);
@@ -1092,6 +1092,10 @@ void testSteps() {
         const Result back = recover("/usr/local/bin/claude", "2.1.289", b.kept_unit, "/keep", p, b.before_chain,
                                     b.before_real);
         CHECK(back.end == Result::End::RolledBack && !back.back_failed && m.files["/opt/npm/claude/cli"] == "2.1.289");
+        // And with no chain (a book read back keeps none of another installer's): the copy goes over the file.
+        m.files["/opt/npm/claude/cli"] = "2.1.333";
+        const Result blind = recover("/usr/local/bin/claude", "2.1.289", b.kept_unit, "/keep", p);
+        CHECK(blind.end == Result::End::RolledBack && !blind.back_failed && m.files["/opt/npm/claude/cli"] == "2.1.289");
     }
     // No AI ready before the install: nothing is installed (the check after could catch nothing), unless each was
     // refused only for a version too old, which is what the update is for.
@@ -1191,15 +1195,23 @@ void testText() {
     {
         const std::string head = "nexus-harness-updates 1\nharness claude\nprogram /home/bin/claude\n"
                                  "installed 2.1.289\nupdating 2.1.289\n";
-        const std::string good = "before-link /home/bin/claude\t/home/v/2.1.289\nbefore-real /home/v/2.1.289\n";
+        const std::string own = "/home/.local/share/claude/versions/2.1.289";
+        const std::string good = "before-link /home/bin/claude\t" + own + "\nbefore-real " + own + "\n";
+        const std::string evil = "/evil" + own.substr(5), nested = "/home/proj" + own.substr(5);
         Engine ok(table());
         CHECK(ok.read(head + good + "end\n", &why));
-        CHECK(ok.book("claude")->before_real == "/home/v/2.1.289" && ok.book("claude")->before_chain.size() == 1);
+        CHECK(ok.book("claude")->before_real == own && ok.book("claude")->before_chain.size() == 1);
         for (const std::string& bad : {
-                 std::string("before-link /home/bin/claude\t../v/2.1.289\nbefore-real /home/v/2.1.289\n"),
-                 std::string("before-link /home/bin/claude\t/home/v/2.1.289\nbefore-real /etc/other\n"),
-                 std::string("before-link /etc/x\t/home/v/2.1.289\nbefore-real /home/v/2.1.289\n"),
-                 std::string("before-link /home/bin/claude\nbefore-real /home/v/2.1.289\n"),
+                 std::string("before-link /home/bin/claude\t../v/2.1.289\nbefore-real ") + own + "\n",
+                 "before-link /home/bin/claude\t" + own + "\nbefore-real /etc/other\n",
+                 "before-link /etc/x\t" + own + "\nbefore-real " + own + "\n",
+                 "before-link /home/bin/claude\nbefore-real " + own + "\n",
+                 // Chains that agree with themselves and name a file no updater put there: another place's directory
+                 // of the same name, one inside the home, a file elsewhere, and one reached through the real one.
+                 "before-link /home/bin/claude\t" + evil + "\nbefore-real " + evil + "\n",
+                 "before-link /home/bin/claude\t" + nested + "\nbefore-real " + nested + "\n",
+                 std::string("before-link /home/bin/claude\t/evil/x\nbefore-real /evil/x\n"),
+                 "before-link /home/bin/claude\t" + own + "\nbefore-link " + own + "\t/evil/x\nbefore-real /evil/x\n",
                  good + "before-link /home/v/../x\t/y\n",
              }) {
             Engine e3(table());

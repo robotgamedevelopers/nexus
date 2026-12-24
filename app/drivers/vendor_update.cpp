@@ -178,6 +178,32 @@ bool chain_is_programs(const std::string& program, const std::vector<Link>& chai
     return chain_through(chain, program, &end) == chain && end == real;
 }
 
+// A chain read from the book is one its updater made: it passes through the updater's own directory under some home, its
+// program and every link of it lie in that home, and all it names lies in that directory's own tree (its parent: Claude
+// keeps versions/ and bundles/ side by side). The book's file is not trusted, and what it names is what starts run and
+// what the way back links to, so a chain that only agrees with itself is not enough: it could name any file.
+bool chain_is_updaters(const Updater& u, const std::string& program, const std::vector<Link>& chain,
+                       const std::string& real) {
+    if (!u.beside || u.beside_dir.size() < 2 || chain.empty()) return false;
+    std::string home;
+    bool found = false;
+    for (const Link& l : chain) {
+        for (const std::string* p : {&l.path, &l.target}) {
+            const auto at = (*p + "/").find(u.beside_dir);
+            if (found || at == std::string::npos) continue;
+            home = p->substr(0, at);
+            found = true;
+        }
+    }
+    if (!found || !starts_with(program, home + "/")) return false;
+    const std::string dir = home + u.beside_dir.substr(0, u.beside_dir.size() - 1);
+    const std::string tree = dir.substr(0, dir.find_last_of('/') + 1);
+    if (!starts_with(real, tree)) return false;
+    return std::all_of(chain.begin(), chain.end(), [&](const Link& l) {
+        return starts_with(l.path, home + "/") && starts_with(l.target, tree);
+    });
+}
+
 // `path` is `dir`/<one name, never a temporary copy's>/... (a kept copy of version `from` under the keep directory).
 bool kept_under(const std::string& path, const std::string& dir) {
     if (!clean_path(path) || !starts_with(path, dir + "/")) return false;
@@ -675,14 +701,16 @@ bool Engine::read(const std::string& text, Note* why) {
         *why = note("book-unended");
         return false;
     }
-    // A recorded chain is taken whole or not at all: every line of it read, and it is the program's chain.
+    // A recorded chain is taken whole or not at all: every line of it read, it is the program's chain, and its updater
+    // made it. Any other goes back as a v1.0.80 book does: the kept copy, to where the program's last link names now.
     for (auto& [name, book] : books) {
-        if (chain_bad[name] || !book.interrupted || book.before_real.empty() ||
+        const Updater* u = updater(name);
+        if (u == nullptr || !chain_is_updaters(*u, book.program, book.before_chain, book.before_real) ||
+            chain_bad[name] || !book.interrupted || book.before_real.empty() ||
             !chain_is_programs(book.program, book.before_chain, book.before_real)) {
             book.before_chain.clear();
             book.before_real.clear();
         }
-        const Updater* u = updater(name);
         book.before_beside = !book.before_real.empty() && u != nullptr && through_own_dir(*u, book.before_chain);
     }
     // A harness the table does not know is left out.
@@ -1040,6 +1068,8 @@ Result recover(const std::string& program, const std::string& from, const std::s
         const std::string unit = dir_name(resolved(chain.back())) + "/" + base_name(kept);
         back = (ports.exists(unit) || ports.restore(kept, unit, &detail)) &&
                ports.relink(chain.back().path, unit, &detail);
+        // Rewritten in place behind the link: the copy goes over it, where the link names now.
+        if (back && installed_version(program, ports, &why) != from) back = ports.restore(kept, unit, &detail);
     }
     if (!back || installed_version(program, ports, &why) != from) {
         r.back_failed = true;
