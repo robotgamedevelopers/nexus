@@ -46,6 +46,8 @@ add_library(nexus_app_sync STATIC
     transcript_log.h
     transcript_log.cpp
 
+    picker_info.h
+    picker_info.cpp
     attention.h
     attention.cpp
     attention_record.h

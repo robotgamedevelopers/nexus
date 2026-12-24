@@ -539,7 +539,7 @@ void test_window_prompt_turn(bool recover_uncertain) {
     CHECK(target && target->config.model == "selected" && target->config.effort == "high");
     CHECK(target && target->queue.empty() && target->open_turn == 0);
     CHECK(target && transcript_contains(*target, "Use /account"));
-    CHECK(target && transcript_contains(*target, "Use /info"));
+    CHECK(target && transcript_contains(*target, "**Session info**"));
     CHECK(target && !transcript_contains(*target, "**Usage**"));
     CHECK(other && other->config.model.empty() && other->config.effort.empty() && other->transcript.empty());
     CHECK(next.submit_session_prompt("42", "/effort medium").is_ok());

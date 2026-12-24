@@ -12,7 +12,7 @@
 //
 // A click gives a tab the keyboard, and Left and Right then step between tabs, on the press only (v1: "one press per
 // change"). Any other key goes on to the window, and the strip keeps the keyboard; a press elsewhere takes it. With
-// "keys": false the strip never has it: a prompt or a shell holds it.
+// "keys": false the strip never has it: a prompt, a shell or a dashboard's page holds it.
 #pragma once
 
 #include "element.h"

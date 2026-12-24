@@ -163,7 +163,7 @@ Deliver(M, W, R) ==
     /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, mark, fires, aside, ticks, prunedLive>>
     /\ UNCHANGED <<tset, tdue, toutIdx, tmark>>
 
-\* archive_session: one way; queued mail moves to the AI's continuing session c, taken mail stays.
+\* archive_session (the person's load, restore_session, is not here: it brings no pruned mail back); queued mail moves to the AI's continuing session c, taken mail stays.
 Archive(s, c) ==
     /\ ~arch[s] /\ ~arch[c] /\ c # s /\ Owner(c) = Owner(s)
     /\ arch' = [arch EXCEPT ![s] = TRUE]
@@ -254,7 +254,7 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 NeverPruneUndelivered == ~prunedLive
-\* Only mail whose both ends are closed is ever gone (archiving is one way, so this holds in every later state).
+\* Only mail whose both ends are closed is ever gone (no step here opens an archived session again).
 PrunedOnlyClosed == \A m \in Msgs : stage[m] = "pruned" => Closed(m)
 FiresOnce == \A w \in Wakes : fires[w] <= 1
 OccurrenceGivenOnce == ~givenTwice

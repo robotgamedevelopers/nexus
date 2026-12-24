@@ -150,3 +150,19 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_agents AppTakeQueueTrace AppTakeQueueTrace.cfg invariant
                 PROPERTY TraceKeepsAgents
                 WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED 1 STEPS 120 FAULTY stop-agents)
+
+# A session put on another account (app/drivers/session_account.cpp).
+app_drivers_tlc(app_drivers_tlc_session_account AppSessionAccount AppSessionAccount.cfg pass)
+app_drivers_tlc(app_drivers_tlc_session_account_cut AppSessionAccount witnesses/WAppSessionAccountCut.cfg invariant PROPERTY NothingCut)
+app_drivers_tlc(app_drivers_tlc_session_account_compact AppSessionAccount witnesses/WAppSessionAccountCompact.cfg invariant PROPERTY NothingCut)
+app_drivers_tlc(app_drivers_tlc_session_account_relabel AppSessionAccount witnesses/WAppSessionAccountRelabel.cfg invariant PROPERTY LimitIsItsAccounts)
+app_drivers_tlc(app_drivers_tlc_session_account_forget AppSessionAccount witnesses/WAppSessionAccountForget.cfg invariant PROPERTY ChoiceKept)
+app_drivers_tlc(app_drivers_tlc_session_account_stuck AppSessionAccount witnesses/WAppSessionAccountStuck.cfg invariant PROPERTY TakenWhenIdle)
+app_drivers_tlc(app_drivers_tlc_session_account_stuck_turn AppSessionAccount witnesses/WAppSessionAccountStuckTurn.cfg invariant PROPERTY NextTurnOnChoice)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_session_account_trace_${seed} AppSessionAccountTrace AppSessionAccountTrace.cfg pass
+                    WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED ${seed} STEPS 120)
+endforeach()
+# A faulty walk: the session's record changes account under its running driver.
+app_drivers_tlc(app_drivers_tlc_session_account_trace_faulty_relabel AppSessionAccountTrace AppSessionAccountTrace.cfg deadlock
+                WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED 1 STEPS 120 FAULTY relabel)

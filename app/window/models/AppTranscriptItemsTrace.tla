@@ -26,6 +26,10 @@ TraceNext ==
           IN /\ items' = s.items /\ held' = s.held /\ declared' = s.declared
              /\ CASE s.op = "arrive" -> M!Arrive(s.kind)
                   [] s.op = "clear" -> M!Clear
+                  [] s.op = "regroup" -> \E back \in SUBSET (0..Len(log)) : M!Regroup(s.kind, s.at, back)
+                                             \* One whose pieces were laid out is not left uncut.
+                                             /\ \A i \in 1..Len(s.items) :
+                                                  s.items[i].pieces = 0 => s.items[i].first \notin s.measured
                   [] s.op = "look" -> \E cuts \in SUBSET M!UncutPlaces : M!Look(cuts, s.first, s.end, s.next)
     \/ l > Len(Trace) /\ UNCHANGED <<log, items, held, declared, names, l>>
 

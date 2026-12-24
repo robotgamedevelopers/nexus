@@ -2031,11 +2031,15 @@ fn compile_bundle_impl(
     prev_pins_raw: Option<&str>,
 ) -> Result<(NexusA13Bundle, usize, String, String), String> {
     let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
-    match run_on_eval_stack(stack_size, || {
-        compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw)
-    }) {
-        Ok(r) => r,
-        Err(e) => Err(e.to_string()),
+    // On a thread of its own, which ends with the compile (v1.0.80 policy/native/src/lib.rs compile_alone). Starlark
+    // keeps the unused tails of each thread's frozen-heap chunks for that thread's next frozen heap, and a heap counts
+    // every chunk it takes whole: on a thread that had compiled or evaluated before, the heap limit read what earlier
+    // work left as this bundle's memory, and refused a small module after a large one.
+    match EvalWorker::spawn(stack_size) {
+        Ok(worker) => worker.execute(|| {
+            compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw)
+        }),
+        Err(_) => Err(EVAL_WORKER_UNAVAILABLE_ERR.to_owned()),
     }
 }
 
@@ -3217,6 +3221,42 @@ def enc_bigint():
         let (r4, _) = bundle_call_impl(&bundle, "m.star", "enc_bigint", Some("[]"), default_limits(), cbs);
         let err4 = r4.expect_err("bigint >64-bit must be refused");
         assert!(err4.contains("64-bit"), "got {}", err4);
+    }
+
+    // The least heap limit, to 16 KiB, that compiles a small module: the same whatever this thread did before. With the
+    // compile on the caller's own worker it grew with what earlier evaluations had left there.
+    #[test]
+    fn a_compile_counts_its_own_memory_whatever_its_thread_did_before() {
+        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None };
+        let mut wide = default_limits();
+        wide.max_steps = 5_000_000;
+        wide.max_duration_ms = 10_000;
+        wide.max_heap_bytes = 16 * 1024 * 1024;
+        let least = || {
+            (1..=256usize).map(|n| n * 16 * 1024).find(|&heap| {
+                let mut lim = wide;
+                lim.max_heap_bytes = heap;
+                compile_bundle_impl(&[("small.star", "def f():\n    return 1\n")], lim, cbs, None, None).is_ok()
+            })
+        };
+        // The process's first compile makes Starlark's own statics, whose leftovers it counts: not this test's.
+        compile_bundle_impl(&[("small.star", "def f():\n    return 1\n")], wide, cbs, None, None).expect("compile");
+        let first = least().expect("a small module compiles in 4 MiB");
+        let table: String = (0..4000).map(|n| format!("T{n} = [\"{n}\", {n}]\n")).collect();
+        let mut kept = Vec::new();
+        for round in 0..6 {
+            // On the thread's own worker, as evaluations are: large modules, some kept, some dropped.
+            let stack = eval_stack_size_for_heap(wide.max_heap_bytes);
+            let made = run_on_eval_stack(stack, || {
+                compile_bundle_impl_inner(&[("large.star", table.as_str())], wide, cbs, None, None)
+            })
+            .expect("worker")
+            .expect("the large module compiles");
+            if round % 2 == 0 {
+                kept.push(made);
+            }
+            assert_eq!(least(), Some(first), "round {round}");
+        }
     }
 
     #[test]

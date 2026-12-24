@@ -76,6 +76,7 @@ int main() {
         };
         play(Script::preedit, 45);
         CHECK(next_preview("ni", 2));
+        CHECK(output.selection_start == 1 && output.selection_end == 2);
         CHECK(view.hasMarkedText && NSEqualRanges(view.markedRange, NSMakeRange(0, 2)));
         CHECK(NSEqualRanges(view.selectedRange, NSMakeRange(1, 1)));
         NSRange actual{};
@@ -85,6 +86,7 @@ int main() {
 
         play(Script::update, 45);
         CHECK(next_preview("你😊", 3));
+        CHECK(output.selection_start == 3 && output.selection_end == 3);  // never inside the emoji's pair
         CHECK(![view popInput:output]);
         [view setTextCaretFraction:NSMakeRect(0.25, 0.50, 0.125, 0.10)];
         CHECK(NSEqualRects(view.textCaretRect, NSMakeRect(200, 200, 100, 50)));
@@ -156,6 +158,29 @@ int main() {
         CHECK([view popInput:output] && output.kind == InputKind::text && std::string(output.text, output.text_len) == "😊界");
         CHECK([view popInput:output] && output.kind == InputKind::key_down && output.key_code == 36);
         CHECK(![view popInput:output]);
+
+        // An event still being made keeps its place, and what comes after waits for it; one that came to nothing does not.
+        while ([view popInput:output]) {}
+        const std::uint64_t image = [view holdPlace];
+        WindowEvent enter{};
+        enter.kind = InputKind::key_down;
+        enter.key_sym = 13;
+        [view queueInput:enter];
+        CHECK(![view popInput:output] && view.holding);
+        WindowEvent paste{};
+        paste.kind = InputKind::paste;
+        [view fillPlace:image with:&paste];
+        CHECK([view popInput:output] && output.kind == InputKind::paste);
+        CHECK([view popInput:output] && output.key_sym == 13 && ![view popInput:output]);
+        const std::uint64_t nothing = [view holdPlace];
+        [view queueInput:enter];
+        [view fillPlace:nothing with:nullptr];
+        CHECK([view popInput:output] && output.key_sym == 13);
+        const std::uint64_t dropped = [view holdPlace];
+        [view queueInput:enter];
+        [view dropInput];
+        [view fillPlace:dropped with:&paste];
+        CHECK(![view popInput:output] && !view.holding);
     }
     return check::finish("core_apple_text_input_test");
 }
