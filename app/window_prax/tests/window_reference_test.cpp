@@ -48,7 +48,6 @@ struct Except {
 };
 constexpr Except kExcept[] = {
     // Under every AI's conversation.
-    {"", 0, 643, kWidth, kHeight, "the prompt is drawn by hand still (piece W3)"},
     {"busy-90", 55, 581, 72, 611, "the second lamp: v1.0.80's first round is laid out before its settings come, at its "
                                   "compiled prompt width of 82%, so its first sweep crosses 20 lamps and not the 25 drawn"},
     // Pages that are not a conversation at rest.

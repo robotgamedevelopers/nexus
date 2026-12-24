@@ -19,6 +19,8 @@ This module only composes. Each part of the window is a module of its own, scrip
 view(state, layer), its nodes, and event(state, event, layer), its actions, [] for an event that is not its own.
 """
 
+load("scripts/views/window_config.star", "client_config", "mac_mode")
+load("scripts/views/window_prompt.star", prompt_bubbles = "bubbles", prompt_event = "event", prompt_view = "view")
 load("scripts/views/window_reply.star", "reply_types", reply_event = "event")
 load("scripts/views/window_menus.star", menus_event = "event", menus_view = "view")
 load("scripts/views/window_cards.star", "lock_view", cards_event = "event", cards_view = "view")
@@ -33,7 +35,7 @@ load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel",
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [cards_event, menus_event, tabs_event, reply_event, transcript_event, dashboard_event, rules_event]
+_EVENTS = [cards_event, menus_event, tabs_event, reply_event, transcript_event, prompt_event, dashboard_event, rules_event]
 
 def _theme(layer):
     theme = kit_theme(layer)
@@ -41,30 +43,29 @@ def _theme(layer):
     return theme
 
 def _transcript_shows(state):
-    """Whether the conversation is drawn here: a tab with one, whose prompt the hand-drawn window has laid out, and no menu
-    of the hand-drawn window's over it (the session menu is not one: window_menus.star)."""
-    return (transcript_shows(state) and state.get("prompt", {}).get("top") != None and
-            state.get("menu", {}).get("open", "") in ["", "session"])
+    """Whether the conversation and the prompt are drawn here: a tab with one, and no menu of the hand-drawn window's over
+    it (the session menu is not one: window_menus.star)."""
+    return transcript_shows(state) and state.get("menu", {}).get("open", "") in ["", "session"]
 
 def _page(state, layer):
-    """What is under the header: a dashboard's page; or the conversation, and the prompt, which is drawn by hand still,
-    under it. The page of a dashboard that is not selected stays in the tree, out of sight."""
+    """What is under the header: a dashboard's page; or the conversation, with what the person said that is not in it yet,
+    and the prompt. The page of a dashboard that is not selected stays in the tree, out of sight."""
     board = dashboard_view(state, layer)
     if shows_page(state):
         return board
     if not _transcript_shows(state):
         return [HAND_DRAWN] + board
-    prompt = dict(HAND_DRAWN, flex = "fixed", height = max(0, state["window"]["height"] - state["prompt"]["top"]))
-    return transcript_view(state, layer) + [prompt] + board
+    return transcript_view(state, layer, prompt_bubbles(state, layer)) + prompt_view(state, layer) + board
 
 def frame(state, layer = {}):
-    """The kit theme and the tree of the whole window."""
+    """The kit theme and the tree of the whole window, and whether a PC keyboard's text fields edit as a Mac's."""
+    mac = mac_mode(client_config(layer))
     if state["lock"]["locked"]:
         # The lock's card and nothing else: no tab, no page, no word of a conversation is in the tree. A dashboard goes on running, unnamed.
-        return {"theme": _theme(layer), "view": window_panel(lock_view(state, layer) + [dashboard_kept])}
+        return {"theme": _theme(layer), "view": window_panel(lock_view(state, layer) + [dashboard_kept]), "mac_mode": mac}
     state = in_groups(state, layer)
     parts = tabs_view(state, layer) + _page(state, layer) + menus_view(state, layer) + cards_view(state, layer)
-    return {"theme": _theme(layer), "view": window_panel(parts)}
+    return {"theme": _theme(layer), "view": window_panel(parts), "mac_mode": mac}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""
@@ -95,10 +96,12 @@ def test_frame_shows_the_header_and_the_page():
         fail("the window is its header, its page and the menu over them: " + str(keys))
 
 def test_a_conversation_stands_over_the_prompt():
-    state = dict(_TEST_STATE, session = {"id": "7", "ai": "ada"}, prompt = {"empty": True, "focused": True, "top": 700})
+    state = dict(_TEST_STATE, session = {"id": "7", "ai": "ada"}, prompt = {"empty": True, "focused": True, "held": "wait"})
     nodes = {n["key"]: n for n in frame(state)["view"]["children"]}
-    if "transcript" not in nodes or nodes["page"]["height"] != 80:
+    if "transcript" not in nodes or nodes["footer"]["children"][0]["kind"] != "prompt":
         fail("the conversation, and the prompt under it")
+    if nodes["transcript"]["waiting"][-1]["text"] != "wait":
+        fail("what is held stands under the conversation's last entry")
     if "transcript" in [n["key"] for n in frame(dict(state, menu = {"open": "account"}))["view"]["children"]]:
         fail("a menu drawn by hand has the page to itself")
     if "transcript" not in [n["key"] for n in frame(dict(state, menu = {"open": "session"}))["view"]["children"]]:

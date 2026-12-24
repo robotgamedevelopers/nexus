@@ -541,6 +541,16 @@ constexpr std::size_t kMaxPastedImageBytes = (5u * 1024u * 1024u * 3u) / 4u;
 constexpr std::uint32_t kMaxPastedImageSide = 8000u;
 constexpr std::size_t kMaxPastedImageCount = 20u;
 
+// What a harness takes of a prompt's pictures: a side, in pixels, and all of them together, in bytes.
+struct PastedImageLimits {
+    std::uint32_t side = kMaxPastedImageSide;
+    std::size_t together = ~std::size_t(0);
+};
+// Claude's API takes 2000 pixels a side once a request holds more than 20 images, which a long conversation reaches (v1
+// drivers/claude/src/images.ts); and 11 MiB is under 15 of base64, which leaves the 16 MiB line room for the words. A
+// picture past either is named and not attached until large ones are scaled (t-v2-large-pasted-images).
+constexpr PastedImageLimits kClaudeImages{2000u, 11u * 1024u * 1024u};
+
 std::string base64_encode_bytes(const std::uint8_t* data, std::size_t len) {
     static constexpr char kTab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
@@ -658,7 +668,7 @@ bool is_lower_hex24(std::string_view s) {
 }
 
 std::string collect_prompt_with_images(std::string_view source, std::string_view cwd, bool takes_images,
-                                       std::vector<PastedImagePart>& images_out) {
+                                       std::vector<PastedImagePart>& images_out, PastedImageLimits limits = {}) {
     images_out.clear();
     if (cwd.empty() || source.find("incoming/") == std::string_view::npos) {
         return std::string(source);
@@ -676,6 +686,7 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
     if (starts.empty()) return std::string(source);
 
     std::vector<std::string> refused;
+    std::size_t together = 0;
     struct Candidate {
         std::size_t where = 0;
         std::string relative;
@@ -696,13 +707,17 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
         }
         if (!ok_ext) {
             refused.push_back(relative + " is a damaged image: no size could be read");
-        } else if (std::max(w, h) > kMaxPastedImageSide) {
+        } else if (std::max(w, h) > limits.side) {
             refused.push_back(relative + " is " + std::to_string(w) + " x " + std::to_string(h) +
-                              " pixels, past the " + std::to_string(kMaxPastedImageSide) + " a side an image may be");
+                              " pixels, past the " + std::to_string(limits.side) + " a side an image may be");
         } else if (images_out.size() >= kMaxPastedImageCount) {
             refused.push_back(relative + " is past the " + std::to_string(kMaxPastedImageCount) +
                               " images one prompt gives");
+        } else if (buf.size() > limits.together - together) {
+            refused.push_back(relative + " takes this prompt's images past the " + std::to_string(limits.together) +
+                              " bytes they may be together");
         } else {
+            together += buf.size();
             images_out.push_back(PastedImagePart{relative, mime, base64_encode_bytes(buf.data(), buf.size()), w, h});
         }
     };
@@ -830,6 +845,33 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
     return out;
 }
 
+
+// Puts in `message` what a user says as Claude reads it: the text alone, or, with pictures placed in incoming/ that the
+// text names, the text and then each of them (v1.0.80 drivers/claude/src/images.ts).
+void set_claude_content(JsonValue::Object& message, std::string_view text, std::string_view cwd) {
+    std::vector<PastedImagePart> images;
+    std::string body = collect_prompt_with_images(text, cwd, true, images, kClaudeImages);
+    if (images.empty()) {
+        message["content"] = std::move(body);
+        return;
+    }
+    JsonValue::Array parts;
+    JsonValue::Object words;
+    words["type"] = "text";
+    words["text"] = std::move(body);
+    parts.emplace_back(std::move(words));
+    for (auto& image : images) {
+        JsonValue::Object source;
+        source["type"] = "base64";
+        source["media_type"] = image.mime_type;
+        source["data"] = std::move(image.base64_data);
+        JsonValue::Object part;
+        part["type"] = "image";
+        part["source"] = JsonValue(std::move(source));
+        parts.emplace_back(std::move(part));
+    }
+    message["content"] = JsonValue(std::move(parts));
+}
 
 bool is_valid_subagent_cid(std::string_view cid) {
     if (cid.empty() || cid.size() > 128) return false;
@@ -2103,7 +2145,7 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
         case Harness::Claude: {
             JsonValue::Object msg;
             msg["role"] = "user";
-            msg["content"] = std::string(prompt);
+            set_claude_content(msg, prompt, image_scope_.cwd);
             JsonValue::Object root;
             root["type"] = "user";
             root["message"] = JsonValue(std::move(msg));
@@ -2239,7 +2281,7 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
 
             JsonValue::Object msg;
             msg["role"] = "user";
-            msg["content"] = std::string(text);
+            set_claude_content(msg, text, image_scope_.cwd);
             JsonValue::Object root;
             root["type"] = "user";
             root["message"] = JsonValue(std::move(msg));

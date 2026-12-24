@@ -826,6 +826,11 @@ Status WindowShell::select_tab(std::uint64_t tab_id, double /*now_sec*/) {
     end_prompt_history();
     if (pending_archive_ && pending_archive_->tab_id != tab_id) pending_archive_.reset();
     if (previous != tab_id && tab_menu_for(previous) == TabMenuKind::SessionMenu) close_tab_menu(previous);
+    if (const TabState* tab = tabs_.find_tab(tab_id); previous != tab_id && tab != nullptr) {
+        // Coming back to a session puts the caret at its draft's end.
+        if (const auto draft = drafts_.find(tab->session_id); draft != drafts_.end())
+            draft->second.caret = draft->second.selection_anchor = draft->second.text.size();
+    }
     if (previous != tab_id && renderer_.prompt_widget_id() != kInvalidNode) {
         renderer_.set_focused_widget_id(kInvalidNode);
     }
@@ -1617,16 +1622,6 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
     return act;
 }
 
-std::optional<float> WindowShell::composer_top() const noexcept {
-    const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
-    if (!lock_.draws_content() || active == nullptr || active->tab_id != rendered_tab_id_) return std::nullopt;
-    for (const WidgetNode& node : live_tree_.nodes()) {
-        if (node.kind != WidgetKind::Composer || !node.visible) continue;
-        if (const auto rect = renderer_.drawn_rect(node.id)) return rect->y;
-    }
-    return std::nullopt;
-}
-
 std::uint64_t WindowShell::focused_composer_session() const noexcept {
     if (!lock_.draws_content() || is_prompt_suppressed() ||
         (transcript_find_open() && transcript_find_->focused)) return 0;
@@ -1655,7 +1650,12 @@ bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
     if (sid == 0) return false;
     end_prompt_history();
     auto& draft = draft_for_session(sid);
-    draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, text);
+    // What the prompt has no room for is left out (v1.0.80 src/frame_host.cpp, at promptCut), the selection it replaces counted.
+    const std::size_t selected = std::max(draft.caret, draft.selection_anchor) - std::min(draft.caret, draft.selection_anchor);
+    const std::size_t left = draft.text.size() - std::min(selected, draft.text.size());
+    const std::string_view kept = cut_to_room(text, left < kPromptBytes ? kPromptBytes - left : 0);
+    if (!kept.empty()) draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, kept);
+    if (kept.size() != text.size()) prompt_was_cut(sid, text.size(), kept.size());
     return true;
 }
 
@@ -1676,7 +1676,7 @@ void WindowShell::clear_composing_text() noexcept {
 }
 
 void WindowShell::end_prompt_history() noexcept {
-    prompt_recall_.reset();
+    prompt_recall_.end();
 }
 
 std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const {
@@ -1726,6 +1726,12 @@ std::vector<std::string> WindowShell::prompt_history(std::uint64_t session_id) c
     return newest_first;
 }
 
+bool WindowShell::recall_prompt(bool older) {
+    KeyEvent key{};
+    key.key = older ? KeyCode::Up : KeyCode::Down;
+    return route_prompt_history(key);
+}
+
 bool WindowShell::route_prompt_history(const KeyEvent& ev) {
     if (ev.key == KeyCode::Escape || ev.key == KeyCode::Enter) {
         end_prompt_history();
@@ -1744,38 +1750,36 @@ bool WindowShell::route_prompt_history(const KeyEvent& ev) {
 
     const bool older = ev.key == KeyCode::Up;
     if ((!older && ev.key != KeyCode::Down) || ev.ctrl || ev.alt || ev.shift || ev.super_or_cmd) return false;
-    const auto draft_it = drafts_.find(tab->session_id);
-    const DraftState* draft = draft_it == drafts_.end() ? nullptr : &draft_it->second;
-    const bool has_quotes = draft != nullptr &&
-        (!draft->quoted_images.empty() || !draft->quoted_text_blocks.empty());
-    if (prompt_recall_) {
-        const auto& recall = *prompt_recall_;
-        const auto& text = recall.newest_first[recall.index];
-        if (recall.tab_id != tab->tab_id || recall.session_id != tab->session_id ||
-            draft == nullptr || has_quotes || draft->text != text ||
-            (text.find('\n') != std::string::npos &&
-             (draft->caret != text.size() || draft->has_selection()))) end_prompt_history();
-    }
-    if (!prompt_recall_) {
-        if (!older || has_quotes || (draft != nullptr && !draft->text.empty())) return false;
-        PromptRecall recall{tab->tab_id, tab->session_id, prompt_history(tab->session_id), 0};
-        if (recall.newest_first.empty()) return false;
-        prompt_recall_ = std::move(recall);
-    } else if (older) {
-        if (prompt_recall_->index + 1 == prompt_recall_->newest_first.size()) return true;
-        ++prompt_recall_->index;
-    } else if (prompt_recall_->index == 0) {
+    const auto draft = drafts_.find(tab->session_id);
+    // A quote waiting is a draft too, though it has no words of its own. An image is not: it stands beside the prompt.
+    if (draft != drafts_.end() && !draft->second.quoted_text_blocks.empty()) {
         end_prompt_history();
-    } else {
-        --prompt_recall_->index;
+        return false;
     }
-
-    auto& current = draft_for_session(tab->session_id);
-    if (prompt_recall_) current.text = prompt_recall_->newest_first[prompt_recall_->index];
-    else current.text.clear();
-    current.selection_anchor = current.caret = current.text.size();
-    return true;
+    const auto step = prompt_recall_.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, prompt_place(),
+                                         prompt_history(tab->session_id));
+    if (step.changed) {
+        auto& current = draft_for_session(tab->session_id);
+        current.text = step.draft;
+        current.selection_anchor = current.caret = current.text.size();
+    }
+    return step.taken;
 }
+
+PromptHistory::Place WindowShell::prompt_place() const {
+    PromptHistory::Place at;
+    const TabState* tab = tabs_.find_tab(tabs_.active_tab_id());
+    if (tab == nullptr) return at;
+    at.tab = tab->tab_id;
+    at.session = tab->session_id;
+    if (const auto draft = drafts_.find(tab->session_id); draft != drafts_.end()) {
+        at.draft = draft->second.text;
+        at.caretAtEnd = draft->second.caret == at.draft.size() && !draft->second.has_selection();
+    }
+    return at;
+}
+
+void WindowShell::observe_prompt() { prompt_recall_.observe(prompt_place()); }
 
 void WindowShell::move_prompt_selection(float px, float py, double now_sec) {
     if (prompt_drag_widget_ == kInvalidNode) return;

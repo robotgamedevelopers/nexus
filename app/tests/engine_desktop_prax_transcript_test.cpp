@@ -90,6 +90,11 @@ void test_conversation(const char* repo_root) {
     const auto state_now = [&] {
         return engine::window_state_json(engine::WindowStateInput{desktop.shell(), desktop.window_sync(), kW, kH});
     };
+    const auto said_state = [&] {   // the state's prompt section, as the window's own frame has it
+        engine::WindowStateInput in{desktop.shell(), desktop.window_sync(), kW, kH};
+        in.sending = desktop.window().shown_sending();
+        return engine::window_sections::prompt(in);
+    };
     const std::string state_before = state_now();
     engine::WindowFactsReader facts;
     const auto sealed = [&] {
@@ -167,6 +172,66 @@ void test_conversation(const char* repo_root) {
     require(near(0x0a, 0x5a, 0x0a) > 2000, ("a goal is over the conversation: " + state_now()).c_str());
     goal("");
     require(near(0x0a, 0x5a, 0x0a) == 0, "and gone with its record");
+
+    // What the person says while the AI works is in the conversation from the press: held, on its way, waiting on the
+    // server, and then an entry, and in no frame between is it gone.
+    layer(R"({"transcript_style":{"fill":"#0a0a5a"}})");
+    const auto bubbles = [&] { return near(0x0a, 0x0a, 0x5a); };
+    require(bubbles() < 35000, ("the messages there are small: " + std::to_string(bubbles())).c_str());
+    const auto frame = [&] {   // the window's next frame, and nothing heard from the server before it
+        require(desktop.window()
+                    .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1000, kW, kH, rgba,
+                                         1.0f, nullptr, true)
+                    .ok(),
+                "render a frame");
+    };
+    std::size_t once = 0;   // what it takes when it shows for the first time
+    const auto stands = [&](const std::string& when) {
+        if (once == 0) once = bubbles();
+        if (bubbles() > 40000 && 2 * bubbles() < 3 * once) return;   // there, and not twice
+        throw std::runtime_error("the message shows once " + when + ": " + std::to_string(bubbles()) + " px, from " + said_state());
+    };
+    std::string long_words = "Look at this";
+    for (int i = 0; i < 12; ++i) long_words += " and then at the next one";
+    nexus::core::interface::Input words, enter;
+    words.kind = nexus::core::interface::InputKind::text;
+    words.text = long_words;
+    enter.kind = nexus::core::interface::InputKind::key_down;
+    enter.key_sym = 13;
+    desktop.window().route_input(words);
+    desktop.window().route_input(enter);
+    frame();
+    require(said_state().find("\"held\":\"Look at this") != std::string::npos, ("Enter holds it: " + said_state()).c_str());
+    stands("held, on the frame after Enter");
+    desktop.window().route_input(enter);
+    frame();
+    require(said_state().find("\"sending\":[\"Look at this") != std::string::npos, ("Enter sends it: " + said_state()).c_str());
+    stands("on its way, on the frame after Enter");
+    const auto is_entry = [&] {
+        const auto* seen = desktop.transcript(alpha.session_id);
+        if (seen == nullptr) return false;
+        for (const auto& e : seen->committed_entries())
+            if (e.text == long_words) return true;
+        return false;
+    };
+    // It waits on the server while the AI works, and is taken when that turn ends.
+    const auto waits = [&] { return said_state().find("\"queued\":[\"Look at this") != std::string::npos; };
+    for (int round = 0; round < 48 && !waits(); ++round) {
+        require(desktop.window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+        desktop.pump(1);
+        frame();
+        stands("on its way, in round " + std::to_string(round));
+    }
+    require(waits(), ("the server has it waiting: " + said_state()).c_str());
+    test::enqueue_completion(host, "alpha", "Done.", "Done.");
+    for (int round = 0; round < 48 && !(is_entry() && said_state().find("[\"Look at this") == std::string::npos); ++round) {
+        require(desktop.window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+        desktop.pump(1);
+        frame();
+        stands("taken, in round " + std::to_string(round));
+    }
+    require(is_entry() && said_state().find("Look at this") == std::string::npos,
+            ("it is an entry, and nothing else says it: " + said_state()).c_str());
     layer("{}");
     const auto file = game.path / "scripts" / "views" / "window_transcript.star";
     std::string source;

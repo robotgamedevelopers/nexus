@@ -77,6 +77,11 @@ void what_comes_back_is_held_first() {
     std::string images;
     for (const auto& i : d.quoted_images) images += i.path + " ";
     CHECK(images == "a b c d since ");
+    auto fewer = d;
+    for (int i = 0; i < 2; ++i) composer::remove_newest_image(fewer);     // since, then d
+    fewer.quoted_images.push_back(image("s")[0]);
+    composer::hold_again(fewer, 100, "", image("e"));
+    CHECK(fewer.returned.size() == 4 && fewer.quoted_images.size() == 5 && fewer.quoted_images[3].path == "e");
     CHECK(composer::take_images(d).size() == 5 && d.returned.size() == 3);
     composer::hold_again(d, composer::order_of_command(1), "z", image("z"));
     CHECK(d.held_text == "z\n\na\n\nb\n\nc\n\nsince" && d.quoted_images.size() == 1);

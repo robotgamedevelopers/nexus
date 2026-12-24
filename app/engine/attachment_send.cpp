@@ -114,7 +114,7 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
         }
         DraftUploadFile file;
         file.name = name;
-        file.marker = "[" + name + " (" + std::to_string(bytes.size()) + " bytes) #" +
+        file.marker = "[" + (name == window::kPastedName ? std::string("Pasted") : name) + " (" + std::to_string(bytes.size()) + " bytes) #" +
                       std::to_string(++next_attachment_number_) + "]";
         file.bytes = std::move(bytes);
         markers += file.marker + "\n";

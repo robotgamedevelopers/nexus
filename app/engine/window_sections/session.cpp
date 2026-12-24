@@ -52,6 +52,11 @@ std::string session(const WindowStateInput& in) {
             out += ",\"goal\":" + jl::json_escape(goal->goal);
         }
     }
+    const auto& notes = in.shell.prompt_notes();
+    if (const auto image = notes.image(tab->session_id); !image.empty()) out += ",\"image_not_copied\":" + jl::json_escape(image);
+    if (const auto& cut = notes.cut(); cut && cut->session == tab->session_id) {
+        out += ",\"cut\":{\"omitted\":" + std::to_string(cut->omitted) + ",\"given\":" + std::to_string(cut->given) + "}";
+    }
     return out + "}";
 }
 

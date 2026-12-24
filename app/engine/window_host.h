@@ -135,6 +135,7 @@ private:
     bool painted_locked_ = false;   // and it was the lock's
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
+    bool mac_mode_ = true;      // the game's: a PC keyboard's text fields edit as a Mac's (window_edit_keys.h)
     std::map<std::string, std::string> said_;   // what say() last said of each cause, until it is over
     KeptKey kept_key_;          // the key that pressed a button, until it is let go
     std::vector<std::uint8_t> frame_;

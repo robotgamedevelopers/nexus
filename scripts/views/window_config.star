@@ -490,6 +490,25 @@ def normal_chord(chord, platform = "macos"):
         return ""
     return "+".join([m for m in _MODIFIER_ORDER if m in held] + [chord])
 
+def prompt_style(config):
+    """prompt_style with the caret's curve: [fraction of the cycle, level] points, eased between unless caret_motion is
+    "linear"."""
+    style = dict(config.get("prompt_style", {}))
+    if "caret_curve" not in style:
+        seconds = style.get("caret_seconds", 1.5)
+        top = min(style.get("caret_hold", 0.1) / seconds, 0.45)
+        bottom = min(style.get("caret_bottom_hold", style.get("caret_hold", 0.1)) / seconds, 0.45)
+        rise = (1.0 - top - bottom) / (1.0 + style.get("caret_fall_ratio", 0.5))
+        points = [[0, 0], [rise, 1]]
+        if top > 0:
+            points.append([rise + top, 1])
+        if bottom > 0:
+            points.append([1.0 - bottom, 0])
+        style["caret_curve"] = points + [[1, 0]]
+    if "caret_motion" not in style:
+        style["caret_motion"] = "ease"
+    return style
+
 def mac_mode(config):
     """Whether a PC keyboard's text fields edit as a Mac's, by key position (ui_flags.mac_mode); nothing on a Mac."""
     return config.get("ui_flags", {}).get("mac_mode", True)

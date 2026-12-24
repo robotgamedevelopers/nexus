@@ -223,6 +223,17 @@ bool with_engine(const WindowActionContext& c, std::string& why) {
     if (c.engine == nullptr) why = "there is no window to act on";
     return c.engine != nullptr;
 }
+// {"do": "prompt_key", "key"}: a press of one of the prompt's keys, by the game's name for it (window_prompt.star
+// prompt_chords); the game is asked what it does, with the draft's words, which its state does not hold.
+bool prompt_key(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    const auto* key = text_field(action, "key");
+    if (key == nullptr || !c.engine->prompt_key(*key, c.now_s)) {
+        why = "the prompt has no such key now";
+        return false;
+    }
+    return true;
+}
 bool nudge(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
     if (!with_engine(c, why)) return false;
     c.engine->nudge_shown();
@@ -259,6 +270,12 @@ bool clear_prompt(const WindowActionContext& c, const jl::JsonValue&, std::strin
     c.engine->clear_prompt();
     return true;
 }
+// {"do": "clear_draft"}: what is typed goes, as a command that ran in the window does; what is held above it stays.
+bool clear_draft(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->clear_draft();
+    return true;
+}
 // {"do": "prompt_notice", "text"}: one line for the person; what he typed stays.
 bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     if (!with_engine(c, why)) return false;
@@ -268,6 +285,23 @@ bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, st
         return false;
     }
     c.engine->prompt_notice(*text);
+    return true;
+}
+
+// {"do": "prompt_cut", "given", "kept"}: of what was typed or pasted, the bytes; what was left out is said under the
+// conversation until the draft changes (window_transcript.star foot).
+bool prompt_cut(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto given = number_field(action, "given"), kept = number_field(action, "kept");
+    if (!given || !kept || *kept < 0 || *given <= *kept) {
+        why = "it needs how many bytes were given, and how many of them kept";
+        return false;
+    }
+    const auto* tab = c.shell.tab_strip().active_tab();
+    if (tab == nullptr || tab->group != window::TabGroup::Ai || !c.shell.client_lock().draws_content()) {
+        why = "no conversation is shown";
+        return false;
+    }
+    c.shell.prompt_was_cut(tab->session_id, static_cast<std::size_t>(*given), static_cast<std::size_t>(*kept));
     return true;
 }
 
@@ -351,6 +385,8 @@ constexpr Action kActions[] = {
     {"copy_message", copy_message},
     {"transcript_selected", transcript_selected},
     {"quote", quote_clip},
+    {"attach_text", attach_text},
+    {"image_not_copied", image_not_copied},
     {"menu_shown", menu_shown},
     {"menu_hidden", menu_hidden},
     {"select_session", select_session},
@@ -367,13 +403,16 @@ constexpr Action kActions[] = {
     {"card_dismiss", card_dismiss},
     {"ask_unlock", ask_unlock, true},
     {"sound", sound},
+    {"prompt_key", prompt_key},
     {"nudge", nudge},
     {"hold", hold},
     {"release", release},
     {"send_draft", send_draft},
     {"take_queue", take_queue},
     {"clear_prompt", clear_prompt},
+    {"clear_draft", clear_draft},
     {"prompt_notice", prompt_notice},
+    {"prompt_cut", prompt_cut},
 };
 
 const Action* find_action(std::string_view name) {
