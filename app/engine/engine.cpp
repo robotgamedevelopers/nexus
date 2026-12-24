@@ -4901,7 +4901,11 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         [this](const std::string& cap, const std::string& args, std::string& out, bool& handled) {
             return dispatch_view_capability(cap, args, out, handled);
         });
-    starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
+    // The window's scripts have no limit of wall time, as v1.0.80's have none: on a busy machine a good script is late, and
+    // is not said to be broken. Its steps, heap and stack are bounded as ever.
+    starlark::EvalLimits window_limits;
+    window_limits.max_duration_ms = starlark::kNoDeadline;
+    starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_, window_limits);
     const std::string& w_root = cfg_.game_root();
     if (!w_root.empty()) {
         const auto rep = starlark_->load_game_tree(w_root);
