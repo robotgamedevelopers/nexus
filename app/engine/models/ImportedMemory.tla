@@ -24,9 +24,10 @@ VARIABLES
     home,      \* the home ais.json names now, or "-"
     kept,      \* the AI did not remove the notes
     used,      \* where the memory is, by the last open: "staged", a home, or "-" (it did not say, or things changed since)
-    said       \* and whether a line named another place that has something in it too
+    said,      \* and whether a line named another place that has something in it too
+    ever       \* every place a mark ever named (the model's own: the code has the mark alone)
 
-vars == <<staged, there, place, away, mark, home, kept, used, said>>
+vars == <<staged, there, place, away, mark, home, kept, used, said, ever>>
 
 Something == {"notes", "own", "other"}
 Holds(h) == place[h] \in Something
@@ -114,12 +115,14 @@ Remove ==
          [] OTHER -> FALSE
 
 Init == /\ staged = "notes" /\ there = Homes /\ place = [h \in Homes |-> "none"] /\ away = [h \in Homes |-> "-"]
-        /\ mark = <<>> /\ home = "-" /\ kept = TRUE /\ used = "-" /\ said = FALSE
-Next == \/ \E s \in {"recorded", "end"} : Open(s)
+        /\ mark = <<>> /\ home = "-" /\ kept = TRUE /\ used = "-" /\ said = FALSE /\ ever = {}
+Records == ever' = ever \cup {mark'[i] : i \in 1..Len(mark')}
+Act ==  \/ \E s \in {"recorded", "end"} : Open(s)
         \/ \E h \in Homes \cup {"-"} : SetHome(h)
         \/ \E h, g \in Homes, left \in BOOLEAN : Carry(h, g, left)
         \/ \E h \in Homes : Other(h) \/ MakeHome(h) \/ GoAway(h) \/ ComeBack(h)
         \/ Remake \/ Write \/ Remove
+Next == Act /\ Records
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
@@ -137,7 +140,7 @@ NotesKept == kept => \E c \in Copies : Copies = {c}
 \* An open that says where the memory is says where the notes are, when they are where the server ever put them or in the home
 \* ais.json names; unless the AI has another memory by then (it wrote one while they could not be found, or was given
 \* somebody else's directory), and then a line named the notes' place too.
-NotesFound == \A d \in ({"staged", home} \cup Marked) \ {"-"} :
+NotesFound == \A d \in ({"staged", home} \cup ever) \ {"-"} :
     used # "-" /\ At(d) = "notes" => used = d \/ (At(used) \in {"own", "other"} /\ said)
 \* Nothing is taken or left while the memory has something in it: it stays where it is.
 Stays == [][used' # "-" /\ used' # used /\ ~Staged /\ mark # <<>> /\ Holds(Head(mark)) => used' = Head(mark)]_vars
