@@ -1,14 +1,16 @@
 // Trace walk for AppUpload (app/sync/models/AppUploadTrace.tla): a seeded walk over the real ServerSync and
 // WindowSync on a memory link, with a receiver of its own standing in for the engine's attachment placement. Each
-// step sends an upload (of zero, one, one and a half or two chunks), ends a receiver job, drops the link, or starts
-// afresh; then both ends are pumped until the link is quiet and the code's own state is recorded: each upload's
+// step sends an upload (of zero, one, one and a half or two chunks), ends a receiver job, drops the link, replaces the window
+// with a new one whose ids start again (the old one's jobs still open), ends one of those, or starts afresh; then both ends are pumped until the link is quiet and the code's own state is recorded: each upload's
 // answer as the window holds it, what the server owes and has arriving, the jobs open, how often ServerSync called
 // the receiver, and whether it got the bytes whole.
 //
-//   app_sync_upload_walk SEED STEPS OUT.tla [--faulty-twice]
+//   app_sync_upload_walk SEED STEPS OUT.tla [--faulty-twice | --faulty-byid]
 //
 // --faulty-twice records, once, a second receiver call for an upload (what a server that took a chunk again after
 // the whole had arrived would do): the trace check must refuse it.
+// --faulty-byid answers, once, the new window's upload with the end of an old window's job of the same id, as a server
+// that answered by id would do: the real ServerSync sends it, and the trace check must refuse it.
 #include "sync.h"
 
 #include <cstdio>
@@ -36,7 +38,12 @@ struct World {
     std::map<std::string, std::uint64_t> upload;    // model id -> the window's upload id
     std::map<std::uint64_t, std::string> model_id;  // and back
     std::map<std::string, store_ns::Bytes> sent;    // what the window sent, by model id
-    std::map<std::string, std::string> jobs;        // open receiver jobs: model id -> outcome
+    struct Job {
+        std::string outcome;
+        std::uint64_t ticket = 0;
+    };
+    std::map<std::string, Job> jobs;                       // this window's open receiver jobs, by model id
+    std::vector<std::pair<std::string, Job>> old_jobs;     // those of the windows before it
     std::map<std::string, int> calls;               // receiver calls, by model id
     std::map<std::string, bool> whole;              // the receiver got exactly what was sent
     std::uint64_t conn = 1;
@@ -61,6 +68,7 @@ bool start(World& w) {
     w.model_id.clear();
     w.sent.clear();
     w.jobs.clear();
+    w.old_jobs.clear();
     w.calls.clear();
     w.whole.clear();
     w.conn = 1;
@@ -76,7 +84,7 @@ bool start(World& w) {
             d.refusal = "bad-name";
         } else {
             d.later = true;
-            w.jobs[id] = pick == 1 ? "ok" : "no";
+            w.jobs[id] = {pick == 1 ? "ok" : "no", up.ticket};
         }
         return d;
     });
@@ -129,7 +137,7 @@ std::string record(const World& w, const std::string& op, const std::string& id,
     calls += "]";
     whole += "]";
     return "[op |-> \"" + op + "\", id |-> \"" + id + "\", outcome |-> \"" + outcome + "\", win |-> " + win +
-           ", awaited |-> " + awaited + ", jobs |-> " + jobs + ", calls |-> " + calls + ", whole |-> " + whole +
+           ", awaited |-> " + awaited + ", jobs |-> " + jobs + ", old |-> " + std::to_string(w.old_jobs.size()) + ", calls |-> " + calls + ", whole |-> " + whole +
            ", arriving |-> " + std::to_string(w.srv->uploads_arriving()) +
            ", unanswered |-> " + std::to_string(w.win->uploads_unanswered()) + "]";
 }
@@ -138,15 +146,17 @@ std::string record(const World& w, const std::string& op, const std::string& id,
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::fprintf(stderr, "usage: app_sync_upload_walk SEED STEPS OUT.tla [--faulty-twice]\n");
+        std::fprintf(stderr, "usage: app_sync_upload_walk SEED STEPS OUT.tla [--faulty-twice | --faulty-byid]\n");
         return 2;
     }
     const std::uint32_t seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     const int steps = std::atoi(argv[2]);
     const std::string out_path = argv[3];
     bool faulty = false;
+    bool by_id = false;
     for (int i = 4; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-twice") == 0) faulty = true;
+        else if (std::strcmp(argv[i], "--faulty-byid") == 0) faulty = by_id = true;
         else return 2;
     }
 
@@ -188,15 +198,50 @@ int main(int argc, char** argv) {
             records.push_back(record(w, "drop", "a", "", false));
             continue;
         }
+        if (roll == 2) {
+            // The window is replaced: a new one, on a new connection, counts its uploads from 1 again.
+            w.srv->unbind_connection(w.conn);
+            w.srv->set_active_connection(++w.conn);
+            for (const char* ch : {sync_ns::kChannelState, sync_ns::kChannelCmd, sync_ns::kChannelBlob}) {
+                w.link->drop_channel_queues(ch);
+            }
+            w.win = std::make_unique<sync_ns::WindowSync>(w.link->window_side());
+            for (auto& [i, job] : w.jobs) w.old_jobs.emplace_back(i, job);
+            w.jobs.clear();
+            w.upload.clear();
+            w.model_id.clear();
+            w.sent.clear();
+            w.calls.clear();
+            w.whole.clear();
+            if (!pump(w)) return 1;
+            records.push_back(record(w, "restart", "a", "", false));
+            continue;
+        }
+        if (!w.old_jobs.empty() && roll < 5) {
+            const auto [id, job] = w.old_jobs.front();
+            w.old_jobs.erase(w.old_jobs.begin());
+            std::uint64_t ticket = job.ticket;
+            const auto now = w.jobs.find(id);
+            if (by_id && !fault_fired && now != w.jobs.end() && w.srv->upload_awaited(w.upload[id])) {
+                ticket = now->second.ticket;
+                fault_fired = true;
+            }
+            const sync_ns::Status s = job.outcome == "ok" ? w.srv->place_upload(ticket, "incoming/old/f")
+                                                          : w.srv->refuse_upload(ticket, "unwritable");
+            if (!s.is_ok() || !pump(w)) return 1;
+            records.push_back(record(w, "old", id, job.outcome, false));
+            continue;
+        }
         if (!can_end.empty() && (can_send.empty() || roll < 6)) {
             const std::string id = can_end[rng() % can_end.size()];
-            const std::string outcome = w.jobs[id];
+            const std::string outcome = w.jobs[id].outcome;
+            const std::uint64_t ticket = w.jobs[id].ticket;
             w.jobs.erase(id);
             const std::uint64_t up = w.upload[id];
             const bool owed = w.srv->upload_awaited(up);
             // The engine's answer on its loop: place_upload or refuse_upload.
-            const sync_ns::Status s = outcome == "ok" ? w.srv->place_upload(up, "incoming/0123456789abcdef01234567/f")
-                                                      : w.srv->refuse_upload(up, "unwritable");
+            const sync_ns::Status s = outcome == "ok" ? w.srv->place_upload(ticket, "incoming/0123456789abcdef01234567/f")
+                                                      : w.srv->refuse_upload(ticket, "unwritable");
             if (!s.is_ok() || !pump(w)) return 1;
             records.push_back(record(w, owed ? "job" : "stale", id, outcome, false));
             continue;
@@ -210,12 +255,12 @@ int main(int argc, char** argv) {
         w.upload[id] = up;
         w.model_id[up] = id;
         if (!pump(w)) return 1;
-        const bool fabricate = faulty && !fault_fired;
+        const bool fabricate = faulty && !by_id && !fault_fired;
         fault_fired = fault_fired || fabricate;
         records.push_back(record(w, "send", id, "", fabricate));
     }
     if (faulty && !fault_fired) {
-        std::fprintf(stderr, "upload_walk: the fault never fired (no upload sent)\n");
+        std::fprintf(stderr, "upload_walk: the fault never fired\n");
         return 1;
     }
 

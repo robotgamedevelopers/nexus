@@ -1,6 +1,6 @@
 {
   "about": [
-    "v1 parity fixture for /usage, from main 01058c7a (v1.0.73). The usage card is LOCKED (AGENTS.md \"The usage card\";",
+    "v1 parity fixture for /usage, from release v1.0.80 (6f6b54693; lines at main 01058c7a). The usage card is LOCKED (AGENTS.md \"The usage card\";",
     "owner, 2026-12-08: \"This usage dialog is *NOT SUBJECT TO CHANGE*\", \"never change this again.\"). Each case is a",
     "session's harness, its account's usage readings (window minutes, model, used percent, as v1's hub holds them after",
     "the lookup's parse or the driver's quota lines: sync::Hub quota_), optional session usage (context, tokens, cost),",

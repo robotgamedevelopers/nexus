@@ -25,6 +25,7 @@
 
 #include "../../../../scripts/views/host/views_host.h"
 #include "../../../../scripts/views/host/json_lite.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -55,17 +56,13 @@ const char* const kCommandsHistory = "prompt_history";
 const char* const kCommandsHistoryStep = "prompt_history_step";
 const char* const kWorkspaceModule = "scripts/views/workspace.star";
 
-int g_pass = 0;
-int g_fail = 0;
-
+// Each id is a case of its own; its spaces become ':' (a case name has none).
 void report(const std::string& id, bool ok, const std::string& why = {}) {
-    if (ok) {
-        ++g_pass;
-        std::printf("PASS row-35 %s\n", id.c_str());
-    } else {
-        ++g_fail;
-        std::printf("FAIL row-35 %s: %s\n", id.c_str(), why.c_str());
-    }
+    std::string name = id;
+    for (char& c : name)
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') c = ':';
+    v1p::Case c(name);
+    CHECK_V1(ok, why);
 }
 
 bool read_json(const fs::path& path, JsonValue& out, std::string& err) {
@@ -242,36 +239,28 @@ void history_cases(const ViewsHost* cmd, const std::string& missing, const JsonV
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row35_views");
+    {
     std::string root, fixtures;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string a = argv[i];
         if (a == "--root") root = argv[i + 1];
         if (a == "--fixtures") fixtures = argv[i + 1];
     }
-    if (root.empty()) {
-        std::fprintf(stderr, "usage: %s --root <repo> [--fixtures <dir>]\n", argv[0]);
-        return 2;
-    }
+    SETUP(!root.empty(), std::string("usage: ") + argv[0] + " --root <repo> [--fixtures <dir>]");
     if (fixtures.empty()) fixtures = (fs::path(root) / "tests/fixtures/v1-parity/row-35").string();
 
     JsonValue prompt_key, help, history;
     std::string err;
     for (auto [name, into] : {std::pair<const char*, JsonValue*>{"prompt_key.json", &prompt_key},
                               {"help.json", &help}, {"history.json", &history}}) {
-        if (!read_json(fs::path(fixtures) / name, *into, err)) {
-            std::fprintf(stderr, "row-35: fixture %s: %s\n", name, err.c_str());
-            return 2;
-        }
+        SETUP(read_json(fs::path(fixtures) / name, *into, err), std::string("row-35: fixture ") + name + ": " + err);
     }
 
     ViewsHost base;
     const CompileReport base_rep = base.load_from_directory(root, true);
-    if (!base_rep.ok) {
-        std::fprintf(stderr, "row-35: v2 scripts/views does not load: %s\n", base_rep.error.c_str());
-        return 2;
-    }
+    SETUP(base_rep.ok, "row-35: v2 scripts/views does not load: " + base_rep.error);
     no_help_chords(base, help);
 
     // The command table's module: missing on v2 today.
@@ -289,7 +278,6 @@ int main(int argc, char** argv) {
     help_row_cases(cmd, missing, help);
     history_cases(cmd, missing, history);
 
-    std::printf("row-35 views: %d passed, %d failed\n", g_pass, g_fail);
-    parity_line("v1_parity_row35_views", g_pass, g_fail);
-    return g_fail == 0 ? 0 : 1;
+    }  // every ViewsHost is torn down before the PARITY line
+    return v1p::finish();
 }
