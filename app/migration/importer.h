@@ -63,6 +63,16 @@ inline constexpr const char* kV1GatedWakeKind = "import.v1_wake";
 inline constexpr const char* kV1PendingKind = "import.v1_pending";
 inline constexpr const char* kV1GatedMailKind = "import.v1_mail";
 
+// What v1 kept of an AI that v2 has nothing to read yet (importer_session_facts.cpp): kept in the v2 store so that it is
+// not lost with v1's directory. Schema 1.0.1.
+//   kV1SessionFactsKind  per session (keyed by its id): str goal, u64 when its next reminder was due (ms), u64 1 when the
+//                        turn to be continued is the goal's, str that turn's prompt, str the harness's name for the
+//                        session, str its name from the first prompt, u64 when it was archived (ms), u64 1 when nexus picks
+//                        its account, u64 1 when it is clean (made new, nothing typed in it).
+//   kV1NotesOffKind      per AI (keyed by its name): u64 n and n str, v1's names of the friend notes it turned off.
+inline constexpr const char* kV1SessionFactsKind = "import.v1_session";
+inline constexpr const char* kV1NotesOffKind = "import.v1_notes_off";
+
 // ---- The v1 side: read only ----
 
 // What a read checks on the file it opened, by fstat, before a byte of it is read. A file v1 wrote under a bound is
@@ -391,6 +401,25 @@ std::unique_ptr<ImportKind> make_timers_kind();
 // state directory carries. A line those rules refuse is not carried and is a notice. No config, or no dashboard line:
 // count 0 and nothing written. Count: the dashboards carried.
 std::unique_ptr<ImportKind> make_dashboards_kind();
+
+// Who is on duty, available or off duty, since when, until when and with what note (v1's nexus_duty), into the bus's
+// registry, so that the bus holds an off-duty AI's mail in v2 too. Count: the AIs that ever set it.
+std::unique_ptr<ImportKind> make_duty_kind();
+
+// Notices of ended work v1 still owes an AI (its driver's 0xAE), each a message from nexus to its session, held back with
+// v1's mail (kV1GatedMailKind) until v1 is confirmed stopped. Count: the sessions owed one.
+std::unique_ptr<ImportKind> make_ended_work_kind();
+
+// The own-work ledger (nexus_own): what each AI declared and has not released, into v2's (jobs_owned), each under its own
+// id, and v2's next id past every id v1 gave. Count: the declarations held.
+std::unique_ptr<ImportKind> make_own_work_kind();
+
+// The credits book (<v1>/credits): each account out of credits and when they come back, into v2's (credits_book). Count:
+// the accounts.
+std::unique_ptr<ImportKind> make_credits_kind();
+
+// kV1SessionFactsKind and kV1NotesOffKind above. Count: the records of both.
+std::unique_ptr<ImportKind> make_session_facts_kind();
 
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();

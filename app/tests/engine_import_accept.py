@@ -92,21 +92,30 @@ def entry(frame):
 class Driver:
     def __init__(self):
         self.turn, self.waiting, self.goes_on, self.working, self.goal_turn, self.mail = 0, [], b"", False, False, []
+        self.next, self.live, self.ended, self.later, self.notice = 0, 0, [], [], (0, 0, 0)
 
 
 def driver(r):
     """The turn open and the prompts waiting; what follows them is tags()'s."""
     d = Driver()
-    r.u64()
+    d.next = r.u64()
     d.turn = r.u64()
     r.str()
     d.waiting = [r.str() for _ in range(r.u32())]
     return d
 
 
+class Info:
+    """What the tags of an info say."""
+
+    def __init__(self):
+        self.closed, self.goal, self.goal_next, self.auto, self.clean = False, b"", 0, False, False
+        self.harness_name, self.prompt_name, self.archived = b"", b"", 0
+
+
 def tags(r, d):
-    """The tagged ends of a driver and of an info, in whatever order the two are written; True when one is 0xA5, closed."""
-    closed = False
+    """The tagged ends of a driver and of an info, in whatever order the two are written; the info's are returned."""
+    i = Info()
     while not r.done():
         tag = r.u8()
         if tag == 0xA1:
@@ -117,9 +126,9 @@ def tags(r, d):
                 r.str()
             r.u8()
         elif tag == 0xA4:
-            r.str(), r.u64()
+            i.goal, i.goal_next = r.str(), r.u64()
         elif tag == 0xA5:
-            closed = True
+            i.closed = True
         elif tag == 0xA6:
             d.working = True
         elif tag == 0xA7:
@@ -130,26 +139,28 @@ def tags(r, d):
             for _ in range(r.u32()):
                 r.u32()
         elif tag == 0xA9:
-            r.str(), r.str(), r.str()
+            _name, i.harness_name, i.prompt_name = r.str(), r.str(), r.str()
         elif tag == 0xAA:
             d.mail = [r.str() for _ in range(r.u32())]
         elif tag == 0xAC:
-            r.u64()
+            i.archived = r.u64()
         elif tag == 0xAE:
-            r.u8()
-            for _ in range(r.u32()):
-                r.str()
-            r.u64(), r.u64(), r.u8()
-            for _ in range(r.u32()):
-                r.str()
-        elif tag not in (0xA2, 0xAB):
+            d.live = r.u8()
+            d.ended = [r.str() for _ in range(r.u32())]
+            d.notice = (r.u64(), r.u64(), r.u8())
+            d.later = [r.str() for _ in range(r.u32())]
+        elif tag == 0xA2:
+            i.auto = True
+        elif tag == 0xAB:
+            i.clean = True
+        else:
             raise ValueError("a session has an ending this reader does not know")
-    return closed
+    return i
 
 
 class Session:
     def __init__(self):
-        self.entries, self.queue, self.driver, self.ai, self.closed = [], 0, Driver(), b"", False
+        self.entries, self.queue, self.driver, self.ai, self.info = [], 0, Driver(), b"", Info()
 
 
 def framed(r, what, newest):
@@ -182,7 +193,7 @@ def store(v1):
             f.u8()
             f.str()
             f.str()  # the instance stands between the driver's tail and its tags
-            s.closed = tags(f, s.driver)
+            s.info = tags(f, s.driver)
             sessions[sid] = s
         for _ in range(r.u32()):
             name = r.str()
@@ -200,14 +211,17 @@ def store(v1):
         sid = r.u64()
         for _ in range(r.u32()):
             kind, f = r.u8(), Reader(r.str())
-            if sid not in sessions:
+            made = sid not in sessions
+            if made:
                 sessions[sid] = Session()
                 following = sid + 1
             s = sessions[sid]
             if kind == 1:
                 s.entries.append(entry(f.str()))  # an entry is framed in its change too
+                s.info.clean = s.info.clean and s.entries[-1][0] in (1, 2, 3)
             elif kind == 2:
                 s.queue += 1
+                s.info.clean = False
             elif kind == 3:
                 s.driver = driver(f)
                 if not f.done():
@@ -220,7 +234,8 @@ def store(v1):
                 s.ai = f.str()
                 for _ in range(5):
                     f.str()
-                s.closed = tags(f, Driver())
+                clean, s.info = s.info.clean, tags(f, Driver())
+                s.info.clean = not s.info.closed and (s.info.clean if made else clean)
         client = r.str()
         num = r.u64()
         if client:
@@ -279,6 +294,38 @@ def message(prompt):
     if head.startswith(b"Message from ") and head.endswith(b" on the message bus") and len(head) > 32 and mid:
         return mid, False
     return None
+
+
+def notice(d):
+    """The notice of ended work v1's next start would give (src/server/supervisor.cpp), or None."""
+    lines, (nid, carried, why) = list(d.ended), d.notice
+    if carried:
+        why = 1
+        for new in d.later:
+            key, cut = new.split(b"): ")[0] + b"): ", b"): " in new
+            at = next((n for n, line in enumerate(lines) if cut and line.startswith(key)), len(lines))
+            lines[at:at + 1] = [new + b" (an update: newer evidence than an earlier notice gave)"]
+    if d.live:
+        lines.append(b"your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not see "
+                     b"that driver end (the server ended without ending it: a crash, a kill, a power loss or a failed swap), "
+                     b"so it cannot say whether any of it still runs, or how it ended; check before starting anything again")
+    if not lines:
+        return None
+    again = (b"", b"; possibly repeated (nexus restarted before it was confirmed)",
+             b"; possibly repeated (its driver ended before it was confirmed)")[why]
+    return (b"[nexus: notice ended-work-%d, what became of your previous driver's background work%s. nexus started none of it "
+            b"again for you, and reading this starts nothing; start again only what you still need, after checking that it is "
+            b"not still running:%s]" % (nid or d.next, again, b"".join(b"\n- " + line for line in lines)))
+
+
+def kept(applied, head, parts):
+    """(ai, id, the fields of the hex body, the counter) of each applied key of src/sync/ledger.h under `head`."""
+    for key, count in applied.items():
+        if key.startswith(head):
+            ai, own, body = key[len(head):].split(b":", 2)
+            fields = bytes.fromhex(body.decode()).split(b"\x1f")
+            if len(fields) == parts:
+                yield ai, own, fields, count
 
 
 def read(path):
@@ -370,7 +417,7 @@ def main():
                  and not any(k.startswith(b"nexus:mail-returned:%s:%d:" % (m, sid)) for k in applied)
                  and not any(w.startswith(prompts[m] + b"\n\n(From nexus: ") for w in d.waiting)]
         goes_on = d.goes_on and not d.goal_turn
-        if s.closed or not (d.turn or d.working or goes_on or d.waiting or again or s.queue):
+        if s.info.closed or not (d.turn or d.working or goes_on or d.waiting or again or s.queue):
             continue
         owing["sessions"] += 1
         owing["open"] += d.turn != 0
@@ -380,6 +427,41 @@ def main():
     print("owed", *(x for pair in owing.items() for x in pair))
     ais = {s.ai for s in sessions.values()}
     print("stopped", sum(applied.get(b"nexus:stopped:" + ai, 0) % 2 for ai in ais))
+    of = lambda text: sha(text).encode()
+    duty = {}
+    for ai, n, (what, since, until, note), _count in kept(applied, b"nexus:duty:", 4):
+        if int(n) >= duty.get(ai.lower(), (0,))[0]:
+            duty[ai.lower()] = int(n), what, b"%s %s %s %s %s\n" % (ai.lower(), what, since, until, of(note))
+    print("duty", len(duty), "off", sum(d[1] == b"2" for d in duty.values()), "sha256",
+          sha(b"".join(sorted(d[2] for d in duty.values()))))
+    lines = [b"%d %s\n" % (sid, of(notice(s.driver))) for sid, s in sessions.items() if notice(s.driver) is not None]
+    print("ended_work", len(lines), "sha256", sha(b"".join(sorted(lines))))
+    lines, last = [], 0
+    for ai, own, (_session, since, until, what, stop), count in kept(applied, b"nexus:own:", 5):
+        last = max(last, int(own[4:]))
+        if count == 1:
+            lines.append(b"%s/%s %d %d %s %s\n" % (ai, own, int(since) // 1000, int(until) // 1000, of(what), of(stop)))
+    print("own_work", len(lines), "next", last + 1, "sha256", sha(b"".join(sorted(lines))))
+    out = {}
+    for line in (read(os.path.join(v1, "credits")) or b"").split(b"\n"):
+        m = re.fullmatch(rb"([A-Za-z0-9._@+-]{1,128})\t([0-9]{1,16})", line)
+        if m and 0 < int(m[2]) <= 1 << 53:
+            out[m[1]] = int(m[2])
+    print("credits", len(out), "sha256", sha(b"".join(sorted(b"%s %d\n" % o for o in out.items()))))
+    lines, sums = [], [0] * 5
+    for sid, s in sessions.items():
+        i, left = s.info, s.driver.goes_on if s.driver.goal_turn else b""
+        has = [bool(i.goal or left), bool(i.harness_name or i.prompt_name), i.archived != 0, i.auto, i.clean]
+        sums = [a + b for a, b in zip(sums, has)]
+        if any(has):
+            lines.append(b"%d %s %d %s %s %s %d\n" % (sid, of(i.goal), i.goal_next, of(left), of(i.harness_name),
+                                                      of(i.prompt_name), i.archived))
+    print("session_facts goals", sums[0], "names", sums[1], "archived", sums[2], "automatic", sums[3], "clean", sums[4],
+          "sha256", sha(b"".join(sorted(lines))))
+    lines = [key[len(b"nexus:notify:"):] + b"\n" for key, count in applied.items()
+             if key.startswith(b"nexus:notify:") and count % 2]
+    print("notes_off ais", len({line.rsplit(b":", 1)[0] for line in lines}), "kinds", len(lines), "sha256",
+          sha(b"".join(sorted(lines))))
     config = os.path.join(v1, "nexus-config")
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:

@@ -1,4 +1,4 @@
-# Row 5.8: the acceptance run on the made-up v1 (app/migration/tests/importer_v1_fixture.h make_v1_for_gate), as it is
+# Row 5.8: the acceptance run on the made-up v1 (app/migration/tests/importer_v1_fixture.h make_v1_whole), as it is
 # run on a copy of a real one.
 #   - the counts and checksums of the import are those of engine_import_accept.py, which reads v1's files itself
 #   - they are not once a note of v1 has changed: the comparison can fail
@@ -29,7 +29,9 @@ if(NOT v1_counts STREQUAL v2_counts)
 endif()
 # The two agree on something: every kind the made-up v1 holds.
 foreach(line "sessions 3 next 4" "entries person 3 bus 3 ai 4 other 2" "messages 3 delivered 2 returned 0 held 1 "
-             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 1 waiting 4 queued 2 working 0")
+             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 1 waiting 4 queued 2 working 0"
+             "duty 2 off 1 " "ended_work 2 " "own_work 3 next 4 " "credits 1 "
+             "session_facts goals 1 names 1 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 ")
     string(FIND "${v1_counts}" "${line}" at)
     if(at EQUAL -1)
         message(FATAL_ERROR "engine_import_accept_test: no line \"${line}\" in:\n${v1_counts}")

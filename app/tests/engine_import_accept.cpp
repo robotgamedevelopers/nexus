@@ -17,8 +17,10 @@
 #include "app/broker/board_bus_host.h"
 #include "app/bus/bus.h"
 #include "app/bus/traits.h"
+#include "app/drivers/credits.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/engine.h"
+#include "app/engine/jobs_store.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_v1_state.h"
 #include "app/migration/tests/importer_v1_fixture.h"
@@ -103,13 +105,17 @@ int counts(const std::string& dir) {
     }
     std::printf("entries person %zu bus %zu ai %zu other %zu\n", person, peer, ai, other);
 
-    std::vector<std::string> lines;
+    std::vector<std::string> lines, ended;
     std::size_t delivered = 0, returned = 0, held = 0;
     for (const char* kind : {"bus.msg", mig::kV1GatedMailKind}) {
         for (const auto& r : st->list(kind)) {
             bus::BusMessage m;
             if (!bus::decode_message(text_of(r.value), m).ok) return fail("a message does not decode");
             const bool gated = kind == std::string(mig::kV1GatedMailKind);
+            if (gated && m.from_session == 0 && m.from_ai == "nexus") {  // a notice of ended work v1 still owes
+                ended.push_back(std::to_string(m.to_session) + " " + mig::sha256_hex_str(m.body) + "\n");
+                continue;
+            }
             ++(gated ? held : m.stage == bus::MessageStage::Returned ? returned : delivered);
             // Another tab's copy has an id of its own: the message's is in its prompt.
             const std::string id = !m.upstream_id.empty() ? m.upstream_id : mig::v1_native_id(m.prompt);
@@ -169,6 +175,58 @@ int counts(const std::string& dir) {
     std::printf("owed sessions %llu open %llu waiting %llu queued %llu working %llu\n", ull(owing), ull(open),
                 ull(waiting), ull(queued), ull(working));
     std::printf("stopped %zu\n", meta.stopped.size());
+
+    lines.clear();
+    std::size_t off = 0;
+    for (const auto& [ai, p] : meta.presences) {
+        if (p.duty == bus::Duty::Off) ++off;
+        lines.push_back(ai + " " + std::to_string(static_cast<int>(p.duty)) + " " + std::to_string(p.since_ms) + " " +
+                        std::to_string(p.until_ms) + " " + mig::sha256_hex_str(p.note) + "\n");
+    }
+    std::printf("duty %zu off %zu sha256 %s\n", lines.size(), off, sorted_sha(lines).c_str());
+    std::printf("ended_work %zu sha256 %s\n", ended.size(), sorted_sha(ended).c_str());
+    lines.clear();
+    std::uint64_t next_own = 1;
+    std::vector<nexus::app::jobs::OwnedEntry> owned;
+    if (!nexus::app::engine::A2OwnedStore(*st).load(next_own, owned).ok()) return fail("the ledger does not load");
+    for (const auto& o : owned) {
+        lines.push_back(o.owner + "/" + o.id + " " + std::to_string(o.declared_unix) + " " + std::to_string(o.until_unix) +
+                        " " + mig::sha256_hex_str(o.what) + " " + mig::sha256_hex_str(o.how_to_stop) + "\n");
+    }
+    std::printf("own_work %zu next %llu sha256 %s\n", owned.size(), ull(next_own), sorted_sha(lines).c_str());
+    lines.clear();
+    for (const auto& c : drivers::CreditsBook::entries(*st, 0)) {
+        lines.push_back(c.account + " " + std::to_string(c.reset_at_s) + "\n");
+    }
+    std::printf("credits %zu sha256 %s\n", lines.size(), sorted_sha(lines).c_str());
+    lines.clear();
+    std::size_t goals = 0, names = 0, archived = 0, automatic = 0, clean = 0;
+    for (const auto& r : st->list(mig::kV1SessionFactsKind)) {
+        store::SchemaVersion v;
+        store::AdditiveRecordView f;
+        if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value), v, f).is_ok()) return fail("a session's facts do not read");
+        const auto s = [&](std::size_t i) { return f.str(i).value_or(""); };
+        const auto n = [&](std::size_t i) { return f.u64(i).value_or(0); };
+        goals += !s(0).empty() || n(2) != 0 ? 1 : 0;
+        names += !s(4).empty() || !s(5).empty() ? 1 : 0;
+        archived += n(6) != 0 ? 1 : 0;
+        automatic += static_cast<std::size_t>(n(7));
+        clean += static_cast<std::size_t>(n(8));
+        lines.push_back(r.key + " " + mig::sha256_hex_str(s(0)) + " " + std::to_string(n(1)) + " " + mig::sha256_hex_str(s(3)) +
+                        " " + mig::sha256_hex_str(s(4)) + " " + mig::sha256_hex_str(s(5)) + " " + std::to_string(n(6)) + "\n");
+    }
+    std::printf("session_facts goals %zu names %zu archived %zu automatic %zu clean %zu sha256 %s\n", goals, names, archived,
+                automatic, clean, sorted_sha(lines).c_str());
+    lines.clear();
+    std::size_t ais_off = 0;
+    for (const auto& r : st->list(mig::kV1NotesOffKind)) {
+        store::SchemaVersion v;
+        store::AdditiveRecordView f;
+        if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value), v, f).is_ok()) return fail("an AI's notes do not read");
+        ++ais_off;
+        for (std::size_t i = 1; i <= f.u64(0).value_or(0); ++i) lines.push_back(r.key + ":" + f.str(i).value_or("") + "\n");
+    }
+    std::printf("notes_off ais %zu kinds %zu sha256 %s\n", ais_off, lines.size(), sorted_sha(lines).c_str());
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;
@@ -268,7 +326,7 @@ int main(int argc, char** argv) {
     if (mode == "counts") return counts(argv[2]);
     if (mode == "resolve") return resolve(argv[2]);
     if (mode == "fixture") {
-        mig::testing::make_v1_for_gate(argv[2]);
+        mig::testing::make_v1_whole(argv[2]);
         return 0;
     }
     std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture <directory>\n");

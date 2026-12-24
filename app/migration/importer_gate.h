@@ -30,7 +30,7 @@
 //                         effect(Prompt), src/sync/hub.cpp deliverBus), so they are queued shown and open their turn with
 //                         no second entry; the person's queued prompts get theirs when sent. A prompt is another AI's by
 //                         v1's busPrompt rule (src/sync/bus_peer.h). A waiting goal clear (v1 kPendingGoalClear) is
-//                         dropped, with a notice: goals are not carried.
+//                         dropped, with a notice: v2 pursues no goals.
 //   the gated records     erased. A second release finds nothing and is Ok with every count 0.
 //
 // The state machine (v1 running or stopped, its lock, what is gated and what is live) is

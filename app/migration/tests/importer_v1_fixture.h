@@ -233,7 +233,7 @@ inline void make_v1_data(const std::string& v1, const V1StoreState& st) {
 inline constexpr const char* kFixtureBuild = "b1d0c0ffee000000000000000000000000000000000000000000000000000006";
 
 // The v1 directory: that, and v1.0.80's layout around it: `current` through builds/active and a pair to a placed build
-// with its formats (build_manifest.h), the house, and a file no kind reads.
+// with its formats (build_manifest.h), the house, and a credits file with no line in it v1 would read.
 inline void make_v1_from(const std::string& v1, const V1StoreState& st) {
     make_v1_data(v1, st);
     const std::string build = kFixtureBuild;
@@ -266,5 +266,63 @@ inline void v1_appends_message(const std::string& v1, std::uint64_t seq) {
 inline void make_v1_with_sessions(const std::string& v1) { make_v1_from(v1, fixture_store()); }
 
 inline void make_v1_for_gate(const std::string& v1) { make_v1_from(v1, fixture_store_for_gate()); }
+
+// Everything else v1 keeps of an AI and a session (importer_duty.cpp, _ended_work, _own_work, _credits, _session_facts):
+// alder is off duty until a time it gave, with a note; birch is available, as it last said; alder declared two things
+// and released a third, birch one; v1 owes alder a notice of ended work, written to a driver that never confirmed it, with
+// newer evidence of its first line; alder has a goal and turned two kinds of friend notes off (and one off and on again);
+// birch's account is picked for it, the archived session has the harness's name.
+inline constexpr const char* kFixtureDutyNote = "reading by the pond";
+inline constexpr const char* kFixtureGoal = "Paint every fence.";
+inline constexpr std::uint64_t kFixtureCreditsBackS = 1'999'999'999ull;
+
+inline V1StoreState fixture_store_whole() {
+    V1StoreState st = fixture_store_for_gate();
+    const auto duty = [&](const char* ai, std::uint64_t n, std::uint8_t what, std::uint64_t until, const char* note) {
+        V1Presence p;
+        p.duty = what;
+        p.since_ms = kT0 + n;
+        p.until_ms = until;
+        p.note = note;
+        st.raw_applied[encode_v1_duty_key(ai, n, p)] = 1;
+    };
+    duty("alder", 1, 1, 0, "early");
+    duty("alder", 2, 2, kT0 + 5 * kHourMs, kFixtureDutyNote);
+    duty("birch", 1, 1, 0, "");
+    const auto own = [&](const char* ai, const char* id, const char* what, const char* stop, std::uint64_t count) {
+        V1Ownership o;
+        o.id = id;
+        o.what = what;
+        o.how_to_stop = stop;
+        o.since_ms = kT0 + 1500;
+        o.until_ms = count == 1 ? kT0 + kHourMs : 0;
+        o.session = 1;
+        st.raw_applied[encode_v1_own_key(ai, o)] = count;
+    };
+    own("alder", "own-1", "The kiln is firing", "turn the red valve", 1);
+    own("alder", "own-2", "A long soak of the beans", "", 1);
+    own("alder", "own-3", "Something let go", "", 2);
+    own("birch", "own-1", "A paint test on the shed", "wipe it off", 1);
+    V1DriverState& a = st.sessions[1].driver;
+    a.ended_work = {"sh (pid 41): nexus asked it to stop at 2026-09-21T13:00:00Z (SIGTERM); outcome unknown",
+                    "sleep (pid 42): finished on its own before 2026-09-21T13:00:00Z"};
+    a.ended_work_id = 2;
+    a.ended_work_turn = 2;
+    a.ended_work_later = {"sh (pid 41): nexus asked it to stop, and it was gone at 2026-09-21T13:00:05Z"};
+    st.sessions[1].info.goal = kFixtureGoal;
+    st.sessions[1].info.goal_next_ms = kT0 + kHourMs;
+    st.sessions[2].info.auto_account = true;
+    st.sessions[2].driver.driver_live = true;
+    st.sessions[3].info.harness_name = "seed count";
+    st.raw_applied["nexus:notify:alder:working"] = 1;
+    st.raw_applied["nexus:notify:alder:credits-low"] = 3;
+    st.raw_applied["nexus:notify:alder:model"] = 2;
+    return st;
+}
+
+inline void make_v1_whole(const std::string& v1) {
+    make_v1_from(v1, fixture_store_whole());
+    fixture_put(v1 + "/credits", "acct-north\t" + std::to_string(kFixtureCreditsBackS) + "\nnot a line\n");
+}
 
 }  // namespace nexus::app::migration::testing

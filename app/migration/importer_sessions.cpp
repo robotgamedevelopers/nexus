@@ -28,13 +28,13 @@
 //                           them to the driver once v1 is confirmed stopped. As v1's own next start would have it:
 //                           the other AIs' messages written in an open turn are first among the waiting prompts, to be
 //                           given again and saying so (Hub::cutTurnMail, replayPrompt, putBack); the continuation of a
-//                           goal's turn is not carried, as goals are not. A closed or archived session is owed nothing
+//                           goal's turn is not given to it, as v2 pursues none. A closed or archived session is owed nothing
 //                           (Hub::loadSession: such prompts are not sent); how many it had is a notice.
 //   the person's stop       an AI v1's store has stopped ("nexus:stopped:<ai>", v1 Hub::stopped: an odd count) is stopped
 //                           in v2 too, on the bus and in each of its sessions: nothing but the person's prompt opens a
 //                           turn of it, whatever the gate later gives it. v1's store does not say since when.
-//   not carried             the harness's own session id (the harness home v2 runs it in is not v1's, row 5.4); goals
-//                           and the driver's tags.
+//   not carried here        the harness's own session id (the harness home v2 runs it in is not v1's, row 5.4). Goals, the
+//                           names, when it was archived: importer_session_facts.cpp. Ended work: importer_ended_work.cpp.
 #include "importer.h"
 #include "importer_gate.h"
 #include "importer_v1_state.h"
@@ -274,7 +274,7 @@ private:
             }
             if (!continuation.empty() && s.driver.goal_turn) {
                 read_notices_.push_back("session " + std::to_string(id) + ": the unfinished turn of its goal is not "
-                                        "carried (goals are not)");
+                                        "given to it (v2 pursues no goals)");
                 continuation.clear();
             }
             if (s.driver.open_turn != 0 || s.driver.working || !continuation.empty() || !waiting.empty() ||
