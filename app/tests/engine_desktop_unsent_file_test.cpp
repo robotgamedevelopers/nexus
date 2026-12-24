@@ -291,12 +291,21 @@ void handed_to_one_without_a_file(const char* repo_root) {
     const auto sid = show_alpha(desk);
     prompt(w, desk, sid, "answered before");
     finish(w, desk, server, sid);
+    // Damaged, and nothing can be written beside it: this window leaves it too, so the server has not heard of the lineage
+    // it hands on, and learns from the next window's hello alone that the first command of it was answered.
     desk.link().set_outage(true);
-    require(desk.window().submit_session_prompt(std::to_string(sid), "handed on").is_ok(), "a prompt with no link");
-    std::vector<std::uint8_t> handover;
-    require(desk.window().save_handover(handover).ok(), "hand over");
     write_fixture(w.file(), "damaged since");
     fs::permissions(there, fs::perms::owner_read | fs::perms::owner_exec);
+    const auto lineage = desk.window_sync()->client_epoch();
+    require(desk.window().submit_session_prompt(std::to_string(sid), "handed on").is_ok(), "a prompt with no link");
+    std::vector<std::uint8_t> handover;
+    const bool handed = desk.window().save_handover(handover).ok();
+    if (!handed || desk.window_sync()->client_epoch() == lineage) {
+        fs::permissions(there, fs::perms::owner_all);
+        // A login that may write anywhere (root, in a container) has no such directory: there is nothing to see.
+        require(handed && fs::file_size(w.file()) != std::string("damaged since").size(), "hand over under a lineage of its own");
+        return;
+    }
     {
         Desktop next(server, w.config, &handover);
         const bool sent = next.pump_until([&] { return w.times("handed on") == 1; });

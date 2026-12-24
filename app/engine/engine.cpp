@@ -5325,9 +5325,10 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
             const auto moved = checkpoint->set_aside(now_at);
             usable = moved.ok();
             if (!usable) std::fprintf(stderr, "nexus window: composer checkpoint: not set aside: %s\n", moved.what.c_str());
-            window_notices_.push_back(usable
-                ? std::pair{std::string(commands_alone ? "unsent_commands_text" : "unsent_set_aside_text"), "[" + starlark::detail::json_escape(now_at) + "]"}
-                : std::pair{std::string("unsent_unreadable_text"), "[" + starlark::detail::json_escape(checkpoint->path()) + "]"});
+            window_notices_.emplace_back(commands_alone ? "unsent_commands_text"
+                                         : usable       ? "unsent_set_aside_text"
+                                                        : "unsent_unreadable_text",
+                                         "[" + starlark::detail::json_escape(usable ? now_at : checkpoint->path()) + "]");
         }
         if (!await_handover) {
             shell_.restore_composer_drafts(std::move(saved.drafts));
