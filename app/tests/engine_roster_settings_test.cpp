@@ -469,6 +469,87 @@ void every_setting_every_harness() {
     eng.close();
 }
 
+// Every open tab of an AI is settled at the server's start, not only its main one (v1.0.80 src/server/drivers.cpp:687-812
+// resolves each session from the drivers file and ais.json), and none of them can keep the server from opening.
+void every_tab_is_settled() {
+    Scratch s;
+    const std::string binary = true_binary();
+    write_roster(s, binary, 7);
+    RecordingHost host;
+    bus::ManualClock clock;
+    const auto config = config_for(s, clock, &host, fake_wall_exec(s));
+    std::string main_tab, second, other_account;
+    {
+        engine::UnifiedServerEngine eng(config);
+        CHECK(eng.open().ok());
+        main_tab = session_of(eng, "cx1");
+        // Two more tabs as an import leaves them: the bus's session, and a record with no program, home or directory.
+        for (std::string* id : {&second, &other_account}) {
+            std::uint64_t sid = 0;
+            CHECK(eng.bus().open_session("cx1", sid, {}, "local", true).ok);
+            *id = std::to_string(sid);
+            drv::SessionConfig bare;
+            bare.session_id = *id;
+            bare.ai_name = "cx1";
+            bare.harness = drv::Harness::Codex;
+            bare.account = id == &second ? "codex-sub" : "codex-gone";
+            bare.model = "model-of-" + *id;
+            CHECK(eng.drivers().create_or_update_session(bare).is_ok());
+        }
+        // The main tab is on an account that is no longer the AI's default.
+        auto moved = eng.drivers().session(main_tab)->config;
+        moved.account = "codex-old";
+        CHECK(eng.drivers().create_or_update_session(moved).is_ok());
+        eng.close();
+    }
+    // The roster changes too: another limit on sub-agents, and another program.
+    const std::string program = (s.root / "bin" / "codex-new").string();
+    write_file(program, "#!/bin/sh\nexit 0\n");
+    std::error_code ec;
+    fs::permissions(program, fs::perms::owner_all, fs::perm_options::replace, ec);
+    write_roster(s, program, 5);
+    RecordingHost host2;
+    engine::UnifiedServerEngine eng(config_for(s, clock, &host2, config.wall_exec_bin));
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+        return;
+    }
+    const auto* main_snap = eng.drivers().session(main_tab);
+    const auto* snap = eng.drivers().session(second);
+    const auto* old = eng.drivers().session(other_account);
+    CHECK(main_snap != nullptr && snap != nullptr && old != nullptr);
+    if (main_snap == nullptr || snap == nullptr || old == nullptr) return;
+    CHECK(main_snap->config.account == "codex-old" && old->config.account == "codex-gone");  // each keeps its own
+    for (const auto* tab : {main_snap, snap, old}) {
+        const auto& c = tab->config;
+        CHECK(c.binary == program);
+        CHECK(!c.account_home.empty() && c.account_home == main_snap->config.account_home);
+        CHECK(!c.project_dir.empty() && c.project_dir == main_snap->config.project_dir);
+        CHECK(c.max_subagents == 5u);
+        CHECK(c.keep_out == std::vector<std::string>{s.kept.string()});
+        CHECK(!c.memory_dir.empty() && c.memory_dir == main_snap->config.memory_dir);
+        CHECK(c.limited);
+    }
+    CHECK(snap->config.model == "model-of-" + second);
+    const auto started = eng.drivers().start_driver(second);
+    CHECK(started.is_ok());
+    if (!started.is_ok()) std::fprintf(stderr, "second tab: %s\n", started.message().c_str());
+    CHECK(host2.launches.size() == 1);
+    // cx2 is not limited on its own account, and limited on one accounts.json does not name (accounts::limitedFor).
+    const std::string cx2 = session_of(eng, "cx2");
+    CHECK(!eng.drivers().session(cx2)->config.limited);
+    auto odd = eng.drivers().session(cx2)->config;
+    odd.account = "codex-gone";
+    CHECK(eng.drivers().create_or_update_session(odd).is_ok());
+    eng.close();
+    engine::UnifiedServerEngine again(config_for(s, clock, &host2, config.wall_exec_bin));
+    CHECK(again.open().ok());
+    CHECK(again.drivers().session(cx2) != nullptr && again.drivers().session(cx2)->config.limited);
+    again.close();
+}
+
 // Grok and Antigravity are never told the session's model; Muse is (on turn/start). Each AI's answer is checked
 // exactly: Muse told, Grok and Antigravity not, so a crash or any other failure fails the test. The day Grok or
 // Antigravity is told its model, its "not told" check fails by name: flip it to "told" in that pull request.
@@ -919,6 +1000,8 @@ int main(int argc, char** argv) {
 #endif
     if (mode == "acp-model") {
         acp_model();
+    } else if (mode == "every-tab") {
+        every_tab_is_settled();
     } else if (mode == "startup-text") {
         startup_text_handed_over();
     } else if (mode == "committed-definition") {
