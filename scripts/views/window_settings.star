@@ -702,7 +702,7 @@ NOT_YET = {
         "ui_style.cursor_working_chroma", "ui_style.cursor_working_hue", "ui_style.cursor_working_lightness",
     ],
     "the account menu, the pickers and their cards (W6, W7)": [
-        "account_auto_label", "centered_account_menu", "ui_style.account_anchor_extra_height",
+        "account_auto_label", "ui_style.account_anchor_extra_height",
         "ui_style.account_chevron_scale",
         "account_menu.dialog_text_em", "account_picker_keys", "account_picker_shortcuts",
         "account_shortcuts", "account_switch_keys", "limit_choice_keys", "message_card.email_ink",

@@ -69,6 +69,10 @@ def _choices(state, config):
             headings.append(item["text"])
     return headings, rows
 
+def _config(layer):
+    # A picker is a card in the window's middle whatever centered_account_menu says: that is where the account's control is.
+    return dict(client_config(layer), centered_account_menu = True)
+
 def _open(state):
     return bool(state.get("picker", {}).get("kind")) and not state.get("modal", {}).get("open")
 
@@ -76,7 +80,7 @@ def view(state, layer = {}):
     """The picker's card, as a list of one node; [] with none open, or under another card."""
     if not _open(state):
         return []
-    config = client_config(layer)
+    config = _config(layer)
     message = window_answer(picker_state(state), config)["message_card"]
     pitch = config["ui_style"]["line_pitch"]
     transcript = config["transcript_style"]
@@ -165,7 +169,7 @@ def event(state, event, layer = {}):
     It takes every key but the tabs', and the accounts' card those too: what it has no use for does nothing."""
     if not _open(state):
         return []
-    config = client_config(layer)
+    config = _config(layer)
     kind = event["kind"]
     if kind == "row_picked" and event["list"] == PICKER:
         return _choose(state, event["row"])

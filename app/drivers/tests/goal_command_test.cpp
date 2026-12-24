@@ -42,6 +42,9 @@ struct Rig {
     explicit Rig(Harness harness, const char* home = nullptr) {
         host.set_reply_handler([this, harness](std::string_view line) -> std::vector<std::string> {
             lines.emplace_back(line);
+            // Grok opens its session.
+            if (harness == Harness::Grok && line.find("\"session/new\"") != std::string_view::npos)
+                return {R"({"jsonrpc":"2.0","id":)" + id_of(line) + R"(,"result":{"sessionId":"s1"}})"};
             if (harness != Harness::Codex) return {};
             // Codex opens its thread.
             if (line.find("\"initialize\"") != std::string_view::npos && line.find("\"id\"") != std::string_view::npos)
@@ -286,6 +289,7 @@ void test_a_goal_in_a_turn_that_fails() {
 void test_a_waiting_goal_and_another_harness() {
     Rig r(Harness::Grok, "goal-command-home");
     r.send("one");
+    for (int i = 0; i < 4 && r.snap().open_turn == 0; ++i) r.poll();
     r.goal("win");
     CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().command);
     CHECK(r.mgr->set_account("1", {{"m", Harness::Mock, "/bin/mock", "", {}, {}}, "", "", {}, false}, ++r.now).is_ok());

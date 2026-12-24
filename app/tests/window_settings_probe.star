@@ -166,4 +166,5 @@ def ask(name, layer):
     return [
         prompt_chords(layer, "linux"), prompt_chords(layer, "macos"), [prompt_actions(p, layer) for p in _PRESSES],
         [cue(c, layer) for c in _CUES], overlay_settings(layer), opening_prompt(layer),
+        event(_PICKERS["the models"], {"kind": "key", "chord": "ArrowUp", "repeat": False}, layer),   # up from the first row
     ]
