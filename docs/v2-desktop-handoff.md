@@ -44,3 +44,15 @@ ctest --test-dir build-parity -L v1-parity --output-on-failure
 ```
 
 Journal protection records the acknowledged length and sequence. On the Studio the synthetic median commit rose from 0.54 ms to 1.83 ms. Recheck this cost on the target workload. A writable open enrolls a valid legacy journal. It cannot infer data already missing before enrollment.
+
+## A window on another machine
+
+The window of one Mac can show the server of another. On the window's machine, name the server in `~/.nexus/client/config`, as v1 did, and start nexus again:
+
+```
+server studio
+```
+
+The window runs `core link` there over ssh once, with no password prompt, and then speaks UDP to the server on a port and a key made for it alone. A name `ssh` knows will do; `localhost`, or no line, is this machine's own server. The server must be running: the window starts none, and asks again by itself, at first after a quarter of a second and then every four seconds. `server-command <words>` runs something else there in place of `core link`; it must print the same one line.
+
+The server's end is `app/engine/window_door.h`, the window's `app/engine/remote_link.h`, and `app_engine_desktop_remote_window_test` runs both.
