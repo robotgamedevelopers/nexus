@@ -200,7 +200,7 @@ struct SyncCommand {
     std::uint64_t client_epoch = 0;
     // The window's name for what others may read (ServerOptions::public_name), set for a handler. Its client_id and epoch
     // are its own secret: a handler decides by them, and writes them nowhere a window or a log reads.
-    std::string public_name;
+    std::string public_name{};
 };
 
 struct CommandResult {
