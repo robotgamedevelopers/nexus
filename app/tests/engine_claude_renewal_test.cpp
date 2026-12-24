@@ -219,6 +219,15 @@ void a_start_on_an_ended_token_waits_for_the_renewal() {
     CHECK(r.look(30000) == 0);
     CHECK(r.look(30000) == 1);
     CHECK(r.host.tokens.empty() && r.snap().queue.size() == 2 && !r.snap().sign_in_held);
+    // After the fifth time it says why, once.
+    const auto said = [&] {
+        int n = 0;
+        for (const auto& item : r.snap().transcript) n += item.text.find("has not answered yet") != std::string::npos ? 1 : 0;
+        return n;
+    };
+    CHECK(said() == 0);
+    for (int i = 0; i < 4; ++i) CHECK(r.look(60000) == 1);
+    CHECK(said() == 1);
     r.wire->backend.script.connect_ok = true;
     CHECK(r.look(60000) == 1);
     CHECK((r.host.tokens == std::vector<std::string>{access_of(2)}));

@@ -175,6 +175,8 @@ void UnifiedServerEngine::finish_claude_renewal(const std::string& account, Rene
         if (result.outcome == RenewalOutcome::unusable || result.outcome == RenewalOutcome::other_email ||
             result.outcome == RenewalOutcome::no_settings) {
             tell_claude_account(account, std::string(renewal_outcome_name(result.outcome)));
+        } else if (result.outcome == RenewalOutcome::deferred) {
+            tell_claude_account(account, "deferred", /*only_waiting=*/true);
         }
     }
     switch (end.then) {
@@ -188,7 +190,7 @@ void UnifiedServerEngine::finish_claude_renewal(const std::string& account, Rene
 }
 
 // What nexus cannot get past alone, said in the account's sessions (v1 Hub::tellAccount) in the scripts' words.
-void UnifiedServerEngine::tell_claude_account(const std::string& account, const std::string& what) {
+void UnifiedServerEngine::tell_claude_account(const std::string& account, const std::string& what, bool only_waiting) {
     if (!starlark_) return;
     std::string args = "[" + broker::dump_json(broker::JsonValue::make_string(account)) + "," +
                        broker::dump_json(broker::JsonValue::make_string(what)) + "]";
@@ -200,7 +202,8 @@ void UnifiedServerEngine::tell_claude_account(const std::string& account, const 
     if (text == nullptr || text->empty()) return;
     for (const std::string& sid : drivers_->session_ids()) {
         const auto* snap = drivers_->session(sid);
-        if (snap != nullptr && snap->config.account == account) (void)drivers_->append_mid_turn_notice(sid, *text);
+        if (snap != nullptr && snap->config.account == account && (!only_waiting || drivers_->start_waits(sid)))
+            (void)drivers_->append_mid_turn_notice(sid, *text);
     }
 }
 

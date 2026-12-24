@@ -690,7 +690,7 @@ private:
     void open_claude_renewals();
     void open_login_reach();
     void tick_claude_renewals(std::uint64_t now_ms);
-    void tell_claude_account(const std::string& account, const std::string& what);
+    void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);
     void finish_claude_renewal(const std::string& account, struct RenewalResult& result);
     void hide_claude_sign_in(std::string_view account, std::string_view access, std::string_view refresh);
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
