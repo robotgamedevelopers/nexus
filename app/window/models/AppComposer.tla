@@ -22,6 +22,9 @@
 (*   cleared   the texts the person cleared                                 *)
 (*   bubbleless  the texts taken but not shown yet when a window started    *)
 (*             again: it knows only of what was not answered                *)
+(* A message with files is an upload first, the newest and one at a time:   *)
+(* no command carries it until they land, and it can fail at any time,      *)
+(* before the server has answered what was sent ahead of it.                *)
 (* The server takes or refuses commands in order, once each. Reopen is a    *)
 (* new window from what the old one kept: a handover, or the disk.          *)
 (***************************************************************************)
@@ -38,6 +41,8 @@ Flat(ss) == IF ss = <<>> THEN <<>> ELSE Head(ss) \o Flat(Tail(ss))
 Texts(s) == [i \in DOMAIN s |-> s[i].texts]
 Waiting(s) == SelectSeq(s, LAMBDA m : m.st = "sent")
 Taken(s) == SelectSeq(s, LAMBDA m : m.st = "taken")
+Uploads(s) == SelectSeq(s, LAMBDA m : m.st = "upload")
+Place(t) == CHOOSE i \in DOMAIN order : order[i] = t
 Drafted == IF draft = 0 THEN <<>> ELSE <<draft>>
 
 TypeOK == /\ n \in 0..MaxText
@@ -46,7 +51,7 @@ TypeOK == /\ n \in 0..MaxText
           /\ back \in 0..Len(held)
           /\ order \in Seq(1..MaxText) /\ Len(order) = n
           /\ \A i \in DOMAIN sent : /\ sent[i].texts \in Seq(1..MaxText) /\ sent[i].texts # <<>>
-                                    /\ sent[i].st \in {"sent", "taken"}
+                                    /\ sent[i].st \in {"sent", "taken", "upload"}
           /\ server \in Seq(Seq(1..MaxText))
           /\ shown \in 0..Len(server) /\ applied \in 0..Len(server)
           /\ cleared \subseteq 1..MaxText
@@ -66,12 +71,20 @@ Hold == /\ draft # 0
         /\ UNCHANGED <<n, back, order, sent, server, applied, shown, cleared, bubbleless>>
 
 \* A send: everything held and the draft last, as one message, out of the prompt on the press.
-Release == /\ held \o Drafted # <<>>
-           /\ sent' = Append(sent, [texts |-> held \o Drafted, st |-> "sent"])
+Press(st) ==
+           /\ held \o Drafted # <<>> /\ Uploads(sent) = <<>>
+           /\ sent' = Append(sent, [texts |-> held \o Drafted, st |-> st])
            /\ held' = IF Fault = "keep-held" THEN held ELSE <<>>
            /\ draft' = 0 /\ back' = 0
            /\ order' = SelectSeq(order, LAMBDA t : t \notin Range(held \o Drafted)) \o held \o Drafted
            /\ UNCHANGED <<n, server, applied, shown, cleared, bubbleless>>
+Release == Press("sent")
+Upload == Press("upload")
+
+\* Its files are there: a command carries it.
+Land == /\ Uploads(sent) # <<>>
+        /\ sent' = [sent EXCEPT ![Len(sent)].st = "sent"]
+        /\ UNCHANGED <<n, draft, held, back, order, server, applied, shown, cleared, bubbleless>>
 
 First == CHOOSE i \in DOMAIN sent : sent[i].st = "sent" /\ \A j \in DOMAIN sent : sent[j].st = "sent" => i <= j
 Without(s, i) == SubSeq(s, 1, i - 1) \o SubSeq(s, i + 1, Len(s))
@@ -82,14 +95,25 @@ Take == /\ Waiting(sent) # <<>>
         /\ sent' = IF Fault = "answer-ends" THEN Without(sent, First) ELSE [sent EXCEPT ![First].st = "taken"]
         /\ UNCHANGED <<n, draft, held, back, order, applied, shown, cleared, bubbleless>>
 
-\* It refuses it: the texts are held again, after those that came back before them and ahead of what was held since.
+\* A message comes back: its texts are held again in the order they were pressed among those that came back, ahead of
+\* what was held since.
+Return(texts) ==
+    LET at == IF Fault = "refused-first" THEN 0
+              ELSE IF Fault = "returned-last" THEN back
+              ELSE Cardinality({i \in 1..back : Place(held[i]) < Place(texts[1])})
+    IN IF Fault = "drop-refused" THEN UNCHANGED <<held, back>>
+       ELSE /\ held' = SubSeq(held, 1, at) \o texts \o SubSeq(held, at + 1, Len(held))
+            /\ back' = back + Len(texts)
+\* The server refuses the oldest.
 Refuse == /\ Waiting(sent) # <<>>
-          /\ LET at == IF Fault = "refused-first" THEN 0 ELSE back
-             IN IF Fault = "drop-refused" THEN UNCHANGED <<held, back>>
-                ELSE /\ held' = SubSeq(held, 1, at) \o sent[First].texts \o SubSeq(held, at + 1, Len(held))
-                     /\ back' = back + Len(sent[First].texts)
+          /\ Return(sent[First].texts)
           /\ sent' = Without(sent, First)
           /\ UNCHANGED <<n, draft, order, server, applied, shown, cleared, bubbleless>>
+\* A file does not arrive.
+Fail == /\ Uploads(sent) # <<>>
+        /\ Return(sent[Len(sent)].texts)
+        /\ sent' = Without(sent, Len(sent))
+        /\ UNCHANGED <<n, draft, order, server, applied, shown, cleared, bubbleless>>
 
 \* The server's state shows its next message, in the queue or the transcript; then the window hears a state.
 Apply == /\ applied < Len(server) /\ applied' = applied + 1
@@ -106,19 +130,21 @@ Clear == /\ held \o Drafted # <<>>
 
 Reopen == /\ sent' = IF Fault = "reopen-forgets" THEN <<>> ELSE Waiting(sent)
           /\ bubbleless' = bubbleless \cup Range(Flat(Texts(Taken(sent))))
-          /\ UNCHANGED <<n, draft, held, back, order, server, applied, shown, cleared>>
+          \* An upload was not sent: the next window has it held.
+          /\ IF Uploads(sent) = <<>> THEN UNCHANGED <<held, back>> ELSE Return(sent[Len(sent)].texts)
+          /\ UNCHANGED <<n, draft, order, server, applied, shown, cleared>>
 
-Next == Type \/ Hold \/ Release \/ Take \/ Refuse \/ Apply \/ Hear \/ Clear \/ Reopen
+Next == Type \/ Hold \/ Release \/ Upload \/ Land \/ Fail \/ Take \/ Refuse \/ Apply \/ Hear \/ Clear \/ Reopen
 Spec == Init /\ [][Next]_vars
 
 Times(t, s) == Cardinality({i \in DOMAIN s : s[i] = t})
-Places(t) == Times(t, Drafted) + Times(t, held) + Times(t, Flat(Texts(Waiting(sent)))) + Times(t, Flat(server)) +
+Places(t) == Times(t, Drafted) + Times(t, held) + Times(t, Flat(Texts(Waiting(sent)))) +
+             Times(t, Flat(Texts(Uploads(sent)))) + Times(t, Flat(server)) +
              (IF t \in cleared THEN 1 ELSE 0)
 
 \* Every text written is in exactly one place: none is lost, and none is sent twice or sent and still held.
 InOnePlace == \A t \in 1..n : Places(t) = 1
 \* What is held is in the order it was sent, and what was never sent after that, in the order written.
-Place(t) == CHOOSE i \in DOMAIN order : order[i] = t
 HeldInOrder == \A i, j \in DOMAIN held : i < j => Place(held[i]) < Place(held[j])
 \* What the server took and the window's state does not show yet is still a bubble: it never leaves the screen between.
 NeverOffScreen == \A i \in (shown + 1)..Len(server) : \A t \in Range(server[i]) :
