@@ -296,7 +296,6 @@ bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     if (!w.mono_family.empty()) theme.mono = family(w.mono_family);
     if (!w.default_family.empty() && w.fonts != nullptr) prFontSetSetDefaultFamily(w.fonts, family(w.default_family));
     prKitSetTheme(w.kit, &theme);
-    ++w.frame->theme_serial;
     w.theme_json.assign(theme_json.data(), theme_json.size());
     w.themed = true;
     ++w.frame->theme;
@@ -335,6 +334,8 @@ void PraxWindow::set_edits(engine::WindowEdits* edits) { impl_->frame->edits_ = 
 void PraxWindow::set_facts(const engine::WindowFacts* facts) {
     impl_->frame->facts_ = facts != nullptr ? facts : &kNoFacts;
 }
+
+void PraxWindow::set_page_host(const PageHost* host) { impl_->frame->page_host = host; }
 
 void PraxWindow::set_legacy(const engine::LegacyPicture& picture) { impl_->frame->legacy = picture; }
 
@@ -430,6 +431,22 @@ bool PraxWindow::offer(const core::interface::Input& input) {
         if (!elements[i]->event(*w.frame, event)) continue;
         if (input.kind == InputKind::pointer_down && input.button == 0) w.captured = elements[i];
         return true;
+    }
+    return false;
+}
+
+void PraxWindow::let_go() {
+    if (!impl_->ran) return;
+    for (Element* element : impl_->elements->elements()) element->let_go(*impl_->frame);
+}
+
+bool PraxWindow::typed(const core::interface::Input& input) {
+    Impl& w = *impl_;
+    PrAppEvent event{};
+    if (!w.ran || !prax_event(input, event)) return false;
+    const auto& elements = w.elements->elements();
+    for (std::size_t i = elements.size(); i-- > 0;) {
+        if (elements[i]->typed(*w.frame, event)) return true;
     }
     return false;
 }

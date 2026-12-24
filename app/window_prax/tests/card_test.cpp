@@ -145,6 +145,33 @@ void places() {
     }
 }
 
+// The server is lost: the card over the tab, still, what it shades taking nothing, and the strip beside it working.
+void disconnected() {
+    Rig rig;
+    std::string lost = state(R"({"open":""})", "null");
+    const std::string up = R"("link":{"ready":true})";
+    lost.replace(lost.find(up), up.size(), R"("link":{"ready":false,"holds":true})");
+    if (!rig.show(lost)) return;
+    const auto card = rig.window.box("disconnected");
+    check(card && std::fabs(card->x + card->w / 2 - kW / 2) < 1.0f && std::fabs(card->y + card->h / 2 - kH / 2) < 1.0f,
+          "in the whole window's middle");
+    check(rig.window.box("header").has_value(), "the strip is there");
+    ci::Input in;
+    in.kind = ci::InputKind::pointer_down;
+    in.x = 40.0f;
+    for (const float y : {70.0f, kH - 5.0f}) {
+        in.y = y;
+        check(rig.window.offer(in) && rig.window.take_events().empty(), "a press on the shaded tab is taken, and nothing");
+    }
+    in.kind = ci::InputKind::scroll;
+    in.dy = 10.0f;
+    check(rig.window.offer(in), "nor does it scroll");
+    in.kind = ci::InputKind::pointer_down;
+    in.y = 20.0f;
+    in.x = kW - 20.0f;
+    check(!rig.window.offer(in), "a press on the strip is the strip's");
+}
+
 void help() {
     Rig rig;
     const std::string open = state(R"({"open":"help"})", "null");
@@ -164,8 +191,16 @@ void help() {
     check(!rig.window.offer(key), "Escape is the game's");
     // Edited live: a word, a colour, and a layout.
     check(rig.show(open, R"({"help":{"title":"KEYS","colors":{"title":"#ff0000"},"layout":{"max_columns":1}}})"), "a layer of its own");
-    const auto narrow = rig.window.box("help");
-    check(narrow && narrow->w < card->w, "one column is narrower");
+    check(rig.window.box("help").has_value(), "it is still there");
+    // Small enough for two columns of any machine's font.
+    const auto columns = [&](const char* most) {
+        check(rig.show(open, std::string(R"({"help":{"layout":{"text_size":7,"key_size":7,"heading_size":7,"max_columns":)") + most + "}}}"),
+              "a layout of its own");
+        const auto sheet = rig.window.box("help");
+        return sheet ? sheet->w : 0.0f;
+    };
+    const float two = columns("2"), one = columns("1");
+    check(one > 0.0f && one < two, "one column is narrower");
     // Another family for the interface, while the sheet is open, is measured and drawn at once.
     check(rig.show(open), "v1's fonts");
     const auto sans = rig.window.box("help");
@@ -246,6 +281,7 @@ void refused() {
 
 int main() {
     places();
+    disconnected();
     help();
     typing();
     locked();

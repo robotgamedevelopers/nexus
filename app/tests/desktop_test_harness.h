@@ -248,6 +248,8 @@ public:
     }
     ~Desktop() { server_.stop_sync_channel(); }
 
+    sync::MemoryChannelPair& link() { return link_; }
+
     void render_once() {
         require(window_.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
                                             "", ++frame_, 640, 360, rgba_, 1.0f, nullptr, true)

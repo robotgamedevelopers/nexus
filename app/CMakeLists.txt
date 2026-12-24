@@ -216,6 +216,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/tab_order.h
+        engine/dashboard_tabs.h
+        engine/dashboard_tabs.cpp
         engine/roster_settings.h
         engine/roster_settings.cpp
         engine/session_facts.h
@@ -264,6 +266,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/prompt.cpp
         engine/window_sections/session.cpp
         engine/window_sections/clock.cpp
+        engine/window_sections/dashboard.cpp
         engine/window_sections/tabs.cpp
         engine/window_sections/terminal.cpp
         engine/window_sections/picker.cpp
@@ -278,6 +281,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_secret_card.cpp
         engine/window_secrets.h
         engine/window_secrets.cpp
+        engine/overlay_channel.h
+        engine/window_overlay.h
+        engine/window_overlay.cpp
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -356,11 +362,14 @@ if(NEXUS_UNIFIED_ENGINE)
         add_dependencies(nexus_app_engine nexus-wall-exec)
     endif()
 
-    # The application's version: its manifest's, and what /help's title says.
+    # The application's version: its manifest's, and what the window says it is (/help's title, a dashboard).
     set(nexus_v2_app_version 2.0.0)
-    set_property(SOURCE engine/window_sections/window.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    set_property(SOURCE engine/engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         NEXUS_WINDOW_VERSION="${nexus_v2_app_version}")
     add_library(application SHARED engine/engine_entry.cpp)
+    if(APPLE)
+        target_sources(application PRIVATE engine/no_native_window.cpp)
+    endif()
     target_compile_definitions(application PRIVATE
         NEXUS_APP_MODULE_EXPORTS
         NEXUS_APP_VERSION_STR="${nexus_v2_app_version}")
@@ -507,6 +516,12 @@ if(NEXUS_UNIFIED_ENGINE)
                 COMMAND /usr/bin/codesign --verify --deep --strict --verbose=2
                     "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>")
             set_tests_properties(macos_nexus_app_signature PROPERTIES LABELS "functional" TIMEOUT 60)
+
+            add_test(NAME macos_nexus_app_window_classes_once
+                COMMAND ${CMAKE_COMMAND}
+                    "-DPROGRAM=$<TARGET_FILE:nexus_unified_client_app>" "-DMODULE=$<TARGET_FILE:application>"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_window_classes_once.cmake")
+            set_tests_properties(macos_nexus_app_window_classes_once PROPERTIES LABELS "check" TIMEOUT 30)
 
             add_test(NAME macos_nexus_app_text_client
                 COMMAND ${CMAKE_COMMAND}
@@ -751,7 +766,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 two_windows_steer_queued_prompt two_windows_queued_crash two_windows_queued_stop_clear two_windows_queued_reopen
                 two_windows_account_isolation two_windows_shared_account_credits two_windows_shared_account_sign_in two_windows_multi_ai_config
                 two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect
-                pressed_look sounds)
+                pressed_look sounds overlay)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
@@ -771,6 +786,13 @@ if(NEXUS_UNIFIED_ENGINE)
                 set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
             endforeach()
             unset(target)
+            # The window role's own loop with the Prax window in it: a server of another wire leaves it running, its card up.
+            add_executable(app_engine_surface_prax_test engine/engine_surface_test.cpp)
+            target_link_libraries(app_engine_surface_prax_test PRIVATE nexus_app_engine nexus_app_window_prax)
+            target_compile_options(app_engine_surface_prax_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_surface_prax_test PRIVATE NEXUS_TEST_PRAX_WINDOW=1)
+            add_test(NAME app_engine_surface_prax_test COMMAND app_engine_surface_prax_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_surface_prax_test PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state

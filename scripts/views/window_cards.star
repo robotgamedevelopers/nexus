@@ -11,7 +11,8 @@ What is typed is never here: the field's node names no value, and the state hold
 load("scripts/views/secret_words.star", words_of_ask = "ask_line")
 load("scripts/views/window_config.star", "client_config", "normal_chord", "ui_keys")
 load("scripts/views/window_help.star", "help_sheet")
-load("scripts/views/window_rules.star", "modals")
+load("scripts/views/window_rules.star", "lost_key_passes", "modals")
+load("scripts/views/window_tabs.star", "header_height")
 load("scripts/views/window_words.star", "fill")
 
 # What v1.0.80 kept in its code: a value the layer may still give (src/ui_settings.h, window_accounts.star).
@@ -108,11 +109,23 @@ def _help(config, window):
     card["dim"] = {"color": "#000000" + _hex2(int(sheet["dim"] * 255 + 0.5))}
     return card
 
+def _disconnected(config, layer, refusal = ""):
+    """The server is lost: one still card over a dashboard or an AI's tab, the strip clear and working beside it
+    (src/view.cpp disconnectedCard). `refusal`, the line of a server whose wire this window cannot read, in its label's
+    place."""
+    card = _card(config, "disconnected", [_line(refusal or config["ui_text"]["disconnected_label"], "display")])
+    card.pop("width")
+    card["modal"] = False
+    card["margin"] = 0
+    card["dim"]["top"] = header_height(layer)
+    card["outline"]["still"] = card["outline"]["still"] or dict(config["transcript_style"]).get("disconnected_outline_still", True)
+    return card
+
 def view(state, layer = {}):
     """The card that shows, as a list of one node; [] for none."""
     modal = state.get("modal", {})
     if not modal.get("open"):
-        return []
+        return [_disconnected(client_config(layer), layer, state["link"].get("refusal", ""))] if state.get("link", {}).get("holds") else []
     config = client_config(layer)
     if modal["open"] == "help":
         return [_help(config, state["window"])]
@@ -184,6 +197,8 @@ def event(state, event, layer = {}):
     to nothing else."""
     locked = state["lock"]["locked"]
     if not locked and not state.get("modal", {}).get("open"):
+        if state.get("link", {}).get("holds") and event["kind"] == "key" and not lost_key_passes(state, event["chord"], layer):
+            return [{"do": "none"}]
         return []
     platform = state["window"].get("platform", "macos")
     if locked:
@@ -250,6 +265,22 @@ def test_the_help_sheet_is_a_card_and_only_escape_closes_it():
     for other in [{"kind": "card_outside", "card": "help"}, {"kind": "key", "chord": "Enter", "repeat": False}, {"kind": "key", "chord": "Command+T", "repeat": False}]:
         if event(state, other) != [{"do": "none"}]:
             fail("and nothing else does anything")
+
+def test_a_lost_server_holds_its_tab_and_no_more():
+    state = dict(_state({"open": ""}), link = {"ready": False, "holds": True}, tabs = {"tabs": [{"id": "1", "kind": "ai", "ai": "ada", "title": "ada"}, {"id": "2", "kind": "terminal", "title": "zsh"}], "selected": "1"}, session = {"id": "7"})
+    card = view(state)[0]
+    if card["key"] != "disconnected" or card["modal"] or not card["outline"]["still"] or card["dim"]["top"] < 50 or card["children"][0]["text"] != "Disconnected":
+        fail("one still card, the strip clear: " + str(card))
+    if view(dict(state, link = {"ready": True, "holds": True, "refusal": "update the server"}))[0]["children"][0]["text"] != "update the server":
+        fail("a refusal's own line")
+    if view(dict(state, modal = {"open": "archive", "session": "tidy up"}))[0]["key"] != "archive" or view(dict(state, link = {"ready": True, "holds": False})) != []:
+        fail("a question stands over it, and it goes with the loss")
+    layer = {"window_keys": {"Command+2": "tab_2", "Command+T": "open_terminal", "Command+W": "close_tab", "Command+Escape": "stop", "Command+N": "new_session"}}
+    for chord, passes in [("Command+2", True), ("Command+T", True), ("Command+W", True), ("Command+Escape", True), ("Escape", True),
+                          ("Command+N", False), ("Enter", False), ("Command+Enter", False), ("A", False), ("Command+H", False)]:
+        got = event(state, {"kind": "key", "chord": chord, "repeat": False}, layer)
+        if (got == []) != passes:
+            fail(chord + " under the card: " + str(got))
 
 def test_card_keys():
     state = _state({"open": "secret"}, _ASK)

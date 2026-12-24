@@ -6,6 +6,7 @@
 #include "drop_menu.h"
 #include "element.h"
 #include "help_sheet.h"
+#include "html_page.h"
 #include "label.h"
 #include "legacy.h"
 #include "scanner.h"
@@ -41,6 +42,7 @@ constexpr Kind kKinds[] = {
     {"transcript", make_transcript},
     {"text_field", make_text_field},
     {"drop_menu", make_drop_menu},
+    {"html_page", make_html_page},
     {"legacy", make_legacy},
     {"scanner", make_scanner},
     {"reply", make_reply},

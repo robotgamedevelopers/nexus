@@ -43,6 +43,7 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
 | `drop_menu` | the menu that drops from the selected tab, one shape with it | `elements/drop_menu.h` |
 | `selector` | the rows of a picker, one lit; it stands in a `card` | `elements/selector.h` |
+| `html_page` | a dashboard's web page | `elements/html_page.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
@@ -59,12 +60,13 @@ The engine names one module, `scripts/views/window.star`, and calls it only when
   (`{"kind": "key", "chord", "repeat"}`).
 
 `state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
-`clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `session`, `prompt`, `menu`, `picker`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+`clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `dashboard` (how often
+the page was asked to go home and to reload), `session`, `prompt`, `menu`, `picker`, `modal`, `find`, `terminal`. While the window is locked only the first three are
 there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`, `select`), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
+`to`, `strip`, `select`), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `reload_dashboard`, `open_link` (`url`, a web address, in the system's browser), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
 (`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`); and the pickers': `picker_open` (`kind`), `picker_point` (`value`), `picker_close`, `enter_command` (`text`), `command_ran` (`remember`), `load_session` (`id`), `set_account` (`name`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
@@ -95,12 +97,15 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | The session menu: its rows, their words, lights and mark, its look and its sounds | `scripts/views/window_menus.star`, and the layer's `account_menu` | the next time it opens; an open one's look at once |
 | The pickers (models, efforts, archived sessions, accounts): their rows, words, keys, look and sounds, and what a pick does | `scripts/views/window_pickers.star`, `window_rules.star` `_choice_picker`, `window_words.star`, and the layer's `message_card`, `model_effort_keys`, `ui_keys` | the next frame, an open one too |
 | The session menu's keys: which open it, step it, pick, close it, carry it to another tab or go past it | `scripts/views/window_rules.star` (`session_menu_chords`), and the layer's `window_keys`, `session_menu_passes` and `ui_flags` | the next key |
+| What nexus adds to a dashboard's page (a sheet, a script, a panel that fills the first screen), and what it is when its server does not answer | `dashboards` in `scripts/views/window_config.star`, by the dashboard's id (locked for the layer: a script runs in the page); the profile shipped for nova-sprint, and all the rest, is `scripts/views/window_dashboard.star` | the next frame; a changed profile loads the page again |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | the next press |
 | The prompt's keys, the sound of each press and its order, and when a send is refused | the layer's `ui_keys` and `clear_draft_keys`; `scripts/views/window_prompt.star` (`prompt_chords`, `prompt_actions`) | the next press |
 | The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
 | `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
+| The overlay: its hotkey, how long it zooms and fades and from what size, which apps opening over it hide it, how long a show may be without the keyboard | `scripts/views/window_overlay.star` (`settings`), and the layer's `ui_style.overlay_*` and `hide_when_apps_open`; the layer cannot change the hotkey, which is locked | the next press; a changed hotkey is taken at once |
+| When Escape hides the overlay | `scripts/views/window_rules.star` (`event`), and `window_overlay.star` (`lock_key`) on the lock screen | the next key |
 | The knight rider bar and the state cursor: its colours, sizes, motion, timings, how wide it grows, the badge's word | the layer's `transcript_style.scanner_*`, `ui_style.scanner_*` and `cursor_*`, `prompt_style.caret_*`; their defaults and what they do in `scripts/views/window_scanner.star` | the next frame |
 | Which sound plays when: every event of the window and the cue it plays, or none | `scripts/views/window_sounds.star` (`EVENT_CUES`) | the next press |
 | What each sound is: its pitches, length, level, notes and shape | the layer's `sounds` (`nexus_ui set sounds.tab.gain 0.03`), over the shipped ones in `scripts/views/theme.star` (`V1_LAYER_DEFAULTS`, `V1_COPY_CUE`) | the next press |
@@ -183,6 +188,12 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - the selected pill's HDR lift (only SDR);
 - the camera housing's place, which the Mac window does not measure yet, and the name of the account for the control
   under the selected tab (`centered_account_menu` false), which the state does not carry yet: the header draws both;
+- of a dashboard's page: a link opens nothing until the window has an opener for the system's browser; its fields have no
+  clipboard (core owns the window); the text zoom; staying as it was drawn while the window says it is disconnected;
+  the link's own line under a page that failed; suspending it behind a hidden overlay when
+  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches; and,
+  when the dashboard that shows leaves the server's list, going back to the tab selected before it (its neighbour is
+  shown);
 - moving a tab into another group (`tab_groups` `accepts_from`), and tabs of a fork's own types (v1's
   `src/native_tabs.*`);
 - a closed terminal kept for a while and brought back (v1's `src/terminal_undo.h`), and a terminal's title through an ssh

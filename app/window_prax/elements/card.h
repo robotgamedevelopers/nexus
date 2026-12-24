@@ -3,7 +3,7 @@
 //
 //   modal     whether it takes all input: a press outside it says {"kind": "card_outside", "card": key}, and no pointer or
 //             wheel goes past it. One that is not lets the pointer through beside it (v1's Disconnected card: the tab
-//             strip still works)
+//             strip still works), save over its `dim`: what is shaded takes nothing
 //   pressable a press on it says {"kind": "card_pressed", "card": key} (the lock card)
 //   width     px, and max_width; margin, what the window keeps free each side                       px
 //   padding_x, padding_y, gap; fill (#rrggbb[aa]), radius
