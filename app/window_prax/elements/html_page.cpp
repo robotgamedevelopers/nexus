@@ -115,6 +115,9 @@ public:
         f.again();
     }
 
+    engine::KeyHolder key_part() const override { return engine::KeyHolder::Page; }
+    bool keys_open(const Frame&) const override { return box_ != kPrLayoutNodeNone; }
+
     // Held (a card stands over the window, or its server is lost), the page is told nothing: no key, no release of one.
     bool event(Frame& f, const PrAppEvent& e) override {
         if (box_ == kPrLayoutNodeNone || spec_.held) return false;

@@ -20,6 +20,7 @@
 // left is the hand-drawn window's (the caller's), until its pieces are ported.
 #pragma once
 
+#include "app/engine/key_order.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_facts_reader.h"
 #include "app/engine/window_key_rules.h"
@@ -106,7 +107,12 @@ private:
     bool rescue_key(const Context& context, const core::interface::Input& input);
     bool locked_input(const Context& context, const core::interface::Input& input);
 
+    // What is open now, and the holder of the keys told to the painter.
+    KeysOpen keys_open(const Context& context) const;
+    void order_keys(const Context& context);
+
     std::shared_ptr<WindowPainter> painter_;
+    KeyOrder order_;        // who gets a key: the only place that says
     WindowKeyRules keys_;   // which keys the game is asked about
     WindowFactsReader facts_;
     WindowEditsWriter edits_;

@@ -23,6 +23,7 @@
 // hostile, crashes it or makes it allocate without bound.
 #pragma once
 
+#include "app/engine/key_order.h"
 #include "app/engine/window_element_facts.h"
 #include "app/window/scanner_strip.h"
 
@@ -295,6 +296,14 @@ public:
     virtual bool typed(Frame& f, const PrAppEvent& e) {
         (void)f;
         (void)e;
+        return false;
+    }
+    // Which part of the window this is, for who gets the keys (app/engine/key_order.h). event(), typed() and keyboard()
+    // are asked about a key, text or paste only while that part hears them: no element looks at what else is open.
+    virtual engine::KeyHolder key_part() const { return engine::KeyHolder::Window; }
+    // Whether that part is open: a menu that shows, a page in sight, a field with the keyboard.
+    virtual bool keys_open(const Frame& f) const {
+        (void)f;
         return false;
     }
     // Whether this key or text is for a node of this element's that has the keyboard (Frame::has_keyboard): the kit

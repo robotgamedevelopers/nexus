@@ -105,6 +105,12 @@ public:
         return settle(time_s, events);
     }
 
+    engine::KeysOpen keys_open() const override { return window_->keys_open(); }
+    void keys_go_to(engine::KeyHolder holder) override {
+        keys_ = holder;
+        window_->keys_go_to(holder);
+    }
+
     bool holds_press() const override { return press_.held(); }
 
     void cancel(double time_s, bool covered, bool blur) override {
@@ -128,6 +134,7 @@ public:
 
     void forget() override {
         window_ = std::make_unique<PraxWindow>(1.0f);
+        window_->keys_go_to(keys_);
         press_ = {};
     }
 
@@ -176,6 +183,7 @@ private:
     std::unique_ptr<PraxWindow> window_ = std::make_unique<PraxWindow>(1.0f);
     Pixels pixels_;
     engine::PressOwner press_;
+    engine::KeyHolder keys_ = engine::KeyHolder::Window;
 };
 
 }  // namespace

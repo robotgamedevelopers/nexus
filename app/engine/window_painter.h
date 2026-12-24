@@ -11,6 +11,7 @@
 // gives to the game (window.star event). Every word, colour, size and choice is the game's.
 #pragma once
 
+#include "app/engine/key_order.h"
 #include "app/engine/window_element_facts.h"
 
 #include <cstddef>
@@ -67,6 +68,14 @@ public:
     // A key or text that neither an element nor the game's bindings took, for the element whose node has the keyboard
     // and that says it is for it (Element::keyboard); false when there is none, and it is the hand-drawn window's.
     virtual bool focused_input(const core::interface::Input& input, double time_s, Events& events) = 0;
+
+    // Which of the window's own parts are open now and would have the keys: its session menu, its image menu, a page, a
+    // field with the keyboard. The host puts them in the one order (key_order.h).
+    virtual KeysOpen keys_open() const { return {}; }
+    // Who has the keys from here on: a key, text or paste given to input() or focused_input() is told to the parts
+    // hears_keys() names and to no other. A part that lost them lets go of what it holds down by a key, and a field
+    // that had them has them again when they come back.
+    virtual void keys_go_to(KeyHolder holder) { (void)holder; }
 
     // Whether the window holds a press (not one that began on the hand-drawn page).
     virtual bool holds_press() const = 0;

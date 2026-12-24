@@ -192,6 +192,8 @@ public:
         }
     }
 
+    engine::KeyHolder key_part() const override { return engine::KeyHolder::Card; }
+
     bool wants_frame(double) const override { return moving_; }
 
 private:
@@ -364,6 +366,8 @@ public:
             return u < 0x20 || u == 0x7F;
         });
     }
+
+    engine::KeyHolder key_part() const override { return engine::KeyHolder::Secret; }
 
     // Every key and text is the field's while it shows; the game has had its own first (Return, Escape).
     bool keyboard(const Frame& f, const PrAppEvent&) const override { return f.has_keyboard(node_); }

@@ -218,6 +218,8 @@ public:
         for (std::size_t i = 0; i < sheet_.sections.size(); ++i) section(f, sections, i);
     }
 
+    engine::KeyHolder key_part() const override { return engine::KeyHolder::Card; }
+
     bool event(Frame& f, const PrAppEvent& e) override {
         const float line = plan_.type.line(std::max(plan_.type.text, plan_.type.key), sheet_.layout) +
                            sheet_.layout.rowGap * plan_.type.em;
