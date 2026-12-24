@@ -57,7 +57,8 @@ void run(const std::string& base, const Case& c) {
                            [&](const auto& n) { return n.first == "roster" && n.second.find(words) != std::string::npos; });
     };
     check(c.notice.empty() || noticed(c.notice), c.name + ": the receipt says \"" + c.notice + "\"");
-    check(noticed("they limit nobody") == (c.credentials.find("repos") != std::string::npos), c.name + ": repos grants are named");
+    check(noticed("they limit nobody") == (c.credentials.find(R"("ais")") != std::string::npos || c.credentials.find(R"("default")") != std::string::npos),
+          c.name + ": repos grants are named, and only those");
 
     nexus::app::drivers::MockProcessHost host;
     engine::EngineConfig cfg;
@@ -68,9 +69,10 @@ void run(const std::string& base, const Case& c) {
     const auto opened = eng.open();
     check(opened.ok(), c.name + ": v2's engine opens the import: " + opened.what);
     if (!opened.ok()) return;
+    int id = 0;
     for (const char* ai : {"alder", "birch"}) {
         const std::string answer = eng.handle_rpc(
-            ai, R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_github","arguments":{"args":["pr","view","1","--repo","mas-bandwidth/nexus"]}}})");
+            ai, R"({"jsonrpc":"2.0","id":)" + std::to_string(++id) + R"(,"method":"tools/call","params":{"name":"nexus_github","arguments":{"args":["pr","view","1","--repo","mas-bandwidth/nexus"]}}})");
         const bool refused = answer.find("requires the mas-bandwidth owner") != std::string::npos;
         check(refused == !c.through, c.name + ": " + ai + "'s call: " + answer);
         check(!c.through || answer.find("REFUSED") == std::string::npos, c.name + ": nothing else refuses it: " + answer);
