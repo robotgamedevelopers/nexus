@@ -257,9 +257,12 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     std::string out;
     auto mapped = cuts_.prefix(emit_len);
     redactor_.scrub_into_with(*tbl, slice, scratch, out, mapped.empty() ? nullptr : &mapped);
+    // Whether what ends this piece was redacted. A replacement ends in '>' or ']', never in a token character, so a last
+    // token character that came through says the piece's end is ordinary text, whatever was redacted before it.
+    const bool end_kept = !out.empty() && out.back() == slice.back();
     if (opens_pem) {
         pem_.enter();
-    } else if (forced && out == slice) {
+    } else if (forced && end_kept) {
         std::size_t ts = slice.size();
         while (ts > 0 && is_token_char(static_cast<unsigned char>(slice[ts - 1]))) --ts;
         if (slice.size() - ts >= 16384) {
@@ -268,7 +271,8 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             out.append("[REDACTED:TOKEN]");
             swallowing_secret_token_ = true;
         }
-    } else if (emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1])) && out != slice) {
+    } else if (emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1])) && !end_kept) {
+        // A token redacted at the end of the piece goes on in what was held back or comes next: the rest is dropped.
         while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) ++emit_len;
         swallowing_secret_token_ = (emit_len == buffer_.size());
     }
