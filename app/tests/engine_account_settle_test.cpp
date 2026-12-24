@@ -100,7 +100,7 @@ struct Server {
     // Claude's account is at its limit: the event, then the result that ends the turn.
     void limit() {
         host.enqueue_stdout_all(R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":"v"})");
-        host.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"5h usage limit reached","resetsAt":1800009000}})");
+        host.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","message":"5h usage limit reached","resetsAt":1800009000}})");
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":true,"result":"5h usage limit reached","session_id":"v"})");
     }
     void set(const std::string& id, const std::function<void(drv::SessionConfig&)>& change) {
