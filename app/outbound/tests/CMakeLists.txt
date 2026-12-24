@@ -21,11 +21,15 @@ outbound_test(app_outbound_secret_scan_test outbound_secret_scan_test.cpp unit)
 # Under a sanitizer the scan cannot run; the program exits 77, counted as skipped, never as passed.
 set_tests_properties(app_outbound_secret_scan_test PROPERTIES SKIP_RETURN_CODE 77)
 
-# Expected to fail (row 1.11: no TLS library is linked). It passes only on its own line saying so; once a library is
-# linked that line is gone and the test fails by name until its local TLS server is written.
+# Against a local TLS server over OpenSSL. In a build that found no OpenSSL 3.5 it cannot run: expected to fail, and it
+# passes only on its own line saying so.
 outbound_test(app_outbound_functional_test outbound_functional_test.cpp functional)
-set_tests_properties(app_outbound_functional_test PROPERTIES
-    PASS_REGULAR_EXPRESSION "outbound_functional: EXPECTED TO FAIL: no TLS backend")
+find_package(Threads REQUIRED)
+target_link_libraries(app_outbound_functional_test PRIVATE Threads::Threads)
+if(NOT NEXUS_OUTBOUND_HAS_OPENSSL)
+    set_tests_properties(app_outbound_functional_test PROPERTIES
+        PASS_REGULAR_EXPRESSION "outbound_functional: EXPECTED TO FAIL: no TLS backend")
+endif()
 
 add_executable(app_outbound_walk outbound_walk.cpp)
 target_compile_definitions(app_outbound_walk PRIVATE ${outbound_test_definitions})

@@ -124,6 +124,23 @@ void test_classical_server_refused() {
     }
 }
 
+// A certificate verified for another name, and a group the client never offered (pure ML-KEM): refused before
+// sending. Catches a backend's report taken on trust.
+void test_name_and_offered_group() {
+    Rig name;
+    name.backend.script.tls.verified_name = "evil.example";
+    name.backend.script.response = fake::ok_response("{}");
+    const ob::HttpsAnswer a = name.client.call(get(), name.cancel);
+    CHECK(a.outcome == ob::Outcome::refused && a.error.find("'evil.example', not 'discord.com'") != std::string::npos);
+    CHECK(name.backend.sent.str().empty());
+    Rig pure;
+    pure.backend.script.tls.kex = "MLKEM1024";
+    pure.backend.script.response = fake::ok_response("{}");
+    const ob::HttpsAnswer b = pure.client.call(get(), pure.cancel);
+    CHECK_MSG(b.outcome == ob::Outcome::refused && b.error.find("was not offered") != std::string::npos, b.error);
+    CHECK(pure.backend.sent.str().empty());
+}
+
 // An unverified chain, TLS 1.2, a 128-bit suite: each refused before sending. Catches a missing check.
 void test_other_handshake_refusals() {
     struct Case {
@@ -522,11 +539,17 @@ void test_vault_source() {
     std::filesystem::remove_all(root, ec);
 }
 
-// The backend this build links: none yet, said by name. Catches a silent null backend.
+// The backend this build links: OpenSSL where configure found 3.5 or later, else none, said by name. Catches a
+// silent null backend, and a build that found OpenSSL but did not use it.
 void test_no_backend_yet() {
     std::string why;
-    CHECK(ob::make_system_tls_backend(why) == nullptr);
+    const auto backend = ob::make_system_tls_backend(why);
+#if defined(NEXUS_OUTBOUND_OPENSSL)
+    CHECK_MSG(backend != nullptr && std::string(backend->name()) == "openssl", why);
+#else
+    CHECK(backend == nullptr);
     CHECK(has(why, "row 1.11"));
+#endif
 }
 
 }  // namespace
@@ -537,6 +560,7 @@ int main() {
     test_credential_header();
     test_classical_server_refused();
     test_other_handshake_refusals();
+    test_name_and_offered_group();
     test_request_refusals();
     test_credential_json_body();
     test_credential_failures();

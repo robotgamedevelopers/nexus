@@ -96,6 +96,7 @@ struct TlsDial {
     std::vector<std::string> groups;
     std::vector<std::string> ciphers;
     std::uint64_t deadline_ms = 0;  // on the client's clock
+    std::uint64_t budget_ms = 0;    // the same deadline as a budget from the dial, for a backend with its own clock
     const std::atomic<bool>* cancel = nullptr;
     BeforeTls before_tls;  // empty: TLS from the first byte
 };
@@ -128,8 +129,14 @@ public:
     virtual std::unique_ptr<TlsStream> connect_plain(const TlsDial& dial, std::string& why) = 0;
 };
 
-// The TLS library this build links, or null (with why) when it links none.
+// The TLS library this build links (OpenSSL 3.5, openssl_backend.cpp), or null (with why) when it links none.
 std::unique_ptr<TlsBackend> make_system_tls_backend(std::string& why);
+// The same, also trusting one root (PEM) besides the system's: for the functional test's own local server only.
+std::unique_ptr<TlsBackend> make_test_tls_backend(const std::string& root_pem, std::string& why);
+
+// True when `kex` is one of the groups the client offers (any case): a backend that negotiated anything else, a pure
+// ML-KEM group included, is refused.
+bool is_offered_group(std::string_view kex);
 
 // Where credentials come from, at the moment of use.
 class SecretSource {

@@ -1,23 +1,296 @@
-// Functional test (label functional): one outbound call through the TLS library this build links, against a local TLS
-// server the test starts on the loopback with a certificate it makes, trusted for this test alone.
+// Functional test (label functional): outbound calls through the TLS library this build links (OpenSSL 3.5,
+// openssl_backend.cpp), against a local TLS server this test starts on the loopback, with a certificate it makes and
+// trusts for itself alone (make_test_tls_backend). Sockets, threads and real time, each wait bounded.
 //
-// EXPECTED TO FAIL until roadmap row 1.11 links a TLS library: with none (make_system_tls_backend answers null) there is
-// neither a client nor a server to run, and the test says so in one line that its registration matches
-// (tests/CMakeLists.txt). The day a library is linked that line goes, and this test fails by name until its body is
-// written: start the server, answer one request, and check that the call is ok with X25519MLKEM768, and that a
-// server offering only X25519 is refused by name.
+//   - a server offering X25519MLKEM768: the call is ok, the group reported is X25519MLKEM768, the name verified is the
+//     host dialled;
+//   - a server offering only X25519: the handshake fails (the client offers no classical group), nothing is sent;
+//   - a certificate for another name: refused, nothing is sent;
+//   - a server that echoes the credential: no freed block, OpenSSL's own included (CRYPTO_set_mem_functions), holds it.
+//
+// With no TLS library linked the test cannot run: it says so in one line that its registration then expects
+// (tests/CMakeLists.txt), and exits 1.
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
+#include <thread>
 
 #include "app/outbound/outbound.h"
+#include "check.h"
+
+#if defined(NEXUS_OUTBOUND_OPENSSL)
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#endif
+
+namespace ob = nexus::app::outbound;
+
+#if defined(NEXUS_OUTBOUND_OPENSSL)
+namespace {
+
+constexpr char kSecret[] = "functional-credential-0123456789-ABCDEFGHIJKLMNOPQRS";
+std::atomic<long> g_hits{0};
+
+bool holds_secret(const unsigned char* p, std::size_t n) {
+    const std::size_t m = sizeof(kSecret) - 1;
+    for (std::size_t i = 0; i + m <= n; ++i) {
+        if (p[i] == static_cast<unsigned char>(kSecret[0]) && std::memcmp(p + i, kSecret, m) == 0) return true;
+    }
+    return false;
+}
+
+// OpenSSL's allocations, scanned as they are freed: each block carries its size in a 16-byte header.
+void* scan_malloc(std::size_t n, const char*, int) {
+    void* base = std::malloc(n + 16);
+    if (base == nullptr) return nullptr;
+    *static_cast<std::size_t*>(base) = n;
+    return static_cast<unsigned char*>(base) + 16;
+}
+void scan_free(void* p, const char*, int) {
+    if (p == nullptr) return;
+    unsigned char* base = static_cast<unsigned char*>(p) - 16;
+    if (holds_secret(static_cast<unsigned char*>(p), *reinterpret_cast<std::size_t*>(base))) g_hits.fetch_add(1);
+    std::free(base);
+}
+void* scan_realloc(void* p, std::size_t n, const char* f, int l) {
+    if (p == nullptr) return scan_malloc(n, f, l);
+    void* q = scan_malloc(n, f, l);
+    if (q == nullptr) return nullptr;
+    const std::size_t old = *reinterpret_cast<std::size_t*>(static_cast<unsigned char*>(p) - 16);
+    std::memcpy(q, p, old < n ? old : n);
+    scan_free(p, f, l);
+    return q;
+}
+
+struct Cert {
+    std::string cert_pem, key_pem;
+};
+
+// A self-signed P-256 certificate for `name` (subjectAltName DNS:name), made at run time: no key in the tree.
+Cert make_cert(const std::string& name) {
+    Cert out;
+    EVP_PKEY* key = EVP_EC_gen("P-256");
+    X509* x = X509_new();
+    ASN1_INTEGER_set(X509_get_serialNumber(x), 1);
+    X509_gmtime_adj(X509_getm_notBefore(x), -60);
+    X509_gmtime_adj(X509_getm_notAfter(x), 3600);
+    X509_set_pubkey(x, key);
+    X509_NAME* subject = X509_get_subject_name(x);
+    X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(name.c_str()), -1,
+                               -1, 0);
+    X509_set_issuer_name(x, subject);
+    X509V3_CTX ctx;
+    X509V3_set_ctx(&ctx, x, x, nullptr, nullptr, 0);
+    const std::string san = "DNS:" + name;
+    for (const auto& [nid, value] : {std::pair<int, std::string>{NID_subject_alt_name, san},
+                                     std::pair<int, std::string>{NID_basic_constraints, "critical,CA:TRUE"}}) {
+        X509_EXTENSION* ext = X509V3_EXT_conf_nid(nullptr, &ctx, nid, value.c_str());
+        X509_add_ext(x, ext, -1);
+        X509_EXTENSION_free(ext);
+    }
+    X509_sign(x, key, EVP_sha256());
+    BIO* b = BIO_new(BIO_s_mem());
+    PEM_write_bio_X509(b, x);
+    char* data = nullptr;
+    long len = BIO_get_mem_data(b, &data);
+    out.cert_pem.assign(data, static_cast<std::size_t>(len));
+    BIO_free(b);
+    b = BIO_new(BIO_s_mem());
+    PEM_write_bio_PrivateKey(b, key, nullptr, nullptr, 0, nullptr, nullptr);
+    len = BIO_get_mem_data(b, &data);
+    out.key_pem.assign(data, static_cast<std::size_t>(len));
+    BIO_free(b);
+    X509_free(x);
+    EVP_PKEY_free(key);
+    return out;
+}
+
+// One connection's worth of TLS server on 127.0.0.1, in a thread: answers an HTTP request with `body` (or, when
+// echo is set, with what it received). Its waits are bounded (accept 10 s, reads 10 s).
+class Server {
+public:
+    Server(const Cert& cert, const char* groups, bool echo) : echo_(echo) {
+        ctx_ = SSL_CTX_new(TLS_server_method());
+        SSL_CTX_set_min_proto_version(ctx_, TLS1_3_VERSION);
+        SSL_CTX_set1_groups_list(ctx_, groups);
+        SSL_CTX_set_options(ctx_, SSL_OP_CLEANSE_PLAINTEXT);
+        BIO* cb = BIO_new_mem_buf(cert.cert_pem.data(), static_cast<int>(cert.cert_pem.size()));
+        X509* x = PEM_read_bio_X509(cb, nullptr, nullptr, nullptr);
+        BIO* kb = BIO_new_mem_buf(cert.key_pem.data(), static_cast<int>(cert.key_pem.size()));
+        EVP_PKEY* k = PEM_read_bio_PrivateKey(kb, nullptr, nullptr, nullptr);
+        SSL_CTX_use_certificate(ctx_, x);
+        SSL_CTX_use_PrivateKey(ctx_, k);
+        X509_free(x);
+        EVP_PKEY_free(k);
+        BIO_free(cb);
+        BIO_free(kb);
+        fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a);
+        ::listen(fd_, 1);
+        socklen_t len = sizeof a;
+        ::getsockname(fd_, reinterpret_cast<sockaddr*>(&a), &len);
+        port_ = ntohs(a.sin_port);
+        thread_ = std::thread([this] { serve(); });
+    }
+    ~Server() {
+        if (thread_.joinable()) thread_.join();
+        ::close(fd_);
+        SSL_CTX_free(ctx_);
+    }
+    std::uint16_t port() const { return port_; }
+    // What the server saw, once it is done with its one connection.
+    std::string received() {
+        if (thread_.joinable()) thread_.join();
+        return got_;
+    }
+
+private:
+    void serve() {
+        pollfd p{fd_, POLLIN, 0};
+        if (::poll(&p, 1, 10000) <= 0) return;
+        const int c = ::accept(fd_, nullptr, nullptr);
+        if (c < 0) return;
+        timeval tv{10, 0};
+        ::setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        SSL* ssl = SSL_new(ctx_);
+        SSL_set_fd(ssl, c);
+        if (SSL_accept(ssl) == 1) {
+            char buf[4096];
+            std::string req;
+            req.reserve(65536);
+            while (req.find("\r\n\r\n") == std::string::npos) {
+                const int n = SSL_read(ssl, buf, sizeof buf);
+                if (n <= 0) break;
+                req.append(buf, static_cast<std::size_t>(n));
+            }
+            OPENSSL_cleanse(buf, sizeof buf);
+            got_ = req.find(kSecret) != std::string::npos ? "credential" : "no credential";
+            std::string body = echo_ ? req : std::string("ok");
+            std::string resp;
+            resp.reserve(body.size() + 128);
+            resp += "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n";
+            resp += body;
+            SSL_write(ssl, resp.data(), static_cast<int>(resp.size()));
+            SSL_shutdown(ssl);
+            for (std::string* s : {&req, &body, &resp}) {
+                s->resize(s->capacity());
+                if (!s->empty()) OPENSSL_cleanse(&(*s)[0], s->size());
+            }
+        } else {
+            got_ = "no handshake";
+        }
+        SSL_free(ssl);
+        ::close(c);
+    }
+
+    bool echo_;
+    SSL_CTX* ctx_ = nullptr;
+    int fd_ = -1;
+    std::uint16_t port_ = 0;
+    std::thread thread_;
+    std::string got_;
+};
+
+std::uint64_t steady_ms() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+}
+
+class OneSecret final : public ob::SecretSource {
+public:
+    bool lease(std::string_view, std::string_view, nexus::app::vault::SecretBytes& out, std::string&) override {
+        out.assign_utf8(kSecret);
+        return true;
+    }
+};
+
+ob::HttpsAnswer call(ob::TlsBackend& backend, std::uint16_t port, bool with_credential) {
+    OneSecret secrets;
+    ob::HttpsClient client(backend, &secrets, steady_ms);
+    ob::HttpsCall c;
+    c.url = "https://localhost:" + std::to_string(port) + "/x";
+    c.timeout_ms = 10000;
+    if (with_credential) {
+        ob::Credential cred;
+        cred.seat = "emma";
+        cred.name = "TEST_TOKEN";
+        cred.prefix = "Bearer ";
+        c.credential = cred;
+    }
+    std::atomic<bool> cancel{false};
+    return client.call(c, cancel);
+}
+
+}  // namespace
+#endif
 
 int main() {
+#if defined(NEXUS_OUTBOUND_OPENSSL)
+    // Before OpenSSL allocates anything.
+    CHECK(CRYPTO_set_mem_functions(scan_malloc, scan_realloc, scan_free) == 1);
+    const Cert local = make_cert("localhost");
     std::string why;
-    const auto backend = nexus::app::outbound::make_system_tls_backend(why);
+    auto backend = ob::make_test_tls_backend(local.cert_pem, why);
+    CHECK(backend != nullptr);
     if (!backend) {
-        std::printf("outbound_functional: EXPECTED TO FAIL: no TLS backend: %s\n", why.c_str());
-        return 1;
+        std::fprintf(stderr, "outbound_functional: %s\n", why.c_str());
+        return check::finish("outbound_functional_test");
     }
-    std::printf("outbound_functional: backend %s is linked; this test's server is not written yet\n", backend->name());
-    return 1;
+    {
+        Server s(local, "X25519MLKEM768", false);
+        const ob::HttpsAnswer a = call(*backend, s.port(), false);
+        CHECK_MSG(a.outcome == ob::Outcome::ok && a.status == 200 && a.body == "ok", a.error);
+        CHECK(a.tls.kex == "X25519MLKEM768" && a.tls.tls_version == "TLSv1.3" && a.tls.peer_verified);
+        CHECK(a.tls.verified_name == "localhost");
+        CHECK(a.tls.cipher == "TLS_AES_256_GCM_SHA384" || a.tls.cipher == "TLS_CHACHA20_POLY1305_SHA256");
+    }
+    {
+        Server s(local, "X25519", false);
+        const ob::HttpsAnswer a = call(*backend, s.port(), true);
+        CHECK_MSG(a.outcome == ob::Outcome::failed && a.error.find("handshake") != std::string::npos, a.error);
+        CHECK(s.received() != "credential");
+    }
+    {
+        const Cert other = make_cert("other.example");
+        Server s(other, "X25519MLKEM768", false);
+        const ob::HttpsAnswer a = call(*backend, s.port(), true);
+        CHECK_MSG(a.outcome == ob::Outcome::failed && a.error.find("certificate") != std::string::npos, a.error);
+        CHECK(s.received() != "credential");
+    }
+    {
+        const long before = g_hits.load();
+        {
+            Server s(local, "X25519MLKEM768", true);
+            const ob::HttpsAnswer a = call(*backend, s.port(), true);
+            CHECK_MSG(a.outcome == ob::Outcome::ok && a.body.find("<TEST_TOKEN>") != std::string::npos, a.error);
+            CHECK(a.body.find(kSecret) == std::string::npos);
+            CHECK(s.received() == "credential");
+        }
+        backend.reset();
+        CHECK_MSG(g_hits.load() - before == 0,
+                  std::to_string(g_hits.load() - before) + " freed OpenSSL block(s) held the credential");
+    }
+    return check::finish("outbound_functional_test");
+#else
+    std::string why;
+    const auto backend = ob::make_system_tls_backend(why);
+    std::printf("outbound_functional: EXPECTED TO FAIL: no TLS backend: %s\n", why.c_str());
+    return backend ? 0 : 1;
+#endif
 }
