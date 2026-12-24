@@ -1317,6 +1317,28 @@ bool has_spoof_word_in_text(std::string_view text) {
     return has_any_spoof_word(words);
 }
 
+// The admin's file arguments go as given (v1's confine); a relative one is its own directory's, which is not where a
+// helper that holds a credential runs.
+std::string from_project(const std::string& project, const std::string& value) {
+    if (project.empty() || value.empty() || value.front() == '-' || value.front() == '~' || value.rfind("file:", 0) == 0) {
+        return value;
+    }
+    return (std::filesystem::path(project) / value).lexically_normal().generic_string();
+}
+
+// nova-fleet's: --inventory FILE, and after -- ansible-playbook's -i FILE and @FILE of -e.
+void fleet_files_from_project(const std::string& project, std::vector<std::string>& args) {
+    bool file_next = false;
+    for (std::string& a : args) {
+        const std::size_t at = a.rfind("@", 0) == 0 ? 0 : a.rfind("-e@", 0) == 0 ? 2 : a.rfind("--extra-vars=@", 0) == 0 ? 13 : std::string::npos;
+        const std::size_t eq = a.rfind("--inventory=", 0) == 0 ? 12 : 0;
+        if (file_next) a = from_project(project, a);
+        else if (at != std::string::npos) a = a.substr(0, at + 1) + from_project(project, a.substr(at + 1));
+        else if (eq != 0) a = a.substr(0, eq) + from_project(project, a.substr(eq));
+        file_next = a == "--inventory" || a == "-i";
+    }
+}
+
 bool match_fleet_verb_or_play(std::string_view s) noexcept {
     if (s.empty() || s.size() > 64) return false;
     if (s[0] < 'a' || s[0] > 'z') return false;
@@ -1795,27 +1817,24 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
         }
         if (is_effective_admin && !ai_project_dir.empty()) {
-            // The admin's paths go as given (v1's confine); a relative one is its own directory's, which is not where
-            // nova-sprint runs.
-            const auto from_project = [&](std::string value) {
-                if (value.empty() || value.front() == '-' || value.front() == '~' || value.rfind("file:", 0) == 0) return value;
-                return (std::filesystem::path(ai_project_dir) / value).lexically_normal().generic_string();
-            };
             bool takes_paths = false;  // every plain argument after a path flag is one too (--brief-file a b)
             for (std::string& a : extra_args) {
                 const std::size_t d = a.find_first_not_of('-');
                 if (d == 0 || d == std::string::npos) {
-                    if (takes_paths && d == 0) a = from_project(a);
+                    if (takes_paths && d == 0) a = from_project(ai_project_dir, a);
                     continue;
                 }
                 const std::size_t eq = a.find('=');
                 const std::string flag = a.substr(d, eq == std::string::npos ? eq : eq - d);
                 const bool path_flag = flag == "brief-file" || flag == "out" || flag == "file";
                 takes_paths = path_flag && eq == std::string::npos;
-                if (path_flag && eq != std::string::npos) a = a.substr(0, eq + 1) + from_project(a.substr(eq + 1));
+                if (path_flag && eq != std::string::npos) a = a.substr(0, eq + 1) + from_project(ai_project_dir, a.substr(eq + 1));
             }
-            if ((action == "policy set" || action == "restore") && !extra_args.empty() && extra_args[0].rfind('-', 0) != 0) {
-                extra_args[0] = from_project(extra_args[0]);
+            const bool version = !extra_args.empty() && (extra_args[0] == "default" ||
+                                                         extra_args[0].find_first_not_of("0123456789") == std::string::npos);
+            if ((action == "policy set" || action == "restore" || (action == "policy check" && !version)) &&
+                !extra_args.empty() && extra_args[0].rfind('-', 0) != 0) {
+                extra_args[0] = from_project(ai_project_dir, extra_args[0]);
             }
         }
         const bool cold = action == "help" || action == "version";  // these open nothing
@@ -2060,8 +2079,10 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
         }
         policy_action = action;
+        if (is_effective_admin && fleet_reads_record(action)) fleet_files_from_project(ai_project_dir, fleet_args);
         cli_argv.push_back(action);
         cli_argv.insert(cli_argv.end(), fleet_args.begin(), fleet_args.end());
+        extra_clean_env.emplace_back("GIT_NO_LAZY_FETCH=1");  // commit-guard reads the project's history, and fetches nothing
         extra_clean_env.emplace_back("TZ=UTC");
         push_unique_port(net_tcp_ports, "443");
         if (fleet_reads_record(action)) {

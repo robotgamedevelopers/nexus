@@ -147,7 +147,7 @@ void test_held_driver_keeps_its_tools_across_a_swap() {
 
     const fs::path work_emma = fs::absolute(fs::path(dir) / "work" / "emma");
     const fs::path work_rowan = fs::absolute(fs::path(dir) / "work" / "rowan");
-    const fs::path acct_emma = fs::absolute(fs::path(dir) / "acct" / "emma");
+    const fs::path acct_emma = fs::absolute(fs::path(cfg.state_dir) / "harness" / "claude" / "emma");
     fs::create_directories(work_emma);
     fs::create_directories(work_rowan);
     fs::create_directories(acct_emma);

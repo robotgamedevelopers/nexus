@@ -3,7 +3,7 @@
   "overrides": [
     {
       "case": "catastrophic backtracking is stopped at the grep timeout",
-      "reason": "Nothing backtracks, so the line is matched at once: (a+)+$ on a line that does not end in a is No matches. A grep that does pass 2 seconds is stopped with v1's words.",
+      "reason": "Nothing backtracks, so the line is matched at once: (a+)+$ on a line that does not end in a is No matches. A grep that does pass 2 seconds is stopped with v1's words. Row 1.8.",
       "patch": {
         "error": null,
         "want": "No matches."
@@ -11,7 +11,7 @@
     },
     {
       "case": "grep looks ahead",
-      "reason": "Look-ahead needs backtracking; it is refused by name.",
+      "reason": "This matcher has no look-ahead; it is refused by name. Row 1.8.",
       "patch": {
         "want": null,
         "error": "The pattern is not a regular expression: unsupported (? group at position 4"
@@ -19,7 +19,7 @@
     },
     {
       "case": "grep looks behind",
-      "reason": "Look-behind needs backtracking; it is refused by name.",
+      "reason": "This matcher has no look-behind; it is refused by name. Row 1.8.",
       "patch": {
         "want": null,
         "error": "The pattern is not a regular expression: unsupported (? group at position 0"
@@ -27,7 +27,7 @@
     },
     {
       "case": "grep matches a group again by its number",
-      "reason": "A back-reference needs backtracking; it is refused by name.",
+      "reason": "A back-reference needs backtracking; it is refused by name. Row 1.8.",
       "patch": {
         "want": null,
         "error": "The pattern is not a regular expression: unsupported escape \\2 at position 16"
@@ -35,7 +35,7 @@
     },
     {
       "case": "grep repeats more than 1,000 times",
-      "reason": "A repeat is written out as states, so its count is bounded at 1,000.",
+      "reason": "A repeat is written out as states, so its count is bounded at 1,000. Row 1.8.",
       "patch": {
         "want": null,
         "error": "The pattern is not a regular expression: a repeat count over 1000 at position 1"
