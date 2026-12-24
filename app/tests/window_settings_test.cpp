@@ -114,9 +114,6 @@ const std::map<std::string, std::string> kBeside = {
     {"transcript_style.tool_chevron_gap", R"({"transcript_style":{"tool_chevron":true}})"},
     {"transcript_style.tool_chevron_ink", R"({"transcript_style":{"tool_chevron":true}})"},
     {"transcript_style.tool_chevron_size", R"({"transcript_style":{"tool_chevron":true}})"},
-    {"account_auto_label", R"({"centered_account_menu":false})"},
-    {"ui_style.account_anchor_extra_height", R"({"centered_account_menu":false})"},
-    {"ui_style.account_chevron_scale", R"({"centered_account_menu":false})"},
     {"ui_flags.opaque_history_backdrop", R"({"transcript_style":{"conversation_panel":false}})"},
 };
 
@@ -272,6 +269,28 @@ int whole_layer(const StarlarkHost& host) {
     if (const auto said = taken(host, "{" + good + R"(,"lock_idle_minutes":241})", "ui_colors.clock_ink"); !said.empty()) {
         ++failures;
         std::fprintf(stderr, "FAILED: another setting cannot be set over it: %s\n", said.c_str());
+    }
+    // Sizes that stop fitting together are refused at the change that does it, whichever setting that is; and a layer that
+    // had them already is still changed elsewhere.
+    const auto change = [&](const char* layer, const char* key, const char* was) {
+        if (!host.call_into(kSettings, "check_layer", std::string("[") + layer + "," + json_escape(key) + "," + was + "]", out, error, nullptr))
+            throw std::runtime_error("the sizes: " + error);
+        return out.find("\"ok\":true") != out.npos;
+    };
+    if (change(R"({"ui_style":{"display_line_height":90},"message_card":{"text_size":72}})", "message_card.text_size",
+               R"({"ui_style":{"display_line_height":90}})") ||
+        !change(R"({"ui_style":{"display_line_height":90},"message_card":{"text_size":72},"overlay_opacity":1})", "overlay_opacity",
+                R"({"ui_style":{"display_line_height":90},"message_card":{"text_size":72}})")) {
+        ++failures;
+        std::fprintf(stderr, "FAILED: sizes that come to too much together\n");
+    }
+    // The shipped keys given again, with one changed to an action that acts, are taken; a dead action on a new chord is not.
+    if (!host.call_into(kSettings, "window_applies", R"(["window_keys",{"Command+N":"new_session","Command+J":"stop"}])", out, error, nullptr) ||
+        out.find("\"applies\":true") == out.npos ||
+        !host.call_into(kSettings, "window_applies", R"(["window_keys",{"Command+N":"new_session","Command+J":"new_session"}])", out, error, nullptr) ||
+        out.find("window_keys new_session yet") == out.npos) {
+        ++failures;
+        std::fprintf(stderr, "FAILED: a whole window_keys map: %s\n", out.c_str());
     }
     // A dashboard's script is never one of them.
     if (taken(host, R"({"dashboards":{"sprint":{"script":"globalThis.x = 1"}}})", "") != "dashboards is locked to the client profile") {

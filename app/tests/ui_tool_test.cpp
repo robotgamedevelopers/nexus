@@ -300,12 +300,6 @@ ThemeStarUiLayer make_layer(nexus::starlark::StarlarkHost& star, MemStore& mem) 
     return ThemeStarUiLayer(
         UiPlace{"studio", "the store's client.ui_layer"},
         [&star](const std::string& fn, const std::string& args, std::string& out, std::string& error) {
-            // These cases follow one number through set, show, undo and the log, as v1's recorded ones do, with the setting
-            // v1's use. That v2 refuses to set it until something draws it is test_not_yet's.
-            if (fn == "window_applies" && args.rfind("[\"overlay_opacity\"", 0) == 0) {
-                out = R"({"applies":true})";
-                return true;
-            }
             return star.call_into("scripts/views/window_settings.star", fn, args, out, error);
         },
         [&mem](std::string& l, bool& le, std::string& h, bool& he, std::string&) {
@@ -479,9 +473,9 @@ void test_the_windows_rules_are_the_validator() {
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
     // The validator's refusal, v1's words around it.
-    t = text_of(call_tool(srv, emma(), 83, R"({"action":"set","key":"overlay_opacity","value":"1.5","who":"Glenn"})"),
+    t = text_of(call_tool(srv, emma(), 83, R"({"action":"set","key":"tab_style.opacity","value":"1.5","who":"Glenn"})"),
                 err);
-    CHECK(err && has(t, "the window refuses it: overlay_opacity must be a number from 0 to 1") &&
+    CHECK(err && has(t, "the window refuses it: tab_style has a value the window cannot take") &&
           has(t, "Nothing changed; the last good setting stays"));
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
@@ -503,27 +497,27 @@ void test_the_windows_rules_are_the_validator() {
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
     // A good change: v1's answer, number printed as 0.8, layer and log kept as v1 kept them.
-    t = text_of(call_tool(srv, emma(), 84, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Glenn"})"),
+    t = text_of(call_tool(srv, emma(), 84, R"({"action":"set","key":"tab_style.opacity","value":"0.8","who":"Glenn"})"),
                 err);
     CHECK(!err);
-    CHECK(t == pre + R"({"entry":{"after":0.8,"ai":"emma","key":"overlay_opacity","n":0,"time":"2026-12-15T09:30:00Z",)"
-                     R"("verb":"set","who":"Glenn"},"ok":true,"text":"overlay_opacity: the shipped default -> 0.8."})");
+    CHECK(t == pre + R"({"entry":{"after":0.8,"ai":"emma","key":"tab_style.opacity","n":0,"time":"2026-12-15T09:30:00Z",)"
+                     R"("verb":"set","who":"Glenn"},"ok":true,"text":"tab_style.opacity: the shipped default -> 0.8."})");
     CHECK(mem.saves == 1);
-    CHECK(mem.layer == "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8\n  },\n  \"version\": 1\n}\n");
-    CHECK(mem.history == R"({"after":0.8,"ai":"emma","key":"overlay_opacity","n":0,"time":"2026-12-15T09:30:00Z",)"
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"tab_style\": {\n      \"opacity\": 0.8\n    }\n  },\n  \"version\": 1\n}\n");
+    CHECK(mem.history == R"({"after":0.8,"ai":"emma","key":"tab_style.opacity","n":0,"time":"2026-12-15T09:30:00Z",)"
                          R"("verb":"set","who":"Glenn"})" "\n");
     t = text_of(call_tool(srv, emma(), 85, R"({"action":"set","key":"tab_style.selected_opacity","value":"0.75","who":"Glenn"})"),
                 err);
     CHECK(!err && has(t, "\"n\":1"));
 
     // show: v1's shape, a locked key's reason readable.
-    t = text_of(call_tool(srv, emma(), 86, R"({"action":"show","key":"overlay_opacity"})"), err);
+    t = text_of(call_tool(srv, emma(), 86, R"({"action":"show","key":"tab_style.opacity"})"), err);
     CHECK(!err);
-    CHECK(t == pre + R"({"ok":true,"show":{"effective":0.8,"key":"overlay_opacity","locked":null,"shipped":1,"yours":0.8}})");
+    CHECK(t == pre + R"({"ok":true,"show":{"effective":0.8,"key":"tab_style.opacity","locked":null,"shipped":1,"yours":0.8}})");
     t = text_of(call_tool(srv, emma(), 87, R"({"action":"show","key":"overlay_hotkey"})"), err);
     CHECK(!err && has(t, R"("locked":"overlay_hotkey is locked: the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\").)"));
     t = text_of(call_tool(srv, emma(), 88, R"({"action":"show"})"), err);
-    CHECK(!err && has(t, R"("yours":{"overlay_opacity":0.8,"tab_style":{"selected_opacity":0.75}})") &&
+    CHECK(!err && has(t, R"("yours":{"tab_style":{"opacity":0.8,"selected_opacity":0.75}})") &&
           has(t, R"json({"key":"overlay_hotkey","why":"the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"})json") && !has(t, "\"palette\""));
 
     // V2 keeps the fifteen v1 locks and adds eleven more. Check both visibility and enforcement.
@@ -544,7 +538,7 @@ void test_the_windows_rules_are_the_validator() {
     CHECK(!err && has(t, "Undid change 1: tab_style.selected_opacity is the shipped default again.") &&
           has(t, "\"undoes\":1") && has(t, "\"n\":2"));
     t = text_of(call_tool(srv, emma(), 90, R"({"action":"undo","who":"Glenn"})"), err);
-    CHECK(!err && has(t, "Undid change 0: overlay_opacity is the shipped default again.") && has(t, "\"before\":0.8"));
+    CHECK(!err && has(t, "Undid change 0: tab_style.opacity is the shipped default again.") && has(t, "\"before\":0.8"));
     CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
     t = text_of(call_tool(srv, emma(), 91, R"({"action":"undo","who":"Glenn"})"), err);
     CHECK(err && has(t, "the last good settings: there is nothing to undo"));
@@ -565,14 +559,14 @@ void test_the_windows_rules_are_the_validator() {
     CHECK(mem.layer == "{\"version\":1,\"settings\":null}\n" && mem.history == previous_history && mem.saves == 4);
 
     mem.layer = "{\"version\":1}\n";
-    t = text_of(call_tool(srv, emma(), 95, R"({"action":"show","key":"overlay_opacity"})"), err);
-    CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":1,"key":"overlay_opacity","locked":null,"shipped":1}})");
+    t = text_of(call_tool(srv, emma(), 95, R"({"action":"show","key":"tab_style.opacity"})"), err);
+    CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":1,"key":"tab_style.opacity","locked":null,"shipped":1}})");
     CHECK(mem.layer == "{\"version\":1}\n" && mem.history == previous_history && mem.saves == 4);
 
-    t = text_of(call_tool(srv, emma(), 96, R"({"action":"set","key":"overlay_opacity","value":"0.05","who":"Glenn"})"),
+    t = text_of(call_tool(srv, emma(), 96, R"({"action":"set","key":"tab_style.opacity","value":"0.05","who":"Glenn"})"),
                 err);
     CHECK(!err && has(t, R"("after":0.05)") && has(t, R"("n":4)"));
-    t = text_of(call_tool(srv, emma(), 97, R"({"action":"show","key":"overlay_opacity"})"), err);
+    t = text_of(call_tool(srv, emma(), 97, R"({"action":"show","key":"tab_style.opacity"})"), err);
     CHECK(!err && has(t, R"("effective":0.05)") && has(t, R"("yours":0.05)") && mem.saves == 5);
 
     t = text_of(call_tool(srv, emma(), 98, R"({"action":"set","key":"theme_mode","value":"high_contrast","who":"Glenn"})"),
@@ -586,7 +580,7 @@ void test_the_windows_rules_are_the_validator() {
     // each time, and it can be taken back from a piece at a time.
     mem.layer = "{\"settings\":{\"sounds\":{\"tab\":\"ding\"},\"message_card\":{\"radius\":65}},\"version\":1}\n";
     const int saved = mem.saves;
-    t = text_of(call_tool(srv, emma(), 330, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Glenn"})"), err);
+    t = text_of(call_tool(srv, emma(), 330, R"({"action":"set","key":"tab_style.opacity","value":"0.8","who":"Glenn"})"), err);
     CHECK(err && has(t, "the window refuses it: sounds.tab has a value the window cannot take") && mem.saves == saved);
     t = text_of(call_tool(srv, emma(), 331, R"({"action":"show","key":"sounds.tab"})"), err);
     CHECK(!err && has(t, R"("yours":"ding")"));
@@ -604,9 +598,9 @@ void test_the_windows_rules_are_the_validator() {
     mem.layer_exists = true;
     mem.history.clear();
     mem.history_exists = false;
-    t = text_of(call_tool(srv, emma(), 320, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Glenn"})"), err);
-    CHECK(!err && has(t, "overlay_opacity: the shipped default -> 0.8."));
-    CHECK(mem.layer == "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8,\n    \"sounds\": {\n      \"tab\": \"send\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n");
+    t = text_of(call_tool(srv, emma(), 320, R"({"action":"set","key":"tab_style.opacity","value":"0.8","who":"Glenn"})"), err);
+    CHECK(!err && has(t, "tab_style.opacity: the shipped default -> 0.8."));
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    },\n    \"tab_style\": {\n      \"opacity\": 0.8\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n");
     t = text_of(call_tool(srv, emma(), 321, R"({"action":"show","key":"sounds.tab"})"), err);
     CHECK(!err && has(t, R"("key":"sounds.tab")") && has(t, R"("yours":"send")") && has(t, R"("effective":"send")"));
     t = text_of(call_tool(srv, emma(), 322, R"({"action":"show","key":"ui_colors.clock_ink"})"), err);
@@ -656,8 +650,15 @@ void test_not_yet() {
     nexus::starlark::CapabilityHost caps;
     nexus::starlark::StarlarkHost star(caps);
     CHECK(star.load_modules(view_modules()).ok);
+    MemStore mem;
+    ThemeStarUiLayer layer = make_layer(star, mem);
+    McpServer srv = make_server(&layer);
+    bool err = false;
+    const auto said = text_of(call_tool(srv, emma(), 400, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Glenn"})"), err);
+    CHECK(err && said == "nexus_ui refused on studio; the window keeps the last good settings: "
+                         "v2's window does not apply overlay_opacity yet.");
+    CHECK(mem.saves == 0 && !mem.layer_exists);
     for (const auto& [args, want] : {
-             std::array<const char*, 2>{R"(["overlay_opacity",0.8])", "v2's window does not apply overlay_opacity yet."},
              std::array<const char*, 2>{R"(["window_keys",{"Command+J":"new_session"}])", "v2's window does not apply window_keys new_session yet."},
              std::array<const char*, 2>{R"(["limit_choice_keys",{}])", "v2's window does not apply limit_choice_keys yet."}}) {
         std::string out, error;

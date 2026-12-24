@@ -257,8 +257,11 @@ void test_live_keys(const char* repo_root) {
     press(desktop, 'j', kCommand);
     require((desktop.shell().transcript_control().find_open || desktop.shell().transcript_find_open()), "and its key opens the find bar");
     // One value the window cannot take: nothing of that layer is drawn, and the one before it stands.
-    put_layer(server, desktop, R"({"version":1,"settings":{"ui_fonts":{"mono":"Courier"},"message_card":{"radius":65}}})");
+    put_layer(server, desktop, R"({"version":1,"settings":{"ui_fonts":{"mono":"Courier"},"message_card":{"radius":65},)"
+                               R"("window_keys":{"Command+Y":"next_session"}}})");
     desktop.render_once();
+    press(desktop, 'y', kCommand);
+    require(!menu_open(desktop), "nor do its keys act");
     require(has(painter->theme, "Menlo") && !has(painter->theme, "Courier"), "a layer v1 refused is not taken at all");
 
     // 7. What the store holds is not always what nexus_ui wrote. A dashboard's script, and a record that is damaged or of

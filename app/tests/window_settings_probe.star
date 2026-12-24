@@ -9,10 +9,11 @@ load("scripts/views/window_overlay.star", overlay_settings = "settings")
 load("scripts/views/window_rules.star", "key_chords", "session_key")
 load("scripts/views/window_sounds.star", sound_event = "event", cue = "cue")
 
+# Only what the engine sends (app/engine/window_sections): a field made up here would count a setting as read that is not.
 _TABS = [
     {"id": "1", "kind": "dashboard", "ai": "", "title": "sprint"},
-    {"id": "2", "kind": "ai", "ai": "ada", "title": "ada", "account": {"label": "work", "auto": False, "email": "ada@example.com"}},
-    {"id": "3", "kind": "ai", "ai": "bo", "title": "bo", "account": {"label": "home", "auto": True, "email": "bo@example.com"}},
+    {"id": "2", "kind": "ai", "ai": "ada", "title": "ada"},
+    {"id": "3", "kind": "ai", "ai": "bo", "title": "bo"},
     {"id": "4", "kind": "terminal", "ai": "", "title": "shell"},
 ]
 _SESSIONS = [

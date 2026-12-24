@@ -672,6 +672,7 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
         JsonValue args = JsonValue::make_array();
         args.array_val.push_back(layer);
         args.array_val.push_back(JsonValue::make_string(key));
+        args.array_val.push_back(settings);
         JsonValue checked;
         if (!star("check_layer", args, checked)) {
             refusal = why;   // a value of a kind the rules fail on

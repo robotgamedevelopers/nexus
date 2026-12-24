@@ -13,6 +13,6 @@
 | D02 | `show` lists the eleven v2 locks after the fifteen shared ones. The override does not change theme_mode, tab_style, or transcript_style. |
 
 Any other difference needs investigation. The unit tests also check that the broker and Starlark agree on the ordering and reasons for the locks and that a missing lock decision cannot authorize a change.
-In the v2-parity gate the test is `v1_parity_ui`. The six overrides above are why the earlier run was 54 of 60. The gate builds `v1_parity_ui_test` and the test must pass.
+In the v2-parity gate the test is `v1_parity_ui`. The six overrides in the table are why the earlier run was 54 of 60. The gate builds `v1_parity_ui_test` and the test must pass.
 
-One difference is not an override, since every step from C07 on stands on it: v2 refuses to set `overlay_opacity` until its window draws it (row 4.8). The rig answers that one question as v1 does; `app_ui_tool_test` (`test_not_yet`) holds v2 to the refusal.
+From C07 on, `overlay_opacity` is refused (row 4.8: nothing draws it yet), so the log has one change fewer. Each step that shows it is an override of its own; their answers are v1's record with that change taken out, not what v2 printed. When the overlay draws it, they all go.

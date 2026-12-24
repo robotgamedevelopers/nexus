@@ -12,7 +12,7 @@ test (tests/fixtures/v1-parity/window-settings).
 """
 
 load("scripts/views/theme.star", "PALETTES", "cue_parts", "is_hex_color", locked_rule = "check_locked")
-load("scripts/views/window_config.star", "client_config", "normal_chord")
+load("scripts/views/window_config.star", "WINDOW_KEYS", "client_config", "normal_chord")
 load("scripts/views/window_reply.star", "reply_types")
 load("scripts/views/window_rules.star", "window_action_acts", "window_answer")
 load("scripts/views/window_tabs.star", "kit_theme")
@@ -649,11 +649,12 @@ def _touches(path, key):
     name = ".".join(path)
     return key == name or key.startswith(name + ".") or name.startswith(key + ".")
 
-def check_layer(layer, key = ""):
+def check_layer(layer, key = "", before = {}):
     """What of a person's layer the window goes by: {"ok": True, "layer", "aside": [why, ...]}, or the reason for none of it.
 
     With no `key`, for a layer that is there already: a layer v1.0.80 took is taken, and what v1 went on without is put
-    aside, value by value. With the `key` of a change: a value there that would be put aside is the reason to refuse it."""
+    aside, value by value. With the `key` of a change, and the layer `before` it: a value there that would be put aside is
+    the reason to refuse it, and so are text sizes that came to less before it, whichever setting it changes."""
     if type(layer) != "dict":
         return {"ok": False, "error": "the layer must be an object"}
     aside = _put_aside(layer)
@@ -662,6 +663,8 @@ def check_layer(layer, key = ""):
     if problem:
         return {"ok": False, "error": problem}
     if not _text_sizes_fit(good):
+        if key and _text_sizes_fit(_without(before, [path for path, _ in _put_aside(before)])):
+            return {"ok": False, "error": _TOGETHER}
         sizes = [["ui_style", field] for field in good.get("ui_style", {}) if field in _TEXT_SIZES]
         aside += [[path, _TOGETHER] for path in sizes]
         good = _without(good, sizes)
@@ -699,6 +702,8 @@ NOT_YET = {
         "ui_style.cursor_working_chroma", "ui_style.cursor_working_hue", "ui_style.cursor_working_lightness",
     ],
     "the account menu, the pickers and their cards (W6, W7)": [
+        "account_auto_label", "centered_account_menu", "ui_style.account_anchor_extra_height",
+        "ui_style.account_chevron_scale",
         "account_menu.dialog_text_em", "account_picker_keys", "account_picker_shortcuts",
         "account_shortcuts", "account_switch_keys", "limit_choice_keys", "message_card.email_ink",
         "message_card.row_gap", "message_card.row_height", "message_card.selected_fill",
@@ -765,10 +770,10 @@ NOT_YET = {
 def window_applies(key, value = None):
     """Whether a value set at `key` changes the window."""
     if key == "window_keys" or key.startswith("window_keys."):
-        # A chord of an action no press runs yet, by the action.
-        actions = value.values() if type(value) == "dict" else [value]
-        for action in actions:
-            if type(action) == "string" and not window_action_acts(action):
+        # A chord of an action no press runs yet, by the action; one that is on it as shipped is no change.
+        bound = value if type(value) == "dict" else {key[len("window_keys."):]: value}
+        for chord, action in bound.items():
+            if type(action) == "string" and not window_action_acts(action) and WINDOW_KEYS.get(chord) != action:
                 return {"applies": False, "error": "v2's window does not apply window_keys " + action + " yet."}
     for names in NOT_YET.values():
         for name in names:
