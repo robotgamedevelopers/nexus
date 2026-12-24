@@ -15,6 +15,7 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/traits.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -194,31 +195,29 @@ bool match(const std::string& want, const std::string& got, const Fixture& f, co
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_reserve");
+    {
     const std::string path = argc > 1 ? argv[1] : NEXUS_RESERVE_PARITY_FIXTURE;
     Fixture f;
     std::string why;
-    if (!parse_json(read_file(path), f.doc, why) || !f.doc.is_object()) {
-        std::fprintf(stderr, "reserve parity: cannot read fixture %s: %s\n", path.c_str(), why.c_str());
-        return 2;
-    }
+    SETUP(parse_json(read_file(path), f.doc, why) && f.doc.is_object(),
+          "reserve parity: cannot read fixture " + path + ": " + why);
     if (const JsonValue* clock = f.doc.find("clock")) clock->get_int("start_unix", f.start);
     f.pool = str_of(f.doc.find("pool"));
     const JsonValue* callers = f.doc.find("callers");
     const JsonValue* scenarios = f.doc.find("scenarios");
-    if (callers == nullptr || scenarios == nullptr || !scenarios->is_array()) {
-        std::fprintf(stderr, "reserve parity: fixture lacks callers or scenarios\n");
-        return 2;
-    }
+    SETUP(callers != nullptr && scenarios != nullptr && scenarios->is_array(),
+          "reserve parity: fixture lacks callers or scenarios");
 
     std::error_code ec;
     const fs::path base = fs::weakly_canonical(fs::temp_directory_path(ec)) /
                           ("nexus-reserve-parity-" + std::to_string(std::random_device{}()));
-    int passed = 0, failed = 0, request_id = 0;
+    int request_id = 0;
 
     for (const auto& sc : scenarios->array_val) {
         const std::string name = str_of(sc.find("name"));
+        v1p::Case kase(name);
         const fs::path state = base / name / "state";
         const fs::path work = state / "work";
         fs::create_directories(work, ec);
@@ -317,20 +316,15 @@ int main(int argc, char** argv) {
             }
             for (const auto& u : runner.unexpected) problems.push_back("unexpected process: " + u);
 
-            if (problems.empty()) {
-                ++passed;
-                continue;
-            }
-            ++failed;
-            std::printf("FAIL %s step %d (%s %s)\n", name.c_str(), index, caller.ai_name.c_str(), args_text.c_str());
-            for (const auto& p : problems) std::printf("  - %s\n", p.c_str());
-            std::printf("  want isError=%s text=%s\n  got  isError=%s text=%s\n", want_error ? "true" : "false",
-                        dump_json(JsonValue::make_string(want_text)).c_str(), got_error ? "true" : "false",
-                        dump_json(JsonValue::make_string(got_text)).c_str());
+            std::string detail = "step " + std::to_string(index) + " (" + caller.ai_name + " " + args_text + ")";
+            for (const auto& p : problems) detail += "\n  - " + p;
+            detail += std::string("\n  want isError=") + (want_error ? "true" : "false") +
+                      " text=" + dump_json(JsonValue::make_string(want_text)) + "\n  got  isError=" +
+                      (got_error ? "true" : "false") + " text=" + dump_json(JsonValue::make_string(got_text));
+            CHECK_V1(problems.empty(), detail);
         }
     }
     fs::remove_all(base, ec);
-    std::printf("reserve v1-parity: %d passed, %d failed, of %d steps\n", passed, failed, passed + failed);
-    parity_line("v1_parity_reserve", passed, failed);
-    return failed == 0 ? 0 : 1;
+    }  // every scenario's server and directory are gone here, before finish()
+    return v1p::finish();
 }
