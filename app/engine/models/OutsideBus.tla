@@ -58,8 +58,8 @@ vars == <<hook, refused, wire, step, head, away, addr, started, done, fl, dId, d
           at, release>>
 msgs == <<applied, kept, filed, told, at>>
 
-Kind(m) == CASE m % 7 = 2 -> "stranger" [] m % 7 = 3 -> "bad" [] m % 7 = 4 -> "long" [] m % 7 = 5 -> "nag"
-             [] m % 7 = 6 -> "sprint" [] OTHER -> "ai"
+Kind(m) == CASE m % 7 = 2 -> "sprint" [] m % 7 = 3 -> "stranger" [] m % 7 = 4 -> "bad" [] m % 7 = 5 -> "long"
+             [] m % 7 = 6 -> "nag" [] OTHER -> "ai"
 
 TypeOK ==
     /\ hook \in {"none", "run", "ending"} /\ refused \in BOOLEAN

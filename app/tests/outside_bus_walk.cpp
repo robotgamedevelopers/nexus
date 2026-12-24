@@ -27,11 +27,11 @@ using namespace nexus::app::engine;
 
 const char* kind_of(int m) {
     switch (m % 7) {
-        case 2: return "stranger";
-        case 3: return "bad";
-        case 4: return "long";
-        case 5: return "nag";
-        case 6: return "sprint";
+        case 2: return "sprint";
+        case 3: return "stranger";
+        case 4: return "bad";
+        case 5: return "long";
+        case 6: return "nag";
         default: return "ai";
     }
 }

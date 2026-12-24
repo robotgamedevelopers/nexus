@@ -141,7 +141,7 @@ bool sort_sprint_mail(std::string_view subject, std::string_view body, std::stri
     return said;
 }
 
-OutsideBus::OutsideBus(bus::StoreBackend& store, OutsideRunner& runner, OutsideBusHost host, OutsideNames names,
+OutsideBus::OutsideBus(bus::OutboxStore& store, OutsideRunner& runner, OutsideBusHost host, OutsideNames names,
                        bus::HookTiming timing)
     : runner_(runner),
       host_(std::move(host)),
