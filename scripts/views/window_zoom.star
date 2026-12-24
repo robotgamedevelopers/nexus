@@ -23,7 +23,7 @@ SCALED = {
         "account_anchor_extra_height", "account_row_extra_height", "dialog_margin", "dialog_inset",
         "clock_size", "clock_margin_left", "clock_margin_right", "clock_offset_y", "notch_margin", "notch_min_lane_width",
     ]},
-    "tab_style": {"height": None, "tab_height": None, "selected_radius": None, "gap": None, "leading": None},
+    "tab_style": {"height": None, "tab_height": None, "selected_radius": None, "gap": 8, "leading": 22.4},
     "transcript_style": {
         "radius": None, "caption_padding_x": None, "caption_padding_y": None, "tool_gap": None, "tool_chevron_size": None,
         "tool_chevron_gap": None, "code_padding": None, "code_radius": None, "code_size_offset": None,
@@ -89,6 +89,13 @@ _TEST_LAYER = {
     "tab_style": {"height": 50, "tab_height": 40},
     "help": {"layout": {"min_scale": 0.8, "text_size": 20}},
 }
+
+def test_every_length_has_a_value():
+    config = client_config({})
+    for section, lengths in SCALED.items():
+        missing = [name for name, default in lengths.items() if config.get(section, {}).get(name, default) == None]
+        if missing:
+            fail(section + " has no " + ", ".join(missing) + ": it would stay as it is at every scale")
 
 def test_only_the_texts_lengths_are_scaled():
     if at_text_scale(_test_state(0), _TEST_LAYER) != _TEST_LAYER:
