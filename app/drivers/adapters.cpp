@@ -1,6 +1,7 @@
 #include "adapters.h"
 #include "agent_requests.h"
 #include "grok_batch.h"
+#include "login_words.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1895,6 +1896,10 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
         claude_own_results_held_ = 0;
     }
     muse_turn_id_.clear();
+    muse_reply_turn_id_.clear();
+    muse_early_replies_.clear();
+    muse_stuck_tried_ = false;
+    muse_clock_ms_ = now_ms;
     muse_retry_status_.reset();
     muse_open_items_.clear();
     ahead_ = (harness_ == Harness::Antigravity);
@@ -2090,8 +2095,17 @@ std::vector<std::string> HarnessAdapter::active_child_labels() const {
     std::vector<std::string> out;
     for (const auto& cid : child_order_) {
         if (out.size() >= proto::kMaxChildLabels) break;
+        if (muse_spawns_.is_stalled(cid)) continue;
         auto it = active_children_.find(cid);
         if (it != active_children_.end()) out.push_back(it->second);
+    }
+    return out;
+}
+
+std::vector<std::string> HarnessAdapter::active_child_ids() const {
+    std::vector<std::string> out;
+    for (const auto& cid : child_order_) {
+        if (active_children_.find(cid) != active_children_.end()) out.push_back(cid);
     }
     return out;
 }
@@ -2100,7 +2114,7 @@ std::vector<std::pair<std::string, std::string>> HarnessAdapter::active_child_ru
     std::vector<std::pair<std::string, std::string>> out;
     for (const auto& cid : child_order_) {
         if (out.size() >= proto::kMaxChildLabels) break;
-        if (active_children_.find(cid) == active_children_.end()) continue;
+        if (active_children_.find(cid) == active_children_.end() || muse_spawns_.is_stalled(cid)) continue;
         auto rit = child_runs_.find(cid);
         if (rit != child_runs_.end()) out.push_back(rit->second);
         else out.emplace_back("", "");
@@ -2120,9 +2134,16 @@ std::string HarnessAdapter::active_mcp_title() const {
     return active_mcp_calls_.begin()->second;
 }
 
+std::size_t HarnessAdapter::live_children() const {
+    // A child a failed Muse spawn plainly made is stalled: still known here, and no running child (muse_spawns.h).
+    std::size_t live = active_children_.size();
+    for (const auto& id : muse_spawns_.stalled()) live -= active_children_.count(id);
+    return live;
+}
+
 proto::ChildAgents HarnessAdapter::make_child_agents_msg(bool wake_required) const {
     proto::ChildAgents msg;
-    msg.count = static_cast<std::uint32_t>(active_children_.size());
+    msg.count = static_cast<std::uint32_t>(live_children());
     msg.labels = active_child_labels();
     msg.wake_required = wake_required;
     const auto runs = active_child_runs();
@@ -2214,8 +2235,10 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         auto params = grok_batch::acp_session_params(cwd, include_mcp ? project_tools : nullptr);
         if (!resume_id.empty()) {
             (*params.as_object_mut())["sessionId"] = std::string(resume_id);
+            login_requests_[req_id] = "session/load";
             return build_jsonrpc_req(req_id, "session/load", std::move(params));
         }
+        login_requests_[req_id] = "session/new";
         return build_jsonrpc_req(req_id, "session/new", std::move(params));
     }
     if (harness_ == Harness::Codex) {
@@ -2258,6 +2281,7 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
             if (include_mcp && project_tools != nullptr) {
                 p["config"] = make_muse_mcp_config();
             }
+            login_requests_[req_id] = "session/resume";
             return build_jsonrpc_req(req_id, "session/resume", JsonValue(std::move(p)));
         }
         JsonValue::Object p;
@@ -2267,6 +2291,7 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         if (include_mcp && project_tools != nullptr) {
             p["config"] = make_muse_mcp_config();
         }
+        login_requests_[req_id] = "session/start";
         return build_jsonrpc_req(req_id, "session/start", JsonValue(std::move(p)));
     }
     return {};
@@ -2375,6 +2400,13 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
             p["input"] = JsonValue(std::move(parts));
             if (harness_ == Harness::Codex && turn == reply_turn_ && !codex_turn_id_.empty())
                 p["expectedTurnId"] = codex_turn_id_;
+            if (harness_ == Harness::Muse) {
+                // v1's turn/steer (backends.py muse_say, muse_turn): a commandId of its own, and the turn it is for, so
+                // Muse refuses it when that turn has ended. The top bit keeps it apart from the decides' numbers.
+                p["commandId"] = agent_requests::muse_command_id(muse_clock_ms_, (std::uint64_t{1} << 61) | req_id);
+                if (!muse_reply_turn_id_.empty()) p["expectedTurnId"] = muse_reply_turn_id_;
+                muse_last_steer_req_ = req_id;
+            }
             return build_jsonrpc_req(req_id, "turn/steer", JsonValue(std::move(p)));
         }
         case Harness::Grok: {
@@ -2546,7 +2578,7 @@ void HarnessAdapter::emit_codex_image(const JsonValue& item, std::uint64_t activ
     events_out.push_back(proto::TextEnd{active_turn});
 }
 
-bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t now_ms) {
+agent_requests::Context HarnessAdapter::agent_request_context(std::uint64_t now_ms) {
     agent_requests::Context ctx;
     ctx.harness = harness_;
     ctx.session = vendor_sid_;
@@ -2554,7 +2586,17 @@ bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t no
     ctx.claude_bypass = claude_permission_bypass_;
     ctx.max_reply_bytes = max_write_line_bytes(harness_);
     ctx.now_ms = now_ms;
-    ctx.decisions = &muse_decisions_;
+    ctx.muse = &muse_approvals_;
+    return ctx;
+}
+
+void HarnessAdapter::keep_agent_answer(agent_requests::Answer& ans) {
+    for (auto& r : ans.replies) agent_replies_.push_back(std::move(r));
+    for (auto& l : ans.log) agent_request_log_.push_back(std::move(l));
+}
+
+bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t now_ms) {
+    const agent_requests::Context ctx = agent_request_context(now_ms);
     agent_requests::Answer ans;
     bool taken = false;
     switch (harness_) {
@@ -2562,8 +2604,7 @@ bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t no
             taken = agent_requests::answer_claude_control_request(doc, ctx, ans);
             break;
         case Harness::Muse:
-            taken = agent_requests::take_decide_answer(doc, ans) ||
-                    agent_requests::answer_jsonrpc_request(doc, ctx, ans);
+            taken = muse_approvals_.on_line(doc, ctx, ans) || agent_requests::answer_jsonrpc_request(doc, ctx, ans);
             break;
         case Harness::Codex:
         case Harness::Grok:
@@ -2573,15 +2614,44 @@ bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t no
         case Harness::Mock:
             break;
     }
-    for (auto& r : ans.replies) agent_replies_.push_back(std::move(r));
-    for (auto& l : ans.log) agent_request_log_.push_back(std::move(l));
+    keep_agent_answer(ans);
     return taken;
+}
+
+void HarnessAdapter::muse_stuck_sent() {
+    muse_spawns_.stuck_sent();
+    muse_stuck_req_ = muse_last_steer_req_;
+    muse_stuck_tried_ = true;
+}
+
+bool HarnessAdapter::muse_stuck_answer(const JsonValue& doc) {
+    if (harness_ != Harness::Muse || !muse_stuck_req_ || doc.get("method") || doc.get_u64("id") != muse_stuck_req_) {
+        return false;
+    }
+    muse_stuck_req_.reset();
+    if (const JsonValue* error = doc.get("error"); error && !error->is_null()) {
+        muse_spawns_.stuck_refused();
+        agent_request_log_.push_back("muse: the turn did not take the driver's line (code " +
+                                     std::to_string(error->get_i64("code").value_or(0)) + "); it is owed to the next");
+    } else {
+        muse_spawns_.stuck_said();
+    }
+    return true;
+}
+
+void HarnessAdapter::tick_agent_requests(std::uint64_t now_ms) {
+    if (harness_ != Harness::Muse) return;
+    const agent_requests::Context ctx = agent_request_context(now_ms);
+    agent_requests::Answer ans;
+    muse_approvals_.tick(ctx, ans);
+    keep_agent_answer(ans);
 }
 
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
                                         std::uint64_t now_ms) {
     events_out.clear();
+    last_line_fault_ = VendorLineFault::None;
     if (line.empty()) return Status::ok();
     if (harness_ == Harness::Mock) {
         proto::DriverMessage dm;
@@ -2592,9 +2662,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     JsonValue doc;
-    Status ps = parse_json(line, doc, proto::kMaxVendorLineBytes);
-    if (!ps.is_ok()) return ps;
-    if (!doc.is_object()) return Status::refused("vendor stream line must be a JSON object");
+    Status ps = parse_vendor_json(line, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues);
+    if (!ps.is_ok()) {
+        last_line_fault_ = ps.message() == kJsonValueLimitRefusal ? VendorLineFault::TooManyValues
+                                                                  : VendorLineFault::NotJson;
+        return ps;
+    }
+    if (!doc.is_object()) {
+        last_line_fault_ = VendorLineFault::NotObject;
+        return Status::refused("vendor stream line must be a JSON object");
+    }
     // A guard's hook call Claude waits on (hook_calls.h): no event of the turn; the session manager has it judged.
     if (harness_ == Harness::Claude) {
         HookCall call;
@@ -2603,6 +2680,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             return Status::ok();
         }
     }
+    if (muse_stuck_answer(doc)) return Status::ok();
     // A request the harness waits on is answered at once and is no event of the turn (swap row 2.4).
     if (answer_agent_request(doc, now_ms)) return Status::ok();
     if (take_codex_goal_answer(doc, events_out)) return Status::ok();
@@ -2945,6 +3023,24 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
                 return Status::ok();
             }
+            // A failed login is the SDK's typed error, never the words alone (v1 driver.ts:2373-2377, 2710-2730). A
+            // sub-agent's own message is never one: v1 reads only the main AI's assistant message (driver.ts:2293-2304).
+            if (const auto code = doc.get_str("error"); active_turn && code && !code->empty()) {
+                std::string said;
+                const JsonValue* msg = doc.get("message");
+                const JsonValue* content = msg ? msg->get("content") : nullptr;
+                if (content && content->as_array()) {
+                    for (const auto& blk : *content->as_array()) {
+                        if (blk.get_str("type") != "text") continue;
+                        if (!said.empty()) said += ' ';
+                        said += blk.get_str("text").value_or("");
+                    }
+                }
+                if (auto login = claude_login_error(*code, said, active_turn)) {
+                    events_out.push_back(std::move(*login));
+                    return Status::ok();
+                }
+            }
             if (const JsonValue* msg = doc.get("message")) {
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {
                     const auto mid = msg->get_str("id").value_or("");
@@ -3215,6 +3311,19 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
             return Status::ok();
         }
+        // The answer to a request that checks the login (v1 driver.py:540-582).
+        if (const auto id = doc.get_u64("id")) {
+            if (auto it = login_requests_.find(*id); it != login_requests_.end()) {
+                const std::string method = it->second;
+                login_requests_.erase(it);
+                if (auto login = rpc_login_refusal(method, *error_obj,
+                                                   active_turn > 0 ? std::optional<std::uint64_t>(active_turn)
+                                                                   : std::nullopt)) {
+                    events_out.push_back(std::move(*login));
+                    return Status::ok();
+                }
+            }
+        }
         if (harness_ == Harness::Antigravity) {
             if (const auto steer_id = extract_steer_id_from_doc(doc)) {
                 const bool silent_ok = is_silent_turn_error_obj(*error_obj) &&
@@ -3308,10 +3417,31 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     if (result && result->is_object()) {
+        if (const auto id = doc.get_u64("id")) {
+            if (auto it = login_requests_.find(*id); it != login_requests_.end()) {
+                login_requests_.erase(it);
+                // Antigravity names its plan's tier in the session's answer (v1 backends.py:2241-2248).
+                if (harness_ == Harness::Antigravity) {
+                    if (auto login = antigravity_tier_refusal(
+                            *result, active_turn > 0 ? std::optional<std::uint64_t>(active_turn) : std::nullopt)) {
+                        events_out.push_back(std::move(*login));
+                    }
+                }
+            }
+        }
         if (harness_ == Harness::Muse && active_turn && p0_req_id_ &&
             doc.get_u64("id") == p0_req_id_) {
-            if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_)
+            if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_) {
                 muse_turn_id_ = *id;
+                muse_reply_turn_id_ = *id;
+                // Replies of this turn that came before its answer (v1's Rpc.call queues what it reads meanwhile).
+                for (const auto& [turn_id, text] : std::exchange(muse_early_replies_, {})) {
+                    if (turn_id != muse_reply_turn_id_) continue;
+                    events_out.push_back(proto::Text{active_turn, text});
+                    in_text_block_ = true;
+                    (void)seal_text_block(active_turn, events_out);
+                }
+            }
         }
         if (auto sid = result->get_str("sessionId");
             !open_answered && !open_recorded_ && !codex_thread_bound_ && sid && !sid->empty()) {
@@ -4050,7 +4180,25 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                harness_ == Harness::Muse) {
         if (const JsonValue* item = params->get("item"); item && item->is_object()) {
             const auto ikind = item->get_str("kind").value_or("");
-            if (ikind == "subagent" || ikind == "reminderChild") {
+            if (method == "item/completed" && ikind == "agentMessage") {
+                // v1 backends.py muse_turn 2962-2965: a completed agentMessage of this turn (the id its turn/start
+                // answer gave) in this session (2935) is one reply block, Turn.block (driver.py:1569-1571). An
+                // older turn's or a replayed one's never is; one seen before the answer is kept until the answer says
+                // whose it is. item/delta is not reply text in v1, so it is not here. Not here yet: the turn Muse
+                // starts by itself to give a sub-agent's results, which v1 adopts.
+                const auto session = params->get_str("sessionId");
+                const auto text = item->get_str("text");
+                const bool ours = active_turn != 0 && session && (vendor_sid_.empty() || *session == vendor_sid_) &&
+                                  text && !text->empty();
+                if (ours && muse_reply_turn_id_.empty()) {
+                    if (const auto id = item->get_str("turnId"); id && !id->empty())
+                        muse_early_replies_.emplace_back(*id, *text);
+                } else if (ours && item->get_str("turnId") == muse_reply_turn_id_) {
+                    events_out.push_back(proto::Text{active_turn, *text});
+                    in_text_block_ = true;
+                    (void)seal_text_block(active_turn, events_out);
+                }
+            } else if (ikind == "subagent" || ikind == "reminderChild") {
                 if (const auto key_opt = item->get_str("itemId"); key_opt && !key_opt->empty()) {
                     const std::string& key = *key_opt;
                     bool live = (method != "item/completed") &&
@@ -4060,6 +4208,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         live = (cs == "accepted" || cs == "starting" || cs == "running" || cs == "closing");
                     }
                     if (live) {
+                        const bool first = active_children_.find(key) == active_children_.end();
                         std::string prev_lbl;
                         if (auto lit = active_children_.find(key); lit != active_children_.end()) prev_lbl = lit->second;
                         std::pair<std::string, std::string> prev_run{"", ""};
@@ -4076,11 +4225,22 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                              (rit == child_runs_.end()) ||
                                              (rit->second != clean_run);
                         record_child_start(key, lbl, run.first, run.second);
-                        if (changed) events_out.push_back(make_child_agents_msg());
-                    } else if (record_child_end(key)) {
-                        events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
+                        const std::string status =
+                            ikind == "subagent" ? item->get_str("controlStatus").value_or("") : std::string();
+                        const bool started = method == "item/started" && ikind == "subagent";
+                        const bool shown = muse_spawns_.child_seen(key, item->get_str("agentPath").value_or(""),
+                                                                   first, started, status);
+                        if (changed || shown) events_out.push_back(make_child_agents_msg());
+                    } else {
+                        (void)muse_spawns_.child_gone(key);
+                        if (record_child_end(key)) {
+                            events_out.push_back(
+                                make_child_agents_msg(live_children() == 0 && active_turn == 0));
+                        }
                     }
                 }
+            } else if (muse_spawns_.call_seen(method, *item)) {
+                events_out.push_back(make_child_agents_msg());
             }
         }
     } else if (method == "item/completed" && params && harness_ == Harness::Codex) {
@@ -4119,9 +4279,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             st = params->get_str("terminal").value_or(st);
             muse_closed_turn_id_ = params->get_str("turnId").value_or(muse_turn_id_);
             muse_turn_id_.clear();
+            muse_reply_turn_id_.clear();
             const auto retry_status = muse_retry_status_;
             muse_retry_status_.reset();
             muse_open_items_.clear();
+            muse_spawns_.turn_ended();
             if (st == "failed") {
                 const auto* failure = params->get("error");
                 const auto* quota = failure ? failure->get("quota") : nullptr;

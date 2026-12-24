@@ -92,6 +92,28 @@ app_drivers_tlc(app_drivers_tlc_trace_faulty_steer_fifo AppDriversTrace AppDrive
 app_drivers_tlc(app_drivers_tlc_trace_faulty_child_wake AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY strandchildwake)
 
+# A refused login (row 2.5, app/drivers/sign_in.cpp): the model at two sessions on one account, a reversed witness
+# per invariant, and the seeded walk over the real manager (three sessions, two accounts) checked against it.
+app_drivers_tlc(app_drivers_tlc_sign_in MCAppDriversSignIn MCAppDriversSignIn.cfg pass NODEADLOCK)
+foreach(w PersonPastHold:HeldOpensNothing OutputLifts:HeldMeansSignedOut MailWhileOut:NoAutoOpenWhileSignedOut
+          GoOnWithWaiting:GoOnOnlyWhenNothingWaits GoOnEarly:GoOnAfterBackoff SignInDrops:NoQueuedPromptLost
+          TwoAtSignIn:NoQueuedPromptLost ProofLeavesHeld:HeldMeansSignedOut)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 invariant)
+    string(TOLOWER "${witness}" lower)
+    app_drivers_tlc(app_drivers_tlc_sign_in_${lower} MCAppDriversSignIn witnesses/WAppDriversSignIn${witness}.cfg
+                    invariant PROPERTY ${invariant} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_sign_in_trace_${seed} AppDriversSignInTrace AppDriversSignInTrace.cfg pass
+                    WALK app_drivers_sign_in_walk DATA AppDriversSignInTraceData SEED ${seed} STEPS 200)
+endforeach()
+# A walk whose Done also signs the account in (output lifting the hold) must be refused by the un-faulted model.
+app_drivers_tlc(app_drivers_tlc_sign_in_trace_faulty_output AppDriversSignInTrace AppDriversSignInTrace.cfg invariant
+                PROPERTY Matches NODEADLOCK
+                WALK app_drivers_sign_in_walk DATA AppDriversSignInTraceData SEED 1 STEPS 200 FAULTY outputlifts)
+
 # The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (main 1.0.73, #2054).
 app_drivers_tlc(app_drivers_tlc_grok_batch GrokChildBatch GrokChildBatch.cfg pass)
 app_drivers_tlc(app_drivers_tlc_grok_batch_restart_wipes GrokChildBatch witnesses/WGrokBatchRestartWipes.cfg invariant PROPERTY NoSilentLoss)
@@ -185,3 +207,78 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeDrainTrace AppUpgradeDrainTrace.cfg
                 invariant PROPERTY TraceMatches NODEADLOCK
                 WALK app_drivers_upgrade_drain_walk DATA AppUpgradeDrainTraceData SEED 1 STEPS 3 FAULTY stopsbusy)
+
+# Muse approvals left unasked (app/drivers/agent_requests.h MuseApprovals; v1.0.80 #2092; swap row 2.4 part 2).
+app_drivers_tlc(app_drivers_tlc_muse_approvals MuseApprovals MuseApprovals.cfg pass)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_cap MuseApprovals MuseApprovalsCap.cfg pass)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_no_sweep MuseApprovals witnesses/WMuseApprovalsNoSweep.cfg invariant PROPERTY BoundedWait)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_no_forget MuseApprovals witnesses/WMuseApprovalsNoForget.cfg invariant PROPERTY BoundedWait)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_no_dedupe MuseApprovals witnesses/WMuseApprovalsNoDedupe.cfg invariant PROPERTY NoRepeat)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_evict_late MuseApprovals witnesses/WMuseApprovalsEvictLate.cfg invariant PROPERTY CapRespected)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_muse_approvals_trace_${seed} MuseApprovalsTrace MuseApprovalsTrace.cfg pass
+                    WALK app_drivers_muse_approvals_walk DATA MuseApprovalsTraceData SEED ${seed} STEPS 300)
+endforeach()
+# Faulty C++ walks: the model as shipped must reject each.
+foreach(fault no-dedupe no-forget evict-late no-sweep)
+    app_drivers_tlc(app_drivers_tlc_muse_approvals_trace_faulty_${fault} MuseApprovalsTrace MuseApprovalsTrace.cfg
+                    invariant PROPERTY TraceMatches
+                    WALK app_drivers_muse_approvals_walk DATA MuseApprovalsTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()
+
+# Muse's spawn calls (app/drivers/muse_spawns.h), ported with v1's models (main e83970d9a, #2149): a failed spawn's
+# child is no running child, a failed call stalls only its own, and the stuck line is said once a host on a failure seen.
+app_drivers_tlc(app_drivers_tlc_muse_spawns MuseSpawns MuseSpawns.cfg pass)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_pair MuseSpawns MuseSpawnsPair.cfg pass)
+# 29,674,680 states, 8 min 36 s on eight workers (hulk, 2026-12-22): the nightly's.
+set_property(TEST app_drivers_tlc_muse_spawns_pair APPEND PROPERTY LABELS nightly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_untied MuseSpawns witnesses/WMuseSpawnsUntied.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_forgot MuseSpawns witnesses/WMuseSpawnsForgot.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_noopen MuseSpawns witnesses/WMuseSpawnsNoOpen.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_crossed MuseSpawns witnesses/WMuseSpawnsCrossed.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_twice MuseSpawns witnesses/WMuseSpawnsTwice.cfg invariant PROPERTY SaidOnce)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_unseen MuseSpawns witnesses/WMuseSpawnsUnseen.cfg invariant PROPERTY SaidOnSight)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_untaken MuseSpawns witnesses/WMuseSpawnsUntaken.cfg invariant PROPERTY StuckKnown)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_muse_spawns_trace_${seed} MuseSpawnsTrace MuseSpawnsTrace.cfg pass
+                    WALK app_drivers_muse_spawns_walk DATA MuseSpawnsTraceData SEED ${seed} STEPS 600)
+endforeach()
+# Faulty C++ walks: the un-faulted model must reject each (TraceMatches).
+foreach(fault untied forgot crossed twice unseen untaken)
+    app_drivers_tlc(app_drivers_tlc_muse_spawns_trace_faulty_${fault} MuseSpawnsTrace MuseSpawnsTrace.cfg
+                    invariant PROPERTY TraceMatches
+                    WALK app_drivers_muse_spawns_walk DATA MuseSpawnsTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
+
+# Keeping each vendor CLI up to date (app/drivers/vendor_update.h), v1.0.80's HarnessUpdate.tla extended with the first
+# look, an install that leaves no version, and a stop in the middle of a step.
+foreach(cfg VendorUpdate VendorUpdateCeiling VendorUpdateLatest VendorUpdatePinned VendorUpdateInPlace)
+    string(TOLOWER ${cfg} lower)
+    app_drivers_tlc(app_drivers_tlc_${lower} VendorUpdate ${cfg}.cfg pass)
+endforeach()
+# Reversed witnesses: each planted fault must be refused by the invariant it breaks.
+foreach(pair Busy:NeverCut Keep:NoBreakerKept NoBack:AlwaysAVersion Retry:BrokenOnce RetryLatest:BrokenOnce
+             Rate:NotEarly NoPin:TurnsOnGood CrashPin:TurnsOnGood Ceiling:UnderCeiling
+             InPlaceBusy:TurnsKeepTheirFile NoRestore:TurnsKeepTheirFile)
+    string(REPLACE ":" ";" parts ${pair})
+    list(GET parts 0 fault)
+    list(GET parts 1 invariant)
+    string(TOLOWER ${fault} lower)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_witness_${lower} VendorUpdate witnesses/WVendorUpdate${fault}.cfg
+                    invariant PROPERTY ${invariant})
+endforeach()
+# Seeds 37 and 52: Claude's two links on macOS (seed 1 mod 3, the walk's bundle shape) with a stop mid-step (2 mod 5).
+# Seeds 2 and 26: an updater that installs beside on a program outside its own directory (2 mod 3, 2 or 3 mod 4): its
+# own file (2), behind another installer's link (26).
+foreach(seed 1 2 3 4 5 6 7 8 26 37 52)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_trace_${seed} VendorUpdateTrace VendorUpdateTrace.cfg pass
+                    WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Faulty C++ walks: the un-faulted model must reject each (a step it cannot take to the code's state).
+foreach(fault busy keep nopin rate crashpin anylink)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_${fault} VendorUpdateTrace VendorUpdateTrace.cfg deadlock
+                    WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()
+# noback leaves the program answering nothing, after which few steps can happen: a shorter walk.
+app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_noback VendorUpdateTrace VendorUpdateTrace.cfg deadlock
+                WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 1 STEPS 40 FAULTY noback)

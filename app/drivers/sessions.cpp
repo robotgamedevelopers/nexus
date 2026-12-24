@@ -3,6 +3,7 @@
 #include "sessions.h"
 #include "startup_text.h"
 #include "peer_start.h"
+#include "muse_resume_read.h"
 #if !defined(_WIN32)
 #include <signal.h>
 #include <unistd.h>
@@ -114,7 +115,6 @@ Bytes serialize_session(const SessionSnapshot& s) {
     }
     if (s.last_exit_status) o["last_exit_status"] = JsonValue(*s.last_exit_status);
     o["sign_in_held"] = s.sign_in_held;
-    if (s.sign_in_at_open) o["sign_in_at_open"] = true;
     o["stopped_by_person"] = s.stopped_by_person;
     o["await_person"] = s.await_person;
     o["wake_pending"] = s.wake_pending;
@@ -254,8 +254,9 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
         *exit_status <= std::numeric_limits<int>::max()) {
         out.last_exit_status = static_cast<int>(*exit_status);
     }
-    out.sign_in_held = doc.get_bool("sign_in_held").value_or(false);
-    out.sign_in_at_open = doc.get_bool("sign_in_at_open").value_or(false);
+    // A hold for a login is for this run only (v1 Hub::refused_, hub.h:1415, "never read from disk"): after a
+    // restart the account counts as signed in until a driver refuses it again.
+    out.sign_in_held = false;
     out.stopped_by_person = doc.get_bool("stopped_by_person").value_or(false);
     out.await_person = doc.get_bool("await_person").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
@@ -738,7 +739,8 @@ void DriverSessionManager::log_line(std::string_view line) const {
 
 Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::string& session_id, std::size_t limit,
                                                    const std::vector<proto::OversizedLine>& over,
-                                                   std::uint64_t turn_at_read, std::uint64_t now_ms) {
+                                                   std::uint64_t turn_at_read, std::uint64_t now_ms,
+                                                   VendorLineFault fault) {
     if (over.empty()) return Status::ok();
     const bool stopping = rt.closing_since_ms.has_value() || rt.stopped_for_oversized_line;
     // Only the turn that was open when the read began: every byte of that read was written before any turn opened
@@ -747,7 +749,10 @@ Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::stri
     const bool end_turn = same_turn && !stopping;
     for (std::size_t i = 0; i < over.size(); ++i) {
         // The first bytes go through the turn redactor, then every byte outside printable ASCII is shown as '.'.
+        // The redactor reads the whole of what was kept of the line's start (up to kOversizedRedactBytes) before the
+        // log quotes its first kOversizedHeadBytes, so a secret that runs past the quoted bytes is matched whole.
         std::string head = scrub_text(over[i].head);
+        if (head.size() > proto::kOversizedHeadBytes) head.resize(proto::kOversizedHeadBytes);
         for (char& c : head) {
             const auto u = static_cast<unsigned char>(c);
             if (u < 0x20 || u > 0x7e) c = '.';
@@ -763,14 +768,45 @@ Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::stri
         } else {
             what = "no turn is open, so nothing else is done";
         }
+        const std::string len = " (" + std::to_string(over[i].bytes) + " bytes long)";
+        std::string passed;
+        switch (fault) {
+        case VendorLineFault::None:
+            passed = "passed the " + std::to_string(limit) + "-byte limit (" + std::to_string(over[i].bytes) +
+                     " bytes of it read)";
+            break;
+        case VendorLineFault::TooManyValues:
+            passed = "held more than the " + std::to_string(proto::kMaxVendorLineValues) +
+                     " JSON values nexus parses in one line" + len;
+            break;
+        case VendorLineFault::NotJson:
+            passed = "is not JSON" + len;
+            break;
+        case VendorLineFault::NotObject:
+            passed = "is not a JSON object" + len;
+            break;
+        }
         log_line("nexus drivers[" + session_id + "]: a " + std::string(harness_name(rt.snap.config.harness)) +
-                 " stdout line passed the " + std::to_string(limit) + "-byte limit (" + std::to_string(over[i].bytes) +
-                 " bytes of it read); " + what + ". It began: " + head);
+                 " stdout line " + passed + "; " + what + ". It began: " + head);
     }
     if (!end_turn) return Status::ok();
     // v1's sentence and the failed-turn code (driver_turn_failed, as a Harness error), shown as the turn's notice.
-    const std::string cause =
-        "The harness sent an RPC line longer than the " + std::to_string(limit) + " bytes nexus reads.";
+    std::string cause;
+    switch (fault) {
+    case VendorLineFault::None:
+        cause = "The harness sent an RPC line longer than the " + std::to_string(limit) + " bytes nexus reads.";
+        break;
+    case VendorLineFault::TooManyValues:
+        cause = "The harness sent an RPC line of more than the " + std::to_string(proto::kMaxVendorLineValues) +
+                " JSON values nexus parses.";
+        break;
+    case VendorLineFault::NotJson:
+        cause = "The harness sent an RPC line that is not JSON.";  // v1's sentence (Rpc.read)
+        break;
+    case VendorLineFault::NotObject:
+        cause = "The harness sent an RPC line that is not a JSON object.";
+        break;
+    }
     seal_growing_internal(rt, false);
     rt.snap.last_turn_errored = true;
     rt.snap.last_error_code = terminal_error_code(proto::ErrorCode::Harness);
@@ -785,6 +821,15 @@ Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::stri
     rt.closing_since_ms = now_ms;
     rt.stopped_for_oversized_line = true;
     return persist_session(rt.snap);
+}
+
+Status DriverSessionManager::handle_unreadable_line(Runtime& rt, const std::string& session_id, std::string_view line,
+                                                   VendorLineFault fault, std::uint64_t turn_at_read,
+                                                   std::uint64_t now_ms) {
+    const std::vector<proto::OversizedLine> one{
+        proto::OversizedLine{line.size(), std::string(line.substr(0, proto::kOversizedRedactBytes))}};
+    return handle_oversized_lines(rt, session_id, rt.proc ? rt.proc->stdout_line_limit() : proto::kMaxVendorLineBytes,
+                                  one, turn_at_read, now_ms, fault);
 }
 
 std::string DriverSessionManager::scrub_text(std::string_view in) const {
@@ -1117,6 +1162,11 @@ Status DriverSessionManager::recover_from_store(
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
         configure_adapter_context(rt);
         if (rt.proc) begin_hook_launch(rt);
+        // A driver taken over live was started by start_driver under the launch decision it is kept for: as admin,
+        // or (any other seat) walled by the engine, which a Claude launch is refused without. Either way a Claude
+        // driver has its permission bypass, so its can_use_tool is answered as start_driver's would be (row 2.4).
+        // A continuation installed below brings the old adapter, with the same answer in it.
+        if (rt.proc) rt.adapter->set_claude_permission_bypass(rt.snap.config.harness == Harness::Claude);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
     if (live_handovers) {
@@ -1563,11 +1613,15 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         if (!rt.snap.vendor_session_id.empty()) {
             const auto settle_until = std::chrono::steady_clock::now() + kMuseSettleBudget;
             bool gave_up = false;
+            // What the same read saw (a turn count gone down, admissions never started) is the driver's log's
+            // alone: neither is a spawn seen to fail (muse_resume_read.h).
+            MuseResumeRead seen;
             (void)settle_muse_session_subagents(rt.snap.config.account_home, rt.snap.vendor_session_id,
                                                 [settle_until, &gave_up] {
                                                     gave_up = std::chrono::steady_clock::now() >= settle_until;
                                                     return gave_up;
-                                                });
+                                                }, &seen);
+            for (const auto& line : muse_resume_log_lines(rt.snap.vendor_session_id, seen)) log_line(line);
             if (gave_up) {
                 std::fprintf(stderr, "nexus-server: %s's Muse session tree is too large to settle; it resumes as it is\n",
                              rt.snap.config.ai_name.c_str());
@@ -1666,6 +1720,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (rt.restart) rt.restart->seen = false;
     rt.start_owed = false;
     rt.started_key = decision;
+    rt.started_seq = ++login_seq_;
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
@@ -1869,8 +1924,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             const std::string words = err ? err->get_str("message").value_or("") : std::string();
             if (loading && session_was_lost(words)) return reopen_lost_session(rt, now_ms);
             if (err && refused_login(*err, words)) {
-                rt.snap.sign_in_held = true;
-                rt.snap.sign_in_at_open = true;
+                hold_for_sign_in(rt, 0, now_ms);
+                rt.refused_login = false;  // fail_codex_boot ends this driver itself
                 return fail_codex_boot(rt, "The harness refused " + method + ": " + words);
             }
             return fail_codex_boot(rt, words.empty() ? "The harness refused " + method + "."
@@ -1902,7 +1957,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         return Status::ok();
     }
     JsonValue doc;
-    if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || doc.get("method") ||
+    if (!parse_vendor_json(line, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues).is_ok() ||
+        doc.get("method") ||
         doc.get_u64("id") != rt.codex_boot_req_id) {
         return Status::ok();
     }
@@ -1999,6 +2055,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.snap.driver_down || rt.snap.sign_in_held) {
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
+    end_refused_driver(rt);  // sign_in.cpp: a turn never opens on a driver that holds a refused login
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
     if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
         // The harness's own turn is gone with the driver that ran it: there is nothing to adopt in a fresh one.
@@ -2218,6 +2275,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
 
     if (turn_out) *turn_out = turn;
+    rt.go_on_owed = false;  // any turn that opens settles the "go on" a refused login owed (sign_in.cpp)
     // This prompt crossed a turn Claude had begun itself: that turn ends first, inside this one.
     return adopt ? Status::ok() : replay_own_lines(rt, rt.adapter->take_crossed_lines(), now_ms);
 }
@@ -2237,6 +2295,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             rt.snap.starts_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
         }
+        if (held_for_sign_in(rt) && !person_first_while_signed_out(rt)) return Status::ok();
         // Only automated/peer sends are gated by can_auto_send; a person's prompt is never blocked by it, out of
         // credits or not (v1 supervisor.cpp:867). Out with no reset time holds nothing: what goes is the check.
         // Nor does it wait behind what the hold keeps: in v1 a held message or wake is never in the line the
@@ -2255,6 +2314,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             persons = true;
         }
         if (boots_before_prompt(rt.snap.config.harness)) {
+            end_refused_driver(rt);
             Status ss = start_for_turn(rt);
             if (!ss.is_ok()) return ss;
             if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
@@ -2309,18 +2369,16 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
+    // Held for a login: another AI's prompt is not taken, so its sender keeps it, as v1 keeps it on the bus until the
+    // account signs in (holdReason, hub.cpp:2091-2095). sign_in.cpp.
+    if (is_peer && held_for_sign_in(rt)) return Status::refused(std::string(kHeldForSignIn));
     // Any prompt, the person's or another AI's, tries a held start again from a count of 0 (v1 supervisor.cpp:927-932).
     if (rt.snap.starts_held) {
         rt.snap.starts_held = false;
         rt.snap.failed_starts = 0;
     }
-
-    // An open the harness refused for want of a login is tried again by the person's own prompt, and by nothing else.
-    if (!is_peer && rt.snap.sign_in_held && rt.snap.sign_in_at_open) {
-        rt.snap.sign_in_held = false;
-        rt.snap.sign_in_at_open = false;
-        rt.snap.driver_down = false;
-    }
+    // The person's: it lifts the session's own hold, and a fresh driver starts for it (sign_in.cpp).
+    if (!is_peer) lift_hold_for_person(rt);
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
@@ -2859,7 +2917,6 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.snap.config = current.snap.config;
     fresh.snap.next_turn = current.snap.next_turn;
     fresh.snap.sign_in_held = current.snap.sign_in_held;
-    fresh.snap.sign_in_at_open = current.snap.sign_in_at_open;
     fresh.snap.stopped_by_person = current.snap.stopped_by_person;
     fresh.snap.await_person = current.snap.await_person;
     fresh.snap.credits = current.snap.credits;
@@ -2912,6 +2969,8 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
         if (Status ps = hold_wake(); !ps.is_ok()) return ps;
         return Status::refused("stopped by the person: the wake is held until the person prompts");
     }
+    // Not taken, so its sender keeps it until the account signs in (v1 Hub::deliverNote, hub.cpp:1900-1912: NotNow).
+    if (held_for_sign_in(rt)) return Status::refused(std::string(kHeldForSignIn));
     if (!faults_.wake_while_throttled &&
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         if (Status ps = hold_wake(); !ps.is_ok()) return ps;
@@ -2936,7 +2995,7 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
     // its driver is going, or a turn is open or prompts wait (the driver gives that turn what it held).
     const bool adopts = rt.adapter && rt.adapter->adopts_own_turn();
     const bool stopped = !stop_rule::opensByItself(rt.snap.stopped_by_person) || rt.snap.await_person;
-    if (stopped || rt.snap.sign_in_held || rt.closing_since_ms || rt.snap.open_turn != 0 || !rt.snap.queue.empty()) {
+    if (stopped || held_for_sign_in(rt) || rt.closing_since_ms || rt.snap.open_turn != 0 || !rt.snap.queue.empty()) {
         if (adopts) rt.adapter->quell_own_turn();
         // The person stopped the AI: a turn its harness begins itself is stopped too (v1 driver.ts stopOwn).
         if (adopts && stopped && rt.proc && !rt.closing_since_ms && rt.adapter->own_turn_running())
@@ -3022,7 +3081,7 @@ void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
 
 Status DriverSessionManager::send_held_wake(Runtime& rt, std::uint64_t now_ms) {
     if (rt.snap.held_wake.empty() || rt.snap.open_turn != 0 || !rt.snap.queue.empty() || rt.snap.driver_down ||
-        rt.snap.sign_in_held || rt.closing_since_ms || rt.snap.await_person || rt.proc == nullptr ||
+        held_for_sign_in(rt) || rt.closing_since_ms || rt.snap.await_person || rt.proc == nullptr ||
         !stop_rule::opensByItself(rt.snap.stopped_by_person) ||
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();
@@ -3149,17 +3208,23 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
     rt.snap.sign_in_held = false;
     rt.snap.turn_errored = false;
     const bool credit_held = rt.snap.credits.holds(now_ms);  // out with no reset ahead holds nothing (credits.h)
-    if (!credit_held) {
-        rt.snap.driver_down = false;
-    }
+    // v1's sign-in lifts the supervisor's whole hold, the credits hold with it (Supervisor::signedIn clears held_,
+    // creditsHold_ and signInHeld_, supervisor.cpp:961-971): the driver is no longer down. Out of credits, what may
+    // go is then the credits gates' to say (drain_queue_internal: the person's prompt goes, others wait).
+    rt.snap.driver_down = false;
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 
-    if (!rt.snap.driver_down && rt.snap.open_turn == 0 && !rt.snap.await_person &&
-        stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+    if (credit_held && rt.snap.open_turn == 0) return drain_queue_internal(rt, now_ms);
+    if (rt.snap.open_turn == 0 && !rt.snap.await_person && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+        // The drain keeps the queue's order while a fresh Codex driver starts (open_turn_internal would put the oldest
+        // prompt behind the rest).
         if (!rt.snap.queue.empty()) return drain_queue_internal(rt, now_ms);
         if (rt.snap.wake_pending) {
             return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);
+        }
+        if (rt.go_on_owed && now_ms >= rt.go_on_due_ms) {
+            return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
         }
     }
     return Status::ok();
@@ -3169,16 +3234,26 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
                                                                           std::uint64_t now_ms) {
     std::vector<std::string> resumed;
     if (account.empty()) return resumed;
+    signed_out_.erase(std::string(account));
     std::vector<std::string> matching;
     for (const auto& [sid, rt] : sessions_) {
-        if (rt.snap.config.account == account && rt.snap.sign_in_held) {
-            matching.push_back(sid);
-        }
+        if (rt.snap.config.account == account) matching.push_back(sid);
     }
     for (const auto& sid : matching) {
-        if (resume_after_sign_in(sid, now_ms).is_ok()) {
-            resumed.push_back(sid);
+        Runtime& rt = sessions_.at(sid);
+        const std::uint64_t before = rt.snap.next_turn;
+        const bool was_held = rt.snap.sign_in_held;
+        if (was_held) {
+            (void)resume_after_sign_in(sid, now_ms);
+        } else if (rt.snap.open_turn == 0) {
+            // A session on the account whose own driver never refused: the mail and wake it kept go now, one turn.
+            (void)drain_queue_internal(rt, now_ms);
+            if (rt.snap.open_turn == 0 && rt.snap.wake_pending && rt.snap.queue.empty()) {
+                (void)send_automated_wake(sid, "Sign-in restored; resuming pending work.", now_ms);
+            }
         }
+        // Released: its own hold lifted (its turn may open only once the refused driver is reaped), or a turn opened.
+        if (was_held || rt.snap.next_turn != before) resumed.push_back(sid);
     }
     return resumed;
 }
@@ -3204,7 +3279,8 @@ Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_m
         return Status::ok();
     }
     rt.snap.turn_answered = true;
-    rt.snap.sign_in_held = false;
+    // Output never lifts a hold for a login (audit fable M17 / drivers L10): only the login landing does
+    // (clear_account_sign_in_hold), or a whole turn answered by a driver started after the refusal (login_proved_by).
     const std::string& account = rt.snap.config.account;
     if (!account.empty()) (void)usage_book_.answered(account); // v1 Hub::reportAnswered
     if (!release_account) {
@@ -3424,9 +3500,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
         if (er->code == proto::ErrorCode::NoCredential) {
-            rt.snap.sign_in_held = true;
-            rt.snap.sign_in_at_open = false;
-            rt.snap.driver_down = true;
+            hold_for_sign_in(rt, failed_turn, now_ms);
             // v1 Hub::needsSignIn (hub.cpp:4132-4133, 4164-4165): what was known of the account's usage goes.
             if (!rt.snap.config.account.empty()) (void)usage_book_.forget(rt.snap.config.account);
         } else if (er->code == proto::ErrorCode::UsageLimit && !stopped_turn) {
@@ -3552,6 +3626,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             update_meter_from_usage(rt, dn->usage.value_or(proto::Usage{}), dn->session_cost_usd);
         }
         record_usage(rt, msg, now_ms);
+        // Read before the turn's flags are reset below: an errored turn's Ok done answers nothing and confirms no
+        // RETURNED notice.
+        const bool turn_errored = rt.snap.turn_errored;
         seal_growing_internal(rt, false);
         sync_steer_tracking(rt);
         rt.adapter->set_turn_active(false);
@@ -3568,7 +3645,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
-        if (dn->outcome == proto::Outcome::Ok && !rt.snap.turn_errored) {
+        if (dn->outcome == proto::Outcome::Ok && !turn_errored) {
             (void)mark_turn_answered(rt, now_ms, true, /*release_account=*/false);  // releases nothing: cannot fail
             answered = true;
             if (rt.snap.return_carried) {
@@ -3598,8 +3675,13 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             if (!released.is_ok() && store_.failed()) return released;  // fail-stop
         }
 
+        // A driver started after the refusal answered a turn: the account's login works again (sign_in.cpp).
+        const bool login_proved = dn->outcome == proto::Outcome::Ok && !turn_errored && login_proved_by(rt, *dn);
+        if (login_proved) signed_out_.erase(rt.snap.config.account);
         // Drain next queued prompt (including any steer requeued on timeout or second unacked result).
-        return drain_queue_internal(rt, now_ms);
+        Status drained = drain_queue_internal(rt, now_ms);
+        if (login_proved) (void)clear_account_sign_in_hold(std::string(rt.snap.config.account), now_ms);
+        return drained;
     }
     return Status::ok();
 }
@@ -3615,6 +3697,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         return Status::ok();
     }
     if (start_after_old_driver(rt, session_id, now_ms)) return Status::ok();
+    (void)go_on_if_due(rt, now_ms);  // sign_in.cpp: the timed check of the one "go on" a refused login owed
     if (!rt.proc) {
         // The fresh driver of a restart was ended by something else, and none took its place.
         if (rt.restart) fail_pending_restart(rt.snap.config.ai_name, "the fresh driver did not start");
@@ -3641,6 +3724,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if ((eof || ex.exited) && !rt.closing_since_ms) rt.closing_since_ms = now_ms;
 
     bool says_up = false;
+    // The answers to the harness's requests go to the process these lines came from, and to no other: a line applied
+    // below may end it or start another in its place (row 2.4).
+    const ProcessHandle* const read_from = rt.proc.get();
+    const std::int64_t read_from_pid = rt.proc->pid();
+    const auto same_process = [&]() -> ProcessHandle* {
+        return (rt.proc && rt.proc.get() == read_from && rt.proc->pid() == read_from_pid) ? rt.proc.get() : nullptr;
+    };
     for (const auto& ln : lines) {
         if (rt.restart && !says_up) says_up = line_says_up(rt.snap.config.harness, ln);
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
@@ -3651,7 +3741,15 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
         dispatch_hook_calls(session_id, rt);
-        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(session_id, *rt.adapter, same_process());
+        if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
+            // Row 2.18: a vendor line that could not be read takes the over-limit line's rule, as v1's Rpc.read
+            // fails the turn on it (handle_oversized_lines).
+            Status vs = handle_unreadable_line(rt, session_id, ln, rt.adapter->last_line_fault(), turn_at_read, now_ms);
+            if (!vs.is_ok()) return vs;
+            if (!rt.proc || rt.stopped_for_oversized_line) break;
+            continue;
+        }
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
@@ -3661,12 +3759,20 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
         }
+        // The turn's end may have opened the next on a fresh driver (end_refused_driver): what the old one wrote after
+        // it, and its exit, are none of the new one's.
+        if (rt.proc && !same_process()) return Status::ok();
         if (rt.snap.open_turn != 0) {
             Status ps = push_pending_steers(rt, now_ms);
             if (!ps.is_ok()) return ps;
         }
     }
     if (!rt.proc) return Status::ok();
+    // Each poll is a tick of the injected clock for the harness's requests: Muse's approval sweep (row 2.4).
+    if (!rt.closing_since_ms && same_process()) {
+        rt.adapter->tick_agent_requests(now_ms);
+        write_agent_replies(session_id, *rt.adapter, same_process());
+    }
     if (!rt.closing_since_ms && rt.codex_boot != Runtime::CodexBoot::Ready &&
         rt.codex_boot_started_ms && now_ms >= *rt.codex_boot_started_ms &&
         now_ms - *rt.codex_boot_started_ms >= kCodexBootStepTimeoutMs) {
@@ -3971,6 +4077,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.stopped_for_oversized_line = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
+    rt.refused_login = false;
     seal_growing_internal(rt, false);
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
@@ -4270,9 +4377,9 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
                      "` **(current)**";
         }
     } else if (command_text == "/signin" || command_text == "/resume-sign-in") {
-        Status rs = resume_after_sign_in(session_id);
-        if (!rs.is_ok()) return rs;
-        notice = "Sign-in hold cleared; session ready.";
+        // The hold lifts when the login lands, or when the person's next prompt finds it working (sign_in.cpp). Running
+        // the vendor's login here is row 2.5 part 4's: until then the person signs in with the vendor's own program.
+        return Status::refused("nexus cannot run the vendor's sign-in yet: sign in with its own program, then prompt again");
     } else if (command_text == "/info" || command_text.rfind("/info ", 0) == 0) {
         notice = "**Session info**\n- **AI:** " + rt.snap.config.ai_name + "\n- **Harness:** " +
                  std::string(harness_name(rt.snap.config.harness));
@@ -4296,8 +4403,16 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     evs.reserve(4);
     Status cb_err = Status::ok();
     const std::uint64_t turn_at_read = rt.snap.open_turn;
+    bool ended_by_unreadable = false;
+    // The answers to the harness's requests go to the process this chunk came from, and to no other (row 2.4).
+    const ProcessHandle* const read_from = rt.proc.get();
+    const std::int64_t read_from_pid = rt.proc ? rt.proc->pid() : -1;
+    const auto same_process = [&]() -> ProcessHandle* {
+        return (rt.proc && rt.proc.get() == read_from && rt.proc->pid() == read_from_pid) ? rt.proc.get() : nullptr;
+    };
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
         if (rt.stopped_for_oversized_line) return Status::ok();
+        if (read_from && rt.proc && !same_process()) return Status::ok();  // as poll_session: replaced by a fresh driver
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, line, now_ms);
             if (bs.is_ok() && rt.codex_boot == Runtime::CodexBoot::Ready)
@@ -4305,10 +4420,25 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             if (!bs.is_ok()) cb_err = bs;
             return bs;
         }
+        if (ended_by_unreadable) return Status::ok();
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
         dispatch_hook_calls(session_id, rt);
-        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(session_id, *rt.adapter, same_process());
+        if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
+            // As poll_session does (row 2.18): the over-limit line's rule. Nothing after it is applied only when it
+            // ended the turn (the driver stopped, or with no process the turn failed as a crash).
+            const bool had_proc = rt.proc != nullptr;
+            const std::uint64_t open_before = rt.snap.open_turn;
+            Status vs = handle_unreadable_line(rt, session_id, line, rt.adapter->last_line_fault(), turn_at_read,
+                                               now_ms);
+            if (!vs.is_ok()) {
+                cb_err = vs;
+                return vs;
+            }
+            if (!had_proc && open_before != 0 && rt.snap.open_turn != open_before) ended_by_unreadable = true;
+            return Status::ok();
+        }
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
