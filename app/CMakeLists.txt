@@ -718,6 +718,19 @@ if(NEXUS_UNIFIED_ENGINE)
                      "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_desktop_prax_window_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endif()
+        if(TARGET nexus_app_window_prax)
+            # The referee: every driven scene against v1.0.80's own picture of it (tools/window-reference/README.md).
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(app_window_referee tests/window_referee.cpp)
+                add_library(app_window_referee_png STATIC tests/window_referee_png.cpp)
+                set_target_properties(app_window_referee_png PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+                target_compile_options(app_window_referee_png PRIVATE ${app_warnings})
+                target_link_libraries(app_window_referee_png PRIVATE prax::image prax::image_select prax::compress
+                    prax::compress_select)
+                target_link_libraries(app_window_referee PRIVATE nexus_app_engine nexus_app_window_prax app_window_referee_png)
+                target_compile_options(app_window_referee PRIVATE ${app_warnings})
+            endif()
+        endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
         # directory under one working directory. rig proves the harness. Every case fails on a sanitizer report.
