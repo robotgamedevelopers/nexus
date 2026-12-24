@@ -844,7 +844,6 @@ void committed_restart() {
     snap = eng.drivers().session(id);
     CHECK(r.host.launches.size() == 2 && snap->driver_down);
     CHECK(!snap->transcript.empty() && snap->transcript.back().text.rfind("The driver did not start: ", 0) == 0);
-    window.close();
     eng.close();
 }
 

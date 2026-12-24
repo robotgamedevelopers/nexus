@@ -707,7 +707,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_committed_definition_walk PRIVATE ${app_warnings})
 
         add_executable(app_start_definition_walk tests/start_definition_walk.cpp)
-        target_link_libraries(app_start_definition_walk PRIVATE nexus_app_committed_definition)
+        target_link_libraries(app_start_definition_walk PRIVATE nexus_app_committed_definition nexus_app_drivers)
         target_include_directories(app_start_definition_walk PRIVATE
                                    ${CMAKE_CURRENT_SOURCE_DIR}/..
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../core
