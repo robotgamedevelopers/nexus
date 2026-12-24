@@ -6,7 +6,8 @@ every nexus target with Ninja keeping going past each failure (-k 0), and then r
 the build's log. Each nexus target (one whose directory is in nexus's own tree, so not Prax's or another fetched
 dependency's; executables and libraries, not utility or interface targets) gets one status:
 
-  built           Ninja has nothing left to do for it (a dry run, `ninja -n <target>`, says "no work to do"; run over a
+  built           the whole requested build succeeded and its declared artifacts exist, or on a partial build
+                  Ninja has nothing left to do for it (a dry run, `ninja -n <target>`, says "no work to do"; run over a
                   copy of build.ninja, since over build.ninja itself the CONFIGURE_DEPENDS globs make every dry run
                   re-run CMake first and stop there)
   compile failed  one of its own objects failed to compile in this build (a FAILED line names CMakeFiles/<target>.dir)
@@ -18,7 +19,7 @@ every target built and 1 otherwise, so the job's check is green only once v2 bui
 plan's flip, N8, needs that); the job is not required, so red does not hold a merge.
 
   prax-upstream-report.py query BUILD_DIR                 writes the file API query (before the configure)
-  prax-upstream-report.py report BUILD_DIR LOG CONFIG     the table, from the build directory and the build's log
+  prax-upstream-report.py report BUILD_DIR LOG CONFIG [RC TARGETS]   the table, optionally with build exit code and target list
   prax-upstream-report.py targets BUILD_DIR               nexus's targets, one per line (what the job builds)
   prax-upstream-report.py --selftest                      the planted cases (no build, no Ninja, no files outside a
                                                           temporary directory)
@@ -148,17 +149,33 @@ def ninja_up_to_date(build):
     return check
 
 
-def report(build, log, config):
+def completed_targets(build, targets, submitted):
+    # The nexus-server and nexus-signin-open symlink targets have no OUTPUT. Even immediately after a
+    # successful build, ninja -n schedules those commands again for every executable that depends on them.
+    # Trust success only for the exact target set submitted to Ninja, and check each declared artifact.
+    if not targets or submitted != [name for name, _, _ in targets]:
+        raise SystemExit("the submitted Prax build targets do not match the configured targets")
+    return {name for name, _, artifacts in targets
+            if all(os.path.isfile(os.path.join(build, path)) for path in artifacts)}
+
+
+def report(build, log, config, rc=None, target_file=None):
     with open(log, errors="replace") as f:
         objects, others = failures(f.read())
-    rows = classify(nexus_targets(build), objects, others, ninja_up_to_date(build))
+    targets = nexus_targets(build)
+    if rc == 0:
+        with open(target_file) as f:
+            complete = completed_targets(build, targets, f.read().splitlines())
+        rows = classify(targets, objects, others, complete.__contains__)
+    else:
+        rows = classify(targets, objects, others, ninja_up_to_date(build))
     text = table(rows, config)
     sys.stdout.write(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:
             f.write(text + "\n")
-    return 0 if all(r[2] == "built" for r in rows) else 1
+    return 0 if rc in (None, 0) and rows and all(r[2] == "built" for r in rows) else 1
 
 
 def selftest():
@@ -240,6 +257,32 @@ def selftest():
             ("nexus", "EXECUTABLE", ["nexus"]),
             ("test_input", "EXECUTABLE", ["tests/window/test_input"]),
         ])
+        # A successful full build needs no dry run, even with always-run dependencies. There is
+        # deliberately no Ninja manifest in this fixture. A missing output must still turn it red.
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        log = os.path.join(build, "build.log")
+        submitted = os.path.join(build, "targets")
+        os.makedirs(os.path.join(build, "tests/window"))
+        for name in ("build.log", "nexus", "tests/window/test_input"):
+            open(os.path.join(build, name), "w").close()
+        with open(submitted, "w") as f:
+            f.write("nexus\ntest_input\n")
+        with patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
+            with contextlib.redirect_stdout(io.StringIO()):
+                success = report(build, log, "selftest", 0, submitted)
+                os.remove(os.path.join(build, "nexus"))
+                missing = report(build, log, "selftest", 0, submitted)
+        expect("successful full build without a dry run", success, 0)
+        expect("missing artifact", missing, 1)
+        try:
+            completed_targets(build, nexus_targets(build), ["test_input"])
+        except SystemExit:
+            pass
+        else:
+            expect("partial target list rejected", False, True)
     return bad
 
 
@@ -253,6 +296,8 @@ def main(argv):
         for name, _, _ in nexus_targets(argv[2]):
             print(name)
         return 0
+    if len(argv) == 7 and argv[1] == "report":
+        return report(argv[2], argv[3], argv[4], int(argv[5]), argv[6])
     if len(argv) == 5 and argv[1] == "report":
         return report(argv[2], argv[3], argv[4])
     sys.stderr.write(__doc__)
