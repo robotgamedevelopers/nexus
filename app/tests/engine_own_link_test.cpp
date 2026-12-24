@@ -83,8 +83,18 @@ public:
                 if (m.channel.name == kState && m.channel.op == ci::ChannelOp::close) ++closes;
                 if (m.channel.name == kState && m.channel.op == ci::ChannelOp::open) ++opens;
                 if (m.channel.name == "nexus.engine.rpc") ++replies;
-                if (heard) heard(m.channel);
+                unheard_.push_back(std::move(m.channel));
             }
+        }
+        tell();
+    }
+    // What it said before anybody listened is kept for whoever does.
+    void forget() { unheard_.clear(); }
+    void tell() {
+        while (heard && !unheard_.empty()) {
+            const ci::Channel next = std::move(unheard_.front());
+            unheard_.pop_front();
+            heard(next);
         }
     }
     template <class Done>
@@ -122,6 +132,7 @@ private:
     std::thread thread_;
     std::uint64_t round_ = 0;
     Clock::time_point beaten_{};
+    std::deque<ci::Channel> unheard_;
 };
 
 struct World {
@@ -155,6 +166,7 @@ struct World {
 class Relay final : public sync::ChannelTransport {
 public:
     explicit Relay(Child& server) : server_(server) {
+        server.forget();    // what was said on the links before this one
         server.heard = [this](const ci::Channel& ch) {
             if (ch.op == ci::ChannelOp::data && id_of(ch.name) != 0) in_[ch.name].insert(in_[ch.name].end(), ch.payload.begin(), ch.payload.end());
         };
