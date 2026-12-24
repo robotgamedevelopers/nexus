@@ -1106,6 +1106,21 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        # A worker first, then a slot: the trace walk of engine/models/AsyncRoomSlots.tla over the real coordinator.
+        add_executable(app_engine_room_slots_walk tests/engine_room_slots_walk.cpp)
+        target_link_libraries(app_engine_room_slots_walk PRIVATE nexus_app_async_jobs)
+        target_include_directories(app_engine_room_slots_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_room_slots_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_room_slots_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_room_slots_walk)
+        add_test(NAME app_engine_room_slots_walk_test
+                 COMMAND app_engine_room_slots_walk 1 60 AsyncRoomSlotsTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_room_slots_walk)
+        set_tests_properties(app_engine_room_slots_walk_test PROPERTIES LABELS unit TIMEOUT 30)
+
         # Row 1.11 with 3.8: the trace walk of engine/models/DescriptorSlots.tla over the real coordinator; run here too.
         add_executable(app_engine_descriptor_slots_walk tests/descriptor_slots_walk.cpp)
         target_link_libraries(app_engine_descriptor_slots_walk PRIVATE nexus_app_async_jobs)
@@ -1489,6 +1504,19 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_queue_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY queue-order)
+
+            # A worker first, then a slot (AsyncRoomSlots.tla): the model, its reversed witnesses, its trace walks.
+            engine_tlc(app_engine_tlc_async_room_slots AsyncRoomSlots AsyncRoomSlots.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_room_slot_first AsyncRoomSlots witnesses/WAsyncRoomSlotsSlotFirst.cfg
+                       invariant PROPERTY SlotsRun NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_room_keeps_worker AsyncRoomSlots witnesses/WAsyncRoomSlotsKeepsWorker.cfg
+                       invariant PROPERTY WorkersUsed NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_async_room_slots_trace_${seed} AsyncRoomSlotsTrace AsyncRoomSlotsTrace.cfg pass
+                           WALK app_engine_room_slots_walk DATA AsyncRoomSlotsTraceData SEED ${seed} STEPS 60)
+            endforeach()
+            engine_tlc(app_engine_tlc_async_room_slots_trace_bad AsyncRoomSlotsTrace AsyncRoomSlotsTrace.cfg deadlock
+                       WALK app_engine_room_slots_walk DATA AsyncRoomSlotsTraceData SEED 1 STEPS 60 FAULTY slot)
 
             # Which jobs that hold a descriptor run and which wait (descriptor_slots.h), and its trace walk.
             engine_tlc(app_engine_tlc_descriptor_slots DescriptorSlots DescriptorSlots.cfg pass NODEADLOCK)

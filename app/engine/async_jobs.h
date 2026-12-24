@@ -69,6 +69,8 @@ struct AsyncJobSnapshot {
     bool group_alive = false;
     bool worker_active = false;
     bool waiting = false;  // for a descriptor slot: its work has not begun
+    bool holds_worker = false;
+    bool holds_slot = false;
     std::uint32_t replies_delivered = 0;
 };
 

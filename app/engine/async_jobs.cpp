@@ -1006,7 +1006,8 @@ std::vector<AsyncJobSnapshot> AsyncJobCoordinator::snapshot_jobs() const {
         out.push_back(AsyncJobSnapshot{
             rec->job_id, rec->ai_name, rec->session_id, rec->conn, rec->tool_name,
             rec->started_at_ms, rec->deadline_ms, rec->state,
-            rec->group_alive, rec->worker_active, rec->waiting, rec->replies_delivered});
+            rec->group_alive, rec->worker_active, rec->waiting, rec->holds_worker,
+            rec->holds_slot, rec->replies_delivered});
     }
     return out;
 }
@@ -1019,7 +1020,8 @@ std::optional<AsyncJobSnapshot> AsyncJobCoordinator::snapshot_job(std::uint64_t 
     return AsyncJobSnapshot{
         rec->job_id, rec->ai_name, rec->session_id, rec->conn, rec->tool_name,
         rec->started_at_ms, rec->deadline_ms, rec->state,
-        rec->group_alive, rec->worker_active, rec->waiting, rec->replies_delivered};
+        rec->group_alive, rec->worker_active, rec->waiting, rec->holds_worker,
+            rec->holds_slot, rec->replies_delivered};
 }
 
 void AsyncJobCoordinator::set_max_workers_for_test(std::size_t workers) {
