@@ -36,6 +36,8 @@ add_library(nexus_app_sync STATIC
     prompt_outbox.h
     prompt_outbox.cpp
     session_cursor.h
+    link_heard.h
+    link_heard.cpp
     session_cursor.cpp
     sync_facts.h
     sync_facts.cpp

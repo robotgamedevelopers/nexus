@@ -230,6 +230,7 @@ void WindowSync::on_link_reconnected() {
     staging_ = StagingSnapshot{};
     staging_blobs_.clear();
     needs_hello_ = true;
+    heard_ask_due_ = false;
     resync_due_ = false;  // The new hello already requests catch-up from applied_seq_.
     server_major_ = 0;   // a new link may reach another server build
     server_minor_ = 0;
@@ -389,6 +390,29 @@ Status WindowSync::request_blob(const std::string& blob_id) {
 }
 
 
+
+namespace {
+constexpr std::string_view kHeardBlob = "nexus-heard?";
+}
+
+std::uint64_t WindowSync::arrivals() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return arrivals_;
+}
+
+void WindowSync::ask_heard() {
+    std::lock_guard<std::mutex> g(mu_);
+    heard_ask_due_ = true;
+    send_heard_ask_unlocked();
+}
+
+void WindowSync::send_heard_ask_unlocked() {
+    if (!heard_ask_due_) return;
+    store::Writer w;
+    w.str(std::string(kHeardBlob));
+    const store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::BlobRequest, w.out());
+    if (transport_.send(kChannelBlob, frame.data(), frame.size()).is_ok()) heard_ask_due_ = false;
+}
 
 Status WindowSync::handle_server_hello(store::ByteSpan body) {
     store::Reader r(body);
@@ -641,6 +665,7 @@ Status WindowSync::handle_blob_refused(store::ByteSpan body) {
     if (!r.ok() || !r.done() || blob_id.empty() || reason.empty()) {
         return Status::make(Code::Failed, "malformed BlobRefused");
     }
+    if (blob_id == kHeardBlob) return Status::ok();  // the answer to ask_heard: that it came is all of it
     staging_blobs_.erase(blob_id);
     blob_refusals_[blob_id] = std::move(reason);
     return Status::ok();
@@ -670,6 +695,7 @@ Status WindowSync::pump_channel(const std::string& ch) {
         Status rs = transport_.receive(ch, scratch, sizeof(scratch), got);
         if (!rs.is_ok()) return rs;
         if (got == 0) break;
+        ++arrivals_;
         buf.insert(buf.end(), scratch, scratch + got);
         if (buf.size() > kMaxFrameBytes + 64u) {
             buf.clear();
@@ -742,6 +768,7 @@ Status WindowSync::tick() {
         if (needs_hello_) (void)send_hello_unlocked(false);
         (void)flush_pending_commands();
         if (resync_due_) (void)send_resync_unlocked();
+        send_heard_ask_unlocked();
         final_status = pump_channel(ch_state_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_cmd_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_blob_str());

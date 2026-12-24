@@ -26,6 +26,7 @@
 #include "app/starlark/starlark.h"
 #include "app/store/fs.h"
 #include "app/store/store.h"
+#include "app/sync/link_heard.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
 #include "app/ui_kit/ui_reconciler.h"
@@ -630,6 +631,8 @@ private:
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     bool link_heard_ = false;     // this window has had its server's state
+    sync::LinkHeard last_heard_;  // and when it last said anything
+    std::uint64_t heard_ms_ago_ = 0;
     sync::Status link_status_;    // the last tick's
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.

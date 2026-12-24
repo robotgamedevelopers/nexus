@@ -487,6 +487,11 @@ public:
     [[nodiscard]] Status request_blob(const std::string& blob_id);
     [[nodiscard]] Status tick();
     void on_link_reconnected();
+    // How often the link has brought anything, and a question that brings something from any server that runs:
+    // what LinkHeard goes by (link_heard.h). The question is a blob no server has, whose refusal is the answer, so
+    // it needs no new message and an older server answers it too.
+    std::uint64_t arrivals() const;
+    void ask_heard();
 
     std::uint64_t applied_seq() const;
     std::uint64_t client_epoch() const;
@@ -604,6 +609,9 @@ private:
     std::uint64_t next_cmd_seq_ = 0;
     std::uint64_t reported_watermark_ = 0;
     CommandCheckpointRange checkpointed_commands_;
+    std::uint64_t arrivals_ = 0;
+    bool heard_ask_due_ = false;  // asked and not sent yet: the link refused it
+    void send_heard_ask_unlocked();
     std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
     std::uint16_t server_minor_ = 0;  // its wire minor, with that major
     bool refused_ = false;            // the server is incompatible: nothing is sent until a new link
