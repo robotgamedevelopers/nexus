@@ -138,6 +138,10 @@ if(NEXUS_TLC_UNCAPPED)
     app_bus_tlc(app_bus_tlc_restart_live AppRestart AppRestartLive.cfg pass)
     app_bus_tlc(app_bus_tlc_restart_full AppRestart AppRestartFull.cfg pass)
     app_bus_tlc(app_bus_tlc_restart_plain_full AppRestart AppRestartPlainFull.cfg pass)
+    # Where every start waits for what it needs (app/drivers/start_gate.cpp).
+    app_bus_tlc(app_bus_tlc_restart_waits AppRestart AppRestartWaits.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_waits_plain AppRestart AppRestartWaitsPlain.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_waits_live AppRestart AppRestartWaitsLive.cfg pass)
 endif()
 app_bus_tlc(app_bus_tlc_restart_earlymail AppRestart witnesses/WAppRestartEarlyMail.cfg invariant
             PROPERTY HeldMailAfterPerson)
@@ -175,6 +179,15 @@ app_bus_tlc(app_bus_tlc_restart_readyatfork AppRestart witnesses/WAppRestartRead
             PROPERTY RestartAnswerTrue)
 app_bus_tlc(app_bus_tlc_restart_pendinghidesexit AppRestart witnesses/WAppRestartPendingHidesExit.cfg invariant
             PROPERTY ReadyIsSeenAlive)
+# A start that waits for its definition and login (Needs).
+app_bus_tlc(app_bus_tlc_restart_stopkeepswait AppRestart witnesses/WAppRestartStopKeepsWait.cfg invariant
+            PROPERTY NothingStartsStopped)
+app_bus_tlc(app_bus_tlc_restart_siblingwaits AppRestart witnesses/WAppRestartSiblingWaits.cfg invariant
+            PROPERTY NothingStartsStopped)
+app_bus_tlc(app_bus_tlc_restart_promptdropped AppRestart witnesses/WAppRestartPromptDropped.cfg invariant
+            PROPERTY PromptKept)
+app_bus_tlc(app_bus_tlc_restart_nologin AppRestart witnesses/WAppRestartNoLogin.cfg invariant
+            PROPERTY OnlyThroughGate)
 
 # Another AI's message to an AI whose driver is not running (row 2.6, t-sp-peer-start): the rule, then each reversed
 # case, which must break the invariant named. The code is bound to it by the engine walk of the session manager and the
