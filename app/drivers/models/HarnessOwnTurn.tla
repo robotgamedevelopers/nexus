@@ -66,21 +66,23 @@ OpenAs(kind, rq) ==
     /\ gave' = gave \cup results /\ results' = (IF Fault = "twice" THEN results ELSE {})
     /\ UNCHANGED dropped
 
-\* At rest, with something for the AI: the own turns held (opened as one, which only the last one's end closes), or
-\* results once no agent runs.
-Rest(h, s, res, ag) ==
-    IF h # {} /\ ~s /\ ~hold'
-    THEN /\ shown' = shown \cup h /\ held' = {} /\ heldRuns' = FALSE
-         /\ open' = (IF heldRuns THEN "wake" ELSE "none")
-         /\ results' = res
-         /\ UNCHANGED <<unsent, mineIn, quelled, gave, dropped, queued>>
-    ELSE IF h = {} /\ res # {} /\ ag = 0 /\ ~s /\ ~hold' /\ Fault # "nowake"
-    THEN /\ open' = "wake" /\ mineIn' = TRUE /\ gave' = gave \cup res /\ results' = {}
-         /\ UNCHANGED <<unsent, queued, shown, held, heldRuns, quelled, dropped>>
-    ELSE /\ open' = "none" /\ results' = res
-         /\ UNCHANGED <<unsent, mineIn, queued, shown, held, heldRuns, quelled, dropped, gave>>
+\* At rest, with something for the AI: the own turns held open as one turn, which only the last one's end closes (one that
+\* has ended closes at once); and then results, once no agent runs. res, ag: the results kept and the agents that run now.
+Rest(res, ag) ==
+    LET free == ~stopped' /\ ~hold'
+        adopts == held # {} /\ free
+        runsOn == adopts /\ heldRuns
+        wakes == free /\ ~runsOn /\ res # {} /\ ag = 0 /\ Fault # "nowake" IN
+    /\ shown' = (IF adopts THEN shown \cup held ELSE shown)
+    /\ held' = (IF adopts THEN {} ELSE held)
+    /\ heldRuns' = (heldRuns /\ ~adopts)
+    /\ open' = (IF runsOn \/ wakes THEN "wake" ELSE "none")
+    /\ mineIn' = (mineIn \/ wakes)
+    /\ results' = (IF wakes THEN {} ELSE res)
+    /\ gave' = (IF wakes THEN gave \cup res ELSE gave)
+    /\ UNCHANGED <<unsent, queued, quelled, dropped>>
 
-Close == IF queued > 0 /\ ~stopped THEN OpenAs("prompt", queued - 1) ELSE Rest(held, stopped, results, agents)
+Close == IF queued > 0 /\ ~stopped THEN OpenAs("prompt", queued - 1) ELSE Rest(results, agents)
 
 \* The person's prompt: it ends a stop, and waits while a turn is open.
 Submit ==
@@ -90,12 +92,13 @@ Submit ==
        ELSE /\ queued' = queued + 1
             /\ UNCHANGED <<open, unsent, mineIn, held, heldRuns, quelled, shown, dropped, results, gave>>
 
-\* The person's /stop, not while a prompt waits. When the harness ends what runs is its own affair.
+\* The person's /stop, not while a prompt waits. What is held goes with it. When the harness ends what runs is its own
+\* affair.
 Stop ==
     /\ ~stopped /\ ~unsent /\ ~mineIn
     /\ stopped' = TRUE /\ queued' = 0
-    /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, held, heldRuns, quelled, hold, shown, dropped, agents, ended,
-                   results, gave, prompts>>
+    /\ dropped' = dropped \cup held /\ held' = {} /\ heldRuns' = FALSE /\ quelled' = (quelled \/ heldRuns)
+    /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, hold, shown, agents, ended, results, gave, prompts>>
 
 OwnBegins ==
     /\ run = "none" /\ ~mineIn /\ open = "none" /\ n < MaxOwn
@@ -133,18 +136,24 @@ MineBegins ==
     /\ UNCHANGED <<n, open, unsent, queued, held, heldRuns, quelled, stopped, hold, shown, dropped, agents, ended, results,
                    gave, prompts>>
 
-\* throttled: the turn failed because the account must wait.
-MineEnds(throttled) ==
+MineEnds ==
     /\ run \in {"mine", "joined"} /\ run' = "none"
-    /\ throttled => run = "mine"
-    /\ hold' = (hold \/ throttled)
-    /\ UNCHANGED <<n, endWaits, stopped, agents, ended, prompts>>
+    /\ UNCHANGED <<n, endWaits, stopped, hold, agents, ended, prompts>>
     /\ Close
+
+\* The harness refuses the prompt: the account must wait. The turn has failed.
+MineRefused ==
+    /\ mineIn /\ run = "none"
+    /\ hold' = TRUE /\ endWaits' = FALSE
+    /\ UNCHANGED <<run, n, stopped, agents, ended, prompts>>
+    /\ IF queued > 0 /\ ~stopped THEN OpenAs("prompt", queued - 1)
+       ELSE /\ open' = "none" /\ mineIn' = FALSE  \* hold': nothing else opens
+            /\ UNCHANGED <<unsent, queued, held, heldRuns, quelled, shown, dropped, results, gave>>
 
 HoldEnds ==
     /\ hold /\ hold' = FALSE
     /\ UNCHANGED <<run, n, endWaits, stopped, agents, ended, prompts>>
-    /\ IF open = "none" THEN Rest(held, stopped, results, agents)
+    /\ IF open = "none" THEN Rest(results, agents)
        ELSE UNCHANGED <<open, unsent, mineIn, queued, held, heldRuns, quelled, shown, dropped, results, gave>>
 
 AgentStarts ==
@@ -156,12 +165,12 @@ AgentStarts ==
 AgentEnds ==
     /\ agents > 0 /\ agents' = agents - 1 /\ ended' = ended + 1
     /\ UNCHANGED <<run, n, endWaits, stopped, hold, prompts>>
-    /\ IF open = "none" /\ run # "own" THEN Rest(held, stopped, results \cup {ended + 1}, agents - 1)
+    /\ IF open = "none" /\ run # "own" THEN Rest(results \cup {ended + 1}, agents - 1)
        ELSE /\ results' = results \cup {ended + 1}
             /\ UNCHANGED <<open, unsent, mineIn, queued, held, heldRuns, quelled, shown, dropped, gave>>
 
-Next == \/ Submit \/ Stop \/ OwnBegins \/ OwnEnds \/ MineBegins \/ HoldEnds \/ AgentStarts \/ AgentEnds
-        \/ \E t \in BOOLEAN : MineEnds(t)
+Next == \/ Submit \/ Stop \/ OwnBegins \/ OwnEnds \/ MineBegins \/ MineEnds \/ MineRefused \/ HoldEnds \/ AgentStarts
+        \/ AgentEnds
 
 Spec == Init /\ [][Next]_vars
 

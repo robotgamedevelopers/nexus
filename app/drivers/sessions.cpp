@@ -2,6 +2,7 @@
 #include <cstdio>
 #include "sessions.h"
 #include "startup_text.h"
+#include "login_words.h"
 #include "peer_start.h"
 #include "muse_resume_read.h"
 #if !defined(_WIN32)
@@ -579,7 +580,8 @@ struct DriverContinuation {
 bool DriverSessionManager::driver_not_ready(const std::string& session_id) const {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end() || !it->second.proc) return false;
-    return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.closing_since_ms.has_value();
+    return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.muse_model_req != 0 ||
+           it->second.closing_since_ms.has_value();
 }
 
 bool DriverSessionManager::boots_before_prompt(Harness h) {
@@ -1216,6 +1218,7 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     if (!rt.proc || !rt.snap.driver_alive) return Status::refused("session driver is not running");
     if (rt.codex_boot != Runtime::CodexBoot::Ready)
         return Status::refused("Codex driver is starting; retry handover after its thread is ready");
+    if (rt.muse_model_req != 0) return Status::refused("the driver changes its model; retry handover after its answer");
     if (rt.restart || rt.start_owed || rt.closing_since_ms.has_value())
         return Status::refused("cannot detach while the driver is closing or restarting");
     // Custom streams can depend on the predecessor's lifetime. Never flush a
@@ -1458,7 +1461,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
-    if (!reap_failed_codex_boot(rt)) return Status::refused("Codex driver is still stopping. Retry after it exits.");
+    if (!reap_failed_codex_boot(rt)) return Status::refused("The driver is still stopping. Retry after it exits.");
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     const auto decision = launch_key(rt.snap.config, admin);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
@@ -1740,6 +1743,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         if (!ws.is_ok()) return fail_codex_boot(rt, "Could not send Codex initialize. Restart the driver to retry.");
         return Status::ok();
     }
+    if (rt.snap.config.harness == Harness::Muse) return start_muse_boot(rt);  // muse_host.cpp
     if (rt.snap.config.harness != Harness::Mock) {
         const std::string init_msg = rt.adapter->encode_initialize(rt.next_req_id++, rt.startup_context);
         if (!init_msg.empty()) {
@@ -1831,7 +1835,7 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     rt.snap.last_turn_errored = true;
     // v1 reports a failed boot as the harness error (driver.py:1888-1899); Codex keeps its own code.
     rt.snap.last_error_code = rt.snap.config.harness == Harness::Codex ? "codex_startup" : "harness";
-    rt.snap.last_error_message = reason;
+    rt.snap.last_error_message = scrub_text(reason);     // it may quote the harness
     Status ps = persist_session(rt.snap);
     if (rt.restart) fail_pending_restart(rt.snap.config.ai_name, reason);
     return ps.is_ok() ? Status::failed(std::move(reason)) : ps;
@@ -1856,21 +1860,6 @@ bool session_was_lost(std::string_view words) {
     return false;
 }
 
-// v1's test of an open refused for want of a login (driver.py:552-560).
-bool refused_login(const JsonValue& err, std::string_view words) {
-    const auto code = err.get_i64("code");
-    if (code != -32000 && code != -32001) return false;
-    std::string detail = lowered(words);
-    const auto keep = [](char c) { return c != '.' && c != ' '; };
-    detail.erase(detail.begin(), std::find_if(detail.begin(), detail.end(), keep));
-    detail.erase(std::find_if(detail.rbegin(), detail.rend(), keep).base(), detail.end());
-    for (const char* s : {"auth required", "authentication required", "unauthorized", "invalid token", "invalid_grant",
-                          "not authenticated", "not logged in"}) {
-        if (detail == s) return true;
-    }
-    return false;
-}
-
 }  // namespace
 
 Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_ms) {
@@ -1888,6 +1877,7 @@ Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_
     rt.codex_boot = Runtime::CodexBoot::OpenThread;
     rt.codex_boot_started_ms = now_ms;
     rt.codex_boot_req_id = rt.next_req_id++;
+    rt.adapter->set_command_clock(now_ms);
     const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
     const std::string line = with_session_open_instructions(
         rt.snap.config.harness,
@@ -1912,7 +1902,13 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || !doc.is_object()) return Status::ok();
         const std::string asked = doc.get_str("method").value_or("");
         const bool loading = !rt.snap.vendor_session_id.empty();
-        if (!asked.empty() && !doc.get("id") && (loading || rt.snap.config.harness != Harness::Muse) &&
+        if (rt.snap.config.harness == Harness::Muse && rt.codex_boot != Runtime::CodexBoot::OpenThread &&
+            asked.empty()) {
+            return advance_muse_boot(rt, doc, now_ms);  // muse_host.cpp: what comes before its open and after it
+        }
+        const bool replays = rt.snap.config.harness != Harness::Muse ||
+                             (loading && rt.codex_boot == Runtime::CodexBoot::OpenThread);
+        if (!asked.empty() && !doc.get("id") && replays &&
             !(rt.snap.config.harness == Harness::Grok && asked == "_x.ai/models/update")) {
             return Status::ok();
         }
@@ -1923,13 +1919,13 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             const JsonValue* err = doc.get("error");
             const std::string words = err ? err->get_str("message").value_or("") : std::string();
             if (loading && session_was_lost(words)) return reopen_lost_session(rt, now_ms);
-            if (err && refused_login(*err, words)) {
+            if (auto login = err ? rpc_login_refusal(method, *err, std::nullopt) : std::nullopt) {
+                // Signed out: held for the login. A network that failed is no refusal of it: the login is kept.
+                if (login->code != proto::ErrorCode::NoCredential) return fail_codex_boot(rt, login->cause);
                 hold_for_sign_in(rt, 0, now_ms);
                 rt.refused_login = false;  // fail_codex_boot ends this driver itself
-                return fail_codex_boot(rt, "The harness refused " + method + ": " + words);
             }
-            return fail_codex_boot(rt, words.empty() ? "The harness refused " + method + "."
-                                                     : "The harness refused " + method + ": " + words);
+            return fail_codex_boot(rt, refused_words(method, err));
         }
         std::vector<proto::DriverMessage> evs;
         const Status fed = rt.adapter->feed_vendor_line(line, 0, evs, now_ms);
@@ -1948,6 +1944,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         if (rt.adapter->vendor_session_id().empty() || rt.snap.vendor_session_id.empty()) {
             return fail_codex_boot(rt, "The harness answered " + method + " with no session id.");
         }
+        if (rt.snap.config.harness == Harness::Muse) return settle_muse_boot(rt, *result, now_ms);
         rt.codex_boot = Runtime::CodexBoot::Ready;
         // Antigravity's room names the nexus tools again as soon as its session is open: a load may rewrite the file.
         if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools &&
@@ -1964,6 +1961,23 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     }
     const auto* result = doc.get("result");
     const bool initializing = rt.codex_boot == Runtime::CodexBoot::Initialize;
+    if (rt.codex_boot == Runtime::CodexBoot::ReadAccount) {
+        Status as = codex_account_answered(rt, doc, now_ms);  // sign_in.cpp
+        if (!as.is_ok() || rt.codex_boot != Runtime::CodexBoot::ReadAccount) return as;
+        rt.codex_boot = Runtime::CodexBoot::OpenThread;
+        rt.codex_boot_started_ms = now_ms;
+        rt.codex_boot_req_id = rt.next_req_id++;
+        const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
+        // Row 1.16: Codex's standing instructions are the thread's developerInstructions, new or resumed.
+        Status ws = rt.proc->write_line(with_session_open_instructions(
+            Harness::Codex,
+            rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir,
+                                            rt.snap.vendor_session_id, rt.snap.config.include_project_tools,
+                                            rt.snap.config.model, rt.snap.config.effort, mcp_cmd),
+            rt.startup_context));
+        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
+        return Status::ok();
+    }
     if (doc.get("error") || !result || !result->is_object()) {
         const JsonValue* err = doc.get("error");
         if (!initializing && !rt.snap.vendor_session_id.empty() && err &&
@@ -1977,18 +1991,11 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     if (initializing) {
         Status ws = rt.proc->write_line(rt.adapter->encode_initialized());
         if (!ws.is_ok()) return fail_codex_boot(rt, "Could not send Codex initialized. Restart the driver to retry.");
-        rt.codex_boot = Runtime::CodexBoot::OpenThread;
+        rt.codex_boot = Runtime::CodexBoot::ReadAccount;
         rt.codex_boot_started_ms = now_ms;
         rt.codex_boot_req_id = rt.next_req_id++;
-        const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
-        // Row 1.16: Codex's standing instructions are the thread's developerInstructions, new or resumed.
-        ws = rt.proc->write_line(with_session_open_instructions(
-            Harness::Codex,
-            rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir,
-                                            rt.snap.vendor_session_id, rt.snap.config.include_project_tools,
-                                            rt.snap.config.model, rt.snap.config.effort, mcp_cmd),
-            rt.startup_context));
-        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
+        ws = rt.proc->write_line(rt.adapter->encode_account_read(rt.codex_boot_req_id));
+        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not read the Codex account. Restart the driver to retry.");
         return Status::ok();
     }
     const auto* thread = result->get("thread");
@@ -2240,6 +2247,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (rt.adapter->prompt_waits() && !adopt) {
             rt.unsent_prompt = line;
             if (is_peer) rt.unsent_peer_text = scrub_text(prompt);
+        } else if (muse_model_changed(rt) && !adopt) {
+            ws = send_muse_model(rt, line);  // muse_host.cpp: the prompt goes at its answer
         } else if (!adopt) ws = rt.proc->write_line(line);
     } catch (const std::exception& error) {
         uncertain_write = std::string("The driver threw while submitting this turn: ") + error.what();
@@ -2541,9 +2550,12 @@ void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
 
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms) {
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
+    if (rt.muse_model_req != 0) return Status::ok();  // the turn has not begun in Muse (muse_host.cpp)
+    if (rt.adapter->end_waits()) return Status::ok();  // it is over in the harness: what comes now is the next turn's
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();
+        if (muse_model_changed(rt)) return send_muse_model(rt, std::exchange(rt.unsent_prompt, {}));
         const std::string prompt = std::exchange(rt.unsent_prompt, {});
         if (!rt.proc->write_line(prompt).is_ok()) {
             // Recorded as open and never sent: a driver that takes no line is ended, and the exit path cuts the turn
@@ -2863,7 +2875,9 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     const bool own_turn = rt.adapter && rt.adapter->own_turn_running();
     if (rt.adapter && rt.snap.open_turn == 0) rt.adapter->quell_own_turn();
     drop_unsent_prompt(rt);
-    if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
+    if (rt.muse_model_req != 0 && rt.snap.child_count == 0) {
+        rep.turn_stopped = true;  // nothing runs in Muse yet (drop_unsent_prompt)
+    } else if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
         !rt.proc->poll_exit().exited) {
         // Background children can outlive the turn. The Mock protocol requires a positive turn ID.
         auto turn = rt.snap.open_turn;
@@ -2944,6 +2958,7 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     Runtime& rt = it->second;
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     drop_unsent_prompt(rt);
+    if (rt.muse_model_req != 0) return Status::ok();
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
     return rt.proc->write_line(line);
 }
@@ -3076,6 +3091,7 @@ void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
     rt.unsent_peer_text.clear();
     if (rt.unsent_prompt.empty()) return;
     rt.unsent_prompt.clear();
+    if (rt.muse_model_req != 0) return;  // no turn of Muse's runs: the answer it waits for ends the open one
     if (rt.adapter) rt.adapter->own_turn_ends_open_turn();
 }
 
@@ -3210,8 +3226,11 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
     const bool credit_held = rt.snap.credits.holds(now_ms);  // out with no reset ahead holds nothing (credits.h)
     // v1's sign-in lifts the supervisor's whole hold, the credits hold with it (Supervisor::signedIn clears held_,
     // creditsHold_ and signInHeld_, supervisor.cpp:961-971): the driver is no longer down. Out of credits, what may
-    // go is then the credits gates' to say (drain_queue_internal: the person's prompt goes, others wait).
+    // go is then the credits gates' to say (drain_queue_internal: the person's prompt goes, others wait). held_ is also
+    // what kMaxFailedStarts sets: the starts are tried again from a count of 0.
     rt.snap.driver_down = false;
+    rt.snap.starts_held = false;
+    rt.snap.failed_starts = 0;
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 
@@ -3579,6 +3598,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::Notice, failed_turn, rt.snap.last_error_message});
         }
+        if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
         Status ps = store_.transact([&](store::Transaction& tx) {
             if (book_out) {
                 if (Status bs = CreditsBook::stage_out(tx, rt.snap.config.account, *book_out); !bs.is_ok()) return bs;
@@ -3735,7 +3755,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, ln, now_ms);
             if (!bs.is_ok()) return bs;
+            if (!rt.proc || rt.codex_boot_reaping) return Status::ok();  // its account was refused: it was ended
             continue;
+        }
+        if (rt.muse_model_req != 0) {
+            bool taken = false;
+            if (Status ms = take_muse_model_answer(rt, ln, now_ms, taken); !ms.is_ok()) return ms;
+            if (taken) continue;
         }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
@@ -3758,6 +3784,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
         }
+        // Its account check failed and it was ended (end_unchecked_driver): nothing it wrote after is read.
+        if (!rt.proc || rt.codex_boot_reaping) return Status::ok();
         // The turn's end may have opened the next on a fresh driver (end_refused_driver): what the old one wrote after
         // it, and its exit, are none of the new one's.
         if (rt.proc && !same_process()) return Status::ok();
@@ -3778,14 +3806,16 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (rt.snap.config.harness != Harness::Codex) {
             // v1's words for a call not answered in time (driver.py:1893-1897).
             return fail_codex_boot(rt, "The harness failed to start or returned an invalid or late RPC response (no "
-                                       "answer to " + open_method(rt.snap.config.harness,
-                                                                  !rt.snap.vendor_session_id.empty()) +
+                                       "answer to " + boot_method(rt) +
                                        " within 45 s).");
         }
         return fail_codex_boot(rt, rt.codex_boot == Runtime::CodexBoot::Initialize
             ? "Codex initialize timed out. Restart the driver to retry."
+            : rt.codex_boot == Runtime::CodexBoot::ReadAccount
+            ? "Codex account check timed out (no answer to account/read). Restart the driver to retry."
             : "Codex thread open timed out. Restart the driver to retry.");
     }
+    if (account_check_overdue(rt, now_ms)) return Status::ok();
     {
         std::vector<proto::OversizedLine> over;
         rt.proc->take_oversized_lines(over);
@@ -4076,6 +4106,8 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.stopped_for_oversized_line = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
+    rt.account_check = 0;   // the next driver's checks count their own time, by the same ids
+    rt.account_check_since_ms = 0;
     rt.refused_login = false;
     seal_growing_internal(rt, false);
     rt.snap.driver_alive = false;
@@ -4099,6 +4131,8 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.child_models.clear();
     rt.snap.child_efforts.clear();
     rt.unsent_prompt.clear();
+    rt.muse_model_req = 0;
+    rt.muse_model.clear();
     give_back_unsent_peer(std::exchange(rt.unsent_peer_text, {}), rt.snap.queue);
     // A harness's own turn held for a wake ended with the driver that held it: nothing is left to adopt. The "go on" a
     // usage limit owes at its reset stays owed (v1 supervisor.cpp:1860-1876 forgets heldWake_, never limitWake_).
@@ -4420,6 +4454,14 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             return bs;
         }
         if (ended_by_unreadable) return Status::ok();
+        if (rt.muse_model_req != 0) {
+            bool taken = false;
+            if (Status ms = take_muse_model_answer(rt, line, now_ms, taken); !ms.is_ok()) {
+                cb_err = ms;
+                return ms;
+            }
+            if (taken) return Status::ok();
+        }
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
         dispatch_hook_calls(session_id, rt);

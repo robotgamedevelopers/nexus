@@ -9,7 +9,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, HarnessSteersTraceData
 
-VARIABLES n, k, open, ends, runs, flight, due, back, queue, pipe, given, unsure, hurt, i
+VARIABLES n, k, open, ends, runs, flight, due, back, waits, queue, pipe, given, unsure, hurt, i
 
 M == INSTANCE HarnessSteers WITH MaxMail <- TraceMaxMail, Fault <- "none"
 
@@ -31,7 +31,7 @@ TraceMatches ==
              /\ open = r.open /\ ends = r.ends /\ queue = r.queue /\ given = r.given
              /\ (open => k = r.turn)
 
-traceVars == <<n, k, open, ends, runs, flight, due, back, queue, pipe, given, unsure, hurt, i>>
+traceVars == <<n, k, open, ends, runs, flight, due, back, waits, queue, pipe, given, unsure, hurt, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1

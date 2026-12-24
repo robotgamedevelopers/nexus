@@ -2,6 +2,7 @@
 // vendor session; never refused; a sign-in hold is lifted; only that AI. There is no admin restart verb yet.
 // Mock processes only: no real time, sockets or network. Linked against nexus_app_drivers as shipped.
 #include "sessions.h"
+#include "muse_answers.h"
 #include "json.h"
 
 #include <algorithm>
@@ -714,6 +715,17 @@ std::string open_id(const Rig& r, const char* method) {
 void test_restart_of_the_harnesses_that_open_a_session() {
     for (const Harness h : {Harness::Grok, Harness::Antigravity, Harness::Muse}) {
         const char* fresh = h == Harness::Muse ? "session/start" : "session/new";
+        // Muse asks before its open and after it, one thing after another (muse_host.cpp): answered as they come.
+        const auto settle = [&](Rig& r, std::uint64_t now) {
+            for (int i = 0; h == Harness::Muse && i < muse_answers::kStartPolls; ++i) {
+                JsonValue v;
+                CHECK(parse_json(r.written.back().line, v).is_ok());
+                const auto method = v.get_str("method").value_or("");
+                if (method == "session/start" || method == "session/resume") return;
+                for (const auto& l : muse_answers::at_start(r.written.back().line, "s-1")) r.host.enqueue_stdout_all(l);
+                CHECK(r.mgr->poll_session("ai", 0, now).is_ok());
+            }
+        };
         const auto answer = [&](Rig& r, const std::string& id) {
             r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + id +
                                       R"(,"result":{"sessionId":"s-1","session":{"sessionId":"s-1"}}})");
@@ -721,14 +733,17 @@ void test_restart_of_the_harnesses_that_open_a_session() {
         Rig r;
         r.add("ai", "ai", h);
         CHECK(r.mgr->start_driver("ai").is_ok());
+        settle(r, 890);
         answer(r, open_id(r, fresh));
         CHECK(r.mgr->poll_session("ai", 0, 900).is_ok());
+        settle(r, 901);
         CHECK(r.mgr->session("ai")->vendor_session_id == "s-1");
         CHECK(r.mgr->restart_driver("ai", 1000).is_ok());
         r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"walk/noise","params":{}})");
         CHECK(r.mgr->poll_session("ai", 0, 1001).is_ok());
         CHECK(r.mgr->session("ai")->stopped_by_person);
         const char* reopen = h == Harness::Muse ? "session/resume" : "session/load";
+        settle(r, 1001);
         r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + open_id(r, reopen) +
                                   R"(,"error":{"code":-32602,"message":"Session not found: s-1"}})");
         CHECK(r.mgr->poll_session("ai", 0, 1002).is_ok());
@@ -738,10 +753,12 @@ void test_restart_of_the_harnesses_that_open_a_session() {
         CHECK(r.mgr->session("ai")->instructions_owed == (h != Harness::Antigravity));
         answer(r, open_id(r, fresh));
         CHECK(r.mgr->poll_session("ai", 0, 1003).is_ok());
+        settle(r, 1004);
         CHECK(r.last_notice("ai").find("It is ready for your next prompt.") != std::string::npos);
         CHECK(r.mgr->session("ai")->await_person);
 
         CHECK(r.mgr->restart_driver("ai", 2000).is_ok());
+        settle(r, 2000);
         r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + open_id(r, reopen) +
                                   R"(,"error":{"code":-32000,"message":"Authentication required."}})");
         (void)r.mgr->poll_session("ai", 0, 2001);

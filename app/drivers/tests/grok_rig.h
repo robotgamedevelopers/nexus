@@ -6,6 +6,7 @@
 #include "sessions.h"
 
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -78,7 +79,9 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = Harness::Grok;
         cfg.binary = "/bin/driver";
-        cfg.account_home = "/srv/fixture-account";
+        const auto home = std::filesystem::current_path() / "grok-rig-home";  // its start writes there
+        std::filesystem::create_directories(home);
+        cfg.account_home = home.string();
         cfg.include_project_tools = false;
         ok = mgr->create_or_update_session(cfg).is_ok();
     }

@@ -130,13 +130,12 @@ bool HarnessAdapter::take_own_turn_line(std::string_view method, const JsonValue
     // No turn of nexus's runs in the harness: what comes is its own.
     if (started) {
         if (id == codex_last_closed_id_ || id == muse_closed_turn_id_ || id == held_end_id_) return true;
-        const bool first = claude_own_turn_lines_.empty();
         own_turn_id_ = id;
         own_turn_ids_.insert(id);
         claude_own_turn_quelled_ = false;
         claude_own_result_held_ = false;
         claude_own_turn_lines_.emplace_back(line);
-        if (first && active_turn == 0) wake_at_rest(events_out);
+        if (active_turn == 0) wake_at_rest(events_out);
         return true;
     }
     if (id != own_turn_id_ || claude_own_result_held_) return false;

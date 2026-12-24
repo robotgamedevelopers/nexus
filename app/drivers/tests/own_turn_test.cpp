@@ -4,6 +4,7 @@
 // -subagent-after-turn.json; grok-1.0.88-*.json); every id and text is made up. No real time, sockets or network.
 #include "sessions.h"
 #include "json.h"
+#include "muse_answers.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -58,9 +59,12 @@ struct Rig {
         poll();
         if (h == Harness::Codex) {
             answer("initialize", "{}");
+            answer("account/read", R"({"account":{"type":"chatgpt","planType":"plus"}})");
             answer("thread/start", R"({"thread":{"id":"root"}})");
         } else if (h == Harness::Muse) {
-            answer("session/start", R"({"session":{"sessionId":"root","modelId":"muse-spark-1.3"},"viewCursor":"v:1"})");
+            for (int i = 0; i < muse_answers::kStartPolls; ++i) {
+                for (const auto& l : muse_answers::at_start(written.back(), "root")) out(l);
+            }
         } else if (h == Harness::Grok || h == Harness::Antigravity) {
             answer("session/new", R"({"sessionId":"root"})");
         }

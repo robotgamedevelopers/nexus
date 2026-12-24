@@ -27,6 +27,24 @@ add_executable(app_drivers_sign_in_walk sign_in_walk.cpp)
 target_link_libraries(app_drivers_sign_in_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_sign_in_walk PRIVATE ${app_drivers_test_warnings})
 
+# The Codex boot walk (models/CodexBootTrace.tla; row 2.5 part 3: the account read before the thread).
+add_executable(app_drivers_codex_boot_walk codex_boot_walk.cpp)
+target_link_libraries(app_drivers_codex_boot_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_codex_boot_walk PRIVATE ${app_drivers_test_warnings})
+
+# A Muse host's start: its trace walk (models/MuseHostTrace.tla).
+add_executable(app_drivers_muse_host_walk muse_host_walk.cpp)
+target_link_libraries(app_drivers_muse_host_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_muse_host_walk PRIVATE ${app_drivers_test_warnings})
+
+# Codex, Grok and Muse: messages steered into a turn that may be over, and the turns Codex and Muse begin themselves
+# (harness_own_turn.cpp): their trace walks (models/HarnessSteersTrace.tla, HarnessOwnTurnTrace.tla).
+foreach(walk harness_steers harness_own_turn)
+    add_executable(app_drivers_${walk}_walk ${walk}_walk.cpp)
+    target_link_libraries(app_drivers_${walk}_walk PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_${walk}_walk PRIVATE ${app_drivers_test_warnings})
+endforeach()
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
@@ -101,6 +119,17 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_session_open_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_session_open COMMAND app_drivers_session_open_test)
     set_tests_properties(app_drivers_session_open PROPERTIES LABELS unit TIMEOUT 60)
+
+    # What nexus writes to a Muse host, against the recorded requests v1's Muse took (muse_host.cpp).
+    add_executable(app_drivers_muse_host_test muse_host_test.cpp)
+    target_link_libraries(app_drivers_muse_host_test PRIVATE nexus_app_drivers)
+    target_compile_definitions(app_drivers_muse_host_test PRIVATE
+                               NEXUS_RPC_FIXTURES="${PROJECT_SOURCE_DIR}/../../drivers/rpc/fixtures")
+    target_compile_options(app_drivers_muse_host_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_host)
+    add_test(NAME app_drivers_muse_host COMMAND app_drivers_muse_host_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_host)
+    set_tests_properties(app_drivers_muse_host PROPERTIES LABELS unit TIMEOUT 60)
 
     # A Muse turn's completed agentMessage is its reply text, and no other turn's ever is (v1 backends.py:2962-2965).
     add_executable(muse_reply_test muse_reply_test.cpp)
@@ -358,7 +387,20 @@ if(APP_DRIVERS_TESTS)
         grok_free_tier
         antigravity_free_tier
         paid_tiers_are_signed_in
-        antigravity_verification_is_not_sign_in)
+        antigravity_verification_is_not_sign_in
+        codex_account_read_error_keeps_the_login
+        codex_account_read_unreachable_keeps_the_login
+        codex_account_kinds
+        codex_account_read_never_answered
+        codex_account_answer_by_its_id_only
+        codex_sign_in_reads_the_account_again
+        codex_sign_in_sends_the_oldest_prompt
+        muse_account_read_answers
+        grok_billing_answers
+        failed_check_ends_the_driver
+        account_check_never_answered
+        restart_while_a_check_waits
+        nothing_is_read_after_a_failed_check)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
@@ -366,12 +408,7 @@ if(APP_DRIVERS_TESTS)
         held_driver_is_ended
         # v1's hub refuses the person's prompt on the primary chat of a signed-out account, whose sign-in card is the way
         # out. v2 runs no sign-in yet (row 2.5 part 4), so the prompt tries the login again (sign_in.cpp).
-        person_prompt_on_the_held_primary_is_refused
-        # Codex and Muse never send account/read (nor Muse usage/refresh), and Grok never _x.ai/billing: the
-        # account checks v1 makes before a turn (backends.py:1736-1745, muse_account.py:444-457, backends.py:2250).
-        codex_account_read_signed_out
-        muse_account_read_signed_out
-        grok_free_tier)
+        person_prompt_on_the_held_primary_is_refused)
     foreach(case IN LISTS app_drivers_sign_in_cases)
         add_test(NAME app_drivers_sign_in_${case} COMMAND app_drivers_sign_in_test ${case})
         set_tests_properties(app_drivers_sign_in_${case} PROPERTIES LABELS unit TIMEOUT 60)

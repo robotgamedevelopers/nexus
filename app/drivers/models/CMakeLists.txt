@@ -114,6 +114,27 @@ app_drivers_tlc(app_drivers_tlc_sign_in_trace_faulty_output AppDriversSignInTrac
                 PROPERTY Matches NODEADLOCK
                 WALK app_drivers_sign_in_walk DATA AppDriversSignInTraceData SEED 1 STEPS 200 FAULTY outputlifts)
 
+# A Codex session's start (row 2.5 part 3; sessions.cpp advance_codex_boot, sign_in.cpp codex_account_answered): the
+# model at four prompts, a reversed witness per invariant, and the seeded walk over the real manager checked against
+# it, with a faulty walk (the hold lifted by something other than the login) the model must refuse.
+app_drivers_tlc(app_drivers_tlc_codex_boot CodexBoot CodexBoot.cfg pass NODEADLOCK)
+foreach(w SkipAccount:ThreadOnlyAfterAccount OpenWhileBooting:PromptOnlyWhenReady KeepBooting:HeldHasNoDriver
+          DropQueue:NoPromptLost RequeueBack:OldestFirst)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 invariant)
+    string(TOLOWER "${witness}" lower)
+    app_drivers_tlc(app_drivers_tlc_codex_boot_${lower} CodexBoot witnesses/WCodexBoot${witness}.cfg
+                    invariant PROPERTY ${invariant} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_codex_boot_trace_${seed} CodexBootTrace CodexBootTrace.cfg pass
+                    WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED ${seed} STEPS 400)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_signin CodexBootTrace CodexBootTrace.cfg invariant
+                PROPERTY Matches NODEADLOCK
+                WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 1 STEPS 200 FAULTY signinlifts)
+
 # The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (main 1.0.73, #2054).
 app_drivers_tlc(app_drivers_tlc_grok_batch GrokChildBatch GrokChildBatch.cfg pass)
 app_drivers_tlc(app_drivers_tlc_grok_batch_restart_wipes GrokChildBatch witnesses/WGrokBatchRestartWipes.cfg invariant PROPERTY NoSilentLoss)
@@ -302,4 +323,63 @@ foreach(fault unread neverends)
     app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_faulty_${fault} GrokOwnTurnTrace GrokOwnTurnTrace.cfg invariant
                     PROPERTY TraceMatches
                     WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData SEED 1 STEPS 160 FAULTY ${fault})
+endforeach()
+
+# A Muse host's start and the model a prompt runs on (app/drivers/muse_host.cpp): one request after another, the prompt last.
+app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
+foreach(w Early NoModel)
+    string(TOLOWER ${w} lower)
+    app_drivers_tlc(app_drivers_tlc_muse_host_${lower} MuseHost witnesses/WMuseHost${w}.cfg invariant
+                    PROPERTY PromptInPlace NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6)
+    app_drivers_tlc(app_drivers_tlc_muse_host_trace_${seed} MuseHostTrace MuseHostTrace.cfg pass
+                    WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Faulty walks: the stand-in answers two requests the code did not wait for, or is given the prompt on the old model.
+foreach(fault unasked oldmodel)
+    app_drivers_tlc(app_drivers_tlc_muse_host_trace_faulty_${fault} MuseHostTrace MuseHostTrace.cfg invariant
+                    PROPERTY TraceMatches
+                    WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()
+
+# Another AI's messages steered into a turn of Codex, Grok or Muse that may be over (app/drivers/harness_own_turn.cpp):
+# the turn's end waits for their answers, and none is lost, given twice, or ends another turn. Seeds: 0 mod 3 Grok, 1 Codex,
+# 2 Muse.
+app_drivers_tlc(app_drivers_tlc_harness_steers HarnessSteers HarnessSteers.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_harness_steers_endsatonce HarnessSteers witnesses/WHarnessSteersEndsAtOnce.cfg invariant
+                PROPERTY NothingLost NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_harness_steers_refusalfails HarnessSteers witnesses/WHarnessSteersRefusalFails.cfg invariant
+                PROPERTY NoTurnHurt NODEADLOCK)
+foreach(seed 1 2 3 4 5 6)
+    app_drivers_tlc(app_drivers_tlc_harness_steers_trace_${seed} HarnessSteersTrace HarnessSteersTrace.cfg pass
+                    WALK app_drivers_harness_steers_walk DATA HarnessSteersTraceData SEED ${seed} STEPS 200)
+endforeach()
+# A refusal never reaches the code: the turn stays open where the model's has closed.
+app_drivers_tlc(app_drivers_tlc_harness_steers_trace_faulty_lost HarnessSteersTrace HarnessSteersTrace.cfg invariant
+                PROPERTY TraceMatches
+                WALK app_drivers_harness_steers_walk DATA HarnessSteersTraceData SEED 1 STEPS 200 FAULTY lost)
+
+# The turns Codex and Muse begin themselves, and the results of Codex's agents (app/drivers/harness_own_turn.cpp). Seeds: odd
+# Codex, even Muse.
+foreach(harness Codex Muse)
+    string(TOLOWER ${harness} lower)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_${lower} HarnessOwnTurn HarnessOwnTurn${harness}.cfg pass NODEADLOCK)
+endforeach()
+foreach(w Unread:NothingLost NoWake:ResultsWake Twice:ResultsKept FirstEnd:TurnIsReal)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_${lower} HarnessOwnTurn witnesses/WHarnessOwnTurn${witness}.cfg
+                    invariant PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_trace_${seed} HarnessOwnTurnTrace HarnessOwnTurnTrace.cfg pass
+                    WALK app_drivers_harness_own_turn_walk DATA HarnessOwnTurnTraceData SEED ${seed} STEPS 200)
+endforeach()
+foreach(fault unread noend)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_trace_faulty_${fault} HarnessOwnTurnTrace HarnessOwnTurnTrace.cfg
+                    invariant PROPERTY TraceMatches
+                    WALK app_drivers_harness_own_turn_walk DATA HarnessOwnTurnTraceData SEED 1 STEPS 200 FAULTY ${fault})
 endforeach()

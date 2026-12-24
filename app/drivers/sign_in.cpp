@@ -1,6 +1,7 @@
 // A refused login on the server (roadmap row 2.5, t-sp-sign-in), as v1.0.80 holds it:
 //   - a driver's NoCredential holds its session (v1 supervisor.cpp:1428-1442: held_, signInHeld_): nothing but the
-//     person's prompt or the login landing opens a turn of it. Its driver is left running: v1 ends it, but v2 cannot
+//     person's prompt or the login landing opens a turn of it. Its driver is left running, unless it failed its own
+//     account check (below): v1 ends it, but v2 cannot
 //     yet start a driver for another AI's message (row 2.6), so an ended one would strand the mail the sign-in
 //     releases. No turn opens on it all the same: it was started with the old login, so the next turn ends it and
 //     starts a fresh one (end_refused_driver); so for every driver of the account older than the refusal, but one
@@ -24,7 +25,21 @@
 //     (recover, :2679-2702); any turn that opens first settles it (:2451-2452).
 // Kept in memory only, as v1 keeps refused_ and its owed recovery: a server restart forgets it (hub.h:1415).
 // The model is models/AppDriversSignIn.tla, bound to this code by tests/sign_in_walk.cpp.
+//
+// The account checks (row 2.5 part 3; login_words.h says each answer's meaning). v1 makes them before a turn's prompt
+// is sent:
+//   - Codex reads its account in its boot, after initialize and before the thread (v1 backends.py:1736-1745):
+//     codex_account_answered below. Signed out, the driver is ended and the session held, its queued prompts kept:
+//     the login landing starts a new driver, which reads the account again. The boot is models/CodexBoot.tla, bound to
+//     this code by tests/codex_boot_walk.cpp.
+//   - Muse's account/read and usage/refresh (muse_account.py:444-457) are steps of its start in the same way
+//     (muse_host.cpp), read by codex_account_answered.
+//   - Grok's _x.ai/billing (backends.py:2252-2253) is the adapter's (adapters.cpp, account checks), made as its session
+//     opens: the first prompt is written once the session is open, so the check runs beside that one turn. A check that fails, or is not answered in v1's 45 s, fails the turn and ends its driver there and then:
+//     no second prompt ever goes to an account that did not pass, and the next one starts a driver that is checked.
 #include "sessions.h"
+
+#include "login_words.h"
 
 #include "common/stop_rule.h"
 
@@ -108,6 +123,72 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
         return Status::ok();
     }
     return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+}
+
+Status DriverSessionManager::end_unchecked_driver(Runtime& rt, const proto::Error& why, bool had_turn) {
+    if (rt.proc) (void)rt.proc->terminate(true);
+    reset_dead_driver(rt);
+    rt.codex_boot_reaping = rt.proc != nullptr;     // whichever harness it is: a new driver waits for the old one's end
+    (void)reap_failed_codex_boot(rt);
+    rt.snap.driver_down = true;
+    if (!had_turn) {
+        // Its turn had ended already: the failure is still said, and what is queued stays queued.
+        rt.snap.last_turn_errored = true;
+        rt.snap.last_error_code = why.code == proto::ErrorCode::NoCredential ? "no_credential" : "harness";
+        rt.snap.last_error_message = scrub_text(why.cause);
+    }
+    Status ps = persist_session(rt.snap);
+    if (rt.restart) fail_pending_restart(rt.snap.config.ai_name, why.cause);
+    return ps;
+}
+
+bool DriverSessionManager::account_check_overdue(Runtime& rt, std::uint64_t now_ms) {
+    constexpr std::uint64_t kAccountCheckMs = 45'000;   // v1's deadline of one request (driver.py Rpc)
+    const std::uint64_t open = rt.adapter->open_account_check();
+    if (open == 0 || open != rt.account_check || now_ms < rt.account_check_since_ms) {
+        rt.account_check = open;
+        rt.account_check_since_ms = now_ms;
+        return false;
+    }
+    if (now_ms - rt.account_check_since_ms < kAccountCheckMs) return false;
+    rt.account_check = 0;
+    const std::optional<std::uint64_t> turn =
+        rt.snap.open_turn != 0 ? std::optional<std::uint64_t>(rt.snap.open_turn) : std::nullopt;
+    (void)apply_driver_message(rt, proto::DriverMessage(rt.adapter->account_check_unanswered(turn)), now_ms);
+    return true;
+}
+
+Status DriverSessionManager::codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms) {
+    const bool muse = rt.snap.config.harness == Harness::Muse;
+    const auto refused = muse ? muse_account_answer(rt.muse_check, reply, std::nullopt)
+                              : codex_account_answer(reply, std::nullopt);
+    if (!refused) return Status::ok();  // a paid ChatGPT account, or Muse's check passed: the boot goes on
+    if (refused->code != proto::ErrorCode::NoCredential) {
+        return fail_codex_boot(rt, muse ? refused->cause : refused->cause + " Restart the driver to retry.");
+    }
+    // The login cannot be used: no thread, no prompt (v1 raises before thread/start). The driver ends as a failed
+    // boot does (its queued prompts stay), and the session and its account are held until the login lands.
+    // Held first: a missing login is no failed start (count_failed_start).
+    hold_for_sign_in(rt, 0, now_ms);
+    rt.refused_login = false;  // fail_codex_boot ends this driver itself
+    (void)fail_codex_boot(rt, refused->cause);
+    rt.snap.last_error_code = "no_credential";
+    return persist_session(rt.snap);
+}
+
+std::string_view DriverSessionManager::codex_boot_state(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return {};
+    const Runtime& rt = it->second;
+    if (!rt.proc || rt.codex_boot_reaping || !rt.snap.driver_alive) return "none";
+    switch (rt.codex_boot) {
+        case Runtime::CodexBoot::Initialize: return "initialize";
+        case Runtime::CodexBoot::ReadAccount: return "account";
+        case Runtime::CodexBoot::OpenThread: return "thread";
+        case Runtime::CodexBoot::Settle: return "settle";
+        case Runtime::CodexBoot::Ready: break;
+    }
+    return "ready";
 }
 
 } // namespace nexus::app::drivers

@@ -7,6 +7,7 @@
 #include "json.h"
 #include "protocol.h"
 
+#include <initializer_list>
 #include <optional>
 #include <string_view>
 
@@ -36,5 +37,26 @@ bool login_plan_is_unpaid(std::string_view plan);
 // Antigravity's session/new or session/load result: its `_meta.antigravity.tier` (name or id) unpaid
 // (v1 backends.py:2241-2248) is NoCredential.
 std::optional<proto::Error> antigravity_tier_refusal(const JsonValue& result, std::optional<std::uint64_t> turn);
+
+// v1 backends.py:380-392 (subscription) with :372-377 (PAID_PLANS) and codex_account.py:16 (PERSONAL_PAID_PLANS):
+// the plan names a provider ("codex", "grok") reported, each a string or skipped. One unpaid (login_plan_is_unpaid)
+// is NoCredential; else one of the provider's paid plans is signed in (nothing); else, none of them known (or none
+// given), a harness failure: the turn fails and the login is kept.
+std::optional<proto::Error> login_subscription(std::string_view provider, std::initializer_list<const JsonValue*> plans,
+                                               std::optional<std::uint64_t> turn);
+
+// The account checks v1 makes before a turn, each read from the harness's whole JSON-RPC answer (its `result` or its
+// `error`). Nothing: signed in, go on. NoCredential: the login cannot be used. Unreachable or Harness: the turn fails
+// and the login is kept. An error answer is rpc_login_refusal's when it is one of its refusals, else a harness failure
+// in v1's words (driver.py:272-276, refused).
+//   Codex, account/read: backends.py:1736-1745 (no account or an API key account: NoCredential; any type but
+//     "chatgpt": a harness failure; then its planType through login_subscription("codex")).
+//   Muse, account/read then usage/refresh: muse_account.py:444-457 (subscription_tier).
+//   Grok, _x.ai/billing after session/new or session/load: backends.py:2252-2253 (subscription_tier through
+//     login_subscription("grok")).
+std::optional<proto::Error> codex_account_answer(const JsonValue& reply, std::optional<std::uint64_t> turn);
+std::optional<proto::Error> muse_account_answer(std::string_view method, const JsonValue& reply,
+                                                std::optional<std::uint64_t> turn);
+std::optional<proto::Error> grok_billing_answer(const JsonValue& reply, std::optional<std::uint64_t> turn);
 
 } // namespace nexus::app::drivers

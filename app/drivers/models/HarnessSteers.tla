@@ -27,19 +27,20 @@ VARIABLES
     flight,   \* messages written into turn k whose answer nexus has not read (steer_texts_)
     due,      \* of those, the ones the harness has not answered
     back,     \* messages refused, to be given back at the turn's end, in order (refused_untaken_)
+    waits,    \* messages that came when the harness's turn was over: never written into it (pending_steers)
     queue,    \* the session's queue
     pipe,     \* lines written and not read: <<"end", k>>, <<"yes", m>>, <<"no", m>>
     given,    \* history: how often the harness took each message in, as a steer or as a prompt
     unsure,   \* history: messages given back because no answer came in time
     hurt      \* history: a turn was closed by something that was not its own end
 
-vars == <<n, k, open, ends, runs, flight, due, back, queue, pipe, given, unsure, hurt>>
+vars == <<n, k, open, ends, runs, flight, due, back, waits, queue, pipe, given, unsure, hurt>>
 
 Mail == 1..MaxMail
 
 Init ==
     /\ n = 0 /\ k = 1 /\ open = TRUE /\ ends = FALSE /\ runs = TRUE
-    /\ flight = {} /\ due = {} /\ back = <<>> /\ queue = <<>> /\ pipe = <<>>
+    /\ flight = {} /\ due = {} /\ back = <<>> /\ waits = <<>> /\ queue = <<>> /\ pipe = <<>>
     /\ given = [m \in Mail |-> 0] /\ unsure = {} /\ hurt = FALSE
 
 \* A message is the next turn's prompt; the harness has it with the prompt.
@@ -49,36 +50,39 @@ OpenWith(q) ==
     ELSE /\ open' = TRUE /\ queue' = Tail(q) /\ k' = k + 1 /\ runs' = TRUE
          /\ given' = [given EXCEPT ![Head(q)] = @ + 1]
 
-\* The turn closes: what was refused goes first, then what waited.
-Close(b) == ends' = FALSE /\ back' = <<>> /\ OpenWith(b \o queue)
+\* The turn closes: what was refused goes first, then what was never written, then the queue.
+Close(b) == ends' = FALSE /\ back' = <<>> /\ waits' = <<>> /\ OpenWith(b \o waits \o queue)
 
 MailComes ==
     /\ n < MaxMail /\ n' = n + 1
     /\ UNCHANGED <<ends, pipe, unsure, hurt, back>>
-    /\ IF open
-       THEN flight' = flight \cup {n + 1} /\ due' = due \cup {n + 1} /\ UNCHANGED <<k, open, runs, queue, given>>
-       ELSE OpenWith(<<n + 1>>) /\ UNCHANGED <<flight, due>>
+    /\ IF open /\ ends
+       THEN waits' = Append(waits, n + 1) /\ UNCHANGED <<flight, due, k, open, runs, queue, given>>
+       ELSE /\ UNCHANGED waits
+            /\ IF open
+               THEN flight' = flight \cup {n + 1} /\ due' = due \cup {n + 1} /\ UNCHANGED <<k, open, runs, queue, given>>
+               ELSE OpenWith(<<n + 1>>) /\ UNCHANGED <<flight, due>>
 
 HarnessTakes(m) ==
     /\ m \in due /\ runs
     /\ due' = due \ {m} /\ pipe' = Append(pipe, <<"yes", m>>) /\ given' = [given EXCEPT ![m] = @ + 1]
-    /\ UNCHANGED <<n, k, open, ends, runs, flight, back, queue, unsure, hurt>>
+    /\ UNCHANGED <<n, k, open, ends, runs, flight, back, waits, queue, unsure, hurt>>
 
 HarnessRefuses(m) ==
     /\ m \in due
     /\ due' = due \ {m} /\ pipe' = Append(pipe, <<"no", m>>)
-    /\ UNCHANGED <<n, k, open, ends, runs, flight, back, queue, given, unsure, hurt>>
+    /\ UNCHANGED <<n, k, open, ends, runs, flight, back, waits, queue, given, unsure, hurt>>
 
 HarnessEnds ==
     /\ runs /\ runs' = FALSE /\ pipe' = Append(pipe, <<"end", k>>)
-    /\ UNCHANGED <<n, k, open, ends, flight, due, back, queue, given, unsure, hurt>>
+    /\ UNCHANGED <<n, k, open, ends, flight, due, back, waits, queue, given, unsure, hurt>>
 
 ReadEnd ==
     /\ pipe # <<>> /\ Head(pipe)[1] = "end" /\ pipe' = Tail(pipe)
     /\ UNCHANGED <<n, flight, due, unsure, hurt>>
     /\ IF flight = {} \/ Fault \in {"endsatonce", "refusalfails"}
        THEN Close(back)
-       ELSE ends' = TRUE /\ UNCHANGED <<k, open, runs, back, queue, given>>
+       ELSE ends' = TRUE /\ UNCHANGED <<k, open, runs, back, waits, queue, given>>
 
 ReadAnswer ==
     /\ pipe # <<>> /\ Head(pipe)[1] \in {"yes", "no"} /\ pipe' = Tail(pipe)
@@ -90,7 +94,7 @@ ReadAnswer ==
           THEN Close(b) /\ UNCHANGED hurt
           ELSE IF Fault = "refusalfails" /\ Head(pipe)[1] = "no" /\ open
           THEN hurt' = TRUE /\ Close(b)
-          ELSE back' = b /\ UNCHANGED <<k, open, ends, runs, queue, given, hurt>>
+          ELSE back' = b /\ UNCHANGED <<k, open, ends, runs, waits, queue, given, hurt>>
 
 \* No answer in time (kClaudeSteerAckTimeoutMs): what is not answered goes back, oldest first. The harness may have it.
 RECURSIVE Sorted(_)
@@ -113,12 +117,12 @@ TypeOK ==
     /\ open \in BOOLEAN /\ ends \in BOOLEAN /\ runs \in BOOLEAN
 
 \* A message is with the harness, on its way, or waits for a turn: never gone.
-NothingLost == \A m \in 1..n : given[m] > 0 \/ m \in flight \/ InSeq(m, back) \/ InSeq(m, queue)
+NothingLost == \A m \in 1..n : given[m] > 0 \/ m \in flight \/ InSeq(m, back) \/ InSeq(m, waits) \/ InSeq(m, queue)
 \* And given once, but for one the harness did not answer in time.
 GivenOnce == \A m \in Mail : given[m] <= (IF m \in unsure THEN 2 ELSE 1)
 \* An answer to a steer ends no turn but the one whose end waits for it.
 NoTurnHurt == ~hurt
 \* Nothing waits at rest.
-RestIsEmpty == ~open => queue = <<>> /\ back = <<>> /\ flight = {}
+RestIsEmpty == ~open => queue = <<>> /\ back = <<>> /\ waits = <<>> /\ flight = {}
 EndWaitsForAnswers == ends => open /\ ~runs /\ flight # {}
 =============================================================================

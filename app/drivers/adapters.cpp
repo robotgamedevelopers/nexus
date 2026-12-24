@@ -1,4 +1,5 @@
 #include "adapters.h"
+#include "muse_boot.h"
 #include "agent_requests.h"
 #include "grok_batch.h"
 #include "login_words.h"
@@ -2066,6 +2067,8 @@ void HarnessAdapter::withdraw_untaken_steers() {
 }
 
 bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms) {
+    // Muse takes one into the turn it names, so not before its answer named it (v1 muse_turn's steering, 2932).
+    if (harness_ == Harness::Muse && turn_active_ && muse_reply_turn_id_.empty()) return false;
     if (harness_ != Harness::Antigravity || unbounded_queue_steers_) return true;
     advance_clock(now_ms);
     return !prompt_generating_ && !handoff_pending();
@@ -2234,6 +2237,61 @@ void HarnessAdapter::bind_codex_thread(const std::string& id) {
     codex_thread_bound_ = true;
 }
 
+std::string HarnessAdapter::encode_account_read(std::uint64_t req_id) const {
+    JsonValue::Object p;
+    p["refreshToken"] = false;
+    return build_jsonrpc_req(req_id, "account/read", JsonValue(std::move(p)));
+}
+
+void HarnessAdapter::send_account_check(std::string_view method) {
+    const std::uint64_t id = next_account_check_id_++;
+    account_checks_[id] = std::string(method);
+    agent_replies_.push_back(build_jsonrpc_req(id, method, JsonValue::object()));
+}
+
+// One answer to a request account_checks_ waits on. The answer to initialize (Muse) or the session's (Grok) sends the
+// first check and is read on as before (false); a check's own answer is consumed here (true): signed in sends the next
+// check (Muse's usage/refresh) or none, anything else is the turn's Error (login_words.h: NoCredential holds the
+// login, the rest fail the turn and keep it).
+bool HarnessAdapter::account_check_answered(const JsonValue& doc, std::uint64_t active_turn,
+                                            std::vector<proto::DriverMessage>& events_out) {
+    const auto id = doc.get_u64("id");
+    if (!id || doc.get("method")) return false;
+    const auto it = account_checks_.find(*id);
+    if (it == account_checks_.end()) return false;
+    const std::string step = it->second;
+    account_checks_.erase(it);
+    const bool answered = doc.get("result") != nullptr;
+    if (step == "session/new" || step == "session/load") {
+        if (answered) send_account_check("_x.ai/billing");
+        return false;
+    }
+    login_requests_.erase(*id);
+    const std::optional<std::uint64_t> turn = active_turn > 0 ? std::optional<std::uint64_t>(active_turn)
+                                                              : std::nullopt;
+    if (auto failed = grok_billing_answer(doc, turn)) {
+        account_check_failed_ = true;
+        events_out.push_back(std::move(*failed));
+    }
+    return true;
+}
+
+std::uint64_t HarnessAdapter::open_account_check() const {
+    const auto it = account_checks_.lower_bound(kAccountCheckFirstId);
+    return it == account_checks_.end() ? 0 : it->first;
+}
+
+proto::Error HarnessAdapter::account_check_unanswered(std::optional<std::uint64_t> turn) {
+    const auto it = account_checks_.lower_bound(kAccountCheckFirstId);
+    proto::Error out;
+    out.turn = turn;
+    out.code = proto::ErrorCode::Harness;
+    out.cause = "The harness did not answer " + (it == account_checks_.end() ? std::string("its account check") : it->second) + ".";
+    if (it != account_checks_.end()) account_checks_.erase(it);
+    account_check_failed_ = true;
+    return out;
+}
+
 std::string HarnessAdapter::encode_initialized() const {
     return R"({"jsonrpc":"2.0","method":"initialized","params":{}})";
 }
@@ -2252,12 +2310,15 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         open_loaded_id_ = std::string(resume_id);
         open_recorded_ = true;
         auto params = grok_batch::acp_session_params(cwd, include_mcp ? project_tools : nullptr);
+        // Grok reads its billing once the session is answered (account_check_answered).
         if (!resume_id.empty()) {
             (*params.as_object_mut())["sessionId"] = std::string(resume_id);
             login_requests_[req_id] = "session/load";
+            if (harness_ == Harness::Grok) account_checks_[req_id] = "session/load";
             return build_jsonrpc_req(req_id, "session/load", std::move(params));
         }
         login_requests_[req_id] = "session/new";
+        if (harness_ == Harness::Grok) account_checks_[req_id] = "session/new";
         return build_jsonrpc_req(req_id, "session/new", std::move(params));
     }
     if (harness_ == Harness::Codex) {
@@ -2294,6 +2355,7 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         };
         if (!resume_id.empty()) {
             JsonValue::Object p;
+            p["commandId"] = new_muse_command_id(muse_clock_ms_);
             p["sessionId"] = std::string(resume_id);
             p["excludeItems"] = true;
             p["missingInputAssets"] = "report";
@@ -2303,9 +2365,12 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
             login_requests_[req_id] = "session/resume";
             return build_jsonrpc_req(req_id, "session/resume", JsonValue(std::move(p)));
         }
+        // v1 backends.py:2866: the same mode with and without served tools. What no rule allows comes as an approval, which
+        // nexus allows only for a tool it serves (agent_requests.h).
         JsonValue::Object p;
+        p["commandId"] = new_muse_command_id(muse_clock_ms_);
         p["workspaceRoot"] = std::string(cwd);
-        p["approvalMode"] = (include_mcp && project_tools != nullptr) ? "promptUnmatched" : "denyUnmatched";
+        p["approvalMode"] = std::string(kMuseApprovalMode);
         if (!model.empty()) p["modelId"] = std::string(model);
         if (include_mcp && project_tools != nullptr) {
             p["config"] = make_muse_mcp_config();
@@ -2376,6 +2441,14 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
             JsonValue::Object p;
             p[harness_ == Harness::Codex ? "threadId" : "sessionId"] = std::string(vendor_sid);
             p["input"] = JsonValue(std::move(parts));
+            if (harness_ == Harness::Muse) {
+                // v1 muse_prompt (backends.py:3002-3020). A changed model goes ahead of this, as session/setModel (sessions.cpp
+                // write_muse_prompt).
+                p["commandId"] = new_muse_command_id(muse_clock_ms_);
+                p["displayText"] = std::string(prompt);
+                if (!effort.empty()) p["reasoningEffort"] = std::string(effort);
+                return build_jsonrpc_req(req_id, "turn/start", JsonValue(std::move(p)));
+            }
             if (!model.empty()) p["model"] = std::string(model);
             if (!effort.empty()) p["effort"] = std::string(effort);
             return build_jsonrpc_req(req_id, "turn/start", JsonValue(std::move(p)));
@@ -2421,8 +2494,8 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
                 p["expectedTurnId"] = codex_turn_id_;
             if (harness_ == Harness::Muse) {
                 // v1's turn/steer (backends.py muse_say, muse_turn): a commandId of its own, and the turn it is for, so
-                // Muse refuses it when that turn has ended. The top bit keeps it apart from the decides' numbers.
-                p["commandId"] = agent_requests::muse_command_id(muse_clock_ms_, (std::uint64_t{1} << 61) | req_id);
+                // Muse refuses it when that turn has ended.
+                p["commandId"] = new_muse_command_id(muse_clock_ms_);
                 if (!muse_reply_turn_id_.empty()) p["expectedTurnId"] = muse_reply_turn_id_;
                 muse_last_steer_req_ = req_id;
             }
@@ -2516,8 +2589,10 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
                 p["turnId"] = own_turn_id_;
             if (harness_ == Harness::Muse) {
                 // v1 backends.py:2996-3000 and 3022-3026: an id of its own, and the turn it stops.
-                p["commandId"] = agent_requests::muse_command_id(muse_clock_ms_, (std::uint64_t{1} << 60) | req_id);
-                const std::string& runs = own_turn_running() ? own_turn_id_ : !muse_reply_turn_id_.empty() ? muse_reply_turn_id_ : muse_turn_id_;
+                p["commandId"] = new_muse_command_id(muse_clock_ms_);
+                const std::string& runs = own_turn_running()              ? own_turn_id_
+                                          : !muse_reply_turn_id_.empty() ? muse_reply_turn_id_
+                                                                         : muse_turn_id_;
                 if (!runs.empty()) p["turnId"] = runs;
             }
             stop_calls_.insert(req_id);
@@ -3320,6 +3395,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* error_obj = doc.get("error");
 
     claude_fed_ms_ = now_ms;
+    // The account checks (v1 backends.py:2252-2253, muse_account.py:444-457).
+    if (account_check_answered(doc, active_turn, events_out)) return Status::ok();
+
     // Row 2.3: the session-open's answer binds the session id; until it comes, an ACP load's notifications are its
     // replay of the conversation and are dropped, all but Grok's model list (v1 backends.py capture_replay, 2197-2202).
     bool open_answered = false;
