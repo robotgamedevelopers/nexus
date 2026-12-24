@@ -38,9 +38,11 @@ using nexus::app::window_prax::Pixels;
 using nexus::app::window_prax::PraxWindow;
 
 constexpr float kWidth = 1000.0f, kHeight = 780.0f;
-constexpr int kTolerance = 8;
+constexpr int kTolerance = 8;           // the furthest one pixel may be, of 255
+constexpr std::size_t kDiffering = 1000;   // and one pixel in this many may differ at all, never a whole area by a little
 
-// What of the window is not v1.0.80's yet, or on purpose: logical px, and why. A piece of the port takes its own away.
+// What of the window is not v1.0.80's yet, or on purpose: logical px, and why. One whose pixels are v1.0.80's by now fails
+// the test until it is taken away.
 struct Except {
     std::string_view name;   // the reference, or "" for every one
     float left, top, right, bottom;
@@ -104,12 +106,9 @@ void write_png(const Codecs& codecs, const Pixels& p, const std::string& path) {
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(size));
 }
 
-bool excepted(const std::string& name, float x, float y) {
-    for (const auto& e : kExcept) {
-        if ((e.name.empty() || e.name == name) && x >= e.left && x < e.right && y >= e.top && y < e.bottom) return true;
-    }
-    return false;
-}
+bool of(const Except& e, const std::string& name) { return e.name.empty() || e.name == name; }
+
+bool holds(const Except& e, float x, float y) { return x >= e.left && x < e.right && y >= e.top && y < e.bottom; }
 
 void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs::path& dir, int scale,
              const std::string& layer) {
@@ -156,19 +155,26 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
           what + ": " + std::to_string(got.width_px) + "x" + std::to_string(got.height_px) + ", not v1.0.80's " +
               std::to_string(want.width_px) + "x" + std::to_string(want.height_px));
     if (got.rgba.size() != want.rgba.size()) return;
-    std::size_t compared = 0, wrong = 0;
+    std::size_t compared = 0, wrong = 0, differing = 0;
+    std::size_t still_wrong[std::size(kExcept)] = {};
     int worst = 0;
     std::uint32_t x0 = got.width_px, y0 = got.height_px, x1 = 0, y1 = 0;
     for (std::uint32_t y = 0; y < got.height_px; ++y) {
         for (std::uint32_t x = 0; x < got.width_px; ++x) {
-            if (excepted(name, (static_cast<float>(x) + 0.5f) / static_cast<float>(scale),
-                         (static_cast<float>(y) + 0.5f) / static_cast<float>(scale))) {
-                continue;
-            }
-            ++compared;
             int far = 0;
             const std::size_t at = (static_cast<std::size_t>(y) * got.width_px + x) * 4u;
             for (std::size_t c = 0; c < 4; ++c) far = std::max(far, std::abs(int(got.rgba[at + c]) - int(want.rgba[at + c])));
+            const float px = (static_cast<float>(x) + 0.5f) / static_cast<float>(scale);
+            const float py = (static_cast<float>(y) + 0.5f) / static_cast<float>(scale);
+            bool excepted = false;
+            for (std::size_t e = 0; e < std::size(kExcept); ++e) {
+                if (!of(kExcept[e], name) || !holds(kExcept[e], px, py)) continue;
+                excepted = true;
+                if (far > kTolerance) ++still_wrong[e];
+            }
+            if (excepted) continue;
+            ++compared;
+            if (far > 0) ++differing;
             worst = std::max(worst, far);
             if (far <= kTolerance) continue;
             ++wrong;
@@ -178,13 +184,18 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
             y1 = std::max(y1, y);
         }
     }
+    for (std::size_t e = 0; e < std::size(kExcept); ++e) {
+        check(!of(kExcept[e], name) || still_wrong[e] > 0,
+              what + ": this is v1.0.80's by now, so take it from the exceptions: " + kExcept[e].why);
+    }
     if (compared == 0) {
         std::cout << what << ": nothing of it is ported yet, and nothing is compared\n";
         ++not_yet;
         return;
     }
     std::cout << what << ": " << compared << " pixels compared, " << wrong << " further than " << kTolerance
-              << ", the furthest " << worst << '\n';
+              << ", the furthest " << worst << ", " << differing << " that differ at all\n";
+    check(differing * kDiffering <= compared, what + ": too much of it differs by a little: " + std::to_string(differing));
     if (wrong == 0) return;
     check(false, what + ": not v1.0.80's in " + std::to_string(wrong) + " pixels, in (" + std::to_string(x0) + ", " +
                      std::to_string(y0) + ") to (" + std::to_string(x1) + ", " + std::to_string(y1) + ")");
@@ -207,7 +218,7 @@ int main(int argc, char** argv) {
         for (const int scale : {1, 2}) compare(game, codecs, entry.path(), scale, argc > 2 ? argv[2] : "{}");
         ++compared;
     }
-    check(compared == 6, "the six references are there: " + std::to_string(compared));
+    check(compared == 7, "the seven references are there: " + std::to_string(compared));
     // `empty` and `help-sheet` at two scales: fewer once a piece ports one, never more.
     check(not_yet <= 4, "more pictures are compared than this: " + std::to_string(not_yet) + " are not");
     if (failures != 0) {

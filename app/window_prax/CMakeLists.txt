@@ -111,15 +111,16 @@ if(NEXUS_APP_TESTS)
             NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
         set(window_reference_run ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_reference_test)
         file(MAKE_DIRECTORY ${window_reference_run})
-        add_test(NAME app_window_prax_reference_fonts
+        add_test(NAME app_window_prax_reference_record
             COMMAND ${CMAKE_COMMAND} -DRECORD=${window_references}/RECORD.txt
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/reference_fonts_check.cmake)
-        set_tests_properties(app_window_prax_reference_fonts PROPERTIES LABELS "unit;check" TIMEOUT 30
-            FIXTURES_SETUP window_reference_fonts)
+                    -DPRAX_URL=${nexus_prax_url_${NEXUS_PRAX_PIN}}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/reference_record_check.cmake)
+        set_tests_properties(app_window_prax_reference_record PROPERTIES LABELS "unit;check" TIMEOUT 30
+            FIXTURES_SETUP window_reference_record)
         add_test(NAME app_window_prax_reference_test COMMAND app_window_prax_reference_test ${window_references}
                  WORKING_DIRECTORY ${window_reference_run})
         set_tests_properties(app_window_prax_reference_test PROPERTIES LABELS "unit;functional" TIMEOUT 60
-            FIXTURES_REQUIRED window_reference_fonts
+            FIXTURES_REQUIRED window_reference_record
             ENVIRONMENT "FONTCONFIG_FILE=${window_references}/fonts.conf;XDG_CACHE_HOME=${window_reference_run}/cache")
         # Its reversed witness: a header with a red pill is not v1.0.80's, and the comparison says so.
         file(MAKE_DIRECTORY ${window_reference_run}_witness)
@@ -127,7 +128,7 @@ if(NEXUS_APP_TESTS)
                  "{\"tab_style\":{\"selected_fill\":\"#ff0000\"}}"
                  WORKING_DIRECTORY ${window_reference_run}_witness)
         set_tests_properties(app_window_prax_reference_refuses PROPERTIES LABELS "unit;functional" TIMEOUT 60
-            FIXTURES_REQUIRED window_reference_fonts
+            FIXTURES_REQUIRED window_reference_record
             PASS_REGULAR_EXPRESSION "FAIL: one-reply at 1x: not v1.0.80's in"
             FAIL_REGULAR_EXPRESSION "Sanitizer;runtime error:"
             ENVIRONMENT "FONTCONFIG_FILE=${window_references}/fonts.conf;XDG_CACHE_HOME=${window_reference_run}_witness/cache")

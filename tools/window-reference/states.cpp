@@ -47,7 +47,7 @@ std::vector<EntryRef> talk() {
 
 // `frames`: how many v1.0.80 draws before it takes the picture (src/main.cpp screenshot), 60 a second from 1000 s on.
 void write(const std::string& dir, const std::string& name, std::vector<SessionRef> sessions,
-           const std::vector<std::string>& ais, int frames = 4) {
+           const std::vector<std::string>& ais, int frames = 4, std::size_t selected = 1) {
     Sessions state(std::move(sessions));
     std::vector<ServerAI> known;
     for (const auto& ai : ais) {
@@ -64,7 +64,7 @@ void write(const std::string& dir, const std::string& name, std::vector<SessionR
         json << (i == 0 ? "" : ", ") << "{\"id\": \"" << i + 1 << "\", \"kind\": \"ai\", \"ai\": \"" << ais[i]
              << "\", \"title\": \"" << ais[i] << "\"}";
     }
-    json << "], \"selected\": \"" << (ais.empty() ? "" : "1") << "\"}}\n";
+    json << "], \"selected\": \"" << (ais.empty() ? std::string() : std::to_string(selected)) << "\"}}\n";
 }
 
 }  // namespace
@@ -99,6 +99,9 @@ int main(int argc, char** argv) {
           {session(1, "ada", "the nightly build", talk()), session(2, "ada", "a second look", talk()),
            session(3, "ada", "release notes", talk(), Activity::Busy)},
           ais, 8);
+    // Another tab selected, and names of other widths: the rest of the header is where that puts it.
+    const std::vector<std::string> others{"ada", "margaret-the-second", "io"};
+    write(dir, "other-tab", {session(1, "ada", "", talk()), session(2, "margaret-the-second", "", talk())}, others, 4, 2);
     write(dir, "help-sheet", {session(1, "ada", "", talk())}, ais);
     return 0;
 }
