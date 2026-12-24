@@ -18,12 +18,14 @@ public:
     // to give.
     TerminalRunner(std::function<ShellLaunch()> launch, ScreenFactory screens);
     // Ends every shell (~TerminalShells) and the thread, and waits for that at most kStopWait: a thread held by the
-    // system (a directory on a network that does not answer) is left to end by itself, and its shells with it.
+    // system (a directory on a network that does not answer) is left behind, and its shells go with the process.
     ~TerminalRunner() override;
     TerminalRunner(const TerminalRunner&) = delete;
     TerminalRunner& operator=(const TerminalRunner&) = delete;
 
-    static constexpr std::chrono::milliseconds kStopWait{1500};
+    // Longer than the 200 ms the shells are given to go, and well inside the second core gives a whole upgrade's
+    // handover (core/supervisor/peer.cpp kHandoverWaitMs).
+    static constexpr std::chrono::milliseconds kStopWait{400};
 
     void post(TerminalEffect effect) override;
     bool pull(TerminalReport& out) override;

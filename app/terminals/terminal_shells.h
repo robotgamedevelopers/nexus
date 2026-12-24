@@ -16,8 +16,7 @@
 // One thread uses it, and no call waits (terminal_runner.h gives it a thread of its own, never the engine's loop):
 // output is read without blocking, at most kReadBudget bytes a terminal a serve; input the pseudoterminal cannot take
 // now waits in order, up to kPendingLimit bytes, past which it is dropped with a line in the log. The emulator's answers
-// to a program that asks without reading them are kept up to kAnswerLimit, and take none of the room for keys. POSIX
-// only.
+// to a program that asks without reading them are kept up to kAnswerLimit at a time, however many keys wait. POSIX only.
 #pragma once
 
 #include "terminal_book.h"

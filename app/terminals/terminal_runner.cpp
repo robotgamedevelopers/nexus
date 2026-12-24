@@ -1,5 +1,6 @@
 #include "terminal_runner.h"
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
@@ -8,6 +9,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -40,6 +42,17 @@ void drain(int fd) {
     }
 }
 
+// Keeps the module this code is in loaded for the process's life: a thread left behind (~TerminalRunner) may wake after
+// the application module was closed, and must find its code.
+void keep_this_module() {
+    static const bool kept = [] {
+        Dl_info self{};
+        return ::dladdr(reinterpret_cast<const void*>(&keep_this_module), &self) != 0 && self.dli_fname != nullptr &&
+            ::dlopen(self.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
+    }();
+    if (!kept) std::fprintf(stderr, "nexus engine: the terminals' module could not be kept loaded\n");
+}
+
 void close_pipe(int (&ends)[2]) {
     for (int& fd : ends) {
         if (fd >= 0) ::close(fd);
@@ -61,6 +74,7 @@ struct TerminalRunner::Shared {
     bool reported = false;
     bool stopping = false;
     bool ended = false;
+    bool left_behind = false;       // ~TerminalRunner gave up waiting
 
     ~Shared() {
         for (TerminalEffect& e : orders) wipe(e.input);
@@ -75,6 +89,7 @@ TerminalRunner::TerminalRunner(std::function<ShellLaunch()> launch, ScreenFactor
     s_->screens = std::move(screens);
     open_pipe(s_->wake);
     open_pipe(s_->ready);
+    keep_this_module();
     std::thread([s = s_] {
         run(s);
         const std::lock_guard<std::mutex> g(s->mu);
@@ -88,7 +103,8 @@ TerminalRunner::~TerminalRunner() {
     s_->stopping = true;
     ring(s_->wake[1]);
     if (!s_->gone.wait_for(lock, kStopWait, [this] { return s_->ended; })) {
-        std::fprintf(stderr, "nexus engine: the terminals' thread is held by the system; it ends by itself\n");
+        s_->left_behind = true;
+        std::fprintf(stderr, "nexus engine: the terminals' thread is held by the system; it is left behind\n");
     }
 }
 
@@ -113,7 +129,8 @@ bool TerminalRunner::pull(TerminalReport& out) {
 }
 
 void TerminalRunner::run(const std::shared_ptr<Shared>& s) {
-    TerminalShells shells(s->launch(), s->screens);
+    auto owned = std::make_unique<TerminalShells>(s->launch(), s->screens);
+    TerminalShells& shells = *owned;
     std::vector<pollfd> fds;
     std::deque<TerminalEffect> orders;
     for (;;) {
@@ -124,7 +141,12 @@ void TerminalRunner::run(const std::shared_ptr<Shared>& s) {
         drain(s->wake[0]);
         {
             const std::lock_guard<std::mutex> g(s->mu);
-            if (s->stopping) return;
+            if (s->stopping) {
+                // Left behind, the process is ending: what the shells would be reaped with may be gone. Their terminals
+                // close with the process, which hangs them up.
+                if (s->left_behind) (void)owned.release();
+                break;
+            }
             orders.swap(s->orders);
         }
         for (TerminalEffect& e : orders) shells.apply(std::move(e));

@@ -362,7 +362,7 @@ void test_stop() {
         CHECK(r.shows(id, "ready-42"));
         pid = pid_in(work + "/stop");
     }
-    CHECK(pid > 0 && ::kill(pid, 0) != 0);  // reaped before the runner is gone
+    CHECK(gone(pid));       // one that ignores the hang-up is killed, and reaped behind the runner
 }
 
 // A program that asks and asks, and never reads the answers: they are not kept without end, and keys still reach it.
@@ -371,9 +371,10 @@ void test_asks() {
     Rig r;
     const TerminalId id = r.open();
     r.window.input(id, "stty -echo raw; i=0; while [ $i -lt 60000 ]; do printf '\\033[6n\\033[c'; i=$((i+1)); done;"
-                       " sleep 0.3; stty sane; echo asked-$((6*7)); read x; echo got-$x-$((6*7))\r");
+                       " sleep 0.3; stty sane; echo asked-$((6*7)); read x; echo got-$((6*7))\r");
     CHECK(r.until([&] { const auto v = r.find(id); return v && text_of(*v).find("asked-42") != std::string::npos; }));
-    r.window.input(id, "\x15\r");
+    r.window.input(id, "\x15\r");      // ends the line the kept answers began
+    CHECK(r.shows(id, "got-42"));
     r.window.input(id, "echo still-$((6*7))\r");
     CHECK(r.shows(id, "still-42"));
 #endif
@@ -392,7 +393,7 @@ void test_held() {
         for (int i = 0; i < 5; ++i) r.step();
     }
     const auto took = Clock::now() - began;
-    CHECK(took >= TerminalRunner::kStopWait && took < std::chrono::seconds(8));
+    CHECK(took >= TerminalRunner::kStopWait && took < std::chrono::seconds(3));
     release = true;
     ::usleep(300 * 1000);       // the thread ends by itself before what it reads here goes
 }

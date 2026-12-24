@@ -495,7 +495,6 @@ void TerminalWindowLink::tick() {
             refusals_.push_back({o.action.kind, o.action.terminal, o.action.opener, kNotServed});
         }
         outbox_.clear();
-        next_ = 1;
         return;
     }
     if (state_ack_due_ != 0 || ack_due_) {
@@ -604,6 +603,15 @@ void TerminalWindowLink::welcome(std::uint32_t epoch, std::uint64_t applied, boo
         acked_ = 0;
         applied = 0;
         epoch_ = epoch;
+    }
+    if (served) {
+        // Those the server has not applied are its next ones: that is what they are numbered already, unless this
+        // window gave some up on a link that served it nothing.
+        std::uint64_t next = applied;
+        for (Out& o : outbox_) {
+            if (o.number > applied) o.number = ++next;
+        }
+        next_ = next + 1;
     }
     for (Out& o : outbox_) o.sent = o.number <= applied;
     served_ = served;
