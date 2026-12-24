@@ -2,7 +2,7 @@
 EXTENDS AppPrompt, AppPromptTraceData
 
 VARIABLES cursor, legal
-Start == cursor = 1 /\ legal /\ Init
+Start == cursor = 1 /\ legal = TRUE /\ Init
 Advance ==
     IF cursor = Len(Trace) THEN UNCHANGED <<cursor, legal, vars>>
     ELSE LET r == Trace[cursor+1] IN
