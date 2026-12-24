@@ -64,6 +64,13 @@ public:
     mutable int calls = 0;
     mutable SeatWallRequest last_req;
     mutable int next_preserve_fd_to_append = -1;
+    std::vector<std::string> siblings;
+    mutable int sibling_asks = 0;
+
+    std::vector<std::string> sibling_homes_of(std::string_view) const override {
+        ++sibling_asks;
+        return siblings;
+    }
 
     Status wrap_seat_argv(const SeatWallRequest& req,
                           std::vector<std::string>& argv,
@@ -1009,6 +1016,8 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
     auto backend = std::make_shared<FakeProcessBackend>();
     std::uint64_t now = 10000;
     FakeSeatWallBuilder wall_builder;
+    wall_builder.siblings = {"/srv/state/work/rowan"};
+    int lookups = 0;
     WalledRunnerConfig cfg;
     cfg.state_dir = (tmp.path / "state").string();
     cfg.pinned_helper_dir = bin_dir.string();
@@ -1016,6 +1025,7 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
     cfg.backend = backend;
     cfg.clock_ms = [&]() { return now; };
     cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        ++lookups;
         if (caller != "emma") return std::nullopt;
         WalledSeatConfig sc;
         sc.seat_name = "emma";
@@ -1080,8 +1090,16 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
         backend->preserve_fd_closed_during_run = false;
 #endif
         const int builds_before_start = wall_builder.calls;
+        // The start runs on a worker, which may read none of the engine's state: neither the seat nor the other AIs'
+        // directories is asked for again, and the plan is built from what submit read on the loop.
+        const int lookups_before_start = lookups;
+        const int sibling_asks_before_start = wall_builder.sibling_asks;
+        wall_builder.siblings = {"/changed/since"};
         CHECK_TRUE(coord.run_next_manual_work());  // b's work: plan, secrets and deadline taken now
         CHECK_TRUE(wall_builder.calls == builds_before_start + 1);
+        CHECK_TRUE(lookups == lookups_before_start);
+        CHECK_TRUE(wall_builder.sibling_asks == sibling_asks_before_start);
+        CHECK_TRUE(wall_builder.last_req.sibling_homes == std::vector<std::string>{"/srv/state/work/rowan"});
         CHECK_TRUE(fetches == 1);
         CHECK_TRUE(backend->last_deadline_ms == 52000);
         CHECK_TRUE(backend->last_injected_secret_Snapshot["GH_TOKEN"] == tok);
