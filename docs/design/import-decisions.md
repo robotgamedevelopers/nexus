@@ -79,6 +79,11 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
   login; the importer brings that store into the admin's seat of the vault, and nexus_secrets exec reads the vault
   only (row 1.7)."
 - **Recommendation: Import**, as proposed. One store, one wall, and a secret no AI can reach in a file.
+- **As carried** (`app/migration/importer_secrets.cpp`): v1 reads two seats of this store, the machine's own (for `exec`) and
+  `nexus-server` (for its own calls). Both go into the admin's seat, and into v2's `server` seat too, which is where v2's
+  server looks for what it uses itself: the fleet registry's password and the GitHub logins' tokens. The secret of an AI's
+  own mailbox, bot or account (`credentials.json`, `ais.<ai>.mail`, `discord`, `bsky`) goes into that AI's seat as well,
+  where v2's mail and Discord calls read it.
 
 ### 2. Each AI's vault
 
@@ -126,6 +131,9 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
 - **Drop:** the person signs in again on every account, for five providers.
 - **Recommendation: Import, at the switch, one account at a time.** Before the switch, an account v2 runs gets its own
   sign-in on v2.
+- **As carried:** only by an import that holds v1's store lock, and only such an import is released. Claude's go into the
+  `server` seat of the vault, never an AI's: `verified-claude.json` for an account with an email, `oauth-token` for one
+  without, as v1 reads them. A verified one with a renewal v1 did not finish is left out, and the receipt says so.
 
 ### 5. Vendor CLI homes (settings and the CLIs' own transcripts)
 
