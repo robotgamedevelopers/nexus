@@ -90,6 +90,8 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     facts_.set_source(c.sync, c.shell);
     facts_.set_home(c.home);
     edits_.set_target(c.shell);
+    edits_.set_terminals(c.terminals);
+    facts_.set_terminals(c.terminals);
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
     const auto* front = c.shell.tab_strip().active_tab();
@@ -102,7 +104,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     std::string state = window_state_json(WindowStateInput{
         c.shell, c.sync, width_, height_, c.calendar, c.notch, c.elsewhere,
         c.engine != nullptr ? c.engine->secrets() : nullptr, c.version,
-        c.engine != nullptr ? c.engine->shown_sending() : std::vector<std::string>{}});
+        c.engine != nullptr ? c.engine->shown_sending() : std::vector<std::string>{}, c.terminals});
     const std::string* const given = c.layer_json;
     if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
         c.script_error == script_error_ && event_error_ == drawn_event_error_ && state == state_) {
@@ -200,7 +202,7 @@ bool WindowHost::ask(const Context& c, const std::string& event, std::string& ac
 }
 
 void WindowHost::act(const Context& c, const std::string& actions) {
-    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, &edits_, c.open_url}, actions);
+    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, &edits_, c.open_url, c.terminals}, actions);
     for (const auto& why : result.refused) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
 }
 
@@ -307,6 +309,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     (void)c.shell.header_input(c.time_s, HeaderInput::Passing);
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
+    edits_.set_terminals(c.terminals);
+    facts_.set_terminals(c.terminals);
     if (input.kind == InputKind::resize) return false;
     // The text of a key that pressed a button goes nowhere, whatever that press opened, closed or gave the keyboard to.
     // So do its repeats (kept_key.h).

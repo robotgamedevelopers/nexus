@@ -5,8 +5,8 @@
 // Kept across launches in the window's own home, in the form of v1.0.80's tab-layout.json (src/tab_order.h SavedLayout):
 // {"version": 1, "selected": "", "tabs": [[key, group, detail], ...]}. A group is "" for a tab in its kind's own. A key is "ai:<name>", as v1's, or
 // "dashboard:<name>", where v1 had one dashboard, "sprint". `selected` is the key of the dashboard that shows, empty while
-// another tab does: an AI's is roster_selection.h's. `detail` stays empty. A terminal's tab is of this launch alone and is
-// not written.
+// another tab does: an AI's is roster_selection.h's. `detail` stays empty. A tab an AI opened for one session is of this
+// launch alone and is not written.
 #pragma once
 
 #include "app/starlark/json_lite.h"
@@ -29,9 +29,13 @@ namespace nexus::app::engine {
 inline std::string tab_key(const window::TabState& tab) {
     if (tab.group == window::TabGroup::Dashboard) return "dashboard:" + tab.title;
     if (tab.group == window::TabGroup::Ai && !tab.ai_opened_secondary) return "ai:" + tab.title;
+    // A terminal's tab has its number again at the next launch (window_terminals.h).
+    if (tab.group == window::TabGroup::Terminal) return "terminal:" + std::to_string(tab.tab_id);
     return "tab:" + std::to_string(tab.tab_id);
 }
-inline bool tab_key_lasts(std::string_view key) { return key.substr(0, 3) == "ai:" || key.substr(0, 10) == "dashboard:"; }
+inline bool tab_key_lasts(std::string_view key) { 
+    return key.substr(0, 3) == "ai:" || key.substr(0, 10) == "dashboard:" || key.substr(0, 9) == "terminal:";
+}
 
 // The person's arrangement: every open tab once, in order, with the group it was moved to, "" for its
 // own. False, with nothing changed, for a list that is

@@ -63,6 +63,7 @@ public:
         const OpenUrl* open_url = nullptr;         // what opens a link, null for none
         std::string version;                       // this nexus's own, as the window says it
         std::string home;                          // the window's own directory, empty for none
+        WindowTerminals* terminals = nullptr;      // null: no server
         const std::string* layer_json = nullptr;   // the settings layer, for a test; null: the one the sync holds
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do

@@ -58,6 +58,9 @@ set(PINNED_ALLOW_ENTRIES
     # run_unified_l6_side's own idle wait, between two steps with nothing to do: ::poll on the parent's connection (Windows: a slice of
     # sleep_for). It takes the place of the blocking recv_once there, and ends at once when a message comes.
     "app/engine/server_pace.cpp=2"
+    # message_before_shells: the server child's own idle wait (a ::poll on its connection and the shells' descriptor),
+    # in place of the blocking receive it had; bounded by the connection's own receive limit.
+    "app/engine/terminals_engine.cpp=1"
     # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
     "app/engine/macos_client_main.mm=4"
     # Event-loop wakeup multiplexer ::poll on non-blocking per-seat MCP listeners/streams (wait_for_io, <=5ms).

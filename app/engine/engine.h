@@ -27,6 +27,7 @@
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_overlay.h"
 #include "app/engine/window_door.h"
+#include "app/engine/window_terminals.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -40,6 +41,8 @@
 #include "app/sync/sync.h"
 #include "app/sync/window_claims.h"
 #include "app/sync/transcript_log.h"
+#include "app/terminals/terminal_link.h"
+#include "app/terminals/terminal_screen.h"
 #include "app/ui_kit/ui_reconciler.h"
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/vault.h"
@@ -184,6 +187,11 @@ struct EngineConfig {
     // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
     window_audio::UiAudioOpen window_sound_output;
     bool window_sound_thread = true;
+    // The server's terminals' emulator (app/terminals/terminal_screen.h), given by the application module's server side
+    // when the build has it (engine/engine_entry.cpp). Null: a terminal says this build has none.
+    terminals::ScreenFactory terminal_screens;
+    // A test's shells in place of real ones.
+    std::function<std::unique_ptr<terminals::TerminalHost>()> terminal_host_override;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -396,6 +404,10 @@ public:
     const std::string& state_dir() const noexcept { return cfg_.state_dir; }
     // One window's sync, 0 the start_sync_channel one's; null when it has gone.
     sync::ServerSync* window_sync(std::uint64_t window) noexcept;
+    // The server's terminals (engine/terminals_engine.cpp): reads and sends what is due on the link's own channel,
+    // never waiting; and a descriptor that is readable while a shell has something new (-1: none runs).
+    void tick_terminals();
+    [[nodiscard]] int terminals_ready_fd() const;
     std::size_t tick_bus();
     // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
     [[nodiscard]] bool drivers_at_work() const;
@@ -633,6 +645,9 @@ private:
     std::string window_name_key_;   // what names a window's commands where every window reads (ServerOptions::public_name)
     // A window whose id another says is ended: its link finds no sync at its next turn (window_door.cpp).
     sync::WindowClaims claims_{[this](std::uint64_t window) { detach_window(window); }};
+    void open_terminals(sync::ChannelTransport& transport);
+    std::unique_ptr<terminals::TerminalCentre> terminals_;
+    std::unique_ptr<terminals::TerminalServerLink> terminal_link_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
 
@@ -699,6 +714,8 @@ class WindowSounds;
 [[nodiscard]] std::string goal_set_text(const std::string& text);
 class TabOrder;
 class TextScale;
+class TabLayoutFile;
+class TerminalsFile;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -761,6 +778,8 @@ public:
     [[nodiscard]] sync::Status send_session_action(const char* command, std::uint64_t session_id,
                                                    const std::string& text = {});
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // This window's end of the server's terminals; null without a server.
+    terminals::TerminalWindowLink* window_terminals() noexcept { return terminal_link_.get(); }
     // Where the screen's camera housing lies over the window, logical px from its top left, y down; all 0 for none. For
     // each frame tick, before its frame is drawn (core's FrameTick, once it carries it).
     void set_window_notch(float left, float top, float right, float bottom);
@@ -903,10 +922,16 @@ private:
     std::string shown_secret_;      // the ask the dialog holds, empty for none
     sync::ChannelTransport* sync_transport_ = nullptr;   // the one win_sync_ borrows
     std::uint64_t sync_link_id_ = 0;                     // its connection when win_sync_ last spoke on it
+    std::unique_ptr<terminals::TerminalWindowLink> terminal_link_;
+    std::unique_ptr<WindowTerminals> terminal_tabs_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
     std::unique_ptr<TextScale> text_scale_;                // beside the selection
+    std::unique_ptr<TerminalsFile> terminals_file_;
+    bool terminals_handed_over_ = false;
+    void save_terminals();
+    void load_terminals(bool select);
     std::unique_ptr<TabLayoutFile> tab_layout_;            // beside the selection
     KeptDashboard kept_dashboard_;
     bool order_handed_tabs_ = false;                       // a strip an older window handed over is put in the server's order

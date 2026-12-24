@@ -32,13 +32,15 @@ load("scripts/views/window_transcript.star", transcript_event = "event", transcr
 load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
 load("scripts/views/window_zoom.star", "at_text_scale")
 
+load("scripts/views/window_terminal.star", "selected_terminal", close_terminal = "close", terminal_event = "event", terminal_view = "view")
+
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
 # What is not ported yet is still drawn by hand: this node shows it, in the room the ported parts leave.
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [cards_event, menus_event, tabs_event, reply_event, transcript_event, prompt_event, dashboard_event, rules_event]
+_EVENTS = [cards_event, menus_event, terminal_event, tabs_event, reply_event, transcript_event, prompt_event, dashboard_event, rules_event]
 
 def _theme(layer):
     theme = kit_theme(layer)
@@ -59,11 +61,13 @@ def _page(state, layer):
     if has_no_tab(state):
         return empty_view(state, layer)
     board = dashboard_view(state, layer)
-    if shows_page(state):
-        return board
+    # Every terminal keeps its node, and with it its place in its scrollback; the selected one's tab is the terminal alone.
+    kept = terminal_view(state, layer) + board
+    if shows_page(state) or selected_terminal(state) != None:
+        return kept
     if not _transcript_shows(state):
-        return [HAND_DRAWN] + board
-    return transcript_view(state, layer, prompt_bubbles(state, layer)) + prompt_view(state, layer) + board
+        return [HAND_DRAWN] + kept
+    return transcript_view(state, layer, prompt_bubbles(state, layer)) + prompt_view(state, layer) + kept
 
 def frame(state, layer = {}):
     """The kit theme and the tree of the whole window, at the person's text scale (window_zoom.star), and whether a PC
@@ -89,6 +93,8 @@ def event(state, event, layer = {}):
         if of_part == transcript_event and not _transcript_shows(state):
             continue
         actions = of_part(state, event, layer)
+        if actions == [{"do": "close_tab"}]:
+            return close_terminal(state, layer)
         if actions:
             return actions
     return []
@@ -136,6 +142,37 @@ def test_a_conversation_stands_over_the_prompt():
         fail("a menu drawn by hand has the page to itself")
     if "transcript" not in [n["key"] for n in frame(dict(state, menu = {"open": "session"}))["view"]["children"]]:
         fail("the session menu lies over the conversation")
+
+def test_a_terminal_takes_the_page():
+    state = dict(_TEST_STATE)
+    state["tabs"] = {"tabs": _TEST_STATE["tabs"]["tabs"] + [{"id": "9", "kind": "terminal", "title": ""}], "selected": "9"}
+    if [n["key"] for n in frame(state)["view"]["children"]] != ["header", "terminal_9"]:
+        fail("a terminal's tab has no page and no prompt")
+    state["tabs"]["selected"] = "1"
+    nodes = frame(state)["view"]["children"]
+    if [n["key"] for n in nodes] != ["header", "terminal_9", "page"] or nodes[1]["shown"]:
+        fail("a terminal that does not show keeps its node")
+    # The keys are v1's, and a layer's: Command is Alt where there is no Command key (window_config.star normal_chord).
+    mac = dict(state, window = dict(state["window"], platform = "macos"))
+    on = dict(mac, tabs = dict(mac["tabs"], selected = "9"))
+    for of, chord, repeat, layer, want in [
+        (mac, "Command+T", False, {}, [{"do": "open_terminal"}]), (mac, "Command+T", True, {}, [{"do": "none"}]),
+        (mac, "Command+Shift+T", False, {}, [{"do": "reopen_terminal"}]), (on, "Command+Shift+T", True, {}, [{"do": "none"}]),
+        (on, "Command+W", True, {}, [{"do": "none"}]), (mac, "Command+W", False, {}, []),
+        (on, "Command+J", False, {"window_keys": {"Command+J": "open_terminal"}}, [{"do": "open_terminal"}]),
+    ]:
+        if event(of, {"kind": "key", "chord": chord, "repeat": repeat}, layer) != want:
+            fail(chord + ": " + str(event(of, {"kind": "key", "chord": chord, "repeat": repeat}, layer)))
+    if event(on, {"kind": "key", "chord": "Command+W", "repeat": False})[-1]["do"] != "close_terminal":
+        fail("Command-W closes the terminal in front")
+
+def test_a_dialog_keeps_the_terminals():
+    state = dict(_TEST_STATE)
+    state["tabs"] = {"tabs": [{"id": "9", "kind": "terminal", "title": ""}], "selected": "9"}
+    state["modal"] = {"open": "secret", "covers": True}
+    nodes = frame(state)["view"]["children"]
+    if [(n["key"], n.get("shown")) for n in nodes] != [("terminal_9", False), ("page", None)]:
+        fail("a dialog over the window leaves each terminal its place, unshown")
 
 def test_a_locked_window_names_nothing():
     locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}

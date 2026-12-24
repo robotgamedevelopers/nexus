@@ -17,6 +17,7 @@
 #include "tab_strip.h"
 #include "transcript.h"
 #include "text_field.h"
+#include "terminal.h"
 
 namespace nexus::app::window_prax {
 
@@ -44,6 +45,7 @@ constexpr Kind kKinds[] = {
     {"text_field", make_text_field},
     {"drop_menu", make_drop_menu},
     {"html_page", make_html_page},
+    {"terminal", make_terminal},
     {"legacy", make_legacy},
     {"prompt", make_prompt},
     {"stamp", make_stamp},

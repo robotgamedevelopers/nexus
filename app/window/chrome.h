@@ -204,6 +204,8 @@ public:
     [[nodiscard]] Status select_tab(std::uint64_t tab_id);
     [[nodiscard]] Status close_tab(std::uint64_t tab_id);
     [[nodiscard]] Status undo_close_tab(std::uint64_t* out_restored_id = nullptr);
+    // The tab is not brought back by undo_close_tab: whoever closed it has an undo of its own.
+    void forget_closed_tab(std::uint64_t tab_id);
     [[nodiscard]] Status move_tab(std::uint64_t tab_id, std::size_t to_index);
     [[nodiscard]] Status set_tab_activity(std::uint64_t tab_id, std::uint32_t working_agents, std::uint32_t unread_count);
     [[nodiscard]] Status set_tab_draft(std::uint64_t tab_id, std::string draft_text, float scroll_y,

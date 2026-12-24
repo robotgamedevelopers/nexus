@@ -430,6 +430,9 @@ int main(int argc, char** argv) {
         receive(session, core_end, ready) &&
         expect(ready.kind == ci::MessageKind::channel && ready.channel.name == "app.pair.sync.state" &&
                !ready.channel.payload.empty(), "receive the window sync hello") &&
+        receive(session, core_end, ready) &&
+        expect(ready.kind == ci::MessageKind::channel && ready.channel.name == "app.pair.sync.term" &&
+               !ready.channel.payload.empty(), "and the hello of its end of the server's terminals") &&
         present_tick(session, core_end, presenter, reference, 1, 320, 200, 1.0f) &&
         present_tick(session, core_end, presenter, reference, 2, 640, 400, 2.0f) &&
         present_tick(session, core_end, presenter, reference, 3, 640, 400, 1.0f) &&

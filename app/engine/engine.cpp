@@ -15,6 +15,7 @@
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_layout.h"
 #include "app/sync/ai_info.h"
+#include "app/engine/terminals_file.h"
 #include "app/engine/tab_order.h"
 #include "app/sync/session_action.h"
 #include "app/engine/secret_service.h"
@@ -3210,6 +3211,7 @@ void UnifiedServerEngine::close() {
     while (!windows_.empty()) detach_window(windows_.begin()->first);
     stop_sync_channel();
     secrets_.reset();
+    terminals_.reset();     // ends every shell
     broker_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
@@ -3977,12 +3979,14 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
     if (secrets_ && whole_window) secrets_->attach(0, transport);
+    open_terminals(transport);
     return Status{};
 }
 
 void UnifiedServerEngine::stop_sync_channel() {
     claims_.forget(sync::WindowClaims::kOwnWindow);
     if (secrets_) secrets_->detach(0);
+    terminal_link_.reset();
     if (server_sync_) {
         if (active_sync_conn_id_ != 0) {
             server_sync_->unbind_connection(active_sync_conn_id_);
@@ -4138,6 +4142,7 @@ void UnifiedServerEngine::pump_sync() {
     if (server_sync_) {
         (void)server_sync_->tick();
     }
+    tick_terminals();
     if (bus_) {
         (void)tick_bus();
     }
@@ -4617,7 +4622,7 @@ bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms, core::pl
     const bool has_async = has_active_async_work();
     if (has_open_seat_endpoints()) {
         // One wait over every source the loop serves, never one source after another: the seat endpoints' sockets,
-        // the loop's own L6 connection, the windows on other machines, and the async coordinator's wakeup handle while
+        // the loop's own L6 connection, the windows on other machines, the shells, and the async coordinator's wakeup handle while
         // jobs run.
         std::vector<int> loop_fds;
         for (const auto window : windows) loop_fds.push_back(static_cast<int>(window));
@@ -5932,7 +5937,29 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     shell_.sounds().set_sink([this](const char* event) { sounds_->raise(event); });
 }
 
-UnifiedWindowEngine::~UnifiedWindowEngine() = default;
+UnifiedWindowEngine::~UnifiedWindowEngine() {
+    if (!terminals_handed_over_) save_terminals();      // else it is the next engine's, which may have written it since
+}
+
+// The terminals as they are now, at once.
+void UnifiedWindowEngine::save_terminals() {
+    if (!terminal_tabs_ || !terminals_file_) return;
+    const auto kept = terminal_tabs_->kept(shell_);
+    if (!kept) return;
+    if (const auto status = terminals_file_->flush(*kept); !status.ok()) {
+        std::fprintf(stderr, "nexus window: could not save the terminals: %s\n", status.what.c_str());
+    }
+}
+
+// What a launch, or an engine before this one, left of them. `select`: the one that was selected is again.
+void UnifiedWindowEngine::load_terminals(bool select) {
+    if (!terminal_tabs_ || !terminals_file_) return;
+    std::vector<WindowTerminals::Kept> kept;
+    if (const auto status = terminals_file_->load(kept); !status.ok()) {
+        std::fprintf(stderr, "nexus window: the terminals of the last launch: %s\n", status.what.c_str());
+    }
+    terminal_tabs_->restore(std::move(kept), select);
+}
 
 // The selected conversation, for /quiet and /loud (v1.0.80 src/frame_host.cpp soundScope): the session's id, its AI and
 // its account; empty when no AI session is selected.
@@ -5961,6 +5988,7 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     if (!cfg_.roster_selection_path.empty()) {
         context.home = std::filesystem::path(cfg_.roster_selection_path).parent_path().string();
     }
+    context.terminals = terminal_tabs_.get();
     context.script_error = starlark_last_error();
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
@@ -6020,6 +6048,8 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         wopts.history_on_request = true;
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
+        terminal_link_ = std::make_unique<terminals::TerminalWindowLink>(*sync_transport);
+        terminal_tabs_ = std::make_unique<WindowTerminals>(*terminal_link_);
     }
 
     // The client's home, where the window keeps what is this installation's alone: beside its other files.
@@ -6050,6 +6080,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         if (const auto st = pending->send_hello(); !st.is_ok()) {
             return Status{Code::os, 0, "WindowSync::send_hello failed: " + st.message};
         }
+        terminal_link_->tick();     // its own hello, with the sync's
     }
 
     // No tab yet: the dashboards and the AIs are the server's, and come with its state (v1.0.80: src/main.cpp).
@@ -6069,6 +6100,16 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         kept_dashboard_.read(std::move(kept));
         if (const auto& status = layout_read; !status.ok()) {
             std::fprintf(stderr, "nexus window: the groups of the tabs: %s\n", status.what.c_str());
+        }
+        if (terminal_tabs_) {
+            terminals_file_ = std::make_unique<TerminalsFile>((home / "terminals.json").string());
+            load_terminals(true);
+            for (const auto& place : shell_.tab_places()) {
+                std::uint64_t tab = 0;
+                if (place.key.compare(0, 9, "terminal:") != 0) continue;
+                (void)std::from_chars(place.key.data() + 9, place.key.data() + place.key.size(), tab);
+                terminal_tabs_->number_past(tab);
+            }
         }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
@@ -6350,6 +6391,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         if (restore_roster_selection_) {
             shell_.sounds().set_held(true);     // the selection the window kept, not a press
             roster_selection_->restore(shell_);
+            if (terminal_tabs_) terminal_tabs_->show_restored(shell_, 0.0);
             shell_.sounds().set_held(false);
         }
         restore_roster_selection_ = false;
@@ -6628,7 +6670,19 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
 }
 
 sync::Status UnifiedWindowEngine::tick_window_sync() {
+    if (terminal_link_) terminal_link_->tick();
     if (!win_sync_ || awaiting_window_handover_) return sync::Status::ok();
+    if (terminal_tabs_) {
+        const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_) : AnimationClock::Clock::now();
+        const double now_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+        terminals_handed_over_ = false;
+        terminal_tabs_->follow(shell_, now_s);
+        if (const auto kept = terminal_tabs_->kept(shell_); terminals_file_ && kept) {
+            if (const auto status = terminals_file_->save(*kept, now_s); !status.ok()) {
+                std::fprintf(stderr, "nexus window: could not save the terminals: %s\n", status.what.c_str());
+            }
+        }
+    }
     if (composer_checkpoint_) {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
     }
@@ -6908,6 +6962,8 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
 
 Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     checkpoint_roster_selection();
+    save_terminals();
+    terminals_handed_over_ = true;      // until this engine goes on after all
     apply_draft_submission_results();
     if (const auto status = flush_composer_checkpoint(); !status.ok()) return status;
     sounds_->settle();      // the next window reads what /quiet was last told
@@ -6994,6 +7050,7 @@ Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& da
         sent_prompts_.clear();
     }
     shell_.restore_handover_state(std::move(shell_state));
+    load_terminals(false);      // as the engine before left them, after this one opened
     roster_revision_.reset();
     dashboards_version_.reset();   // an older window's strip may hold a tab this one has none for
     kept_dashboard_.handed_over(shell_.tab_strip());
@@ -7035,7 +7092,8 @@ public:
 
     static bool handles(const core::interface::Channel& ch) {
         return ch.name == wire_name(sync::kChannelState) || ch.name == wire_name(sync::kChannelCmd) ||
-               ch.name == wire_name(sync::kChannelBlob) || ch.name == wire_name(signin::kPrivateChannel);
+               ch.name == wire_name(sync::kChannelBlob) || ch.name == wire_name(signin::kPrivateChannel) ||
+               ch.name == wire_name(terminals::kChannelTerminals);
     }
 
     Status accept(const core::interface::Channel& ch) {
@@ -7117,6 +7175,7 @@ private:
         if (name == "app.pair.sync.cmd") return 257;
         if (name == "app.pair.sync.blob") return 258;
         if (name == "app.pair.sync.private") return 259;
+        if (name == "app.pair.sync.term") return 259;
         return 0;
     }
 
@@ -7179,6 +7238,7 @@ public:
     Status push_drivers() {
         if (!eng_.server_sync()) return Status{};
         (void)eng_.tick_bus();
+        eng_.tick_terminals();
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         door_.pump();
         const Status synced = l6_sync_status(eng_.server_sync()->tick());
@@ -7212,6 +7272,7 @@ public:
             const Status synced = l6_sync_status(eng_.server_sync()->tick());
             if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
             if (!synced.ok()) return synced;
+            eng_.tick_terminals();
             return push_drivers();
         }
         if (ch.op == core::interface::ChannelOp::open) {
@@ -7633,6 +7694,12 @@ int run_unified_l6_side(
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
+        // What the waits below look at beside the parent and the seats: the windows on other machines, and the shells.
+        const auto others = [&] {
+            auto fds = handler.door().sockets();
+            if (const int shells = server_eng.terminals_ready_fd(); shells >= 0) fds.push_back(shells);
+            return fds;
+        };
         while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
@@ -7651,13 +7718,14 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
+            if (!got_msg) server_eng.tick_terminals();
             if (!got_msg &&
                 (server_eng.has_active_async_work() || server_eng.has_open_seat_endpoints()) &&
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
                 const int slice_ms = server_eng.has_active_async_work()
                                          ? 2 : handler.door().wait_ms(server_wait_ms(server_eng.drivers_at_work()));
-                if (server_eng.wait_for_seat_or_async_wakeup(slice_ms, borrowed.handle.get(), handler.door().sockets())) {
+                if (server_eng.wait_for_seat_or_async_wakeup(slice_ms, borrowed.handle.get(), others())) {
                     if (Status wfs = handler.flush_deferred_replies(); !wfs.ok()) {
                         if (wfs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                         write_opt_error(options, wfs.what);
@@ -7674,7 +7742,7 @@ int run_unified_l6_side(
                 if (!server_eng.has_active_async_work() && !server_eng.has_open_seat_endpoints() &&
                     !handler.has_deferred_replies()) {
                     wait_for_message(borrowed.handle, handler.door().wait_ms(server_wait_ms(server_eng.drivers_at_work())),
-                                     handler.door().sockets());
+                                     others());
                 }
             } else if (!got_msg) {
                 wait_for_message(borrowed.handle, kDriversQuietWaitMs);

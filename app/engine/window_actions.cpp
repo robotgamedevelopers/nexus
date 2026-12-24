@@ -8,6 +8,7 @@
 #include "app/engine/tab_layout.h"
 #include "app/engine/text_scale.h"
 #include "app/engine/url_opener.h"
+#include "app/engine/window_terminals.h"
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -169,6 +170,38 @@ bool select_session(const WindowActionContext& c, const jl::JsonValue& action, s
 // {"do": "archive_lit", "id"}: the archive this key asks for is of that session, lit in the menu, not of the one shown.
 bool archive_lit(const WindowActionContext& c, const jl::JsonValue& action, std::string&) {
     c.shell.archive_lit_session(id_field(action, "id"));
+    return true;
+}
+
+// {"do": "open_terminal", "directory"}: a new terminal on the server, in a tab of its own; without a directory its shell
+// starts in the home directory.
+bool open_terminal(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* directory = text_field(action, "directory");
+    if (c.terminals == nullptr || !c.terminals->open(c.shell, directory != nullptr ? *directory : std::string(), c.now_s)) {
+        why = "this window has no server to run one";
+        return false;
+    }
+    return true;
+}
+
+// {"do": "close_terminal", "id", "keep_seconds", "keep_most"}: the tab goes, and its shell, kept that long for
+// reopen_terminal with at most that many kept; without them it ends at once.
+bool close_terminal(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto count = [&](const char* name) {
+        const auto value = number_field(action, name);
+        return value ? static_cast<std::uint32_t>(std::clamp<std::int64_t>(*value, 0, UINT32_MAX)) : 0u;
+    };
+    if (c.terminals == nullptr ||
+        !c.terminals->close(c.shell, id_field(action, "id"), count("keep_seconds"), count("keep_most"), c.now_s)) {
+        why = "there is no such terminal's tab";
+        return false;
+    }
+    return true;
+}
+
+// {"do": "reopen_terminal"}: the newest closed terminal whose shell is still kept; nothing when none is.
+bool reopen_terminal(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    if (c.terminals != nullptr) c.terminals->reopen();
     return true;
 }
 
@@ -413,6 +446,9 @@ constexpr Action kActions[] = {
     {"clear_draft", clear_draft},
     {"prompt_notice", prompt_notice},
     {"prompt_cut", prompt_cut},
+    {"open_terminal", open_terminal},
+    {"close_terminal", close_terminal},
+    {"reopen_terminal", reopen_terminal},
 };
 
 const Action* find_action(std::string_view name) {

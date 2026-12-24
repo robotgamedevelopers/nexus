@@ -4,7 +4,7 @@
 (* group (app/engine/tab_layout.h arrange_tabs and TabLayoutFile; v1.0.80's *)
 (* src/tab_order.h TabLayout). Tabs come and go; the person arranges the   *)
 (* open ones; the disk takes a write or refuses it; the window ends and    *)
-(* starts again. A terminal's tab (Passing) is of one launch alone.        *)
+(* starts again. A tab an AI opened (Passing) is of one launch alone.      *)
 (*                                                                         *)
 (* open    the open tabs            places  [tab, group] in order, "" for   *)
 (*                                          a tab in its kind's own group  *)

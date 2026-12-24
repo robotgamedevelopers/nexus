@@ -20,6 +20,8 @@
 
 namespace nexus::app::engine {
 
+class WindowTerminals;   // app/engine/window_terminals.h
+
 // The person's calendar now, in their own time zone (v1.0.80: src/window_clock.h WindowCalendar).
 struct WindowCalendar {
     int weekday = 0;   // from Sunday, 0
@@ -54,6 +56,7 @@ struct WindowStateInput {
     const WindowSecrets* secrets = nullptr;   // null: no server, or a test without one
     std::string version{};                      // this nexus's own
     std::vector<std::string> sending = {};    // the shown session's messages on their way, oldest first
+    const WindowTerminals* terminals = nullptr;   // null: no server
 };
 
 // Each returns one JSON object.
@@ -85,7 +88,7 @@ std::string modal(const WindowStateInput& in);      // {"open": "" | "help" | "s
 std::string secrets(const WindowStateInput& in);    // what the server asks for and the sign-ins (window_secrets.h facts_json)
 std::string find(const WindowStateInput& in);       // {"open"}, and while it is: "query", "focus", "current", "total", "capped", "loading"
 std::string transcript(const WindowStateInput& in); // {"serial", "session", "what", "selected"}: the last thing asked of it
-std::string terminal(const WindowStateInput& in);   // {}
+std::string terminal(const WindowStateInput& in);   // {"served", "tabs": {id: {"problem", "ended"}}}
 }  // namespace window_sections
 
 // Every section, as {"<name>": <section>, ...}.

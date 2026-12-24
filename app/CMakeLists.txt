@@ -276,6 +276,12 @@ if(NEXUS_UNIFIED_ENGINE)
     else()
         message(STATUS "nexus: the Prax window layer (app/window_prax) is off (NEXUS_PRAX_WINDOW=OFF)")
     endif()
+    # Loads nexus's own modules from checked bytes (engine/private_module.h): the window's and the terminals' emulator.
+    add_library(nexus_app_private_module STATIC engine/private_module.h engine/private_module.cpp)
+    target_include_directories(nexus_app_private_module PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_link_libraries(nexus_app_private_module PUBLIC ${CMAKE_DL_LIBS})
+    target_compile_options(nexus_app_private_module PRIVATE ${app_warnings})
+    add_subdirectory(terminals)
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
     add_subdirectory(application)
@@ -353,6 +359,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_element_facts.h
         engine/window_facts_reader.h
         engine/window_facts_reader.cpp
+        engine/terminals_file.h
+        engine/window_terminals.h
+        engine/window_terminals.cpp
         engine/window_host.h
         engine/window_host.cpp
         engine/window_edit_keys.h
@@ -397,6 +406,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/overlay_channel.h
         engine/window_overlay.h
         engine/window_overlay.cpp
+        engine/terminals_engine.cpp
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -452,6 +462,8 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_drivers
         nexus_app_bus
         nexus_app_sync
+        nexus_app_terminals
+        nexus_app_private_module
         nexus_app_window
         nexus_app_window_audio
         nexus_app_starlark
@@ -505,6 +517,11 @@ if(NEXUS_UNIFIED_ENGINE)
         NEXUS_APP_VERSION_STR="${nexus_v2_app_version}")
     target_link_libraries(application PRIVATE nexus_app_engine)
     target_compile_options(application PRIVATE ${app_warnings})
+    if(TARGET nexus_app_terminal_screens)
+        # The server role's terminals' emulator, inside this module (terminals/vterm/vterm_module.h).
+        target_link_libraries(application PRIVATE nexus_app_terminal_screens)
+        target_compile_definitions(application PRIVATE NEXUS_TERMINAL_MODULE=1)
+    endif()
     # The window role draws with the Prax window (row 4.3) from a module of its own, application_window, which only the
     # window role's entry loads (engine/engine_entry.cpp, app/engine/window_module.h): the application module itself,
     # which the server role loads too, holds no Prax and needs none of Prax's libraries. The window module's SHA-256 is
@@ -557,7 +574,7 @@ if(NEXUS_UNIFIED_ENGINE)
             target_sources(app_window_module_load_test PRIVATE "${window_module_sha_header}")
             target_include_directories(app_window_module_load_test PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core "${window_module_sha_dir}")
-            target_link_libraries(app_window_module_load_test PRIVATE nexus_core_crypto nexus_core_platform ${CMAKE_DL_LIBS})
+            target_link_libraries(app_window_module_load_test PRIVATE nexus_app_private_module nexus_core_crypto nexus_core_platform ${CMAKE_DL_LIBS})
             target_compile_options(app_window_module_load_test PRIVATE ${app_warnings})
             target_compile_definitions(app_window_module_load_test PRIVATE
                 NEXUS_WINDOW_MODULE_PATH="$<TARGET_FILE:application_window>")
@@ -884,6 +901,13 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_window_host_test COMMAND app_engine_window_host_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
         set_tests_properties(app_engine_window_host_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        add_executable(app_engine_window_terminals_test engine/window_terminals_test.cpp)
+        target_link_libraries(app_engine_window_terminals_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_terminals_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_terminals_test)
+        add_test(NAME app_engine_window_terminals_test COMMAND app_engine_window_terminals_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_terminals_test)
+        set_tests_properties(app_engine_window_terminals_test PROPERTIES LABELS "unit" TIMEOUT 30)
 
         # The actions of the transcript's moving part: its requests, the find bar, a copy, a quote into the draft.
         add_executable(app_engine_window_transcript_actions_test engine/window_transcript_actions_test.cpp)
@@ -975,7 +999,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention dashboards window_keys
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention dashboards window_keys terminals
                 session_name reply_image attachment transcript
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog secrets multiline_composer transcript_scroll client_lock
@@ -1062,6 +1086,13 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_surface_prax_test PRIVATE NEXUS_TEST_PRAX_WINDOW=1)
             add_test(NAME app_engine_surface_prax_test COMMAND app_engine_surface_prax_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_surface_prax_test PROPERTIES LABELS "functional" TIMEOUT 60)
+            add_executable(app_engine_desktop_prax_terminal_test tests/engine_desktop_prax_terminal_test.cpp)
+            target_link_libraries(app_engine_desktop_prax_terminal_test PRIVATE nexus_app_engine nexus_app_window_prax
+                                  nexus_app_terminal_screens)
+            target_compile_options(app_engine_desktop_prax_terminal_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_desktop_prax_terminal_test COMMAND app_engine_desktop_prax_terminal_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_prax_terminal_test PROPERTIES LABELS "e2e;functional" TIMEOUT 90)
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state

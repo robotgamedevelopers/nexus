@@ -5,6 +5,7 @@
 #pragma once
 
 #include "app/engine/window_element_facts.h"
+#include "app/engine/window_terminals.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
 #include "app/sync/transcript_log.h"
@@ -39,6 +40,8 @@ public:
     bool draft_image(std::uint64_t session_id, std::size_t index, const BytesFn& read) const override;
     const window::SentPicture* sent_picture(std::uint64_t session_id, std::string_view line) const override;
     std::string_view sent_message(std::uint64_t session_id, const std::string& text) const override;
+    std::shared_ptr<const terminals::TerminalView> terminal(std::uint64_t tab) const override;
+    void set_terminals(const WindowTerminals* terminals) { terminals_ = terminals; }
 
 private:
     struct Decoded {
@@ -54,6 +57,7 @@ private:
     const sync::WindowSync* sync_ = nullptr;            // null while locked
     window::WindowShell* shell_ = nullptr;              // null while locked
     std::string home_;
+    const WindowTerminals* terminals_ = nullptr;        // null: no server; not read while locked
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
 };
 
@@ -64,6 +68,7 @@ public:
         shell_ = &shell;
         if (!shell.client_lock().draws_content()) clips_.clear();
     }
+    void set_terminals(WindowTerminals* terminals) { terminals_ = terminals; }
 
     bool set_draft(std::uint64_t session_id, const WindowDraft& draft) override;
     bool set_secret(std::string_view text) override;
@@ -74,10 +79,13 @@ public:
     // What an element handed over under `id`, or null; and letting all of it go.
     const WindowClip* clip(const std::string& id) const;
     void forget_clips() { clips_.clear(); }
+    bool terminal_input(std::uint64_t tab, std::string_view bytes) override;
+    bool terminal_resize(std::uint64_t tab, std::uint32_t columns, std::uint32_t rows) override;
 
 private:
     window::WindowShell* shell_ = nullptr;
     std::map<std::string, WindowClip> clips_;
+    WindowTerminals* terminals_ = nullptr;
 };
 
 }  // namespace nexus::app::engine

@@ -69,6 +69,7 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/help_plan.h elements/help_plan.cpp
     elements/help_sheet.h elements/help_sheet.cpp
     elements/html_page.h elements/html_page.cpp
+    elements/terminal.h elements/terminal.cpp
     elements/legacy.h elements/legacy.cpp
     elements/scanner.h elements/scanner.cpp
     elements/goal.h elements/goal.cpp
@@ -102,6 +103,7 @@ target_link_libraries(nexus_app_window_prax PUBLIC nexus_app_window_motion)
 set(window_prax_page_libraries prax::html prax::html_quickjs prax::svg_quickjs prax::url_quickjs prax::fetch
     prax::fetch_select prax::http prax::http_select prax::tls prax::tls_select prax::net prax::net_select prax::url)
 target_link_libraries(nexus_app_window_prax PRIVATE
+    nexus_app_terminal_view prax::studio_terminal prax::process prax::vterm
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::texture prax::image prax::image_select
     prax::compress prax::compress_select prax::svg prax::markdown prax::unicode prax::color prax::core_cpp
