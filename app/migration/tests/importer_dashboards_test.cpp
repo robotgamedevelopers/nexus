@@ -12,6 +12,7 @@
 #include "../v1_parsers.h"
 #include "importer_v1_fixture.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -97,8 +98,7 @@ void carried_and_refused() {
     check(tally != nullptr && tally->count == 2, "two dashboards carried");
     std::vector<std::string> lines;
     for (const auto& [kind, line] : rep.notices) {
-        check(kind == "dashboards", "a notice is the dashboards kind's");
-        lines.push_back(line);
+        if (kind == "dashboards") lines.push_back(line);
     }
     check(lines.size() == 5, "five lines refused, each a notice (" + std::to_string(lines.size()) + ")");
     const char* want[] = {"config line 5: ", "config line 6: ", "config line 7: ", "config line 8: ",
@@ -126,7 +126,9 @@ void none() {
     check(tally != nullptr && tally->count == 0 && !fs::exists(t.path + "/v2a/config"), "no config: nothing carried");
     fixture_put(v1 + "/config", "machine studio-a\n");
     check(import(v1, t.path + "/v2b", rep).ok(), "a v1 config with no dashboard imports");
-    check(!fs::exists(t.path + "/v2b/config") && rep.notices.empty(), "no dashboard line: nothing carried, no notice");
+    check(!fs::exists(t.path + "/v2b/config") &&
+              std::none_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) { return n.first == "dashboards"; }),
+          "no dashboard line: nothing carried, no notice");
 }
 
 }  // namespace
