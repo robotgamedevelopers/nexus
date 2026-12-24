@@ -25,6 +25,21 @@ struct ToolField {
     bool changes = true;  // false: the handler is another row's and answers alike; only that the field is known is checked
 };
 
+// The fields v1's schema has and this one lacks, or has with another type: "slots minutes ".
+inline std::string fields_missing(const broker::JsonValue& schema, const broker::JsonValue& v1) {
+    std::string missing;
+    const broker::JsonValue* want = v1.find("properties");
+    const broker::JsonValue* have = schema.find("properties");
+    if (want == nullptr) return missing;
+    for (const auto& field : want->object_val) {
+        std::string type, ours;
+        (void)field.second.get_string("type", type);
+        const broker::JsonValue* mine = have != nullptr ? have->find(field.first) : nullptr;
+        if (mine == nullptr || !mine->get_string("type", ours) || ours != type) missing += field.first + " ";
+    }
+    return missing;
+}
+
 inline std::string with_field(const char* call, const std::string& field, const char* value) {
     const std::string base(call);
     return base.substr(0, base.size() - 1) + (base == "{}" ? "" : ",") + "\"" + field + "\":" + value + "}";

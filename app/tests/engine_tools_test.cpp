@@ -335,7 +335,8 @@ void test_every_field_v1_had_reaches_its_handler() {
             // nexus_ssh's vaultJob, secret and login come with their handler (row 5.4).
             const bool same = broker::dump_json(*tool.find("inputSchema")) == broker::dump_json(*old->find("inputSchema"));
             if (!same && name != "nexus_ssh") {
-                std::fprintf(stderr, "%s has another schema than v1's\n", name.c_str());
+                std::fprintf(stderr, "%s has another schema than v1's; missing: %s\n", name.c_str(),
+                             nexus::app::test::fields_missing(*tool.find("inputSchema"), *old->find("inputSchema")).c_str());
                 CHECK(false);
             }
         }
@@ -350,6 +351,18 @@ void test_every_field_v1_had_reaches_its_handler() {
             CHECK(false);
         }
     }
+    // What the check says of the one schema all helper tools shared before (action, args, timeoutSeconds): the fields an
+    // AI was kept from, Stella's six among them.
+    broker::JsonValue shared;
+    CHECK(broker::parse_json(R"({"properties":{"action":{"type":"string"},"args":{"type":"array"},"timeoutSeconds":{"type":"integer"}}})",
+                             shared, why));
+    const auto lacks = [&](const char* tool, std::initializer_list<const char*> fields) {
+        const std::string missing = " " + nexus::app::test::fields_missing(shared, *had.find(tool)->find("inputSchema"));
+        for (const char* f : fields) CHECK(has(missing, std::string(" ") + f + " "));
+    };
+    lacks("nexus_reserve", {"slots", "minutes", "lease", "argv"});
+    lacks("nexus_cairn", {"entry", "text", "limit", "query"});
+    lacks("nexus_sprint", {"full", "stdin"});
     const char* const mail = R"({"to":"rowan","subject":"s","body":"b"})";
     const std::vector<nexus::app::test::ToolField> rows = {
         {"nexus_own", "action", "{}", R"("list")"},
