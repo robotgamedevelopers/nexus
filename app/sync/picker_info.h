@@ -43,7 +43,7 @@ struct CatalogModel {
 struct ModelCatalogRecord {
     std::string harness;
     std::string account;                 // empty: the harness's own login
-    std::vector<CatalogModel> models;    // in the harness's order; a session with none chosen runs on the first
+    std::vector<CatalogModel> models;    // in the harness's order; with none chosen, a Claude or Codex session runs on the first
     bool operator==(const ModelCatalogRecord& o) const noexcept {
         return harness == o.harness && account == o.account && models == o.models;
     }

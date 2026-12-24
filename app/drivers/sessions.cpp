@@ -1272,7 +1272,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.binary = rt.snap.config.binary;
     lopts.account_home = rt.snap.config.account_home;
     lopts.resume_session = rt.snap.vendor_session_id;
-    lopts.model = catalog_value(rt.snap.config);
+    const std::string first = first_offered(catalog(rt.snap.config.harness, rt.snap.config.account));
+    lopts.model = rt.snap.config.model.empty() ? first : catalog_value(rt.snap.config);
     lopts.effort = rt.snap.config.effort;
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
@@ -1381,6 +1382,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.started_key = decision;
     ++rt.driver_number;
     rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
+    rt.settings.first = first;
     rt.settings.given = lopts.model;
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
@@ -1408,7 +1410,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         }
         const std::string open_msg = rt.adapter->encode_session_open(
             rt.next_req_id++, rt.snap.config.project_dir, rt.snap.vendor_session_id,
-            rt.snap.config.include_project_tools, catalog_value(rt.snap.config), rt.snap.config.effort);
+            rt.snap.config.include_project_tools, model_given(rt), rt.snap.config.effort);
         if (!open_msg.empty()) {
             Status ws = rt.proc->write_line(open_msg);
             if (!ws.is_ok()) return ws;
@@ -1462,7 +1464,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         rt.codex_boot_req_id = rt.next_req_id++;
         ws = rt.proc->write_line(rt.adapter->encode_session_open(
             rt.codex_boot_req_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
-            rt.snap.config.include_project_tools, catalog_value(rt.snap.config), rt.snap.config.effort));
+            rt.snap.config.include_project_tools, model_given(rt), rt.snap.config.effort));
         if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
         return Status::ok();
     }
@@ -1502,7 +1504,7 @@ std::string DriverSessionManager::turn_line(const Runtime& rt, const std::string
         return proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
     }
     return rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id, full_prompt,
-                                         catalog_value(rt.snap.config), rt.snap.config.effort);
+                                         model_given(rt), rt.snap.config.effort);
 }
 
 bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const {

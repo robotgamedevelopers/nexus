@@ -464,6 +464,7 @@ private:
             std::string effort;
             std::map<std::string, Asked> asked;
             std::optional<Asked> turn_changed;  // the model the open turn changed to
+            std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
         };
         Settings settings;
@@ -513,6 +514,8 @@ private:
     bool catalog_answered(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     void note_catalog(Runtime& rt, HarnessCatalog found);
     std::string catalog_value(const SessionConfig& cfg) const;
+    std::string first_offered(const HarnessCatalog* known) const;   // the model of a session with none chosen; empty: the harness's
+    std::string model_given(const Runtime& rt) const;
     // session_goal.cpp: what the harness said of its goal, kept with the session.
     Status goal_reported(Runtime& rt, const proto::Goal& said);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
