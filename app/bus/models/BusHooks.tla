@@ -218,8 +218,8 @@ Deliver(m) ==
           /\ handling' = IF Mode = "ack_without_commit" THEN handling \cup {m} ELSE handling
           /\ h' = [h EXCEPT ![i] =
                      IF Mode = "start_while_running"
-                     THEN [@ EXCEPT !.phase = "waiting", !.refusals = @.refusals + 1,
-                                    !.retryAt = now + RefusedWait(@.refusals + 1), !.lastRefused = TRUE,
+                     THEN [@ EXCEPT !.phase = "waiting", !.refusals = h[i].refusals + 1,
+                                    !.retryAt = now + RefusedWait(h[i].refusals + 1), !.lastRefused = TRUE,
                                     !.exitAt = now]
                      ELSE [@ EXCEPT !.refused = TRUE]]
     /\ UNCHANGED <<cur, stale, claimed, markOk, now, released, wasted, published, acked>>

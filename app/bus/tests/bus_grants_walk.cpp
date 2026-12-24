@@ -140,7 +140,8 @@ int main(int argc, char** argv) {
                 break;
             }
             case 4: {  // Fail
-                if (!in_flight) continue;
+                // Seldom: a failure can end a query that has not read yet, and would leave few to answer.
+                if (!in_flight || rnd.below(6) != 0) continue;
                 BusRosterQueryEnd end;
                 switch (rnd.below(4)) {
                     case 0: end.launched = true; end.exit_code = 1; break;
