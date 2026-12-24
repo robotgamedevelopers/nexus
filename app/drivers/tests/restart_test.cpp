@@ -684,6 +684,22 @@ void test_a_driver_that_will_not_take_the_stop_is_ended() {
     std::printf("  PASS test_a_driver_that_will_not_take_the_stop_is_ended\n");
 }
 
+// The person's empty Enter while a restart is starting is its end, as a prompt is: the fresh driver, once seen, does not
+// put the AI back to waiting for the person, in either tab.
+void test_an_empty_enter_ends_a_pending_restart() {
+    Rig r;
+    r.add("a1", "wren");
+    r.add("a2", "wren");
+    CHECK(r.mgr->restart_driver("a1", 1000).is_ok());
+    CHECK(r.mgr->session("a1")->stopped_by_person);
+    CHECK(r.mgr->end_stop_by_person("a1", 1001).is_ok());
+    CHECK(r.mgr->end_stop_by_person("a2", 1001).is_ok());
+    (void)r.seen({"a1", "a2"}, 1002);
+    for (const char* id : {"a1", "a2"})
+        CHECK(!r.mgr->session(id)->stopped_by_person && !r.mgr->session(id)->await_person);
+    std::printf("  PASS test_an_empty_enter_ends_a_pending_restart\n");
+}
+
 // An old driver that takes its time to go: the fresh one is started only once it has gone, never beside it.
 void test_the_fresh_driver_waits_for_the_old_one_to_go() {
     Rig r;
@@ -819,6 +835,7 @@ void test_a_claude_that_refuses_initialize_is_not_ready() {
 
 int main() {
     test_an_unconfirmed_notice_of_ended_work_goes_again();
+    test_an_empty_enter_ends_a_pending_restart();
     test_restart_queues_person_prompt_for_replacement();
     test_restart_stops_then_starts_only_its_ai();
     test_restart_is_never_refused();

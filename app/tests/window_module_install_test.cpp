@@ -113,7 +113,8 @@ Started start_window(const std::string& home, const std::string& root, const std
     cp::SpawnOptions sp;
     sp.argv = {NEXUS_WI_CORE_BIN, "app", "window", root, id};
     sp.inherit_environment = false;
-    sp.environment = {"HOME=" + home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR=" + home};
+    sp.environment = {"HOME=" + home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR=" + home,
+                      "NEXUS_SILENT=1"};  // no test plays a sound
     sp.handles = {{0, app_conn.get()}, {1, rdy_c.get()}, {2, err_c.get()}};
     cp::Process proc;
     if (!cp::Process::spawn(sp, proc).ok()) {

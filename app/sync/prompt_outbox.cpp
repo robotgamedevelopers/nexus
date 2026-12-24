@@ -203,6 +203,7 @@ store::Bytes encode_submit_prompt_ack(const SubmitPromptAck& ack) {
     store::Writer w;
     w.u16(kSubmitPromptFormatVersion);
     w.str(ack.request_id);
+    w.u64(ack.enqueue_seq);
     return w.take();
 }
 
@@ -211,8 +212,10 @@ bool decode_submit_prompt_ack(store::ByteSpan data, SubmitPromptAck& out) {
     const std::uint16_t ver = r.u16();
     if (!r.ok() || ver != kSubmitPromptFormatVersion) return false;
     std::string req_id = r.str();
+    const std::uint64_t seq = r.u64();
     if (!r.ok() || !r.done() || req_id.empty()) return false;
     out.request_id = std::move(req_id);
+    out.enqueue_seq = seq;
     return true;
 }
 
@@ -305,7 +308,7 @@ bool read_replicated_session_transcript(const WindowSync& win,
 
 store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec) {
     store::Writer w;
-    w.u8(kPromptOutboxFormatVersion);
+    w.u8(rec.action.empty() ? kPromptOutboxFormatVersion : kActionOutboxFormatVersion);
     w.u64(rec.enqueue_seq);
     w.u8(static_cast<std::uint8_t>(rec.state));
     w.str(rec.request_id);
@@ -314,13 +317,14 @@ store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec) {
     w.u64(rec.cmd_seq);
     w.str(rec.session_id);
     w.str(rec.prompt);
+    if (!rec.action.empty()) w.str(rec.action);
     return w.take();
 }
 
 bool decode_prompt_outbox_record(store::ByteSpan data, PromptOutboxRecord& out) {
     store::Reader r(data);
     const std::uint8_t ver = r.u8();
-    if (!r.ok() || ver != kPromptOutboxFormatVersion) return false;
+    if (!r.ok() || (ver != kPromptOutboxFormatVersion && ver != kActionOutboxFormatVersion)) return false;
     PromptOutboxRecord tmp;
     tmp.enqueue_seq = r.u64();
     const std::uint8_t st = r.u8();
@@ -332,23 +336,28 @@ bool decode_prompt_outbox_record(store::ByteSpan data, PromptOutboxRecord& out) 
     tmp.cmd_seq = r.u64();
     tmp.session_id = r.str();
     tmp.prompt = r.str();
+    const bool is_action = ver == kActionOutboxFormatVersion;
+    if (is_action) tmp.action = r.str();
     if (!r.ok() || !r.done()) return false;
     if (tmp.request_id.empty() || tmp.client_id.empty() || tmp.cmd_seq == 0 ||
-        !valid_session_id(tmp.session_id, kMaxPromptSessionIdBytes) || tmp.prompt.empty()) {
+        !valid_session_id(tmp.session_id, kMaxPromptSessionIdBytes) ||
+        (is_action ? tmp.action.empty() : tmp.prompt.empty())) {
         return false;
     }
     out = std::move(tmp);
     return true;
 }
 
-store::Status enqueue_prompt_in_tx(store::Transaction& tx,
-                                   const SyncCommand& cmd,
-                                   const SubmitPromptRequest& req,
-                                   std::string& out_request_id) {
+static store::Status enqueue_row_in_tx(store::Transaction& tx,
+                                       const SyncCommand& cmd,
+                                       const SubmitPromptRequest& req,
+                                       const std::string& action,
+                                       std::string& out_request_id,
+                                       std::uint64_t* out_enqueue_seq = nullptr) {
     if (cmd.client_id.empty() || cmd.cmd_seq == 0) {
         return store::Status::refused("enqueue_prompt_in_tx: missing client_id or cmd_seq");
     }
-    if (!valid_session_id(req.session_id, kMaxPromptSessionIdBytes) || req.prompt.empty()) {
+    if (!valid_session_id(req.session_id, kMaxPromptSessionIdBytes) || (action.empty() && req.prompt.empty())) {
         return store::Status::refused("enqueue_prompt_in_tx: invalid session_id or prompt");
     }
     std::uint64_t next_seq = 1u;
@@ -365,6 +374,7 @@ store::Status enqueue_prompt_in_tx(store::Transaction& tx,
     out_request_id = make_prompt_request_id(cmd.client_id, cmd.client_epoch, cmd.cmd_seq);
     PromptOutboxRecord rec;
     rec.enqueue_seq = next_seq;
+    if (out_enqueue_seq) *out_enqueue_seq = next_seq;
     rec.state = PromptOutboxState::Queued;
     rec.request_id = out_request_id;
     rec.client_id = cmd.client_id;
@@ -372,8 +382,26 @@ store::Status enqueue_prompt_in_tx(store::Transaction& tx,
     rec.cmd_seq = cmd.cmd_seq;
     rec.session_id = req.session_id;
     rec.prompt = req.prompt;
+    rec.action = action;
     rec.store_key = make_outbox_store_key(next_seq, out_request_id);
     return tx.put(kKindPromptOutbox, rec.store_key, encode_prompt_outbox_record(rec));
+}
+
+store::Status enqueue_prompt_in_tx(store::Transaction& tx,
+                                   const SyncCommand& cmd,
+                                   const SubmitPromptRequest& req,
+                                   std::string& out_request_id,
+                                   std::uint64_t* out_enqueue_seq) {
+    return enqueue_row_in_tx(tx, cmd, req, {}, out_request_id, out_enqueue_seq);
+}
+
+store::Status enqueue_action_in_tx(store::Transaction& tx,
+                                   const SyncCommand& cmd,
+                                   const std::string& session_id,
+                                   const std::string& text,
+                                   std::string& out_request_id) {
+    if (cmd.name.empty()) return store::Status::refused("enqueue_action_in_tx: no action");
+    return enqueue_row_in_tx(tx, cmd, SubmitPromptRequest{session_id, text}, cmd.name, out_request_id);
 }
 
 ServerSync::CommandHandler make_submit_prompt_command_handler(PromptSessionValidator validator,
@@ -414,12 +442,13 @@ ServerSync::CommandHandler make_submit_prompt_command_handler(PromptSessionValid
         if (is_session_name_command(req.prompt)) return apply_session_name(req, tx, res);
 
         std::string request_id;
-        store::Status es = enqueue_prompt_in_tx(tx, cmd, req, request_id);
+        std::uint64_t enqueue_seq = 0;
+        store::Status es = enqueue_prompt_in_tx(tx, cmd, req, request_id, &enqueue_seq);
         if (!es.is_ok()) return es;
 
         res.accepted = true;
         res.code = static_cast<std::uint32_t>(Code::Ok);
-        res.payload = encode_submit_prompt_ack(SubmitPromptAck{std::move(request_id)});
+        res.payload = encode_submit_prompt_ack(SubmitPromptAck{std::move(request_id), enqueue_seq});
         return store::Status::ok();
     };
 }
@@ -436,9 +465,16 @@ store::Status recover_prompt_outbox(store::Store& store,
             return store::Status::failed("corrupt prompt outbox record: " + row.key);
         }
         rec.store_key = row.key;
-        if (rec.state == PromptOutboxState::Dispatching) {
+        if (rec.state != PromptOutboxState::Dispatching) continue;
+        if (rec.action.empty()) {
             uncertain.push_back(std::move(rec));
+            continue;
         }
+        rec.state = PromptOutboxState::Queued;
+        const store::Status again = store.transact([&](store::Transaction& tx) -> store::Status {
+            return tx.put(kKindPromptOutbox, rec.store_key, encode_prompt_outbox_record(rec));
+        });
+        if (!again.is_ok()) return again;
     }
     if (uncertain.empty()) return store::Status::ok();
 
@@ -505,6 +541,12 @@ store::Status claim_next_queued_prompt(store::Store& store,
 store::Status complete_dispatching_prompt(store::Store& store, const std::string& store_key) {
     if (store_key.empty()) return store::Status::refused("complete_dispatching_prompt: empty key");
     return store.transact([&](store::Transaction& tx) -> store::Status {
+        // With the row's end, the session's word of how far it has come: its outcome is already published.
+        PromptOutboxRecord row;
+        if (const auto held = tx.get(kKindPromptOutbox, store_key); held && decode_prompt_outbox_record(held->value, row)) {
+            const auto said = tx.put(kKindSessionPromptsApplied, row.session_id, encode_u64_be(row.enqueue_seq));
+            if (!said.is_ok()) return said;
+        }
         return tx.erase(kKindPromptOutbox, store_key);
     });
 }
@@ -545,6 +587,12 @@ store::Status drain_prompt_outbox(store::Store& store,
     }
     if (out_dispatched) *out_dispatched = count;
     return store::Status::ok();
+}
+
+std::uint64_t read_prompts_applied(const WindowSync& win, std::uint64_t session_id) {
+    const auto record = win.get(kKindSessionPromptsApplied, std::to_string(session_id));
+    std::uint64_t applied = 0;
+    return record && decode_u64_be(record->value, applied) ? applied : 0u;
 }
 
 bool decode_session_prompt_queue(store::ByteSpan bytes, std::vector<std::string>& out) {

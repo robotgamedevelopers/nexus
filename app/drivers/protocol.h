@@ -226,6 +226,13 @@ struct Busy {
     bool busy = false;
 };
 
+// The harness compacts the AI's context (docs/compaction.md; v1 drivers/claude/src/protocol.ts:139): its start, then
+// its end, ok or failed.
+struct Compaction {
+    bool start = false;
+    bool ok = false;    // of an end
+};
+
 struct BusSend {
     std::uint64_t turn = 0;
     std::string nonce;
@@ -254,7 +261,7 @@ struct Goal {
 
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, Usage, Quota, ChildAgents, Done,
                                    Error, AskSecret, Queue, Settled, BusQuery, Wake, Busy, BusSend, MeterUpdate, Ready,
-                                   Goal, Unknown>;
+                                   Goal, Compaction, Unknown>;
 
 std::string encode_server_message(const ServerMessage& msg);
 std::string encode_driver_message(const DriverMessage& msg);
