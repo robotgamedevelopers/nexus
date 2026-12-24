@@ -105,6 +105,7 @@ int main(int argc, char** argv) {
             if (!sent.answered(commands.front(), true)) fail("the server's answer to nothing sent");
             {
                 sync::SubmitPromptAck ack;
+                ack.request_id = "r";
                 ack.enqueue_seq = ++taken;
                 pressed.answered({commands.front(), true, 0, sync::encode_submit_prompt_ack(ack)});
             }
