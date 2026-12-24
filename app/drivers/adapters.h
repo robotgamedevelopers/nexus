@@ -29,11 +29,14 @@ struct CatalogModelEntry {
     std::string default_effort;
     bool is_default = false;
     std::string resolved;   // the id the harness says this name stands for ("fable" -> "claude-fable-5-2"); may be empty
-    std::string label;      // what the picker shows for it where its name alone would not tell two rows apart
+    // One model offered with two contexts: its family ("fable") and this row's context ("1m", empty for the standard
+    // one), by which a script tells the rows apart (scripts/views/model_names.star). No family: the name is enough.
+    std::string family;
+    std::string context;
     std::string value;      // Claude: the SDK value its key stands for when that is no clean name; never shown
     bool operator==(const CatalogModelEntry& o) const {
         return id == o.id && efforts == o.efforts && default_effort == o.default_effort && is_default == o.is_default &&
-               resolved == o.resolved && label == o.label && value == o.value;
+               resolved == o.resolved && family == o.family && context == o.context && value == o.value;
     }
 };
 

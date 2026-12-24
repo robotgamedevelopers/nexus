@@ -24,19 +24,19 @@ void member(std::string& object, const std::string& name, const std::string& jso
     object += (object.empty() ? "" : ",") + jl::json_escape(name) + ":" + json;
 }
 
-// v1's catalog as its rules read it (SessionInfo::catalog).
+// v1's catalog as its rules read it (SessionInfo::catalog), but for its labels, which the game words from the contexts.
 std::string catalog_json(const sync::ModelCatalogRecord& catalog) {
-    std::string order, models, labels, resolved, defaults;
+    std::string order, models, contexts, resolved, defaults;
     for (const auto& m : catalog.models) {
         order += (order.empty() ? "" : ",") + jl::json_escape(m.id);
         std::string efforts;
         for (const auto& e : m.efforts) efforts += (efforts.empty() ? "" : ",") + jl::json_escape(e);
         member(models, m.id, "[" + efforts + "]");
-        if (!m.label.empty()) member(labels, m.id, jl::json_escape(m.label));
+        if (!m.family.empty()) member(contexts, m.id, "{" + text("family", m.family) + "," + text("context", m.context) + "}");
         if (!m.resolved.empty()) member(resolved, m.id, jl::json_escape(m.resolved));
         if (!m.default_effort.empty()) member(defaults, m.id, jl::json_escape(m.default_effort));
     }
-    return "{\"order\":[" + order + "],\"models\":{" + models + "},\"labels\":{" + labels + "},\"resolved\":{" + resolved +
+    return "{\"order\":[" + order + "],\"models\":{" + models + "},\"contexts\":{" + contexts + "},\"resolved\":{" + resolved +
            "},\"default_efforts\":{" + defaults + "}}";
 }
 

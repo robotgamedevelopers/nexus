@@ -242,6 +242,12 @@ def test_the_rows():
         if len(got_headings) != headings or got != rows:
             fail(str(picker) + ": " + str(got_headings) + " " + str(got))
 
+def test_a_model_with_two_contexts():
+    catalog = {"order": ["fable", "fable-std"], "models": {"fable": [], "fable-std": []},
+               "contexts": {"fable": {"family": "fable", "context": "1m"}, "fable-std": {"family": "fable", "context": ""}}}
+    if [r[1] for r in _rows(_state(kind = "model", catalog = catalog))[1]] != ["fable (1M)", "fable (standard)"]:
+        fail("each says which it is")
+
 def test_an_archived_session_with_no_name():
     got = _rows(_state(kind = "load", archived = [{"id": "7", "label": ""}], archived_end = True))[1]
     if got != [("7", session_unnamed(), True)]:

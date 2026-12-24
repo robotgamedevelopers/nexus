@@ -7,7 +7,7 @@
 //     the question has no catalog, which is no error of the turn that runs.
 // The last catalog known is kept in the store, by harness and account; one written before stays until a driver says
 // otherwise. A name Claude has no clean word for ("claude-fable-5-2[1m]") is offered under one ("fable"), and given to
-// Claude as its own value (catalog_value).
+// Claude as its own value (catalog_value). A session with no model chosen runs on the first one offered.
 #include "sessions.h"
 
 #include "json.h"
@@ -32,9 +32,12 @@ const HarnessCatalog* DriverSessionManager::catalog(Harness harness, const std::
 }
 
 std::string DriverSessionManager::catalog_value(const SessionConfig& cfg) const {
+    // Grok and Antigravity are never given a model yet (session_settings.cpp).
+    if (cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) return cfg.model;
     if (const HarnessCatalog* known = catalog(cfg.harness, cfg.account)) {
         for (const auto& m : known->models) {
-            if (m.id == cfg.model && !m.value.empty()) return m.value;
+            // With none chosen, the first (v1 catalog.ts startModel; backends.py: turn.model or first).
+            if (m.id == cfg.model || cfg.model.empty()) return m.value.empty() ? m.id : m.value;
         }
     }
     return cfg.model;
@@ -42,13 +45,21 @@ std::string DriverSessionManager::catalog_value(const SessionConfig& cfg) const 
 
 void DriverSessionManager::note_catalog(Runtime& rt, HarnessCatalog found) {
     if (found.models.empty()) return;
+    // A name once, in its first place, as it was told last (v1's catalogs are keyed by name).
+    std::vector<CatalogModelEntry> once;
+    for (auto& m : found.models) {
+        const auto same = std::find_if(once.begin(), once.end(), [&](const auto& o) { return o.id == m.id; });
+        if (same == once.end()) once.push_back(std::move(m));
+        else *same = std::move(m);
+    }
+    found.models = std::move(once);
     if (rt.adapter) rt.adapter->apply_catalog_for_agents(found);
     found.account = rt.snap.config.account;
     auto& held = catalogs_[{found.harness, found.account}];
     if (found.harness == Harness::Grok || found.harness == Harness::Antigravity) {
         // Only the running model's effort levels are told: the others' stay as last told.
         for (auto& m : found.models) {
-            if (!m.efforts.empty()) continue;
+            if (m.is_default || !m.efforts.empty()) continue;     // the running one's are told, none among them
             const auto was = std::find_if(held.models.begin(), held.models.end(), [&](const auto& h) { return h.id == m.id; });
             if (was == held.models.end()) continue;
             m.efforts = was->efforts;

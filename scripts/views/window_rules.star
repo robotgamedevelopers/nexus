@@ -21,6 +21,7 @@ load("scripts/views/commands.star", "NEXUS_COMMANDS", "nexus_command", "prompt_k
 load("scripts/views/window_accounts.star", "describe_accounts")
 load("scripts/views/window_find.star", find_chords = "key_chords")
 load("scripts/views/window_sounds.star", sound_event = "event")
+load("scripts/views/model_names.star", "catalog_labels")
 load("scripts/views/session_labels.star", "session_unnamed")
 load(
     "scripts/views/window_config.star",
@@ -818,6 +819,7 @@ def picker_state(state):
     if catalog:
         # A row is known by its value: a harness that names one twice, or one with no name, has it shown once or not at all.
         ui["catalog"] = dict(catalog, order = _once(catalog.get("order", [])),
+                             labels = dict(catalog_labels(catalog), **catalog.get("labels", {})),
                              models = {name: _once(efforts) for name, efforts in catalog.get("models", {}).items()})
     unnamed = session_unnamed()
     ui["archived"] = [dict(row, label = row["label"] or unnamed) for row in ui.get("archived", [])]

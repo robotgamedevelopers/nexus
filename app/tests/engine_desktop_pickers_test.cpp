@@ -115,7 +115,7 @@ void test_pickers(const char* repo_root) {
     sync::ModelCatalogRecord catalog;
     catalog.harness = info()->harness;
     catalog.account = info()->account;
-    catalog.models = {{"fast", "", "", "", {"low", "high"}}, {"deep", "Deep", "", "medium", {"low", "medium", "high"}}};
+    catalog.models = {{"fast", "", "", "", "", {"low", "high"}}, {"deep", "", "", "", "medium", {"low", "medium", "high"}}};
     put(server.store(), sync::kKindModelCatalog, sync::model_catalog_key(catalog.harness, catalog.account),
         sync::encode_model_catalog_record(catalog));
     for (const std::uint64_t id : {sid + 5000, sid + 6000}) {

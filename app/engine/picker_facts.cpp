@@ -51,10 +51,10 @@ store::Status PickerFacts::tick() {
         if (const auto st = publish_catalogs(); !st.is_ok()) return st;
         catalogs_seen_ = drivers_.catalogs_version();
     }
-    const auto held = store_.get("bus.meta", "state");
-    const std::uint64_t version = held ? held->version : 0u;
+    std::uint64_t version = 0;
+    if (!store_.try_get_bytes("bus.meta", "state", register_bytes_, &version)) version = 0;
     if (register_seen_ != version) {
-        if (const auto st = publish_archived(held ? &*held : nullptr); !st.is_ok()) return st;
+        if (const auto st = publish_archived(version != 0); !st.is_ok()) return st;
         register_seen_ = version;
     }
     return store::Status::ok();
@@ -67,7 +67,7 @@ store::Status PickerFacts::publish_catalogs() {
         rec.harness = std::string(drivers::harness_name(of.first));
         rec.account = of.second;
         for (const auto& m : catalog.models) {
-            rec.models.push_back(sync::CatalogModel{m.id, m.label, m.resolved, m.default_effort, m.efforts});
+            rec.models.push_back(sync::CatalogModel{m.id, m.family, m.context, m.resolved, m.default_effort, m.efforts});
         }
         if (rec.models.empty()) continue;
         want[sync::model_catalog_key(rec.harness, rec.account)] = sync::encode_model_catalog_record(rec);
@@ -75,10 +75,10 @@ store::Status PickerFacts::publish_catalogs() {
     return make_records(store_, sync::kKindModelCatalog, std::move(want));
 }
 
-store::Status PickerFacts::publish_archived(const store::Record* register_record) {
+store::Status PickerFacts::publish_archived(bool has_register) {
     bus::BusState known;
-    if (register_record != nullptr) {
-        const std::string text(register_record->value.begin(), register_record->value.end());
+    if (has_register) {
+        const std::string text(register_bytes_.begin(), register_bytes_.end());
         // One that does not read is the bus's to report; the list stays as it was.
         if (!bus::decode_meta(text, known).ok) return store::Status::ok();
     }
