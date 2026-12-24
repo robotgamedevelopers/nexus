@@ -990,7 +990,13 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                     }
                                     break;
                                 case sync::SyncedTranscriptKind::CommandNotice:
-                                    dst.append_command_notice(e.text, false);
+                                    dst.append_command_notice(e.text, e.answer);
+                                    break;
+                                case sync::SyncedTranscriptKind::Tool:
+                                    dst.append_tool_line(e.text, e.peer);
+                                    break;
+                                case sync::SyncedTranscriptKind::Bus:
+                                    dst.append_bus_message(e.text, e.peer);
                                     break;
                             }
                         }

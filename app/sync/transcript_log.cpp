@@ -10,7 +10,8 @@ namespace {
 constexpr std::uint8_t kFlagSealed = 1u << 0;
 constexpr std::uint8_t kFlagContinues = 1u << 1;
 constexpr std::uint8_t kFlagPeer = 1u << 2;
-constexpr std::uint8_t kEntryFlagsKnown = kFlagSealed | kFlagContinues | kFlagPeer | kTranscriptEntryFoldShown;
+constexpr std::uint8_t kEntryFlagsKnown = kFlagSealed | kFlagContinues | kFlagPeer | kTranscriptEntryFoldShown |
+                                          kTranscriptEntryAnswer | kTranscriptEntryCompaction | kTranscriptEntryPlaces;
 // An entry body: seq(8) turn(8) kind(1) flags(1) text length(4).
 constexpr std::size_t kEntryBodyMinBytes = 22u;
 
@@ -20,6 +21,9 @@ std::uint8_t entry_flags(const SyncedTranscriptEntry& e, bool fold_shown) {
     if (e.continues) flags |= kFlagContinues;
     if (e.peer) flags |= kFlagPeer;
     if (fold_shown) flags |= kTranscriptEntryFoldShown;
+    if (e.answer) flags |= kTranscriptEntryAnswer;
+    if (e.compaction) flags |= kTranscriptEntryCompaction;
+    if (e.detail_start != 0 || e.account_email_end != 0) flags |= kTranscriptEntryPlaces;
     return flags;
 }
 
@@ -29,6 +33,10 @@ void write_body(store::Writer& w, const SyncedTranscriptEntry& e, bool fold_show
     w.u8(static_cast<std::uint8_t>(e.kind));
     w.u8(entry_flags(e, fold_shown));
     w.str(e.text);
+    if (e.detail_start != 0 || e.account_email_end != 0) {
+        w.u32(e.detail_start);
+        w.u32(e.account_email_end);
+    }
 }
 
 bool read_body(store::Reader& r, SyncedTranscriptEntry& e, bool& fold_shown) {
@@ -37,10 +45,14 @@ bool read_body(store::Reader& r, SyncedTranscriptEntry& e, bool& fold_shown) {
     const std::uint8_t kind = r.u8();
     const std::uint8_t flags = r.u8();
     e.text = r.str();
-    if (!r.ok() || kind > static_cast<std::uint8_t>(SyncedTranscriptKind::CommandNotice) ||
-        (flags & ~kEntryFlagsKnown) != 0) {
+    if (!r.ok() || kind > static_cast<std::uint8_t>(SyncedTranscriptKind::Bus) || (flags & ~kEntryFlagsKnown) != 0) {
         return false;
     }
+    e.detail_start = (flags & kTranscriptEntryPlaces) != 0 ? r.u32() : 0u;
+    e.account_email_end = (flags & kTranscriptEntryPlaces) != 0 ? r.u32() : 0u;
+    if (!r.ok() || e.detail_start > e.text.size() || e.account_email_end > e.text.size()) return false;
+    e.answer = (flags & kTranscriptEntryAnswer) != 0;
+    e.compaction = (flags & kTranscriptEntryCompaction) != 0;
     e.kind = static_cast<SyncedTranscriptKind>(kind);
     e.sealed = (flags & kFlagSealed) != 0;
     e.continues = (flags & kFlagContinues) != 0;
@@ -49,32 +61,33 @@ bool read_body(store::Reader& r, SyncedTranscriptEntry& e, bool& fold_shown) {
     return true;
 }
 
-// The whole-record rule of server_sync.cpp's project_transcript, for one entry whose FoldPeers
-// judgement (fold_shown) is already made.
-bool visible_in(TranscriptView view, const SyncedTranscriptEntry& e, bool fold_shown) {
-    if (view == TranscriptView::Full || !e.peer) return true;
-    if (e.kind == SyncedTranscriptKind::Person) return false;  // another AI's prompt
-    if (view == TranscriptView::FoldPeers && e.kind == SyncedTranscriptKind::Ai) return fold_shown;
-    return true;
-}
-
-// FoldPeers shows a peer reply only as the last entry of its turn, sealed, its turn finished,
-// and a question. next_turn is the turn of the entry after it (nullopt: none).
-bool fold_shown_for(const SyncedTranscriptEntry& e, std::optional<std::uint64_t> next_turn,
-                    std::uint64_t open_turn, bool sealed) {
-    if (!e.peer || e.kind != SyncedTranscriptKind::Ai || !sealed) return false;
-    const bool last = !next_turn.has_value() || *next_turn != e.turn_id;
-    return last && e.turn_id != open_turn && peer_question(e.text);
-}
-
 // b_sealed stands for b.sealed: the publisher's entries are sealed by their place, whatever they say.
 bool same_entry(const SyncedTranscriptEntry& a, bool a_fold, const SyncedTranscriptEntry& b, bool b_fold,
                 bool b_sealed) {
     return a_fold == b_fold && a.turn_id == b.turn_id && a.kind == b.kind && a.continues == b.continues &&
-           a.peer == b.peer && a.sealed == b_sealed && a.text == b.text;
+           a.peer == b.peer && a.sealed == b_sealed && a.answer == b.answer && a.compaction == b.compaction &&
+           a.detail_start == b.detail_start && a.account_email_end == b.account_email_end && a.text == b.text;
 }
 
 }  // namespace
+
+// v1 src/peer_talk.cpp peerShown: a question of the AI's in a peer turn is shown when a message, or anything that is no
+// peer talk, comes after it, or when nothing does and its turn is over.
+bool fold_shows_peer_reply(const SyncedTranscriptEntry& e, const SyncedTranscriptEntry* next,
+                           std::uint64_t open_turn) {
+    if (!e.peer || e.kind != SyncedTranscriptKind::Ai || !peer_question(e.text)) return false;
+    if (next == nullptr) return e.turn_id != open_turn;
+    return next->kind == SyncedTranscriptKind::Bus || !next->peer || next->turn_id != e.turn_id;
+}
+
+bool transcript_visible_in(TranscriptView view, const SyncedTranscriptEntry& e, bool fold_shown) {
+    if (view == TranscriptView::Full) return true;
+    if (e.kind == SyncedTranscriptKind::Bus) return false;
+    if (!e.peer) return true;
+    if (e.kind == SyncedTranscriptKind::Person) return false;  // another AI's prompt
+    if (view == TranscriptView::HideBus) return true;
+    return e.kind == SyncedTranscriptKind::Ai ? fold_shown : e.kind != SyncedTranscriptKind::Tool;
+}
 
 std::string transcript_entry_prefix(std::uint64_t session_id) {
     return std::to_string(session_id) + "/";
@@ -184,7 +197,7 @@ bool transcript_entry_visible(TranscriptView view, store::ByteSpan entry_record)
     SyncedTranscriptEntry e;
     bool fold = false;
     // A record that does not decode is not shown to a filtered view.
-    return decode_transcript_entry(entry_record, sid, e, &fold) && visible_in(view, e, fold);
+    return decode_transcript_entry(entry_record, sid, e, &fold) && transcript_visible_in(view, e, fold);
 }
 
 bool project_transcript_head(TranscriptView view, bool text_only, store::Bytes& value,
@@ -215,9 +228,9 @@ bool project_transcript_head(TranscriptView view, bool text_only, store::Bytes& 
     std::vector<SyncedTranscriptEntry> tail;
     for (std::size_t i = 0; i < head.tail.size(); ++i) {
         const auto& e = head.tail[i];
-        const auto next = i + 1 < head.tail.size() ? std::optional<std::uint64_t>(head.tail[i + 1].turn_id)
-                                                   : std::nullopt;
-        if (visible_in(view, e, fold_shown_for(e, next, head.open_turn_id, e.sealed))) tail.push_back(e);
+        const auto* next = i + 1 < head.tail.size() ? &head.tail[i + 1] : nullptr;
+        const bool fold = e.sealed && fold_shows_peer_reply(e, next, head.open_turn_id);
+        if (transcript_visible_in(view, e, fold)) tail.push_back(e);
     }
     head.tail = std::move(tail);
     head.view = static_cast<std::uint8_t>(view);
@@ -309,10 +322,10 @@ store::Status TranscriptLog::plan(const store::Store& store, std::uint64_t sessi
 
     for (std::size_t i = 0; i < n; ++i) {
         const SyncedTranscriptEntry& src = sealed[i];
-        std::optional<std::uint64_t> next_turn;
-        if (i + 1 < n) next_turn = sealed[i + 1].turn_id;
-        else if (!tail.empty()) next_turn = tail.front().turn_id;
-        const bool fold = fold_shown_for(src, next_turn, open_turn_id, true);
+        const SyncedTranscriptEntry* after = nullptr;
+        if (i + 1 < n) after = &sealed[i + 1];
+        else if (!tail.empty()) after = &tail.front();
+        const bool fold = fold_shows_peer_reply(src, after, open_turn_id);
         if (head.reply_turn != 0 && src.turn_id == head.reply_turn && !src.peer &&
             src.kind == SyncedTranscriptKind::Ai) {
             if (head.reply_from == 0) head.reply_from = i + 1;

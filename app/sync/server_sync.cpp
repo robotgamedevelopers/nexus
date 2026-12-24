@@ -1,6 +1,5 @@
 #include "transcript_log.h"
 #include "wire.h"
-#include "../common/peer_question.h"
 
 #include <algorithm>
 #include <charconv>
@@ -39,13 +38,8 @@ bool project_transcript(TranscriptView view, store::Bytes& value, bool text_only
     std::size_t kept = 0;
     for (std::size_t i = 0; i < entries.size(); ++i) {
         auto& e = entries[i];
-        if (e.peer) {
-            if (e.kind == SyncedTranscriptKind::Person) continue; // incoming bus prompt
-            if (view == TranscriptView::FoldPeers && e.kind == SyncedTranscriptKind::Ai) {
-                const bool last = i + 1 == entries.size() || entries[i + 1].turn_id != e.turn_id;
-                if (!last || !e.sealed || e.turn_id == open || !peer_question(e.text)) continue;
-            }
-        }
+        const auto* next = i + 1 < entries.size() ? &entries[i + 1] : nullptr;
+        if (!transcript_visible_in(view, e, e.sealed && fold_shows_peer_reply(e, next, open))) continue;
         if (kept != i) entries[kept] = std::move(e);
         ++kept;
     }

@@ -46,10 +46,16 @@ inline constexpr std::uint8_t kTranscriptHeadFormat = 2u;
 inline constexpr std::uint8_t kTranscriptEntryFormat = 1u;
 
 // Entry flag bit 3 (bits 0..2 are sealed, continues and peer, as in encode_synced_transcript):
-// FoldPeers shows this peer reply (the last sealed entry of a finished turn that asks a question).
+// FoldPeers shows this peer reply (a question that ends a peer turn: fold_shows_peer_reply).
 // It is derived when the entry is published, so each entry record is judged on its own at the sync
 // boundary.
 inline constexpr std::uint8_t kTranscriptEntryFoldShown = 1u << 3;
+
+// Bits 4 and 5: the notice's answer and compaction marks. Bit 6: detail_start and account_email_end follow the text, four
+// bytes each. A record with none of them reads as it did before they were added.
+inline constexpr std::uint8_t kTranscriptEntryAnswer = 1u << 4;
+inline constexpr std::uint8_t kTranscriptEntryCompaction = 1u << 5;
+inline constexpr std::uint8_t kTranscriptEntryPlaces = 1u << 6;
 
 [[nodiscard]] std::string transcript_entry_prefix(std::uint64_t session_id);
 [[nodiscard]] std::string transcript_entry_key(std::uint64_t session_id, std::uint64_t entry_seq);
@@ -81,8 +87,12 @@ struct TranscriptHead {
                                            SyncedTranscriptEntry& out, bool* out_fold_shown = nullptr);
 
 // The record-level view rules, the same as the whole-record projection in server_sync.cpp:
-// HideBus drops other AIs' prompts; FoldPeers also drops their replies, except a question that
-// ends a finished turn. Full shows everything.
+// HideBus drops other AIs' messages; FoldPeers also drops the AI's replies to them, except a question that
+// ends one, and its tool lines there. Full shows everything. Whether hide mode shows a tool line of the person's own
+// turn is the window's choice.
+[[nodiscard]] bool fold_shows_peer_reply(const SyncedTranscriptEntry& e, const SyncedTranscriptEntry* next,
+                                         std::uint64_t open_turn);
+[[nodiscard]] bool transcript_visible_in(TranscriptView view, const SyncedTranscriptEntry& e, bool fold_shown);
 [[nodiscard]] bool transcript_entry_visible(TranscriptView view, store::ByteSpan entry_record);
 
 // Project a format-2 head for a view: the tail is filtered by the same rules. text_only (a text

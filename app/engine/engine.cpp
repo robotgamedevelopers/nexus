@@ -101,7 +101,7 @@ public:
         }
         if (snap->open_turn != 0) {
             if (req.is_turn_open_steer) {
-                const auto st = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false);
+                const auto st = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false, nullptr, 0, req.bus_shown);
                 if (st.is_ok()) {
                     out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
                     out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
@@ -122,7 +122,7 @@ public:
             return out;
         }
         std::uint64_t turn_id = 0;
-        const auto st = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk);
+        const auto st = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk, 0, req.bus_shown);
         if (st.is_ok() && turn_id != 0) {
             out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
             out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
@@ -2728,7 +2728,7 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
                 std::string answer;
                 const auto restarted = drivers.restart_driver(sid, true, now_ms, &answer);
                 if (!restarted.is_ok()) return restarted;
-                return drivers.append_mid_turn_notice(sid, answer);
+                return drivers.append_answer(sid, answer);
             }
             auto result = drivers::Status::ok();
             for (const auto& id : drivers.session_ids()) {
@@ -2746,9 +2746,9 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
         if (op == "effort" && args.size() <= 1) {
             return drivers.apply_model_effort_command(sid, false, "", args.empty() ? "" : args[0]);
         }
-        if (op == "notice" && args.size() == 1) return drivers.append_mid_turn_notice(sid, args[0]);
+        if (op == "notice" && args.size() == 1) return drivers.append_answer(sid, args[0]);
     }
-    return drivers.append_mid_turn_notice(sid, "Slash command routing is unavailable");
+    return drivers.append_answer(sid, "Slash command routing is unavailable");
 }
 
 }  // namespace
@@ -3242,17 +3242,23 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
         entry.turn_id = item.turn;
         entry.text = item.text;
         entry.peer = item.peer;
+        entry.answer = item.answer;
+        entry.compaction = item.compaction;
+        entry.detail_start = item.detail_start;
+        entry.account_email_end = item.account_email_end;
         switch (item.kind) {
         case Kind::UserPrompt: entry.kind = sync::SyncedTranscriptKind::Person; break;
         case Kind::AiText:
             entry.kind = sync::SyncedTranscriptKind::Ai;
-            entry.continues = notice_turn != 0 && item.turn == notice_turn;
+            entry.continues = item.continues || (notice_turn != 0 && item.turn == notice_turn);
             notice_turn = 0;
             break;
         case Kind::Notice:
             entry.kind = sync::SyncedTranscriptKind::CommandNotice;
             notice_turn = item.turn;
             break;
+        case Kind::Tool: entry.kind = sync::SyncedTranscriptKind::Tool; break;
+        case Kind::Bus: entry.kind = sync::SyncedTranscriptKind::Bus; break;
         }
         input.transcript_entries.push_back(std::move(entry));
     }

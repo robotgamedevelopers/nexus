@@ -1512,7 +1512,7 @@ bool decode_synced_transcript(store::ByteSpan data,
         e.entry_seq = r.u64();
         e.turn_id = r.u64();
         const std::uint8_t kr = r.u8();
-        if (kr > static_cast<std::uint8_t>(SyncedTranscriptKind::CommandNotice)) return false;
+        if (kr > static_cast<std::uint8_t>(SyncedTranscriptKind::Bus)) return false;
         e.kind = static_cast<SyncedTranscriptKind>(kr);
         const std::uint8_t flags = r.u8();
         e.sealed = (flags & 1u) != 0;
@@ -1557,7 +1557,7 @@ bool verify_r243_fast_cb(store::ByteSpan data, void* raw_ctx) {
         const std::uint32_t tlen = store::get_u32(p + 18);
         p += 22u;
         rem -= 22u;
-        if (rem < tlen || kr > static_cast<std::uint8_t>(SyncedTranscriptKind::CommandNotice)) return false;
+        if (rem < tlen || kr > static_cast<std::uint8_t>(SyncedTranscriptKind::Bus)) return false;
         p += tlen;
         rem -= tlen;
 

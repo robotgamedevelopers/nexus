@@ -85,6 +85,9 @@ struct SessionSnapshot {
         std::string text;
         bool is_peer = false;
         bool is_wake = false;
+        // What the transcript shows of it when its turn opens (another AI's message; submit_prompt's bus_shown).
+        std::vector<std::string> bus_shown{};
+        bool shown = false;     // its entry is in the transcript already (a steer the stop turned into a prompt)
     };
     std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
@@ -115,6 +118,7 @@ struct SessionSnapshot {
         std::uint64_t steer_id = 0;
         std::string text;
         bool person = true;
+        std::vector<std::string> bus_shown{};
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<std::uint64_t> in_flight_steers;
@@ -122,13 +126,24 @@ struct SessionSnapshot {
     std::vector<std::uint64_t> refused_steers;
     bool concurrent_steer_sent = false;
     struct TranscriptItem {
-        enum class Kind { UserPrompt, AiText, Notice };
+        // v1's EntryKind (src/sync/sessions.h SessionEntry): Tool is one line for a tool the AI used, Bus another AI's
+        // message as the person sees it: its sender on the first line ("nexus/<name>" for an AI of this nexus), then
+        // what it said.
+        enum class Kind { UserPrompt, AiText, Notice, Tool, Bus };
         Kind kind = Kind::Notice;
         std::uint64_t turn = 0;
         std::string text;
         bool peer = false;
+        bool continues = false;     // AiText that goes on the block of the AiText before it, cut there by a message
+        // Of a Notice, as v1's: it answers the person's own command or act; it says the context was compacted; where
+        // its technical detail starts (0: none); where the account's email ends in a switch notice (0: none).
+        bool answer = false;
+        bool compaction = false;
+        std::uint32_t detail_start = 0;
+        std::uint32_t account_email_end = 0;
     };
     std::vector<TranscriptItem> transcript;
+    bool compacting = false;    // the harness compacts the AI's context now; in memory only, as in v1
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
@@ -255,8 +270,10 @@ public:
                         std::optional<int> dial_fd = std::nullopt);
 
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
+    // bus_shown: with another AI's prompt, what the person sees of each message in it (TranscriptItem::Kind::Bus: the
+    // sender, a newline, the text), an entry each when the turn opens; none shows the prompt itself.
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
-                         bool is_peer = false, std::uint64_t now_ms = 0);
+                         bool is_peer = false, std::uint64_t now_ms = 0, std::vector<std::string> bus_shown = {});
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -265,7 +282,8 @@ public:
     // Sends mid-turn steer (`steer` feature); when `person == true` on a prompt-queuing harness blocked in MCP,
     // immediately preempts the MCP wait with a fast yield notice without sending `session/cancel`.
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
-                           std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0);
+                           std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0,
+                           std::vector<std::string> bus_shown = {});
 
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
@@ -328,6 +346,10 @@ public:
     // R243: Seals any non-empty streaming `growing` block before appending mid-turn user slash-command notices.
     Status seal_growing_text(const std::string& session_id);
     Status append_mid_turn_notice(const std::string& session_id, std::string notice_text);
+    // A notice that answers the person's own command or act (v1 src/sync/hub.cpp answer): hide mode shows it.
+    Status append_answer(const std::string& session_id, std::string text);
+    // v1's account switch notice (Hub::switchNotice): the account's email ends at byte email_end (0: it names none).
+    Status append_account_switch(const std::string& session_id, const std::string& text, std::size_t email_end);
     Status apply_model_effort_command(const std::string& session_id, bool model_command,
                                       std::string_view model, std::string_view effort);
     Status submit_user_command(const std::string& session_id, std::string command_text,
@@ -404,7 +426,8 @@ private:
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
-                              std::uint64_t* turn_out, bool is_peer = false);
+                              std::uint64_t* turn_out, bool is_peer = false,
+                              const SessionSnapshot::QueuedPrompt* queued = nullptr);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
@@ -422,6 +445,9 @@ private:
     void sync_steer_tracking(Runtime& rt);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
+    // Entries put into the transcript now, below what the AI has said so far; its reply goes on under them.
+    void append_items_internal(Runtime& rt, std::vector<SessionSnapshot::TranscriptItem> items);
+    void clear_compaction(Runtime& rt, std::string_view why);
     void log_line(std::string_view line) const;
     // Row 1.15, as v1 (drivers/rpc/nexus_rpc/driver.py:383-384): a stdout line that passed the reader's limit is
     // logged (the harness, the bytes read of it, its first bytes). If `turn_at_read`, the turn open when that read
