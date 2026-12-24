@@ -1,11 +1,9 @@
 // A refused login on the server (roadmap row 2.5, t-sp-sign-in), as v1.0.80 holds it:
 //   - a driver's NoCredential holds its session (v1 supervisor.cpp:1428-1442: held_, signInHeld_): nothing but the
 //     person's prompt or the login landing opens a turn of it. Its driver is left running, unless it failed its own
-//     account check (below): v1 ends it, but v2 cannot
-//     yet start a driver for another AI's message (row 2.6), so an ended one would strand the mail the sign-in
-//     releases. No turn opens on it all the same: it was started with the old login, so the next turn ends it and
-//     starts a fresh one (end_refused_driver); so for every driver of the account older than the refusal, but one
-//     with sub-agents running, which did not refuse itself;
+//     account check (below), where v1 ends it at once. No turn opens on it all the same: it was started with the old
+//     login, so the next turn ends it and starts a fresh one (end_refused_driver); so for every driver of the account
+//     older than the refusal, but one with sub-agents running, which did not refuse itself;
 //   - the account is signed out for this run (v1 Hub::reportSignedIn, hub.cpp:4111-4158, refused_): no session on it
 //     takes another AI's prompt or a wake, so their senders keep them (holdReason, hub.cpp:2091-2095; deliverNote,
 //     hub.cpp:1900-1912), and none queued before the refusal opens a turn; the person's own queued prompts go first;
@@ -55,6 +53,11 @@ bool DriverSessionManager::held_for_sign_in(const Runtime& rt) const {
     return rt.snap.sign_in_held || account_signed_out(rt.snap.config.account);
 }
 
+bool DriverSessionManager::held_for_sign_in(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    return it != sessions_.end() && held_for_sign_in(it->second);
+}
+
 void DriverSessionManager::hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms) {
     rt.snap.sign_in_held = true;
     rt.snap.driver_down = true;
@@ -64,6 +67,8 @@ void DriverSessionManager::hold_for_sign_in(Runtime& rt, std::uint64_t failed_tu
         rt.go_on_owed = true;
     }
     if (rt.snap.config.account.empty()) return;
+    // v1 Hub::needsSignIn (hub.cpp:4132-4133, 4164-4165): what was known of the account's usage goes.
+    (void)usage_book_.forget(rt.snap.config.account);
     signed_out_.insert(rt.snap.config.account);
     last_refusal_[rt.snap.config.account] = ++login_seq_;
 }
@@ -105,6 +110,9 @@ bool DriverSessionManager::login_proved_by(const Runtime& rt, const proto::Done&
 }
 
 void DriverSessionManager::end_refused_driver(Runtime& rt) {
+    // A refusal that named no turn left the open one going (sessions.cpp, an error without a turn): never cut it here.
+    // The driver is replaced at the next turn.
+    if (rt.snap.open_turn != 0) return;
     if (!rt.refused_login && !(rt.proc && rt.snap.child_count == 0 && driver_older_than_refusal(rt))) return;
     rt.refused_login = false;
     if (rt.proc) {
@@ -126,6 +134,9 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
 }
 
 Status DriverSessionManager::end_unchecked_driver(Runtime& rt, const proto::Error& why, bool had_turn) {
+    // A driver that failed its check while it started is a failed start: another AI's mail starts it kMaxFailedStarts
+    // times and no more (peer_start.h). A turn that ended, or a missing login, is none (count_failed_start).
+    count_failed_start(rt);
     if (rt.proc) (void)rt.proc->terminate(true);
     reset_dead_driver(rt);
     rt.codex_boot_reaping = rt.proc != nullptr;     // whichever harness it is: a new driver waits for the old one's end
@@ -167,8 +178,10 @@ Status DriverSessionManager::codex_account_answered(Runtime& rt, const JsonValue
     }
     // The login cannot be used: no thread, no prompt (v1 raises before thread/start). The driver ends as a failed
     // boot does (its queued prompts stay), and the session and its account are held until the login lands.
-    (void)fail_codex_boot(rt, refused->cause);
+    // Held first: a missing login is its own hold, never a failed start (count_failed_start).
     hold_for_sign_in(rt, 0, now_ms);
+    rt.refused_login = false;  // fail_codex_boot ends this driver
+    (void)fail_codex_boot(rt, refused->cause);
     rt.snap.last_error_code = "no_credential";
     return persist_session(rt.snap);
 }

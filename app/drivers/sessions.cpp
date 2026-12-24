@@ -2446,7 +2446,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     // supervisor.cpp:2173): one down after a crash, or out of credits with no reset time ahead, is started for it.
     // A hold (peer_start.h: signed out, out of credits until a time ahead) keeps it down; the bus holds the message.
     if (is_peer && rt.snap.driver_down) {
-        if (peer_start(rt.snap, effective_now).hold != PeerHold::None) {
+        if (peer_start(rt.snap, held_for_sign_in(rt), effective_now).hold != PeerHold::None) {
             return Status::refused("held: the driver is down and its account cannot take another AI's message now");
         }
         rt.snap.driver_down = false;
@@ -2638,6 +2638,9 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     if (!person && !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         return Status::refused("stopped by the person: held until the person prompts");
     }
+    // Signed out likewise: the person's own turn may be open on the account, another AI's words wait for the login (v1
+    // Hub::holdReason, hub.cpp:2091-2095, asked before any delivery).
+    if (!person && held_for_sign_in(rt)) return Status::refused(std::string(kHeldForSignIn));
     // Held for credits, nothing but the person's own words go to the account: the person's turn opens while held, and
     // another AI's message does not steer into it (v1 Drivers::preparePrompt refuses a send not the person's before it
     // steers, drivers.cpp:1268-1277).
@@ -3212,6 +3215,9 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
 
     rt.snap.sign_in_held = false;
     rt.snap.turn_errored = false;
+    // Failed starts counted before the login landed hold nothing after it (v1 signedIn: failed_ = 0).
+    rt.snap.starts_held = false;
+    rt.snap.failed_starts = 0;
     const bool credit_held = rt.snap.credits.holds(now_ms);  // out with no reset ahead holds nothing (credits.h)
     // v1's sign-in lifts the supervisor's whole hold, the credits hold with it (Supervisor::signedIn clears held_,
     // creditsHold_ and signInHeld_, supervisor.cpp:961-971): the driver is no longer down. Out of credits, what may
@@ -3464,7 +3470,6 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             // the account's: held for sign-in.
             if (er->code == proto::ErrorCode::NoCredential) {
                 hold_for_sign_in(rt, 0, now_ms);
-                if (!rt.snap.config.account.empty()) (void)usage_book_.forget(rt.snap.config.account);
             } else if (er->code == proto::ErrorCode::UsageLimit && rt.discard_steers_for_turn != rt.snap.open_turn) {
                 // The account is out, whoever's call said so (v1's `current`, :1360, 1416-1424); the open turn goes on.
                 if (!rt.snap.config.account.empty()) {
@@ -3505,8 +3510,6 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.turn_answered = false;
         if (er->code == proto::ErrorCode::NoCredential) {
             hold_for_sign_in(rt, failed_turn, now_ms);
-            // v1 Hub::needsSignIn (hub.cpp:4132-4133, 4164-4165): what was known of the account's usage goes.
-            if (!rt.snap.config.account.empty()) (void)usage_book_.forget(rt.snap.config.account);
         } else if (er->code == proto::ErrorCode::UsageLimit && !stopped_turn) {
             if (failed_turn != 0) {
                 rt.snap.last_turn_errored = true;
