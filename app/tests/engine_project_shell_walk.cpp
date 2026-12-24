@@ -3,6 +3,7 @@
 // are a set in this program (the runner's backend is a stand-in), so there is no process, thread, clock or sleep; the
 // real ends of real processes are engine_project_shell_functional_test.cpp's and engine_shell_files_test.cpp's.
 #include "app/engine/project_shell.h"
+#include "app/broker/ssh_github.h"
 #include "core/tests/walk.h"
 
 #include <algorithm>
