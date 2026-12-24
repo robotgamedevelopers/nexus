@@ -371,6 +371,10 @@ std::unique_ptr<ImportKind> make_timers_kind();
 // count 0 and nothing written. Count: the dashboards carried.
 std::unique_ptr<ImportKind> make_dashboards_kind();
 
+// The fleet registry's address (v1's nova-registry.json) into <to>/nexus-config/nova-registry.json, byte for byte. None in
+// v1: nothing written, and v2 uses the same default as v1. Count: 1 or 0.
+std::unique_ptr<ImportKind> make_registry_kind();
+
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
 
