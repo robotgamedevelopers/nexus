@@ -48,7 +48,7 @@ EXTENDS AppSyncStoreHalf, AppSyncCmdHalf
     \*      | "hello-claims-pending" | "failed-keeps-seq" | "cmd-before-hello" | "erase-undrained"
     \*      | "drop-when-full" | "hello-seen-before-reply" | "tick-skips-read" | "gapped-dedup"
     \*      | "no-state-gate" | "unbounded-outbox" | "unbounded-acks" | "run-when-over"
-    \*      | "drop-before-hello"
+    \*      | "drop-before-hello" | "resend-all"
 
 vars == <<sVars, cVars>>
 
@@ -79,7 +79,7 @@ SwapHandover ==
                  /\ winUnsent' = {}
             ELSE UNCHANGED <<winPendingCmds, winReplica, winApplied, badHandoverLoss, winUnsent>>
          /\ UNCHANGED <<storeVars, deltaWire, snapWire, badOutOfOrder, badStaleCompacted, badUncommitted,
-                        badVersionAccepted, handover, oldVars, winNextCmd, winNeedsHello, wireCmdVars,
+                        badVersionAccepted, handover, oldVars, winNextCmd, winNeedsHello, winProbe, wireCmdVars,
                         srvCmdVars, durVars, cCtl, qVars>>
     ELSE StoreStep(Swap)
 

@@ -1,5 +1,5 @@
 // The transcript a window holds, through the real desktop engine (port piece D1): a reply of 200 chunks is in the
-// window one tick after each comes and costs its own size to send; Claude's tool lines, another AI's message, an
+// window at the next tick after each comes and costs its own size to send; Claude's tool lines, another AI's message, an
 // answer and a compaction are the kinds and marks v1.0.80 has. A held clock and a mock harness; no sleep, no socket.
 #include "desktop_test_harness.h"
 
@@ -70,7 +70,7 @@ void test_transcript(const char* repo_root) {
         const std::string chunk = "Sentence " + std::to_string(i) + " of the reply, plainly said. ";
         said += chunk;
         host.enqueue_stdout("alpha", make_text_delta(chunk));
-        desktop.pump(1);
+        desktop.pump(2);    // one step publishes it, the next sends it (the server child does both in one)
         const auto now = entries_of(desktop, alpha.session_id);
         // The redactor may hold back the last few bytes until it knows they begin no secret.
         require(!now.empty() && now.back().kind == Kind::Ai && !now.back().sealed, "the reply grows in the window");

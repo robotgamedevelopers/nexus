@@ -19,6 +19,7 @@
 //   4. Full server + both-window reopen preserves the recovered transcript and cleared
 //      error state verbatim on BOTH window-a and window-b with zero driver spawns/replay
 //      (verify_render_clean() on both).
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <cstddef>
@@ -159,8 +160,8 @@ std::vector<EntrySnapshot> snapshot_entries(const window::SessionTranscript* tx)
     check(tx != nullptr, "transcript exists");
     check(tx->streaming_text().empty(), "streaming text empty when snapshotting");
     std::vector<EntrySnapshot> out;
-    out.reserve(tx->committed_entries().size());
-    for (const auto& e : tx->committed_entries()) {
+    out.reserve(nexus::app::test::spoken(*tx).size());
+    for (const auto& e : nexus::app::test::spoken(*tx)) {
         out.push_back(EntrySnapshot{e.kind, e.closed, e.text});
     }
     return out;
@@ -171,7 +172,7 @@ void verify_entries_match(const window::SessionTranscript* tx,
                           const char* label) {
     check(tx != nullptr, label);
     check(tx->streaming_text().empty(), label);
-    const auto& entries = tx->committed_entries();
+    const auto& entries = nexus::app::test::spoken(*tx);
     check(entries.size() == expected.size(), label);
     for (std::size_t i = 0; i < expected.size(); ++i) {
         check(entries[i].kind == expected[i].kind &&
@@ -418,10 +419,10 @@ void run_two_windows_steer_crash_test(const char* repo_root) {
                    win_b.cursor_look(alpha_sid) == sync::CursorLook::Grey &&
                    ta && ta->streaming_text().empty() &&
                    tb && tb->streaming_text().empty() &&
-                   ta->committed_entries().size() >= 3u &&
-                   ta->committed_entries().size() == tb->committed_entries().size() &&
-                   ta->committed_entries().back().text == r2_full &&
-                   tb->committed_entries().back().text == r2_full;
+                   nexus::app::test::spoken(*ta).size() >= 3u &&
+                   nexus::app::test::spoken(*ta).size() == nexus::app::test::spoken(*tb).size() &&
+                   nexus::app::test::spoken(*ta).back().text == r2_full &&
+                   nexus::app::test::spoken(*tb).back().text == r2_full;
         }), "recovery Turn 2 settled cleanly on BOTH windows and cleared crash state");
 
         const auto cleared_a = win_a.active_banner();
@@ -531,7 +532,7 @@ void run_two_windows_steer_crash_test(const char* repo_root) {
 
         const auto* durable = reopened_server.drivers().session(std::to_string(alpha_sid));
         check(durable && durable->open_turn == 0 && !durable->last_turn_errored &&
-                  durable->transcript.size() == settled_transcript.size(),
+                  nexus::app::test::spoken(durable->transcript).size() == settled_transcript.size(),
               "reopened driver store preserved non-errored recovered transcript");
 
         win_a.verify_render_clean();

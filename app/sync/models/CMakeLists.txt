@@ -99,6 +99,7 @@ app_sync_tlc(app_sync_tlc_unbounded_outbox AppSync witnesses/WAppSyncUnboundedOu
 app_sync_tlc(app_sync_tlc_unbounded_acks AppSync witnesses/WAppSyncUnboundedAcks.cfg invariant PROPERTY AcksBounded)
 app_sync_tlc(app_sync_tlc_run_when_over AppSync witnesses/WAppSyncRunWhenOver.cfg invariant PROPERTY AcksBounded)
 app_sync_tlc(app_sync_tlc_drop_before_hello AppSync witnesses/WAppSyncDropBeforeHello.cfg liveness PROPERTY CmdsAnswered)
+app_sync_tlc(app_sync_tlc_resend_all AppSync witnesses/WAppSyncResendAll.cfg liveness PROPERTY CmdsAnswered)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)
@@ -203,3 +204,26 @@ endforeach()
 app_sync_tlc(app_transcript_growth_trace_faulty AppTranscriptGrowthTrace AppTranscriptGrowthTrace.cfg invariant
              PROPERTY Matches NODEADLOCK WALK app_transcript_growth_walk DATA AppTranscriptGrowthTraceData SEED 1
              STEPS 1 FAULTY extra)
+
+# Port piece D1, older entries on request (AppTranscriptHistory.tla): capacity 3, a tail and a page of one entry;
+# the liveness of the asks on its own at one transaction less; each reversed witness refused by its property; the
+# trace walk over the real ServerSync and WindowSync at the code's own tail.
+app_sync_tlc(app_transcript_history_tlc_model AppTranscriptHistory AppTranscriptHistory.cfg pass)
+app_sync_tlc(app_transcript_history_tlc_live AppTranscriptHistory AppTranscriptHistoryLive.cfg pass)
+app_sync_tlc(app_transcript_history_tlc_pageahead AppTranscriptHistory witnesses/WAppTranscriptHistoryPageAhead.cfg invariant
+             PROPERTY Held)
+app_sync_tlc(app_transcript_history_tlc_keepbelow AppTranscriptHistory witnesses/WAppTranscriptHistoryKeepBelow.cfg invariant
+             PROPERTY Held)
+app_sync_tlc(app_transcript_history_tlc_shrinkstays AppTranscriptHistory witnesses/WAppTranscriptHistoryShrinkStays.cfg invariant
+             PROPERTY Bounds)
+app_sync_tlc(app_transcript_history_tlc_stalepage AppTranscriptHistory witnesses/WAppTranscriptHistoryStalePage.cfg invariant
+             PROPERTY Held)
+app_sync_tlc(app_transcript_history_tlc_lostask AppTranscriptHistory witnesses/WAppTranscriptHistoryLostAsk.cfg liveness
+             PROPERTY Whole)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_transcript_history_trace_${seed} AppTranscriptHistoryTrace AppTranscriptHistoryTrace.cfg pass
+                 WALK app_transcript_history_walk DATA AppTranscriptHistoryTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_sync_tlc(app_transcript_history_trace_faulty AppTranscriptHistoryTrace AppTranscriptHistoryTrace.cfg invariant
+             PROPERTY Matches NODEADLOCK WALK app_transcript_history_walk DATA AppTranscriptHistoryTraceData SEED 1
+             STEPS 3 FAULTY below)

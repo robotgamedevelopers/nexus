@@ -227,6 +227,18 @@ public:
     }
     const std::vector<std::string>& walled_system_reach() const { return walled_system_reach_; }
 
+    // The plain sentence for a failure the person is told of (driver_messages.h): the message id, the AI, its harness and
+    // the cause in, the words out; empty when there are none, and the technical text then stands alone. The engine
+    // answers from scripts/views/driver_messages.star. With none set every failure's own text is shown as it is.
+    struct FailureFacts {
+        std::string id;
+        std::string ai;
+        std::string harness;
+        std::string cause;
+    };
+    using FailureWords = std::function<std::string(const FailureFacts&)>;
+    void set_failure_words(FailureWords fn) { failure_words_ = std::move(fn); }
+
     // Where the manager's operational log lines go, one line each without its newline. With none set they go to
     // stderr. A test sets one to read them.
     using DriverLog = std::function<void(std::string_view line)>;
@@ -492,6 +504,9 @@ private:
     // Entries put into the transcript now, below what the AI has said so far; its reply goes on under them.
     void append_items_internal(Runtime& rt, std::vector<SessionSnapshot::TranscriptItem> items);
     void clear_compaction(Runtime& rt, std::string_view why);
+    // A failed turn's notice, told or only logged as v1 does (src/server/drivers.cpp hiddenFailure, plainEntry).
+    void tell_failure(Runtime& rt, std::uint64_t turn, proto::ErrorCode code, std::string_view cause,
+                      std::string_view fix, const std::string& text);
     void log_line(std::string_view line) const;
     // Row 1.15, as v1 (drivers/rpc/nexus_rpc/driver.py:383-384): a stdout line that passed the reader's limit is
     // logged (the harness, the bytes read of it, its first bytes). If `turn_at_read`, the turn open when that read
@@ -544,6 +559,7 @@ private:
     std::vector<std::string> walled_system_reach_;
     TurnRedactorFactory redactor_factory_;
     DriverLog driver_log_;
+    FailureWords failure_words_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;
 };

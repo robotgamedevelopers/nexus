@@ -1,7 +1,9 @@
+#include "transcript_log.h"
 #include "wire.h"
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cstdio>
 #include <random>
 
@@ -178,8 +180,10 @@ Status WindowSync::send_hello_unlocked(bool force_resync) {
     const auto watermark = opts_.durable_commands ? std::min(acked, checkpointed_commands_.acked_through) : acked;
     w.u64(client_epoch_ != 0 ? watermark : next_cmd_seq_);
     w.u8(force_resync ? 1 : 0);
-    if (client_epoch_ != 0 || opts_.view != TranscriptView::Full) w.u64(client_epoch_);
-    if (opts_.view != TranscriptView::Full) w.u8(static_cast<std::uint8_t>(opts_.view));
+    const auto view = static_cast<std::uint8_t>(static_cast<std::uint8_t>(opts_.view) |
+                                                (opts_.history_on_request ? kHelloTailBit : 0u));
+    if (client_epoch_ != 0 || view != 0) w.u64(client_epoch_);
+    if (view != 0) w.u8(view);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::WindowHello, w.out());
     Status s = transport_.send(kChannelState, frame.data(), frame.size());
     if (s.is_ok()) {
@@ -234,7 +238,9 @@ void WindowSync::on_link_reconnected() {
     server_major_ = 0;   // a new link may reach another server build
     server_minor_ = 0;
     refused_ = false;
+    history_asked_.clear();  // an answer on the old link is not coming: asked again on this one
     for (auto& cmd : pending_cmds_) cmd.sent = false;
+    resend_probe_ = !pending_cmds_.empty();
     // An upload is not resent on a new link: the server forgot it with the old one. It has failed.
     for (const auto& up : uploads_out_) upload_answers_[up.id] = UploadAnswer{false, "link-lost"};
     uploads_out_.clear();
@@ -363,6 +369,13 @@ Status WindowSync::flush_pending_commands() {
     // server that refused this window either; they stay pending for the next link.
     if (needs_hello_ || refused_) return Status::ok();
     for (auto& cmd : pending_cmds_) {
+        // On a new link the lowest pending command goes alone, and the rest once an ack has come. The
+        // server may hold more unreported acks than its bound (ServerOptions::max_unreported_ack_bytes),
+        // and drops the link at the first new command it then reads. Sent all at once, the resent
+        // commands' answers and that drop would go together, on every link, for good. Every command
+        // below the lowest is reported by the hello, so the lowest is always answered: each link
+        // moves the watermark (models/AppSyncCmdHalf.tla WindowFlush).
+        if (resend_probe_ && &cmd != &pending_cmds_.front()) break;
         if (opts_.durable_commands && cmd.cmd_seq > checkpointed_commands_.last_sequence) break;
         if (cmd.sent) continue;
         store::Writer w;
@@ -474,6 +487,7 @@ Status WindowSync::handle_snapshot_end(store::ByteSpan body) {
     records_ = std::move(staging_.records);
     kinds_ = std::move(staging_.kinds);
     applied_seq_ = staging_.snapshot_seq;
+    history_first_ = std::move(staging_.history_first);
     ready_ = true;
     ++snapshots_applied_;
 
@@ -488,6 +502,124 @@ Status WindowSync::handle_snapshot_end(store::ByteSpan body) {
     observe(SyncStep::ApplySnapshot, applied_seq_, 0, events.size());
     if (!events.empty() && !watchers_.empty()) queued_watches_.push_back({applied_seq_, std::move(events)});
     return Status::ok();
+}
+
+Status WindowSync::handle_history_floors(store::ByteSpan body) {
+    if (!staging_.active) return Status::make(Code::Refused, "HistoryFloors without active SnapshotBegin");
+    store::Reader r(body);
+    const std::uint32_t count = r.u32();
+    if (!r.ok() || count > r.remaining() / 16u) return Status::make(Code::Failed, "malformed HistoryFloors");
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint64_t sid = r.u64();
+        const std::uint64_t first = r.u64();
+        if (sid == 0 || first < 2) return Status::make(Code::Failed, "malformed HistoryFloors");
+        staging_.history_first[sid] = first;
+    }
+    return r.done() ? Status::ok() : Status::make(Code::Failed, "malformed HistoryFloors");
+}
+
+void WindowSync::want_history(std::uint64_t session_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    history_wanted_.insert(session_id);
+}
+
+std::uint64_t WindowSync::history_first(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto it = history_first_.find(session_id);
+    return it == history_first_.end() ? 1 : it->second;
+}
+
+void WindowSync::ask_history_unlocked() {
+    if (needs_hello_ || refused_ || !ready_ || history_first_.empty()) return;
+    for (const auto& [sid, first] : history_first_) {
+        if (history_wanted_.count(sid) == 0 || history_asked_.count(sid) != 0) continue;
+        store::Writer w;
+        w.str(opts_.client_id);
+        w.u64(sid);
+        w.u64(first);
+        const store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::HistoryRequest, w.out());
+        if (!transport_.send(ch_state_str(), frame.data(), frame.size()).is_ok()) return;  // again next tick
+        history_asked_[sid] = first;
+    }
+}
+
+Status WindowSync::handle_history_page(store::ByteSpan body) {
+    store::Reader r(body);
+    const std::uint64_t seq = r.u64();
+    const std::uint64_t sid = r.u64();
+    const std::uint64_t before = r.u64();
+    const std::uint64_t first = r.u64();
+    const std::uint32_t count = r.u32();
+    if (!r.ok() || sid == 0 || first == 0 || first > before || count > before - first || count > r.remaining() / 22u)
+        return Status::make(Code::Failed, "malformed HistoryPage");
+    std::vector<store::Record> page;
+    page.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        store::Record rec;
+        rec.kind = kKindSessionTranscriptEntry;
+        rec.key = r.str();
+        rec.version = r.u64();
+        rec.schema = read_schema(r);
+        rec.value = r.bytes();
+        std::uint64_t of = 0, at = 0;
+        if (!r.ok() || !parse_transcript_entry_key(rec.key, of, at) || of != sid || at < first || at >= before)
+            return Status::make(Code::Failed, "malformed HistoryPage");
+        page.push_back(std::move(rec));
+    }
+    if (!r.done()) return Status::make(Code::Failed, "malformed HistoryPage");
+    const auto asked = history_asked_.find(sid);
+    if (asked != history_asked_.end() && asked->second == before) history_asked_.erase(asked);
+    // A page for a place this window no longer starts at (a snapshot or a shorter transcript came between): the next
+    // ask is from where it starts now. Nor one of another moment than the window's.
+    const auto held = history_first_.find(sid);
+    if (held == history_first_.end() || held->second != before || seq != applied_seq_) return Status::ok();
+    if (first == before) {
+        // The server has none: a store read in mid-change, or a transcript gone. Nothing more to ask for here.
+        history_first_.erase(held);
+        return Status::ok();
+    }
+    std::vector<store::WatchEvent> events;
+    for (auto& rec : page) {
+        if (!watchers_.empty())
+            events.push_back(store::WatchEvent{applied_seq_, store::HistoryOp::Put, rec.kind, rec.key, rec.version,
+                                               rec.schema, rec.value});
+        store::RecordKey key{rec.kind, rec.key};
+        records_[std::move(key)] = std::move(rec);
+    }
+    if (first == 1) history_first_.erase(held);
+    else held->second = first;
+    if (!events.empty()) queued_watches_.push_back({applied_seq_, std::move(events)});
+    return Status::ok();
+}
+
+// Whether a put is of an entry before the window's first: the server's still, and asked for when wanted.
+bool WindowSync::below_history_unlocked(std::string_view kind, std::string_view key) const {
+    if (history_first_.empty() || kind != kKindSessionTranscriptEntry) return false;
+    std::uint64_t sid = 0, seq = 0;
+    if (!parse_transcript_entry_key(key, sid, seq)) return false;
+    const auto it = history_first_.find(sid);
+    return it != history_first_.end() && seq < it->second;
+}
+
+// A transcript that became shorter than where this window starts (a cleared conversation): it holds none of what is
+// there now, so it starts just past the end, takes what is added from there, and asks for the rest at once.
+void WindowSync::note_transcript_length_unlocked(std::string_view key, const std::uint8_t* value, std::size_t size) {
+    if (history_first_.empty()) return;
+    std::uint64_t sid = 0;
+    const auto parsed = std::from_chars(key.data(), key.data() + key.size(), sid);
+    if (parsed.ec != std::errc{} || parsed.ptr != key.data() + key.size()) return;
+    const auto it = history_first_.find(sid);
+    if (it == history_first_.end()) return;
+    const auto length = value == nullptr ? std::optional<std::uint64_t>(0)
+                                         : transcript_head_sealed_count(store::ByteSpan(value, size));
+    if (!length || *length + 1 >= it->second) return;
+    history_asked_.erase(sid);
+    if (*length == 0) {
+        history_first_.erase(it);
+        return;
+    }
+    it->second = *length + 1;
+    history_wanted_.insert(sid);
 }
 
 Status WindowSync::handle_delta_batch(store::ByteSpan body) {
@@ -527,6 +659,7 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
     const bool need_watch = !watchers_.empty() && ev_count > 0;
     std::vector<store::WatchEvent> events;
     if (need_watch) events.reserve(ev_count);
+    std::vector<std::pair<std::string_view, store::ByteSpan>> shorter;  // transcript heads of the batch
 
     SpanReader ar(body);
     (void)ar.u64();
@@ -545,6 +678,8 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
             const std::uint16_t mrm = ar.u16();
             const store::SchemaVersion sv{mj, mn, mrm};
             const store::ByteSpan val_sp = ar.span();
+            if (below_history_unlocked(kind_sv, key_sv)) continue;
+            if (!history_first_.empty() && kind_sv == kKindSessionTranscript) shorter.emplace_back(key_sv, val_sp);
 
             auto kit = kinds_.find(lookup_scratch_.kind);
             if (kit != kinds_.end()) kit->second = sv;
@@ -571,12 +706,15 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
                     store::Bytes(val_sp.begin(), val_sp.end())});
             }
         } else {
+            if (!history_first_.empty() && kind_sv == kKindSessionTranscript) shorter.emplace_back(key_sv, store::ByteSpan());
             records_.erase(lookup_scratch_);
             if (need_watch) {
                 events.push_back(store::WatchEvent{tx_seq, op, lookup_scratch_.kind, lookup_scratch_.key, 0, {}, {}});
             }
         }
     }
+    // After the whole batch: an entry it put is judged by where the window started before it.
+    for (const auto& [key, value] : shorter) note_transcript_length_unlocked(key, value.data(), value.size());
     applied_seq_ = tx_seq;
     ready_ = true;
     ++deltas_applied_;
@@ -596,6 +734,7 @@ Status WindowSync::handle_command_ack(store::ByteSpan body) {
     if (r.ok() && !r.done()) ack_epoch = r.u64();
     if (!r.ok() || !r.done() || client_id != opts_.client_id) return Status::make(Code::Refused, "bad CommandAck");
     if (ack_epoch != 0 && ack_epoch != client_epoch_) return Status::ok();
+    resend_probe_ = false;
 
     auto it = std::find_if(pending_cmds_.begin(), pending_cmds_.end(),
                            [cmd_seq](const PendingCmd& p) { return p.cmd_seq == cmd_seq; });
@@ -717,6 +856,8 @@ Status WindowSync::pump_channel(const std::string& ch) {
             case wire::MsgType::SnapshotChunk: hs = handle_snapshot_chunk(body); break;
             case wire::MsgType::SnapshotEnd: hs = handle_snapshot_end(body); break;
             case wire::MsgType::DeltaBatch: hs = handle_delta_batch(body); break;
+            case wire::MsgType::HistoryFloors: hs = handle_history_floors(body); break;
+            case wire::MsgType::HistoryPage: hs = handle_history_page(body); break;
             case wire::MsgType::CommandAck: hs = handle_command_ack(body); break;
             case wire::MsgType::BlobChunk: hs = handle_blob_chunk(body); break;
             case wire::MsgType::BlobRefused: hs = handle_blob_refused(body); break;
@@ -728,6 +869,7 @@ Status WindowSync::pump_channel(const std::string& ch) {
             case wire::MsgType::BlobRequest:
             case wire::MsgType::CommandWatermark:
             case wire::MsgType::UploadChunk:
+            case wire::MsgType::HistoryRequest:
                 hs = Status::make(Code::Refused, "unexpected server message type");
                 break;
         }
@@ -756,6 +898,7 @@ Status WindowSync::tick() {
         final_status = pump_channel(ch_state_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_cmd_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_blob_str());
+        if (final_status.is_ok()) ask_history_unlocked();
         if (final_status.is_ok()) (void)flush_uploads_unlocked();
         if (final_status.is_ok()) (void)send_watermark_unlocked();
         if (!queued_watches_.empty()) {
@@ -794,7 +937,7 @@ Status WindowSync::save_handover(store::Bytes& out, bool include_replica) const 
     for (const auto& p : pending_cmds_) cmds.push_back(SyncCommand{opts_.client_id, p.cmd_seq, p.name, p.payload});
     if (include_replica) {
         out = wire::encode_window_handover(opts_.version, opts_.client_id, applied_seq_, next_cmd_seq_,
-                                           kinds_, records_, cmds, blobs_, client_epoch_);
+                                           kinds_, records_, cmds, blobs_, client_epoch_, history_first_);
     } else {
         out = wire::encode_window_handover(opts_.version, opts_.client_id, 0, next_cmd_seq_,
                                            {}, {}, cmds, {}, client_epoch_);
@@ -812,7 +955,9 @@ Status WindowSync::restore_handover(store::ByteSpan data, bool force_snapshot) {
     std::vector<SyncCommand> cmds;
     std::map<std::string, store::Bytes> bmap;
     std::uint64_t rest_epoch = 0;
-    Status ds = wire::decode_window_handover(data, opts_.version, ver, cid, app_seq, ncmd, kmap, rmap, cmds, bmap, &rest_epoch);
+    std::map<std::uint64_t, std::uint64_t> firsts;
+    Status ds = wire::decode_window_handover(data, opts_.version, ver, cid, app_seq, ncmd, kmap, rmap, cmds, bmap, &rest_epoch,
+                                             &firsts);
     if (!ds.is_ok()) {
         if (ds.code == Code::VersionMismatch) observe(SyncStep::VersionRefused, app_seq, 0, 1);
         return ds;
@@ -842,6 +987,8 @@ Status WindowSync::restore_handover(store::ByteSpan data, bool force_snapshot) {
     next_cmd_seq_ = ncmd;
     kinds_ = std::move(kmap);
     records_ = std::move(rmap);
+    history_first_ = std::move(firsts);
+    history_asked_.clear();
     blobs_ = std::move(bmap);
     pending_cmds_.clear();
     completed_cmds_.clear();
@@ -856,6 +1003,7 @@ Status WindowSync::restore_handover(store::ByteSpan data, bool force_snapshot) {
     init_scratch_unlocked();
     queued_watches_.clear();
     needs_hello_ = true;
+    resend_probe_ = !pending_cmds_.empty();
     resync_due_ = false;
     force_snapshot_on_hello_ = force_snapshot;
     ready_ = false;

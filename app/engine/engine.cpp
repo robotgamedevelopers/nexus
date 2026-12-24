@@ -2017,6 +2017,22 @@ Status UnifiedServerEngine::open_components(
             return it->second;
         },
         walled_driver_system_reach());
+    drivers_->set_failure_words([this](const drivers::DriverSessionManager::FailureFacts& f) -> std::string {
+        if (!starlark_) return {};
+        namespace jl = starlark::detail;
+        const auto words = starlark_->call("scripts/views/driver_messages.star", "failure_notice",
+                                           "[{\"id\":" + jl::json_escape(f.id) + ",\"ai\":" + jl::json_escape(f.ai) +
+                                               ",\"harness\":" + jl::json_escape(f.harness) + ",\"cause\":" +
+                                               jl::json_escape(f.cause) + "}]");
+        jl::JsonValue value;
+        std::string why;
+        if (!words.ok || !jl::parse_json(words.result_json, value, why) || !value.as_string()) {
+            std::fprintf(stderr, "nexus engine: no words for a driver's failure (%s): %s\n", f.id.c_str(),
+                         words.ok ? "not a text" : words.error.c_str());
+            return {};
+        }
+        return *value.as_string();
+    });
     drivers_->set_turn_redactor_factory(
         [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
             return std::make_unique<VaultTurnStreamRedactor>(*r);
@@ -3427,8 +3443,6 @@ void UnifiedServerEngine::pump_sync() {
     }
     if (bus_) {
         (void)tick_bus();
-        // What the drivers just said goes in this step, not the next.
-        if (server_sync_) (void)server_sync_->tick();
     }
 }
 
@@ -4906,6 +4920,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         sync::WindowOptions wopts;
         wopts.client_id = cfg_.sync_client_id;
         wopts.view = transcript_view(shell_);
+        wopts.history_on_request = true;
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
     }
@@ -5418,6 +5433,10 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
+    // Every session a tab shows is held whole, its newest entries first (v1 src/frame_host.cpp:898).
+    for (const auto& tab : shell_.tab_strip().tabs()) {
+        if (tab.group == window::TabGroup::Ai && tab.session_id != 0) win_sync_->want_history(tab.session_id);
+    }
     const auto status = win_sync_->tick();
     advance_draft_uploads();
     apply_draft_submission_results();

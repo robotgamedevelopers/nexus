@@ -69,6 +69,11 @@ inline constexpr std::uint8_t kTranscriptEntryPlaces = 1u << 6;
 
 [[nodiscard]] std::string transcript_entry_prefix(std::uint64_t session_id);
 [[nodiscard]] std::string transcript_entry_key(std::uint64_t session_id, std::uint64_t entry_seq);
+// The session and position of an entry record's key; false for any other text. Allocates nothing.
+[[nodiscard]] bool parse_transcript_entry_key(std::string_view key, std::uint64_t& out_session_id,
+                                              std::uint64_t& out_entry_seq) noexcept;
+// How many sealed entries a head of format 2 counts; nullopt for any other value. Reads its first bytes alone.
+[[nodiscard]] std::optional<std::uint64_t> transcript_head_sealed_count(store::ByteSpan data) noexcept;
 
 struct TranscriptHead {
     std::uint64_t session_id = 0;

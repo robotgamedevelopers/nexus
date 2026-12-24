@@ -3851,6 +3851,51 @@ void test_stop_grey_pip() {
     std::filesystem::remove_all(dir);
 }
 
+// A window whose answers were lost with a link, with a new command behind the resent ones: the server
+// holds more unreported acks than its bound, and drops the link at the new command. The window sends the
+// lowest pending command alone on a new link, so every link delivers an answer.
+// Sent all at once, every link dropped with the answers on it, for good (AppSync's resend-all witness).
+static void test_lost_answers_over_the_ack_bound_are_recovered() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "ackprobe", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerOptions sopts;
+    sopts.max_unreported_ack_bytes = 1000;  // each ack below keeps 32 + 400 bytes: the third passes it
+    sync_ns::ServerSync srv(*store, ch.server_side(), sopts);
+    std::map<std::uint64_t, int> ran;
+    srv.set_command_handler([&](const sync_ns::SyncCommand& c, store_ns::Transaction&, sync_ns::CommandResult& r) {
+        ++ran[c.cmd_seq];
+        r.accepted = true;
+        r.payload = bytes_of(std::string(400, 'p'));
+        return store_ns::Status::ok();
+    });
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowOptions wopts;
+    wopts.client_id = "win-probe";
+    sync_ns::WindowSync win(ch.window_side(), wopts);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(win.tick().is_ok());
+        CHECK(srv.tick().is_ok());
+    }
+    constexpr std::uint64_t kCmds = 7;
+    for (std::uint64_t i = 0; i < kCmds; ++i) CHECK(win.send_command("op", bytes_of("in"), nullptr).is_ok());
+    int links = 0;
+    for (int round = 0; round < 60 && win.pending_command_count() != 0; ++round) {
+        if (srv.tick().code == sync_ns::Code::Closed) {
+            ++links;
+            win.on_link_reconnected();
+        }
+        CHECK(win.tick().is_ok());
+    }
+    CHECK(win.pending_command_count() == 0);  // every command answered, in a bounded number of rounds
+    CHECK(links >= 1 && links <= static_cast<int>(kCmds));  // the bound was crossed; each link made progress
+    CHECK(ran.size() == kCmds);
+    for (const auto& [seq, n] : ran) CHECK(seq >= 1 && seq <= kCmds && n == 1);
+    srv.stop();
+    CHECK(store->close().is_ok());
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -3895,6 +3940,7 @@ int main(int argc, char** argv) {
         test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed();
         test_dedup_records_superseded_by_new_epoch();
         test_dedup_records_have_no_count();
+        test_lost_answers_over_the_ack_bound_are_recovered();
         review_r1_cmd_before_hello_wedges();
         review_r2_superseded_rerun();
         test_cmd_read_before_hello_is_held_then_runs();
