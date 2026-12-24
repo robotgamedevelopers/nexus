@@ -418,7 +418,7 @@ public:
             if (rest_ != Rest::none) {
                 show();
                 const bool url = c == ':' && t.starts(0, "://");
-                const bool stops = c == '-' ? t.starts(0, kKeyBegin) : url || (rest_ == Rest::auth && c != ' ' && begins_auth(t, 0));
+                const bool stops = c == '-' ? t.starts(0, kKeyBegin) : url || ((c == 'b' || c == 'B') && !is_word_token_char(static_cast<unsigned char>(before_)) && begins_auth(t, 0));
                 if (t.open() != Rest::none && !last) break;
                 if (stops) {
                     rest_ = Rest::none;
