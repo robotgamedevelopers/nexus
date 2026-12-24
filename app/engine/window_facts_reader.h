@@ -7,6 +7,7 @@
 #include "app/engine/window_element_facts.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/window/window_shell.h"
 
 #include <cstdint>
 #include <map>
@@ -19,14 +20,16 @@ namespace nexus::app::engine {
 
 class WindowFactsReader final : public WindowFacts {
 public:
-    // The replica to read (null: none yet) and whether the window is locked, set before each frame and each input.
-    void set_source(const sync::WindowSync* sync, bool locked);
+    // The replica to read (null: none yet), and the window whose drafts and lock these are, set before each frame and
+    // each input: nothing of the painter's runs before it.
+    void set_source(const sync::WindowSync* sync, const window::WindowShell& shell);
 
     std::uint64_t version(std::string_view kind, std::string_view key) const override;
     bool record(std::string_view kind, std::string_view key, const BytesFn& read) const override;
     std::optional<TranscriptFacts> transcript(std::uint64_t session_id) const override;
     bool blob(std::string_view blob_id, const BytesFn& read) const override;
     std::string blob_refusal(std::string_view blob_id) const override;
+    bool draft(std::uint64_t session_id, WindowDraft& out) const override;
 
 private:
     struct Decoded {
@@ -34,8 +37,21 @@ private:
         std::uint64_t open_turn_id = 0;
         std::vector<sync::SyncedTranscriptEntry> entries;
     };
-    const sync::WindowSync* sync_ = nullptr;
+    const sync::WindowSync* sync_ = nullptr;            // null while locked
+    const window::WindowShell* shell_ = nullptr;        // null while locked
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
+};
+
+// What the elements write, into the window's shell; nothing while it is locked.
+class WindowEditsWriter final : public WindowEdits {
+public:
+    void set_target(window::WindowShell& shell) { shell_ = &shell; }
+
+    bool set_draft(std::uint64_t session_id, const WindowDraft& draft) override;
+    bool copy_text(std::string_view text) override;
+
+private:
+    window::WindowShell* shell_ = nullptr;
 };
 
 }  // namespace nexus::app::engine

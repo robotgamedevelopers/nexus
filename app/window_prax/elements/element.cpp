@@ -106,7 +106,9 @@ Element* Reader::child(const JsonValue& node, const std::string& where) {
     }
     std::string kind, key;
     if (!text(node, "kind", kind, where) || !text(node, "key", key, where)) return nullptr;
-    const std::string at = where + "(" + (key.empty() ? kind : key) + ")";
+    // A path of places, with a little of each key for the reader of an error: never the whole key, which every node under
+    // this one would carry again.
+    const std::string at = where + "(" + (key.empty() ? kind : key).substr(0, 32) + ")";
     std::string why;
     Element* element = tree_.obtain(kind, key.empty() ? "@" + where : key, key, why);
     if (element == nullptr) {
@@ -173,6 +175,36 @@ float Frame::advance(std::string_view text, PrTextFont* font) {
     return std::ceil(prTextLayoutExtent(measure_).x);
 }
 
+PrLayoutNode Frame::topmost(PrVec2 point) const {
+    // As Prax routes the pointer: a node it was told to look through (its own overlay, which every layer is in, or all
+    // that is under such a node) is not it.
+    std::vector<PrLayoutNode> hits(32);
+    const PrLayoutVec at = prLayoutVecFromPx(point);
+    const std::uint32_t found = prLayoutTreeHitTest(tree, at, hits.data(), static_cast<std::uint32_t>(hits.size()));
+    if (found > hits.size()) {
+        hits.resize(found);
+        (void)prLayoutTreeHitTest(tree, at, hits.data(), found);
+    }
+    hits.resize(found);
+    for (const PrLayoutNode hit : hits) {
+        if ((prUiFlags(ui, hit) & PrUiFlag_Transparent) != 0) continue;
+        bool through = false;
+        for (PrLayoutNode n = hit; n != kPrLayoutNodeNone; n = prLayoutNodeParent(tree, n)) {
+            through = through || (prUiFlags(ui, n) & PrUiFlag_SubtreeTransparent) != 0;
+        }
+        if (!through) return hit;
+    }
+    return kPrLayoutNodeNone;
+}
+
+bool Frame::inside(PrLayoutNode node, PrLayoutNode ancestor) const {
+    if (ancestor == kPrLayoutNodeNone) return false;
+    for (; node != kPrLayoutNodeNone; node = prLayoutNodeParent(tree, node)) {
+        if (node == ancestor) return true;
+    }
+    return false;
+}
+
 PrRect Frame::bounds(PrLayoutNode node) const {
     return prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
 }
@@ -198,7 +230,7 @@ Element* ElementTree::obtain(const std::string& kind, const std::string& key, co
         auto fresh = make();
         fresh->key_ = key;
         fresh->given_key_ = given;
-        fresh->ui_key_ = given.empty() ? PrUiKey{0} : key_of(given);
+        fresh->ui_key_ = given.empty() ? PrUiKey{0} : prHashString(view_of(given), prHashString(view_of(kind), 0));
         element = fresh.get();
         made_[id] = std::move(fresh);
     }

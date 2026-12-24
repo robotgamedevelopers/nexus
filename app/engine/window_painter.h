@@ -25,13 +25,21 @@ struct Input;   // core/interface/interface.h
 namespace nexus::app::engine {
 
 struct WindowPaint {
-    const WindowFacts* facts = nullptr;   // null: no facts
+    const WindowFacts* facts = nullptr;   // null: no facts. Both outlive the painter's use of them, until the next paint
+    WindowEdits* edits = nullptr;         // null: nothing can be written
     LegacyPicture legacy;
     double time_s = 0.0;                  // the window's clock, in real seconds
     std::uint32_t width_px = 0;
     std::uint32_t height_px = 0;
     float scale = 1.0f;                   // device px per logical px
     std::vector<std::uint8_t>* rgba = nullptr;   // the frame out: RGBA8, width_px * 4 bytes a row, height_px rows
+};
+
+// What the window asks of the platform after a frame or an input.
+struct WindowOutput {
+    bool has_caret = false;               // text is being edited, and its caret is here, logical px: an input method's place
+    float caret_x = 0.0f, caret_y = 0.0f, caret_w = 0.0f, caret_h = 0.0f;
+    std::uint8_t cursor = 0;              // Prax's cursor over the window (pr/app_input.h PrAppCursor), 0 the arrow
 };
 
 class WindowPainter {
@@ -55,14 +63,23 @@ public:
     // that no element took is not taken here: the game's bindings come next, and then focused_input.
     virtual bool input(const core::interface::Input& input, double time_s, Events& events) = 0;
 
-    // A key or text that neither an element nor the game's bindings took, for the node that has the keyboard; false
-    // when nothing in the window has it.
+    // A key or text that neither an element nor the game's bindings took, for the element whose node has the keyboard
+    // and that says it is for it (Element::keyboard); false when there is none, and it is the hand-drawn window's.
     virtual bool focused_input(const core::interface::Input& input, double time_s, Events& events) = 0;
 
-    // The window takes no input for now (it lost the focus, Escape during a drag, something hand-drawn covers it): a
-    // press it held is cancelled (a drag goes back), its hover leaves, and nothing keeps the keyboard when `blur`.
-    // Whether a press was held.
-    virtual bool cancel(double time_s, bool blur) = 0;
+    // Whether the window holds a press (not one that began on the hand-drawn page).
+    virtual bool holds_press() const = 0;
+
+    // The window takes no input for now (it lost the focus, Escape during a drag, something hand-drawn opened over it):
+    // a press it held is cancelled (a drag goes back) and its hover leaves. `covered`: what opened over it takes the
+    // release of a press the page held too, so that one is forgotten as well. `blur`: nothing keeps the keyboard. What the elements say meanwhile comes with the next paint's or input's events.
+    virtual void cancel(double time_s, bool covered, bool blur) = 0;
+
+    // Forgets the tree and every element, with all they hold: the window is locked, and the game has no lock screen.
+    virtual void forget() = 0;
+
+    // As of the last frame or input.
+    virtual WindowOutput output() const = 0;
 
     // Whether an animation is running, so another frame is wanted though nothing changed.
     virtual bool wants_frame(double time_s) const = 0;

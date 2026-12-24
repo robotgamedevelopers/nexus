@@ -42,10 +42,16 @@ public:
         button.text = view_of(spec_.text);
         button.selected = spec_.selected.value_or(false);
         button.disabled = spec_.disabled.value_or(false);
-        const PrLayoutNode node = prKitButton(f.kit, parent, button, style);
+        const PrLayoutNode node = node_ = prKitButton(f.kit, parent, button, style);
         if (spec_.place.any) prKitPlace(f.kit, node, spec_.place.kit);
         f.remember(given_key(), node, spec_.text);
         if (prKitActivated(f.kit, node)) f.emit("{\"kind\":\"pressed\",\"key\":" + jl::json_escape(given_key()) + "}");
+    }
+
+    // Enter and Space press it; every other key goes on, whatever was clicked last.
+    bool keyboard(const Frame& f, const PrAppEvent& e) const override {
+        return f.has_keyboard(node_) && (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) &&
+               (e.keyboard.key == PrAppKey_Enter || e.keyboard.key == ' ');
     }
 
 private:
@@ -57,6 +63,7 @@ private:
         PlaceSpec place;
     };
     Spec spec_, next_;
+    PrLayoutNode node_ = kPrLayoutNodeNone;
 };
 
 class Image final : public Element {

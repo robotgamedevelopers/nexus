@@ -118,7 +118,6 @@ public:
                     span.measured = false;   // what stands before the selected tab has a width only its layout knows
                 }
             }
-            focus_the_selected(f);
         }
 
         PrLayoutNode end = row;
@@ -148,6 +147,7 @@ public:
     }
 
     void laid_out(Frame& f) override {
+        focus_the_selected(f);
         if (!std::exchange(reveal_after_layout_, false)) return;
         for (const Element* child : spec_.children) {
             const auto* tabs = dynamic_cast<const TabRun*>(child);
@@ -185,7 +185,7 @@ private:
             in_strip = tabs->chosen_id() == *selected;
         }
         if (selected != nullptr && *selected != chosen_) {
-            by_key_ = !chosen_.empty() && f.keys_last && !in_strip;
+            if (!in_strip) by_key_ = !chosen_.empty() && f.keys_last;   // a step in the strip leaves it as it was
             chosen_ = *selected;
         }
         by_key_ = by_key_ && f.keys_last;
@@ -194,20 +194,24 @@ private:
         }
     }
 
-    // A press focuses the tab it lands on, one only dragged too: the focus goes on to the selected tab (v1:
-    // src/view.cpp keepFocusOnTheActiveTab).
+    // Each strip keeps the keyboard with its own selected tab (tab_strip.cpp laid_out); this is the rest: a press or a
+    // drag in one strip, with the selected tab in another, passes it on to that one (v1: src/view.cpp
+    // keepFocusOnTheActiveTab).
     void focus_the_selected(Frame& f) const {
         const PrLayoutNode focus = prUiFocus(f.ui);
         if (focus == kPrLayoutNodeNone) return;
         PrLayoutNode selected = kPrLayoutNodeNone;
-        bool on_tab = false;
+        bool astray = false;
         for (const Element* child : spec_.children) {
             const auto* tabs = dynamic_cast<const TabRun*>(child);
             if (tabs == nullptr) continue;
-            on_tab = on_tab || tabs->holds(focus);
-            if (tabs->selected_node() != kPrLayoutNodeNone) selected = tabs->selected_node();
+            const PrLayoutNode its = tabs->selected_node();
+            if (its != kPrLayoutNodeNone) selected = its;
+            astray = astray || (its == kPrLayoutNodeNone && tabs->holds(focus));
         }
-        if (on_tab && selected != kPrLayoutNodeNone && selected != focus) prUiSetFocus(f.ui, selected);
+        if (!astray || selected == kPrLayoutNodeNone) return;
+        prUiSetFocus(f.ui, selected);
+        f.again();   // Prax takes it at the end of its next round
     }
 
     // The width it takes with its margins, when it yields to the selected tab; its own otherwise (0 is returned).
