@@ -751,33 +751,57 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
     }
 
-    // ---- (g4) A very large answer read steadily costs time linear in its length (the buffer is not moved down whole
-    //           after every 64 KiB): 192 MiB taken in 64 KiB reads ----
+    // ---- (g4) A large answer taken in small pieces costs work linear in its length: its buffer is moved down only when
+    //           half of it is spent (a few times in all), not after every 64 KiB ----
     {
-        const int cfd = connect_unix_stream(mcp_a->mcp_socket);
-        CHECK(cfd >= 0);
-        eng.pump_seat_endpoints();
-        answer_bytes = 192u * 1024u * 1024u;
-        CHECK(write_line_fd(cfd, batch_call(630)));
-        std::size_t got = 0;
-        bool ended = false;
-        std::vector<char> sink(65536);
-        const auto t0 = std::chrono::steady_clock::now();
-        for (int i = 0; i < 200000 && !ended; ++i) {
-            eng.pump_seat_endpoints();
-            const ssize_t n = ::recv(cfd, sink.data(), sink.size(), MSG_DONTWAIT);
-            if (n > 0) {
-                got += static_cast<std::size_t>(n);
-                ended = sink[static_cast<std::size_t>(n) - 1u] == '\n';
+        class TakesPieces final : public engine::SeatStreamHost {
+        public:
+            long recv(const engine::SeatStream&, char* buf, std::size_t cap) override {
+                if (asked) return kWouldBlock;
+                asked = true;
+                const std::string line = "x\n";
+                line.copy(buf, std::min(cap, line.size()));
+                return static_cast<long>(line.size());
             }
+            bool at_end(const engine::SeatStream&) override { return false; }
+            bool gone(const engine::SeatStream&) override { return false; }
+            long send(const engine::SeatStream&, const char*, std::size_t len) override {
+                if (sent) return 0;
+                sent = true;
+                return static_cast<long>(std::min<std::size_t>(len, 65536u));
+            }
+            std::string dispatch(const engine::SeatStream&, std::string_view, bool&) override {
+                return std::string(8u * 1024u * 1024u, 'a');
+            }
+            std::string empty_line(std::size_t) override { return "e\n"; }
+            std::string refusal_line(std::string_view, bool) override { return "r\n"; }
+            std::string too_large_line(std::string_view) override { return "t\n"; }
+            bool asked = false;
+            bool sent = false;
+        } host;
+        engine::SeatStreamLimits lim;
+        lim.line_limit = 1024;
+        lim.head_bytes = 16;
+        lim.stop_read_tx = lim.conn_tx_cap = lim.budget = 64u * 1024u * 1024u;
+        lim.read_chunk = 1024;
+        lim.compact_at = 65536;
+        lim.reads_per_pump = 1;
+        lim.lines_per_pump = 1;
+        engine::SeatStreams streams(lim);
+        streams.add(1, -1, 0);
+        CHECK(streams.read_once(host, 0) == engine::SeatStreams::Read::read);
+        CHECK(streams.dispatch_one(host, 0) == engine::SeatStreams::Line::request);
+        std::size_t moves = 0;
+        std::size_t passes = 0;
+        while (streams.at(0).pending_tx() > 0 && passes < 1000) {
+            const std::size_t off = streams.at(0).tx_off;
+            host.sent = false;
+            (void)streams.flush(host, 0);
+            if (streams.at(0).tx_off < off) ++moves;
+            ++passes;
         }
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        CHECK(ended && got > answer_bytes);
-        if (ms >= 20000) std::fprintf(stderr, "(g4) %lld ms\n", static_cast<long long>(ms));
-        CHECK(ms < 20000);
-        answer_bytes = 1024u;
-        ::close(cfd);
-        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+        CHECK(streams.at(0).pending_tx() == 0u && passes > 100u);
+        CHECK(moves <= 12u);  // 8 MiB halved down to 64 KiB, and the emptying
     }
 
     // ---- (g3) With the budget's worth unsent, no request runs on the endpoint: it waits, is not refused, and runs when
