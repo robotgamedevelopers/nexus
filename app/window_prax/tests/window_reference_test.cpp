@@ -48,7 +48,7 @@ struct Except {
 };
 constexpr Except kExcept[] = {
     // Under every AI's conversation.
-    {"", 0, 642, kWidth, kHeight, "the prompt is drawn by hand still (piece W3)"},
+    {"", 0, 643, kWidth, kHeight, "the prompt is drawn by hand still (piece W3)"},
     {"", 25, 580, 60, 630, "the state's lights are piece W4's; their room is kept (kLights)"},
     // Pages that are not a conversation at rest.
     {"empty", 0, 0, kWidth, kHeight, "a window with no tab has no header, and its page is drawn by hand still"},
@@ -64,6 +64,7 @@ constexpr float kPromptTop = 642.8f;   // 780 less 28, 81.2 and 28
 constexpr const char* kLights = R"({"kind":"row","key":"lights","height":28,"margin_top":-16.2,"flex":"fixed"})";
 
 int failures = 0;
+std::string blank;   // the states whose every pixel is excepted: recorded for the pieces that will draw them
 
 // The reference's conversation, as v2's sync has it.
 struct Conversation final : nexus::app::engine::WindowFacts {
@@ -269,6 +270,7 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
     }
     std::cout << what << ": " << compared << " pixels compared, " << wrong << " further than " << kTolerance
               << ", the furthest " << worst << '\n';
+    if (compared == 0 && scale == 1) blank += (blank.empty() ? "" : ", ") + name;
     if (wrong == 0) return;
     check(false, what + ": not v1.0.80's in " + std::to_string(wrong) + " pixels, in (" + std::to_string(x0) + ", " +
                      std::to_string(y0) + ") to (" + std::to_string(x1) + ", " + std::to_string(y1) + ")");
@@ -296,6 +298,7 @@ int main(int argc, char** argv) {
         std::cerr << failures << " check(s) failed\n";
         return 1;
     }
-    std::cout << "window reference: all " << compared << " are v1.0.80's\n";
+    std::cout << "window reference: " << compared << " states, as v1.0.80 draws them outside the rectangles named here; "
+              << "nothing but its place in the list is held of: " << (blank.empty() ? "none" : blank) << '\n';
     return 0;
 }

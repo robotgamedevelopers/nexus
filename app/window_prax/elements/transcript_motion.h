@@ -102,6 +102,9 @@ public:
     virtual bool read(Reader& r, const JsonValue* node, const std::string& where) = 0;
     virtual void commit() = 0;
 
+    // At the start of a round, before anything asks where a session stands: the places kept while no transcript was in the
+    // tree are this one's again.
+    virtual void take_up(Frame& f) { (void)f; }
     virtual TranscriptPlace place(Frame& f, const TranscriptColumn& column, PrLayoutNode scroller, float viewport) = 0;
     virtual void declared(Frame& f, const TranscriptColumn& column) { (void)f; (void)column; }
     virtual void laid_out(Frame& f, const TranscriptColumn& column) { (void)f; (void)column; }

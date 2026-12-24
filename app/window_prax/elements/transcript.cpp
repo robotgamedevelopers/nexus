@@ -229,7 +229,7 @@ public:
         return at < declared_.size() ? declared_[at].second : kPrLayoutNodeNone;
     }
     std::string text_of(std::size_t item) const override;
-    float inset() const override { return inset_; }
+    float inset() const override { return kept_->inset; }
     ItemPlace place_of(std::size_t item) const override {
         const Item& i = items()[item];
         return {i.first, i.count, i.piece.index, std::max(i.piece.count, 1u), i.piece.from.paragraph, i.piece.from.at,
@@ -253,15 +253,10 @@ private:
         std::uint64_t sealed_revision = 0;
         std::uint64_t generation = 1;
         TranscriptItems all, hidden;             // hide mode off, and on
-        struct Sign {                            // an entry as it was grouped
-            std::uint64_t seq;
-            std::size_t bytes;
-            EntryKind kind;
-            bool operator==(const Sign&) const = default;
-        };
-        std::vector<Sign> signs;
+        std::vector<window::EntrySign> signs;    // the entries as they were grouped
         struct At { std::uint64_t seq; float into; };
         std::optional<At> at;                    // where a view scrolled up stands: the entry at its top, and how far in
+        bool flush = false;                      // it was taller than its page at the last layout
         bool stood_again = false;                // it was moved there since the last round
         TranscriptItems& shown(bool hide) { return hide ? hidden : all; }
     };
@@ -273,6 +268,7 @@ private:
         std::optional<bool> hide;      // the mode of the last round
         window::EntryRules rules;      // what the items were grouped by,
         JsonValue drawn_with;          // and laid out with
+        float inset = 0;               // the room above the first item at the last layout
     };
 
     // Hands what the reply's drawer drew to the moving part, with the entry it is in.
@@ -365,7 +361,6 @@ private:
     std::vector<PrLayoutNode> buttons_;                             // the notices' buttons in it
     std::uint64_t column_session_ = 0;
     bool column_hide_ = false;
-    float inset_ = 0;
     std::map<std::string, std::vector<ChatLink>, std::less<>> tool_links_;
 
     // The light of the text that just came, in the entry it came to.
@@ -524,21 +519,12 @@ bool Transcript::take(Held& held, const Entries& now) {
     // A reply that grew changed no whole entry: a chunk of it costs nothing here, however long the conversation is.
     if (now.sealed_revision != 0 && held.sealed_revision == now.sealed_revision && signs.size() == now.whole) return false;
     held.sealed_revision = now.sealed_revision;
-    const auto sign = [&](std::size_t i) {
-        const Entry& e = (*now.all)[i];
-        return Held::Sign{e.entry_seq, e.text.size(), e.kind};
-    };
+    const auto sign = [&](std::size_t i) { return window::entry_sign((*now.all)[i]); };
     bool same = signs.size() <= now.whole;
     for (std::size_t i = 0; same && i < signs.size(); ++i) same = signs[i] == sign(i);
     if (!same) {
         // What still reads as it did keeps the height it had; an entry whose text changed is laid out again.
-        std::vector<std::uint64_t> seqs;   // 0 for one that changed or went
-        seqs.reserve(signs.size());
-        std::size_t next = 0;
-        for (const auto& s : signs) {
-            while (next < now.whole && (*now.all)[next].entry_seq < s.seq) ++next;
-            seqs.push_back(next < now.whole && sign(next) == s ? s.seq : 0);
-        }
+        const auto seqs = window::unchanged_entries(signs, *now.all, now.whole);
         held.all.clear_for(seqs, spec_.sizes);
         held.hidden.clear_for(seqs, spec_.sizes);
         signs.clear();
@@ -554,19 +540,20 @@ bool Transcript::take(Held& held, const Entries& now) {
 void Transcript::stand_again(std::uint64_t session, Held& held, const Entries& now) {
     if (!held.at || !motion_->scrolled(session)) return;
     const auto found = std::lower_bound(held.signs.begin(), held.signs.end(), held.at->seq,
-                                        [](const Held::Sign& s, std::uint64_t seq) { return s.seq < seq; });
+                                        [](const window::EntrySign& s, std::uint64_t seq) { return s.seq < seq; });
     TranscriptItems::Anchor anchor;
     anchor.entry = static_cast<std::size_t>(found - held.signs.begin());
     if (found != held.signs.end() && found->seq == held.at->seq) anchor.into = held.at->into;
     const ItemSource source = source_of(now, spec_.hide);
     auto& items = held.shown(spec_.hide);
     items.group(source, &held.shown(!spec_.hide));
-    motion_->stand(session, items.offset_of(source, anchor, inset_));
+    motion_->stand(session, items.offset_of(source, anchor, kept_->inset));
     held.stood_again = true;
 }
 
 void Transcript::refresh(Frame& f) {
     kept_ = f.kept<Kept>("transcript.items");
+    motion_->take_up(f);
     // Another rule groups the entries again; another look lays them out again.
     if (kept_->rules != spec_.rules) {
         for (auto& [id, held] : kept_->sessions) {
@@ -583,7 +570,7 @@ void Transcript::refresh(Frame& f) {
         }
         declared_.clear();
     }
-    kept_->drawn_with = spec_.drawn_with;
+    if (kept_->drawn_with != spec_.drawn_with) kept_->drawn_with = spec_.drawn_with;
     // Hide mode is every session's at once.
     const bool toggled = kept_->hide && *kept_->hide != spec_.hide;
     kept_->hide = spec_.hide;
@@ -634,7 +621,7 @@ void Transcript::laid_out(Frame& f) {
     measure(f);
     held_->at.reset();
     if (const auto offset = motion_->scrolled(spec_.session)) {
-        if (const auto top = items().anchor(source(), *offset, inset_)) {
+        if (const auto top = items().anchor(source(), *offset, kept_->inset)) {
             held_->at = Held::At{held_->signs[top->entry].seq, top->into};
         }
     }
@@ -801,9 +788,11 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
     bool flush = false;
     if (look.panel) {
         PrVec2 content{}, viewport{};
-        prUiExtent(f.ui, column, PrUiAxisFlag_Y, &content);
-        prUiExtent(f.ui, scroller, PrUiAxisFlag_Y, &viewport);
-        flush = content.y > viewport.y;
+        const bool laid = prUiExtent(f.ui, column, PrUiAxisFlag_Y, &content) &&
+                          prUiExtent(f.ui, scroller, PrUiAxisFlag_Y, &viewport);
+        // Before there is a layout, as it was when the session last showed: a view is stood on its entry in this round.
+        flush = laid ? content.y > viewport.y : held_->flush;
+        held_->flush = flush;
         if (flush) {
             f.restyle_box(scroller, [&](PrLayoutBoxStyle& box) {
                 box.margin[PrRectSide_Top] = prLayoutLengthPx(-look.outline_width);
@@ -824,7 +813,7 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
         inner.flex.grow = 1;
         column = inner.declare(f, column);
     }
-    inset_ = look.panel ? (flush ? look.flush_top : 0) : look.inset_top;
+    kept_->inset = look.panel ? (flush ? look.flush_top : 0) : look.inset_top;
 
     // The heights the last round's items took, then the entries that came since.
     auto& items = held_->shown(spec_.hide);
@@ -880,7 +869,7 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
         }
         return spans;
     };
-    const auto sight = items.in_sight(source(), place.at_end, place.offset, viewport, inset_, f.serial, cut,
+    const auto sight = items.in_sight(source(), place.at_end, place.offset, viewport, kept_->inset, f.serial, cut,
                                       stood_again && !place.at_end);
     const auto spacer = [&](std::string_view name, float height) {
         BoxStyles room;
