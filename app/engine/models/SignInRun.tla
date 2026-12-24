@@ -89,6 +89,7 @@ Hear(a) ==
         over == lost \/ (ended /\ out[a] = "no" /\ run[a] = flow[a] /\ st[a] \in {"running", "cancelling"})
         goes == ended /\ ~in /\ wait[a] # 0
     IN /\ never[a] # 0 \/ ended
+       /\ lost => next <= MaxFlow      \* its end offers a new sign-in, whatever is heard after it
        /\ never' = [never EXCEPT ![a] = 0]
        /\ signed' = [signed EXCEPT ![a] = @ \/ in]
        /\ IF in THEN flow' = [flow EXCEPT ![a] = 0] /\ st' = [st EXCEPT ![a] = "none"] /\ next' = next + (IF lost THEN 1 ELSE 0)

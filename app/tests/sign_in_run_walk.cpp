@@ -146,7 +146,7 @@ struct Walk {
     void move(const std::string& a, bool deaf, bool heard_pending) {
         const std::string st = state_of(a);
         const std::uint64_t waiting = runner->state_of(a).second;
-        switch (pick(6)) {
+        switch (waiting != 0 && pick(3) == 0 ? 2 : pick(6)) {
             case 0:
                 if (ended[a] && finished_with[a] == "in") return;
                 hub->report_signed_in(a, false);
