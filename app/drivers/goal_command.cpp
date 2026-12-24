@@ -128,13 +128,13 @@ Status DriverSessionManager::goal_into_turn(Runtime& rt, const std::string& comm
     const Status ss = steer_open_turn(rt.snap.config.session_id, command, /*person=*/true, nullptr, now_ms);
     written = rt.adapter->in_flight_steers().count(steer_id) != 0;
     if (!written) return ss;
-    note_goal_command(rt, command);
+    note_goal_command(rt, rt.snap.open_turn, command);
     if (command != kGoalClear) show_in_turn(rt, command, was_peer);
     return persist_session(rt.snap);
 }
 
-void DriverSessionManager::note_goal_command(Runtime& rt, std::string_view command) const {
-    rt.settings.goal_turn = rt.snap.open_turn;
+void DriverSessionManager::note_goal_command(Runtime& rt, std::uint64_t turn, std::string_view command) const {
+    rt.settings.goal_turn = turn;
     rt.settings.goal_clears = command == kGoalClear;
 }
 

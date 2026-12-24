@@ -653,7 +653,7 @@ private:
     Status goal_reported(Runtime& rt, const proto::Goal& said);
     // goal_command.cpp
     void end_goal_on_stop(Runtime& rt) const;
-    void note_goal_command(Runtime& rt, std::string_view command) const;
+    void note_goal_command(Runtime& rt, std::uint64_t turn, std::string_view command) const;
     void settle_goal_turn(Runtime& rt, std::uint64_t turn, bool carried_out) const;
     // One command into Claude's running turn; `written` says whether it has it.
     Status goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written);

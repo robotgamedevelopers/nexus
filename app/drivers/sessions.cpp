@@ -1931,7 +1931,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
     rt.snap.instructions_owed = instructions_wait;
     rt.settings.command_turn = command ? turn : 0;
-    if (command) note_goal_command(rt, prompt);
+    if (command) note_goal_command(rt, turn, prompt);
     if (command && prompt == kGoalClear) rt.goal_clear_tried = true;
     if (!command && !is_peer && !is_wake) rt.goal_clear_tried = false;
     ++rt.snap.next_turn;
