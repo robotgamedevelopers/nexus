@@ -1175,11 +1175,8 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(lines.size() == 1u && lines[0].find("\"id\":8") != std::string::npos);
         const int second = lingering_tcp(l2, p2);
         CHECK(send_with_fd(cfd, "x", second));
-        eng.drivers().stop_driver("51");
+        seps->release("51", false);  // the last section that uses this endpoint
         CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
-        CHECK(eng.drivers().start_driver("51").is_ok());
-        mcp_a = eng.drivers().active_seat_mcp("51");
-        CHECK(mcp_a != nullptr);
         for (const int fd : {cfd, l1, p1, l2, p2}) ::close(fd);
         for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
     }
