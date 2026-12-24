@@ -13,9 +13,10 @@ Everything here comes from the v1.0.80 code in this tree (`src/`, `drivers/`, `p
 server directory was opened. `<S>` is v1's server directory, `~/.nexus/server`. `<C>` is v1's window directory,
 `~/.nexus/client`. `<V2>` is v2's state directory.
 
-Already decided elsewhere, so not on this page: the session store and its transcripts, bus messages, board notes and
-their files, timers, duty, the own-work ledger, the credits book, `accounts.json` and `ais.json`, and the settings layer
-`ui-layer.json`. Row 5.3 (`t-sp-import-native`) imports all of them.
+Already decided elsewhere, so not on this page. The importer carries these today: the session store and its transcripts,
+bus messages, board notes and their files, timers, what v1 still owed its drivers, `accounts.json` and `ais.json`, the
+`dashboard` lines of `config`, and `house/`. Row 5.3 (`t-sp-import-native`) also names duty, the own-work ledger, the
+credits book and the settings layer `ui-layer.json`: they are to be imported, and nothing carries them yet.
 
 ## The table
 
@@ -39,7 +40,7 @@ their files, timers, duty, the own-work ledger, the credits book, `accounts.json
 | 14. Window preferences | `<C>/tab-order.txt` and five more | Its own roster selection and layout | **Import** order, selection and scale; **drop** the rest. Owner's taste |
 | 15. Server settings | `<S>/config`, `<S>/drivers` | Read by the migration, used by nothing | **Import** each setting v2 has |
 | 16. Credential names and friends | `<S>/nexus-config/credentials.json`, `friends.json` | Read by the migration, used by nothing | **Import** |
-| 17. Rough edges and asked rounds | `<S>/house/` | No such tools yet; the directory stops the import (audit 05 M2) | **Import**, once v2 has the two tools |
+| 17. Rough edges and asked rounds | `<S>/house/` | No such tools yet; the importer carries the files into `<V2>/house/` in v1's format | **Import**; read once v2 has the two tools |
 | 18. Filtered bus mail | `<S>/bus-filtered/` | Nothing | **Drop** |
 | 19. Operator-installed files | `<S>/nightly/`, `ssh-identities.json`, `push-guard`, `profile/` | Nothing | **Drop**; the fleet plays install them again for v2 |
 | 20. Things a server makes again | builds, catalogs, caches, sockets, logs, login items | Its own | **Drop** |
@@ -292,11 +293,10 @@ their files, timers, duty, the own-work ledger, the credits book, `accounts.json
 - **What:** the AIs' rough-edge reports, with the fix tells still owed to them; the answers to the three asked
   questions; and the last good build per AI. All are kept as appended lines in `<S>/house/`, in the files `edges`,
   `asked/` and `turns` (`src/server/house.h:1-13`).
-- **v2 today:** no `nexus_rough_edge` or `nexus_asked`. The directory also stops the import whole (audit 05 M2).
+- **v2 today:** no `nexus_rough_edge` or `nexus_asked`. The importer carries the files as they are into `<V2>/house/`.
 - **Import:** keeps open reports, so each AI is still told when its edge is fixed.
 - **Drop:** loses the reports and the history of answers.
-- **Recommendation: Import**, once v2 has the two tools. Until then, the importer must at least read past the
-  directory.
+- **Recommendation: Import.** The files are carried now, and are read once v2 has the two tools.
 
 ### 18. Filtered bus mail
 
