@@ -1123,7 +1123,9 @@ void assemble_bpf(const std::vector<SymInsn>& src, std::vector<BpfInsn>& out) {
 }
 
 // allow_udp (egress ports, v1's --net-tcp): inet UDP datagram sockets too, for the resolver; TCP stays Landlock's.
-void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, bool no_ssh, LinuxWallPlan& dst) {
+// own_listener (net_listen_tcp): listen and accept too, on a port Landlock let it bind.
+void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, bool own_listener, bool no_ssh,
+                   LinuxWallPlan& dst) {
     const ArchNums a = arch_nums_for(arch);
     NetSecMode mode = NetSecMode::open;
     if (net_deny && has_ports) mode = NetSecMode::tcp_only;
@@ -1153,10 +1155,14 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
         p.push_back({"", kBpfJeqK, a.sendmmsg, "flags3", ""});
         p.push_back({"", kBpfJeqK, a.sendmsg, "flags2", ""});
-        p.push_back({"", kBpfJeqK, a.listen, "eperm", ""});
-        p.push_back({"", kBpfJeqK, a.accept, "eperm", ""});
-        p.push_back({"", kBpfJeqK, a.accept4, "eperm", ""});
-        dst.seccomp_descriptions.push_back("eperm: MSG_FASTOPEN, listen, accept, accept4");
+        if (own_listener) {
+            dst.seccomp_descriptions.push_back("eperm: MSG_FASTOPEN");
+        } else {
+            p.push_back({"", kBpfJeqK, a.listen, "eperm", ""});
+            p.push_back({"", kBpfJeqK, a.accept, "eperm", ""});
+            p.push_back({"", kBpfJeqK, a.accept4, "eperm", ""});
+            dst.seccomp_descriptions.push_back("eperm: MSG_FASTOPEN, listen, accept, accept4");
+        }
     }
     p.push_back({"", kBpfJmpJA, 0, "allow", ""});
 
@@ -1758,6 +1764,17 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         } else if (std::find(plan.net_egress_ports.begin(), plan.net_egress_ports.end(), port) ==
                    plan.net_egress_ports.end()) {
             plan.net_egress_ports.push_back(port);
+        }
+    }
+    if (!spec.net_listen_tcp.empty() && spec.net_egress_tcp.empty()) {
+        plan.refusals.push_back({"bad_net", "net_listen_tcp requires net_egress_tcp"});
+    }
+    for (std::uint16_t port : spec.net_listen_tcp) {
+        if (port != 0 && port < 1024) {
+            plan.refusals.push_back({"bad_net", "net_listen_tcp wants 0 or a port from 1024 up"});
+        } else if (std::find(plan.net_listen_ports.begin(), plan.net_listen_ports.end(), port) ==
+                   plan.net_listen_ports.end()) {
+            plan.net_listen_ports.push_back(port);
         }
     }
 
@@ -2792,6 +2809,20 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 sb << "(allow network-outbound (remote tcp \"*:" << port << "\"))\n";
             }
         }
+        if (!spec.terminal.empty()) {
+            const std::string digits = spec.terminal.rfind("/dev/ttys", 0) == 0 ? spec.terminal.substr(9) : std::string();
+            if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) {
+                plan.refusals.push_back({"bad_terminal", "terminal is not a /dev/ttysN path"});
+            } else {
+                sb << "(allow file-ioctl file-read* file-write-data (literal \"/dev/tty\") (literal \"" << spec.terminal
+                   << "\"))\n";
+            }
+        }
+        for (std::uint16_t port : plan.net_listen_ports) {
+            const std::string at = "\"localhost:" + (port == 0 ? std::string("*") : std::to_string(port)) + "\"";
+            sb << "(allow network-bind network-inbound (local tcp " << at << "))\n";
+            if (port == 0) sb << "(allow network-outbound (remote tcp " << at << "))\n";
+        }
         // Seatbelt is last-match-wins:
         // 1) Emit implicit ~/.nexus/server denies first.
         for (std::size_t i = 0; i < plan.deny_dirs.size(); ++i) {
@@ -2988,6 +3019,20 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                     plan.linux_plan.connect_ports.push_back(ep);
                 }
             }
+            plan.linux_plan.bind_ports = plan.net_listen_ports;
+            if (std::find(plan.net_listen_ports.begin(), plan.net_listen_ports.end(), 0) != plan.net_listen_ports.end()) {
+                if (host.ephemeral_low == 0 || host.ephemeral_high < host.ephemeral_low) {
+                    plan.refusals.push_back({"net_unenforceable",
+                                             "net_listen_tcp 0 needs the system's ephemeral port range "
+                                             "(/proc/sys/net/ipv4/ip_local_port_range), which could not be read"});
+                }
+                std::vector<std::uint16_t>& to = plan.linux_plan.connect_ports;
+                const std::vector<std::uint16_t> named = to;
+                for (int p = host.ephemeral_low; p != 0 && p <= host.ephemeral_high; ++p) {
+                    const auto port = static_cast<std::uint16_t>(p);
+                    if (std::find(named.begin(), named.end(), port) == named.end()) to.push_back(port);
+                }
+            }
         } else if (abi >= 4 && plan.no_ssh) {
             plan.linux_plan.handled_net = kNetConnectTCP;
             plan.linux_plan.connect_ports.reserve(65534);
@@ -3039,7 +3084,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             }
         }
         build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
-                      !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);
+                      !plan.net_egress_ports.empty(), !plan.net_listen_ports.empty(), plan.no_ssh, plan.linux_plan);
     }
 
     // 12. Format WALL audit summary line.
@@ -3064,6 +3109,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             line += " egress=tcp:";
             for (std::size_t i = 0; i < plan.net_egress_ports.size(); ++i) {
                 line += (i ? "," : "") + std::to_string(plan.net_egress_ports[i]);
+            }
+        }
+        if (!plan.net_listen_ports.empty()) {
+            line += " listen=tcp:";
+            for (std::size_t i = 0; i < plan.net_listen_ports.size(); ++i) {
+                line += (i ? "," : "") +
+                        (plan.net_listen_ports[i] == 0 ? std::string("ephemeral") : std::to_string(plan.net_listen_ports[i]));
             }
         }
         if (plan.no_ssh) line += " ssh=denied";

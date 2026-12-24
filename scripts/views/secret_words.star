@@ -97,6 +97,32 @@ def notice_text(notice, device_code = ""):
         return notice["detail"]
     return _NOTICES.get(code, "")
 
+_PAGE = {
+    "title": "Sign in to {provider} · nexus",
+    "heading": "Sign in to {provider}",
+    "account": "nexus account {account}",
+    "code": "Verification code",
+    "link": "Open {provider} sign-in",
+    "waiting": "Waiting for {provider}…",
+    "open": "Complete sign-in with {provider}.",
+    "saving": "Finishing sign-in…",
+    "done": "Signed in. Return to nexus.",
+    "failed": "Sign-in ended. Return to nexus to try again.",
+    "refused": "{provider} refused: device code login is not enabled for its server. Sign in from nexus on the server machine.",
+    "closed": "Sign-in closed. Return to nexus.",
+}
+
+def sign_in_page(part, provider, account):
+    """The words of the private page a sign-in is finished from (app/signin/login_page.h), one part at a time."""
+    return _PAGE.get(part, "").replace("{provider}", provider_name(provider)).replace("{account}", account)
+
+def test_sign_in_page_words():
+    if sign_in_page("title", "codex", "acct-a") != "Sign in to Codex · nexus" or sign_in_page("account", "grok", "acct-a") != "nexus account acct-a":
+        fail("the page names its provider and account")
+    for part in ["title", "heading", "account", "code", "link", "waiting", "open", "saving", "done", "failed", "refused", "closed"]:
+        if sign_in_page(part, "muse", "acct-a") == "" or "{" in sign_in_page(part, "muse", "acct-a"):
+            fail("no words for " + part)
+
 def test_card_words():
     if own_words("vault-entry", "acct-a", "EXAMPLE_KEY") != "Enter value for EXAMPLE_KEY (acct-a)":
         fail("a vault entry")

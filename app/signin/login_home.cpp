@@ -1,0 +1,458 @@
+#include "login_home.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/random.h>
+#endif
+
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <utility>
+#include <vector>
+
+namespace nexus::app::signin {
+
+namespace {
+
+constexpr const char* kRecord = ".nexus-sign-in";
+constexpr const char* kRecordNew = ".nexus-sign-in.new";
+constexpr const char* kLock = ".nexus-sign-in.lock";
+constexpr std::string_view kStagePrefix = ".signin-";
+constexpr std::string_view kHeader = "nexus sign-in 1";
+constexpr int kDirectory = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+
+struct Fd {
+    int fd = -1;
+    explicit Fd(int f = -1) : fd(f) {}
+    ~Fd() { reset(); }
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    void reset(int f = -1) {
+        if (fd >= 0) ::close(fd);
+        fd = f;
+    }
+};
+
+// An error that says the file is not there, or is no plain file in plain directories: there is no login.
+bool means_none(int err) {
+    return err == ENOENT || err == ELOOP || err == ENOTDIR || err == ENXIO || err == ENODEV || err == EISDIR;
+}
+
+// An error the disk may be over in a moment (enroll.py _retryable).
+bool passes(int err) {
+    for (const int e : {EAGAIN, EBUSY, EDQUOT, EINTR, EIO, EMFILE, ENFILE, ENOSPC, ESTALE, ETIMEDOUT, EROFS}) {
+        if (err == e) return true;
+    }
+    return false;
+}
+
+bool sync_fd(int fd) {
+#if defined(__APPLE__)
+    if (::fcntl(fd, F_FULLFSYNC) == 0) return true;
+#endif
+    return ::fsync(fd) == 0;
+}
+
+bool stage_name_ok(std::string_view name) {
+    if (name.substr(0, kStagePrefix.size()) != kStagePrefix) return false;
+    const std::string_view rest = name.substr(kStagePrefix.size());
+    return rest.size() >= 6 && rest.size() <= 64 && std::all_of(rest.begin(), rest.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    });
+}
+
+// A stamp or an identity: digits and colons.
+bool stamp_ok(std::string_view s) {
+    return !s.empty() && s.size() <= 192 &&
+           std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || c == ':'; });
+}
+
+std::string identity_of(const struct stat& st) { return std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino); }
+
+std::string stamp_of(const struct stat& st) {
+#if defined(__APPLE__)
+    const timespec& t = st.st_mtimespec;
+#else
+    const timespec& t = st.st_mtim;
+#endif
+    // Without the device's sign or the time's: digits and colons alone.
+    return std::to_string(static_cast<unsigned long long>(st.st_dev)) + ":" + std::to_string(st.st_ino) + ":" +
+           std::to_string(st.st_size) + ":" + std::to_string(static_cast<unsigned long long>(t.tv_sec)) + ":" +
+           std::to_string(t.tv_nsec);
+}
+
+bool own_directory(int fd, unsigned forbidden) {
+    struct stat st{};
+    return ::fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & forbidden) == 0;
+}
+
+// The directory `dirs` under `home`, each step one of this user's that no other may write; made when `make`.
+int open_dirs(int home, const std::vector<std::string>& dirs, bool make, std::vector<int>* steps = nullptr) {
+    int at = ::fcntl(home, F_DUPFD_CLOEXEC, 3);
+    for (const std::string& d : dirs) {
+        if (at < 0) return -1;
+        if (make && ::mkdirat(at, d.c_str(), 0700) != 0 && errno != EEXIST) {
+            const int err = errno;
+            ::close(at);
+            errno = err;
+            return -1;
+        }
+        const int next = ::openat(at, d.c_str(), kDirectory);
+        const int err = errno;
+        if (steps != nullptr) steps->push_back(at);
+        else ::close(at);
+        if (next < 0) {
+            errno = err;
+            return -1;
+        }
+        if (!own_directory(next, 022)) {
+            ::close(next);
+            errno = ENOTDIR;    // no place for a login
+            return -1;
+        }
+        at = next;
+    }
+    return at;
+}
+
+// All of a small private file; nothing when it is not one.
+std::optional<std::string> private_text(int dir, const char* name, std::size_t most) {
+    const Fd f(::openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    struct stat st{};
+    if (f.fd < 0 || ::fstat(f.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1 ||
+        (st.st_mode & 077) != 0 || st.st_size < 0 || static_cast<std::size_t>(st.st_size) > most) {
+        return std::nullopt;
+    }
+    std::string text(static_cast<std::size_t>(st.st_size), '\0');
+    const ssize_t n = ::read(f.fd, text.data(), text.size());
+    if (n != static_cast<ssize_t>(text.size())) return std::nullopt;
+    return text;
+}
+
+}  // namespace
+
+std::string random_hex(std::size_t n) {
+    std::vector<unsigned char> bytes(n);
+    for (std::size_t at = 0; at < n; at += 256) {
+        // Without the system's randomness there is no private page and no stage: nothing here has a weaker way.
+        if (::getentropy(bytes.data() + at, std::min<std::size_t>(256, n - at)) != 0) std::abort();
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(2 * n);
+    for (const unsigned char b : bytes) {
+        out += kHex[b >> 4];
+        out += kHex[b & 15];
+    }
+    return out;
+}
+
+std::string LoginHome::Record::text(const std::string& provider) const {
+    const auto or_none = [](const std::string& s) { return s.empty() ? std::string("-") : s; };
+    return std::string(kHeader) + "\n" + provider + "\n" + or_none(prior) + "\n" + or_none(stamp) + "\n" + stage + "\n" +
+           stage_id + "\n" + (confirming ? "confirming" : "approved") + "\n";
+}
+
+LoginHome::LoginHome(int fd, int lock, std::string path, std::string provider, Env env)
+    : fd_(fd), lock_(lock), path_(std::move(path)), provider_(std::move(provider)),
+      file_(vendor_login_file(provider_).value_or(LoginFile{})), env_(std::move(env)) {}
+
+LoginHome::~LoginHome() {
+    // This run's own stage, unless the record names it: then the next run settles it.
+    if (!stage_name_.empty()) {
+        const auto record = read_record(nullptr);
+        if (!record || record->stage != stage_name_) remove_stage(stage_name_);
+    }
+    if (lock_ >= 0) ::close(lock_);
+    if (fd_ >= 0) ::close(fd_);
+}
+
+std::unique_ptr<LoginHome> LoginHome::open(const std::string& home, const std::string& provider, Env env, std::string* why) {
+    const auto refuse = [&](const std::string& what) {
+        if (why != nullptr) *why = what;
+        return nullptr;
+    };
+    if (home.empty() || home.front() != '/') return refuse("the account has no home of its own");
+    if (::mkdir(home.c_str(), 0700) != 0 && errno != EEXIST) {
+        return refuse(std::string("the account's home cannot be made: ") + std::strerror(errno));
+    }
+    Fd dir(::open(home.c_str(), kDirectory));
+    if (dir.fd < 0 || !own_directory(dir.fd, 022)) return refuse("the account's home is no private directory");
+    Fd lock(::openat(dir.fd, kLock, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600));
+    struct stat st{};
+    if (lock.fd < 0 || ::fstat(lock.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1 ||
+        (st.st_mode & 077) != 0) {
+        return refuse("the account's sign-in lock is no private file");
+    }
+    if (::flock(lock.fd, LOCK_EX | LOCK_NB) != 0) return refuse("another sign-in of this account is still ending");
+    std::unique_ptr<LoginHome> out(new LoginHome(dir.fd, lock.fd, home, provider, std::move(env)));
+    dir.fd = lock.fd = -1;
+    return out;
+}
+
+int LoginHome::fail(const char* what, int err) {
+    trouble_ = std::string(what) + ": " + std::strerror(err);
+    return passes(err) ? kAgain : login_status::kNotKept;
+}
+
+bool LoginHome::stamp_under(int home_fd, std::string& out, int* accepted) {
+    out.clear();
+    if (file_.name.empty()) return true;
+    const Fd dir(open_dirs(home_fd, file_.dirs, false));
+    if (dir.fd < 0) return means_none(errno);
+    const Fd f(::openat(dir.fd, file_.name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    if (f.fd < 0) return means_none(errno);
+    struct stat st{};
+    if (::fstat(f.fd, &st) != 0) return false;
+    if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1 || (st.st_mode & file_.forbidden_mode) != 0 ||
+        st.st_size <= 0 || static_cast<std::size_t>(st.st_size) > kLoginFileBytes) {
+        return true;
+    }
+    std::string raw(static_cast<std::size_t>(st.st_size) + 1, '\0');
+    std::size_t have = 0;
+    bool read_ok = true;
+    while (have < raw.size()) {
+        const ssize_t n = ::read(f.fd, raw.data() + have, raw.size() - have);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) read_ok = false;
+        if (n <= 0) break;
+        have += static_cast<std::size_t>(n);
+    }
+    const int read_err = errno;
+    struct stat after{};
+    const bool still = ::fstat(f.fd, &after) == 0 && stamp_of(after) == stamp_of(st);
+    const std::string_view text(raw.data(), have);
+    // A file being written, or written over just now, is no whole login: looked at again by the caller's next call.
+    const bool whole = read_ok && still && have == static_cast<std::size_t>(st.st_size) &&
+                       vendor_login_whole(provider_, text, env_.now_ms ? env_.now_ms() : 0);
+    if (whole) {
+        out = stamp_of(st);
+        if (accepted != nullptr && env_.accept) *accepted = env_.accept(text);
+    }
+    wipeBytes(raw);
+    errno = read_err;
+    return read_ok;
+}
+
+bool LoginHome::stage_stamp(const std::string& name, std::string& out, int* accepted) {
+    out.clear();
+    const Fd stage(::openat(fd_, name.c_str(), kDirectory));
+    if (stage.fd < 0) return means_none(errno);
+    return stamp_under(stage.fd, out, accepted);
+}
+
+std::string LoginHome::login_stamp() {
+    std::string out;
+    (void)stamp_under(fd_, out);
+    return out;
+}
+
+std::optional<LoginHome::Record> LoginHome::read_record(std::string* bytes) const {
+    const std::optional<std::string> text = private_text(fd_, kRecord, 2048);
+    if (!text) return std::nullopt;
+    if (bytes != nullptr) *bytes = *text;
+    std::vector<std::string> lines;
+    std::size_t at = 0;
+    for (std::size_t end = text->find('\n'); end != std::string::npos; end = text->find('\n', at)) {
+        lines.push_back(text->substr(at, end - at));
+        at = end + 1;
+    }
+    if (lines.size() != 7) return std::nullopt;
+    Record r;
+    r.prior = lines[2] == "-" ? std::string() : lines[2];
+    r.stamp = lines[3] == "-" ? std::string() : lines[3];
+    r.stage = lines[4];
+    r.stage_id = lines[5];
+    r.confirming = lines[6] == "confirming";
+    const bool ok = (r.prior.empty() || stamp_ok(r.prior)) && stamp_ok(r.stamp) && stage_name_ok(r.stage) &&
+                    stamp_ok(r.stage_id) && r.text(provider_) == *text;
+    return ok ? std::optional<Record>(std::move(r)) : std::nullopt;
+}
+
+bool LoginHome::journalled() const {
+    struct stat st{};
+    return ::fstatat(fd_, kRecord, &st, AT_SYMLINK_NOFOLLOW) == 0;
+}
+
+bool LoginHome::publish(const Record& record) {
+    step("publish");
+    (void)::unlinkat(fd_, kRecordNew, 0);
+    const Fd f(::openat(fd_, kRecordNew, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    const std::string text = record.text(provider_);
+    if (f.fd < 0) return false;
+    if (::write(f.fd, text.data(), text.size()) != static_cast<ssize_t>(text.size()) || !sync_fd(f.fd) ||
+        ::renameat(fd_, kRecordNew, fd_, kRecord) != 0 || !sync_fd(fd_)) {
+        const int err = errno;
+        (void)::unlinkat(fd_, kRecordNew, 0);
+        errno = err;
+        return false;
+    }
+    return true;
+}
+
+bool LoginHome::forget() {
+    step("forget");
+    if (::unlinkat(fd_, kRecord, 0) != 0 && errno != ENOENT) return false;
+    return sync_fd(fd_);
+}
+
+bool LoginHome::staged(const Record& record) const {
+    struct stat st{};
+    return ::fstatat(fd_, record.stage.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode) &&
+           st.st_uid == ::geteuid() && (st.st_mode & 0777) == 0700 && identity_of(st) == record.stage_id;
+}
+
+void LoginHome::remove_stage(const std::string& name) {
+    struct stat st{};
+    if (!stage_name_ok(name) || ::fstatat(fd_, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode) ||
+        st.st_uid != ::geteuid()) {
+        return;
+    }
+    step("rmstage");
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path(path_) / name, ec);
+    if (ec) trouble_ = "a sign-in's directory was not removed: " + ec.message();
+}
+
+int LoginHome::give_up(const Record& record, int status) {
+    if (!forget()) return fail("the sign-in's record was not dropped", errno);
+    if (staged(record)) remove_stage(record.stage);
+    return status;
+}
+
+bool LoginHome::promote(const Record& record) {
+    const Fd stage(::openat(fd_, record.stage.c_str(), kDirectory));
+    if (stage.fd < 0) return false;
+    const Fd from(open_dirs(stage.fd, file_.dirs, false));
+    if (from.fd < 0) return false;
+    std::vector<int> steps;
+    const Fd to(open_dirs(fd_, file_.dirs, true, &steps));
+    int err = to.fd < 0 ? errno : 0;
+    if (err == 0) {
+        const Fd login(::openat(from.fd, file_.name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+        step("promote");
+        if (login.fd < 0 || ::fchmod(login.fd, 0600) != 0 || !sync_fd(login.fd) ||
+            ::renameat(from.fd, file_.name.c_str(), to.fd, file_.name.c_str()) != 0 || !sync_fd(to.fd)) {
+            err = errno;
+        }
+        for (const int s : steps) {
+            if (err == 0 && !sync_fd(s)) err = errno;
+        }
+    }
+    for (const int s : steps) ::close(s);
+    errno = err;
+    return err == 0;
+}
+
+int LoginHome::recover() {
+    std::string bytes;
+    std::optional<Record> record = read_record(&bytes);
+    if (!record) {
+        if (!journalled()) {
+            // The record may have gone before the disk said so (forget): the login it was for is there all the same.
+            return !published_.empty() && login_stamp() == published_ ? login_status::kOk : login_status::kFailed;
+        }
+        // No record this code writes: nothing can be finished by it.
+        if (!forget()) return fail("a sign-in's record was not dropped", errno);
+        return login_status::kFailed;
+    }
+    std::string current;
+    std::string now;
+    if (!stamp_under(fd_, current)) return fail("the account's login was not read", errno);
+    if (record->confirming) {
+        if (!staged(*record) || current != record->prior) return give_up(*record, login_status::kNotKept);
+        if (!stage_stamp(record->stage, now)) return fail("the new login was not read", errno);
+        if (now.empty()) return give_up(*record, login_status::kNotKept);
+        const Confirmed said = env_.confirm ? env_.confirm(path_ + "/" + record->stage) : Confirmed::Yes;
+        if (said == Confirmed::Unreachable) return login_status::kUnconfirmed;
+        if (said == Confirmed::No) return give_up(*record, login_status::kFailed);
+        // Asking may have renewed it.
+        if (!stage_stamp(record->stage, now)) return fail("the new login was not read", errno);
+        if (now.empty()) return give_up(*record, login_status::kNotKept);
+        record->stamp = now;
+        record->confirming = false;
+        if (!publish(*record)) return fail("the sign-in's record was not written", errno);
+        if (!published_.empty()) published_ = now;
+    }
+    if (current != record->stamp) {
+        int accepted = login_status::kOk;
+        if (!staged(*record) || current != record->prior) return give_up(*record, login_status::kNotKept);
+        if (!stage_stamp(record->stage, now, &accepted)) return fail("the new login was not read", errno);
+        if (now != record->stamp) return give_up(*record, login_status::kNotKept);
+        if (accepted != login_status::kOk) return give_up(*record, accepted);
+        if (!promote(*record)) {
+            const int err = errno;
+            if (passes(err)) return fail("the new login was not moved into place", err);
+            (void)fail("the new login was not moved into place", err);
+            return give_up(*record, login_status::kNotKept);
+        }
+        if (!stamp_under(fd_, now)) return fail("the login in place was not read", errno);
+        if (now != record->stamp) return give_up(*record, login_status::kNotKept);
+    }
+    if (!forget()) return fail("the sign-in's record was not dropped", errno);
+    if (staged(*record)) remove_stage(record->stage);
+    return login_status::kOk;
+}
+
+bool LoginHome::sweep() {
+    const auto record = read_record(nullptr);
+    std::vector<std::string> names;
+    DIR* dir = ::fdopendir(::openat(fd_, ".", kDirectory));
+    if (dir == nullptr) return false;
+    while (const dirent* e = ::readdir(dir)) {
+        if (stage_name_ok(e->d_name) && (!record || record->stage != e->d_name)) names.emplace_back(e->d_name);
+    }
+    ::closedir(dir);
+    std::sort(names.begin(), names.end());
+    for (const std::string& n : names) remove_stage(n);
+    return true;
+}
+
+int LoginHome::settle() {
+    int out = recover();
+    if (out == login_status::kUnconfirmed) {
+        if (const auto record = read_record(nullptr)) out = give_up(*record, login_status::kFailed);
+    }
+    if (out == kAgain || journalled()) return out == login_status::kOk ? login_status::kNotKept : out;
+    if (!sweep()) return fail("the account's home was not read", errno);
+    return out == login_status::kOk ? out : login_status::kFailed;
+}
+
+std::string LoginHome::make_stage(std::string* why) {
+    const auto refuse = [&](const char* what) {
+        if (why != nullptr) *why = std::string(what) + ": " + std::strerror(errno);
+        return std::string();
+    };
+    if (!stamp_under(fd_, prior_)) return refuse("the account's login was not read");
+    step("stage");
+    const std::string name = std::string(kStagePrefix) + random_hex(8);
+    if (::mkdirat(fd_, name.c_str(), 0700) != 0) return refuse("a directory for the sign-in was not made");
+    stage_name_ = name;
+    stage_path_ = path_ + "/" + name;
+    return stage_path_;
+}
+
+int LoginHome::commit() {
+    if (stage_name_.empty()) return login_status::kFailed;
+    if (published_.empty()) {
+        std::string stamp;
+        if (!stage_stamp(stage_name_, stamp)) return fail("the new login was not read", errno);
+        if (stamp.empty()) return login_status::kNotKept;
+        struct stat st{};
+        if (::fstatat(fd_, stage_name_.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return fail("the sign-in's directory", errno);
+        // A record there now is another's: settle() left none, and the lock is held.
+        if (journalled()) return login_status::kNotKept;
+        const Record record{prior_, stamp, stage_name_, identity_of(st), static_cast<bool>(env_.confirm)};
+        if (!publish(record)) return fail("the sign-in's record was not written", errno);
+        published_ = stamp;
+    }
+    return recover();
+}
+
+}  // namespace nexus::app::signin

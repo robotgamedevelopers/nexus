@@ -51,10 +51,12 @@
 namespace nexus::core::window { struct TextCaret; }
 
 namespace nexus::app::store { class Reader; }
+namespace nexus::app::signin { struct LoginEnd; struct LoginJob; }
 
 namespace nexus::app::engine {
 
 class SecretService;
+class SignInRunner;
 class WindowSecrets;
 
 // The server GUID every install shipped with before per-install server ids existed (row 3.2).
@@ -141,6 +143,8 @@ struct EngineConfig {
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
+    // A test's sign-in run in place of a provider's own program (app/engine/sign_in_runner.h).
+    std::function<signin::LoginEnd(const signin::LoginJob& job)> sign_in_run_override;
     // Opens an address in the system's browser, for a sign-in's page (app/engine/window_secrets.h); false when it could
     // not. Unset: no page is opened, and the person is told.
     std::function<bool(const std::string& url)> open_url;
@@ -367,6 +371,11 @@ public:
 
 private:
     std::unique_ptr<SecretService> secrets_;
+    std::unique_ptr<SignInRunner> sign_ins_;    // outlives secrets_, which stops its runs through it
+    // sign_in_engine.cpp: the providers' own sign-ins, run by `binaries` (a provider's name to its program).
+    void open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
+                       const std::map<std::string, std::string>& driver_env);
+    bool switch_session_account(const std::string& session_id, const std::string& account);
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);

@@ -148,17 +148,16 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
             }
             accounts_.push_back(std::move(row));
         }
-        for (const migration::V1Ai& ai : reg.ais) linked_[ai.name].insert(ai.accounts.begin(), ai.accounts.end());
+        for (const migration::V1Ai& ai : reg.ais) {
+            linked_[ai.name].insert(ai.accounts.begin(), ai.accounts.end());
+            ais_.push_back(ai.name);
+        }
     }
     if (env_.vault != nullptr) keeper_ = std::make_unique<VaultSecretKeeper>(*env_.vault, accounts_);
 
     signin::SignInHub::Env h;
     h.mint = [this](const std::string& sequence, std::string* why) { return mint(*env_.store, sequence, why); };
-    h.accounts = [this] {
-        std::vector<signin::HubAccount> out;
-        for (const auto& a : accounts_) out.push_back(a.facts);
-        return out;
-    };
+    h.accounts = [this] { return accounts(); };
     h.linked = [this](const std::string& ai, const std::string& account) {
         const auto it = linked_.find(ai);
         return it != linked_.end() && it->second.count(account) != 0;
@@ -179,7 +178,9 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
         return out;
     };
     h.switch_account = [this](signin::SessionId id, const std::string& account) {
-        if (env_.switch_account) env_.switch_account(session_name(id), account);
+        if (!env_.switch_account || env_.switch_account(session_name(id), account)) return;
+        const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
+        say(id, "switch_not_made", {account, s != nullptr ? s->config.account : std::string()});
     };
     // Its provider answers it: a turn on it was answered just now, or the providers' own check says so.
     h.probe = [this](const std::string& account) {
@@ -188,14 +189,12 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
     h.pastes_sign_in = env_.login_reaches_drivers;
     h.signed_in = [this](const std::string& account) {
         // A session goes on only with a login its next driver is started with: without one it would be refused again at
-        // once.
-        if (env_.login_reaches_drivers && env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
+        // once. Claude's comes from the vault; every other provider's is in its driver's own home.
+        const auto a = std::find_if(accounts_.begin(), accounts_.end(), [&](const auto& x) { return x.facts.name == account; });
+        const bool reaches = env_.login_reaches_drivers || (a != accounts_.end() && a->facts.provider != "claude");
+        if (reaches && env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
     };
-    h.tell = [this](signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) {
-        if (!env_.words || env_.drivers == nullptr) return;
-        const std::optional<std::string> text = env_.words(fn, args_json(args));
-        if (text && !text->empty()) (void)env_.drivers->append_mid_turn_notice(session_name(id), *text);
-    };
+    h.tell = [this](signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) { say(id, fn, args); };
     h.answered = [this](const signin::SecretReply& reply) {
         const auto it = waiting_.find(reply.asker.ask);
         if (reply.asker.session == 0 || it == waiting_.end()) return;
@@ -215,6 +214,34 @@ SecretService::~SecretService() {
     detach();
     waiting_.clear();   // the engine is closing: its AIs' calls end with it
     hub_->drop();
+}
+
+void SecretService::say(signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) {
+    if (!env_.words || env_.drivers == nullptr) return;
+    const std::optional<std::string> text = env_.words(fn, args_json(args));
+    if (text && !text->empty()) (void)env_.drivers->append_mid_turn_notice(session_name(id), *text);
+}
+
+std::vector<signin::HubAccount> SecretService::accounts() const {
+    std::vector<signin::HubAccount> out;
+    for (const auto& a : accounts_) out.push_back(a.facts);
+    return out;
+}
+
+std::vector<std::string> SecretService::given_to(const std::string& account) const {
+    std::vector<std::string> out;
+    for (const std::string& ai : ais_) {
+        if (const auto it = linked_.find(ai); it != linked_.end() && it->second.count(account) != 0) out.push_back(ai);
+    }
+    return out;
+}
+
+bool SecretService::keep_claude_login(const std::string& account, const signin::SecretValue& record, std::string* why) {
+    if (keeper_ == nullptr) {
+        if (why != nullptr) *why = "this server keeps no secrets";
+        return false;
+    }
+    return keeper_->keep(account, "verified-claude.json", record, why) == signin::Kept::Durable;
 }
 
 std::string SecretService::session_name(signin::SessionId id) const { return std::to_string(id); }

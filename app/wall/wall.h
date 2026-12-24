@@ -100,6 +100,9 @@ struct HostCapabilities {
     std::string resolver_dir;
     std::vector<std::string> darwin_opt_roots;
     std::string note;
+    // Linux: the ports the system gives a bind to port 0 (/proc/sys/net/ipv4/ip_local_port_range); 0, 0 when unread.
+    std::uint16_t ephemeral_low = 0;
+    std::uint16_t ephemeral_high = 0;
 };
 
 [[nodiscard]] HostCapabilities probe_host_wall();
@@ -129,6 +132,14 @@ struct WallPolicySpec {
     // host, and macOS allows "*:<port>". Name resolution stays reachable: UDP datagram sockets on Linux (the
     // resolver speaks UDP, which Landlock does not filter), the system resolver on macOS. No listen, no accept.
     std::vector<std::uint16_t> net_egress_tcp;
+    // A listener of the program's own, with net_egress_tcp: the TCP ports it may bind, listen and accept on; 0 is a
+    // port the system gives it (v1's --net-tcp ephemeral), and it may then connect to such a port too: on macOS on the
+    // loopback, on Linux on any host, as Landlock filters by port alone. macOS holds the listener to the loopback;
+    // Landlock cannot see the address either, so on Linux the program is trusted to bind the loopback, as in v1.
+    std::vector<std::uint16_t> net_listen_tcp;
+    // The terminal the program runs under (/dev/ttysN), which it may read, write and set. macOS alone needs it: there
+    // the wall judges the program's inherited descriptors too, and a CLI that asks for a code reads it from one.
+    std::string terminal;
     // Directories that stay readable but are never writable, even inside a write grant (v1's --deny-write).
     std::vector<std::string> deny_write;
     bool no_ssh = true;
@@ -168,6 +179,7 @@ struct LinuxWallPlan {
     std::uint64_t scoped = 0;
     std::vector<LandlockRule> rules;
     std::vector<std::uint16_t> connect_ports;
+    std::vector<std::uint16_t> bind_ports;  // 0: a port the system gives
     std::vector<BpfInsn> seccomp_program;
     std::vector<std::string> seccomp_descriptions;
     // Caller-requested fds >= 3 (e.g. driver dial/IPC fds) preserved across nexus-wall-exec close-all.
@@ -199,6 +211,7 @@ struct [[nodiscard]] WallPlan {
     bool ssh_env_stripped = true;
     std::vector<std::uint16_t> net_ports;         // loopback ports (net_allow)
     std::vector<std::uint16_t> net_egress_ports;  // any-host ports (net_egress_tcp)
+    std::vector<std::uint16_t> net_listen_ports;  // its own listener's ports, 0 among them (net_listen_tcp)
     std::vector<std::string> deny_write;          // readable, never writable (clean and real spellings)
     std::string resolved_cwd;
     std::string resolved_command;

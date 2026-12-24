@@ -219,6 +219,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/session_facts.cpp
         engine/secret_service.h
         engine/secret_service.cpp
+        engine/sign_in_runner.h
+        engine/sign_in_runner.cpp
+        engine/sign_in_engine.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/window_facts.h

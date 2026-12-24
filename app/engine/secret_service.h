@@ -78,7 +78,8 @@ public:
         std::function<std::uint64_t()> now_ms;
         // Moves a session to another of its AI's accounts, as the person's own choice of it does. Unset: a sign-in to
         // another account leaves the session where it is.
-        std::function<void(const std::string& session_id, const std::string& account)> switch_account;
+        // False when it could not be moved: it is told so.
+        std::function<bool(const std::string& session_id, const std::string& account)> switch_account;
         // Whether the provider confirmed the account's login, as last known: asked on the engine's loop, for every account
         // at the start, so it answers from memory and never runs a program or waits. Unset: only an answered turn does.
         std::function<bool(const std::string& account)> probe;
@@ -109,6 +110,11 @@ public:
 
     signin::SignInHub& hub() { return *hub_; }
     void set_runner(signin::SignInHub::Runner runner, const std::string& host) { hub_->set_runner(std::move(runner), host); }
+    // Puts a verified Claude login in the vault, beside the account's own secrets (v1's verified-claude.json).
+    bool keep_claude_login(const std::string& account, const signin::SecretValue& record, std::string* why);
+    std::vector<signin::HubAccount> accounts() const;
+    // The AIs the account is given to, in the order of ais.json.
+    std::vector<std::string> given_to(const std::string& account) const;
     bool window_linked() const { return link_ && link_->linked(); }
 
 private:
@@ -117,12 +123,14 @@ private:
         bool answered = false;
     };
     void ask_again(const std::string& account);
+    void say(signin::SessionId id, const std::string& words, const std::vector<std::string>& args);
     void follow_holds();
     std::string session_name(signin::SessionId id) const;
 
     Env env_;
     std::vector<VaultSecretKeeper::Account> accounts_;
     std::map<std::string, std::set<std::string>> linked_;   // each AI's accounts
+    std::vector<std::string> ais_;
     std::unique_ptr<VaultSecretKeeper> keeper_;
     std::unique_ptr<signin::SignInHub> hub_;
     std::unique_ptr<signin::PrivateServer> link_;

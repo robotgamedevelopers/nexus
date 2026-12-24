@@ -1,0 +1,120 @@
+// The engine's half of the providers' sign-ins (app/engine/sign_in_runner.h): whose home a login goes to, the words of
+// its page, the vault it may go to, and the move of a session to the account that was signed in.
+#include "app/engine/engine.h"
+
+#include "app/engine/secret_service.h"
+#include "app/engine/sign_in_runner.h"
+#include "app/signin/signin_gate.h"
+#include "app/starlark/json_lite.h"
+
+#include <filesystem>
+#include <string>
+#include <utility>
+
+namespace nexus::app::engine {
+
+namespace {
+
+namespace jl = starlark::detail;
+
+// The Codex accounts the person listed as paid personal ones, whose login must be that identity's Personal workspace
+// (v1 codex_account.py personal_email: profile/config.json "personal_chatgpt_accounts").
+std::set<std::string> personal_codex_accounts(const std::string& state_dir) {
+    std::set<std::string> out;
+    std::string text;
+    if (!core::platform::read_file(state_dir + "/profile/config.json", 1u << 20, text).ok()) return out;
+    jl::JsonValue doc;
+    std::string bad;
+    if (!jl::parse_json(text, doc, bad) || doc.as_object() == nullptr) return out;
+    const auto it = doc.as_object()->find("personal_chatgpt_accounts");
+    if (it == doc.as_object()->end() || it->second.as_array() == nullptr) return out;
+    for (const jl::JsonValue& name : *it->second.as_array()) {
+        if (name.as_string() != nullptr) out.insert(*name.as_string());
+    }
+    return out;
+}
+
+}  // namespace
+
+void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
+                                        const std::map<std::string, std::string>& driver_env) {
+    // With no provider's program set up, nothing here could sign anyone in: the hub asks for a paste where it can.
+    if (binaries.empty() || !secrets_) return;
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::absolute(cfg_.state_dir, ec) / "harness";
+    if (ec) return;
+    SignInRunner::Env env;
+    env.jobs = shared_async_jobs();
+    env.conn = default_async_conn_;
+    env.wall = wall;
+    env.harness_root = root.string();
+    for (const char* name : {"USER", "LOGNAME"}) {
+        if (const auto it = driver_env.find(name); it != driver_env.end()) env.user.insert(*it);
+    }
+    env.personal_codex = personal_codex_accounts(cfg_.state_dir);
+    env.accounts = [this] { return secrets_ ? secrets_->accounts() : std::vector<signin::HubAccount>{}; };
+    env.target = [this, root, binaries](const signin::HubAccount& account) -> std::optional<SignInRunner::Target> {
+        const auto harness = drivers::parse_harness(account.provider);
+        if (!harness || !drivers_ || !secrets_) return std::nullopt;
+        const auto known = binaries.find(account.provider);
+        const auto home_of = [&](const std::string& ai) { return (root / account.provider / ai).string(); };
+        const drivers::SessionConfig* found = nullptr;
+        bool held = false;
+        for (const std::string& sid : drivers_->session_ids()) {
+            const auto* s = drivers_->session(sid);
+            if (s == nullptr || s->config.account != account.name || s->config.harness != *harness) continue;
+            if (found != nullptr && (held || !s->sign_in_held)) continue;
+            found = &s->config;
+            held = s->sign_in_held;
+        }
+        SignInRunner::Target out;
+        if (found != nullptr) {
+            out.seat = found->ai_name;
+            out.home = found->account_home.empty() ? home_of(found->ai_name) : found->account_home;
+            out.binary = found->binary;
+        } else {
+            const std::vector<std::string> ais = secrets_->given_to(account.name);
+            if (ais.empty()) return std::nullopt;
+            out.seat = ais.front();
+            out.home = home_of(ais.front());
+        }
+        if (out.binary.empty() && known != binaries.end()) out.binary = known->second;
+        return out;
+    };
+    env.words = [this](const std::string& part, const std::string& provider, const std::string& account) {
+        const auto said = starlark_->call("scripts/views/secret_words.star", "sign_in_page",
+                                          "[" + jl::json_escape(part) + "," + jl::json_escape(provider) + "," +
+                                              jl::json_escape(account) + "]");
+        jl::JsonValue value;
+        std::string bad;
+        if (!said.ok || !jl::parse_json(said.result_json, value, bad) || value.as_string() == nullptr) return std::string();
+        return *value.as_string();
+    };
+    env.keep_claude = [this](const std::string& account, const signin::SecretValue& record, std::string* why) {
+        return secrets_ && secrets_->keep_claude_login(account, record, why);
+    };
+    env.now_ms = [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; };
+    env.run = cfg_.sign_in_run_override;
+    sign_ins_ = std::make_unique<SignInRunner>(std::move(env), secrets_->hub());
+    secrets_->set_runner(sign_ins_->hooks(), signin::localHostName());
+}
+
+// Another of the session's AI's accounts, as its person chose or its sign-in turned out. An AI's primary chat stays on
+// the account ais.json gives it: a start reads that file again, and refuses a primary that is on another.
+bool UnifiedServerEngine::switch_session_account(const std::string& session_id, const std::string& account) {
+    const auto* s = drivers_ ? drivers_->session(session_id) : nullptr;
+    if (s == nullptr || !bus_) return false;
+    for (const auto& [ai, primary] : bus_->snapshot().continuing_sessions) {
+        if (std::to_string(primary) == session_id) return false;
+    }
+    drivers::SessionConfig config = s->config;
+    config.account = account;
+    const auto moved = drivers_->create_or_update_session(config);
+    if (!moved.is_ok()) {
+        std::fprintf(stderr, "nexus engine: session %s was not moved to %s: %s\n", session_id.c_str(), account.c_str(),
+                     moved.message().c_str());
+    }
+    return moved.is_ok();
+}
+
+}  // namespace nexus::app::engine

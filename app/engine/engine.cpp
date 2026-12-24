@@ -10,6 +10,7 @@
 #include "app/engine/secret_service.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/sign_in_runner.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_band.h"
 #include "app/engine/window_secrets.h"
@@ -2207,7 +2208,11 @@ Status UnifiedServerEngine::open_components(
                                return *value.as_string();
                            },
                            [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; },
-                           {}, {}, cfg_.login_reaches_drivers},
+                           [this](const std::string& session_id, const std::string& account) {
+                               return switch_session_account(session_id, account);
+                           },
+                           [this](const std::string& account) { return sign_ins_ && sign_ins_->confirms(account); },
+                           cfg_.login_reaches_drivers},
         cfg_.state_dir);
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
@@ -2280,6 +2285,7 @@ Status UnifiedServerEngine::open_components(
     }
     default_async_conn_ = created_jobs->open_connection(0);
     active_async_conn_ = default_async_conn_;
+    open_sign_ins(binaries, platform_wall_ptr, engine_env_for_drivers(cfg_.driver_env_override));
 
     {
         WalledRunnerConfig wrcfg;
@@ -2881,6 +2887,7 @@ void UnifiedServerEngine::close() {
     }
     stop_sync_channel();
     secrets_.reset();
+    sign_ins_.reset();
     broker_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
@@ -3620,6 +3627,7 @@ void UnifiedServerEngine::stop_sync_channel() {
 }
 
 std::size_t UnifiedServerEngine::tick_bus() {
+    if (sign_ins_) sign_ins_->tick();
     if (secrets_) secrets_->tick();
     if (!bus_) return 0;
     if (drivers_) {

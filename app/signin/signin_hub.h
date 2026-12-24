@@ -151,6 +151,13 @@ public:
     void sign_in_paste_page(const std::string& account, std::uint64_t id, const SecretValue& url);
     void sign_in_printed(const std::string& account, const SecretValue& token);
     void sign_in_enrolled(const std::string& account, const std::string& provider, std::uint64_t id);
+    // The flow (id), started for `asked`, ended with a login that is `actual`'s, kept there (v1 signInEnrolledAs): actual
+    // is signed in, the sessions that waited for asked move to it, and nothing is asked again.
+    void sign_in_enrolled_as(const std::string& asked, const std::string& actual, const std::string& provider,
+                             std::uint64_t id);
+    // A login was finished after its flow had ended (its deadline, a cancel that crossed it): it is there, and the
+    // account is signed in all the same (models/SignIn.tla Print, EveryPrintTaken).
+    void sign_in_late(const std::string& account);
     void sign_in_exited(const std::string& account, std::uint64_t id, const std::string& why);
     // An account now signs in in the browser alone (it was given an email): its open paste ends, said.
     void retire_paste(const std::string& account);

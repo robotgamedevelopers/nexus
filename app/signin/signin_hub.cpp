@@ -385,6 +385,39 @@ void SignInHub::sign_in_enrolled(const std::string& name, const std::string& pro
     if (env_.signed_in) env_.signed_in(name);
 }
 
+void SignInHub::sign_in_enrolled_as(const std::string& asked, const std::string& actual, const std::string& provider,
+                                    std::uint64_t id) {
+    const auto flow = signIns_.flowOf(asked);
+    const std::optional<HubAccount> a = account(asked);
+    if (!flow || flow->first != id || !signInRunning(flow->second) || !a || a->provider != provider) return;
+    const std::optional<HubAccount> b = account(actual);
+    if (!b || actual == asked || b->provider != provider || !env_.probe || !env_.probe(actual)) {
+        sign_in_exited(asked, id, "the login could not be kept under the account it belongs to");
+        return;
+    }
+    // Who moves: the sessions waiting on asked's sign-in to switch, and those on asked itself, which has no login.
+    std::set<SessionId> moving;
+    if (const auto it = switchOnSignIn_.find(asked); it != switchOnSignIn_.end()) {
+        moving = std::move(it->second);
+        switchOnSignIn_.erase(it);
+    }
+    if (signedIn_.count(asked) == 0 && env_.sessions_on) {
+        for (const SessionId s : env_.sessions_on(asked)) moving.insert(s);
+    }
+    if (!moving.empty()) switchOnSignIn_[actual].insert(moving.begin(), moving.end());
+    SignInEffects effects = signIns_.exited(asked, id, "its login is " + actual + "'s, kept there");
+    effects.notes.clear();      // nothing failed
+    do_sign_ins(effects);
+    report_signed_in(actual, true);
+    if (env_.signed_in) env_.signed_in(actual);
+}
+
+void SignInHub::sign_in_late(const std::string& name) {
+    log(name + ": a sign-in's login, finished after its sign-in ended: kept");
+    report_signed_in(name, true);
+    if (signedIn_.count(name) != 0 && env_.signed_in) env_.signed_in(name);
+}
+
 void SignInHub::sign_in_exited(const std::string& name, std::uint64_t id, const std::string& why) {
     do_sign_ins(signIns_.exited(name, id, why));
 }
