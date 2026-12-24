@@ -166,7 +166,7 @@ int main() {
         enter.kind = InputKind::key_down;
         enter.key_sym = 13;
         [view queueInput:enter];
-        CHECK(![view popInput:output]);
+        CHECK(![view popInput:output] && view.holding);
         WindowEvent paste{};
         paste.kind = InputKind::paste;
         [view fillPlace:image with:&paste];
