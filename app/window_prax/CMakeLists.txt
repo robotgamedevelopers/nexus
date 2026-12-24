@@ -109,6 +109,19 @@ if(NEXUS_APP_TESTS)
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     set_tests_properties(app_window_prax_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
+    # The transcript and its bubbles as the game describes them (scripts/views/window_transcript.star), over made-up entries:
+    # v1.0.80's own cases, a live edit, and what a frame of a long conversation costs, counted.
+    add_executable(app_window_prax_transcript_test tests/transcript_test.cpp)
+    target_link_libraries(app_window_prax_transcript_test PRIVATE nexus_app_window_prax nexus_app_starlark
+        prax::studio_kit prax::ui prax::layout prax::text prax::app)
+    set_target_properties(app_window_prax_transcript_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(app_window_prax_transcript_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_transcript_test PRIVATE
+        NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    add_test(NAME app_window_prax_transcript_test COMMAND app_window_prax_transcript_test)
+    set_tests_properties(app_window_prax_transcript_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
     # The transcript's moving part over a made-up column: the test has its own table of kinds in place of
     # elements/registry.cpp's, with one more kind, its column.
     add_executable(app_window_prax_motion_test tests/transcript_motion_test.cpp)

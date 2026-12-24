@@ -139,6 +139,10 @@ public:
     // The offset at which the same entry stands here; nullopt when it and every entry after it is hidden.
     std::optional<float> offset_of(const ItemSource& source, const Anchor& at, float inset) const;
 
+    // The places the last frame declared, moved as items came and went, and this frame's (the model's held and declared).
+    const std::vector<std::uint32_t>& held() const noexcept { return held_; }
+    const std::vector<std::uint32_t>& declared() const noexcept { return declared_; }
+
 private:
     void push(Item item);
     void drop_last();
