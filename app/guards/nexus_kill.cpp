@@ -258,16 +258,15 @@ std::set<std::int64_t> nexus_own_pids(const std::vector<ProcRow>& table, std::in
         stack.insert(stack.end(), more.begin(), more.end());
     }
     std::set<std::int64_t> own{server};
-    // `core run`, the supervisor that hosts the server, is nexus's too: the server's parent when it runs the same
-    // program. Any other parent (a shell, launchd) is not, nor is anything above it.
+    // `core run`, the supervisor above `core app server` (core/supervisor/cli_main.cpp), is nexus's too: with it go the
+    // server and every AI. No other parent is (v1 left its own supervisor out, which started the server again), nor
+    // anything above it.
     const auto row = [&](std::int64_t pid) {
         return std::find_if(table.begin(), table.end(), [&](const ProcRow& r) { return r.pid == pid; });
     };
-    const auto program = [](const ProcRow& r) { return basename_posix(r.args.substr(0, r.args.find(' '))); };
-    if (const auto me = row(server); me != table.end() && me->ppid > 1) {
-        if (const auto up = row(me->ppid); up != table.end() && !program(*up).empty() && program(*up) == program(*me)) {
-            own.insert(up->pid);
-        }
+    if (const auto me = row(server); me != table.end() && me->ppid > 1 && me->args.find(" app server ") != std::string::npos) {
+        const auto up = row(me->ppid);
+        if (up != table.end() && up->name == me->name && (up->args + " ").find(" run ") != std::string::npos) own.insert(up->pid);
     }
     stack = kids(server);
     while (!stack.empty()) {

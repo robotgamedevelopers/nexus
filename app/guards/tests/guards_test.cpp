@@ -3,6 +3,7 @@
 // git -c core.sshCommand, kill fed by pgrep, pkill -f, killall). Pure: no file, process, clock or network; the allow
 // list, realpath and the process table are arguments.
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -635,8 +636,20 @@ void test_arbitrary_text_never_breaks_the_guards() {
                 line += kAlphabet[next() % kAlphabet.size()];
             }
         }
-        const auto a = ssh_refusal(line);
-        const auto b = ssh_refusal(line);
+        // A line the guards say they cannot check (an exception, which judge_tool_call answers with a refusal) is an
+        // answer too, and the same each time.
+        std::optional<nexus::guards::SshRefusal> a;
+        std::optional<nexus::guards::SshRefusal> b;
+        int unchecked = 0;
+        for (auto* r : {&a, &b}) {
+            try {
+                *r = ssh_refusal(line);
+            } catch (const std::logic_error&) {
+                ++unchecked;
+            }
+        }
+        CHECK_DETAIL(unchecked != 1, line);
+        if (unchecked != 0) continue;
         CHECK_DETAIL(a.has_value() == b.has_value() && chain_of(a) == chain_of(b), line);
         if (a) {
             ++refused;
