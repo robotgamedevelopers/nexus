@@ -84,6 +84,36 @@ int take_lock(const std::string& v1) {
     return -1;
 }
 
+// Opt in with --rehearsal-size. Session 30 carries one 60 MB conversation.
+void large_fixture(const std::string& v1) {
+    namespace fx = mig::testing;
+    auto st = fx::fixture_store_for_gate();
+    st.next_session = 31;
+    for (unsigned id = 4; id <= 30; ++id) {
+        auto& s = st.sessions[id];
+        s.id = id;
+        s.info = st.sessions.at(3).info;
+        s.info.name = "garden-" + std::to_string(id);
+    }
+    for (unsigned i = 0; i < 600; ++i) {
+        auto text = std::to_string(i) + " garden notes ";
+        text.resize(100000, static_cast<char>('a' + i % 26));
+        st.sessions.at(30).transcript.push_back(fx::fixture_entry(i % 2, text, fx::kT0 + i));
+    }
+    // Three messages are already in the fixture.
+    for (unsigned i = 0; i < 2997; ++i) {
+        const auto n = std::to_string(10000 + i);
+        const auto id = "nx-2-" + std::string(32 - n.size(), '0') + n;
+        auto e = fx::fixture_entry(5, "nexus/birch\nPlot\n\nBeds " + n, fx::kT0 + 7000 + i);
+        e.bus_prompt = "Nexus message from birch (id " + id +
+                       ")\nSent: 2026-09-21T13:46:44Z\n\nPlot\n\nBeds " + n;
+        e.peer = true;
+        st.sessions.at(3).transcript.push_back(std::move(e));
+        st.raw_applied["nexus:mail:3:" + id] = 1;
+    }
+    fx::make_v1_from(v1, st);
+}
+
 void run_release(const std::string& base, const std::string& v1, const std::string& to, int round) {
     const std::uint64_t t0 = mig::testing::kT0;
 
@@ -245,8 +275,10 @@ int main(int argc, char** argv) {
     char resolved[PATH_MAX];
     if (::realpath(base.c_str(), resolved) != nullptr) base = resolved;
     const std::string v1 = base + "/v1";
-    mig::testing::make_v1_for_gate(v1);
-    if (argc == 2 && std::string(argv[1]) == "--rehearsal") {
+    const bool large = argc == 2 && std::string(argv[1]) == "--rehearsal-size";
+    if (large) large_fixture(v1);
+    else mig::testing::make_v1_for_gate(v1);
+    if (large || (argc == 2 && std::string(argv[1]) == "--rehearsal")) {
         // No external effects. v1 still owes its original work on return. Never
         // treat this as a reverse import or replay real work in both servers.
         for (int round : {1, 2}) {
