@@ -360,9 +360,10 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(rules.last().duration_us));
         // The one call that names every key, with a long map of a person's own.
         std::string map;
-        for (int i = 0; i < 100; ++i) {
-            map += (i == 0 ? "" : ",") + std::string("\"Command+Option+") + (i < 50 ? "" : "Shift+") + static_cast<char>('A' + i % 50) +
-                   "\":\"tab_1\"";
+        for (const char* held : {"Command+Option+", "Command+Option+Shift+", "Control+Shift+", "Command+Control+"}) {
+            for (char key = 'A'; key <= 'Z'; ++key) {
+                map += (map.empty() ? "\"" : ",\"") + std::string(held) + key + "\":\"tab_1\"";
+            }
         }
         const std::string named = rules.call(kRules, "key_chords", R"([{"window_keys":{)" + map + R"(}},"linux"])");
         check(named.rfind("error: ", 0) != 0, "the keys are named with a long map: " + named.substr(0, 200));
