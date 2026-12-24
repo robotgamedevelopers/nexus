@@ -85,9 +85,9 @@ struct SessionSnapshot {
         std::string text;
         bool is_peer = false;
         bool is_wake = false;
-        // What the transcript shows of it when its turn opens (another AI's message; submit_prompt's bus_shown).
-        std::vector<std::string> bus_shown{};
-        bool shown = false;     // its entry is in the transcript already (a steer the stop turned into a prompt)
+        // What the transcript shows of it when its turn opens (submit_prompt's bus_shown). Not given: the prompt
+        // itself. Given and empty: nothing, for its entry is there already (a steer given back) or there is none.
+        std::optional<std::vector<std::string>> bus_shown{};
     };
     std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
@@ -118,7 +118,7 @@ struct SessionSnapshot {
         std::uint64_t steer_id = 0;
         std::string text;
         bool person = true;
-        std::vector<std::string> bus_shown{};
+        std::optional<std::vector<std::string>> bus_shown{};
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<std::uint64_t> in_flight_steers;
@@ -143,6 +143,8 @@ struct SessionSnapshot {
         std::uint32_t account_email_end = 0;
     };
     std::vector<TranscriptItem> transcript;
+    // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts.
+    mutable std::uint64_t revision = 0;
     bool compacting = false;    // the harness compacts the AI's context now; in memory only, as in v1
     std::optional<SessionMeter> meter;
     SessionCredits credits;
@@ -283,9 +285,10 @@ public:
 
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
     // bus_shown: with another AI's prompt, what the person sees of each message in it (TranscriptItem::Kind::Bus: the
-    // sender, a newline, the text), an entry each when the turn opens; none shows the prompt itself.
+    // sender, a newline, the text), an entry each when the turn opens; empty shows none, and left out shows the prompt.
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
-                         bool is_peer = false, std::uint64_t now_ms = 0, std::vector<std::string> bus_shown = {});
+                         bool is_peer = false, std::uint64_t now_ms = 0,
+                         std::optional<std::vector<std::string>> bus_shown = std::nullopt);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -295,7 +298,7 @@ public:
     // immediately preempts the MCP wait with a fast yield notice without sending `session/cancel`.
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0,
-                           std::vector<std::string> bus_shown = {});
+                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
 
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
@@ -384,6 +387,7 @@ public:
 private:
     friend struct DriverContinuation;
     struct Runtime {
+        std::vector<SessionSnapshot::PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn
         SessionSnapshot snap;
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;

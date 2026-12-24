@@ -3,7 +3,6 @@
 namespace nexus::app::drivers {
 namespace {
 
-constexpr std::size_t kSummaryUnits = 200;
 constexpr std::size_t kMaxEntryBytes = 32u * 1024u;
 constexpr std::string_view kEllipsis = "\xE2\x80\xA6";
 
@@ -131,15 +130,15 @@ std::string claude_tool_summary(std::string_view name, const JsonValue* input, s
     if (name == "nexus_ask_secret" || name == "mcp__nexus__nexus_ask_secret") {
         const std::string account = field("account"), what = field("what"), why = field("why");
         if (!account.empty() && !what.empty())
-            return cut_units(one_line(account + " " + what + (why.empty() ? "" : ": " + why)), kSummaryUnits);
+            return one_line(account + " " + what + (why.empty() ? "" : ": " + why));
     }
     for (const char* key : {"command", "file_path", "notebook_path", "path", "pattern", "url", "query", "description",
                             "prompt"}) {
         const std::string value = field(key);
-        if (!value.empty()) return cut_units(one_line(value), kSummaryUnits);
+        if (!value.empty()) return one_line(value);
     }
     const std::string json = compact(raw_input);
-    return cut_units(one_line(json.empty() || json == "{}" ? name : std::string_view(json)), kSummaryUnits);
+    return one_line(json.empty() || json == "{}" ? name : std::string_view(json));
 }
 
 std::string_view raw_member(std::string_view s, std::string_view key) {

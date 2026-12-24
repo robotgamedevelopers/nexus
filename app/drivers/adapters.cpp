@@ -2547,7 +2547,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             // A bus send is no tool line (v1 drivers/claude/src/driver.ts:2404): the other AI's
                             // transcript shows it.
                             if (name != "mcp__nexus__nexus_bus_send" && name != "nexus_bus_send") {
-                                std::string shown = cut_units(one_line(name), 200);
+                                std::string shown = one_line(name);
                                 if (shown.empty()) shown = "tool";
                                 events_out.push_back(proto::Tool{
                                     active_turn, std::move(shown),
