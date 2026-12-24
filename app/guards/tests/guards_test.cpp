@@ -532,6 +532,39 @@ void test_landing_reader_cases() {
     CHECK(judge("sudo A=1 -u root b.c=2 ssh root@h").kind == Kind::ssh_identity);
     CHECK(judge("pkill '(a*)*\\1'").kind == Kind::unchecked);
     CHECK(judge("env a.b=1 ssh root@h").kind == Kind::ssh_identity);
+    // Lines inside the line that its shell runs: a here-document's substitutions when its delimiter has no quote, its whole
+    // body when a shell reads it, sh -c's and eval's words, env -S's. A body that is data stays data.
+    for (const auto& [text, kind] : {std::pair<std::string, Kind>{"pkill -f codex", Kind::kill}, {"ssh root@h", Kind::ssh_identity}}) {
+        for (const std::string& line : {
+                 "cat <<EOF\n$(" + text + ")\nEOF", "cat <<EOF\nx `" + text + "` y\nEOF", "cat <<-EOF\n\t$(echo $(" + text + "))\n\tEOF\nls",
+                 "cat <<A <<B\n$(" + text + ")\nA\nb\nB", "cat <<EOF\n$(" + text, "bash <<EOF\n" + text + "\nEOF",
+                 "bash -s x <<'EOF'\n" + text + "\nEOF", "cat <<'EOF' | sudo sh\n" + text + "\nEOF", "sh /dev/stdin <<'EOF'\n" + text + "\nEOF",
+                 "bash -c '" + text + "'", "bash -lc '" + text + "'", "sh -c -o errexit '" + text + "' x", "zsh -c \"bash -c '" + text + "'\"",
+                 "eval '" + text + "'", "eval " + text, "sudo -n bash -c '" + text + "'", "env -S '" + text + "'",
+                 "env -iS '" + text + "'", "env --split-string='" + text + "'", "/usr/bin/env -S" + quoted_line({text}, 0),
+                 "echo $[1<<A]\n" + text + "\nA", "echo $[ (2<<A) + [3] ]; " + text,
+                 "sudo --made-up v " + text, "time -o f " + text, "time -f %e " + text, "xargs --process-slot-var N " + text,
+                 "sudo --made-up v -n " + text, "nice --made-up v env X=1 " + text, "timeout --made-up v 5 " + text}) {
+            CHECK_DETAIL(judge(line).kind == kind, line);
+        }
+        for (const std::string& line : {"cat <<'EOF'\n$(" + text + ")\nEOF", "cat <<EOF\n" + text + "\nEOF",
+                                        "cat <<\\EOF\n`" + text + "`\nEOF", "cat <<EOF\n\\$(" + text + ")\nEOF",
+                                        "bash script.sh <<EOF\n" + text + "\nEOF"}) {
+            CHECK_DETAIL(judge(line).kind == Kind::allow, line);
+        }
+    }
+    // Words after a known option are not taken for a program.
+    for (const char* line : {"find . | xargs -0 grep ssh", "ls | xargs -n1 grep ssh", "nice -10 grep ssh notes", "sudo -n grep pkill f",
+                             "time -p grep ssh notes", "bash -c 'echo ssh'", "bash build.sh", "env -i PATH=/bin ls"}) {
+        CHECK_DETAIL(judge(line).kind == Kind::allow, line);
+    }
+    // However it is nested, a line costs a bounded number of readings.
+    std::string deep = "true";
+    for (int i = 0; i < 14; ++i) deep = "bash -c " + quoted_line({"echo \"$(" + deep + ")\""}, 0);
+    (void)judge(deep);
+    std::string wide;
+    for (int i = 0; i < 3000; ++i) wide += "eval x;";
+    CHECK(judge(wide + "ssh -V").kind == Kind::ssh_identity);  // too many to read: refused, and said so
     // The supervisor above the server is nexus's; the shell above that is not.
     CHECK(judge("kill 90").kind == Kind::kill);
     CHECK(judge("kill 50").kind == Kind::allow);

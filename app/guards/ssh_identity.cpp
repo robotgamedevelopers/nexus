@@ -37,6 +37,7 @@ struct Ctx {
     const RealPath& realpath;
     int& depth;  // how deep line_refusal is in substitutions, shells and ProxyCommands
     bool comments;  // a comment's words are read (true) or dropped (false): the line is judged both ways
+    int& lines;  // how many it has read in all
 };
 
 constexpr int kMaxDepth = kMaxNestingDepth;
@@ -648,7 +649,7 @@ MaybeFrames line_refusal(const std::string& line, Shell& sh, const Ctx& ctx) {
         Deeper(const Deeper&) = delete;
         Deeper& operator=(const Deeper&) = delete;
     } deeper(ctx.depth);
-    if (ctx.depth > kMaxDepth) return std::vector<Frame>{Frame{{line}, {Step{"too_deep", {}}}}};
+    if (ctx.depth > kMaxDepth || ++ctx.lines > kMaxNestedLines) return std::vector<Frame>{Frame{{line}, {Step{"too_deep", {}}}}};
     for (const auto& [name, body] : arrays_set(ctx.comments ? line : without_comments(line))) {
         const auto simple = simple_commands(body, ctx.comments);
         sh.vars[name] = simple.empty() ? Words{} : simple[0].words;
@@ -669,6 +670,19 @@ MaybeFrames line_refusal(const std::string& line, Shell& sh, const Ctx& ctx) {
             const size_t close = w.rfind(')');
             if (open == std::string::npos || close == std::string::npos || close < open + 2) continue;
             if (auto why = line_refusal(w.substr(open + 2, close - open - 2), sh, ctx)) return why;
+        }
+        // The lines a here-document runs, `env -S`'s, and the command at each other place its program may start.
+        const std::vector<size_t> starts = command_starts(words);
+        std::vector<std::string> inner = simple.scripts;
+        for (size_t k = 0; k < starts.size(); ++k) {
+            if (k > 0) inner.push_back(quoted_line(words, starts[k]));
+            const std::string at = basename_posix(at_or_empty(words, starts[k]));
+            if (at == "eval" || in(at, {"sh", "bash", "zsh", "dash", "ksh"})) continue;  // read below, with the line's state
+            for (auto& script : scripts_in_words(words, starts[k])) inner.push_back(std::move(script));
+        }
+        for (const auto& text : inner) {
+            Shell aside = sh;
+            if (auto why = line_refusal(text, aside, ctx)) return why;
         }
         std::vector<std::pair<std::string, std::string>> assigns;
         Words raw;
@@ -733,30 +747,16 @@ MaybeFrames line_refusal(const std::string& line, Shell& sh, const Ctx& ctx) {
         Env env = sh.exported;
         for (const auto& [k, v] : assigns) env[k] = v;
         if (in(name0, {"sh", "bash", "zsh", "dash", "ksh"})) {
-            // -c alone or in a cluster (`bash -lc`, `zsh -ec`).
-            const auto c = std::find_if(raw.begin() + 1, raw.end(), [](const std::string& w) {
-                return w.size() >= 2 && w[0] == '-' && w[1] != '-' && w.find('c') != std::string::npos;
-            });
-            // The script is the first operand after the options: `bash -c -e '...'`, `bash -c -o pipefail '...'` and
-            // `bash -c -- '...'` run it as `bash -c '...'` does.
-            auto script = c == raw.end() ? raw.end() : c + 1;
-            while (script != raw.end() && !script->empty() && ((*script)[0] == '-' || (*script)[0] == '+')) {
-                if (*script == "--" || *script == "-") {
-                    ++script;
-                    break;
-                }
-                const bool valued = script->size() > 1 && script->back() == 'o' && (*script)[1] != '-';  // -o NAME, +o NAME, -eo NAME
-                ++script;
-                if (valued && script != raw.end()) ++script;
-            }
-            if (script != raw.end()) {
+            for (const auto& script : scripts_in_words(raw, 0)) {
                 Shell inner{sh.here, {}, env};
-                if (auto why = line_refusal(*script, inner, ctx)) return why;
+                if (auto why = line_refusal(script, inner, ctx)) return why;
             }
             continue;
         }
         if (name0 == "eval") {
-            if (auto why = line_refusal(join(Words(raw.begin() + 1, raw.end())), sh, ctx)) return why;
+            for (const auto& script : scripts_in_words(raw, 0)) {
+                if (auto why = line_refusal(script, sh, ctx)) return why;
+            }
             continue;
         }
         const Expanded e = expand(raw, sh);
@@ -857,11 +857,13 @@ std::optional<SshRefusal> ssh_identity_refusal(const std::string& command, const
     if (!reachable) return std::nullopt;
     const Words list = allow();
     int depth = 0;
+    int lines = 0;
     // The line is judged twice, with its comments' words read and with them dropped, and refused if either refuses:
     // a comment read as words could set what the shell never sets (`# ; export GIT_SSH_COMMAND=...`), and one dropped
     // could hide what an interactive zsh runs.
     for (const bool comments : {true, false}) {
-        const Ctx ctx{home, list, realpath, depth, comments};
+        lines = 0;
+        const Ctx ctx{home, list, realpath, depth, comments, lines};
         Shell sh{!cwd.empty() && cwd[0] == '/' ? cwd : home, {}, {}};
         if (auto frames = line_refusal(command, sh, ctx)) return SshRefusal{std::move(*frames), list};
     }
