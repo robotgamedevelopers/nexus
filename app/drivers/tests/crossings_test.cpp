@@ -312,7 +312,7 @@ void an_upgrade_keeps_the_limits_go_on() {
     std::printf("  PASS an_upgrade_keeps_the_limits_go_on\n");
 }
 
-// Another AI's message opened behind a turn of Claude's own is not lost while its line waits: a stop, a /clear and the
+// Another AI's message opened behind a turn of Claude's own is not lost while its line waits: a stop and the
 // driver's end put it back, and it is written once.
 void another_ais_unsent_prompt_goes_back() {
     for (const int how : {0, 1, 2}) {
@@ -322,7 +322,11 @@ void another_ais_unsent_prompt_goes_back() {
         CHECK(q.mgr->submit_prompt("s", "ANOTHER-AIS-MAIL", nullptr, true, 4000 * 1000ULL).is_ok());
         CHECK(q.snap().open_turn_is_peer && q.count("ANOTHER-AIS-MAIL") == 0);
         if (how == 0) CHECK(q.mgr->blank_slate("s").is_ok());
-        if (how == 1) CHECK(q.mgr->clear_session_context("s").is_ok());
+        if (how == 1) {  // but a /clear leaves nothing that waited
+            CHECK(q.mgr->clear_session_context("s").is_ok());
+            CHECK(q.snap().queue.empty() && q.count("ANOTHER-AIS-MAIL") == 0);
+            continue;
+        }
         if (how == 2) CHECK(q.mgr->handle_driver_crash("s", "it went").is_ok());
         CHECK(q.snap().queue.size() == 1 && q.snap().queue.front().is_peer &&
               q.snap().queue.front().text == "ANOTHER-AIS-MAIL");

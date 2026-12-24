@@ -1891,7 +1891,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         // (push_pending_steers), and the steers of this turn after it.
         if (rt.adapter->prompt_waits() && !adopt) {
             rt.unsent_prompt = line;
-            if (is_peer) rt.unsent_peer_text = prompt;
+            if (is_peer) rt.unsent_peer_text = scrub_text(prompt);
         } else if (!adopt) ws = rt.proc->write_line(line);
     } catch (const std::exception& error) {
         uncertain_write = std::string("The driver threw while submitting this turn: ") + error.what();
@@ -2572,14 +2572,8 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.snap.stopped_by_person = current.snap.stopped_by_person;
     fresh.snap.await_person = current.snap.await_person;
     fresh.snap.credits = current.snap.credits;
-    fresh.snap.wake_pending = current.snap.wake_pending;
-    for (const auto& prompt : current.snap.queue) {
-        if (prompt.is_peer || prompt.is_wake) fresh.snap.queue.push_back(prompt);
-    }
-    for (const auto& steer : current.snap.pending_steers) {
-        if (!steer.person) fresh.snap.queue.push_back({steer.text, true, false});
-    }
-    give_back_unsent_peer(current.unsent_peer_text, fresh.snap.queue);
+    // Nothing that waited goes on: no prompt, another AI's included, no steer and no wake (v1 Supervisor::resetContext,
+    // supervisor.cpp:597-611). What the bus still holds is the bus's.
     fresh.adapter = std::make_unique<HarnessAdapter>(fresh.snap.config.harness);
     configure_adapter_context(fresh);
 
@@ -2699,6 +2693,8 @@ Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std
             // It never opens: the lines go, and the wake with them.
             rt.adapter->drop_taken_own_turn(running);
             rt.snap.held_wake.clear();
+            rt.snap.wake_pending = false;
+            if (!store_.failed()) (void)persist_session(rt.snap);
         } else if (rt.snap.open_turn == 0) {
             rt.adapter->restore_turn_context(before);  // as it was: a later poll adopts it
         }

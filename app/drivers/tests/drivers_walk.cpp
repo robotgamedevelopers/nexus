@@ -60,6 +60,7 @@ struct TraceStep {
     std::uint64_t wrote = 0;
     std::uint64_t queue_len = 0;
     std::uint64_t turn_seq = 0;  // turns opened so far (next_turn - 1); not written
+    std::uint64_t unwritten_steers = 0;  // accepted and not written to the harness; not written to the trace
 };
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
@@ -261,6 +262,7 @@ int main(int argc, char** argv) {
         ts.open_wake = snap->open_turn_is_wake;
         ts.queue_len = snap->queue.size();
         ts.turn_seq = snap->next_turn - 1;
+        ts.unwritten_steers = snap->pending_steers.size();
         return ts;
     };
 
@@ -278,11 +280,24 @@ int main(int argc, char** argv) {
     // A step that ends a turn gives the steers its harness never took back to the queue (row 2.10, give_back.h), and
     // the queue's oldest then opens in the same step, as it does at an admin start. The model has an action for each:
     // the steers join the queue, the turn ends, the next opens; only the last is the state the code was seen in.
+    // As many join as the turn held: a turn that opens from anything else, a steer given back twice or one lost ends the
+    // walk here, before the model is asked.
     const auto record = [&trace](TraceStep ts) {
         const TraceStep before = trace.back();
         if (ts.op == "complete_ok" || ts.op == "quota_limit" || ts.op == "crash" || ts.op == "sign_out" ||
             ts.op == "admin_start") {
             const std::uint64_t opened = ts.turn_seq - before.turn_seq;
+            const std::uint64_t least = before.queue_len + before.unwritten_steers;
+            const std::uint64_t now = ts.queue_len + opened;
+            if (now < least || now > least + before.in_flight_steers) {
+                std::fprintf(stderr, "app_drivers_walk: %s at record %zu: %llu waited and %llu unwritten and %llu "
+                             "written steers were held, and %llu wait or opened after it\n", ts.op.c_str(), trace.size(),
+                             static_cast<unsigned long long>(before.queue_len),
+                             static_cast<unsigned long long>(before.unwritten_steers),
+                             static_cast<unsigned long long>(before.in_flight_steers),
+                             static_cast<unsigned long long>(now));
+                std::exit(1);
+            }
             for (std::uint64_t back = before.queue_len; back < ts.queue_len + opened; ++back) {
                 TraceStep queued = before;
                 queued.op = "queue";
