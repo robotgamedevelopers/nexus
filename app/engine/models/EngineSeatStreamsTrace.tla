@@ -11,6 +11,7 @@ allVars == <<cursor, vars>>
 Step(r) ==
     CASE r.op = "write"     -> PeerWrite(r.c, r.b)
       [] r.op = "shut"      -> PeerShut(r.c)
+      [] r.op = "gone"      -> PeerGone(r.c)
       [] r.op = "peer_read" -> PeerRead(r.c)
       [] r.op = "flush"     -> Flush(r.c)
       [] r.op = "read"      -> Read(r.c)
@@ -34,18 +35,20 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 Matches ==
     LET r == Trace[cursor] IN
     /\ HeldAll = r.held
+    /\ UnsentAll = r.unsent
     /\ \A c \in Conns :
         /\ st[c].open = r.open[c]
         /\ calls[c] = r.calls[c]
         /\ inq[c] = r.inq[c]
         /\ outk[c] = r.outk[c]
         /\ shut[c] = r.shut[c]
+        /\ gone[c] = r.gone[c]
         /\ written[c] = r.written[c]
         /\ st[c].open =>
             LET k == r.conn[c] IN
             /\ st[c].rx = k.rx /\ st[c].off = k.off /\ st[c].pf = k.pf
             /\ st[c].skip = k.skip /\ st[c].over = k.over /\ st[c].head = k.head
-            /\ st[c].tlen = k.tlen /\ st[c].toff = k.toff
+            /\ st[c].tlen = k.tlen /\ st[c].toff = k.toff /\ st[c].tfirst = k.tfirst
             /\ st[c].stall = k.stall /\ st[c].taken = k.taken /\ st[c].eofWait = k.eofWait
             /\ st[c].eof = k.eof /\ st[c].err = k.err
 =============================================================================================

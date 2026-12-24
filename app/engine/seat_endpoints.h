@@ -44,12 +44,13 @@ public:
     // answered -32600; the connection stays up (v1's refuse(), after the 2026-12-03 bug that dropped every tool).
     static constexpr std::size_t kMaxSeatRpcLineBytes = 1u << 20;
     static constexpr std::size_t kOversizeLineHeadBytes = 256u;
-    // Memory bounds, not work caps. A connection whose unsent answers reach kTxBackpressureStopReadBytes is not read
-    // until it drains; an answer that would take its unsent bytes past kMaxClientTxBufBytes, or the endpoint's held
-    // bytes (every connection's unread requests and unsent answers) past kEndpointMemoryBudgetBytes, is replaced by
-    // that request's error, and the connection stays up. At the budget no new request is read on the endpoint (the
-    // kernel holds it), and an unfinished one that sends more is passed over and refused (its writer cannot wait),
-    // giving its bytes back, so the endpoint never deadlocks on its own unfinished lines.
+    // Memory bounds, not work caps, and none that cuts an answer: any single answer is queued whole, however large and
+    // however slowly it is read. A connection whose unsent answers reach kTxBackpressureStopReadBytes is not read, and
+    // none of its requests run, until it drains. With kEndpointMemoryBudgetBytes held on the endpoint no new request is
+    // read (the kernel holds it), and an unfinished one that sends more is passed over and refused (its writer cannot
+    // wait); with that much unsent no request is run until peers read, or are closed for not reading. Only answers that
+    // come later, to a connection with kMaxClientTxBufBytes already queued behind the one it is reading, are replaced by
+    // their error.
     static constexpr std::size_t kTxBackpressureStopReadBytes = 4u * 1024u * 1024u;
     static constexpr std::size_t kMaxClientTxBufBytes = 16u * 1024u * 1024u;
     static constexpr std::size_t kEndpointMemoryBudgetBytes = 4u * kMaxClientTxBufBytes;
@@ -79,8 +80,9 @@ public:
     // request line: v1 has none, and the line limit bounds its memory.
     static constexpr std::uint64_t kStalledReaderMs = 120000ULL;
     static constexpr std::uint64_t kMaxCountedPumpGapMs = 1000ULL;
-    // A connection whose stream ended waits this long (loop time) for its calls still running, then is closed and they
-    // are cancelled: v1's answer_each waits for them, and a call with no deadline must not hold it forever.
+    // A connection whose peer has gone altogether waits this long (loop time) for its calls still running, then is
+    // closed and they are cancelled: a call with no deadline must not hold it forever. One whose peer only ended its
+    // own stream is waited for without end, as v1's answer_each does.
     static constexpr std::uint64_t kEndOfStreamWaitMs = 120000ULL;
 
     SeatEndpointManager(UnifiedServerEngine& engine,

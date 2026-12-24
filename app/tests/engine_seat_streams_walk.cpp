@@ -32,6 +32,7 @@ struct Peer {
     std::string inq;      // written, not yet read by the server
     int written = 0;
     bool shut = false;
+    bool gone = false;    // closed altogether, after its stream ended
     std::size_t outk = 0;  // answer bytes in the pipe to the peer
     bool reads = true;
     std::size_t calls = 0;  // requests whose answers come later
@@ -57,8 +58,10 @@ public:
         const Peer& p = peer(s);
         return p.inq.empty() && p.shut;
     }
+    bool gone(const engine::SeatStream& s) override { return peer(s).gone; }
     long send(const engine::SeatStream& s, const char*, std::size_t len) override {
         Peer& p = peer(s);
+        if (p.gone) return kError;
         const std::size_t n = std::min(len, kKernel - p.outk);
         p.outk += n;
         return static_cast<long>(n);
@@ -148,7 +151,7 @@ int main(int argc, char** argv) {
     std::array<std::string, kConns> last_conn;
     std::vector<std::string> records;
     auto emit = [&](const char* op, int c, char b, std::size_t a) {
-        std::string open = "<<", calls = "<<", inq = "<<", outk = "<<", shut = "<<", written = "<<", conn = "<<";
+        std::string open = "<<", calls = "<<", inq = "<<", outk = "<<", shut = "<<", gone = "<<", written = "<<", conn = "<<";
         for (int k = 0; k < kConns; ++k) {
             const Peer& p = peers[static_cast<std::size_t>(k)];
             const std::string sep = k > 0 ? ", " : "";
@@ -166,6 +169,7 @@ int main(int argc, char** argv) {
             inq += sep + seq(p.inq);
             outk += sep + std::to_string(p.outk);
             shut += sep + walk::boolean(p.shut);
+            gone += sep + walk::boolean(p.gone);
             written += sep + std::to_string(p.written);
             const std::size_t i = index_of(k);
             if (i < streams.size()) {
@@ -176,7 +180,7 @@ int main(int argc, char** argv) {
                     "[rx |-> " + seq(s.rx) + ", off |-> " + std::to_string(s.rx_off) + ", pf |-> " + std::to_string(pf) +
                     ", skip |-> " + walk::boolean(s.skipping) + ", over |-> " + walk::boolean(s.skip_over_budget) +
                     ", head |-> " + seq(s.skip_head) + ", tlen |-> " + std::to_string(s.tx.size()) +
-                    ", toff |-> " + std::to_string(s.tx_off) + ", stall |-> " + std::to_string(s.stall_ms) +
+                    ", toff |-> " + std::to_string(s.tx_off) + ", tfirst |-> " + std::to_string(s.tx_first_end) + ", stall |-> " + std::to_string(s.stall_ms) +
                     ", taken |-> " + std::to_string(s.taken) + ", eofWait |-> " + std::to_string(s.eof_wait_ms) +
                     ", eof |-> " + walk::boolean(s.eof) +
                     ", err |-> \"" + err_name(s.err) + "\"]";
@@ -186,8 +190,9 @@ int main(int argc, char** argv) {
         records.push_back(std::string("[op |-> \"") + op + "\", c |-> " + std::to_string(c + 1) + ", b |-> \"" +
                           (b == '\n' ? "n" : (b == '\r' ? "r" : "x")) + "\", a |-> " + std::to_string(a) + ", open |-> " + open +
                           ">>, calls |-> " + calls + ">>, inq |-> " + inq + ">>, outk |-> " + outk +
-                          ">>, shut |-> " + shut + ">>, written |-> " + written + ">>, conn |-> " + conn +
-                          ">>, held |-> " + std::to_string(streams.held()) + "]");
+                          ">>, shut |-> " + shut + ">>, gone |-> " + gone + ">>, written |-> " + written + ">>, conn |-> " + conn +
+                          ">>, held |-> " + std::to_string(streams.held()) + ", unsent |-> " +
+                          std::to_string(streams.unsent()) + "]");
     };
     emit("init", 0, 'x', 0);
 
@@ -197,7 +202,7 @@ int main(int argc, char** argv) {
                 n_eof_close_after_calls = 0, n_eof_waited = 0;
 
     struct Choice {
-        int kind;  // 0 write, 1 shut, 2 peer read, 3 flush, 4 read, 5 dispatch, 6 complete, 7 tick, 8 close
+        int kind;  // 0 write, 1 shut, 2 peer read, 3 flush, 4 read, 5 dispatch, 6 complete, 7 tick, 8 close, 9 gone
         int c;
         unsigned weight;
     };
@@ -216,8 +221,10 @@ int main(int argc, char** argv) {
             if (!p.shut && p.written >= kShutAfter[c]) {
                 choices.push_back({1, c, (p.calls > 0 && p.inq.empty()) ? 16u : 2u});
             }
-            if (p.reads && p.outk > 0) choices.push_back({2, c, 3});
-            const bool can_flush = s.err == engine::SeatStream::Closed::no && s.pending_tx() > 0 && p.outk < kKernel;
+            if (p.shut && !p.gone) choices.push_back({9, c, p.calls > 0 ? 1u : 2u});
+            if (p.reads && !p.gone && p.outk > 0) choices.push_back({2, c, 3});
+            const bool can_flush = s.err == engine::SeatStream::Closed::no && s.pending_tx() > 0 &&
+                                   (p.gone || p.outk < kKernel);
             if (can_flush) choices.push_back({3, c, 4});
             const bool at_end_only = !streams.wants_read(i) && !s.eof &&
                                      s.err == engine::SeatStream::Closed::no && p.inq.empty() && p.shut;
@@ -225,7 +232,7 @@ int main(int argc, char** argv) {
             if (streams.can_dispatch(i)) choices.push_back({5, c, 4});
             if (p.calls > 0) choices.push_back({6, c, 1});
             if (s.err == engine::SeatStream::Closed::no && !can_flush &&
-                ((s.pending_tx() > 0 && s.taken == 0) || s.stall_ms > 0 || s.taken > 0 || (s.eof && p.calls > 0))) {
+                ((s.pending_tx() > 0 && s.taken == 0) || s.stall_ms > 0 || s.taken > 0 || (s.eof && p.calls > 0 && p.gone))) {
                 choices.push_back({7, c, 2});
             }
             if (streams.closable(i)) choices.push_back({8, c, 4});
@@ -309,7 +316,7 @@ int main(int argc, char** argv) {
                 break;
             }
             case 7:
-                streams.tick(i, 1);
+                streams.tick(host, i, 1);
                 emit("tick", ch.c, 'x', 0);
                 break;
             case 8: {
@@ -322,6 +329,10 @@ int main(int argc, char** argv) {
                 emit("close", ch.c, 'x', 0);
                 break;
             }
+            case 9:
+                p.gone = true;
+                emit("gone", ch.c, 'x', 0);
+                break;
             default:
                 break;
         }

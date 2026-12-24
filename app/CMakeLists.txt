@@ -866,7 +866,7 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 24)
 
             # Row 1.3: a seat endpoint's connections (SeatStreams). On every pull request: the model at a budget of 2
-            # with its deadlock check, seven reversed witnesses, and the trace walk with its reversed (faulty) walk.
+            # with its deadlock check, nine reversed witnesses, and the trace walk with its reversed (faulty) walk.
             # Nightly (each takes minutes): the model at a budget of 4, its four-byte and carriage-return size, its
             # liveness, and the fault-free run at the at-budget witness's size.
             engine_tlc(app_engine_tlc_seat_streams EngineSeatStreams EngineSeatStreams.cfg pass)
@@ -887,9 +887,13 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY EofAnswersFirst NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_budget2 EngineSeatStreams EngineSeatStreamsBudget2.cfg pass)
             engine_tlc(app_engine_tlc_seat_eof_ceiling EngineSeatStreams witnesses/WEngineSeatEofCeiling.cfg
-                       temporal PROPERTY AllShutCloses NODEADLOCK)
+                       temporal PROPERTY AllGoneCloses NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_at_budget EngineSeatStreams witnesses/WEngineSeatAtBudget.cfg
                        invariant PROPERTY HeldBounded NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_large_cut EngineSeatStreams witnesses/WEngineSeatLargeCut.cfg
+                       invariant PROPERTY AnswersWhole NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_half_closed_cut EngineSeatStreams witnesses/WEngineSeatHalfClosedCut.cfg
+                       invariant PROPERTY HalfClosedWaits NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_trace EngineSeatStreamsTrace EngineSeatStreamsTrace.cfg pass
                        WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 24 STEPS 200)
             engine_tlc(app_engine_tlc_seat_trace_bad EngineSeatStreamsTrace EngineSeatStreamsTrace.cfg
