@@ -231,6 +231,50 @@ void test_bridge_only_schema_and_missing_bus() {
     CHECK(presence.first && presence.second == broker::kPresenceMissing);
 }
 
+// v1.0.80 Hub pending (src/sync/hub.cpp): an unconfirmed steer is still waiting.
+void test_pending_open_turn() {
+    bus::MemoryStoreBackend store;
+    bus::ManualClock clock;
+    bus::BuiltinSecretScanner scanner;
+    bus::NullWakeSink sink;  // Dispatches but never confirms acceptance.
+    bus::BusEngine engine(store, clock, scanner, sink);
+    CHECK(engine.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok);
+    CHECK(engine.add_ai("fern").ok);
+    CHECK(engine.add_ai("iris").ok);
+    std::uint64_t from = 0, to = 0;
+    CHECK(engine.open_session("fern", from, {}, "local", true).ok);
+    CHECK(engine.open_session("iris", to, {}, "local", true).ok);
+    bus::DriverSessionState driver;
+    driver.driver_running = true;
+    driver.turn_open = true;
+    engine.on_driver_state(to, driver);
+
+    broker::BusDutyHost host(engine, clock);
+    broker::BrokerConfig cfg;
+    cfg.directory.owner = "owner";
+    cfg.directory.enable_host_nova_bridge = false;
+    cfg.peer_bus_host = &host;
+    broker::McpServer srv(cfg);
+    const broker::CallerContext fern{"fern", "owner", "garden", false, std::to_string(from), false, {}, {}, ""};
+    const broker::CallerContext iris{"iris", "owner", "garden", false, std::to_string(to), false, {}, {}, ""};
+    CHECK(!call(srv, fern, "nexus_bus_send", obj3("to", "iris", "subject", "Lunch", "body", "Noon")).first);
+    clock.advance(30'000);  // Queue time does not count towards time in the driver.
+    const auto dispatched = engine.dispatch_session(to);
+    CHECK(dispatched.status.ok && dispatched.attempted_messages == 1);
+    clock.advance(60'000);
+    CHECK(!call(srv, fern, "nexus_bus_send", obj3("to", "iris", "subject", "Plans", "body", "Later")).first);
+
+    const auto [error, text] = call(srv, iris, "nexus_bus_status", obj1("action", "pending"));
+    CHECK(!error);
+    const auto lunch = text.find("  Lunch");
+    const auto plans = text.find("  Plans");
+    CHECK(lunch < plans && plans != std::string::npos);
+    if (text.find("  (held in the driver, 1m)") == std::string::npos)
+        std::fprintf(stderr, "pending returned %s\n", text.c_str());
+    CHECK(text.rfind("Waiting 2 (1 in driver, oldest 1m)\n", 0) == 0);
+    CHECK(has(text, "  Lunch  (held in the driver, 1m)\n"));
+}
+
 void test_native_bus_tools() {
     World world;
     broker::BusDutyHost host(world.engine, world.clock);
@@ -444,6 +488,7 @@ void test_native_send_stays_off_the_bridge_label() {
 int main() {
     test_bridge_only_schema_and_missing_bus();
     test_native_bus_tools();
+    test_pending_open_turn();
     test_native_send_stays_off_the_bridge_label();
     std::printf("broker_bus_tools_test: %d checks, %d failed%c", g_checks, g_failed, static_cast<char>(10));
     return g_failed == 0 ? 0 : 1;
