@@ -1,10 +1,19 @@
 // The kinds of node the engine draws: one line each, and its header above.
 #include "box.h"
+#include "bubble.h"
+#include "card.h"
 #include "controls.h"
+#include "drop_menu.h"
 #include "element.h"
+#include "help_sheet.h"
 #include "label.h"
 #include "legacy.h"
+#include "scanner.h"
+#include "tab_row.h"
+#include "reply.h"
 #include "tab_strip.h"
+#include "transcript.h"
+#include "text_field.h"
 
 namespace nexus::app::window_prax {
 
@@ -25,8 +34,18 @@ constexpr Kind kKinds[] = {
     {"label", make_label},
     {"button", make_button},
     {"image", make_image},
+    {"tab_row", make_tab_row},
     {"tab_strip", make_tab_strip},
+    {"bubble", make_bubble},
+    {"transcript", make_transcript},
+    {"text_field", make_text_field},
+    {"drop_menu", make_drop_menu},
     {"legacy", make_legacy},
+    {"scanner", make_scanner},
+    {"reply", make_reply},
+    {"card", make_card},
+    {"secret_field", make_secret_field},
+    {"help_sheet", make_help_sheet},
 };
 
 }  // namespace

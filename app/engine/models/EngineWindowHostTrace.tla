@@ -15,7 +15,8 @@ Do(r) ==
       [] r.op = "break"   -> BreakScript
       [] r.op = "setting_good" -> SetSetting("good")
       [] r.op = "setting_bad"  -> SetSetting("bad")
-      [] r.op = "paint"   -> Paint
+      [] r.op = "paint"   -> Paint(TRUE)
+      [] r.op = "paint_fails" -> Paint(FALSE)
       [] OTHER            -> FALSE
 
 TraceInit == Init /\ cursor = 0
@@ -30,5 +31,6 @@ Matches == cursor > 0 =>
     /\ op = r.op
     /\ calls = r.calls
     /\ drawn = r.drawn
+    /\ cards = r.cards
     /\ shown = [kind |-> r.kind, tab |-> r.tab, live |-> r.live, line |-> r.line]
 =============================================================================

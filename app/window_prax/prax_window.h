@@ -92,8 +92,13 @@ public:
     bool offer(const core::interface::Input& input);
     // Gives an input to Prax's kit, for the next run.
     void push(const core::interface::Input& input);
+    // The window's clock, for the inputs that follow: a pause in the frames is not a pause in them.
+    void set_time(double time_s);
     // The pointer has left the window, for the next run.
     void leave();
+
+    // Whether the press an element took is the kit's from the last input on (Frame::press_to_kit).
+    bool take_press_to_kit();
 
     // What the elements said (Frame::emit) since the last call.
     std::vector<std::string> take_events();
