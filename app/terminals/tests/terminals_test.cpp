@@ -228,6 +228,66 @@ void test_paint() {
     CHECK(contains(paint_terminal(nullptr, *e, 20, 3), "\x1b[?25l"));
 }
 
+HistoryRef lines_of(int first, int end) {
+    auto out = std::make_shared<std::vector<LineRef>>();
+    for (int i = first; i < end; ++i) out->push_back(std::make_shared<const std::string>("old-" + std::to_string(i)));
+    return out;
+}
+
+// `v` with `more` lines after its history, and `gone` fewer at its start; what stays is the same lines.
+std::shared_ptr<TerminalView> scrolled(const TerminalView& v, int gone, int more) {
+    auto out = std::make_shared<TerminalView>(v);
+    auto lines = std::make_shared<std::vector<LineRef>>(v.history->begin() + gone, v.history->end());
+    const auto added = lines_of(int(v.history_end()), int(v.history_end()) + more);
+    lines->insert(lines->end(), added->begin(), added->end());
+    out->history_first += std::uint64_t(gone);
+    out->history = lines;
+    return out;
+}
+
+void test_history() {
+    auto a = std::make_shared<TerminalView>(*view(1, {"one", "two", "three"}));
+    a->history = lines_of(0, 5);
+    // The first paint writes every line on the top row and scrolls it off, in order, then the screen.
+    std::string p = paint_terminal(nullptr, *a, 20, 3);
+    CHECK(p.find("old-0") < p.find("old-4") && p.find("old-4") < p.find("one") && contains(p, "\x1b[3J"));
+    CHECK(contains(p, "\x1b[H\x1b[2Kold-0\x1b[0m\x1b[3;1H\n"));
+    // A line more: that line alone, and every row, since each moved.
+    auto b = scrolled(*a, 0, 1);
+    CHECK(common_history(*a, *b) == 5);
+    p = paint_terminal(a.get(), *b, 20, 3);
+    CHECK(contains(p, "old-5") && !contains(p, "old-4") && !contains(p, "\x1b[2J") && contains(p, "three"));
+    // Lines taken back, cleared or wrapped anew, or another screen: painted afresh.
+    p = paint_terminal(b.get(), *a, 20, 3);
+    CHECK(contains(p, "\x1b[3J") && contains(p, "old-0") && !contains(p, "old-5"));
+    auto cleared = std::make_shared<TerminalView>(*a);
+    cleared->history_first = 5;
+    cleared->history = nullptr;
+    p = paint_terminal(a.get(), *cleared, 20, 3);
+    CHECK(contains(p, "\x1b[3J") && !contains(p, "old-"));
+    auto anew = std::make_shared<TerminalView>(*a);
+    anew->history = lines_of(0, 5);     // the same words, other lines
+    CHECK(common_history(*a, *anew) == 0);
+    CHECK(contains(paint_terminal(a.get(), *anew, 20, 3), "\x1b[3J"));
+    auto alt = std::make_shared<TerminalView>(*a);
+    alt->alternate = true;
+    p = paint_terminal(a.get(), *alt, 20, 3);
+    CHECK(p.find("old-4") < p.find("\x1b[?1049h") && p.find("\x1b[?1049h") < p.find("one"));
+    CHECK(!contains(paint_terminal(alt.get(), *alt, 20, 3), "1049"));
+    CHECK(contains(paint_terminal(alt.get(), *a, 20, 3), "\x1b[?1049l"));
+    // The oldest go past the most kept, as the window's emulator drops its own: only what came is written.
+    auto full = std::make_shared<TerminalView>(*a);
+    full->history = lines_of(0, int(kMaxTerminalHistory));
+    auto next = scrolled(*full, 2, 2);
+    CHECK(next->history_size() == kMaxTerminalHistory);
+    p = paint_terminal(full.get(), *next, 20, 3);
+    CHECK(!contains(p, "\x1b[3J") && contains(p, "old-10000") && contains(p, "old-10001") && !contains(p, "old-9999"));
+    // A line that is not as the server paints it is never written.
+    auto bad = std::make_shared<TerminalView>(*a);
+    bad->history = std::make_shared<std::vector<LineRef>>(1, std::make_shared<const std::string>("evil\x1b]52;c;Zm9v\x07"));
+    CHECK(!contains(paint_terminal(nullptr, *bad, 20, 3), "evil"));
+}
+
 void test_fate() {
     const TerminalId id = (TerminalId(5) << 32) | 1;
     const std::vector<TerminalRef> list{view(id, {"a"}), view(id + 1, {"b"}, "exited with code 0")};
@@ -369,6 +429,46 @@ void test_link() {
         CHECK(r.window->terminals()[0]->lines[0] == held->lines[0]);
         r.pump();
         CHECK(*r.window->terminals()[0]->lines[1] == "NEWEST");
+
+        // The history: the window holds every line, a new line alone crosses the link, and the oldest go.
+        auto tall = std::make_shared<TerminalView>(*r.window->terminals()[0]);
+        tall->history = lines_of(0, 9000);
+        r.shells.set(tall);
+        r.pump();
+        CHECK(*r.window->terminals()[0] == *tall);
+        const auto taller = scrolled(*tall, 3, 2);
+        r.shells.set(taller);
+        r.server->tick();
+        CHECK(r.pair.window_side().receive(kChannelTerminals, wire, sizeof wire, got).is_ok() && got > 0 && got < 1000);
+        const std::string grown(reinterpret_cast<const char*>(wire), got);
+        CHECK(contains(grown, "old-9001") && !contains(grown, "old-8999"));
+        r.pair.inject_server_to_window(kChannelTerminals, {wire, got});
+        const HistoryRef had = r.window->terminals()[0]->history;
+        r.pump();
+        CHECK(*r.window->terminals()[0] == *taller && (*r.window->terminals()[0]->history)[0] == (*had)[3]);
+        // A row alone: the history stays the very same one.
+        auto typed = std::make_shared<TerminalView>(*taller);
+        typed->lines[0] = std::make_shared<const std::string>("typed");
+        r.shells.set(typed);
+        const HistoryRef still_had = r.window->terminals()[0]->history;
+        r.pump();
+        CHECK(*r.window->terminals()[0] == *typed && r.window->terminals()[0]->history == still_had);
+        // Lines taken back, then others in their place; and all of them gone.
+        auto back = std::make_shared<TerminalView>(*typed);
+        auto fewer = std::make_shared<std::vector<LineRef>>(typed->history->begin(), typed->history->end() - 4);
+        fewer->push_back(std::make_shared<const std::string>("another"));
+        back->history = fewer;
+        r.shells.set(back);
+        r.pump();
+        CHECK(*r.window->terminals()[0] == *back);
+        auto none = std::make_shared<TerminalView>(*back);
+        none->history_first = back->history_end();
+        none->history = nullptr;
+        r.shells.set(none);
+        r.pump();
+        CHECK(*r.window->terminals()[0] == *none);
+        r.shells.set(view(id, {"one", "NEWEST", "three"}));
+        r.pump();
 
         // Nothing changes: nothing is sent.
         const std::uint64_t still = r.window->revision();
@@ -517,6 +617,7 @@ int main() {
     test_book();
     test_modes();
     test_paint();
+    test_history();
     test_fate();
     test_link();
     if (failures != 0) {

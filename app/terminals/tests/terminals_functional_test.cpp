@@ -300,6 +300,22 @@ void test_relink() {
     CHECK(r.shows(id, "away-42") && r.shows(id, "before-42"));
     r.window.input(id, "echo after-$((6*7))\r");
     CHECK(r.shows(id, "after-42"));
+#if defined(NEXUS_TERMINAL_VTERM)
+    // And the lines that left its ten rows, both seen as they went and on a new link.
+    r.window.input(id, "i=0; while [ $i -lt 3000 ]; do echo row-$i; i=$((i+1)); done; echo all-$((6*7))\r");
+    CHECK(r.shows(id, "all-42"));
+    const auto holds = [&] {
+        const auto v = r.find(id);
+        if (!v || !v->history) return false;
+        int next = 0;
+        for (const auto& line : *v->history) next += *line == "row-" + std::to_string(next);
+        return next > 2980;
+    };
+    CHECK(r.until(holds));
+    r.server = std::make_unique<TerminalServerLink>(r.centre, r.pair.server_side(), true);
+    r.window.link_up();
+    CHECK(r.until([&] { return r.window.current(); }) && holds());
+#endif
 }
 
 void test_flood() {

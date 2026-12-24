@@ -6,8 +6,11 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <memory>
+#include <random>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -96,11 +99,84 @@ void test_facts() {
     CHECK(to.s->cursor().column == from.s->cursor().column && to.s->cursor().row == from.s->cursor().row);
 }
 
+// The server's emulator followed by a window's through the paint alone, over random output: after every step the
+// window's shows the same screen and keeps the same lines.
+std::shared_ptr<TerminalView> seen(const TerminalScreen& s, const std::shared_ptr<TerminalView>& before) {
+    auto v = std::make_shared<TerminalView>();
+    v->columns = s.extent().columns;
+    v->rows = s.extent().rows;
+    v->cursor_column = s.cursor().column;
+    v->cursor_row = s.cursor().row;
+    v->alternate = s.alternate();
+    for (std::uint32_t r = 0; r < v->rows; ++r) v->lines.push_back(std::make_shared<const std::string>(s.row(r)));
+    const auto h = s.history();
+    auto lines = std::make_shared<std::vector<LineRef>>();
+    static std::map<std::uint64_t, LineRef> painted;    // by revision, as the shells keep them
+    for (std::uint32_t i = 0; i < h.count; ++i) {
+        LineRef& line = painted[s.history_revision(i)];
+        if (!line) line = std::make_shared<const std::string>(s.history_row(i));
+        lines->push_back(line);
+    }
+    v->history_first = h.first;
+    v->history = lines;
+    (void)before;
+    return v;
+}
+
+void test_follow() {
+    std::mt19937 rng(7);
+    std::uint32_t columns = 30, rows = 6;
+    Vterm server(columns, rows), window(columns, rows);
+    std::shared_ptr<TerminalView> held;
+    int wholes = 0;
+    for (int step = 0; step < 600; ++step) {
+        switch (rng() % 12) {
+            case 0: server.write("\x1b[" + std::to_string(rng() % 6 + 1) + ";1H"); break;
+            case 1: server.write("\x1b[2J\x1b[H"); break;
+            case 2: if (rng() % 8 == 0) server.write("\x1b[3J"); break;
+            case 3: server.write(server.s->alternate() ? "\x1b[?1049l" : "\x1b[?1049h"); break;
+            case 4:
+                if (rng() % 4 == 0) {
+                    columns = 20 + static_cast<std::uint32_t>(rng() % 20);
+                    rows = 3 + static_cast<std::uint32_t>(rng() % 8);
+                    server.s->resize(columns, rows);
+                    window.s->resize(columns, rows);
+                }
+                break;
+            case 5: server.write("\x1b[" + std::to_string(31 + rng() % 7) + "m"); break;
+            case 6: server.write("\x1b[2;4r\x1b[4;1H\nscrolled in its margins\x1b[r"); break;
+            default:
+                for (unsigned i = rng() % 9; i-- > 0;) {
+                    server.write("line " + std::to_string(step) + "/" + std::to_string(i) +
+                                 std::string(rng() % 40, 'x') + "\r\n");
+                }
+        }
+        const auto now = seen(*server.s, held);
+        const std::string bytes = paint_terminal(held.get(), *now, columns, rows);
+        wholes += bytes.find("\x1b[3J") != std::string::npos;
+        window.write(bytes);
+        held = now;
+        bool same = window.s->alternate() == now->alternate && window.s->history().count == now->history_size();
+        for (std::uint32_t r = 0; same && r < rows; ++r) same = window.s->row(r) == *now->lines[r];
+        for (std::uint32_t i = 0; same && i < now->history_size(); ++i) {
+            same = window.s->history_row(i) == *(*now->history)[i];
+        }
+        CHECK(same);
+        if (!same) {
+            std::fprintf(stderr, "step %d: the window keeps %u lines, the server %zu\n", step, window.s->history().count,
+                         now->history_size());
+            return;
+        }
+    }
+    CHECK(wholes < 300);    // most steps are painted by what changed
+}
+
 }  // namespace
 
 int main() {
     test_rows();
     test_facts();
+    test_follow();
     if (failures != 0) return 1;
     std::printf("app_terminals_vterm_test: ok\n");
     return 0;

@@ -31,6 +31,15 @@ public:
     virtual std::uint64_t row_revision(std::uint32_t row) const = 0;
     // Row `row` as text with SGR sequences from the default pen (terminal_view.h clean_row).
     virtual std::string row(std::uint32_t row) const = 0;
+    // Whether the program shows the alternate screen.
+    virtual bool alternate() const { return false; }
+    // The lines that left the top of the screen and are kept (at most kMaxTerminalHistory): the number of the first,
+    // which grows as the oldest go, and how many. A line keeps its number and its revision while it is kept.
+    struct History { std::uint64_t first = 0; std::uint32_t count = 0; };
+    virtual History history() const { return {}; }
+    // The revision and the text of kept line `index` (0 is the oldest).
+    virtual std::uint64_t history_revision(std::uint32_t index) const { (void)index; return 0; }
+    virtual std::string history_row(std::uint32_t index) const { (void)index; return {}; }
 };
 
 // Makes a screen; null with the reason in `error` when this server has none.

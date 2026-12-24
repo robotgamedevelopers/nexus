@@ -27,7 +27,7 @@ constexpr std::uint8_t kState = 6;      // server: number, flags, items
 constexpr std::uint8_t kStateAck = 7;   // window: number, acked
 
 constexpr std::uint8_t kFirst = 1, kLast = 2, kWhole = 4;       // of kState
-constexpr std::uint8_t kItemKeep = 1, kItemTerminal = 2, kItemRow = 3, kItemEnd = 0;
+constexpr std::uint8_t kItemKeep = 1, kItemTerminal = 2, kItemRow = 3, kItemHistory = 4, kItemEnd = 0;
 
 constexpr std::size_t kHeader = 4 + 4;                  // magic, length
 constexpr std::size_t kOverhead = kHeader + 2 + 1 + 4;  // and version, type, checksum
@@ -304,7 +304,7 @@ void TerminalServerLink::queue_state() {
         }
         const bool rows_too = had == nullptr || (*had)->lines.size() != v->lines.size();
         const std::string title = cut(v->title, kMaxText), ended = cut(v->ended, kMaxText);
-        room(1 + 8 + 4 * 5 + v->opener.size() + title.size() + v->modes.size() + ended.size() + 4 * 4 + 2);
+        room(1 + 8 + 1 + 8 + 8 + 4 * 5 + v->opener.size() + title.size() + v->modes.size() + ended.size() + 4 * 4 + 2);
         w.u8(kItemTerminal);
         w.u64(v->id);
         w.str(v->opener);
@@ -317,6 +317,18 @@ void TerminalServerLink::queue_state() {
         w.str(v->modes);
         w.str(ended);
         w.u8(rows_too ? 1 : 0);
+        w.u8(v->alternate ? 1 : 0);
+        // The history: its first line's number, up to which number the window has it, and the lines after that.
+        const std::uint64_t common = had == nullptr ? v->history_first : common_history(**had, *v);
+        w.u64(v->history_first);
+        w.u64(common);
+        for (std::uint64_t n = common; n < v->history_end(); ++n) {
+            const LineRef& line = (*v->history)[n - v->history_first];
+            const bool fits = line->size() <= kMaxRow;
+            room(1 + 4 + (fits ? line->size() : 0));
+            w.u8(kItemHistory);
+            w.str(fits ? std::string_view(*line) : std::string_view());
+        }
         for (std::size_t i = 0; i < v->lines.size(); ++i) {
             const LineRef& line = v->lines[i];
             if (rows_too ? line->empty() : (*had)->lines[i] == line || *(*had)->lines[i] == *line) continue;
@@ -341,6 +353,7 @@ struct TerminalWindowLink::Staging {
     bool whole = false;
     std::vector<TerminalRef> done;
     std::shared_ptr<TerminalView> open;     // the terminal whose rows are coming
+    std::shared_ptr<std::vector<LineRef>> history;  // and its history so far
 };
 
 TerminalWindowLink::TerminalWindowLink(sync::ChannelTransport& transport, std::string token)
@@ -559,7 +572,11 @@ bool TerminalWindowLink::take_state(ByteSpan body) {
     if (!staging_ || staging_->number != number) return false;
     Staging& s = *staging_;
     const auto close_open = [&] {
-        if (s.open) s.done.push_back(std::move(s.open));
+        if (!s.open) return;
+        // A history nothing was added to or taken from stays the same one, so that the next compare is quick.
+        if (!s.open->history || s.history->size() != s.open->history->size()) s.open->history = std::move(s.history);
+        s.history.reset();
+        s.done.push_back(std::move(s.open));
         s.open.reset();
     };
     const auto rises = [&](TerminalId id) { return s.done.empty() ? id != 0 : s.done.back()->id < id; };
@@ -573,6 +590,12 @@ bool TerminalWindowLink::take_state(ByteSpan body) {
             std::string text = r.str_at_most(kMaxRow);
             if (!r.ok() || !s.open || row >= s.open->rows) return false;
             s.open->lines[row] = std::make_shared<const std::string>(std::move(text));
+            continue;
+        }
+        if (item == kItemHistory) {
+            std::string text = r.str_at_most(kMaxRow);
+            if (!r.ok() || !s.open || s.history->size() >= kMaxTerminalHistory) return false;
+            s.history->push_back(std::make_shared<const std::string>(std::move(text)));
             continue;
         }
         close_open();
@@ -597,6 +620,9 @@ bool TerminalWindowLink::take_state(ByteSpan body) {
         v->modes = r.str_at_most(kMaxText);
         v->ended = r.str_at_most(kMaxText);
         const bool rows_too = r.u8() != 0;
+        v->alternate = r.u8() != 0;
+        v->history_first = r.u64();
+        const std::uint64_t common = r.u64();
         std::vector<std::uint32_t> modes;
         if (!r.ok() || v->columns == 0 || v->columns > kMaxTerminalColumns || v->rows == 0 ||
             v->rows > kMaxTerminalRows || !parse_modes(v->modes, modes)) {
@@ -607,6 +633,18 @@ bool TerminalWindowLink::take_state(ByteSpan body) {
         } else {
             if (had == nullptr || (*had)->lines.size() != v->rows) return false;
             v->lines = (*had)->lines;
+        }
+        if (common < v->history_first ||
+            (common > v->history_first &&
+             (had == nullptr || (*had)->history_first > v->history_first || common > (*had)->history_end()))) {
+            return false;
+        }
+        s.history = std::make_shared<std::vector<LineRef>>();
+        if (common > v->history_first) {
+            const auto begin = (*had)->history->begin();
+            s.history->assign(begin + static_cast<std::ptrdiff_t>(v->history_first - (*had)->history_first),
+                              begin + static_cast<std::ptrdiff_t>(common - (*had)->history_first));
+            if ((*had)->history_first == v->history_first && common == (*had)->history_end()) v->history = (*had)->history;
         }
         s.open = std::move(v);
     }

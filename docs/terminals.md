@@ -184,6 +184,7 @@ server's. What differs, and why:
 | The count of each window's applied actions outlives a restart | It is the run's, as the terminals are. The epoch tells both ends of a new run, and a window never sends an action to a run it was not made for |
 | A refused action is a line in the server's log | The window is told, too, and why |
 | A link that is not the owner's gets no shell | It is shown no terminal either |
+| A window has the screen, and no scrollback | It has the last 10,000 lines that left it, as the desktop's own terminals had: a new line alone crosses the link |
 | `nexus-server` links Prax's `lib/vterm` | The application module holds no Prax: the emulator is a module of its own inside it, loaded at the first terminal (`vterm/vterm_module.h`) |
 
 A terminal still ends when the server's engine is replaced: its shell is that engine's child. The model is

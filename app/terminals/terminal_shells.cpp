@@ -6,6 +6,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -27,6 +28,9 @@ struct TerminalShells::Running {
     std::string ended;
     bool output_ended = false;
     std::vector<std::pair<std::uint64_t, LineRef>> lines;   // each row's revision and painted text
+    std::uint64_t history_first = 0;
+    std::vector<std::pair<std::uint64_t, LineRef>> kept;    // each kept line's revision and painted text
+    HistoryRef history;             // `kept` as last given
     std::uint32_t columns = 0, rows = 0;
     TerminalRef shown;              // the view last given, while nothing it shows changed
     std::uint64_t shown_revision = 0;
@@ -56,6 +60,32 @@ bool gone(platform::Process& p, platform::ExitStatus& status) {
     if (!p.running()) return true;
     bool ended = false;
     return !p.poll(ended, status).ok() || ended;
+}
+
+// Brings `kept`, the lines numbered from `first`, up to what `screen` keeps now; true when anything changed. Lines leave
+// at either end (the oldest past the most, the newest when a taller screen takes them back) and come at the last.
+bool follow_history(const TerminalScreen& screen, std::uint64_t& first,
+                    std::vector<std::pair<std::uint64_t, LineRef>>& kept) {
+    const auto now = screen.history();
+    bool changed = false;
+    if (now.first != first) {
+        const std::uint64_t gone = now.first > first ? now.first - first : kept.size();
+        kept.erase(kept.begin(), kept.begin() + static_cast<std::ptrdiff_t>(std::min<std::uint64_t>(gone, kept.size())));
+        first = now.first;
+        changed = true;
+    }
+    while (!kept.empty() && (kept.size() > now.count || kept.back().first != screen.history_revision(
+                                                            static_cast<std::uint32_t>(kept.size() - 1)))) {
+        kept.pop_back();
+        changed = true;
+    }
+    while (kept.size() < now.count) {
+        const auto at = static_cast<std::uint32_t>(kept.size());
+        const std::uint64_t revision = screen.history_revision(at);
+        kept.emplace_back(revision, std::make_shared<const std::string>(screen.history_row(at)));
+        changed = true;
+    }
+    return changed;
 }
 
 bool starts_with(const std::string& s, std::string_view prefix) { return s.compare(0, prefix.size(), prefix) == 0; }
@@ -324,6 +354,15 @@ TerminalRef TerminalShells::view(Running& t) {
         v->cursor_column = cursor.column;
         v->cursor_row = cursor.row;
         v->cursor_hidden = !cursor.visible;
+        v->alternate = t.screen->alternate();
+        if (follow_history(*t.screen, t.history_first, t.kept) || !t.history) {
+            auto lines = std::make_shared<std::vector<LineRef>>();
+            lines->reserve(t.kept.size());
+            for (const auto& [rev, line] : t.kept) lines->push_back(line);
+            t.history = std::move(lines);
+        }
+        v->history_first = t.history_first;
+        v->history = t.history;
         t.lines.resize(t.rows);
         for (std::uint32_t r = 0; r < t.rows; ++r) {
             auto& [held, line] = t.lines[r];

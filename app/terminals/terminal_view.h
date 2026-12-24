@@ -28,6 +28,13 @@ using LineRef = std::shared_ptr<const std::string>;
 inline constexpr std::uint32_t kMaxTerminalColumns = 500;
 inline constexpr std::uint32_t kMaxTerminalRows = 300;
 inline constexpr std::size_t kMaxTerminalInput = 64u * 1024u;
+// The lines a terminal keeps after they left its screen: v1.0.80's desktop terminals' (Prax's
+// kPrTerminalScrollbackDefault).
+inline constexpr std::uint32_t kMaxTerminalHistory = 10000;
+
+// The lines that left the top of the screen, oldest first. Each has a number that stays its own while it is kept; the
+// first's is TerminalView::history_first.
+using HistoryRef = std::shared_ptr<const std::vector<LineRef>>;
 
 struct TerminalView {
     TerminalId id = 0;
@@ -41,6 +48,12 @@ struct TerminalView {
     std::string modes;              // the input modes set, as DEC private mode numbers in ascending order: "1,2004"
     std::string ended;              // empty while its shell runs; else one line saying how it ended
     std::vector<LineRef> lines;     // `rows` of them, each painted text, shared between states
+    bool alternate = false;         // the program shows the alternate screen, which has no history of its own
+    std::uint64_t history_first = 0;
+    HistoryRef history;             // null: none
+
+    std::size_t history_size() const { return history ? history->size() : 0; }
+    std::uint64_t history_end() const { return history_first + history_size(); }
 
     bool operator==(const TerminalView& o) const;
     bool operator!=(const TerminalView& o) const { return !(*this == o); }
@@ -70,10 +83,15 @@ enum class TerminalFate : std::uint8_t { Running, Ended, Restarted, Closed };
 // True if `text` is a row as the server paints it: printable UTF-8 and SGR sequences (ESC [ digits ; : m) only.
 [[nodiscard]] bool clean_row(std::string_view text);
 
+// The number up to which the histories of `a` and `b` are the same lines: every line both hold below it is the same one,
+// and it is at least the later first's.
+[[nodiscard]] std::uint64_t common_history(const TerminalView& a, const TerminalView& b);
+
 // The bytes that turn an emulator of `columns` by `rows` showing `held` (null: never painted, or painted at another
-// size) into one showing `now`: the rows that changed, the input modes that changed, then the cursor. Safe in an
+// size) into one showing `now`: the lines that left the screen, which go to the emulator's own scrollback; the rows that
+// changed; the input modes that changed; then the cursor. Safe in an
 // emulator the window owns: autowrap goes off first, so a row wider than the screen is cut and not wrapped; no mode but
-// the input modes is ever set; and a row holding any control but SGR (clean_row) is dropped rather than written.
+// the input modes and the alternate screen is ever set; and a row holding any control but SGR (clean_row) is dropped rather than written.
 [[nodiscard]] std::string paint_terminal(const TerminalView* held, const TerminalView& now, std::uint32_t columns,
                                          std::uint32_t rows);
 

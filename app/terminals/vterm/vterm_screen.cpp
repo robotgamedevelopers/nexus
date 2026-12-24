@@ -1,6 +1,7 @@
 // The server terminal's screen over Prax's lib/vterm (terminal_screen.h): v1.0.80's src/server/terminal_host.cpp and
 // src/server/terminal_screen.cpp, their halves that read the emulator, carried.
 #include "../terminal_screen.h"
+#include "../terminal_view.h"
 
 #include "pr/vterm.h"
 
@@ -93,12 +94,9 @@ bool blank(const PrVtermCell& c) {
     return (c.codePoint == 0 || c.codePoint == ' ') && c.clusterCount == 0 && penOf(c) == Pen{};
 }
 
-std::string paint_row(const PrVterm* vterm, std::uint32_t row) {
+std::string paint_line(const PrVterm* vterm, std::uint32_t index) {
     const PrUVec2 extent = prVtermExtent(vterm);
-    if (row >= extent.y) {
-        return {};
-    }
-    const PrVtermLine line = prVtermLine(vterm, prVtermScrollbackCount(vterm) + row);
+    const PrVtermLine line = prVtermLine(vterm, index);
     std::uint32_t count = std::min(line.cellCount, extent.x);
     while (count > 0 && blank(line.cells[count - 1])) {
         --count;
@@ -131,7 +129,7 @@ public:
     VtermScreen(std::uint32_t columns, std::uint32_t rows) {
         PrVtermDesc desc{};
         desc.extent = PrUVec2{columns, rows};
-        desc.scrollback = 0;    // the screen only
+        desc.scrollback = kMaxTerminalHistory;
         vterm_ = prVtermCreate(&desc);
     }
     ~VtermScreen() override { prVtermDestroy(vterm_); }
@@ -167,7 +165,13 @@ public:
     std::uint64_t row_revision(std::uint32_t row) const override {
         return prVtermLine(vterm_, prVtermScrollbackCount(vterm_) + row).revision;
     }
-    std::string row(std::uint32_t row) const override { return paint_row(vterm_, row); }
+    std::string row(std::uint32_t row) const override {
+        return row < prVtermExtent(vterm_).y ? paint_line(vterm_, prVtermScrollbackCount(vterm_) + row) : std::string();
+    }
+    bool alternate() const override { return (prVtermModes(vterm_) & PrVtermModeFlag_AlternateScreen) != 0; }
+    History history() const override { return {prVtermScrollbackDropped(vterm_), prVtermScrollbackCount(vterm_)}; }
+    std::uint64_t history_revision(std::uint32_t index) const override { return prVtermLine(vterm_, index).revision; }
+    std::string history_row(std::uint32_t index) const override { return paint_line(vterm_, index); }
 
 private:
     PrVterm* vterm_ = nullptr;

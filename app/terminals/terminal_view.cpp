@@ -8,15 +8,24 @@ namespace nexus::app::terminals {
 bool TerminalView::operator==(const TerminalView& x) const {
     if (id != x.id || opener != x.opener || title != x.title || columns != x.columns || rows != x.rows ||
             cursor_column != x.cursor_column || cursor_row != x.cursor_row || cursor_hidden != x.cursor_hidden ||
-            modes != x.modes || ended != x.ended || lines.size() != x.lines.size()) {
+            modes != x.modes || ended != x.ended || lines.size() != x.lines.size() || alternate != x.alternate ||
+            history_first != x.history_first || history_size() != x.history_size()) {
         return false;
     }
-    for (std::size_t i = 0; i < lines.size(); ++i) {
-        if (lines[i] != x.lines[i] && *lines[i] != *x.lines[i]) {
-            return false;
-        }
-    }
-    return true;
+    const auto same = [](const LineRef& a, const LineRef& b) { return a == b || *a == *b; };
+    return std::equal(lines.begin(), lines.end(), x.lines.begin(), same) &&
+        (history == x.history || history_size() == 0 ||
+         std::equal(history->begin(), history->end(), x.history->begin(), same));
+}
+
+std::uint64_t common_history(const TerminalView& a, const TerminalView& b) {
+    if (a.history == b.history && a.history_first == b.history_first) return a.history_end();
+    const std::uint64_t first = std::max(a.history_first, b.history_first);
+    std::uint64_t end = std::min(a.history_end(), b.history_end());
+    // Lines are only ever taken from the end (a taller screen takes some back) and put there, so the first pair that is
+    // the same from the end up is where the histories part.
+    while (end > first && (*a.history)[end - a.history_first - 1] != (*b.history)[end - b.history_first - 1]) --end;
+    return std::max(end, first);
 }
 
 bool is_input_mode(std::uint32_t mode) {
@@ -108,15 +117,36 @@ bool clean_row(std::string_view text) {
 std::string paint_terminal(const TerminalView* held, const TerminalView& now, std::uint32_t columns,
                           std::uint32_t rows) {
     std::string out;
+    // The emulator's scrollback only ever grows, and drops its oldest past the same most as the server's: anything else
+    // (lines taken back, a history cleared or wrapped anew) is painted afresh, as is a change of screen.
     const bool whole = held == nullptr || held->columns != now.columns || held->rows != now.rows ||
-        held->lines.size() != now.lines.size();
+        held->lines.size() != now.lines.size() || held->alternate != now.alternate ||
+        common_history(*held, now) != held->history_end() ||
+        (held->history_first < now.history_first && now.history_size() < kMaxTerminalHistory) ||
+        (now.alternate && now.history_end() != held->history_end());
     if (whole) {
-        out += "\x1b[?7l\x1b[0m\x1b[H\x1b[2J\x1b[3J";
+        out += "\x1b[?1049l\x1b[?7l\x1b[0m\x1b[H\x1b[2J\x1b[3J";
+    }
+    // Each line that left the screen is written on the top row, then scrolled off it.
+    const std::uint64_t from = whole ? now.history_first : held->history_end();
+    const bool scrolled = now.history_end() > from;
+    for (std::uint64_t n = from; n < now.history_end(); ++n) {
+        const LineRef& line = (*now.history)[n - now.history_first];
+        out += "\x1b[H\x1b[2K";
+        if (clean_row(*line)) {
+            out += *line;
+        }
+        out += "\x1b[0m";
+        move_to(out, rows > 0 ? rows - 1 : 0, 0);
+        out += '\n';
+    }
+    if (whole && now.alternate) {
+        out += "\x1b[?1049h\x1b[H\x1b[2J";
     }
     const std::size_t shown = std::min<std::size_t>(now.lines.size(), rows);
     for (std::size_t i = 0; i < shown; ++i) {
         const LineRef& line = now.lines[i];
-        if (!whole && (held->lines[i] == line || *held->lines[i] == *line)) {
+        if (!whole && !scrolled && (held->lines[i] == line || *held->lines[i] == *line)) {
             continue;
         }
         move_to(out, std::uint32_t(i), 0);
