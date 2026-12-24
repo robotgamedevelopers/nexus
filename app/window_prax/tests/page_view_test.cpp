@@ -331,7 +331,7 @@ struct Harness {
         whole.direction = PrKitDirection_Column;
         whole.place.width = prKitPx(extent.x);
         whole.place.height = prKitPx(extent.y);
-        const PrLayoutNode window = prKitBox(kit, prUiRoot(ui), PrKitBox{}, whole);
+        const PrLayoutNode window = prKitBox(kit, kPrLayoutNodeNone, PrKitBox{}, whole);
         PrKitBoxStyle header{};
         header.place.height = prKitPx(kHeader);
         header.place.flex = PrKitFlex_Fixed;
