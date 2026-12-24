@@ -23,6 +23,12 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         out.detail = "waiting for the person's prompt: " + sid;
         return out;
     }
+    using Wait = drivers::DriverSessionManager::DefinitionWait;
+    if (const auto wait = drivers_.definition_wait(sid); wait == Wait::Wanted || wait == Wait::Loading) {
+        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+        out.detail = "driver is starting: " + sid;
+        return out;
+    }
     if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
         out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
         out.detail = "driver session offline: " + sid;
