@@ -385,7 +385,7 @@ void an_approvals_answer_during_the_start_is_read() {
         r.polls(1);
     }
     const JsonValue view = r.written.back();
-    const char* ask = R"({"jsonrpc":"2.0","id":44,"method":"approval/request","params":{"sessionId":"root","approvalId":"a1","toolName":"mcp__nexus__x","requirementId":{"approvalId":"a1","sourceIndex":0},"choices":[{"id":"allow_once"},{"id":"abort"}]}})";
+    const char* ask = R"({"jsonrpc":"2.0","id":44,"method":"approval/request","params":{"sessionId":"root","approvalId":"a1","toolName":"mcp__nexus__x","subject":{"kind":"tool","toolName":"mcp__nexus__x"},"availableChoices":[{"choiceId":"allow_once","decision":"approved","scope":"once"},{"choiceId":"abort","decision":"abort","scope":"once"}],"currentRequirementId":{"approvalId":"a1","sourceIndex":0}}})";
     r.say(ask);
     CHECK(r.count("approval/decide") == 1);
     r.say(R"({"jsonrpc":"2.0","id":)" + r.last("approval/decide").get("id")->dump() +

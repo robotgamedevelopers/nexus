@@ -113,7 +113,7 @@ int main(int argc, char** argv) {
         const bool starting = state != "none" && state != "ready";
         switch (roll(12)) {
             case 0:
-                if (s.queue.size() >= 3) continue;
+                if (state != "none" && s.queue.size() >= 3) continue;
                 if (!mgr->submit_prompt("s", "prompt " + std::to_string(++prompts), nullptr, false, now += 10).is_ok()) {
                     std::fprintf(stderr, "a prompt was refused\n");
                     return 1;

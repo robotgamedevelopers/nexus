@@ -1326,13 +1326,20 @@ void restart_while_a_check_waits() {
 void sign_in_lifts_the_hold_of_failed_starts() {
     Rig r;
     bool good = false;
-    rpc_turn(r, Harness::Codex, Answers{{"initialize", [&good](std::uint64_t id) {
-                 return good ? rpc_result(id, "{}") : rpc_error(id, -32603, "no network");
-             }}});
-    (void)r.person("v1", "two", 2000);
-    for (std::uint64_t t = 2001; t < 2006; ++t) r.poll("v1", t);
-    (void)r.person("v1", "three", 3000);
-    for (std::uint64_t t = 3001; t < 3006; ++t) r.poll("v1", t);
+    r.host.respond = [&good](const std::string& method, std::uint64_t id) -> std::vector<std::string> {
+        if (method == "initialize") return {good ? rpc_result(id, "{}") : rpc_error(id, -32603, "no network")};
+        if (method == "account/read") return {rpc_result(id, R"({"account":{"type":"chatgpt","planType":"plus"}})")};
+        if (method == "thread/start") return {rpc_result(id, R"({"thread":{"id":"th-1"}})")};
+        return {};
+    };
+    r.add("v1", "ada", "acct-a", Harness::Codex);
+    (void)r.person("v1", "one", 1000);
+    for (std::uint64_t t = 1001; t < 1006; ++t) r.poll("v1", t);
+    for (int i = 0; i < 2; ++i) {
+        (void)r.mgr->start_driver("v1");  // two more, by no prompt: a prompt would count from 0 again
+        for (std::uint64_t t = 2001; t < 2006; ++t) r.poll("v1", t);
+    }
+    REQUIRE(r.s("v1").starts_held);
     REQUIRE(!r.s("v1").sign_in_held && !r.s("v1").driver_alive && r.host.wrote("\"turn/start\"") == 0);
     good = true;
     const std::size_t spawns = r.host.spawns;
