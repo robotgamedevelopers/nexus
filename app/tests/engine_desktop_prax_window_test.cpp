@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <iterator>
 #include <optional>
 #include <stdexcept>
@@ -378,6 +379,12 @@ void test_prax_header(const char* repo_root) {
         g_now = 3059.0;
         render_at(1010);
         require(lock.draws_content(), "at 3059 s it is unlocked still");
+        {   // DEBUG
+            std::map<std::uint32_t, int> seen;
+            for (std::size_t i = 0; i + 3 < rgba.size() && i / 4 / kW < band; i += 4) ++seen[rgba[i] << 16 | rgba[i + 1] << 8 | rgba[i + 2]];
+            for (const auto& [c, n] : seen) if (n > 60) std::fprintf(stderr, "DEBUG %06x %d\n", c, n);
+            std::fprintf(stderr, "DEBUG band %u active %llu beta %llu\n", band, (unsigned long long)desktop.shell().tab_strip().active_tab_id(), (unsigned long long)beta.tab_id);
+        }
         const auto pill = count_near(rgba, kW, band, 83, 122, 158, 40);
         require(pill > 200, ("at 3059 s the selected tab shows: " + std::to_string(pill) + " pixels of it").c_str());
         g_now = 3060.0;
