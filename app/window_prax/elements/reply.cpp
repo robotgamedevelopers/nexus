@@ -633,7 +633,6 @@ void ReplyDrawer::Draw::run(PrLayoutNode parent) {
     }
     const ChatMarkdown& parsed = m.blocks != nullptr ? *m.blocks : d.parses_.get(m.source, look.keep_breaks);
     const auto as_text = look.headings_as_text ? chat_as_prompt(parsed) : std::nullopt;
-    // Copied where another parse (the quotes' below) could take the cache's place for it.
     const ChatMarkdown& paragraphs = as_text ? *as_text : parsed;
     if (paragraphs.size() == 1) {
         const auto& only = paragraphs.front();
@@ -794,7 +793,7 @@ void ReplyDrawer::Draw::image(PrLayoutNode parent, const ChatParagraph& p, std::
         return;
     }
     const auto facts = f.facts().reply_image(m.session, p.image, p.alt);
-    using State = engine::ReplyImageFacts::State;
+    using State = engine::ReplyImageHeld::State;
     if (facts.state == State::Asking || (facts.state == State::Shown && (facts.data == nullptr || facts.height_px == 0))) {
         d.asking_ = true;
         place_line(parent, fill_words(at.waiting, {{"image", named}}), at.waiting_ink);

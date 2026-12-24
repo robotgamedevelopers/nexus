@@ -29,7 +29,7 @@ public:
     std::optional<TranscriptFacts> transcript(std::uint64_t session_id) const override;
     bool blob(std::string_view blob_id, const BytesFn& read) const override;
     std::string blob_refusal(std::string_view blob_id) const override;
-    ReplyImageFacts reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
+    ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
 
 private:
     struct Decoded {

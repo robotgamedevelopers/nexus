@@ -68,17 +68,17 @@ std::string WindowFactsReader::blob_refusal(std::string_view blob_id) const {
     return sync_->blob_refusal(std::string(blob_id)).value_or(std::string());
 }
 
-ReplyImageFacts WindowFactsReader::reply_image(std::uint64_t session_id, std::string_view path,
+ReplyImageHeld WindowFactsReader::reply_image(std::uint64_t session_id, std::string_view path,
                                                std::string_view alt) const {
-    ReplyImageFacts out;
+    ReplyImageHeld out;
     if (shell_ == nullptr || sync_ == nullptr || session_id == 0) return out;
     const std::string blob_id = sync::reply_image_blob_id(session_id, path);
     const auto& slot = shell_->want_reply_image(blob_id, std::string(path), std::string(alt));
     if (slot.state == window::ReplyImageState::Refused) {
-        out.state = ReplyImageFacts::State::Refused;
+        out.state = ReplyImageHeld::State::Refused;
         out.refusal = slot.refusal_reason;
     } else if (slot.state == window::ReplyImageState::Shown) {
-        out.state = ReplyImageFacts::State::Shown;
+        out.state = ReplyImageHeld::State::Shown;
         out.data = slot.original_bytes.data();
         out.size = slot.original_bytes.size();
         out.version = slot.version;

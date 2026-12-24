@@ -31,7 +31,7 @@ struct TranscriptFacts {
 };
 
 // An image a reply names by its path, as the window has it so far.
-struct ReplyImageFacts {
+struct ReplyImageHeld {
     enum class State : std::uint8_t { Asking, Shown, Refused };
     State state = State::Asking;
     std::string refusal;                   // refused: the server's code (and detail), which the game words
@@ -67,7 +67,7 @@ public:
     virtual std::string blob_refusal(std::string_view blob_id) const { (void)blob_id; return {}; }
     // The image a reply of `session_id` names by `path`. Asking is what has the server asked: call it for each image
     // drawn, in every frame that draws it, and one no frame has drawn for a while may be let go.
-    virtual ReplyImageFacts reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const {
+    virtual ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const {
         (void)session_id; (void)path; (void)alt;
         return {};
     }
