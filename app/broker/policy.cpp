@@ -1420,6 +1420,12 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
     return {};
 }
 
+static const char* secrets_exec_scope_refusal() noexcept {
+    return "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for "
+           "non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
+           "nexus_mail, nexus_discord) instead.";
+}
+
 bool is_nova_bridge_tool_name(std::string_view tool_name) {
     static constexpr std::array<const char*, 12> kBridgeTools = {
         "nexus_tools", "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
@@ -1451,9 +1457,7 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         if (query.action == "exec") {
             if (!query.caller.is_admin || query.caller.is_child) {
                 dec.allowed = false;
-                dec.reason = "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for "
-                             "non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
-                             "nexus_mail, nexus_discord) instead.";
+                dec.reason = secrets_exec_scope_refusal();
                 return dec;
             }
             if (query.arguments.is_object() && !query.arguments.object_val.empty()) {
@@ -1590,23 +1594,21 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
+        if (query.tool == "nexus_fleet") {
+            const JsonValue* secrets = query.arguments.is_object() ? query.arguments.find("secrets") : nullptr;
+            // A non-empty secrets list is nexus_secrets exec (tools.json: "as nexus_secrets exec only").
+            const bool hands_secrets = secrets != nullptr && !(secrets->is_array() && secrets->array_val.empty());
+            if (hands_secrets && (!query.caller.is_admin || query.caller.is_child)) {
+                dec.allowed = false;
+                dec.reason = secrets_exec_scope_refusal();
+                return dec;
+            }
+        }
         if (query.tool == "nexus_cairn" && query.caller.is_child &&
             (query.action == "open" || query.action == "append")) {
             dec.allowed = false;
             dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
             return dec;
-        }
-        // A play handed secrets runs a command with them, as nexus_secrets exec does: the same scope as exec
-        // (v1 076cbed36 asks secrets.exec besides the fleet's grant; v2 grants exec to no other seat yet, row 5.7).
-        if (query.tool == "nexus_fleet" && query.arguments.is_object()) {
-            const JsonValue* sv = query.arguments.find("secrets");
-            if (sv != nullptr && sv->is_array() && !sv->array_val.empty() &&
-                (!query.caller.is_admin || query.caller.is_child)) {
-                dec.allowed = false;
-                dec.reason = "SEC REFUSED (v2-secrets-exec-scope): a play handed secrets runs a command with them, "
-                             "as nexus_secrets exec does, which is allowed only for non-child admin AIs";
-                return dec;
-            }
         }
         dec.allowed = true;
     } else {

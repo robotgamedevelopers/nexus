@@ -132,6 +132,8 @@ public:
                                         const std::vector<std::string>& all_configured_ais = {},
                                         bool* out_seed_failed = nullptr);
 
+    [[nodiscard]] std::string resolve_wall_exec_bin(std::string* refusal_reason = nullptr) const;
+
 private:
     [[nodiscard]] core::platform::Status check_policy_state_dir_allowlist(const wall::WallPolicySpec& pspec,
                                                                           const std::string& c_path,
@@ -155,7 +157,6 @@ private:
     void populate_sibling_homes(std::string_view seat_name, std::vector<std::string>& out) const;
     [[nodiscard]] bool is_allowed_external_account_home(const std::string& c_raw,
                                                         const std::string& exp_unres) const;
-    [[nodiscard]] std::string resolve_wall_exec_bin(std::string* refusal_reason) const;
 
     std::string state_dir_;
     std::string wall_exec_bin_;

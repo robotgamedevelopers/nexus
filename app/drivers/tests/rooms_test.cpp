@@ -470,6 +470,43 @@ void test_antigravity_start_writes_its_room() {
     std::printf("  PASS test_antigravity_start_writes_its_room\n");
 }
 
+// Once Antigravity's session opens, its room gets the seat's MCP configuration (row 1.3), and every other file of the
+// room stays as the start wrote it: the worker keeps the standing instructions without the lines on its parent's own
+// tools. Catches the later write giving the worker its parent's whole startup text.
+void test_antigravity_mcp_write_keeps_the_room() {
+    Dir d("agy-mcp");
+    const fs::path home = d.path / "account";
+    const fs::path project = d.path / "work";
+    fs::create_directories(project);
+    write_text(project / "AGENTS.md", "ROOM-RULE-WORD\n");
+    Rig rig(d.path);
+    rig.mgr->set_seat_mcp_provider(
+        {[](const SessionConfig&, bool, bool is_child, DriverSessionManager::SeatMcpBinding& out) {
+             out.mcp_socket = is_child ? "/tmp/example-child.sock" : "/tmp/example.sock";
+             return Status::ok();
+         },
+         [](const std::string&, bool) {}});
+    rig.host.set_reply_handler([](std::string_view line) -> std::vector<std::string> {
+        JsonValue doc;
+        if (!parse_json(line, doc).is_ok()) return {};
+        if (doc.get_str("method").value_or("") != "session/new") return {};
+        return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(doc.get_u64("id").value_or(0)) +
+                ",\"result\":{\"sessionId\":\"agy-conversation-1\"}}"};
+    });
+    CHECK(rig.start(Harness::Antigravity, home, project, true).is_ok());
+    const fs::path agents = home / "room/.agents/agents";
+    const std::string worker = read_text(agents / "nexus-worker/agent.md");
+    const std::string own = read_text(agents / "nexus-project/agent.md");
+    CHECK(worker.find("ROOM-RULE-WORD") != std::string::npos);
+    CHECK(!fs::exists(home / "room/.agents/mcp_config.json"));
+    std::uint64_t now = 1000;
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(read_text(home / "room/.agents/mcp_config.json").find("/tmp/example-child.sock") != std::string::npos);
+    CHECK(read_text(agents / "nexus-worker/agent.md") == worker);
+    CHECK(read_text(agents / "nexus-project/agent.md") == own);
+    std::printf("  PASS test_antigravity_mcp_write_keeps_the_room\n");
+}
+
 // A link where a file or directory of the room goes, or as the home itself, is refused: the start fails, nothing is
 // spawned, the link stays a link and what it points at is unchanged.
 void test_links_are_refused_not_followed() {
@@ -641,6 +678,7 @@ int main() {
     test_grok_typed_workers_written_and_the_gone_removed();
     test_grok_start_writes_its_profiles();
     test_antigravity_start_writes_its_room();
+    test_antigravity_mcp_write_keeps_the_room();
     test_links_are_refused_not_followed();
     test_group_writable_room_directory_is_refused();
     test_owed_instructions_outlive_the_driver();

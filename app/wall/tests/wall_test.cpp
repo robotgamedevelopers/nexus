@@ -1889,6 +1889,68 @@ int main(int argc, char** argv) {
 #endif
     }
 
+    // Row 1.3: macOS Seatbelt allow_unix_sockets ordering (after DENY, before NOSOCK), ancestor metadata, and deny_sockets refusal.
+    // Every path is under this test's own working directory (as the other planner checks here): the machine's temporary
+    // directory and /private/var differ from one Mac to the next, and a plan names real paths.
+    {
+        const fs::path sroot = fs::absolute("wall_test_sock_policy");
+        std::error_code sec;
+        fs::remove_all(sroot, sec);
+        fs::create_directories(sroot / "home" / "proj");
+        fs::create_directories(sroot / "tmp");
+        fs::create_directories(sroot / "sockdir");
+        fs::create_directories(sroot / "blocked_tree");
+        fs::create_directories(sroot / "forbidden_socks");
+        const std::string real_root = fs::canonical(sroot).string();
+
+        HostCapabilities mac_host;
+        mac_host.os = TargetOS::macos;
+        mac_host.arch = CpuArch::arm64;
+        mac_host.sandbox_exec_available = true;
+
+        WallPolicySpec sp;
+        sp.role = SeatRole::ai;
+        sp.seat_name = "emma";
+        sp.login_home = (sroot / "home").string();
+        sp.ai_home = (sroot / "home" / "proj").string();
+        sp.tmp_dir = (sroot / "tmp").string();
+        sp.cwd = (sroot / "home" / "proj").string();
+        sp.deny_dirs = {real_root + "/blocked_tree"};
+        sp.deny_sockets = {real_root + "/forbidden_socks"};
+        sp.allow_unix_sockets = {real_root + "/sockdir/e1234-1.sock"};
+        sp.preflight_command = false;
+        sp.argv = {"/bin/sh", "-c", "true"};  // /bin/true is not on macOS (it is /usr/bin/true); /bin/sh is on both
+
+        auto say_refusals = [](const WallPlan& plan) {
+            for (const auto& r : plan.refusals) std::fprintf(stderr, "  refusal %s: %s\n", r.code.c_str(), r.detail.c_str());
+        };
+        const WallPlan ok_plan = build_plan(sp, mac_host, default_secret_detector());
+        if (!ok_plan.ok()) say_refusals(ok_plan);
+        CHECK(ok_plan.ok());
+        const auto pos_anc =
+            ok_plan.darwin.profile_text.find("(allow file-read-metadata (literal \"" + real_root + "/sockdir\"))");
+        const auto pos_deny = ok_plan.darwin.profile_text.find("(param \"DENY0\")");
+        const auto pos_sock = ok_plan.darwin.profile_text.find("(allow file-read-metadata network-outbound (literal (param \"SOCK0\")))");
+        const auto pos_nosock = ok_plan.darwin.profile_text.find("(param \"NOSOCK0\")");
+        CHECK(pos_anc != std::string::npos);
+        CHECK(pos_deny != std::string::npos);
+        CHECK(pos_sock != std::string::npos);
+        CHECK(pos_nosock != std::string::npos);
+        CHECK(pos_deny < pos_sock && pos_sock < pos_nosock);
+
+        // Allowing a socket inside deny_sockets MUST refuse with allow_socket_inside_deny_sockets!
+        sp.allow_unix_sockets = {real_root + "/forbidden_socks/seat.sock"};
+        const WallPlan bad_plan = build_plan(sp, mac_host, default_secret_detector());
+        CHECK(!bad_plan.ok());
+        bool saw_code = false;
+        for (const auto& r : bad_plan.refusals) {
+            if (r.code == "allow_socket_inside_deny_sockets") saw_code = true;
+        }
+        if (!saw_code) say_refusals(bad_plan);
+        CHECK(saw_code);
+        fs::remove_all(sroot, sec);
+    }
+
 #if !defined(_WIN32)
     // Per-seat harness home, own_account_home RW grant, nested secret refusal, and Seatbelt rule order.
     {

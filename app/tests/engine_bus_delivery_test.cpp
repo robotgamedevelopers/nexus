@@ -417,7 +417,11 @@ void test_window_prompt_turn(bool recover_uncertain) {
     // projection that a latest-state assertion would miss.
     const auto before_dispatch = server.store().seq();
     // Lose both replies after the server has dispatched but before the window ticks.
+    // Finish the two-session poll rotation if the 2 ms poll slice yielded on session 43.
     server.pump_sync();
+    if (server.last_driver_poll_slice().time_budget_reached) {
+        (void)server.tick_bus();
+    }
     const auto statuses = server.store().history(sync::kKindSessionStatus, "42", before_dispatch);
     CHECK(statuses.size() == 1);
     for (const auto& change : statuses) {
