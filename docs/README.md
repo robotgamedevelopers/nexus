@@ -86,7 +86,9 @@ For those machine names, nexus finds `nova-config` on the PATH your login shell 
 or at the full path its config names (`nova-config <path>` in `~/.nexus/client/config`, below); without it, ssh tabs
 show the host as typed.
 
-The window writes its errors to stderr. On Windows it has no terminal, so unless stderr was redirected they go to
+The window writes its errors to stderr. On macOS a window started by the login item appends them to
+`~/.nexus/client/nexus.log`. A terminal or an explicit file or pipe redirection stays in effect. On Windows it has no
+terminal, so unless stderr was redirected they go to
 `%USERPROFILE%\.nexus\client\nexus.log`, appended to on each launch; if the hotkey does not register, a message box says
 so and names that file. On Windows only the window is native: `nexus-server` and the link run as the Linux build inside WSL2
 (below, "The server").
@@ -109,7 +111,7 @@ the Keychain, the environment or another tool's directory (`~/.claude` included)
     composers.txt, composers.lock
                                 every AI tab's held message and draft, by server and name, given back at the
                                 next launch, and the lock every window's change of them takes
-    nexus.log                   Windows only: its errors
+    nexus.log                   macOS and Windows: its errors
 ~/.nexus/server/                nexus-server (`--dir` gives another directory)
     config                      its settings (it takes none yet)
     drivers                     which program drives which AI
