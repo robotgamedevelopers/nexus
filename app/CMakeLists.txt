@@ -221,6 +221,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_facts.h
         engine/window_actions.h
         engine/window_actions.cpp
+        engine/window_transcript_actions.cpp
         engine/window_element_facts.h
         engine/window_facts_reader.h
         engine/window_facts_reader.cpp
@@ -234,6 +235,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_state.h
         engine/window_state.cpp
         engine/window_sections/find.cpp
+        engine/window_sections/transcript.cpp
         engine/window_sections/link.cpp
         engine/window_sections/lock.cpp
         engine/window_sections/menu.cpp
@@ -605,6 +607,13 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_window_host_test COMMAND app_engine_window_host_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
         set_tests_properties(app_engine_window_host_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+        # The actions of the transcript's moving part: its requests, the find bar, a copy, a quote into the draft.
+        add_executable(app_engine_window_transcript_actions_test engine/window_transcript_actions_test.cpp)
+        target_link_libraries(app_engine_window_transcript_actions_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_transcript_actions_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_window_transcript_actions_test COMMAND app_engine_window_transcript_actions_test)
+        set_tests_properties(app_engine_window_transcript_actions_test PROPERTIES LABELS "unit" TIMEOUT 30)
 
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)

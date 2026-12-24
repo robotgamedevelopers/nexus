@@ -1,5 +1,7 @@
 #include "app/engine/window_actions.h"
 
+#include "app/engine/window_transcript_actions.h"
+
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -129,6 +131,13 @@ constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
     {"open_session_menu", open_session_menu},
+    {"scroll_transcript", scroll_transcript},
+    {"find", find_in_transcript},
+    {"copy_selection", copy_selection},
+    {"copy_message", copy_message},
+    {"transcript_selected", transcript_selected},
+    {"copy", copy_clip},
+    {"quote", quote_clip},
     {"hide_mode", hide_mode},
     {"none", none},
 };

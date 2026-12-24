@@ -150,6 +150,15 @@ public:
     // Declares a child under `parent`, as a container does with each of its own.
     void declare(Element& child, PrLayoutNode parent);
 
+    // What an element keeps for as long as the window lives, by name, past a tree that leaves its node out: made the
+    // first time it is asked for, always as the same type. Nothing of the conversation goes in it: it outlives the lock.
+    template <typename T>
+    std::shared_ptr<T> kept(const std::string& name) {
+        auto& held = kept_[name];
+        if (!held) held = std::make_shared<T>();
+        return std::static_pointer_cast<T>(held);
+    }
+
     // Names a node the round made, so that its box, and the text it shows, can be asked for by key.
     void remember(const std::string& key, PrLayoutNode node, std::string shown = {});
 
@@ -221,6 +230,7 @@ private:
     };
     const engine::WindowFacts* facts_ = nullptr;
     PrTextLayout* measure_ = nullptr;
+    std::map<std::string, std::shared_ptr<void>> kept_;
     std::vector<Keyed> keyed_;            // the last round's
     std::vector<std::string> events_;     // this frame's
     bool again_ = false;

@@ -48,6 +48,8 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/label.h elements/label.cpp
     elements/controls.h elements/controls.cpp
     elements/tab_strip.h elements/tab_strip.cpp
+    elements/text_field.h elements/text_field.cpp
+    elements/text_selection.h elements/text_selection.cpp
     elements/legacy.h elements/legacy.cpp)
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
 # linked, so the window module holds no second copy of the engine.
@@ -56,6 +58,8 @@ target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_D
     ${CMAKE_CURRENT_SOURCE_DIR}/../store)
 set_target_properties(nexus_app_window_prax PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
+# The transcript's moving parts that know no Prax (app/window): code, and nothing of the engine's.
+target_link_libraries(nexus_app_window_prax PUBLIC nexus_app_window_motion)
 target_link_libraries(nexus_app_window_prax PRIVATE
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::texture prax::image prax::image_select
@@ -96,6 +100,18 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_test COMMAND app_window_prax_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     set_tests_properties(app_window_prax_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # The transcript's moving part over a made-up column: the test has its own table of kinds in place of
+    # elements/registry.cpp's, with one more kind, its column.
+    add_executable(app_window_prax_motion_test tests/transcript_motion_test.cpp)
+    target_link_libraries(app_window_prax_motion_test PRIVATE nexus_app_window_prax nexus_app_starlark
+        prax::studio_kit prax::ui prax::layout prax::text prax::app)
+    set_target_properties(app_window_prax_motion_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(app_window_prax_motion_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_motion_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    add_test(NAME app_window_prax_motion_test COMMAND app_window_prax_motion_test)
+    set_tests_properties(app_window_prax_motion_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
     # The window against v1.0.80's own pictures (tools/window-reference/README.md): on Linux, where they were drawn, and in
     # the same fonts, whose files are checked first.

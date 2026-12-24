@@ -27,6 +27,11 @@ public:
     std::optional<TranscriptFacts> transcript(std::uint64_t session_id) const override;
     bool blob(std::string_view blob_id, const BytesFn& read) const override;
     std::string blob_refusal(std::string_view blob_id) const override;
+    void hand_over(const std::string& id, WindowClip clip) const override;
+
+    // What an element handed over under `id`, or null; and letting all of it go.
+    const WindowClip* clip(const std::string& id) const;
+    void forget_clips() const { clips_.clear(); }
 
 private:
     struct Decoded {
@@ -35,6 +40,8 @@ private:
         std::vector<sync::SyncedTranscriptEntry> entries;
     };
     const sync::WindowSync* sync_ = nullptr;
+    bool locked_ = false;
+    mutable std::map<std::string, WindowClip> clips_;
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
 };
 

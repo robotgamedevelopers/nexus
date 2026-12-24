@@ -54,6 +54,7 @@ add_library(nexus_app_window STATIC
     client_lock.cpp
     transcript.h
     transcript.cpp
+    transcript_control.h
     secret_dialog.h
     secret_dialog.cpp
     terminal_audio.h

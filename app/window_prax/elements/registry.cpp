@@ -5,6 +5,7 @@
 #include "label.h"
 #include "legacy.h"
 #include "tab_strip.h"
+#include "text_field.h"
 
 namespace nexus::app::window_prax {
 
@@ -26,6 +27,7 @@ constexpr Kind kKinds[] = {
     {"button", make_button},
     {"image", make_image},
     {"tab_strip", make_tab_strip},
+    {"text_field", make_text_field},
     {"legacy", make_legacy},
 };
 
