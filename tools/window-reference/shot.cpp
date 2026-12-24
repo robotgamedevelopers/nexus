@@ -75,6 +75,7 @@ struct Window {
         LinkState next;
         next.phase = sync::LinkPhase::Connected;
         if (!readStateAt(path, &next.sessions, why)) return false;
+        next.sessions.setNextAction(1);   // a server that numbers what it is asked; none of it is done yet
         link.state = std::move(next);
         link.changed = true;
         return true;

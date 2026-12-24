@@ -197,6 +197,8 @@ struct Window {
             (void)server->tick();
             draw();
         }
+        // From here the server answers nothing, as v1's made-up link: what is sent stays on its way.
+        link.hold_window_to_server("sync.cmd", true);
         // The first AI's tab, as v1's is selected.
         for (const auto& tab : engine->shell().tab_strip().tabs()) {
             if (tab.group != window::TabGroup::Ai) continue;
