@@ -174,8 +174,9 @@ foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:Tol
     app_drivers_tlc(app_drivers_tlc_owed_work_${witness} AppOwedWork witnesses/WOwedWork${witness}.cfg
                     invariant PROPERTY ${property} NODEADLOCK)
 endforeach()
-# A seed whose walk misses a state the walk is for fails in the walk, before TLC: it prints which counts were 0.
-foreach(seed 1 2 3 4 5 6 8 9)
+# The walk fails, before TLC, on a seed that misses a state it is for, and prints which count was 0: so these are the
+# first eight seeds that reach them all. Seeds 1 to 14, the others too, were each accepted by the model (24 December).
+foreach(seed 3 6 7 9 13 16 17 20)
     app_drivers_tlc(app_drivers_tlc_owed_work_trace_${seed} AppOwedWorkTrace AppOwedWorkTrace.cfg pass
                     WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED ${seed} STEPS 1600)
 endforeach()
