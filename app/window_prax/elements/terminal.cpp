@@ -161,15 +161,15 @@ public:
 
     // A copy goes to the window's clipboard: Prax's view has no application of its own to give it to.
     bool event(Frame& f, const PrAppEvent& e) override {
-        if (view_ == nullptr || node_ == kPrLayoutNodeNone || e.kind != PrAppEventKind_KeyDown || e.keyboard.key != 'C' ||
-            !f.has_keyboard(node_)) {
+        if (view_ == nullptr || node_ == kPrLayoutNodeNone || e.kind != PrAppEventKind_KeyDown || !f.has_keyboard(node_)) {
             return false;
         }
         const auto held = static_cast<PrAppModifierFlags>(e.modifiers & ~PrAppModifierFlag_CapsLock);
 #if defined(__APPLE__)
-        const bool copies = held == PrAppModifierFlag_Super;
+        const bool copies = e.keyboard.key == 'C' && held == PrAppModifierFlag_Super;
 #else
-        const bool copies = held == (PrAppModifierFlag_Control | PrAppModifierFlag_Shift);
+        const bool copies = (e.keyboard.key == 'C' && held == (PrAppModifierFlag_Control | PrAppModifierFlag_Shift)) ||
+                            (e.keyboard.key == PrAppKey_Insert && held == PrAppModifierFlag_Control);
 #endif
         if (!copies) return false;
         PrRawString text = prTerminalSelection(view_);

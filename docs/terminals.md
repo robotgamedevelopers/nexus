@@ -174,7 +174,7 @@ Windows' WSL2 terminal and a window with no server keep the local terminal in ev
 ## nexus 2
 
 `app/terminals` carries the server's half of the above into nexus 2, whose windows have no shells of their own: the
-desktop's terminal tabs are to be the server's too (roadmap row 4.19; no window draws one yet). What differs, and why:
+desktop's terminal tabs are to be the server's too (roadmap row 4.19). What differs, and why:
 
 | nexus 1 | nexus 2 |
 | --- | --- |
