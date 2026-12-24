@@ -90,7 +90,7 @@ public:
             if (!drivers::decode_session_record(store::ByteSpan(rec.value), s).is_ok()) {
                 die("a session record does not decode");
             }
-            if (s.open_turn != 0 || !s.queue.empty()) h.live.insert("owed:" + rec.key);
+            if (s.open_turn != 0 || s.return_owed != 0 || !s.queue.empty()) h.live.insert("owed:" + rec.key);
         }
         for (const auto& rec : st.list(kV1GatedMailKind)) h.gated.insert("held:" + rec.key);
         for (const auto& rec : st.list("bus.msg")) {

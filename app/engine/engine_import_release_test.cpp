@@ -18,11 +18,15 @@
 #include "app/migration/importer_gate.h"
 #include "app/migration/importer_v1_state.h"
 #include "app/migration/tests/importer_v1_fixture.h"
+#include "app/store/store.h"
+#include "app/store/fs.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -80,6 +84,35 @@ int main() {
         check(released.ok(), "the release succeeds: " + released.message);
         check(gate_rep.wakes == 2 && gate_rep.held_messages == 1 && gate_rep.open_turns == 1,
               "and releases what was held back");
+    }
+
+    {
+        // v2's first open writes no session's record again: of a store of a real size each such write is a compaction of the
+        // whole of it, and core waits two seconds for the server's hello.
+        const auto records = [&] {
+            const auto os = nexus::app::store::make_os_fs();
+            std::unique_ptr<nexus::app::store::Store> store;
+            nexus::app::store::OpenOptions opts;
+            opts.create_if_missing = false;
+            opts.read_only = true;
+            std::map<std::string, std::uint64_t> versions;
+            if (nexus::app::store::Store::open(*os, to + "/store", opts, store).is_ok()) {
+                for (const auto& r : store->list(std::string(drivers::DriverSessionManager::kSessionKind))) versions[r.key] = r.version;
+            }
+            return versions;
+        };
+        const auto before = records();
+        nexus::app::bus::ManualClock first_clock(t0 + 60'000);
+        nexus::app::engine::EngineConfig first;
+        first.state_dir = to;
+        first.clock_override = &first_clock;
+        {
+            nexus::app::engine::UnifiedServerEngine eng(first);
+            const auto opened = eng.open(false);
+            check(opened.ok(), "the engine opens the release: " + opened.what);
+            eng.close();
+        }
+        check(before.size() == 3 && records() == before, "and leaves every session's record as the import made it");
     }
 
     const std::string held_text = mig::testing::fixture_held_entry().text;

@@ -41,6 +41,7 @@
 
 #include "../bus/types.h"
 #include "../drivers/sessions.h"
+#include "../engine/server_guid.h"
 #include "../store/schema.h"
 #include "../store/store.h"
 
@@ -97,6 +98,9 @@ std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64
     }
     return out;
 }
+
+// Where a session's record names v2's server, until write() has its id: as long as one.
+constexpr char kNoServer[] = "00000000-0000-4000-8000-000000000000";
 
 class SessionsKind final : public ImportKind {
 public:
@@ -157,13 +161,30 @@ public:
                                "id was minted for this import: " + v1_id);
         }
         bs_.predecessors.assign(1, bus::PredecessorServer{v1_id, bs_.next_session_id});
+        // The checksum is over what comes of v1 alone, so that two imports of one v1 agree: without the id v2's server is
+        // given here. With it the engine finds nothing to write again at its first open: it mints one, and stamps every
+        // session's record with it, a commit each (engine.cpp resolve_server_guid, DriverSessionManager::recover_from_store).
         const std::string meta = bus::encode_meta(bs_);
+        std::string guid;
+        if (const auto minted = engine::generate_server_guid(guid); !minted.ok()) {
+            return Status::IoError("import: sessions: no id for v2's server: " + minted.what);
+        }
+        bs_.server_guid = guid;
+        const std::string stamped_meta = bus::encode_meta(bs_);
+        const auto stamped = [&](const store::Bytes& bytes) {
+            // The one place of that key: a quote in any text of the record is escaped.
+            const std::string named = std::string("\"global_id\":\"") + kNoServer;
+            store::Bytes out = bytes;
+            const auto at = std::search(out.begin(), out.end(), named.begin(), named.end());
+            if (at != out.end()) std::copy(guid.begin(), guid.end(), at + static_cast<std::ptrdiff_t>(named.size() - guid.size()));
+            return out;
+        };
 
         std::unique_ptr<store::Store> st;
         if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
         const auto committed = st->transact([&](store::Transaction& tx) {
             for (auto& [key, bytes] : records_) {
-                if (auto s = tx.put(std::string(drivers::DriverSessionManager::kSessionKind), key, bytes,
+                if (auto s = tx.put(std::string(drivers::DriverSessionManager::kSessionKind), key, stamped(bytes),
                                     store::SchemaVersion{1, 1, 1});
                     !s.is_ok()) {
                     return s;
@@ -172,7 +193,7 @@ public:
             for (auto& [key, bytes] : pending_) {
                 if (auto s = tx.put(kV1PendingKind, key, bytes, kPendingSchema); !s.is_ok()) return s;
             }
-            return tx.put("bus.meta", "state", store::Bytes(meta.begin(), meta.end()));
+            return tx.put("bus.meta", "state", store::Bytes(stamped_meta.begin(), stamped_meta.end()));
         });
         if (!committed.is_ok()) return Status::IoError("import: sessions: " + committed.message());
         for (const auto& [key, bytes] : records_) {
@@ -246,6 +267,7 @@ private:
 
             drivers::SessionSnapshot snap;
             snap.config.session_id = std::to_string(id);
+            snap.global_id = std::string(kNoServer) + "." + snap.config.session_id;  // write() puts the id in
             snap.config.ai_name = s.info.ai_name;
             snap.config.harness = *drivers::parse_harness(s.info.harness);
             snap.config.account = s.info.account;
