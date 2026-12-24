@@ -926,10 +926,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             bar.set_row_width(metrics.panel_width, metrics.zoom_k);
             // What the state heard says, and over its idle a prompt just sent (v1.0.80 cursorShown).
             auto& pressed = pressed_[t.session_id];
-            const auto held = sync::read_person_prompts_held(win, t.session_id);
-            const auto told = sync::read_replicated_session_status(win, t.session_id);
-            pressed.hear(held, told && !told->error_code.empty() ? std::string_view(told->uncertain_request_id)
-                                                                 : std::string_view());
+            if (!pressed.empty()) pressed.hear(sync::read_prompts_applied(win, t.session_id));
             std::uint32_t agents = 0;
             const auto served = sync::replicated_cursor_of(win, t.session_id, link_phase, heard_ms_ago, &agents);
             bar.apply_sync_cursor(pressed.shown(served), agents);
@@ -1019,6 +1016,15 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
         }
     }
     images_.sync_with_window(win, ++frame_counter_);
+}
+
+void WindowShell::press_prompt(std::uint64_t session_id, std::uint64_t id) {
+    auto& pressed = pressed_[session_id];
+    pressed.press(id);
+    // On the press, not at the next state heard.
+    auto& bar = cursor_for_session(session_id);
+    const auto& state = bar.state();
+    bar.apply_sync_cursor(pressed.shown(state.cursor_state), std::max(1u, state.requested_agents), true);
 }
 
 std::uint64_t WindowShell::request_unlock(double now_sec) {

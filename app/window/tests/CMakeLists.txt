@@ -86,3 +86,8 @@ foreach(part scanner_glow scanner_strip)
     add_test(NAME app_window_${part}_test COMMAND app_window_${part}_test)
     set_tests_properties(app_window_${part}_test PROPERTIES LABELS "unit" TIMEOUT 60)
 endforeach()
+
+# The real window's look after a press, for models/PressedLookTrace.tla.
+add_executable(app_window_pressed_look_walk pressed_look_walk.cpp)
+target_link_libraries(app_window_pressed_look_walk PRIVATE nexus_app_window)
+target_compile_options(app_window_pressed_look_walk PRIVATE ${app_window_warnings})

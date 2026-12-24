@@ -250,6 +250,8 @@ public:
     // The prompts the person sent that the state heard does not hold yet (pressed_prompts.h): while there is one, the AI
     // is shown at work, never stopped.
     PressedPrompts& pressed_for_session(std::uint64_t session_id) { return pressed_[session_id]; }
+    // The person sent a prompt, as the command `id`: at work from this press on.
+    void press_prompt(std::uint64_t session_id, std::uint64_t id);
     TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
     const TerminalTabView* find_terminal_for_tab(std::uint64_t tab_id) const noexcept;
     DraftState& draft_for_session(std::uint64_t session_id);

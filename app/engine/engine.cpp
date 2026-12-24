@@ -2734,6 +2734,7 @@ void UnifiedWindowEngine::submit_active_draft() {
     }
     std::optional<std::size_t> slash_position;
     if (active_draft_is_slash_command()) slash_position = shell_.prompt_history_position(sid);
+    if (!slash_position) shell_.press_prompt(sid, seq);
     draft_submissions_.emplace(sid, DraftSubmission{seq, draft.text, slash_position, std::nullopt});
     checkpoint_composers();
 }
@@ -2748,6 +2749,10 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         }
 
         const auto sid = it->first;
+        auto& pressed = shell_.pressed_for_session(sid);
+        sync::SubmitPromptAck ack;
+        if (!result->accepted) pressed.refused(it->second.command_seq);
+        else if (sync::decode_submit_prompt_ack(result->payload, ack)) pressed.accepted(it->second.command_seq, ack.enqueue_seq);
         if (result->accepted) {
             if (it->second.slash_position) {
                 shell_.remember_slash_submission(sid, *it->second.slash_position, it->second.text);
@@ -3059,7 +3064,10 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
         if (snap == nullptr) return store::Status::failed("session missing after prompt dispatch");
         auto input = driver_projection(*snap, numeric_session_id(row.session_id));
         apply_dispatch_status(input, status);
-        return sync::publish_session_projection(*store_, input);
+        if (const auto published = sync::publish_session_projection(*store_, input); !published.is_ok()) return published;
+        // And its cursor, before the outbox says the prompt is applied (sync::read_prompts_applied): the window stops
+        // showing its press then, and an idle one here would be a grey that is not a stop.
+        return project_driver(*snap, numeric_session_id(row.session_id));
     }
     if (clean_success) return store::Status::ok();
     // Recovery can encounter an outbox row whose session is no longer available.
