@@ -347,7 +347,10 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     order_keys(c);
     const KeyHolder holder = order_.holder();
     KeyOrder::Route route;
-    if (keyed) route = order_.route(input);
+    if (keyed) {
+        route = order_.route(input);
+        given_ = route.deliver ? std::optional(holder) : std::nullopt;
+    }
     if (!route.deliver && !route.bindings) return true;
     if (!c.shell.client_lock().draws_content()) return locked_input(c, input);
     // The Disconnected card stands over the hand-drawn window's menus too.

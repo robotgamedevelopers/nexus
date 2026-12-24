@@ -72,6 +72,11 @@ public:
         std::optional<WindowNotch> notch;          // the camera housing over the window
     };
 
+    // Who has the keys, as of the last frame or input (key_order.h).
+    KeyHolder key_holder() const noexcept { return order_.holder(); }
+    // Whose the last key, text or paste was; none when nobody was given it.
+    std::optional<KeyHolder> key_given() const noexcept { return given_; }
+
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node
     // shows it). False, with the reason in `error`, when the window was not drawn: the hand-drawn picture is left.
     bool paint(const Context& context, std::uint32_t width_px, std::uint32_t height_px, float scale,
@@ -119,6 +124,7 @@ private:
 
     std::shared_ptr<WindowPainter> painter_;
     KeyOrder order_;        // who gets a key: the only place that says
+    std::optional<KeyHolder> given_;
     WindowKeyRules keys_;   // which keys the game is asked about
     WindowFactsReader facts_;
     WindowEditsWriter edits_;

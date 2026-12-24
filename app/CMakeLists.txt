@@ -666,6 +666,10 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_tab_order_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_tab_order_walk PRIVATE ${app_warnings})
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
+        # Who gets a key (app/engine/models/EngineWindowKeysTrace.tla).
+        add_executable(app_engine_window_keys_walk engine/window_keys_walk.cpp)
+        target_link_libraries(app_engine_window_keys_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_keys_walk PRIVATE ${app_warnings})
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_host_walk PRIVATE ${app_warnings})
@@ -765,7 +769,7 @@ if(NEXUS_UNIFIED_ENGINE)
         unset(target)
         # The window child's header drawn by the Prax window, and a click on it (row 4.3, part 2).
         if(TARGET nexus_app_window_prax)
-            foreach(scenario prax_window prax_transcript prax_find session_menu cards page_card)
+            foreach(scenario prax_window prax_transcript prax_find session_menu cards page_card key_order)
                 set(target app_engine_desktop_${scenario}_test)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
@@ -775,6 +779,7 @@ if(NEXUS_UNIFIED_ENGINE)
             endforeach()
             unset(target)
             target_link_libraries(app_engine_desktop_page_card_test PRIVATE nexus_app_window_prax_page_fixture)
+            target_link_libraries(app_engine_desktop_key_order_test PRIVATE nexus_app_window_prax_page_fixture)
             # The window role's own loop with the Prax window in it: a server of another wire leaves it running, its card up.
             add_executable(app_engine_surface_prax_test engine/engine_surface_test.cpp)
             target_link_libraries(app_engine_surface_prax_test PRIVATE nexus_app_engine nexus_app_window_prax)
@@ -1120,6 +1125,18 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_line_buffer_trace_bad EngineLineBufferTrace EngineLineBufferTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64 FAULTY count)
+            engine_tlc(app_engine_tlc_window_keys EngineWindowKeys EngineWindowKeys.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_keys_order EngineWindowKeys witnesses/WEngineWindowKeysOrder.cfg
+                       invariant PROPERTY NothingUnder NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_keys_release EngineWindowKeys witnesses/WEngineWindowKeysRelease.cfg
+                       invariant PROPERTY OneOwner NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_keys_text EngineWindowKeys witnesses/WEngineWindowKeysText.cfg
+                       invariant PROPERTY SecretIsItsField NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_keys_compose EngineWindowKeys witnesses/WEngineWindowKeysCompose.cfg
+                       invariant PROPERTY OneOwner NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_keys_trace_bad EngineWindowKeysTrace EngineWindowKeysTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_window_keys_walk DATA EngineWindowKeysTraceData SEED 1 STEPS 20 FAULTY holder)
             engine_tlc(app_engine_tlc_window_host EngineWindowHost EngineWindowHost.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_host_calls EngineWindowHost witnesses/WEngineWindowHostAlwaysCalls.cfg
                        invariant PROPERTY StillIsFree NODEADLOCK)
@@ -1164,6 +1181,8 @@ if(NEXUS_UNIFIED_ENGINE)
                            WALK app_engine_window_kept_key_walk DATA EngineWindowKeptKeyTraceData SEED ${seed} STEPS 300)
                 engine_tlc(app_engine_tlc_window_press_trace_${seed} EngineWindowPressTrace EngineWindowPressTrace.cfg pass
                            WALK app_engine_window_press_walk DATA EngineWindowPressTraceData SEED ${seed} STEPS 300)
+                engine_tlc(app_engine_tlc_window_keys_trace_${seed} EngineWindowKeysTrace EngineWindowKeysTrace.cfg pass
+                           WALK app_engine_window_keys_walk DATA EngineWindowKeysTraceData SEED ${seed} STEPS 300)
                 engine_tlc(app_engine_tlc_window_host_trace_${seed} EngineWindowHostTrace EngineWindowHostTrace.cfg pass
                            WALK app_engine_window_host_walk DATA EngineWindowHostTraceData SEED ${seed} STEPS 200)
             endforeach()
