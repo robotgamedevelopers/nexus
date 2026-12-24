@@ -101,7 +101,7 @@ struct Rig {
             if (doc.get_str("method") == "turn/start" && names_turns) {
                 return std::vector<std::string>{head + R"(,"result":{"status":"accepted","turnId":"turn-)" + id + "\"}}"};
             }
-            if (doc.get_str("method") == "session/start") {
+            if (doc.get_str("method") == "session/start" || doc.get_str("method") == "session/resume") {
                 return std::vector<std::string>{head + R"(,"result":{"session":{"sessionId":"s"}}})"};
             }
             if (doc.get_str("method") == "turn/steer") {
@@ -217,6 +217,7 @@ void test_a_new_host_owes_it_only_when_a_spawn_fails_on_it() {
     CHECK(r.mgr->poll_session(kSid, 0, ++r.now).is_ok());
     CHECK(!r.mgr->session(kSid)->driver_alive);
     CHECK(r.mgr->start_driver(kSid).is_ok());
+    CHECK(r.mgr->poll_session(kSid, 0, ++r.now).is_ok());  // its session is open
     CHECK(r.stuck() == MuseSpawns::Stuck::No);
     r.turn();
     CHECK(!r.say());

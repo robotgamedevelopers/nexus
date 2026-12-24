@@ -17,6 +17,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#if defined(_WIN32)
+#include <process.h>
+#define NEXUS_TEST_PID _getpid
+#else
+#include <unistd.h>
+#define NEXUS_TEST_PID getpid
+#endif
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -186,7 +193,8 @@ struct Rig {
         // Muse's would be written to (its room), so it has none.
         if (h == Harness::Grok || h == Harness::Antigravity) {
             // Their start writes the account's home: one of this test's own.
-            cfg.account_home = std::filesystem::absolute("sign-in-home").string();
+            // (The cases run side by side, so each process has its own.)
+            cfg.account_home = std::filesystem::absolute("sign-in-home-" + std::to_string(NEXUS_TEST_PID())).string();
         }
         cfg.include_project_tools = false;
         REQUIRE(mgr->create_or_update_session(cfg).is_ok());
