@@ -976,8 +976,8 @@ void test_f7_github_write_gate_and_unknown_tool_fail_closed() {
     CHECK(is_err);
 }
 
-// The session token is pinned to the digests the broker's own SHA-256 gave before it moved to core/crypto, and its
-// HMAC to RFC 4231's published vectors (audit: no own crypto in app/broker). Fixture names are made up.
+// The session token is pinned to the digests the broker's own SHA-256 and HMAC gave before they moved to core/crypto
+// (core_crypto_test holds RFC 4231's vectors for the HMAC). Fixture names are made up.
 void test_session_token_hmac_pinned() {
     const std::string key = "fixture-server-key-0123456789abcdef";
     CallerContext plain{"aria", "owner-a", "example-org", false, "sess-pin", false, {}, {}, ""};
@@ -987,23 +987,6 @@ void test_session_token_hmac_pinned() {
           "26e853fe62f26ed2cb40a178dd2820a0f6e3ad2ecb7653f7f13a4e04924c6a20");
     CHECK(verify_broker_session_token(key, admin_child,
                                       "26E853FE62F26ED2CB40A178DD2820A0F6E3AD2ECB7653F7F13A4E04924C6A20"));
-}
-
-void test_hmac_sha256_rfc4231() {
-    const std::string k20(20, '\x0b');
-    CHECK(broker_hmac_sha256_hex(k20, "Hi There") ==
-          "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");  // test case 1
-    CHECK(broker_hmac_sha256_hex("Jefe", "what do ya want for nothing?") ==
-          "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");  // test case 2
-    const std::string k131(131, '\xaa');  // longer than a block: the key is hashed first
-    CHECK(broker_hmac_sha256_hex(k131, "Test Using Larger Than Block-Size Key - Hash Key First") ==
-          "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");  // test case 6
-    CHECK(broker_hmac_sha256_hex(k131, "This is a test using a larger than block-size key and a larger than "
-                                       "block-size data. The key needs to be hashed before being used by the HMAC "
-                                       "algorithm.") ==
-          "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2");  // test case 7
-    CHECK(broker_hmac_sha256_hex(std::string(64, 'k'), "") ==
-          "83026a325aaee70e36cfe607536aa1054104ad1077c36134810d4ccded1ccd3b");  // a block-sized key, no message
 }
 
 void test_f8_authenticated_hmac_session_peer_uid_and_id_replay() {
@@ -2818,7 +2801,6 @@ int main() {
     test_adversarial_jsonrpc_framing_and_redaction_torture();
     test_f7_github_write_gate_and_unknown_tool_fail_closed();
     test_session_token_hmac_pinned();
-    test_hmac_sha256_rfc4231();
     test_f8_authenticated_hmac_session_peer_uid_and_id_replay();
     test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();

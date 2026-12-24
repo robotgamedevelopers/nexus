@@ -97,8 +97,6 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
 
 // Server-minted HMAC-SHA256 session capability binding CallerContext + Unix socket peer UID verification (F8).
 std::string mint_broker_session_token(std::string_view secret_key, const CallerContext& caller);
-// HMAC-SHA256 (RFC 2104) of msg under key, lower-case hex: the session token's MAC, over core/crypto's SHA-256.
-std::string broker_hmac_sha256_hex(std::string_view key, std::string_view msg);
 bool verify_broker_session_token(std::string_view secret_key, const CallerContext& caller, std::string_view token_hex);
 bool verify_socket_peer_same_uid(core::platform::native_handle fd, std::string& why);
 
