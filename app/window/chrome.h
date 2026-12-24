@@ -230,6 +230,7 @@ private:
     };
 
     void note_shown();   // after any change of the tabs or of the one that shows
+    void show_the_last();   // where the tab that showed went: the last one that showed of those there are, if any did
     std::size_t group_insert_index(TabGroup group) const;
     std::pair<std::size_t, std::size_t> group_bounds(TabGroup group) const;
 

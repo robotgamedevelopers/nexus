@@ -5,7 +5,7 @@
 (* models/Window.tla, its board part). The dashboards stand first, then    *)
 (* the AIs. A list with no dashboard in it leaves the window's own tab     *)
 (* (Own). The person chooses tabs and moves dashboards among themselves;   *)
-(* AIs come and go.                                                        *)
+(* AIs come, and go or are closed (reconcile_roster_tabs, close_tab).      *)
 (*                                                                         *)
 (* A tab is its name. `active` is the tab that shows. `asked` is a ghost:  *)
 (* the dashboards the last list asked for. `before` is another: the strip, *)
@@ -28,6 +28,11 @@ Lists == UNION {{s \in [1..n -> Boards] : Cardinality(Range(s)) = n} : n \in 0..
 
 Min(a, b) == IF a < b THEN a ELSE b
 Last(s) == s[Len(s)]
+\* What shows once `a` went from `s` and `stay` is left of it.
+After(s, a, stay) ==
+    LET left == Cardinality({i \in 1..(Place(s, a) - 1) : s[i] \in Range(stay)})
+        back == SelectSeq(seen, LAMBDA t : t \in Range(stay))
+    IN IF Bug # "neighbour" /\ back # <<>> THEN Last(back) ELSE stay[Min(left + 1, Len(stay))]
 \* `seen` once the strip is `s` and `a` shows.
 Shown(h, s, a) == Append(SelectSeq(h, LAMBDA t : t # a /\ t \in Range(s)), a)
 
@@ -37,14 +42,12 @@ Taken(s, a, l) ==
         kept == SelectSeq(BoardsOf(s), LAMBDA t : t \in Range(want))
         new == SelectSeq(want, LAMBDA t : t \notin Range(s))
         out == (IF Bug = "reorder" THEN SelectSeq(want, LAMBDA t : t \in Range(kept)) ELSE kept) \o new \o AisOf(s)
-        \* those that stay, before the new ones come; and how many of them stand before the active tab
+        \* those that stay, before the new ones come
         stay == kept \o AisOf(s)
-        left == Cardinality({i \in 1..(Place(s, a) - 1) : s[i] \in Range(out)})
-        back == SelectSeq(seen, LAMBDA t : t \in Range(stay))
     IN [strip |-> out,
         active |-> IF a \in Range(out) \/ Bug = "stale" THEN a
                    ELSE IF Bug = "first" \/ stay = <<>> THEN out[1]
-                   ELSE IF Bug # "neighbour" /\ back # <<>> THEN Last(back) ELSE stay[Min(left + 1, Len(stay))]]
+                   ELSE After(s, a, stay)]
 
 Init == /\ strip = <<Own>>
         /\ active = Own
@@ -66,12 +69,17 @@ Move(i, j) == /\ i \in 1..Len(BoardsOf(strip)) /\ j \in 1..Len(BoardsOf(strip))
               /\ LET rest == [k \in 1..(Len(strip) - 1) |-> IF k < i THEN strip[k] ELSE strip[k + 1]]
                  IN strip' = SubSeq(rest, 1, j - 1) \o <<strip[i]>> \o SubSeq(rest, j, Len(rest))
               /\ UNCHANGED active /\ Still
+Leave(t) == /\ t \in Ais \cap Range(strip)
+            /\ LET stay == SelectSeq(strip, LAMBDA u : u # t)
+                   shows == IF active = t THEN After(strip, t, stay) ELSE active
+               IN strip' = stay /\ active' = shows /\ seen' = Shown(seen, stay, shows)
+            /\ asked' = asked /\ before' = [strip |-> strip, active |-> active, seen |-> seen]
 Arrive(t) == t \in Ais \ Range(strip) /\ strip' = Append(strip, t) /\ UNCHANGED active /\ Still
 
 Next == \/ \E l \in Lists : List(l)
         \/ \E t \in Range(strip) : Choose(t)
         \/ \E i, j \in 1..Cardinality(Boards) : Move(i, j)
-        \/ \E t \in Ais : Arrive(t)
+        \/ \E t \in Ais : Arrive(t) \/ Leave(t)
 Spec == Init /\ [][Next]_vars
 
 OneOfEach == Cardinality(Range(strip)) = Len(strip)
@@ -79,7 +87,9 @@ ShowsOne == active \in Range(strip)
 SeenOpen == Last(seen) = active /\ Range(seen) \subseteq Range(strip) /\ Cardinality(Range(seen)) = Len(seen)
 AsAsked == Range(BoardsOf(strip)) = Range(asked)
 BoardsFirst == strip = BoardsOf(strip) \o AisOf(strip)
-AisStay == AisOf(strip) = AisOf(before.strip)
+\* Only the one that left, if any, is gone.
+AisStay == /\ AisOf(strip) = SelectSeq(AisOf(before.strip), LAMBDA t : t \in Range(strip))
+           /\ Cardinality(Range(AisOf(before.strip)) \ Range(strip)) <= (IF BoardsOf(strip) = BoardsOf(before.strip) THEN 1 ELSE 0)
 \* The person's order of the dashboards that stay is kept, and what shows changes only when its tab goes: back to
 \* the last that showed of those that stay; with none, to the one that stood after it, or the last before; to the first
 \* of the list when no tab stayed.

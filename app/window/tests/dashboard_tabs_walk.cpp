@@ -1,4 +1,4 @@
-// A seeded walk over the real strip (app/window/chrome.h TabStrip) as the server's dashboards come and go, for
+// A seeded walk over the real strip (app/window/chrome.h TabStrip) as the server's dashboards and AIs come and go, for
 // app/window/models/AppDashboardTabsTrace.tla: after every step, the strip's own tabs, the tab that shows and those that have.
 //
 //   app_dashboard_tabs_walk <seed> <steps> <out> [--faulty-forgetactive]     the walk of a strip whose selection is lost
@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
         const auto& tabs = strip.tabs();
         std::size_t boards = 0;
         while (boards < tabs.size() && tabs[boards].group == TabGroup::Dashboard) ++boards;
-        const auto roll = rng() % 8u;
+        const auto roll = rng() % 10u;
         if (roll < 4) {
             std::vector<std::string> list;
             for (const char* name : {"a", "b", "c"}) {
@@ -67,6 +67,20 @@ int main(int argc, char** argv) {
             const std::size_t from = rng() % boards, to = rng() % boards;
             if (!strip.move_tab(tabs[from].tab_id, to).is_ok()) return 1;
             did = "op |-> \"move\", from |-> " + std::to_string(from + 1) + ", to |-> " + std::to_string(to + 1);
+        } else if (roll >= 8) {
+            // An AI closed by the person, or gone from the server's roster: the strip holds the rest either way.
+            std::vector<TabState> stay;
+            for (std::size_t t = boards; t < tabs.size(); ++t) stay.push_back(tabs[t]);
+            if (stay.empty()) {
+                --i;
+                continue;
+            }
+            const std::size_t at = rng() % stay.size();
+            const TabState gone = stay[at];
+            stay.erase(stay.begin() + static_cast<std::ptrdiff_t>(at));
+            const auto done = rng() % 2u == 0u ? strip.close_tab(gone.tab_id) : strip.reconcile_roster_tabs(stay);
+            if (!done.is_ok()) return 1;
+            did = "op |-> \"leave\", tab |-> \"" + gone.title + "\"";
         } else {
             const std::string name = strip.find_tab('x') == nullptr ? "x" : "y";
             if (strip.find_tab(static_cast<std::uint64_t>(name[0])) != nullptr) {

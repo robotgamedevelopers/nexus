@@ -125,6 +125,11 @@ void TabStrip::note_shown() {
     if (active_tab_id_ != 0) shown_.push_back(active_tab_id_);
 }
 
+void TabStrip::show_the_last() {
+    const auto back = std::find_if(shown_.rbegin(), shown_.rend(), [&](std::uint64_t id) { return find_tab(id) != nullptr; });
+    if (back != shown_.rend()) active_tab_id_ = *back;
+}
+
 Status TabStrip::add_tab(TabState tab) {
     if (tab.tab_id == 0) return Status::refused("tab_id must be non-zero");
     if (tab.title.size() > 512) return Status::refused("tab title exceeds 512 bytes (R/3.2.5)");
@@ -226,6 +231,7 @@ Status TabStrip::reconcile_roster_tabs(const std::vector<TabState>& roster) {
     if (active_removed || active_missing) {
         active_tab_id_ = tabs_.empty() ? 0 :
             tabs_[active_removed ? std::min(fallback_index, tabs_.size() - 1) : 0].tab_id;
+        if (active_removed) show_the_last();   // v1.0.80: src/model.cpp remove_ais
     }
     note_shown();
     return Status::ok();
@@ -247,8 +253,7 @@ void TabStrip::reconcile_dashboard_tabs(const std::vector<TabState>& dashboards)
         went = went || shown;
         changed = true;
     }
-    const auto back = std::find_if(shown_.rbegin(), shown_.rend(), [&](std::uint64_t id) { return find_tab(id) != nullptr; });
-    if (went && back != shown_.rend()) active_tab_id_ = *back;
+    if (went) show_the_last();
     for (const TabState& tab : dashboards) {
         if (find_tab(tab.tab_id) != nullptr) continue;
         const std::size_t at = group_insert_index(TabGroup::Dashboard);
@@ -302,6 +307,7 @@ Status TabStrip::close_tab(std::uint64_t tab_id) {
                 } else {
                     const std::size_t next = std::min(i, tabs_.size() - 1);
                     active_tab_id_ = tabs_[next].tab_id;
+                    show_the_last();   // v1.0.80: src/model.cpp remove_at
                 }
             }
             if (drag_.tab_id == tab_id) drag_ = DragReorderState{};
