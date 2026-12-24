@@ -3772,6 +3772,13 @@ void test_command_w_archives_sessions_without_closing_the_ai_tab() {
     CHECK(lockable.key_press(close, 2.0).action_id == "ask_archive_session");
     CHECK(lockable.key_press(enter, 12.0).kind == UiActionKind::BlockedWhileLocked);
     CHECK(sends == 3 && !lockable.archive_question_open());
+    // The painter's input finds it idle: the question does not wait behind the lock.
+    CHECK(lockable.client_lock().answer(lockable.client_lock().prompt(), LockAnswer::Granted, 20.0));
+    CHECK(lockable.key_press(close, 21.0).action_id == "ask_archive_session");
+    CHECK(!lockable.header_input(32.0, WindowShell::HeaderInput::Passing));
+    CHECK(lockable.client_lock().answer(lockable.client_lock().prompt(), LockAnswer::Granted, 33.0));
+    CHECK(!lockable.archive_question_open());
+    CHECK(lockable.key_press(enter, 34.0).kind == UiActionKind::None && sends == 3);
 }
 
 void test_new_session_shortcut() {
