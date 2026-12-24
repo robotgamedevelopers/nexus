@@ -211,7 +211,11 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
             continue;
         }
         sync::SubmitPromptAck ack;
-        if (sync::decode_submit_prompt_ack(result->payload, ack)) pressed.accepted(sent.id, ack.enqueue_seq);
+        if (sync::decode_submit_prompt_ack(result->payload, ack) && ack.enqueue_seq != 0) {
+            pressed.accepted(sent.id, ack.enqueue_seq);
+        } else {
+            pressed.refused(sent.id);   // taken, with no place in the outbox: no state will say when it shows
+        }
         if (!sent.slash_position) continue;
         shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
         const auto name = sync::decode_session_name_answer(result->payload);

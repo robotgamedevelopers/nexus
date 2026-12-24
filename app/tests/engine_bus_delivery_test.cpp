@@ -593,11 +593,28 @@ void test_cold_window_prompt_receipt() {
         tab.title = "test";
         CHECK(before.shell().open_tab(tab).is_ok());
         CHECK(before.shell().select_tab(tab.tab_id, 0).is_ok());
-        before.shell().draft_for_session(tab.session_id).text = "send once";
         before.shell().draft_for_session(43).text = "retain me";
+        // Another session's message whose image is still going when the window dies: it was not sent.
+        auto pictured = tab;
+        pictured.tab_id = pictured.session_id = 44;
+        CHECK(before.shell().open_tab(pictured).is_ok());
+        CHECK(before.shell().select_tab(44, 0).is_ok());
+        window::QuotedImageRef image;
+        image.path = "/work/plot.png";
+        image.original_bytes = {1, 2, 3};
+        before.shell().draft_for_session(44).text = "with an image";
+        before.shell().draft_for_session(44).quoted_images.push_back(image);
         before.submit_active_draft();
-        std::vector<std::uint8_t> transfer;
-        CHECK(before.save_handover(transfer).ok());  // Wait for the worker's pending commit.
+        CHECK(before.draft_upload_pending(44) && before.shell().draft_for_session(44).quoted_images.empty());
+        CHECK(before.shell().select_tab(tab.tab_id, 0).is_ok());
+        auto& taken = before.shell().draft_for_session(tab.session_id);
+        taken.text = "send once";
+        taken.quoted_text_blocks = {"what you said"};
+        before.submit_active_draft();
+        // The message took its quote with it; one quoted since is the next message's.
+        CHECK(before.shell().draft_for_session(tab.session_id).quoted_text_blocks.empty());
+        before.shell().draft_for_session(tab.session_id).quoted_text_blocks = {"said since"};
+        CHECK(before.flush_composer_checkpoint_for_test().ok());  // Wait for the worker's pending commit.
         CHECK(before.tick_window_sync().is_ok());
         CHECK(server.tick().is_ok());
         CHECK(executions == 1);
@@ -615,13 +632,21 @@ void test_cold_window_prompt_receipt() {
         CHECK(recovered.open(&link.window_side()).ok());
         CHECK(recovered.window_sync()->client_id() == client_id);
         CHECK(recovered.window_sync()->client_epoch() == epoch);
-        CHECK(recovered.shell().draft_for_session(42).text.empty());
-        CHECK(recovered.sending_bubbles(42) == std::vector<std::string>{"send once"});
+        const auto quoted_since = [&recovered] {
+            const auto& draft = recovered.shell().draft_for_session(42);
+            return draft.text.empty() && draft.held_text.empty() &&
+                   draft.quoted_text_blocks == std::vector<std::string>{"said since"};
+        };
+        CHECK(quoted_since());
+        CHECK(recovered.sending_bubbles(42) == std::vector<std::string>{"> what you said\n\nsend once"});
+        const auto& pictured = recovered.shell().draft_for_session(44);
+        CHECK(pictured.held_text == "with an image" && pictured.quoted_images.size() == 1);
+        CHECK(recovered.sending_bubbles(44).empty());
         CHECK(recovered.tick_window_sync().is_ok());
         CHECK(server.tick().is_ok());
         CHECK(recovered.tick_window_sync().is_ok());
         CHECK(executions == 1 && server.deduped_cmds() == 1);
-        CHECK(recovered.shell().draft_for_session(42).text.empty());
+        CHECK(quoted_since() && recovered.sent_prompts().unanswered().empty());
         CHECK(recovered.shell().draft_for_session(43).text == "retain me");
         std::vector<std::uint8_t> transfer;
         CHECK(recovered.save_handover(transfer).ok());
