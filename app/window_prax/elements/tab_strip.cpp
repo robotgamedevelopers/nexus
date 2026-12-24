@@ -195,14 +195,18 @@ public:
         const auto clicked = std::exchange(clicked_, {});
         if (!clicked.empty() && said_ != f.serial) say(f, "tab_clicked", clicked);
         // The keyboard never rests on a tab the tree does not select (v1: src/view.cpp keepFocusOnTheActiveTab), so the
-        // next key steps from the one it does; and on none, where the game says it is not the strip's (`keys`). Not in the
-        // frame that says a choice: the kit gave the chosen tab the keyboard, and the game's next tree judges that.
+        // next key steps from the one it does; and on none, where the game says it is not the strip's (`keys`). Not
+        // while a press is held, nor in the frame that says a choice: the kit gives the pressed tab the keyboard before
+        // its release chooses it, and the game's next tree is what judges that.
         const std::size_t focus = focused(f), at = spec_.selected();
-        if (focus >= nodes_.size() || said_ == f.serial) return;
+        if (focus >= nodes_.size() || !press_.empty() || said_ == f.serial) return;
         if (!spec_.keys.value_or(true)) {
             prUiSetFocus(f.ui, kPrLayoutNodeNone);
         } else if (at < nodes_.size() && at != focus) {
+            // Prax takes a focus asked for at the end of its next round: run that round now, or the next key would still
+            // be routed from the tab before, and the next press's own focus replaced.
             prUiSetFocus(f.ui, nodes_[at]);
+            f.again();
         }
     }
 
