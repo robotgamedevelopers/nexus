@@ -40,7 +40,7 @@ while [ -n "$rest" ]; do
     [ "$word" != "$rest" ] || refuse "a word is not closed"
     rest=${rest#"$word$q"}
     case $word in
-        "" | *[!A-Za-z0-9_.:,=/+-]*) refuse "a word holds more than letters, digits and _ . : , = / + -" ;;
+        "" | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:,=/+-]*) refuse "a word holds more than letters, digits and _ . : , = / + -" ;;
     esac
     words="$words $word"
     case $rest in
@@ -56,7 +56,7 @@ done
 # argument: `--dir` would start a server, as this login, on a directory another user wrote (audit r2, supply).
 number() {
     case $1 in
-        "" | *[!0-9]*) return 1 ;;
+        "" | *[!0123456789]*) return 1 ;;
     esac
 }
 set -- $words
