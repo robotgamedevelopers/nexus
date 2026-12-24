@@ -250,6 +250,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_runtime
         nexus_app_broker
         nexus_app_board_host
+        nexus_app_ssh_job_sweep
         nexus_app_store
         nexus_app_vault
         nexus_app_wall
