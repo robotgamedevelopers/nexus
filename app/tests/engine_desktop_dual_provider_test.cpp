@@ -72,6 +72,7 @@ void configure(const fs::path& state, const fs::path& repo, const std::string& p
            << std::quoted(install_fixture(dir, repo, python, claude).string())
            << R"(,"codex":)" << std::quoted(install_fixture(dir, repo, python, codex).string()) << "}}";
     test::write_fixture(dir / "driver-launch.json", launch.str());
+    nexus::app::test::store_claude_fixture_tokens(dir);
 }
 
 const drivers::SessionSnapshot& driver_session(engine::UnifiedServerEngine& server, std::uint64_t id) {

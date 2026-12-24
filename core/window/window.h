@@ -11,6 +11,7 @@
 #include "interface/interface.h"
 #include "platform/platform.h"
 #include "supervisor/supervisor.h"
+#include "window/overlay.h"
 
 namespace nexus::core::window {
 
@@ -45,6 +46,8 @@ struct WindowOptions {
     std::string title = "nexus";
     // An interactive macOS overlay can start hidden and register Command-backtick.
     bool global_overlay_hotkey = false;
+    // The hotkey overlay's timings and what hides it.
+    OverlaySettings overlay_settings{};
 };
 
 struct WindowEvent {
@@ -79,6 +82,8 @@ struct SurfaceDesc {
     std::uint32_t stride = 0;
     PixelFormat format = PixelFormat::rgba8;
     TextCaret text_caret{};
+    // The presenter's tick this frame answers (FrameTick::frame_number); 0 when its owner numbers frames on its own.
+    std::uint64_t answers_tick = 0;
 };
 
 struct PresenterSnapshot {
@@ -128,6 +133,8 @@ public: explicit Presenter(TraceObserver* observer = nullptr);
     bool has_native_display() const noexcept;
     // Set by a regular native window's user close action. The owner controls teardown.
     bool native_close_requested() const noexcept;
+    // False while an overlay is hidden: its owner is asked for no frame, and for one at once when a show begins.
+    bool wants_frames() const noexcept;
     const WindowGeometry& geometry() const noexcept { return geom_; }
     PresenterSnapshot snapshot() const noexcept;
 

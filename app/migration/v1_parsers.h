@@ -17,6 +17,11 @@ namespace nexus::app::migration {
 std::string sha256_hex_of(const void* data, std::size_t len);
 inline std::string sha256_hex_str(std::string_view s) { return sha256_hex_of(s.data(), s.size()); }
 
+// The newest reader byte these readers know for a v1 store record and snapshot (v1.0.80 store::kRecordReader,
+// kSnapshotReader): a record or snapshot that needs a newer reader is refused.
+inline constexpr std::uint8_t kV1RecReader = 3u;
+inline constexpr std::uint8_t kV1SnapReader = 4u;
+
 // ---- v1.0.38 Store binary codec (NXSN v1 snapshot + log records, formats 1..4, tags 0xA1..0xAE) ----
 
 std::vector<std::uint8_t> encode_v1_snapshot_payload(const V1StoreState& st);

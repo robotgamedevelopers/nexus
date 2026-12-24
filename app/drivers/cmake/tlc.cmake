@@ -75,6 +75,8 @@ endif()
 list(APPEND args ${MODULE})
 execute_process(COMMAND "${java}" ${args} WORKING_DIRECTORY "${WORK}"
                 RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE out)
+# TLC's states can be tens of gigabytes, and nothing reads them once it has ended, whatever it found.
+file(REMOVE_RECURSE "${WORK}/states")
 message("${out}")
 
 if(EXPECT STREQUAL "pass")
@@ -82,7 +84,7 @@ if(EXPECT STREQUAL "pass")
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected no error; TLC exited ${result}")
     endif()
 elseif(EXPECT STREQUAL "invariant")
-    if(NOT out MATCHES "Invariant ${PROPERTY} is violated")
+    if(NOT out MATCHES "(Invariant|Action property) ${PROPERTY} is violated")
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected invariant ${PROPERTY} violated; it was not")
     endif()
 elseif(EXPECT STREQUAL "deadlock")

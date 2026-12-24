@@ -102,7 +102,7 @@ public:
     // The rig: a refusal here is SETUP (exit 2), never a counted v1 check.
     bool add_ai(const std::string& name) {
         vault::PqIdentity id;
-        SETUP(eng_->vault().create_seat_identity(name, name, vault::Owner::glenn, id, true, false).ok(),
+        SETUP(eng_->vault().create_seat_identity(name, name, vault::Owner{"made-up-owner"}, id, true, false).ok(),
               "create seat identity " + name);
         SETUP(eng_->bus().add_ai(name).ok, "add_ai " + name);
         return true;

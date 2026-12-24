@@ -5,7 +5,8 @@
 //   v1_unchanged                every v1 file, directory and symbolic link (v1's `current` link and `house/`
 //                               directory included) has the same type, mode, size, mtime, bytes and target after
 //   v1_read_only                the same with the v1 tree made read-only first
-//   reads_only_what_it_needs    the importer reads the roster files and nothing else of v1
+//   reads_only_what_it_needs    the importer reads the files its kinds name (the roster, the session store, the
+//                               notes) and nothing else of v1
 //   nothing_outside_to          a recording file system sees no operation outside --to, and the rest of the test's
 //                               directory hashes the same before and after
 //   root_guard                  the guard refuses every path outside its root, before the wrapped file system sees it
@@ -14,6 +15,11 @@
 //   interrupted_at_every_write  a run cut off at each write in turn leaves --to either untouched (no marker yet) or
 //                               marked in progress; marked, the engine's gate refuses it and a re-run refuses
 //   bad_v1_writes_nothing       an unparsable roster, or one file without the other, refuses before --to exists
+//   pinned_store_against_swap   (row 5.3) --to swapped for a link before a kind writes its store: the store's lock,
+//                               gate and records stay in the directory the run opened
+//   root_listed_twice           (row 5.3) --to listed twice in one run reads whole both times (its descriptor's read
+//                               position is shared with the run's)
+//   hard_link_never_written_through  (row 5.3) a hard link planted as the store's log is refused, its target unchanged
 //   no_roster                   a v1 with no roster imports as complete with a count of 0
 //   overlap_by_identity         a --to inside v1, or holding it, under another spelling (a link; on macOS the
 //                               /System/Volumes/Data firmlink) is refused, compared by (device, inode)
@@ -27,8 +33,10 @@
 #include "../importer.h"
 #include "../v1_parsers.h"
 #include "importer_test_fs.h"
+#include "importer_v1_fixture.h"
 
 #include "../../store/fs.h"
+#include "../../store/store.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -105,21 +113,31 @@ const std::string kAis =
     "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"],\"admin\":true},"
     "{\"name\":\"birch\",\"accounts\":[\"acct-north\"],\"admin\":false}]}\n";
 
-// A made-up v1 server directory: the roster, and the shapes a real one has that the roster kind must step around:
-// the `current` symbolic link, the `house/` directory, a binary store file and the board's notes.
+const std::string kBuild = "b1d0c0ffee000000000000000000000000000000000000000000000000000001";
+const std::string kFormats = "format store-record 3 3\nformat store-snapshot 4 4\nformat config 2 2\n";
+const std::string kEdges = "nexus-house-edges 1\nkind=report\tid=e1\tai=alder\n";
+
+// A made-up v1 server directory: the roster, and the shapes a real one has: the `current` symbolic link through
+// builds/active and a pair to a placed build (v1.0.80 build_manifest.h), the `house/` directory, a session store with no
+// sessions in it (v1's binary snapshot, which the sessions kind reads, row 5.3) and the board's notes.
 void make_v1(const std::string& v1, bool roster = true) {
     fs::create_directories(v1);
     if (roster) {
         put(v1 + "/nexus-config/accounts.json", kAccounts);
         put(v1 + "/nexus-config/ais.json", kAis);
     }
-    put(v1 + "/builds/active/current/VERSION", "1.0.80\n");
+    put(v1 + "/builds/" + kBuild + "/formats", kFormats);
+    fs::create_directories(v1 + "/builds/pair-" + kBuild + "-none");
+    fs::create_symlink("../" + kBuild, v1 + "/builds/pair-" + kBuild + "-none/current");
+    fs::create_symlink("pair-" + kBuild + "-none", v1 + "/builds/active");
     fs::create_symlink("builds/active/current", v1 + "/current");
-    put(v1 + "/house/rough-edges", "edge 1\n");
-    std::string snap;
-    for (int i = 0; i < 4096; ++i) snap.push_back(static_cast<char>((i * 131) & 0xff));
-    put(v1 + "/store/snapshot", snap);
-    put(v1 + "/notes/notes", "nexus-notes 2\n");
+    put(v1 + "/house/edges", kEdges);
+    const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(V1StoreState{}));
+    put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+    // With the epoch v1 draws when it begins its notes file: v1's server id comes from it, the same on every import.
+    V1NotesState notes;
+    notes.epoch = nexus::app::migration::testing::kFixtureEpoch;
+    put(v1 + "/notes/notes", encode_v1_notes(notes));
 }
 
 // Every entry under `root` by lstat: path, type, mode, size, mtime, and the bytes' hash or the link's target.
@@ -174,6 +192,14 @@ void set_tree_read_only(const std::string& root, bool read_only) {
     }
 }
 
+// The tally of the kind named, or nullptr.
+const KindTally* kind_of(const ImportReport& rep, const std::string& name) {
+    for (const auto& [n, tally] : rep.kinds) {
+        if (n == name) return &tally;
+    }
+    return nullptr;
+}
+
 using Wrap = std::function<nexus::app::store::Fs*(nexus::app::store::Fs&)>;
 
 Status import(const std::string& from, const std::string& to, ImportReport& rep, Wrap wrap = {},
@@ -214,12 +240,12 @@ void roster_end_to_end() {
     check(!fs::exists(to + "/" + kImportMarkerName), "the marker is gone after a complete run");
     check(state_of(to) == ImportState::Complete, "the directory reads as complete");
     check(check_state_dir_openable(to).ok(), "the engine's gate opens a complete import");
-    check(rep.kinds.size() == 1 && rep.kinds[0].first == "roster" && rep.kinds[0].second.count == 2,
-          "the report names the roster with its two AIs");
+    const KindTally* roster = kind_of(rep, "roster");
+    check(roster != nullptr && roster->count == 2, "the report names the roster with its two AIs");
+    check(rep.kinds.size() == default_import_kinds().size(), "and every kind");
     const std::string summed = std::string("nexus-config/accounts.json\n") + std::to_string(kAccounts.size()) + "\n" +
                                kAccounts + "nexus-config/ais.json\n" + std::to_string(kAis.size()) + "\n" + kAis;
-    check(!rep.kinds.empty() && rep.kinds[0].second.sha256 == sha256_hex_str(summed),
-          "the roster's checksum is over what it wrote");
+    check(roster != nullptr && roster->sha256 == sha256_hex_str(summed), "the roster's checksum is over what it wrote");
     const std::string receipt = slurp(to + "/" + kImportReceiptName);
     check(receipt.rfind("nexus-import 1\n", 0) == 0, "the receipt has its header");
     check(receipt.find("kind\troster\t2\t" + sha256_hex_str(summed) + "\n") != std::string::npos,
@@ -230,8 +256,12 @@ void roster_end_to_end() {
     // Two imports of the same v1 data agree.
     ImportReport again;
     check(import(v1, t.path + "/v2-again", again).ok(), "a second import into a new directory succeeds");
-    check(!again.kinds.empty() && !rep.kinds.empty() && again.kinds[0].second.sha256 == rep.kinds[0].second.sha256,
-          "two imports of the same data have the same checksum");
+    check(again.kinds.size() == rep.kinds.size(), "two imports of the same data carry the same kinds");
+    for (std::size_t i = 0; i < again.kinds.size() && i < rep.kinds.size(); ++i) {
+        check(again.kinds[i].first == rep.kinds[i].first && again.kinds[i].second.sha256 == rep.kinds[i].second.sha256 &&
+                  again.kinds[i].second.count == rep.kinds[i].second.count,
+              "two imports of the same data have the same count and checksum for " + rep.kinds[i].first);
+    }
 }
 
 void v1_unchanged(bool read_only) {
@@ -256,8 +286,15 @@ void reads_only_what_it_needs() {
     check(import(v1, to, rep).ok(), "import for the read list succeeds");
     std::vector<std::string> read;
     for (const auto& r : rep.v1_reads) read.push_back(r.rel_path);
-    check(read == std::vector<std::string>{"nexus-config/accounts.json", "nexus-config/ais.json"},
-          "the importer read the roster files and nothing else");
+    // The build's formats (through `current`); the roster; the house; for the sessions kind (row 5.3) v1's session
+    // store, the notes (for the epoch v1's server id is made from) and the roster again; the store and the notes for the
+    // bus messages kind; the notes for the board and timers kinds (this v1's board has no files); and the house file once
+    // more, to carry it. Nothing else of v1: not any other build.
+    check(read == std::vector<std::string>{"builds/" + kBuild + "/formats", "nexus-config/accounts.json",
+                                           "nexus-config/ais.json", "house/edges", "store/snapshot", "notes/notes",
+                                           "nexus-config/accounts.json", "nexus-config/ais.json", "store/snapshot",
+                                           "notes/notes", "notes/notes", "notes/notes", "house/edges"},
+          "the importer read the files its kinds name and nothing else");
 }
 
 void nothing_outside_to() {
@@ -450,6 +487,38 @@ private:
     Mode mode_;
 };
 
+// Row 5.3: --to listed twice in one run (each kind that opens the store looks for it first) reads whole both times.
+class ListTwiceKind final : public ImportKind {
+public:
+    std::string_view name() const noexcept override { return "list_twice"; }
+    Status read(V1Source&) override { return Status::Ok(); }
+    Status write(V1Source&, ImportSink& v2) override {
+        for (int i = 0; i < 2; ++i) {
+            std::vector<std::string> names;
+            if (!v2.fs().list(v2.root(), names).is_ok()) return Status::IoError("list failed");
+            seen.push_back(names);
+        }
+        return Status::Ok();
+    }
+    KindTally tally() const override { return {}; }
+    std::vector<std::vector<std::string>> seen;
+};
+
+void root_listed_twice() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    make_v1(v1);
+    std::vector<std::unique_ptr<ImportKind>> kinds;
+    kinds.push_back(make_roster_kind());
+    kinds.push_back(std::make_unique<ListTwiceKind>());
+    auto* probe = static_cast<ListTwiceKind*>(kinds.back().get());
+    ImportReport rep;
+    check(import(v1, t.path + "/v2", rep, {}, &kinds).ok(), "the run with a kind that lists --to succeeds");
+    const std::vector<std::string> want{kImportMarkerName, "nexus-config"};
+    check(probe->seen.size() == 2 && probe->seen[0] == want && probe->seen[1] == want,
+          "--to lists the marker and the roster's directory, both times");
+}
+
 void overlap_by_identity() {
     TempDir t;
     const std::string v1 = t.path + "/v1";
@@ -496,6 +565,69 @@ void pinned_against_swap() {
     check(slurp(to + "-pinned/nexus-config/ais.json") == kAis, "the roster is in the directory the run opened");
     check(fs::exists(to + "-pinned/" + kImportReceiptName) && !fs::exists(to + "-pinned/" + kImportMarkerName),
           "the receipt is there and the marker gone");
+}
+
+// Row 5.3: a store written under --to (the sessions kind's) is locked through the directory the run opened. --to is
+// swapped for a link to elsewhere once pinned: the store's lock, its gate and every record land in the directory the
+// run opened, and nothing elsewhere (the lock once opened the store's directory again by name, through the link).
+void pinned_store_against_swap() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    nexus::app::migration::testing::make_v1_with_sessions(v1);
+    fs::create_directories(t.path + "/elsewhere");
+    ImportReport rep;
+    const Status st = import(v1, to, rep, [&](nexus::app::store::Fs& pinned) -> nexus::app::store::Fs* {
+        fs::rename(to, to + "-pinned");
+        fs::create_directory_symlink(t.path + "/elsewhere", to);
+        return &pinned;
+    });
+    check(st.ok(), "the run with a store finishes in the directory it opened: " + st.message);
+    check(fs::is_empty(t.path + "/elsewhere"), "no store, lock or gate was made through the link");
+    auto os = nexus::app::store::make_os_fs();
+    std::unique_ptr<nexus::app::store::Store> s2;
+    nexus::app::store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(nexus::app::store::Store::open(*os, to + "-pinned/store", opts, s2).is_ok() && s2 &&
+              s2->list("driver_session").size() == 3,
+          "the sessions are in the store of the directory the run opened");
+}
+
+// Row 5.3: a file the store opens again without O_EXCL (its log) is never written through a hard link planted under
+// --to: the run refuses it, and the file outside --to the link names is unchanged.
+class PlantLinkFs final : public nexus::app::migration::testing::ShimFs {
+public:
+    PlantLinkFs(nexus::app::store::Fs& inner, std::string outside) : ShimFs(inner), outside_(std::move(outside)) {}
+    bool planted = false;
+
+protected:
+    nexus::app::store::Status before(const char* op, const std::string& path, bool) override {
+        const std::string tail = "/store/log";
+        if (!planted && std::string(op) == "open_append" && path.size() > tail.size() &&
+            path.compare(path.size() - tail.size(), tail.size(), tail) == 0) {
+            planted = true;
+            ::unlink(path.c_str());
+            if (::link(outside_.c_str(), path.c_str()) != 0) planted = false;
+        }
+        return nexus::app::store::Status::ok();
+    }
+
+private:
+    std::string outside_;
+};
+
+void hard_link_never_written_through() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2", outside = t.path + "/outside-log";
+    nexus::app::migration::testing::make_v1_with_sessions(v1);
+    put(outside, "not the store's\n");
+    std::optional<PlantLinkFs> plant;
+    ImportReport rep;
+    const Status st = import(v1, to, rep, keep(plant, outside));
+    check(plant && plant->planted, "a hard link to a file outside --to was planted as the store's log");
+    check(!st.ok() && st.message.find("names") != std::string::npos,
+          "the run refuses to write through it: " + st.message);
+    check(slurp(outside) == "not the store's\n", "the file outside --to is unchanged");
+    check(fs::exists(to + "/" + kImportMarkerName), "the run is left marked in progress");
 }
 
 void existing_below_root_refused() {
@@ -702,7 +834,7 @@ void no_roster() {
     ImportReport rep;
     const Status st = import(v1, to, rep);
     check(st.ok(), "a v1 with no roster imports: " + st.message);
-    check(!rep.kinds.empty() && rep.kinds[0].second.count == 0, "its roster count is 0");
+    check(kind_of(rep, "roster") != nullptr && kind_of(rep, "roster")->count == 0, "its roster count is 0");
     check(!fs::exists(to + "/nexus-config"), "no roster is written");
     check(state_of(to) == ImportState::Complete, "it is complete");
 }
@@ -722,6 +854,9 @@ int main() {
     no_roster();
     overlap_by_identity();
     pinned_against_swap();
+    pinned_store_against_swap();
+    root_listed_twice();
+    hard_link_never_written_through();
     existing_below_root_refused();
     marker_race();
     device_leaf_not_opened();
