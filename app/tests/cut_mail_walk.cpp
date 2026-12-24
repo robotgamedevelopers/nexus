@@ -176,7 +176,11 @@ int main(int argc, char** argv) {
                         }() ? "given" : "done";
                         break;
                     }
-                    default: stage = "other"; break;
+                    case bus::MessageStage::TakenPending:
+                    case bus::MessageStage::WakeFailed:
+                    case bus::MessageStage::Unknown:
+                    case bus::MessageStage::Returned:
+                    case bus::MessageStage::Refused: stage = "other"; break;  // no step of the model leaves one
                 }
             }
             std::size_t n = 0;
