@@ -170,11 +170,23 @@ void test_ais_stand_as_the_server_lists_them(const char* repo_root) {
     config.local_roster_window = true;
     engine::UnifiedServerEngine server(config);
     if (const auto o = server.open(); !o.ok()) throw std::runtime_error("open: " + o.what);
-    Desktop desktop(server, config);
-    std::string order;
-    for (const auto& tab : desktop.shell().tab_strip().tabs()) order += tab.title + " ";
-    require(order == "zed alpha mid ", ("as ais.json has them: " + order).c_str());
-    require(desktop.shell().tab_strip().active_tab()->title == "zed", "and the first shows");
+    const auto order = [](Desktop& window) {
+        std::string out;
+        for (const auto& tab : window.shell().tab_strip().tabs()) out += tab.title + " ";
+        return out;
+    };
+    std::vector<std::uint8_t> handed;
+    {
+        Desktop desktop(server, config);
+        require(order(desktop) == "zed alpha mid ", ("as ais.json has them: " + order(desktop)).c_str());
+        require(desktop.shell().tab_strip().active_tab()->title == "zed", "and the first shows");
+        // As an older window had them, in the order of their names, replaced live by this one.
+        require(desktop.shell().tab_strip().move_tab(desktop.tab("zed").tab_id, 2).is_ok() && order(desktop) == "alpha mid zed ",
+                "by name");
+        require(desktop.window().save_handover(handed).ok(), "handed over");
+    }
+    Desktop next(server, config, &handed);
+    require(order(next) == "zed alpha mid ", ("put in the server's order: " + order(next)).c_str());
 }
 
 }  // namespace
