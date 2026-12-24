@@ -735,7 +735,8 @@ def _rules_state(state):
         "ui": {
             # The draft's words are not in the state: whether there are any is.
             "draft": "" if state.get("prompt", {}).get("empty", True) else "-",
-            "find_open": state.get("find", {}).get("open", False),
+            # Under the Disconnected card the bar is out of reach: Escape there hides the window.
+            "find_open": state.get("find", {}).get("open", False) and not state.get("link", {}).get("holds"),
         },
     }
 
@@ -985,6 +986,9 @@ def test_event():
     ]:
         if event(dict(state, **open), escape, layer) != []:
             fail("Escape is " + what + "'s, and hides nothing")
+    lost = dict(state, find = {"open": True}, link = {"ready": False, "holds": True})
+    if event(lost, escape, layer) != [{"do": "hide_window"}]:
+        fail("under the Disconnected card Escape hides the window, and closes no find bar")
     if "Escape" not in key_chords(layer, "linux")["window"]:
         fail("the engine asks about Escape")
     if event(state, {"kind": "key", "chord": "Command+H", "repeat": False}, dict(layer, hide_mode_keys = [])) != [{"do": "none"}]:

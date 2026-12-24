@@ -222,8 +222,8 @@ def event(state, event, layer = {}):
         return [{"do": "quote", "clip": event["clip"]}]
     if kind != "key" or not event["chord"] or not state.get("session", {}).get("id"):
         return []
-    if state.get("menu", {}).get("open") or state.get("modal", {}).get("open"):
-        return []
+    if state.get("menu", {}).get("open") or state.get("modal", {}).get("open") or state.get("link", {}).get("holds"):
+        return []   # something stands over the conversation (app/engine/key_order.h)
     config = client_config(layer)
     actions = _key_actions(state, event["chord"], config)
     if actions == None:
