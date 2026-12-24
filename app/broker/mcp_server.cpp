@@ -613,7 +613,23 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         const bool writes = action == "board post" || action == "board save" || action == "board take";
         const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, action, "", writes, tool_args});
         if (decision.allowed) {
-            result = handle_board(caller, action, tool_args, config_.directory, config_.board_host);
+            BoardFileJob job;
+            if (auto now = begin_board(caller, action, tool_args, config_.directory, config_.board_host, job)) {
+                result = std::move(*now);
+            } else {
+                if (reply && config_.board_file_job) {
+                    auto later = std::make_shared<Reply>(reply);
+                    auto answer = [this, caller, tool_name, request_id = *id, start_ms, later](const BrokerInfraResult& r) {
+                        if (!*later) return;
+                        auto fn = std::exchange(*later, Reply{});
+                        fn(make_tool_response(&request_id, tool_name, r, caller, start_ms));
+                    };
+                    if (config_.board_file_job(caller, job, std::move(answer))) return {};
+                }
+                const std::atomic<bool> never{false};
+                job.work(never);
+                result = job.finish();
+            }
         } else {
             result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", action,
                                        decision.domain, {}};

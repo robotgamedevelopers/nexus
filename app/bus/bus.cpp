@@ -2567,7 +2567,7 @@ std::size_t BusEngine::tick() {
     return fired_count;
 }
 
-BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req, const BoardCommit& commit) {
+BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
     BoardPostReceipt rc;
     BusFault active_fault = BusFault::None;
     RedactorFn active_redactor;
@@ -2592,11 +2592,6 @@ BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req, const BoardC
         }
     }
     const std::uint64_t now_ms = clock_.now_ms();
-    KeyedCommit board_commit;
-    if (commit) {
-        // rc holds the attempt being committed: post_board_note set its id just before this commit.
-        board_commit = [&](std::uint64_t version, const KeyedDelta& delta) { return commit(version, delta, rc.id); };
-    }
     std::lock_guard<std::mutex> lock(mu_);
     const Status mst = mutate_writable([&](BusState& st) {
         BoardPostRequest cleaned = req;
@@ -2609,7 +2604,7 @@ BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req, const BoardC
         }
         rc = post_board_note(st, cleaned, now_ms);
         return rc.status;
-    }, board_commit);
+    });
     if (!mst.ok && rc.status.ok) rc.status = mst;
     return rc;
 }

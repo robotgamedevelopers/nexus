@@ -68,6 +68,10 @@ struct AsyncMcpToolPlan {
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
     bool holds_descriptor = false;  // AsyncJobSpec::holds_descriptor: the work has a socket open while it runs
+    // The answer, made on the loop once the work is done, in place of the work's own.
+    std::function<broker::BrokerInfraResult()> finish;
+    // The answer when the work was refused, cancelled or cut short, in place of the coordinator's words.
+    std::function<broker::BrokerInfraResult(const std::string& why)> not_run;
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
@@ -203,10 +207,9 @@ struct ConfiguredRoster {
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
-class A2StoreBusBackend final : public bus::StoreBackend, public broker::BusStoreTransaction {
+class A2StoreBusBackend final : public bus::StoreBackend {
 public:
     explicit A2StoreBusBackend(store::Store& store) : store_(store) {}
-    [[nodiscard]] const store::Store& bus_store() const override { return store_; }
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
@@ -214,8 +217,6 @@ public:
     [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status load_keyed_message(const std::string& message_id, bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
-    [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-                                          const std::function<store::Status(store::Transaction&)>& stage) override;
 
 private:
     store::Store& store_;

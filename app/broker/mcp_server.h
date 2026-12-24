@@ -65,6 +65,9 @@ struct BrokerConfig {
     // Optional off-loop tool dispatcher. Returns true when accepted for deferred completion on the broker's owner
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
+    // Runs a board verb's file work off the loop, then its finish on it (board_tools.h). True: the answer comes later,
+    // once, as async_tool_call's does. Unset, or false: the verb copies its files before it answers.
+    std::function<bool(const CallerContext&, BoardFileJob, AsyncToolAnswer)> board_file_job;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;

@@ -92,6 +92,8 @@ add_library(nexus_app_broker STATIC
     broker/duty_tool.h
     broker/duty_tool.cpp
     broker/bus_duty_host.h
+    broker/board_files.h
+    broker/board_files.cpp
     broker/board_tools.h
     broker/board_tools.cpp
     broker/mcp_server.h
@@ -1246,6 +1248,24 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 20212 STEPS 180
                        FAULTY partial-shift)
 
+            # The files board notes carry (BoardFiles.tla): the model, its reversed witnesses, and its trace walks.
+            engine_tlc(app_engine_tlc_board_files BoardFiles BoardFiles.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_board_files_commit_first BoardFiles witnesses/WBoardFilesCommitFirst.cfg
+                       invariant PROPERTY OpenHasFiles NODEADLOCK)
+            engine_tlc(app_engine_tlc_board_files_drop_first BoardFiles witnesses/WBoardFilesDropFirst.cfg
+                       invariant PROPERTY TakenHasFiles NODEADLOCK)
+            engine_tlc(app_engine_tlc_board_files_erase_first BoardFiles witnesses/WBoardFilesEraseFirst.cfg
+                       invariant PROPERTY OpenHasFiles NODEADLOCK)
+            engine_tlc(app_engine_tlc_board_files_no_sweep BoardFiles witnesses/WBoardFilesNoSweep.cfg
+                       invariant PROPERTY NoOrphan NODEADLOCK)
+            foreach(seed 1 2 3 7)
+                engine_tlc(app_engine_tlc_board_files_trace_${seed} BoardFilesTrace BoardFilesTrace.cfg pass
+                           WALK app_engine_board_files_walk DATA BoardFilesTraceData SEED ${seed} STEPS 120)
+            endforeach()
+            engine_tlc(app_engine_tlc_board_files_trace_bad BoardFilesTrace BoardFilesTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_board_files_walk DATA BoardFilesTraceData SEED 1 STEPS 120 FAULTY disk)
+
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_login_seed_stuck LoginSeed witnesses/WLoginSeedStuck.cfg
                        invariant PROPERTY NeverStuck NODEADLOCK)
@@ -1486,6 +1506,21 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_token_test)
             set_tests_properties(app_engine_claude_token_test PROPERTIES LABELS unit TIMEOUT 60)
         endif()
+
+        # The trace walk of engine/models/BoardFiles.tla over the real board host; run here as a test too, so every
+        # pull request walks it.
+        add_executable(app_engine_board_files_walk tests/engine_board_files_walk.cpp)
+        target_link_libraries(app_engine_board_files_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_board_files_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_board_files_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_board_files_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_board_files_walk)
+        add_test(NAME app_engine_board_files_walk_test
+                 COMMAND app_engine_board_files_walk 7 300 BoardFilesTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_board_files_walk)
+        set_tests_properties(app_engine_board_files_walk_test PROPERTIES LABELS unit TIMEOUT 60)
 
         # The board's MCP verbs end to end: McpServer -> handle_board -> BusBoardHost -> BusEngine over the engine's
         # A2StoreBusBackend and a real A2 store on disk, callers bound as the server binds them.

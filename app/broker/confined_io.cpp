@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "core/crypto/pq_sign.h"
+
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -407,61 +409,91 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
     return true;
 }
 
-bool confined_read_bytes(const std::string& root, const std::string& rel, std::uint64_t max_bytes, std::string& out,
-                         bool& too_large, std::string& why) {
-    out.clear();
-    too_large = false;
-    std::vector<std::string> parts;
-    if (!split_rel(rel, parts)) {
-        why = "not a plain path";
-        return false;
-    }
-    Fd root_fd(open_root(root));
-    if (root_fd.fd < 0) {
-        why = "its directory cannot be opened";
-        return false;
-    }
-    Fd sfd(open_beneath(root_fd.fd, rel, parts, O_RDONLY | O_NONBLOCK, 0));
+namespace {
+
+// Removes the file this process made at rel (O_EXCL), by its name beneath the same directory.
+void unlink_made(int root_fd, const std::vector<std::string>& parts) {
+    std::string parent;
+    for (std::size_t i = 0; i + 1 < parts.size(); ++i) parent += (parent.empty() ? "" : "/") + parts[i];
+    const int pdir = parent.empty() ? root_fd
+                                    : open_beneath(root_fd, parent,
+                                                   std::vector<std::string>(parts.begin(), parts.end() - 1),
+                                                   O_RDONLY | O_DIRECTORY, 0);
+    if (pdir < 0) return;
+    (void)::unlinkat(pdir, parts.back().c_str(), 0);
+    if (pdir != root_fd) ::close(pdir);
+}
+
+}  // namespace
+
+bool confined_copy_new(const std::string& from_root, const std::string& from_rel, std::uint64_t max_bytes,
+                       const std::string& to_root, const std::string& to_rel, const std::string& want_sha256,
+                       const std::atomic<bool>& cancel, ConfinedCopy& out) {
+    out = ConfinedCopy{};
+    out.from_source = true;
+    std::vector<std::string> from, to;
+    if (!split_rel(from_rel, from)) return out.why = "not a plain path", false;
+    Fd from_root_fd(open_root(from_root));
+    if (from_root_fd.fd < 0) return out.why = "its directory cannot be opened", false;
+    Fd sfd(open_beneath(from_root_fd.fd, from_rel, from, O_RDONLY | O_NONBLOCK, 0));
     if (sfd.fd < 0) {
-        why = errno == ENOENT ? "no such file" :
-              (errno == ELOOP || errno == ENOTDIR || errno == EMLINK || errno == EXDEV) ? "goes through a symbolic link" :
-              "cannot be read";
+        out.why = errno == ENOENT ? "no such file" :
+                  (errno == ELOOP || errno == ENOTDIR || errno == EMLINK || errno == EXDEV) ?
+                      "goes through a symbolic link" : "cannot be read";
         return false;
     }
     struct stat st {};
-    if (::fstat(sfd.fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        why = "is not a regular file";
-        return false;
-    }
-    if (st.st_nlink != 1) {
-        why = "has other hard links";
-        return false;
-    }
+    if (::fstat(sfd.fd, &st) != 0 || !S_ISREG(st.st_mode)) return out.why = "is not a regular file", false;
+    if (st.st_nlink != 1) return out.why = "has other hard links", false;
     if (static_cast<std::uint64_t>(st.st_size) > max_bytes) {
-        too_large = true;
-        why = "is over the limit";
-        return false;
+        out.too_large = true;
+        out.size = static_cast<std::uint64_t>(st.st_size);
+        return out.why = "is over the limit", false;
     }
     const int fl = ::fcntl(sfd.fd, F_GETFL);
     if (fl >= 0) (void)::fcntl(sfd.fd, F_SETFL, fl & ~O_NONBLOCK);
-    char buf[16384];
+    out.from_source = false;
+    if (!split_rel(to_rel, to)) return out.why = "not a plain path", false;
+    Fd to_root_fd(open_root(to_root));
+    if (to_root_fd.fd < 0) return out.why = "the directory cannot be opened", false;
+    Fd dfd(open_beneath(to_root_fd.fd, to_rel, to, O_WRONLY | O_CREAT | O_EXCL, 0600));
+    if (dfd.fd < 0) {
+        out.exists = errno == EEXIST;
+        return out.why = out.exists ? "is already there" : "cannot be written", false;
+    }
+    const auto fail = [&](bool from_source, const char* why) {
+        unlink_made(to_root_fd.fd, to);
+        out.from_source = from_source;
+        out.why = why;
+        return false;
+    };
+    ::nexus::core::crypto::Sha256Stream sha;
+    std::vector<char> buf(64u * 1024u);
     for (;;) {
-        const ssize_t n = ::read(sfd.fd, buf, sizeof(buf));
+        if (cancel.load()) return fail(false, "was cancelled");
+        const ssize_t n = ::read(sfd.fd, buf.data(), buf.size());
         if (n == 0) break;
         if (n < 0) {
             if (errno == EINTR) continue;
-            why = "cannot be read";
-            out.clear();
-            return false;
+            return fail(true, "cannot be read");
         }
-        if (out.size() + static_cast<std::size_t>(n) > max_bytes) {
-            too_large = true;
-            why = "is over the limit";
-            out.clear();
-            return false;
+        if (out.size + static_cast<std::uint64_t>(n) > max_bytes) {  // it grew since it was opened
+            out.size += static_cast<std::uint64_t>(n);
+            out.too_large = true;
+            return fail(true, "is over the limit");
         }
-        out.append(buf, static_cast<std::size_t>(n));
+        for (ssize_t off = 0; off < n;) {
+            const ssize_t w = ::write(dfd.fd, buf.data() + off, static_cast<std::size_t>(n - off));
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) return fail(false, "could not be written in full");
+            off += w;
+        }
+        sha.update(std::string_view(buf.data(), static_cast<std::size_t>(n)));
+        out.size += static_cast<std::uint64_t>(n);
     }
+    out.sha256 = sha.finish_hex();
+    if (!want_sha256.empty() && out.sha256 != want_sha256) return fail(true, "does not hold the bytes it was given");
+    if (::fsync(dfd.fd) != 0) return fail(false, "could not be written in full");
     return true;
 }
 
@@ -513,17 +545,7 @@ bool confined_create_new(const std::string& root, const std::string& rel, const 
     }
     ok = ok && ::fsync(dfd.fd) == 0;
     if (!ok) {
-        // Made by this call (O_EXCL) and still open: removed by its name beneath the same directory.
-        std::string parent;
-        for (std::size_t i = 0; i + 1 < parts.size(); ++i) parent += (parent.empty() ? "" : "/") + parts[i];
-        const int pdir = parent.empty() ? root_fd.fd
-                                        : open_beneath(root_fd.fd, parent,
-                                                       std::vector<std::string>(parts.begin(), parts.end() - 1),
-                                                       O_RDONLY | O_DIRECTORY, 0);
-        if (pdir >= 0) {
-            (void)::unlinkat(pdir, parts.back().c_str(), 0);
-            if (pdir != root_fd.fd) ::close(pdir);
-        }
+        unlink_made(root_fd.fd, parts);  // made by this call (O_EXCL)
         why = "could not be written in full";
         return false;
     }
@@ -594,42 +616,63 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
     return true;
 }
 
-bool confined_read_bytes(const std::string& root, const std::string& rel, std::uint64_t max_bytes, std::string& out,
-                         bool& too_large, std::string& why) {
-    out.clear();
-    too_large = false;
-    std::vector<std::string> parts;
-    if (!split_rel(rel, parts)) {
-        why = "not a plain path";
-        return false;
+bool confined_copy_new(const std::string& from_root, const std::string& from_rel, std::uint64_t max_bytes,
+                       const std::string& to_root, const std::string& to_rel, const std::string& want_sha256,
+                       const std::atomic<bool>& cancel, ConfinedCopy& out) {
+    out = ConfinedCopy{};
+    out.from_source = true;
+    std::vector<std::string> from, to;
+    if (!split_rel(from_rel, from)) return out.why = "not a plain path", false;
+    std::vector<Handle> from_held, to_held;
+    Handle sh = win_open_beneath(from_root, from, GENERIC_READ, kFileOpen, from_held);
+    if (!sh.ok()) return out.why = "cannot be reached without a reparse point, or no such file", false;
+    if (!win_plain_single_file(sh.h)) return out.why = "is not a regular file with one link", false;
+    LARGE_INTEGER had{};
+    if (!GetFileSizeEx(sh.h, &had)) return out.why = "cannot be read", false;
+    if (static_cast<std::uint64_t>(had.QuadPart) > max_bytes) {
+        out.too_large = true;
+        out.size = static_cast<std::uint64_t>(had.QuadPart);
+        return out.why = "is over the limit", false;
     }
-    std::vector<Handle> held;
-    Handle sh = win_open_beneath(root, parts, GENERIC_READ, kFileOpen, held);
-    if (!sh.ok()) {
-        why = "cannot be reached without a reparse point, or no such file";
-        return false;
+    out.from_source = false;
+    if (!split_rel(to_rel, to)) return out.why = "not a plain path", false;
+    // FILE_CREATE: fails when anything is there, so nothing is ever written over.
+    Handle dh = win_open_beneath(to_root, to, GENERIC_WRITE | DELETE, kFileCreate, to_held);
+    if (!dh.ok()) {
+        out.exists = confined_exists(to_root, to_rel);
+        return out.why = out.exists ? "is already there" : "cannot be written", false;
     }
-    if (!win_plain_single_file(sh.h)) {
-        why = "is not a regular file with one link";
+    const auto fail = [&](bool from_source, const char* why) {
+        FILE_DISPOSITION_INFO del{TRUE};
+        (void)SetFileInformationByHandle(dh.h, FileDispositionInfo, &del, sizeof(del));
+        out.from_source = from_source;
+        out.why = why;
         return false;
-    }
-    char buf[16384];
+    };
+    ::nexus::core::crypto::Sha256Stream sha;
+    std::vector<char> buf(64u * 1024u);
     for (;;) {
+        if (cancel.load()) return fail(false, "was cancelled");
         DWORD n = 0;
-        if (!ReadFile(sh.h, buf, static_cast<DWORD>(sizeof(buf)), &n, nullptr)) {
-            why = "cannot be read";
-            out.clear();
-            return false;
-        }
+        if (!ReadFile(sh.h, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr)) return fail(true, "cannot be read");
         if (n == 0) break;
-        if (out.size() + n > max_bytes) {
-            too_large = true;
-            why = "is over the limit";
-            out.clear();
-            return false;
+        if (out.size + n > max_bytes) {
+            out.size += n;
+            out.too_large = true;
+            return fail(true, "is over the limit");
         }
-        out.append(buf, n);
+        for (DWORD off = 0; off < n;) {
+            DWORD w = 0;
+            if (!WriteFile(dh.h, buf.data() + off, n - off, &w, nullptr) || w == 0)
+                return fail(false, "could not be written in full");
+            off += w;
+        }
+        sha.update(std::string_view(buf.data(), n));
+        out.size += n;
     }
+    out.sha256 = sha.finish_hex();
+    if (!want_sha256.empty() && out.sha256 != want_sha256) return fail(true, "does not hold the bytes it was given");
+    if (!FlushFileBuffers(dh.h)) return fail(false, "could not be written in full");
     return true;
 }
 

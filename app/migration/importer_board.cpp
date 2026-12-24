@@ -1,6 +1,7 @@
 // The board kind (row 5.3): v1's board notes into the bus's own records (bus.board, one per note, written with the
 // bus's codec), and the files attached to them into the records the board reads them from (bus.board_attachment,
-// "<note id>/<name>", app/broker/board_bus_host.h), so that board list, read, save and take work on them in v2.
+// "<note id>/<name>", app/broker/board_bus_host.h), so that board list, read, save and take work on them in v2: the
+// server moves them out of the store, beside it, at its first start (BusBoardHost::open_files).
 //
 // Where v1 keeps them (v1.0.80 src/sync/notes.h, src/server/note_store.cpp): the notes file notes/notes holds each
 // note (id nb-<epoch>-<n>, its author, to whom, when posted, its text, who took it and when, and its files' names and
