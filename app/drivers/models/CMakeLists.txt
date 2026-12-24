@@ -145,3 +145,33 @@ foreach(fault untied forgot crossed twice unseen)
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_muse_spawns_walk DATA MuseSpawnsTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+
+# Keeping each vendor CLI up to date (app/drivers/vendor_update.h), v1.0.80's HarnessUpdate.tla extended with the first
+# look, an install that leaves no version, and a stop in the middle of a step.
+foreach(cfg VendorUpdate VendorUpdateCeiling VendorUpdateLatest VendorUpdatePinned)
+    string(TOLOWER ${cfg} lower)
+    app_drivers_tlc(app_drivers_tlc_${lower} VendorUpdate ${cfg}.cfg pass)
+endforeach()
+# Reversed witnesses: each planted fault must be refused by the invariant it breaks.
+foreach(pair Busy:NeverCut Keep:NoBreakerKept NoBack:AlwaysAVersion Retry:BrokenOnce RetryLatest:BrokenOnce
+             Rate:NotEarly NoPin:TurnsOnGood CrashPin:TurnsOnGood Ceiling:UnderCeiling)
+    string(REPLACE ":" ";" parts ${pair})
+    list(GET parts 0 fault)
+    list(GET parts 1 invariant)
+    string(TOLOWER ${fault} lower)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_witness_${lower} VendorUpdate witnesses/WVendorUpdate${fault}.cfg
+                    invariant PROPERTY ${invariant})
+endforeach()
+# Seeds 37 and 52: Claude's two links on macOS (seed 1 mod 3, the walk's bundle shape) with a stop mid-step (2 mod 5).
+foreach(seed 1 2 3 4 5 6 7 8 37 52)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_trace_${seed} VendorUpdateTrace VendorUpdateTrace.cfg pass
+                    WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Faulty C++ walks: the un-faulted model must reject each (a step it cannot take to the code's state).
+foreach(fault busy keep nopin rate crashpin)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_${fault} VendorUpdateTrace VendorUpdateTrace.cfg deadlock
+                    WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()
+# noback leaves the program answering nothing, after which few steps can happen: a shorter walk.
+app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_noback VendorUpdateTrace VendorUpdateTrace.cfg deadlock
+                WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 1 STEPS 40 FAULTY noback)
