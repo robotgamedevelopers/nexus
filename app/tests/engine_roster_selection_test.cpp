@@ -1,5 +1,6 @@
 #include "app/engine/roster_selection.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/tab_order.h"
 #include "tests/check.h"
 
 #include <cstdio>
@@ -126,6 +127,56 @@ void recover_missing_selection() {
     CHECK(shell.tab_strip().active_tab_id() == 1);
 }
 
+// The order a person leaves the AI tabs in, across a restart: kept in v1.0.80's own file, applied to the roster in
+// whatever order the server lists it, and not lost by an AI that is away for a while.
+void keep_order() {
+    constexpr char order[] = "tab-order-test.txt";
+    (void)std::remove(order);
+    const auto names = [](const aw::TabStrip& strip) {
+        std::string out;
+        for (const auto& t : strip.tabs()) out += t.title + " ";
+        return out;
+    };
+    std::vector<aw::TabState> roster{tab(12, 11, "ada"), tab(22, 21, "bo"), tab(32, 31, "cy")};
+    {
+        aw::TabStrip strip;
+        ae::TabOrder kept(order);
+        CHECK(kept.load().ok());
+        kept.arrange(roster);
+        CHECK(strip.add_tab(tab(1, 0, "Dashboard")).is_ok());
+        CHECK(strip.reconcile_roster_tabs(roster).is_ok());
+        CHECK(kept.save(strip).ok());
+        std::string text;
+        CHECK(cp::read_file(order, 4096, text).code == cp::Code::not_found);   // nothing moved, nothing to keep
+        CHECK(strip.move_tab(32, 1).is_ok());
+        CHECK(kept.save(strip).ok());
+        CHECK(cp::read_file(order, 4096, text).ok());
+        CHECK(text == "nexus tab order 1\ncy\nada\nbo\n");
+    }
+    aw::TabStrip strip;
+    ae::TabOrder kept(order);
+    CHECK(kept.load().ok());
+    std::vector<aw::TabState> without{tab(52, 51, "dee"), tab(22, 21, "bo"), tab(12, 11, "ada")};
+    kept.arrange(without);
+    CHECK(strip.reconcile_roster_tabs(without).is_ok());
+    CHECK(names(strip) == "ada bo dee ");
+    CHECK(kept.save(strip).ok());
+    ae::TabOrder again(order);   // cy is away: its place is still kept
+    CHECK(again.load().ok());
+    std::vector<aw::TabState> back{tab(12, 11, "ada"), tab(32, 31, "cy")};
+    again.arrange(back);
+    CHECK(back.front().title == "cy");
+    for (const char* bad : {"nexus tab order 2\nada\n", "nexus tab order 1\nada", "nexus tab order 1\n\n", "ada\n"}) {
+        CHECK(cp::durable_replace(order, bad, std::string_view(bad).size()).ok());
+        ae::TabOrder damaged(order);
+        CHECK(!damaged.load().ok());
+        std::vector<aw::TabState> as_listed = roster;
+        damaged.arrange(as_listed);
+        CHECK(as_listed.front().title == "ada");
+    }
+    CHECK(std::remove(order) == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -138,6 +189,7 @@ int main() {
     restore_selection();
     restore_selection_with_pending_prompt();
     recover_missing_selection();
+    keep_order();
 
     CHECK(cp::durable_replace(path, "truncated", 9).ok());
     ae::RosterSelection damaged(path);

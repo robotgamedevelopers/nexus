@@ -34,6 +34,7 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `panel`, `row`, `column`, `scroll`, `layer` | boxes; the root is a `panel`, and a `layer` lies over the whole window | `elements/box.h` |
 | `label` | a line or a paragraph of text | `elements/label.h` |
 | `button`, `image`, `spacer` | the small generic nodes | `elements/controls.h` |
+| `tab_row` | the header's row: the strips in one place that scrolls, and the clock at its end | `elements/tab_row.h` |
 | `tab_strip` | a strip of tabs | `elements/tab_strip.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
@@ -51,7 +52,7 @@ The engine names one module, `scripts/views/window.star`, and calls it only when
   (`{"kind": "key", "chord", "repeat"}`).
 
 `state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
-`tabs`, `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+`clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
 there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
 window's sync.
 
@@ -75,6 +76,9 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | What a click, a drag or a key does | the part's `event` (`scripts/views/window_tabs.star` for the strip), and `window.star` (`event`) | the next input |
 | Where Left and Right go at the strip's ends (round to the other end, or stay) | `scripts/views/window_tabs.star` (`event`), and the layer's `tab_navigation_wrap` | the next key |
 | The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`header`, `tab_title`) | editing the file |
+| The clock: its form, its words, its size and place, or none | the layer's `clock` (`format`, `weekdays`, `months`, `am`, `pm`, `visible`), `ui_style.clock_*`, `ui_colors.clock_ink`; how it is filled in is `clock_text` in `scripts/views/window_rules.star` | the next frame |
+| The order of the groups of tabs (dashboards, AIs, terminals), and which kinds stand together | the layer's `tab_groups`; `in_groups` in `scripts/views/window_tabs.star` | the next frame |
+| The header beside a Mac's camera housing | `_notch_lanes` in `scripts/views/window_tabs.star`; `ui_flags.notch_aware`, `ui_style.notch_margin`, `ui_style.notch_min_lane_width` | the next frame |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | as above |
@@ -126,7 +130,10 @@ hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp
   `tab_navigation_wrap` is false; any other key, or a press outside the header, takes the keyboard from the strip;
 - the selected pill: fill, radius, no rule, its pulse and its flash (SDR);
 - reserved widths, so the tabs do not move when the selection does;
-- reorderable when `reorder_tabs` is on: a drag moves the tab in the window's order;
+- reorderable when `reorder_tabs` is on: a drag moves the tab in the window's order, which is kept across launches
+  (`tab-order.txt` in the window's home, v1's own file);
+- a strip for each group of tabs; more tabs than fit scroll sideways, the selected one kept in sight;
+- the clock at the row's end, which gives a wide selected tab its room in a narrow window;
 - no dot for work or unread messages, as v1's strip has none (work shows in the knight rider bar);
 - a click on the selected tab opens its session menu, as the hand-drawn strip's does;
 - a drag stays within its group (dashboards, AIs, terminals): a move out of it is refused, and Escape cancels a drag;
@@ -142,6 +149,6 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - the overlay's faded `bg0` (`overlay_opacity`);
 - the prompt's selection colour (`textSelection` keeps the palette's);
 - the selected pill's HDR lift (only SDR);
-- the account control under the selected tab;
-- tab groups and their strips;
-- the keyboard's tab selection look (the focus ring);
+- the camera housing's place, which the Mac window does not measure yet, and the name of the account for the control
+  under the selected tab (`centered_account_menu` false), which the state does not carry yet: the header draws both;
+- moving a tab into another group (`tab_groups` `accepts_from`);

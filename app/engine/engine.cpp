@@ -6,6 +6,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/tab_order.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
@@ -4894,6 +4895,11 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     { auto _s = shell_.select_tab(1, 0.0); (void)_s; }
 
     if (!cfg_.roster_selection_path.empty()) {
+        const auto home = std::filesystem::path(cfg_.roster_selection_path).parent_path();
+        tab_order_ = std::make_unique<TabOrder>((home / "tab-order.txt").string());
+        if (const auto status = tab_order_->load(); !status.ok()) {
+            std::fprintf(stderr, "nexus window: the order of the tabs: %s\n", status.what.c_str());
+        }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
             std::fprintf(stderr, "nexus window: roster selection: %s\n", status.what.c_str());
@@ -5093,6 +5099,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         tab.group = window::TabGroup::Ai;
         tabs.push_back(std::move(tab));
     }
+    if (tab_order_) tab_order_->arrange(tabs);
     const auto status = shell_.tab_strip().reconcile_roster_tabs(tabs);
     if (!status.is_ok()) {
         std::fprintf(stderr, "nexus window: cannot reconcile roster tabs: %s\n", status.message().c_str());
@@ -5125,6 +5132,11 @@ void UnifiedWindowEngine::checkpoint_roster_selection() {
         std::fprintf(stderr, "nexus window: could not save roster selection: %s\n", status.what.c_str());
     }
     reported_roster_selection_write_error_ = !status.ok();
+    const auto ordered = tab_order_->save(shell_.tab_strip());
+    if (!ordered.ok() && !reported_tab_order_write_error_) {
+        std::fprintf(stderr, "nexus window: could not save the order of the tabs: %s\n", ordered.what.c_str());
+    }
+    reported_tab_order_write_error_ = !ordered.ok();
 }
 
 Status UnifiedWindowEngine::render_surface_rgba(

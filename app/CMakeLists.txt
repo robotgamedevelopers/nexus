@@ -212,6 +212,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/line_buffer.h
         engine/composer_checkpoint.h
         engine/roster_selection.h
+        engine/tab_order.h
         engine/roster_settings.h
         engine/roster_settings.cpp
         engine/session_facts.h
