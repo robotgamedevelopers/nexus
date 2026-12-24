@@ -127,7 +127,7 @@ void recover_missing_selection() {
     CHECK(shell.tab_strip().active_tab_id() == 1);
 }
 
-// The order a person leaves the AI tabs in, across a restart: kept in v1.0.80's own file, applied to the roster in
+// The order a person leaves the AI tabs in, across a restart: kept in the form of v1.0.80's file, applied to the roster in
 // whatever order the server lists it, and not lost by an AI that is away for a while.
 void keep_order() {
     constexpr char order[] = "tab-order-test.txt";
@@ -168,7 +168,7 @@ void keep_order() {
     std::vector<aw::TabState> back{tab(12, 11, "ada"), tab(32, 31, "cy")};
     again.arrange(back);
     CHECK(back.front().title == "cy");
-    for (const char* bad : {"nexus tab order 2\nada\n", "nexus tab order 1", "ada\n", ""}) {
+    for (const char* bad : {"nexus tab order 2\nada\n", "nexus tab order 12\nada\n", "ada\n", ""}) {
         CHECK(cp::durable_replace(order, bad, std::string_view(bad).size()).ok());
         ae::TabOrder damaged(order);
         CHECK(!damaged.load().ok());
