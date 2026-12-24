@@ -50,7 +50,8 @@ std::string fresh_session_summary(std::string_view ai_name, const std::vector<It
     for (; it != transcript.rend() && left != 0; ++it) {
         std::string part = it->kind == Item::Kind::AiText ? "You: "
                            : it->kind == Item::Kind::Notice ? "nexus: "
-                           : it->peer                       ? "Message bus: "
+                           : it->kind == Item::Kind::Tool   ? "Tool activity: "
+                           : it->peer || it->kind == Item::Kind::Bus ? "Message bus: "
                                                             : "The person: ";
         if (left <= part.size() + 1) break;
         part += tail_of(summary_lines(it->text), left - part.size() - 1) + "\n";

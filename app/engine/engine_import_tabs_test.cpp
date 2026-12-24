@@ -128,7 +128,7 @@ int main() {
                 last[h.key] = std::max(last[h.key], h.tx_seq);
             }
             std::set<std::uint64_t> commits;
-            for (const Tab& t : kTabs) commits.insert(last[std::to_string(t.id)]);
+            for (const mig::testing::LiveRow& t : tabs) commits.insert(last[std::to_string(t.id)]);
             check(commits.size() == 1, at + "the tabs' settings are stored in one commit, not " + std::to_string(commits.size()));
         }
         std::size_t started = 0;

@@ -45,7 +45,8 @@ Item item(Item::Kind kind, std::string text, bool peer = false) {
 
 std::vector<Item> said() {
     return {item(Item::Kind::UserPrompt, "Plan the garden.\nBeans first."), item(Item::Kind::AiText, "Beans by the wall."),
-            item(Item::Kind::Notice, "Read garden.txt"), item(Item::Kind::UserPrompt, "Paint the fence?", true),
+            item(Item::Kind::Notice, "Switched accounts."), item(Item::Kind::Tool, "Read garden.txt"),
+            item(Item::Kind::UserPrompt, "Paint the fence?", true), item(Item::Kind::Bus, "nexus/birch\nThe gate"),
             item(Item::Kind::AiText, "Tomorrow.\r\nIf dry.")};
 }
 
@@ -53,8 +54,10 @@ constexpr const char* kSaid =
     "[nexus: this conversation with ada continues in a fresh harness session. Its newest entries so far, oldest first:]\n"
     "The person: Plan the garden.\n  Beans first.\n"
     "You: Beans by the wall.\n"
-    "nexus: Read garden.txt\n"
+    "nexus: Switched accounts.\n"
+    "Tool activity: Read garden.txt\n"
     "Message bus: Paint the fence?\n"
+    "Message bus: nexus/birch\n  The gate\n"
     "You: Tomorrow.\n  If dry.\n";
 
 void words() {
