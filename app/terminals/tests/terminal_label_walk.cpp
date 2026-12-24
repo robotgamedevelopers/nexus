@@ -139,6 +139,6 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < trace.size(); ++i)
         out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n====\n";
-    std::printf("app_terminal_label_walk: %zu records, %d sessions ended, %d observations in a tail\n", trace.size(), sessions, tails);
+    std::printf("app_terminal_label_walk: records %zu, %d sessions ended, %d observations in a tail\n", trace.size(), sessions, tails);
     return 0;
 }
