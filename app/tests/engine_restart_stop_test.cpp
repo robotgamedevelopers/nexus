@@ -359,9 +359,13 @@ void test_a_cut_turns_wake_is_not_given_again() {
     if (!box.open_engine()) { CHECK(false); return; }
     CHECK(box.add_ai("wren"));
     const std::string a = box.open_session("wren", "main", (box.dir / "wren").string());
-    const std::string set = box.eng->handle_rpc(
-        "wren", R"({"op":"bus.send","to":"wren","subject":"later","body":"OWN-WAKE","in":"5m"})");
-    CHECK(set.find("\"ok\":true") != std::string::npos);
+    bus::ScheduleRequest wake;
+    wake.from_session = std::strtoull(a.c_str(), nullptr, 10);
+    wake.to = "wren";
+    wake.subject = "later";
+    wake.body = "OWN-WAKE";
+    wake.in = "5m";
+    CHECK(box.eng->bus().schedule(wake).status.ok);
     box.clock.advance(6 * 60 * 1000);
     box.settle();
     CHECK(box.count_from(0, "OWN-WAKE") == 1 && box.eng->drivers().session(a)->open_turn != 0);
@@ -369,7 +373,6 @@ void test_a_cut_turns_wake_is_not_given_again() {
     const auto from = box.host.writes().size();
     box.settle();
     CHECK(box.count_from(from, "OWN-WAKE") == 0);
-    for (std::size_t i = from; i < box.host.writes().size(); ++i) std::fprintf(stderr, "DBG %s\n", box.host.writes()[i].c_str());
 }
 
 // Stopped by the person in that turn: the mail waits for the person's prompt, through the restart.

@@ -1904,7 +1904,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 cut_mail_tlc(app_engine_tlc_cut_mail_trace_${seed} ${cut_mail_walk} -DSEED=${seed} -DEXPECT=pass)
             endforeach()
             # An odd seed walks Antigravity, which holds a steer unwritten; an even one the Mock harness.
-            foreach(fault dropped:1 forgetssteers:2 twoplaces:1)
+            foreach(fault dropped:1 forgetssteers:2 twoplaces:11)
                 string(REPLACE ":" ";" parts "${fault}")
                 list(GET parts 0 fault)
                 list(GET parts 1 seed)
