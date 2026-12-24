@@ -4,7 +4,8 @@
 \* the worker first and the slot last, so a slot is only ever held by a job that runs: an AI whose workers are all busy
 \* with long calls keeps none from the others, however many more it asks for.
 \*
-\* Which waiting job a free slot goes to is DescriptorSlots.tla's; here it may be any, and a slot may be kept free.
+\* Which waiting job a free slot goes to is DescriptorSlots.tla's; here it may be any. The last free slot may be kept from
+\* an AI that has one already.
 \*
 \* Fault (reversed witnesses, each refused):
 \*   "slot_first"   a job takes its slot before it has a worker (the code before this model)
@@ -45,11 +46,17 @@ Settle(A, N, S, W, L) ==
             IN Settle(A, N, [S EXCEPT ![j] = IF direct THEN "running" ELSE "waiting"], [W EXCEPT ![j] = TRUE], L)
        ELSE {[s |-> S, w |-> W, l |-> L]}
 
-\* Slots go to jobs that wait: G, any of them there is room for.
-Grants(S, L) == {G \in SUBSET {j \in Jobs : S[j] = "waiting"} : Cardinality(G) + Held(L) <= Slots}
+\* No slot is idle while a job waits for one, but the last, which an AI that has one already may not get.
+Idle(A, S, L) == \E j \in Jobs : /\ S[j] = "waiting"
+                                 /\ \/ Held(L) + 1 < Slots
+                                    \/ Held(L) < Slots /\ ~\E k \in Jobs : L[k] /\ A[k] = A[j]
+\* Slots go to jobs that wait: G, any of them there is room for, and enough of them.
+Grants(A, S, L) == {G \in SUBSET {j \in Jobs : S[j] = "waiting"} :
+    /\ Cardinality(G) + Held(L) <= Slots
+    /\ ~Idle(A, [j \in Jobs |-> IF j \in G THEN "running" ELSE S[j]], [j \in Jobs |-> L[j] \/ j \in G])}
 After(A, N, S, W, L) ==
     UNION {{[s |-> [j \in Jobs |-> IF j \in G THEN "running" ELSE x.s[j]], w |-> x.w,
-             l |-> [j \in Jobs |-> x.l[j] \/ j \in G]] : G \in Grants(x.s, x.l)} : x \in Settle(A, N, S, W, L)}
+             l |-> [j \in Jobs |-> x.l[j] \/ j \in G]] : G \in Grants(A, x.s, x.l)} : x \in Settle(A, N, S, W, L)}
 Becomes(x) == st' = x.s /\ worker' = x.w /\ slot' = x.l
 
 Submit(a, d) ==
@@ -80,5 +87,6 @@ WorkerBound == \A a \in Ais : Busy(worker, a, ai) <= Workers
 WorkersUsed == \A j \in Jobs : worker[j] <=> st[j] \in {"waiting", "running"}
 \* A job waits for a worker only while all of its own AI's are held.
 OwnWait == \A j \in Jobs : st[j] = "queued" => Busy(worker, ai[j], ai) = Workers
+NoIdleSlot == ~Idle(ai, st, slot)
 Running == \A j \in Jobs : st[j] = "running" => worker[j] /\ (needs[j] => slot[j])
 =============================================================================

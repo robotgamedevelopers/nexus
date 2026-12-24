@@ -28,7 +28,8 @@ namespace nexus::app::engine {
 // At most this many worker threads run one AI's jobs (a bound on threads, not a refusal). A job submitted while all of
 // its AI's workers are busy is queued behind that AI's others, in submission order, and starts when one of them frees:
 // the only limit in nexus is 1,024 children, and jobs are not children, so no job is refused for capacity (row 3.9).
-// No AI's job ever waits for another AI's worker: in v1 each AI's calls ran in its own driver.
+// No AI's job ever waits for another AI's worker: in v1 each AI's calls ran in its own driver. Only the descriptor slots
+// (AsyncJobSpec::holds_descriptor) are shared, and they go by turns.
 inline constexpr std::size_t kMaxAsyncWorkers = 1024;
 
 struct AsyncConnectionTag {
