@@ -102,6 +102,8 @@ def frame(state, layer = {}):
         return {"theme": {}, "view": {"kind": "refuse"}}
     if state["lock"]["locked"]:
         return {"theme": {}, "view": {"kind": "panel", "key": "locked"}}
+    if layer.get("no_help") and state["modal"]["open"] == "help":
+        fail("no help")
     title = state["tabs"]["tabs"][0]["title"]
     if title == "crash":
         fail("the view cannot draw this")
@@ -492,6 +494,24 @@ void cards() {
     check(!rig.paint() && !rig.key(13), "is the hand-drawn card's, and so is the next");
     (void)rig.shell.cancel_secret_dialog(false);   // answered there
     check(rig.paint() && has(rig.painter->shown, " | "), "and the window says why once the card is gone");
+
+    // The help sheet, which has no hand-drawn one, closes when its script fails, on a key or in drawing it: it does not
+    // come and go, and the key goes no further.
+    rig.compile();
+    check(rig.paint(), "mended");
+    rig.shell.set_help(true);
+    check(rig.paint() && rig.shell.help_open(), "help is open");
+    check(rig.key(0xFFC3u) && !rig.shell.help_open(), "a key its script fails on closes it");
+    for (int i = 0; i < 3; ++i) {
+        (void)rig.paint();
+        check(!rig.shell.help_open(), "and it stays closed");
+    }
+    rig.compile();
+    rig.layer = R"({"no_help":true})";
+    check(rig.paint(), "a layer its help cannot be drawn with");
+    rig.shell.set_help(true);
+    (void)rig.paint();
+    for (int i = 0; i < 3; ++i) check(rig.paint() && !rig.shell.help_open(), "closed, and the window goes on");
 }
 
 void actions() {

@@ -133,6 +133,7 @@ bool key_may_type(const core::interface::Input& input, KeyPlatform platform) {
     const std::string key = key_name(input, platform);
     if (key.size() > 1 && key != "Space") return false;   // Enter, Escape, F5: a name, not a character
     const auto command = platform == KeyPlatform::Mac ? mod::super : mod::alt;
+    if (platform == KeyPlatform::Windows) return true;   // with Alt too: an Alt code may be in hex, its digits A to F
     return key.empty() || (input.modifiers & (mod::super | mod::alt | mod::control)) != command;
 }
 
