@@ -18,6 +18,7 @@
 
 #include "sessions.h"
 #include "json.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -35,25 +36,15 @@ namespace {
 using namespace nexus::app::drivers;
 namespace st = nexus::app::store;
 
-int g_failed = 0;
-int g_passed = 0;
-
+// One counted check; its case is <group>/<name>.
 void report(bool ok, const std::string& group, const std::string& name, const std::string& detail = {}) {
-    if (ok) {
-        ++g_passed;
-        std::printf("PASS %s/%s\n", group.c_str(), name.c_str());
-    } else {
-        ++g_failed;
-        std::printf("FAIL %s/%s\n%s\n", group.c_str(), name.c_str(), detail.c_str());
-    }
+    v1p::Case kase(group + "/" + name);
+    if (CHECK_V1(ok, detail)) std::printf("PASS %s/%s\n", group.c_str(), name.c_str());
 }
 
 std::string read_file(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        std::fprintf(stderr, "cannot read fixture %s\n", path.c_str());
-        std::exit(2);
-    }
+    SETUP(static_cast<bool>(in), "cannot read fixture " + path);
     std::ostringstream ss;
     ss << in.rdbuf();
     return ss.str();
@@ -62,10 +53,8 @@ std::string read_file(const std::string& path) {
 JsonValue load_fixture(const char* file) {
     JsonValue doc;
     const std::string path = std::string(NEXUS_V1_PARITY_ROW17_DIR) + "/" + file;
-    if (!parse_json(read_file(path), doc, 16u << 20).is_ok() || !doc.is_object()) {
-        std::fprintf(stderr, "fixture %s is not a JSON object\n", path.c_str());
-        std::exit(2);
-    }
+    SETUP(parse_json(read_file(path), doc, 16u << 20).is_ok() && doc.is_object(),
+          "fixture " + path + " is not a JSON object");
     return doc;
 }
 
@@ -117,11 +106,9 @@ struct Rig {
             written.emplace_back(line);
             return {};
         });
-        if (!st::Store::open(fs, "row17-" + tag, st::OpenOptions{}, store).is_ok() ||
-            !DriverSessionManager::open(*store, *host, "row17-guid", "/srv/row17", mgr, {}, now).is_ok()) {
-            std::fprintf(stderr, "cannot open the coordinator for %s\n", tag.c_str());
-            std::exit(2);
-        }
+        SETUP(st::Store::open(fs, "row17-" + tag, st::OpenOptions{}, store).is_ok() &&
+                  DriverSessionManager::open(*store, *host, "row17-guid", "/srv/row17", mgr, {}, now).is_ok(),
+              "cannot open the coordinator for " + tag);
         mgr->set_wall_wrapper(pass_through_wall);
     }
 
@@ -152,7 +139,7 @@ void agents_case(const JsonValue& c) {
     const JsonValue* session = c.get("session");
     cfg.model = session ? str_of(*session, "model") : "";
     cfg.effort = session ? str_of(*session, "effort") : "";
-    if (!rig.mgr->create_or_update_session(cfg).is_ok()) return report(false, "agents", name, "session refused");
+    SETUP(rig.mgr->create_or_update_session(cfg).is_ok(), "agents/" + name + ": session refused");
     if (bool_of(c, "turn_open")) {
         Status s = rig.mgr->submit_prompt(id, "start the work", nullptr, false, rig.now);
         if (!s.is_ok() || rig.mgr->session(id)->open_turn == 0)
@@ -199,7 +186,7 @@ void switch_case(const JsonValue& c, const std::string& prompt) {
     const std::string id = "s-switch";
     SessionConfig cfg = mock_session(id);
     cfg.model = "model-a";
-    if (!rig.mgr->create_or_update_session(cfg).is_ok()) return report(false, "switch", name, "session refused");
+    SETUP(rig.mgr->create_or_update_session(cfg).is_ok(), "switch/" + name + ": session refused");
     // The AI has a driver and has worked: idle (its turn done) or still in its turn.
     Status ps = rig.mgr->submit_prompt(id, "build it", nullptr, false, rig.now);
     if (!ps.is_ok() || rig.mgr->session(id)->open_turn == 0)
@@ -249,8 +236,8 @@ void switch_case(const JsonValue& c, const std::string& prompt) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main() {
+    v1p::card("v1_parity_row17");
     const JsonValue agents = load_fixture("agents-cases.json");
     for (const JsonValue& c : array_of(agents, "cases")) {
         if (bool_of(c, "v2_drivable")) agents_case(c);
@@ -264,7 +251,5 @@ int main() {
         else std::printf("SKIP switch/%s (fixture only: %s)\n", str_of(c, "name").c_str(),
                          str_of(c, "v2_note").c_str());
     }
-    std::printf("row 17: %d passed, %d failed\n", g_passed, g_failed);
-    parity_line("v1_parity_row17", g_passed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    return v1p::finish();
 }
