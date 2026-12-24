@@ -1287,6 +1287,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_acp_model_test)
         set_tests_properties(app_engine_roster_acp_model_test PROPERTIES LABELS functional TIMEOUT 60)
+        # An imported memory, the same one for every session of its AI (engine/imported_memory.h).
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_one_memory_test)
+        add_test(NAME app_engine_roster_one_memory_test COMMAND app_engine_roster_settings_test one-memory
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_one_memory_test)
+        set_tests_properties(app_engine_roster_one_memory_test PROPERTIES LABELS functional TIMEOUT 60)
         # Row 1.16 part 2: the standing instructions and memory index handed to each harness as v1 does.
         add_test(NAME app_engine_roster_startup_text_test COMMAND app_engine_roster_settings_test startup-text
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_startup_text_test)
