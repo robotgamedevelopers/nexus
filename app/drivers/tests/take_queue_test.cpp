@@ -2,6 +2,7 @@
 // a word (session_settings.cpp): what the conversation shows and what a line's size limit leaves, beside the walk, which
 // checks the order of the prompts. Mock processes only: no real time, sockets or network.
 #include "sessions.h"
+#include "json.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,14 @@ struct Rig {
     explicit Rig(Harness harness = Harness::Claude) {
         host.set_reply_handler([this](std::string_view line) {
             lines.emplace_back(line);
+            // Grok is given its first prompt once its session is open (row 2.3).
+            JsonValue v;
+            if (!parse_json(line, v).is_ok() || !v.get_u64("id")) return std::vector<std::string>{};
+            const std::string id = std::to_string(*v.get_u64("id"));
+            const auto method = v.get_str("method").value_or("");
+            if (method == "initialize") return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
+            if (method == "session/new")
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"s-1"}})"};
             return std::vector<std::string>{};
         });
         CHECK(st::Store::open(mem, "take", st::OpenOptions{}, store).is_ok());
@@ -143,6 +152,8 @@ void test_joined_next_turn() {
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());      // no turn open: nothing, and nothing kept for later
     CHECK(!g.mgr->joins_next_take("1"));
     g.send("one");
+    for (int i = 0; i < 4 && g.snap().open_turn == 0; ++i) CHECK(g.mgr->poll_session("1", 0, ++g.now).is_ok());
+    CHECK(g.snap().open_turn == 1);
     g.send("two");
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
@@ -150,7 +161,7 @@ void test_joined_next_turn() {
     CHECK(g.mgr->joins_next_take("1"));
     g.send("three");
     CHECK(g.snap().queue.size() == 2);
-    CHECK(g.count("two") == 0);
+    CHECK(g.count("\"two\"") == 0);
     // The person's stop takes it back.
     CHECK(g.mgr->blank_slate("1").is_ok());
     CHECK(!g.mgr->joins_next_take("1"));
