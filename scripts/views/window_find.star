@@ -88,7 +88,9 @@ def motion(state, layer = {}):
             "opacity": style["image_copy_flash_opacity"],
         },
     }
-    if flags["image_copy"]:
+    # An open image menu has every key, so it goes while a card or another menu is open: what is typed there is theirs.
+    covered = state.get("modal", {}).get("open", "") or state.get("menu", {}).get("open", "")
+    if flags["image_copy"] and not covered:
         out["image_menu"] = {
             "text": say(config, "image_copy"),
             "role": MENU_ROLE,
@@ -333,6 +335,13 @@ def test_events():
             fail(given["kind"] + ": " + str(event(s, given)))
     if event(s, {"kind": "text_changed", "key": "other", "text": "a"}) or event(s, {"kind": "tab_clicked"}):
         fail("another part's event is not this one's")
+
+def test_the_image_menu_goes_under_a_card_or_a_menu():
+    if "image_menu" not in motion(_state()):
+        fail("an image has its menu")
+    for covering in [{"modal": {"open": "secret"}}, {"menu": {"open": "session"}}]:
+        if "image_menu" in motion(dict(_state(), **covering)):
+            fail("not under " + str(covering))
 
 def test_motion_follows_the_layer():
     layer = {"ui_colors": {"find_match": "#010203"}, "ui_flags": {"image_copy": False}, "ui_style": {"scroll_page_fraction": 0.5}}
