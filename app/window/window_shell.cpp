@@ -225,14 +225,6 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         }
     }
 
-    if (!st.tab_places.empty()) {
-        w.u32(static_cast<std::uint32_t>(st.tab_places.size()));
-        for (const TabPlace& place : st.tab_places) {
-            w.str(place.key);
-            w.str(place.group);
-        }
-    }
-
     const std::uint32_t crc = store::crc32c(store::ByteSpan(w.out()));
     w.u32(crc);
     return w.take();
@@ -459,23 +451,11 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
             const auto steps = static_cast<std::int32_t>(r.u32());
             if (chosen) st.text_steps = steps;
             const std::uint32_t places = r.u32();
-            if (!r.ok() || places > 1024) return Status::refused("window handover invalid place count");
+            if (!r.ok() || places > 4096) return Status::refused("window handover invalid place count");
             for (std::uint32_t i = 0; i < places && r.ok(); ++i) {
                 std::string key = r.str();
                 st.tab_places.push_back({std::move(key), r.str()});
             }
-        }
-    }
-
-    if (version >= 7u) {
-        const std::uint32_t places = r.u32();
-        if (!r.ok() || places > 4096u) return Status::refused("window handover invalid place count");
-        for (std::uint32_t i = 0; i < places; ++i) {
-            TabPlace place;
-            place.key = r.str();
-            place.group = r.str();
-            if (!r.ok()) return Status::refused("window handover corrupt place");
-            st.tab_places.push_back(std::move(place));
         }
     }
 
@@ -2108,7 +2088,6 @@ store::Bytes WindowShell::save_handover() const {
     st.session_credits = session_credits_;
     st.text_steps = text_steps_;
     st.tab_places = tab_places_;
-    st.tab_places = tab_places_;
     return encode_window_handover(st);
 }
 
@@ -2157,7 +2136,6 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
     session_credits_ = std::move(st.session_credits);
     // What the window before had, over what this one read from the disk as it opened.
     if (st.text_steps) text_steps_ = st.text_steps;
-    if (!st.tab_places.empty()) tab_places_ = std::move(st.tab_places);
     if (!st.tab_places.empty()) tab_places_ = std::move(st.tab_places);
     if (st.lock_enabled && st.locked) {
         lock_.relock(LockReason::Launch);
