@@ -41,10 +41,10 @@ double g_now = 10.0;   // the window's clock, for paint and input alike
 // The one page there is. Its colour counts, in green, the keys it heard, and turns red for good at one that is no "p".
 constexpr const char* kPage =
     "<!doctype html><style>html,body{margin:0}</style><input id=f style='opacity:0'><script>"
-    "document.getElementById('f').focus();var n=0,bad=0;function show(){var c='rgb('+(bad?255:16)+','+(n%200+40)+',48)';"
+    "document.getElementById('f').focus();var n=0,bad=0;function show(){var c='rgb('+(bad?128+bad%128:16)+','+(n%200+40)+',48)';"
     "document.documentElement.style.background=document.body.style.background=c;}show();"
     "['keydown','keyup','input'].forEach(function(k){addEventListener(k,function(e){"
-    "var c=k=='input'?e.data:e.key;if(c!='p')bad=1;n++;show();},true);});</script>";
+    "var c=k=='input'?e.data:e.key;if((''+c).toLowerCase()!='p')bad=(''+c).charCodeAt(0);n++;show();},true);});</script>";
 
 void run(const std::string& repo_root) {
     test::Scratch state("nexus-key-order");
@@ -132,7 +132,7 @@ void run(const std::string& repo_root) {
     // The page's count, from its colour near its foot, where no card reaches.
     const auto count = [&] {
         const std::size_t at = ((kH - 4) * std::size_t{kW} + 4) * 4;
-        require(rgba[at] < 128, "the page heard a key that was not its own");
+        require(rgba[at] < 128, ("the page heard a key that was not its own: " + std::to_string(rgba[at] - 128)).c_str());
         return static_cast<int>(rgba[at + 1]);
     };
     // Everything a key can change, but the page's count, as one line.
