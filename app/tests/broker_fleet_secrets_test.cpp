@@ -194,7 +194,7 @@ void test_secrets_are_scoped_as_exec() {
     b.runner.specs.clear();
     // The same AI without secrets is answered as before.
     (void)b.call(plain_ai(), "nexus_fleet", R"({"action":"plays"})", err);
-    CHECK(!err && b.runner.specs.size() == 2);
+    CHECK(!err && b.runner.specs.size() == 1);
 }
 
 // TestSecretsNeedTheExecGrantAndPlainNames, the names half, and v1's bound of 64 names (args.go fleetCommand).
