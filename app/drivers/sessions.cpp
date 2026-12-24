@@ -1540,7 +1540,12 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         // credits book knows of it holds at once.
         it->second.snap.config.account_has_fallback = false;
         if (it->second.snap.meter) it->second.snap.meter->quota.clear();
-        if (last_now_ms_ > 0) (void)apply_credits_book_if_idle(it->second.snap, last_now_ms_);
+        if (last_now_ms_ > 0) {
+            (void)apply_credits_book_if_idle(it->second.snap, last_now_ms_);
+            // Out until a time ahead: what waits goes at that reset, or behind the person's next prompt (v1
+            // supervisor.cpp:205-220).
+            if (it->second.snap.credits.held_out(last_now_ms_) && !it->second.proc) it->second.snap.driver_down = true;
+        }
     }
     configure_adapter_context(it->second);
     if (!cfg.binary.empty()) {

@@ -209,6 +209,7 @@ void what_waited_for_the_old_account_goes_on() {
     for (const std::string& each : {one, two}) {
         CHECK(t.eng->drivers().submit_prompt(each, "first-words", nullptr, false, t.clock.now_ms()).is_ok());
     }
+    CHECK(t.eng->drivers().submit_prompt(one, "waiting-words", nullptr, false, t.clock.now_ms()).is_ok());
     t.limit();
     for (const std::string& each : {one, two}) CHECK(t.eng->drivers().poll_session(each, 0, t.clock.now_ms()).is_ok());
     CHECK(t.snap(one).credits.out() && t.snap(two).credits.out());
@@ -216,7 +217,8 @@ void what_waited_for_the_old_account_goes_on() {
     t.start(R"(["b"])");
     CHECK(t.snap(one).config.account == "b" && t.snap(one).credits.out());
     CHECK(t.eng->drivers().poll_session(one, 0, t.clock.now_ms()).is_ok());
-    CHECK(t.host.lines.size() == lines);
+    CHECK(t.host.lines.size() == lines && t.host.sent("waiting-words") == 0);
+    CHECK(t.snap(one).queue.size() == 1 && t.snap(one).driver_down);
 }
 
 }  // namespace
