@@ -112,6 +112,17 @@ public:
         require(presenter().inject_event(e).ok(), "type");
         turn();
     }
+    void click(float x, float y) {
+        for (const auto kind : {ci::InputKind::pointer_down, ci::InputKind::pointer_up}) {
+            cw::WindowEvent e;
+            e.kind = kind;
+            e.x = x;
+            e.y = y;
+            e.clicks = 1;
+            require(presenter().inject_event(e).ok(), "click");
+        }
+        turn();
+    }
     // What the window keeps of the prompts, on the disk.
     std::string draft() {
         ae::ComposerCheckpoint file((state_.path / "l6-composers.bin").string());
@@ -147,11 +158,6 @@ private:
     bool break_next_ = false, there_ = true;
 };
 
-#if defined(__APPLE__)
-constexpr std::uint32_t kCommand = ci::mod::super;
-#else
-constexpr std::uint32_t kCommand = ci::mod::alt;
-#endif
 constexpr std::uint32_t kEnter = 13, kBackspace = 8;
 
 void run(const std::string& self, const std::string& root) {
@@ -161,8 +167,9 @@ void run(const std::string& self, const std::string& root) {
     auto window = nexus.pid(Child::window);
 
     // The AI's tab, once the window has it: what is typed before goes nowhere.
+    float x = 40;
     nexus.until([&] {
-        nexus.key('2', kCommand);
+        nexus.click(x += 20, 16);       // along the strip, from its first tab to the AI's
         for (int i = 0; i < 50; ++i) nexus.turn();      // a prompt takes text once its tab has been drawn
         nexus.type("a");
         for (int i = 0; i < 100 && nexus.draft().empty(); ++i) nexus.turn();
