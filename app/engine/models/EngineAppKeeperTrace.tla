@@ -28,7 +28,10 @@ Do(r) ==
       [] OTHER                   -> FALSE
 
 \* A new run of the program: the walk begins one when the last has quit.
-Again == Init' /\ goal = "quit" /\ server = "none" /\ window = "none" /\ next = "none" /\ old = "none"
+Again ==
+    /\ goal = "quit" /\ server = "none" /\ window = "none" /\ next = "none" /\ old = "none"
+    /\ server' = "starting" /\ window' = "starting" /\ goal' = "run" /\ linked' = TRUE
+    /\ did' = <<"start server", "start window">> /\ UNCHANGED <<next, old, asked>>
 
 TraceInit == Init /\ cursor = 1
 TraceNext == \/ cursor < Len(Trace) /\ cursor' = cursor + 1
