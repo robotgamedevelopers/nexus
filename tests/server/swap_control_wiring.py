@@ -10,10 +10,16 @@ from textwrap import dedent
 server = Path(sys.argv[1])
 
 
-def code(filename):
-    text = (server / filename).read_text(encoding="utf-8")
-    return re.sub(r'''//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' ''',
+def strip_literals(text):
+    # A raw string ends only at the opening delimiter repeated after a closing parenthesis.
+    return re.sub(r'''//[^\n]*|/\*.*?\*/
+                      |\b(?:u8|[uUL])?R"(?P<delimiter>[^\s()\\]{0,16})\(.*?\)(?P=delimiter)"
+                      |"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' ''',
                   " ", text, flags=re.S | re.X)
+
+
+def code(filename):
+    return strip_literals((server / filename).read_text(encoding="utf-8"))
 
 
 # Both headers put namespace functions at column zero. The public methods of
@@ -41,12 +47,14 @@ def forbidden(body):
     # Match references as well as calls, including auto rb = swapReadBack.
     tokens = re.findall(r"\w+|::|->|\S", body)
     for i, name in enumerate(tokens):
+        if i >= 2 and tokens[i - 2:i] == ["std", "::"] and name in {"swap", "remove"}:
+            continue
         if i >= 2 and tokens[i - 2:i] == ["builds", "::"] and name not in metadata:
             return name
         called = tokens[i + 1:i + 2] == ["("]
         if name in build_api and (called or (i and tokens[i - 1] in {".", "->", "::", "=", "&"})):
             return name
-        if name.startswith("sha256"):
+        if name.lower().startswith("sha256"):
             return name
         if name.startswith("swap") and name not in {"swapRecordVersion", "swapSessions"}:
             # Server fields and the local SwapControl variable are data.
@@ -67,7 +75,7 @@ if found:
 
 
 def plant(statement, expected):
-    mutant = re.sub(r"\bSwapControl\b", statement + " SwapControl", body, count=1)
+    mutant = re.sub(r"\bSwapControl\b", strip_literals(statement) + " SwapControl", body, count=1)
     if forbidden(mutant) != expected:
         sys.exit(f"Swap wiring check misclassified {statement}")
 
@@ -82,3 +90,7 @@ for name in ("swapTarget", "swapReadBack", "swapBackBinary", "sha256File", "sha2
 plant("auto rb = swapReadBack;", "swapReadBack")
 plant("place();", "place")
 plant("builds::hashBuild();", "hashBuild")
+plant("Sha256 digest;", "Sha256")
+plant("std::swap(a, b); std::remove(first, last, x);", None)
+plant('R"(say "swapReadBack" here)";', None)
+plant('u8R"tag(foo )" Sha256 digest; // still text\n)tag"; swapReadBack();', "swapReadBack")
