@@ -201,7 +201,8 @@ static std::vector<std::string> ssh_base_argv(const BootstrapOptions& opts, cons
     // and ciphers this argv never chose.
     std::vector<std::string> argv = {
         opts.ssh_program, flag, "-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ControlPersist=no",
-        "-o", "ControlPath=none", "-o", std::string("KexAlgorithms=") + kPqKexAlgorithms,
+        "-o", "ControlPath=none", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
+        "-o", "PermitLocalCommand=no", "-o", std::string("KexAlgorithms=") + kPqKexAlgorithms,
         "-o", std::string("Ciphers=") + kPqSshCiphers,
     };
     if (with_timeout) {
@@ -265,8 +266,30 @@ Status bootstrap(const BootstrapOptions& opts, Clock& clock, CommandRunner& runn
     if (Status ips = resolve_host_address(target_host, ip); !ips.ok()) return ips;
     int code = -1; std::string raw;
     ScrubBuf<std::string> scrub_raw{raw};
-    if (Status rs = runner.run(bootstrap_argv(opts), opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
-    if (code != 0) return Status{Code::os, code, "ssh bootstrap exited " + std::to_string(code)};
+    BootstrapOptions asked = opts;
+    if (opts.bind_resolved_address) asked.bind_address = ip;
+    if (Status rs = runner.run(bootstrap_argv(asked), opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
+    if (code != 0) {
+        // The last line ssh or the command wrote says why (a changed host key, no server there); v1.0.80 quotes it too.
+        // Never where a CONNECT line may be in it, which holds a key.
+        std::string why = "ssh " + opts.target + " exited " + std::to_string(code);
+        if (raw.find("NEXUS CONNECT") == std::string::npos) {
+            std::istringstream lines(raw);
+            std::string line, last;
+            while (std::getline(lines, line)) {
+                if (line = trim_copy(line); !line.empty()) last = line;
+            }
+            if (last.size() > 300) {
+                std::size_t cut = 300;      // never inside a character
+                while (cut > 0 && (static_cast<unsigned char>(last[cut]) & 0xC0u) == 0x80u) --cut;
+                last.resize(cut);
+            }
+            if (!last.empty()) why += ": " + last;
+        }
+        if (code == 255) why += "; check that `ssh " + opts.target + "` works without a password prompt";
+        if (code == 127 || code == 126) why += "; install nexus on " + opts.target + ", for the login ssh uses there";
+        return Status{Code::os, code, why};
+    }
     ConnectInfo ci;
     if (Status cs = parse_connect(raw, ci); !cs.ok()) return cs;
     out.host = std::move(ip); out.connect = std::move(ci);

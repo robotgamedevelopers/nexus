@@ -36,6 +36,13 @@ struct WindowNotch {
 
 class WindowSecrets;
 
+// The link to a server on another machine, while this window has not had its first state yet or has lost it.
+struct WindowLinkElsewhere {
+    std::string host;
+    bool connected = false;
+    std::string problem;    // why the latest attempt failed; empty while one is on its way
+};
+
 struct WindowStateInput {
     const window::WindowShell& shell;
     const sync::WindowSync* sync = nullptr;   // null: no server yet
@@ -43,6 +50,7 @@ struct WindowStateInput {
     float height = 0.0f;
     std::optional<WindowCalendar> calendar{};   // none: the window shows no clock
     std::optional<WindowNotch> notch{};         // none: nothing covers the window
+    std::optional<WindowLinkElsewhere> elsewhere{};   // none: core's own server child, on this machine
     const WindowSecrets* secrets = nullptr;   // null: no server, or a test without one
     std::string version{};                      // this nexus's own
     std::vector<std::string> sending = {};    // the shown session's messages on their way, oldest first
@@ -55,7 +63,9 @@ std::string window(const WindowStateInput& in);     // {"width", "height", "plat
 std::string clock(const WindowStateInput& in);      // {"weekday" (Sunday 0), "day", "month" (from 1), "year", "hour",
                                                     // "minute", "second"}, {} for none
 std::string lock(const WindowStateInput& in);       // {"locked"}, and while it is {"prompting", "reason", "detail"}
-std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
+std::string link(const WindowStateInput& in);       // {"ready", "holds", "refusal"}: the window holds the server's state, its Disconnected card stands; of a server on
+                                                    // another machine also {"host", "phase": "connecting"|"connected"|
+                                                    // "failed", "problem"}
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}; a
                                                     // server's dashboard has its "url" and "profile" too, the selected
                                                     // AI's "account": {"label", "auto"}; "layout": [[id, group]] once

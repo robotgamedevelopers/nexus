@@ -45,6 +45,12 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/window_sounds.cpp=2"
     # The window's opener of links, on a thread of its own in the window process (its queue's cv.wait, xdg-open spawned and polled with sleep_for), and a bounded wait_for that thread as the window closes.
     "app/engine/url_opener.cpp=4"
+    # A window's link to another machine, on a thread of its own in the window's process: its rest between two turns
+    # (RemoteLink::wait, declared and called, ::poll; Windows: a slice of sleep_for) and its goodbye (sleep_for).
+    "app/engine/remote_link.cpp=5"
+    "app/engine/remote_link.h=1"
+    # The server's door, on its loop: a read and a write that wait for nothing (both with a time limit of 0).
+    "app/engine/window_door.cpp=2"
     # UnifiedServerEngine::wait_for_async_wakeup header declaration (x1).
     "app/engine/engine.h=1"
     # Non-blocking child_batch_hooks_.wait member (x1), wait_for_async_wakeup wrapper + wait_for_wakeup delegation (x2), run_unified_l6_side outer loop wait_for_async_wakeup (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).

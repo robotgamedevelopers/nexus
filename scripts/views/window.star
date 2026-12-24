@@ -23,6 +23,7 @@ load("scripts/views/window_config.star", "client_config", "mac_mode")
 load("scripts/views/window_prompt.star", prompt_bubbles = "bubbles", prompt_event = "event", prompt_view = "view")
 load("scripts/views/window_reply.star", "reply_types", reply_event = "event")
 load("scripts/views/window_menus.star", menus_event = "event", menus_view = "view")
+load("scripts/views/window_link.star", "link_types", link_view = "view")
 load("scripts/views/window_cards.star", "lock_view", cards_event = "event", cards_view = "view")
 load("scripts/views/window_dashboard.star", "shows_page", dashboard_event = "event", dashboard_kept = "KEPT", dashboard_view = "view")
 load("scripts/views/window_empty.star", "has_no_tab", empty_types = "types", empty_view = "view")
@@ -52,6 +53,9 @@ def _transcript_shows(state):
 def _page(state, layer):
     """What is under the header: a dashboard's page; or the conversation, with what the person said that is not in it yet,
     and the prompt. The page of a dashboard that is not selected stays in the tree, out of sight."""
+    waiting = link_view(state, layer)
+    if waiting:
+        return waiting
     if has_no_tab(state):
         return empty_view(state, layer)
     board = dashboard_view(state, layer)
@@ -72,6 +76,8 @@ def frame(state, layer = {}):
     state = in_groups(state, layer)
     parts = tabs_view(state, layer) + _page(state, layer) + menus_view(state, layer) + cards_view(state, layer)
     theme = _theme(layer)
+    if link_view(state, layer):
+        theme["types"].update(link_types(layer))
     if has_no_tab(state):
         theme["types"].update(empty_types(layer))
     return {"theme": theme, "view": window_panel(parts), "mac_mode": mac}

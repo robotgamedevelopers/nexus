@@ -70,6 +70,7 @@ public:
         std::optional<WindowCalendar> calendar;    // the person's date and time, none for a window that shows no clock
         std::optional<WindowNotch> notch;          // the camera housing over the window
         WindowComfort comfort;                     // what the system says of moving pictures
+        std::optional<WindowLinkElsewhere> elsewhere;   // the link to a server on another machine
     };
 
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node

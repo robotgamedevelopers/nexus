@@ -159,3 +159,17 @@ add_executable(app_transcript_history_walk transcript_history_walk.cpp)
 target_compile_definitions(app_transcript_history_walk PRIVATE ${test_defs})
 target_link_libraries(app_transcript_history_walk PRIVATE nexus_app_sync)
 target_compile_options(app_transcript_history_walk PRIVATE ${app_sync_warnings})
+
+# When the window's link asks its server for a session again (redial.h), carried from v1.
+add_executable(app_sync_redial_test redial_test.cpp)
+target_link_libraries(app_sync_redial_test PRIVATE nexus_app_sync)
+target_compile_options(app_sync_redial_test PRIVATE ${app_sync_warnings})
+add_test(NAME app_sync_redial_test COMMAND app_sync_redial_test)
+set_tests_properties(app_sync_redial_test PROPERTIES LABELS unit TIMEOUT 30)
+add_executable(app_sync_reconnect_walk reconnect_walk.cpp)
+target_link_libraries(app_sync_reconnect_walk PRIVATE nexus_app_sync)
+target_compile_options(app_sync_reconnect_walk PRIVATE ${app_sync_warnings})
+
+add_executable(app_sync_window_claim_walk window_claim_walk.cpp)
+target_link_libraries(app_sync_window_claim_walk PRIVATE nexus_app_sync)
+target_compile_options(app_sync_window_claim_walk PRIVATE ${app_sync_warnings})

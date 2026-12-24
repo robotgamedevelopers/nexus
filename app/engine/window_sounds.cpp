@@ -145,7 +145,10 @@ void WindowSounds::keep(const std::string& home, const std::string& server) {
     choices_.load(defaults, sessions);
 }
 
-std::string WindowSounds::key() const { return wa::SoundChoices::key(server_, host_.scope ? host_.scope() : std::string{}); }
+std::string WindowSounds::key() const {
+    const std::string heard = host_.server ? host_.server() : std::string{};
+    return wa::SoundChoices::key(heard.empty() ? server_ : heard, host_.scope ? host_.scope() : std::string{});
+}
 
 bool WindowSounds::quiet() const { return choices_.quiet(key()); }
 

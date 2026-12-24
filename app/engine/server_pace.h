@@ -5,6 +5,9 @@
 
 #include "core/platform/platform.h"
 
+#include <cstdint>
+#include <vector>
+
 namespace nexus::app::engine {
 
 // While a turn runs, a harness's words are pushed within this of their coming.
@@ -16,7 +19,8 @@ inline constexpr int server_wait_ms(bool drivers_at_work) {
     return drivers_at_work ? kDriversAtWorkWaitMs : kDriversQuietWaitMs;
 }
 
-// Returns when `connection` has something to read (or has ended), or after `timeout_ms`.
-void wait_for_message(const core::platform::Handle& connection, int timeout_ms);
+// Returns when `connection`, or one of `sockets`, has something to read (or has ended), or after `timeout_ms`.
+void wait_for_message(const core::platform::Handle& connection, int timeout_ms,
+                      const std::vector<std::intptr_t>& sockets = {});
 
 }  // namespace nexus::app::engine
