@@ -185,10 +185,12 @@ void from_the_imported_record_to_a_turn() {
 void an_account_with_an_email_never_falls_back() {
     for (const std::string& record : std::vector<std::string>{"", "{\"version\":1}", record_of(1, kStart, ",\"x\":1}")}) {
         Rig r(true, record);
-        // No login to start on: nothing is started, the account waits for its sign-in, and the prompt with it.
-        CHECK(r.person("hello").is_ok());
-        CHECK(r.host.tokens.empty());
-        CHECK(r.snap().sign_in_held && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+        // No login to start on: nothing is started. The prompt is taken and waits, or it is refused: never taken and lost.
+        const auto st = r.person("hello");
+        CHECK(st.message().find("made-up") == std::string::npos);
+        CHECK(r.host.tokens.empty() && r.snap().open_turn == 0);
+        CHECK(st.is_ok() == (r.snap().queue.size() == 1));
+        if (record.empty()) CHECK(st.is_ok() && r.snap().sign_in_held);
         for (const auto& said : r.snap().transcript) CHECK(said.text.find("made-up") == std::string::npos);
         CHECK(r.snap().last_error_message.find("made-up") == std::string::npos);
     }

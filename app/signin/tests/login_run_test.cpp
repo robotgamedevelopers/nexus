@@ -56,6 +56,14 @@ std::string read(const fs::path& p) {
 }
 
 // One sign-in on a thread of its own, as the engine runs it.
+// A run that was killed may have left a directory nobody may enter (way-directory).
+void clear(const std::filesystem::path& base) {
+    std::error_code ec;
+    std::filesystem::permissions(base / "home/.gemini/antigravity-cli", std::filesystem::perms::owner_all, ec);
+    std::filesystem::permissions(base / ".signin-home", std::filesystem::perms::owner_all, ec);
+    std::filesystem::remove_all(base);
+}
+
 struct Rig {
     fs::path base;
     fs::path home;
@@ -69,7 +77,7 @@ struct Rig {
     explicit Rig(const std::string& name, const std::string& provider, const std::string& signs_in,
                  const std::string& confirms = "exit 1") {
         base = fs::canonical(fs::current_path()) / ("login-run-" + name);
-        fs::remove_all(base);
+        clear(base);
         home = base / "home";
         fs::create_directories(home);
         fs::permissions(home, fs::perms::owner_all);
