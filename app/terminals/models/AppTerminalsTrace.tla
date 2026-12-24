@@ -8,13 +8,13 @@
    holds on its link, which the walk's windows do at once (Goes). *)
 EXTENDS Integers, Sequences, TLC, AppTerminalsTraceData
 
-VARIABLES epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, seen, seenEp, l
+VARIABLES epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, kept, made, seen, seenEp, l
 
 T == INSTANCE AppTerminals WITH
-    Clients <- TraceClients, Slots <- TraceSlots, MaxSends <- TraceMaxSends, MaxRestarts <- TraceRestarts, Bug <- "none"
+    Clients <- TraceClients, Slots <- TraceSlots, MaxSends <- TraceMaxSends, MaxRestarts <- TraceRestarts, MostKept <- TraceMostKept, Bug <- "none"
 
-modelVars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, seen, seenEp>>
-traceVars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, seen, seenEp, l>>
+modelVars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, kept, made, seen, seenEp>>
+traceVars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, kept, made, seen, seenEp, l>>
 
 Matches(k) ==
     LET s == Trace[k] IN
@@ -78,4 +78,5 @@ NoInputUnlessRunning == T!NoInputUnlessRunning
 DetachKeepsRunning == T!DetachKeepsRunning
 RestartShown == T!RestartShown
 ReopenedLives == T!ReopenedLives
+NewestFirst == T!NewestFirst
 =============================================================================

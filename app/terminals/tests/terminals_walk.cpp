@@ -32,6 +32,7 @@ namespace sync_ns = nexus::app::sync;
 constexpr int kClients = 2;
 constexpr std::uint32_t kSlots = 4;     // creates a run at most
 constexpr std::uint32_t kRestarts = 3;
+constexpr std::uint32_t kMostKept = 2;
 constexpr int kSends = 60;              // actions a window at most
 
 struct Delivered { int client; int key; std::uint32_t run; };
@@ -163,12 +164,12 @@ public:
                     if (!mine || !live) break;
                     if (w.linked) ack(c);
                     const std::uint32_t keep = below(2);
-                    w.window->close(t.id, keep * 100, 16);
+                    w.window->close(t.id, keep * 100, kMostKept);
                     return did(c, "close", x, keep);
                 }
                 case 'o':
-                    if (!room || !w.linked) break;
-                    ack(c);
+                    if (!room) break;
+                    if (w.linked) ack(c);
                     w.window->reopen("again");
                     return did(c, "reopen", 0, 0);
                 case 't':
@@ -257,7 +258,7 @@ public:
         o << "------------------------ MODULE AppTerminalsTraceData ------------------------\n"
           << "\\* Written by app_terminals_walk; do not edit.\nEXTENDS Integers, Sequences\n\n"
           << "TraceClients == 1.." << kClients << "\nTraceSlots == 1.." << kSlots << "\nTraceMaxSends == " << kSends
-          << "\nTraceRestarts == " << kRestarts << "\n\nTrace == <<\n";
+          << "\nTraceRestarts == " << kRestarts << "\nTraceMostKept == " << kMostKept << "\n\nTrace == <<\n";
         for (std::size_t i = 0; i < steps_.size(); ++i) o << "  " << steps_[i] << (i + 1 < steps_.size() ? ",\n" : "\n");
         o << ">>\n=============================================================================\n";
         return o.str();

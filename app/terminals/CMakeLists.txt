@@ -10,6 +10,8 @@ set(terminals_warnings -Wall -Wextra -Wpedantic -Werror -Wconversion -Wswitch-en
 add_library(nexus_app_terminals STATIC
     terminal_book.h
     terminal_book.cpp
+    terminal_history.h
+    terminal_history.cpp
     terminal_host.h
     terminal_link.h
     terminal_link.cpp
@@ -70,6 +72,14 @@ if(NEXUS_APP_TESTS OR NEXUS_APP_MODELS)
     add_executable(app_terminals_walk tests/terminals_walk.cpp)
     target_link_libraries(app_terminals_walk PRIVATE nexus_app_terminals)
     target_compile_options(app_terminals_walk PRIVATE ${terminals_warnings})
+    add_executable(app_terminal_history_walk tests/terminal_history_walk.cpp)
+    target_link_libraries(app_terminal_history_walk PRIVATE nexus_app_terminals)
+    target_compile_options(app_terminal_history_walk PRIVATE ${terminals_warnings})
+    foreach(seed 1 2 3 4)
+        add_test(NAME app_terminal_history_walk_${seed}
+                 COMMAND app_terminal_history_walk ${seed} 1000 ${CMAKE_CURRENT_BINARY_DIR}/history_walk_${seed}.tla)
+        set_tests_properties(app_terminal_history_walk_${seed} PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
     # The walk itself, without TLC: what a window holds is what the server shows, at every quiet link.
     foreach(seed 1 2 3 4 5 6 7 8)
         add_test(NAME app_terminals_walk_${seed}
@@ -80,15 +90,18 @@ endif()
 
 if(NEXUS_APP_MODELS)
     function(app_terminals_tlc name module cfg expect)
-        cmake_parse_arguments(T "" "PROPERTY;SEED;STEPS;FAULTY" "" ${ARGN})
+        cmake_parse_arguments(T "" "PROPERTY;SEED;STEPS;FAULTY;WALK;DATA" "" ${ARGN})
         set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/${name} -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/models
                  -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect} -DNODEADLOCK=ON)
         if(T_PROPERTY)
             list(APPEND defs -DPROPERTY=${T_PROPERTY})
         endif()
         if(T_SEED)
-            list(APPEND defs -DWALK=$<TARGET_FILE:app_terminals_walk> -DDATA=AppTerminalsTraceData -DSEED=${T_SEED}
-                             -DSTEPS=${T_STEPS})
+            if(NOT T_WALK)
+                set(T_WALK app_terminals_walk)
+                set(T_DATA AppTerminalsTraceData)
+            endif()
+            list(APPEND defs -DWALK=$<TARGET_FILE:${T_WALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
             if(T_FAULTY)
                 list(APPEND defs -DFAULTY=${T_FAULTY})
             endif()
@@ -105,6 +118,7 @@ if(NEXUS_APP_MODELS)
     # one, and liveness with one window; and, in the nightly, which has no limit, two windows across a restart.
     app_terminals_tlc(app_terminals_tlc_model AppTerminals AppTerminals.cfg pass)
     app_terminals_tlc(app_terminals_tlc_two AppTerminals AppTerminalsTwo.cfg pass)
+    app_terminals_tlc(app_terminals_tlc_kept AppTerminals AppTerminalsKept.cfg pass)
     app_terminals_tlc(app_terminals_tlc_live AppTerminals AppTerminalsLive.cfg pass)
     app_terminals_tlc(app_terminals_tlc_model_full AppTerminals AppTerminalsFull.cfg pass)
     app_terminals_tlc(app_terminals_tlc_live_full AppTerminals AppTerminalsLiveFull.cfg pass)
@@ -121,6 +135,7 @@ if(NEXUS_APP_MODELS)
     app_terminals_tlc(app_terminals_tlc_detach_kills AppTerminals ${w}DetachKills.cfg action PROPERTY DetachKeepsRunning)
     app_terminals_tlc(app_terminals_tlc_restart_silent AppTerminals ${w}RestartSilent.cfg action PROPERTY RestartShown)
     app_terminals_tlc(app_terminals_tlc_reopen_gone AppTerminals ${w}ReopenGone.cfg action PROPERTY ReopenedLives)
+    app_terminals_tlc(app_terminals_tlc_reopen_oldest AppTerminals ${w}ReopenOldest.cfg action PROPERTY NewestFirst)
     app_terminals_tlc(app_terminals_tlc_restart_kept AppTerminals ${w}RestartKept.cfg liveness
                       PROPERTY RestartNeverSilent)
     app_terminals_tlc(app_terminals_tlc_exit_hidden AppTerminals ${w}ExitHidden.cfg liveness PROPERTY ExitShown)
@@ -133,4 +148,22 @@ if(NEXUS_APP_MODELS)
         app_terminals_tlc(app_terminals_trace_faulty_${fault} AppTerminalsTrace AppTerminalsTrace.cfg invariant
                           PROPERTY TraceMatches SEED 1 STEPS 200 FAULTY ${fault})
     endforeach()
+
+    # The lines that left the screen, in the four places that hold them, at capacity 3 (4 in the nightly).
+    app_terminals_tlc(app_terminal_history_tlc_model AppTerminalHistory AppTerminalHistory.cfg pass)
+    app_terminals_tlc(app_terminal_history_tlc_model_full AppTerminalHistory AppTerminalHistoryFull.cfg pass)
+    set_tests_properties(app_terminal_history_tlc_model_full PROPERTIES LABELS "model;nightly" TIMEOUT 0)
+    set(w witnesses/WAppTerminalHistory)
+    app_terminals_tlc(app_terminal_history_tlc_no_revision AppTerminalHistory ${w}NoRevision.cfg invariant
+                      PROPERTY FollowIsExact)
+    app_terminals_tlc(app_terminal_history_tlc_from_the_first AppTerminalHistory ${w}FromTheFirst.cfg invariant
+                      PROPERTY SendIsExact)
+    app_terminals_tlc(app_terminal_history_tlc_no_clear AppTerminalHistory ${w}NoClear.cfg invariant PROPERTY PaintIsExact)
+    foreach(seed 1 2 3)
+        app_terminals_tlc(app_terminal_history_trace_${seed} AppTerminalHistoryTrace AppTerminalHistoryTrace.cfg pass
+                          SEED ${seed} STEPS 300 WALK app_terminal_history_walk DATA AppTerminalHistoryTraceData)
+    endforeach()
+    app_terminals_tlc(app_terminal_history_trace_faulty AppTerminalHistoryTrace AppTerminalHistoryTrace.cfg invariant
+                      PROPERTY TraceMatches SEED 1 STEPS 300 FAULTY paint WALK app_terminal_history_walk
+                      DATA AppTerminalHistoryTraceData)
 endif()

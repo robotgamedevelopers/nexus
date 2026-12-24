@@ -320,10 +320,16 @@ void test_history() {
     CHECK(contains(paint_terminal(a.get(), *anew, 20, 3), "\x1b[3J"));
     auto alt = std::make_shared<TerminalView>(*a);
     alt->alternate = true;
-    p = paint_terminal(a.get(), *alt, 20, 3);
+    p = paint_terminal(nullptr, *alt, 20, 3);
     CHECK(p.find("old-4") < p.find("\x1b[?1049h") && p.find("\x1b[?1049h") < p.find("one"));
+    // The screen changed and nothing else: the scrollback stays, and every row is the other screen's.
+    p = paint_terminal(a.get(), *alt, 20, 3);
+    CHECK(!contains(p, "old-") && !contains(p, "\x1b[3J") && p.find("\x1b[?1049h") < p.find("one") && contains(p, "three"));
     CHECK(!contains(paint_terminal(alt.get(), *alt, 20, 3), "1049"));
-    CHECK(contains(paint_terminal(alt.get(), *a, 20, 3), "\x1b[?1049l"));
+    p = paint_terminal(alt.get(), *a, 20, 3);
+    CHECK(!contains(p, "old-") && !contains(p, "\x1b[3J") && p.find("\x1b[?1049l") < p.find("one") && contains(p, "three"));
+    // Lines that left while the other screen showed: afresh.
+    CHECK(contains(paint_terminal(alt.get(), *scrolled(*a, 0, 1), 20, 3), "\x1b[3J"));
     // The oldest go past the most kept, as the window's emulator drops its own: only what came is written.
     auto full = std::make_shared<TerminalView>(*a);
     full->history = lines_of(0, int(kMaxTerminalHistory));
@@ -435,9 +441,13 @@ struct Rig {
         window->link_up();
     }
     void pump() {
-        for (int i = 0; i < 6; ++i) {
+        // Until neither says more: a long history goes a few frames at a time.
+        std::uint64_t was = 0;
+        for (int i = 0, still = 0; i < 4000 && still < 6; ++i) {
             window->tick();
             server->tick();
+            still = window->taken() == was ? still + 1 : 0;
+            was = window->taken();
         }
         window->tick();
     }
@@ -736,6 +746,33 @@ void test_link() {
         const auto refused = r.window->take_refusals();
         CHECK(refused.size() == 1 && refused[0].opener == "tab-1" && refused[0].why == kNoHost);
         CHECK(r.centre->book().terminals().empty() && r.open("tab-2") != 0 && asked == 2);
+    }
+    {
+        // A history of forty megabytes: no tick sends more than a few frames of it, one a window has not taken stops the
+        // rest, and what is typed meanwhile is answered between them.
+        Rig r;
+        const TerminalId id = r.open();
+        auto big = std::make_shared<TerminalView>(*r.window->terminals()[0]);
+        auto lines = std::make_shared<std::vector<LineRef>>();
+        for (std::uint32_t i = 0; i < kMaxTerminalHistory; ++i) {
+            lines->push_back(std::make_shared<const std::string>(std::to_string(i) + std::string(4000, 'c')));
+        }
+        big->history = lines;
+        r.shells.set(big);
+        std::vector<std::uint8_t> wire(4u << 20);
+        std::size_t got = 0;
+        for (int i = 0; i < 5; ++i) r.server->tick();
+        CHECK(r.pair.window_side().receive(kChannelTerminals, wire.data(), wire.size(), got).is_ok());
+        CHECK(got > 0 && got <= TerminalServerLink::kFramesAhead * kMaxTerminalFrame);
+        r.pair.inject_server_to_window(kChannelTerminals, {wire.data(), got});
+        r.window->input(id, "meanwhile");
+        for (int i = 0; i < 4; ++i) {
+            r.window->tick();
+            r.server->tick();
+        }
+        CHECK(r.shells.written == "meanwhile" && r.window->terminals()[0]->history_size() == 0);
+        r.pump();
+        CHECK(*r.window->terminals()[0] == *big && r.window->unanswered() == 0);
     }
     {
         // A screen larger than a frame comes whole: 300 rows of 1,000 bytes.
