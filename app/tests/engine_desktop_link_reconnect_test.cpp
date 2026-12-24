@@ -166,9 +166,11 @@ public:
                               std::to_string(asks) + "; window ready " + std::to_string(window_.window_sync()->ready()) +
                               ", restarts " + std::to_string(restarts_seen()) + ", last error '" +
                               window_.window_sync()->last_error().message + "'";
-            for (const auto& [key, slot] : images().slots()) {
-                why += "\n  " + key + ": state " + std::to_string(static_cast<int>(slot.state)) + ", tries " +
-                       std::to_string(slot.tries) + ", '" + slot.refusal_reason + "'";
+            for (const auto& path : wanted_) {
+                const auto* slot = images().find(path);
+                if (slot == nullptr) continue;
+                why += "\n  " + path + ": state " + std::to_string(static_cast<int>(slot->state)) + ", tries " +
+                       std::to_string(slot->tries) + ", '" + slot->refusal_reason + "'";
             }
             throw std::runtime_error(why);
         }
@@ -181,6 +183,10 @@ public:
             if (tab.group == window::TabGroup::Ai && tab.title == "alpha") return tab.session_id;
         }
         return 0;
+    }
+    void want(const std::string& path) {
+        wanted_.push_back(path);
+        (void)images().want(path, path, sync::reply_image_blob_id(session(), path), "", 1);
     }
     window::ReplyImageCache& images() { return window_.shell().image_cache(); }
     std::uint64_t restarts_seen() const { return window_end_.session->peer_restarts(); }
@@ -197,6 +203,7 @@ private:
     std::unique_ptr<End> server_end_;
     std::unique_ptr<engine::UnifiedServerEngine> server_;
     engine::UnifiedWindowEngine window_;
+    std::vector<std::string> wanted_;
     bool started_ = false;
     std::uint64_t steps_ = 0;
 };
@@ -234,10 +241,7 @@ void run(const char* repo_root) {
     }
 
     Rig rig(config);
-    const auto want = [&](std::size_t i) {
-        const auto path = files[i].string();
-        (void)rig.images().want(path, path, sync::reply_image_blob_id(rig.session(), path), "", 1);
-    };
+    const auto want = [&](std::size_t i) { rig.want(files[i].string()); };
     const auto shown = [&](std::size_t i) {
         const auto* slot = rig.images().find(files[i].string());
         return slot != nullptr && slot->state == window::ReplyImageState::Shown && slot->original_bytes == png(static_cast<std::uint8_t>(i + 1));
