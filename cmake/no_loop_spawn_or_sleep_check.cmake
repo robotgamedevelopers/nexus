@@ -47,8 +47,9 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/engine.h=1"
     # Non-blocking child_batch_hooks_.wait member (x1), wait_for_async_wakeup wrapper + wait_for_wakeup delegation (x2), run_unified_l6_side outer loop wait_for_async_wakeup (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
     "app/engine/engine.cpp=11"
-    # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
-    "app/engine/macos_client_main.mm=4"
+    # The program with the window, parent of the server's and the window's processes (Process::spawn, ::poll of 0 ms, and
+    # the end's sleep_for), not the server RPC loop.
+    "app/engine/application_pair.cpp=3"
 )
 
 if(DEFINED EXTRA_ALLOW_FILE AND NOT "${EXTRA_ALLOW_FILE}" STREQUAL "")

@@ -130,6 +130,19 @@ bool hide_window(const WindowActionContext& c, const jl::JsonValue&, std::string
     return true;
 }
 
+// {"do": "restart_window"} and {"do": "quit_window"}: this window alone, never the server or an AI's session (v1.0.80
+// src/client_restart.h, and src/main.cpp view.quit).
+bool ask_client(const WindowActionContext& c, client_channel::Request request) {
+    if (c.engine != nullptr) c.engine->ask_client(request);
+    return true;
+}
+bool restart_window(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    return ask_client(c, client_channel::Request::restart);
+}
+bool quit_window(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    return ask_client(c, client_channel::Request::quit);
+}
+
 // {"do": "none"}: the input is the window's and does nothing (a held key's repeat); nothing under it gets it.
 bool none(const WindowActionContext&, const jl::JsonValue&, std::string&) { return true; }
 
@@ -156,6 +169,8 @@ constexpr Action kActions[] = {
     {"open_session_menu", open_session_menu},
     {"hide_mode", hide_mode},
     {"hide_window", hide_window},
+    {"restart_window", restart_window},
+    {"quit_window", quit_window},
     {"none", none},
     {"sound", sound},
 };

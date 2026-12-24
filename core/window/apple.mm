@@ -20,12 +20,12 @@
 #import <AppKit/AppKit.h>
 
 @interface NexusWindowCloseDelegate : NSObject <NSWindowDelegate>
-@property(nonatomic, readonly) BOOL closeRequested;
+@property(nonatomic) BOOL closeRequested;
 @end
 
 @implementation NexusWindowCloseDelegate
 - (BOOL)windowShouldClose:(NSWindow*)sender {
-    _closeRequested = YES;
+    self.closeRequested = YES;
     [sender orderOut:nil];
     return NO;
 }
@@ -42,11 +42,13 @@
 #include <cmath>
 
 #if !TARGET_OS_IPHONE
-@interface NexusDockReopenDelegate : NSObject <NSApplicationDelegate>
-@property(nonatomic, readonly) NSHashTable<NSWindow*>* windows;
+@interface NexusAppDelegate : NSObject <NSApplicationDelegate>
+@property(nonatomic, readonly) NSHashTable<NSWindow*>* windows;     // the ones a click on the Dock's icon brings back
+@property(nonatomic) BOOL reopened;
+@property(nonatomic, copy) void (^prepareToQuit)(void);
 @end
 
-@implementation NexusDockReopenDelegate
+@implementation NexusAppDelegate
 
 - (instancetype)init {
     self = [super init];
@@ -55,6 +57,7 @@
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication*)app hasVisibleWindows:(BOOL)hasVisibleWindows {
+    self.reopened = YES;
     if (app.activationPolicy != NSApplicationActivationPolicyRegular || hasVisibleWindows) return YES;
 
     NSWindow* window = self.windows.anyObject;
@@ -64,7 +67,29 @@
     [window makeKeyAndOrderFront:nil];
     return NO;
 }
+
+// The menu's Quit, the Dock's, another program's and the log-out's: what has to be saved is saved first, before the
+// answer, for the app is gone once it is given.
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)app {
+    (void)app;
+    if (self.prepareToQuit) self.prepareToQuit();
+    return NSTerminateNow;
+}
 @end
+
+namespace {
+// The app's own menu, with the one item it needs. An accessory app shows none, and has its key all the same: an overlay
+// takes Command-Q first, to hide (AppleOverlay::take_quit_key).
+void give_app_menu(NSApplication* app, const std::string& label) {
+    if (label.empty() || app.mainMenu) return;
+    NSMenu* bar = [[NSMenu alloc] init];
+    NSMenuItem* place = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    NSMenu* menu = [[NSMenu alloc] init];
+    [menu addItemWithTitle:[NSString stringWithUTF8String:label.c_str()] action:@selector(terminate:) keyEquivalent:@"q"];
+    place.submenu = menu;
+    app.mainMenu = bar;
+}
+}  // namespace
 #endif
 #include <chrono>
 #include <cstdio>
@@ -344,15 +369,14 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 view.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever;
                 window_.contentView = view;
                 [window_ makeFirstResponder:view];
-                if (!opts.overlay) {
-                    if ([app.delegate isKindOfClass:NexusDockReopenDelegate.class]) {
-                        dock_delegate_ = (NexusDockReopenDelegate*)app.delegate;
-                    } else if (!app.delegate) {
-                        dock_delegate_ = [[NexusDockReopenDelegate alloc] init];
-                        app.delegate = dock_delegate_;
-                    }
-                    [dock_delegate_.windows addObject:window_];
+                if ([app.delegate isKindOfClass:NexusAppDelegate.class]) {
+                    app_delegate_ = (NexusAppDelegate*)app.delegate;
+                } else if (!app.delegate) {
+                    app_delegate_ = [[NexusAppDelegate alloc] init];
+                    app.delegate = app_delegate_;
                 }
+                if (!opts.overlay) [app_delegate_.windows addObject:window_];
+                give_app_menu(app, opts.quit_label);
                 // The presenter pumps events directly instead of entering NSApplication.run.
                 static bool finished_launching = false;
                 if (!finished_launching) {
@@ -375,12 +399,13 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 
     void close() override { @autoreleasepool {
 #if !TARGET_OS_IPHONE
-            if (dock_delegate_) {
-                [dock_delegate_.windows removeObject:window_];
-                if (dock_delegate_.windows.count == 0 && NSApp.delegate == dock_delegate_) {
+            if (app_delegate_) {
+                [app_delegate_.windows removeObject:window_];
+                app_delegate_.prepareToQuit = nil;
+                if (app_delegate_.windows.count == 0 && NSApp.delegate == app_delegate_) {
                     NSApp.delegate = nil;
                 }
-                dock_delegate_ = nil;
+                app_delegate_ = nil;
             }
             stop_display_link();
             unwatch();
@@ -513,6 +538,23 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
     }
     void hide_overlay(bool hand_off) override { @autoreleasepool { if (overlay_) overlay_->dismiss(hand_off); } }
     void show_overlay() override { @autoreleasepool { if (overlay_) overlay_->present(); } }
+    void set_there(bool there) override {
+        @autoreleasepool {
+            if (overlay_) return overlay_->set_there(there);
+            if (!window_) return;
+            close_delegate_.closeRequested = NO;
+            if (there) [window_ makeKeyAndOrderFront:nil];
+            else [window_ orderOut:nil];
+        }
+    }
+    bool take_reopened() override {
+        if (!app_delegate_.reopened) return false;
+        app_delegate_.reopened = NO;
+        return true;
+    }
+    void on_terminate(std::function<void()> prepare) override {
+        app_delegate_.prepareToQuit = ^{ if (prepare) prepare(); };
+    }
     bool take_overlay_notice(OverlayNotice& out) override { return overlay_ && overlay_->take_notice(out); }
     bool wants_frames() const noexcept override { return !overlay_ || overlay_->wants_frames(); }
     void tick_begins(std::uint64_t tick) noexcept override { if (overlay_) overlay_->tick_begins(tick); }
@@ -763,7 +805,7 @@ private: bool native_display_ = false, has_presented_ = false;
     MacButtons buttons_{};
     bool scroll_began_inside_ = false;
     NSWindow* window_ = nil;
-    NexusDockReopenDelegate* dock_delegate_ = nil;
+    NexusAppDelegate* app_delegate_ = nil;
     NexusWindowCloseDelegate* close_delegate_ = nil;
 #endif
 };

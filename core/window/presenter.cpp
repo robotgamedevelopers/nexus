@@ -136,6 +136,9 @@ bool Presenter::wants_frames() const noexcept { return host_ && host_->wants_fra
 void Presenter::configure_overlay(const OverlaySettings& settings) { if (host_) host_->configure_overlay(settings); }
 void Presenter::hide_overlay(bool hand_off) { if (host_) host_->hide_overlay(hand_off); }
 void Presenter::show_overlay() { if (host_) host_->show_overlay(); }
+void Presenter::set_there(bool there) { if (host_) host_->set_there(there); }
+bool Presenter::take_reopened() { return host_ && host_->take_reopened(); }
+void Presenter::on_terminate(std::function<void()> prepare) { if (host_) host_->on_terminate(std::move(prepare)); }
 bool Presenter::take_overlay_notice(OverlayNotice& out) { return host_ && host_->take_overlay_notice(out); }
 bool Presenter::native_close_requested() const noexcept { return host_ && host_->native_close_requested(); }
 
