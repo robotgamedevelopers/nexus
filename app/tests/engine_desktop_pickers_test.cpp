@@ -134,8 +134,7 @@ void test_pickers(const char* repo_root) {
     type("half a thought");
     key('m', kCommand);
     require(kind() == "model" && shell.is_prompt_suppressed() && draft() == "half a thought", "Command-M opens the models");
-    desktop.render_once();
-    key('x');
+    key('x');   // before any frame of it
     type("x");
     require(draft() == "half a thought" && kind() == "model", "nothing typed reaches the prompt");
     const auto* window_host = window.window_host();

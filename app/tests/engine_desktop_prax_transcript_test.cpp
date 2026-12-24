@@ -155,15 +155,15 @@ void test_conversation(const char* repo_root) {
     require(magenta() > none + 100, ("the working light is in the page: " + std::to_string(none) + " then " +
                                      std::to_string(magenta())).c_str());
     layer("{}");
-    // Its goal stands over the conversation while the server's record of it does, and goes with it.
+    // Its goal stands over the conversation while its harness holds one, as Claude says it, and goes with it.
     const auto goal = [&](const std::string& text) {
-        auto tx = server.store().begin();
-        const auto key = std::to_string(alpha.session_id);
-        const bool written =
-            text.empty() ? tx->erase(sync::kKindSessionGoal, key).is_ok()
-                         : tx->put(sync::kKindSessionGoal, key, sync::encode_session_goal_record({alpha.session_id, text})).is_ok();
-        require(written && tx->commit().is_ok(), "write the goal's record");
-        desktop.pump(2);
+        host.enqueue_stdout("alpha", text.empty()
+            ? std::string(R"({"type":"active_goal","value":null})")
+            : R"({"type":"system","subtype":"local_command_output","content":"Goal set: )" + text + R"("})");
+        const std::string key = std::to_string(alpha.session_id);
+        require(desktop.pump_until([&] {
+                    return desktop.window_sync()->get(sync::kKindSessionGoal, key).has_value() == !text.empty();
+                }), "the goal's record follows the harness");
         draw();
     };
     layer(R"({"transcript_style":{"goal_fill":"#0a5a0a"}})");
@@ -171,7 +171,7 @@ void test_conversation(const char* repo_root) {
     goal("Keep the build green");
     require(near(0x0a, 0x5a, 0x0a) > 2000, ("a goal is over the conversation: " + state_now()).c_str());
     goal("");
-    require(near(0x0a, 0x5a, 0x0a) == 0, "and gone with its record");
+    require(near(0x0a, 0x5a, 0x0a) == 0, "and gone with it");
 
     // What the person says while the AI works is in the conversation from the press: held, on its way, waiting on the
     // server, and then an entry, and in no frame between is it gone.
