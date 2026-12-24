@@ -2053,6 +2053,11 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             stdin_payload = dump_json(strip_timeout_seconds_key(args));
         } else {
             bin_name = "nova-cairn";
+            if (const JsonValue* fv = args.find("files"); fv != nullptr && fv->is_object() && !fv->object_val.empty()) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_cairn", caller.access_domain(), {},
+                                              "nexus_cairn: this server has no packaged nexus-cairn, so files is not served: "
+                                              "it looks at the documents in the store alone"));
+            }
             if ((action == "append" || action == "receipt") && entry.empty()) {
                 return immediate(make_refusal(action, bin_name, "bridge.nexus_cairn", caller.access_domain(), {},
                                               "nexus_cairn: " + action + " requires entry"));

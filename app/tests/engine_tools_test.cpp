@@ -312,6 +312,7 @@ void test_every_field_v1_had_reaches_its_handler() {
     const std::string v1 = std::string(NEXUS_REPO_ROOT) + "/tests/fixtures/v1-parity/tool-schemas/tools.json";
     Rig rig;
     rig.place("build-7", "");
+    rig.cfg.local_roster_window = true;  // a server with a window offers nexus_ui
     engine::UnifiedServerEngine eng(rig.cfg);
     CHECK(eng.open().ok());
     rig.sessions(eng);
@@ -419,11 +420,11 @@ void test_every_field_v1_had_reaches_its_handler() {
         v1, rows,
         {"nexus_own", "nexus_duty", "nexus_tools", "nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui",
          "nexus_bus_send", "nexus_bus_status"},
-        [&](const std::string& tool, const std::string& args) {
+        [&, id = 100](const std::string& tool, const std::string& args) mutable {
             std::string late;
             std::string now = eng.seat_endpoints()->send_virtual_request(
                 std::to_string(rig.emma), false,
-                R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":")" + tool + R"(","arguments":)" + args + "}}",
+                R"({"jsonrpc":"2.0","id":)" + std::to_string(++id) + R"(,"method":"tools/call","params":{"name":")" + tool + R"(","arguments":)" + args + "}}",
                 [&late](std::string r) { late = std::move(r); });
             if (now.empty()) {
                 (void)eng.async_jobs().run_next_manual_work();
