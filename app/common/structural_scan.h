@@ -34,8 +34,9 @@ inline bool is_token_char(unsigned char c) noexcept {
 // The scanner goes from left to right and decides about one position at a time, by one rule: a position is decided only
 // when what is there cannot depend on text that has not come yet. A match that reads past the end of the text asked for
 // more, so everything from there is held. So a text cut in pieces gives exactly what the whole text gives. A decision
-// looks at most kMaxHold bytes ahead; a token or URL password still open there is hidden to its end, as it comes (the
-// one way ordinary text can go: a run that long that begins as a JWT or a URL password does).
+// looks at most kMaxHold bytes ahead; a token or URL password still open there is hidden to its end, as it comes. What
+// ordinary text can go with it: a run that long that begins as a JWT or a URL password does, and after a private key's
+// marker what reads as the key's lines.
 inline constexpr std::size_t kMaxHold = 16384;
 inline constexpr std::string_view kKeyBegin = "-----BEGIN ";
 
@@ -166,19 +167,56 @@ inline bool begins_auth(Ahead& t, std::size_t at) noexcept {
     return false;
 }
 
-// Where a private key's marker ends whose label begins at `from`, or 0: capitals, digits and spaces, then five dashes.
+// Where a private key's marker ends whose label begins at `from`, or 0. A label is words, and no two dashes together: so
+// a text of many markers is read once.
 inline std::size_t end_of_label(Ahead& t, std::size_t from) noexcept {
     std::size_t p = from;
     for (; p < kMaxHold - 64; ++p) {
         const int c = t.at(p);
-        if (c < 0 || !(is_upper_alnum(static_cast<unsigned char>(c)) || c == ' ')) break;
+        if (c < 0) return 0;
+        if (c == '-' ? t.at(p + 1) == '-' : !(is_token_char(static_cast<unsigned char>(c)) || c == ' ')) break;
     }
     std::string_view label = t.text().substr(from, p - from);
     for (const std::string_view ending : {" BLOCK", "PRIVATE KEY"}) {
-        const bool there = label.size() >= ending.size() && label.substr(label.size() - ending.size()) == ending;
-        if (there) label.remove_suffix(ending.size());
-        else if (ending == "PRIVATE KEY" && t.open() == Rest::none) return 0;
-        if (there && ending == "PRIVATE KEY") return t.starts(p, "-----") ? p + 5 : 0;
+        if (label.size() >= ending.size() && label.substr(label.size() - ending.size()) == ending) label.remove_suffix(ending.size());
+        else if (ending == "PRIVATE KEY") return 0;
+    }
+    return t.starts(p, "-----") ? p + 5 : 0;
+}
+
+// The length of the line break at `p`, or 0: also one escaped in JSON (backslash-n), and in JSON inside JSON.
+inline std::size_t break_at(Ahead& t, std::size_t p) noexcept {
+    const auto after_slashes = [&t](std::size_t q) {
+        for (const std::size_t most = q + 16; q < most && t.at(q) == '\\';) ++q;
+        return q;
+    };
+    const int c = t.at(p);
+    if (c == '\n') return 1;
+    if (c == '\r') return t.at(p + 1) == '\n' ? 2 : 1;
+    if (c != '\\') return 0;
+    const std::size_t q = after_slashes(p);
+    if (t.at(q) == 'n') return q + 1 - p;
+    if (t.at(q) != 'r') return 0;
+    const std::size_t r = after_slashes(q + 1);
+    return r > q + 1 && t.at(r) == 'n' ? r + 1 - p : q + 1 - p;
+}
+
+// A quote that ends a string in JSON: no key goes on behind it.
+inline bool ends_string(Ahead& t, std::size_t p) noexcept {
+    if (t.at(p) != '"') return false;
+    const int c = t.at(p + 1);
+    return c == ',' || c == '}' || c == ']';
+}
+
+// Where a key ends that is all in one line, whatever stands for its line breaks there, or 0. `from`: behind its marker.
+inline std::size_t end_in_line(Ahead& t, std::size_t from) noexcept {
+    for (std::size_t p = from; t.at(p) >= 0; ++p) {
+        if (break_at(t, p) > 0 || ends_string(t, p)) return 0;
+        if (t.at(p) != '-') continue;
+        if (t.starts(p, kKeyBegin)) return 0;
+        if (t.starts(p, "-----END ")) {
+            if (const std::size_t end = end_of_label(t, p + 9); end > 0) return end;
+        }
     }
     return 0;
 }
@@ -188,21 +226,13 @@ struct KeyLine {
     enum Kind { none, body, header, blank, closed } kind = none;
     std::size_t length = 0;
     bool goes_on = false;  // body that reached the end of the text asked about
+    bool broken = true;    // with its whole line break
 };
 
 // `run`: the place is in the middle of a body line longer than kMaxHold. Keys come indented, quoted, in JSON (backslash-n
 // for a break), in one line with spaces for breaks, or cut off by a quote: 24 base64 characters are a key's wherever they
 // end. Fewer are, only when their line ends with them: "here" in "the -----BEGIN PRIVATE KEY----- here" is not.
 inline KeyLine key_line(Ahead& t, bool run) noexcept {
-    const auto break_at = [&t](std::size_t p) -> std::size_t {
-        const int c = t.at(p);
-        if (c == '\n') return 1;
-        if (c == '\r') return t.at(p + 1) == '\n' ? 2 : 1;
-        if (c != '\\') return 0;
-        const int d = t.at(p + 1);
-        if (d == 'n') return 2;
-        return d == 'r' && t.at(p + 2) == '\\' && t.at(p + 3) == 'n' ? 4 : 0;
-    };
     const auto after_spaces = [&t](std::size_t p) {
         for (int c = t.at(p); c == ' ' || c == '\t'; c = t.at(p)) ++p;
         return p;
@@ -212,26 +242,27 @@ inline KeyLine key_line(Ahead& t, bool run) noexcept {
         for (int c = t.at(0); c == ' ' || c == '\t' || c == '>'; c = t.at(from)) ++from;
         if (t.at(from) == '-' && t.at(from + 1) != '-') ++from;  // a line taken out, in a diff
     }
-    if (const std::size_t n = break_at(from); n > 0) return {KeyLine::blank, from + n, false};
+    if (const std::size_t n = break_at(t, from); n > 0) return {KeyLine::blank, from + n};
     std::size_t end = from;
     for (int c = t.at(end); c >= 0; c = t.at(++end)) {
         if (!(is_alnum(static_cast<unsigned char>(c)) || c == '+' || c == '/' || c == '=')) break;
     }
     const std::size_t next = after_spaces(end);
     if (t.starts(next, "-----END ")) {
-        if (const std::size_t close = end_of_label(t, next + 9); close > 0) return {KeyLine::closed, close, false};
+        if (const std::size_t close = end_of_label(t, next + 9); close > 0) return {KeyLine::closed, close};
     }
     if (end > from) {
-        if (const std::size_t n = break_at(next); n > 0) return {KeyLine::body, next + n, false};
-        if (run || end - from >= 24) return {KeyLine::body, end, end == t.text().size()};
+        // At the end of the text asked about, a break may be only its first half.
+        if (const std::size_t n = break_at(t, next); n > 0) return {KeyLine::body, next + n, false, next + n < t.text().size()};
+        if (run || end - from >= 24) return {KeyLine::body, end, end == t.text().size(), false};
     } else if (run) {
-        return {KeyLine::body, 0, false};
+        return {KeyLine::body, 0, false, false};
     }
     for (const std::string_view name : {"proc-type:", "dek-info:", "version:", "comment:", "charset:", "messageid:", "hash:"}) {
         if (!t.starts(from, name, true)) continue;
         for (std::size_t p = from + name.size(); p < from + 1024; ++p) {
-            if (const std::size_t n = break_at(p); n > 0) return {KeyLine::header, p + n, false};
-            if (t.at(p) < 0) break;
+            if (const std::size_t n = break_at(t, p); n > 0) return {KeyLine::header, p + n};
+            if (t.at(p) < 0 || ends_string(t, p)) break;
         }
     }
     return {};
@@ -246,7 +277,9 @@ inline Found match_structural(Ahead& t, bool boundary, std::size_t scheme, const
     if (first == '-') {
         if (!t.starts(0, kKeyBegin)) return {};
         const std::size_t end = end_of_label(t, kKeyBegin.size());
-        return end == 0 ? Found{} : Found{end, 0, opts.pem_label, Rest::none, true};
+        if (end == 0) return {};
+        const std::size_t closed = end_in_line(t, end);
+        return {closed > 0 ? closed : end, 0, opts.pem_label, Rest::none, closed == 0};
     }
 
     // 2. The password in scheme://user:password@host, from the scheme's end: all before it is shown anyway.
@@ -376,7 +409,7 @@ public:
                 if (line.kind == KeyLine::none || line.kind == KeyLine::closed || (line.kind == KeyLine::blank && blanks_ == 0)) in_key_ = false;
                 if (line.kind == KeyLine::blank) --blanks_;
                 if (line.kind == KeyLine::header) blanks_ = 1;
-                if (line.kind == KeyLine::body) blanks_ = 0;
+                if (line.kind == KeyLine::body) blanks_ = line.broken ? 0 : 1;
                 run_ = line.goes_on;
                 if (in_key_ || line.kind == KeyLine::closed) skip(line.length);
                 continue;
@@ -384,12 +417,12 @@ public:
             const char c = here.front();
             if (rest_ != Rest::none) {
                 show();
-                const bool url = c == ':' && rest_ == Rest::userinfo && t.starts(0, "://");
+                const bool url = c == ':' && t.starts(0, "://");
                 const bool stops = c == '-' ? t.starts(0, kKeyBegin) : url || (rest_ == Rest::auth && c != ' ' && begins_auth(t, 0));
                 if (t.open() != Rest::none && !last) break;
                 if (stops) {
                     rest_ = Rest::none;
-                    if (url) scheme_ = 2;  // another URL begins in this one's password
+                    if (url) scheme_ = 2;  // what was dropped ends in a URL's scheme
                     continue;
                 }
                 if (rest_ == Rest::auth && c != ' ') rest_ = Rest::token;
@@ -407,6 +440,7 @@ public:
                     out.append(f.label);
                     if (too_long && (f.length == kMaxHold || t.begins_key_at_end(f.length))) rest_ = f.rest;
                     skip(f.length);
+                    if (f.rest != Rest::none) scheme_ = 2;  // a URL's scheme may have ended the token
                     if (f.key) {
                         in_key_ = true;
                         run_ = false;

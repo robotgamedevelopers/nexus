@@ -902,13 +902,19 @@ void test_stream_redactor_random_against_the_whole_text() {
                 text += lures[next(lures.size())];
                 keys = true;
             } else if (kind <= 7) {
-                const std::string brk = next(3) == 0 ? "\n" : next(2) == 0 ? "\\n" : "\r\n";
-                const std::string name = next(2) == 0 ? "RSA PRIVATE KEY" : "PGP PRIVATE KEY BLOCK";
+                static const std::vector<std::string> brks = {"\n", "\r\n", "\r", "\\n", "\\r\\n", "\\\\n", "\\r", "`n", "<br>", " | "};
+                static const std::vector<std::string> names = {"RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK", "PRIVATE KEY", "ML-DSA-65 PRIVATE KEY"};
+                const std::size_t which = next(brks.size());
+                const std::string brk = brks[which];
+                const std::string name = names[next(names.size())];
                 const std::string indent = next(3) == 0 ? "  " : next(3) == 0 ? "> " : "";
                 text += "-----BEGIN " + name + "-----" + brk;  // with no separator: whatever stands before must not eat it
                 if (next(3) == 0) text += brk;                    // GnuPG's empty line
-                for (std::size_t k = 1 + next(3); k > 0; --k) text += indent + core + brk;
-                if (next(4) != 0) text += "-----END " + name + "-----";
+                for (std::size_t k = 1 + next(3); k > 0; --k) {
+                    if (long_runs && next(6) == 0) text += std::string(16384 - 6 + next(12), 'M') + brk;
+                    text += indent + core + brk;
+                }
+                if (which > 6 || next(4) != 0) text += "-----END " + name + "-----";
                 text += "\n.\n";
                 keys = true;
             } else if (kind <= 10) {
@@ -1009,9 +1015,24 @@ void test_stream_redactor_random_against_the_whole_text() {
         CHECK(plain.scrub("{\"k\":\"-----BEGIN PRIVATE KEY-----MIIEabcdMIIEabcdMIIEabcdMIIE\",\"n\":1}") ==
               "{\"k\":\"[REDACTED:PRIVATE_KEY]\",\"n\":1}");
     }
+    // A body line that ends about where a look ahead does (16384), with each kind of break: the lines after it stay hidden.
+    for (std::size_t len = 16384 - 8; len <= 16384 + 6; ++len) {
+        for (const std::string brk : {"\n", "\r\n", "\r", "\\n", "\\r\\n", "\\\\n"}) {
+            Redactor plain;
+            const std::string text = "-----BEGIN PRIVATE KEY-----" + brk + std::string(len, 'M') + brk + "MIIEsecond" + brk + "it ends.";
+            CHECK(plain.scrub(text) == "[REDACTED:PRIVATE_KEY]it ends.");
+        }
+    }
+    {
+        Redactor plain;
+        const std::string reply = "{\"a\":\"-----BEGIN PRIVATE KEY-----\\nVersion: 1\"},{\"b\":\"two\\nlines\"}]}";
+        const std::string kept = plain.scrub(reply);
+        CHECK(contains(kept, "Version: 1\"},{\"b\":\"two\\nlines\"}]}"));
+    }
     // Texts made to be read again from every place, 4 MB each: a scan that did so would not end within this test's time.
     for (const std::string again : {"Bearer ", "basic Bearer  ", "-----BEGIN ", "-----BEGIN A", "ab://x:", "eyJabcdefgh.", "Mabcdefghijklmnopqrstuvwx.",
-                                    "-", "\\u001b[", "sk-ant-/", "> ", "age-secret-key-"}) {
+                                    "-", "\\u001b[", "sk-ant-/", "> ", "age-secret-key-", "\\", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY----- x",
+                                    "-----END ", "-----BEGIN PRIVATE KEY----- -----END ", "- ", "version:"}) {
         Redactor plain;
         plain.add_secret_view("V", "Bearer Bearer Bearer x");
         std::string text = "-----BEGIN PRIVATE KEY-----\n";
