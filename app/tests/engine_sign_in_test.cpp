@@ -375,7 +375,7 @@ void claude_verified(const std::string& root, const std::string& who) {
     drivers::SessionConfig second = r.session("alpha").config;
     second.session_id = "900";
     second.harness = drivers::Harness::Claude;
-    second.binary = "/bin/true";
+    second.binary = (r.base / "bin/claude").string();
     second.project_dir.clear();
     require(r.server->drivers().create_or_update_session(second).is_ok(), "a second tab");
     r.refuse();

@@ -792,7 +792,6 @@ private:
         const bool asked = status.started();
         const std::optional<int> code = asked ? status.all(said) : std::nullopt;
         const std::string email = code && *code == 0 ? claude_status_email(said) : std::string();
-        log("DEBUG size " + std::to_string(said.size()) + " [" + said + "] code " + (code ? std::to_string(*code) : "none"));
         wipeBytes(said);
         if (email.empty()) {
             log(!asked ? "Claude was not asked who signed in"
