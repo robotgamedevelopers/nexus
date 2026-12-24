@@ -201,7 +201,8 @@ Crash(p) ==
 \* ---- Around it ----
 
 Tick ==
-    /\ age # "ended" /\ age' = IF age = "fresh" THEN "due" ELSE "ended" /\ out' = None
+    /\ age # "ended" /\ out' = None
+    /\ age' = IF age = "fresh" THEN "due" ELSE "ended"
     /\ UNCHANGED <<store, phase, provider, lock, pc, mem, turn, unsure>>
 
 \* What a start may have (claude_access), and the start with it. The engine asks only while no run of its own is on
