@@ -10,6 +10,7 @@
 
 #include "launch_mode.h"
 #include "server/builds.h"
+#include "server/log_stamp.h"
 #include "server/swap_record.h"
 
 extern char** environ;
@@ -334,6 +335,7 @@ void execSwap(const std::vector<std::string>& argv, std::string* why) {
     std::vector<char*> args;
     for (const std::string& a : argv) args.push_back(const_cast<char*>(a.c_str()));
     args.push_back(nullptr);
+    logstamp::flushBeforeExec();
     ::execve(args[0], args.data(), environ);
     *why = "exec " + argv[0] + ": " + std::strerror(errno);
 }

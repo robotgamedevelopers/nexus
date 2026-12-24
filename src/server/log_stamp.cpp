@@ -148,9 +148,12 @@ pid_t startRelay(const std::vector<std::string>& command, int in, int out, std::
 } // namespace
 
 void flushBeforeExec() {
-    std::fflush(stderr);
-    // The installed streams are unbuffered, but WholeLines holds fragments outside stdio.
-    writeHeld();
+    std::fflush(nullptr);
+    // WholeLines holds fragments outside stdio. Finish each through the usual writer so the next
+    // image starts on a new line, and a failed exec leaves the current stamper at a line boundary.
+    for (Stream* s : gStreams) {
+        if (s != nullptr && s->whole.hasPartial()) writeStream(s, "\n", 1);
+    }
 }
 
 void useInheritedRelay() {
