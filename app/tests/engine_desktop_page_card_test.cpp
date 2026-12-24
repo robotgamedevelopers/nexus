@@ -7,10 +7,8 @@
 #include "app/engine/secret_service.h"
 #include "app/engine/window_host.h"
 #include "app/sync/wire.h"
-#include "app/window_prax/page/page_view.h"
-#include "app/window_prax/prax_painter.h"
+#include "app/window_prax/tests/page_fixture.h"
 
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <exception>
@@ -33,25 +31,12 @@ constexpr std::uint32_t kQuiet = 0x102030, kHeard = 0xff0000;
 
 double g_now = 10.0;   // the window's clock, for paint and input alike
 
-// The one page there is: any key event, wherever it lands in it, turns it red for good.
-struct World {
-    std::string body = "<!doctype html><style>html,body{margin:0;background:#102030}</style><input id=f style='opacity:0'>"
-                       "<script>document.getElementById('f').focus();"
-                       "['keydown','keyup','keypress','beforeinput','input'].forEach(function(k){addEventListener(k,function(){"
-                       "document.documentElement.style.background=document.body.style.background='#ff0000';},true);});</script>";
-    std::atomic<double> ms{0};
-
-    static void answer(void* context, PrFetchInterceptRequest* request) {
-        const World& w = *static_cast<World*>(context);
-        const PrFetchHeader type{"Content-Type", "text/html; charset=utf-8"};
-        const PrFetchInterceptResponse response{.status = 200, .type = PrFetchResponseType_Basic, .headers = &type,
-            .headerCount = 1, .body = PrByteView{reinterpret_cast<const std::uint8_t*>(w.body.data()), w.body.size()},
-            .url = {}};
-        prFetchInterceptRequestRespond(request, &response);
-    }
-    static double now(void* context) { return static_cast<World*>(context)->ms.load(); }
-    static double wall(void* context) { return 1794326567000.0 + now(context); }
-};
+// Any key event, wherever it lands in it, turns it red for good.
+constexpr const char* kPage =
+    "<!doctype html><style>html,body{margin:0;background:#102030}</style><input id=f style='opacity:0'>"
+    "<script>document.getElementById('f').focus();"
+    "['keydown','keyup','keypress','beforeinput','input'].forEach(function(k){addEventListener(k,function(){"
+    "document.documentElement.style.background=document.body.style.background='#ff0000';},true);});</script>";
 
 void run(const std::string& repo_root) {
     test::Scratch state("nexus-page-card");
@@ -72,9 +57,8 @@ void run(const std::string& repo_root) {
         return engine::AnimationClock::Clock::time_point{} +
                std::chrono::duration_cast<engine::AnimationClock::Clock::duration>(std::chrono::duration<double>(g_now));
     };
-    World world;
-    const window_prax::PageHost pages{World::answer, &world, World::now, World::wall, &world};
-    config.window_painter = window_prax::make_prax_painter(&pages);
+    window_prax::PageFixture page(kPage);
+    config.window_painter = page.make_painter();
     engine::UnifiedServerEngine server(config);
     const auto opened = server.open();
     if (!opened.ok()) throw std::runtime_error("server: " + opened.what);
@@ -91,7 +75,7 @@ void run(const std::string& repo_root) {
     const auto colour = [&] {
         std::vector<std::uint8_t> rgba;
         g_now += 0.02;
-        world.ms = world.ms.load() + 20;
+        page.advance_ms(20);
         require(window.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", ++frame, kW, kH,
                                            rgba, 1.0f, nullptr, true).ok(), "a frame");
         const std::size_t at = ((kH - 4) * std::size_t{kW} + 4) * 4;

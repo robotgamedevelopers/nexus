@@ -770,10 +770,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
             endforeach()
             unset(target)
-            # Its page is served from memory through Prax's own fetch, whose headers are C++20's.
-            target_link_libraries(app_engine_desktop_page_card_test PRIVATE prax::html prax::fetch prax::url)
-            set_target_properties(app_engine_desktop_page_card_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
-                CXX_EXTENSIONS OFF)
+            target_link_libraries(app_engine_desktop_page_card_test PRIVATE nexus_app_window_prax_page_fixture)
             # The window role's own loop with the Prax window in it: a server of another wire leaves it running, its card up.
             add_executable(app_engine_surface_prax_test engine/engine_surface_test.cpp)
             target_link_libraries(app_engine_surface_prax_test PRIVATE nexus_app_engine nexus_app_window_prax)

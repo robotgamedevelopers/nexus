@@ -254,6 +254,13 @@ if(NEXUS_APP_TESTS)
         set_tests_properties(app_window_prax_${page_test} PROPERTIES LABELS "functional" TIMEOUT 120)
     endforeach()
     set_tests_properties(app_window_prax_page_rules_test PROPERTIES LABELS "unit")
+    # A painter with one page from memory, for the engine's own tests (app/tests), which are C++17.
+    add_library(nexus_app_window_prax_page_fixture STATIC tests/page_fixture.h tests/page_fixture.cpp)
+    target_link_libraries(nexus_app_window_prax_page_fixture PUBLIC nexus_app_window_prax PRIVATE
+        ${window_prax_page_libraries} prax::dom prax::css prax::studio_kit prax::ui prax::layout prax::text prax::font prax::app)
+    set_target_properties(nexus_app_window_prax_page_fixture PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(nexus_app_window_prax_page_fixture PRIVATE ${window_prax_warnings})
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable
