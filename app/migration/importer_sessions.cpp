@@ -39,6 +39,7 @@
 #include "importer_gate.h"
 #include "importer_v1_state.h"
 
+#include "../bus/presence.h"
 #include "../bus/types.h"
 #include "../drivers/sessions.h"
 #include "../store/schema.h"
@@ -227,6 +228,8 @@ private:
                 }
                 uid_of[s.info.ai_name] = ep.ai_uid;
                 if (stopped(s.info.ai_name)) bs.stopped[bus::ascii_lower(s.info.ai_name)] = 0;
+                if (const auto off = notify_off(s.info.ai_name); off != 0)
+                    bs.notify_off[bus::ascii_lower(s.info.ai_name)] = off;
                 bs.ais.push_back(std::move(ep));
             }
             const std::uint64_t uid = uid_of[s.info.ai_name];
@@ -324,6 +327,22 @@ private:
     // v1.0.80 src/sync/hub.cpp Hub::stopped.
     bool stopped(const std::string& ai) const {
         return v1_applied(store_, "nexus:stopped:" + ai) % 2 == 1;
+    }
+
+    // The friend notes the AI turned off: v1.0.80 Hub::notifyOff (an odd count per kind), with an old store's "stopped"
+    // carried as Hub::carryNotifyKinds carries it (src/sync/hub.cpp:308-337).
+    bus::KindsOff notify_off(const std::string& ai) const {
+        bus::KindsOff off = 0;
+        for (unsigned i = 0; i < static_cast<unsigned>(bus::NoteKind::Count); ++i) {
+            const auto kind = static_cast<bus::NoteKind>(i);
+            if (v1_applied(store_, "nexus:notify:" + ai + ":" + bus::kind_name(kind)) % 2 == 1) off |= bus::bit(kind);
+        }
+        const bus::KindsOff stopped_kind = bus::bit(bus::NoteKind::Stopped);
+        if ((off & stopped_kind) != 0 && v1_applied(store_, "nexus:notify-carried") == 0) {
+            off = (off & ~stopped_kind) | bus::bit(bus::NoteKind::TurnEnded) | bus::bit(bus::NoteKind::SessionBroke) |
+                  bus::bit(bus::NoteKind::OffDuty);
+        }
+        return off;
     }
 
     V1StoreState store_;

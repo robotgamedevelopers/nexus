@@ -3,22 +3,25 @@
 #include "app/bus/types.h"
 #include "app/drivers/bus_given.h"
 
+#include <algorithm>
+
 namespace nexus::app::engine {
 
-bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryRequest& req) {
+std::optional<bus::WakeDeliveryOutcome> EngineBusWakeSink::refuses_now(std::uint64_t session_id,
+                                                                       const std::string& recipient_ai, bool steer) {
     bus::WakeDeliveryOutcome out;
-    const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
+    const std::string sid = resolve_session_id(session_id, recipient_ai);
     if (sid.empty()) {
         out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-        out.detail = "no driver session for " + req.recipient_ai + "." + std::to_string(req.session_id);
+        out.detail = "no driver session for " + recipient_ai + "." + std::to_string(session_id);
         return out;
     }
     const drivers::SessionSnapshot* snap = drivers_.session(sid);
-    // A waiting person goes first at the next turn boundary. A peer can still steer a
-    // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
+    // A waiting person goes first, before a steer into the running turn too (v1 Hub::holdReason, src/sync/hub.cpp:2099).
+    // The bus holds such mail itself and says why; this is for a prompt queued since it last read the session.
     if (snap && (snap->stopped_by_person || snap->await_person ||
-                 (snap->open_turn == 0 && !snap->queue.empty() &&
-                  !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
+                 std::any_of(snap->queue.begin(), snap->queue.end(),
+                             [](const auto& q) { return !q.is_peer && !q.is_wake; }))) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = "waiting for the person's prompt: " + sid;
         return out;
@@ -28,21 +31,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         out.detail = "driver session offline: " + sid;
         return out;
     }
-    // The driver's record that first holds this prompt carries the bus attempt (bus_given.h).
-    const drivers::BusGive give{req.session_id, req.expected_attempt};
     if (snap->open_turn != 0) {
-        if (req.is_turn_open_steer) {
-            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give);
-            if (st.is_ok()) {
-                out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-                out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
-                out.detail = "steered open driver turn " + sid;
-                return out;
-            }
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = st.message();
-            return out;
-        }
+        if (steer) return std::nullopt;
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = "driver turn already open: " + sid;
         return out;
@@ -57,6 +47,28 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         // receipt is true, and is given once the driver takes a prompt.
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = "the driver is not ready yet: " + sid;
+        return out;
+    }
+    return std::nullopt;
+}
+
+bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryRequest& req) {
+    if (auto refused = refuses_now(req.session_id, req.recipient_ai, req.is_turn_open_steer)) return *refused;
+    bus::WakeDeliveryOutcome out;
+    const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
+    const drivers::SessionSnapshot* snap = drivers_.session(sid);
+    // The driver's record that first holds this prompt carries the bus attempt (bus_given.h).
+    const drivers::BusGive give{req.session_id, req.expected_attempt};
+    if (snap->open_turn != 0) {
+        const auto st = drivers_.steer_bus_turn(sid, req.prompt, give);
+        if (st.is_ok()) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
+            out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
+            out.detail = "steered open driver turn " + sid;
+            return out;
+        }
+        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+        out.detail = st.message();
         return out;
     }
     std::uint64_t turn_id = 0;

@@ -329,7 +329,8 @@ BusPrompted(C, a) ==
     [C EXCEPT !.busStop[a] = FALSE, !.busAwait[a] = FALSE,
               !.curStop[a] = IF Is("CursorUntouched") THEN @ ELSE FALSE]
 
-\* dispatch_session and the wake sink, for one tab: held while the AI is stopped or awaits the person; else every
+\* dispatch_session and the wake sink, for one tab: held while the AI is stopped, awaits the person, or has a prompt of
+\* the person's queued; else every
 \* waiting message goes to the tab's driver as one prompt: a steer of the open turn, or a turn of its own, behind
 \* what its queue holds. A prompt the driver only queued is taken (the bus is done with it), unless
 \* QueuedIsBusy: then the bus keeps it and gives it again at its next dispatch. k is how many dispatches of the
@@ -346,9 +347,12 @@ BusDispatch(C, t, k) ==
                    ELSE IF k = 1 \/ D.s[t].turn # "none" THEN D ELSE [D EXCEPT !.s[t].q = Append(@, S)]
     IN
     IF C.busStop[a] \/ C.busAwait[a] THEN [C EXCEPT !.s[t] = HoldTab(x)]
+    \* The person's queued prompts hold another AI's mail, a steer into the running turn too, wherever they stand in the
+    \* queue (v1 Hub::holdReason, src/sync/hub.cpp:2099; compute_hold_reason, person_queued).
+    ELSE IF \E i \in 1..Len(x.q) : x.q[i] = {} THEN [C EXCEPT !.s[t] = HoldTab(x)]
     ELSE LET C1 == [C EXCEPT !.s[t].bh = {}, !.s[t].bq = S]
          IN IF S = {} THEN C1
-            ELSE IF x.stopped \/ x.awaitP \/ (x.turn = "none" /\ x.q # <<>> /\ Head(x.q) = {}) THEN C1
+            ELSE IF x.stopped \/ x.awaitP THEN C1
             ELSE IF (x.proc # "live" /\ ~x.closing) \/ x.down THEN C1
             ELSE IF x.turn # "none" THEN
                  IF x.intr # "no" \/ x.wr # "ok" \/ x.closing THEN C1

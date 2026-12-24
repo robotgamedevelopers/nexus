@@ -81,6 +81,21 @@ app_bus_tlc(app_bus_tlc_trace_faulty_dispatchbehind AppBusTrace AppBusTrace.cfg 
 app_bus_tlc(app_bus_tlc_trace_faulty_skipnotice AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY skipnotice)
 
+# Swap row 3.1: the records in memory, shared until changed (app/bus/records.h), its reversed witnesses, and the walk of
+# the real bus over a store that refuses, conflicts and is written by another.
+app_bus_tlc(app_bus_tlc_kept AppBusKept AppBusKept.cfg pass)
+app_bus_tlc(app_bus_tlc_kept_inplace AppBusKept witnesses/WAppBusKeptInplace.cfg invariant PROPERTY ReadersKeep)
+app_bus_tlc(app_bus_tlc_kept_missed AppBusKept witnesses/WAppBusKeptMissed.cfg invariant PROPERTY KeptIsStore)
+app_bus_tlc(app_bus_tlc_kept_keepwork AppBusKept witnesses/WAppBusKeptKeepwork.cfg invariant PROPERTY KeptIsStore)
+app_bus_tlc(app_bus_tlc_kept_blind AppBusKept witnesses/WAppBusKeptBlind.cfg invariant PROPERTY KeptIsStore)
+foreach(seed 1 2 3)
+    app_bus_tlc(app_bus_tlc_kept_trace_${seed} AppBusKeptTrace AppBusKeptTrace.cfg pass
+                WALK app_bus_kept_walk DATA AppBusKeptTraceData SEED ${seed} STEPS 120)
+endforeach()
+# A bus that does not read again after another wrote: the model cannot begin its next operation there.
+app_bus_tlc(app_bus_tlc_kept_trace_faulty AppBusKeptTrace AppBusKeptTrace.cfg deadlock
+            WALK app_bus_kept_walk DATA AppBusKeptTraceData SEED 1 STEPS 120 FAULTY stale)
+
 # Swap row 3.1: what the bus forgets (app/bus/prune.h), its two reversed witnesses, and the walk of the real code.
 app_bus_tlc(app_bus_tlc_prune AppBusPrune AppBusPrune.cfg pass)
 app_bus_tlc(app_bus_tlc_prune_timers AppBusPrune AppBusPruneTimers.cfg pass)

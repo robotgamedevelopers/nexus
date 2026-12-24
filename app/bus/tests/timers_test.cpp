@@ -130,6 +130,93 @@ void wake_arrives_as_one_turn_at_its_time() {
     CHECK(w.bus->cancel_wake("emma", rc.id, &why).code == "not_found");
 }
 
+// v1 Drivers gives on-time notes individually. Only overdue one-shots may share a turn.
+void simultaneous_on_time_notes_take_separate_turns() {
+    World w;
+    const auto a = w.schedule("emma", "Water plants", "5m");
+    const auto b = w.schedule("emma", "Check oven", "5m");
+    CHECK(a.status.ok && b.status.ok && a.due_at_ms == b.due_at_ms);
+    w.minutes(5);
+    const auto& turns = w.emma_driver.turns;
+    CHECK(turns.size() == 1);
+    if (!turns.empty()) CHECK(turns.front().message_ids.size() == 1);
+    w.emma_driver.turn_open = false;
+    w.pump();
+    CHECK(turns.size() == 2);
+    if (turns.size() == 2) {
+        CHECK(turns.back().message_ids.size() == 1);
+        const auto prompts = turns.front().prompt + turns.back().prompt;
+        CHECK(count_of(prompts, "body of Water plants") == 1);
+        CHECK(count_of(prompts, "body of Check oven") == 1);
+    }
+}
+
+// v1 wakeDelivered advances the cadence only once the recipient takes the turn.
+void busy_timer_lists_original_due_time_until_delivery() {
+    World w;
+    const auto timer = w.schedule("emma", "Tea", "", "5m", "tea");
+    CHECK(timer.status.ok);
+    w.emma_driver.turn_open = true;
+    w.minutes(6);
+    CHECK(w.emma_driver.turns.empty() && w.emma_driver.steered.empty());
+    const auto pending = w.bus->scheduled("emma");
+    CHECK(has(pending, timer.id + "  " + utc_time(timer.due_at_ms)));
+    w.emma_driver.turn_open = false;
+    w.pump();
+    CHECK(w.emma_driver.turns.size() == 1);
+    CHECK(has(w.bus->scheduled("emma"), timer.id + "  " + utc_time(timer.due_at_ms + 5 * kMin)));
+}
+
+// v1 Drivers::serveWakes: overdue notes share a turn and one on time has a turn of its own. The overdue ones go first,
+// which v1 has the other way round: there a timer due again within every turn keeps them waiting for ever.
+void overdue_notes_share_a_turn_before_the_one_on_time() {
+    World w;
+    CHECK(w.schedule("emma", "Old one", "5m").status.ok);
+    CHECK(w.schedule("emma", "Old two", "6m").status.ok);
+    CHECK(w.schedule("emma", "Fresh", "3h").status.ok);
+    w.emma_driver.turn_open = true;
+    w.minutes(180);
+    const auto& turns = w.emma_driver.turns;
+    CHECK(turns.empty());
+    for (int i = 0; i < 3; ++i) {
+        w.emma_driver.turn_open = false;
+        w.pump();
+    }
+    CHECK(turns.size() == 2);
+    if (turns.size() == 2) {
+        CHECK(turns[0].message_ids.size() == 2);
+        CHECK(has(turns[0].prompt, "body of Old one") && has(turns[0].prompt, "body of Old two"));
+        CHECK(has(turns[1].prompt, "body of Fresh") && !has(turns[1].prompt, "OVERDUE"));
+    }
+}
+
+// Every turn takes six minutes and a timer comes due every five: a one-time note that came due meanwhile still goes.
+void a_timer_due_in_every_turn_starves_no_overdue_note() {
+    World w;
+    CHECK(w.schedule("emma", "Again", "", "5m", "again").status.ok);
+    CHECK(w.schedule("emma", "Once", "7m").status.ok);
+    std::size_t once = 0, again = 0;
+    for (int turn = 0; turn < 6; ++turn) {
+        w.minutes(6);  // the mock's turn stays open until it is closed here
+        w.emma_driver.turn_open = false;
+        w.pump();
+    }
+    for (const auto& t : w.emma_driver.turns) {
+        once += count_of(t.prompt, "body of Once");
+        again += count_of(t.prompt, "body of Again");
+    }
+    CHECK(once == 1 && again >= 3);
+}
+
+// v1 parseDuration takes no part of a duration over 1,000,000: the same span in larger units is taken.
+void a_duration_part_has_v1s_bound() {
+    World w;
+    CHECK(!w.schedule("emma", "Seconds", "1209600s").status.ok);
+    CHECK(!w.schedule("emma", "Seconds", "", "1209600s", "weekly").status.ok);
+    CHECK(w.schedule("emma", "At the bound", "1000000s").status.ok);
+    CHECK(w.schedule("emma", "Days", "14d").status.ok);
+}
+
 void wake_waits_for_the_turn_and_stays_pending() {
     World w;
     const ScheduleReceipt rc = w.schedule("emma", "After the turn", "5m");
@@ -501,6 +588,11 @@ void refusals_keep_v1_bounds() {
 
 int main() {
     wake_arrives_as_one_turn_at_its_time();
+    simultaneous_on_time_notes_take_separate_turns();
+    busy_timer_lists_original_due_time_until_delivery();
+    overdue_notes_share_a_turn_before_the_one_on_time();
+    a_timer_due_in_every_turn_starves_no_overdue_note();
+    a_duration_part_has_v1s_bound();
     wake_waits_for_the_turn_and_stays_pending();
     timer_repeats_and_missed_times_are_one_delivery();
     timer_survives_restart_and_downtime_is_one_delivery();

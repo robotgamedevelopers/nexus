@@ -338,6 +338,9 @@ void stopped_stays_stopped() {
     V1StoreState st = fixture_store_for_gate();
     st.raw_applied["nexus:stopped:birch"] = 3;  // stopped, prompted, stopped again
     st.raw_applied["nexus:stopped:alder"] = 2;  // stopped, then prompted
+    st.raw_applied["nexus:notify:alder:goal"] = 3;     // off, on, off again
+    st.raw_applied["nexus:notify:alder:model"] = 2;    // off, then on
+    st.raw_applied["nexus:notify:birch:stopped"] = 1;  // from before v1 split that kind, never carried
     make_v1_from(v1, st);
     ImportReport rep;
     const Status imported = import(v1, to, rep);
@@ -362,6 +365,10 @@ void stopped_stays_stopped() {
           "the registry decodes");
     check(bs.stopped.count("birch") == 1 && bs.stopped["birch"] == 0, "birch is stopped, since when not known");
     check(bs.stopped.count("alder") == 0, "alder, prompted since, is not");
+    check(bs.notify_off["alder"] == bus::bit(bus::NoteKind::Goal), "alder's friend notes: goal is off, model on again");
+    check(bs.notify_off["birch"] == (bus::bit(bus::NoteKind::TurnEnded) | bus::bit(bus::NoteKind::SessionBroke) |
+                                     bus::bit(bus::NoteKind::OffDuty)),
+          "birch's old stopped is what it meant then");
     for (const auto& [sid, want] : {std::pair<const char*, bool>{"1", false}, {"2", true}}) {
         drivers::SessionSnapshot s;
         check(v2->get_into(drivers::DriverSessionManager::kSessionKind, sid, rec) &&

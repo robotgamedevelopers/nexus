@@ -40,7 +40,8 @@ std::size_t retract_undelivered_occurrences(BusState& state, std::string_view wa
 // A one-time wake that fired and whose occurrence is no longer waiting: its turn took it (or it was refused).
 bool wake_spent(const BusState& state, const ScheduledWake& w);
 // An occurrence of a repeating timer: one per turn, never batched (v1: "Timers never batch"; RepeatWakes.tla Deliver).
-ScheduledWake* repeating_timer_for(BusState& state, const BusMessage& m);
+// Its place in state.wakes, for edit().
+std::optional<std::size_t> repeating_timer_for(const BusState& state, const BusMessage& m);
 
 // A driver can still acknowledge a pending take after cancellation. Persist the reason for
 // returning it on a negative answer, since that answer may only arrive after a restart.

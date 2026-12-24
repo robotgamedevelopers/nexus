@@ -1,5 +1,7 @@
 #include "types.h"
 
+#include "presence.h"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -293,6 +295,7 @@ std::optional<std::uint64_t> parse_duration(std::string_view text) {
             if (n > (std::numeric_limits<std::uint64_t>::max() - d) / 10) return std::nullopt;
             n = n * 10 + d;
         }
+        if (n > 1'000'000) return std::nullopt;  // v1 parseDuration (src/sync/notes.cpp)
         if (i >= text.size()) return std::nullopt;
         std::uint64_t mult = 0;
         switch (text[i++]) {
@@ -441,7 +444,6 @@ void write_meta_records(Writer& w, const BusState& s) {
     for (const auto& rb : s.retired_bridges) {
         w.rec("RETBR"); w.s(rb.stream_name); w.u(rb.session_id); w.s(rb.ai_name); w.u(rb.retired_at_ms);
     }
-    for (const auto& uid : s.seen_upstream_ids) { w.rec("SEEN"); w.s(uid); }
     for (const auto& kv : s.presences) {
         w.rec("PRES"); w.s(kv.first); w.u(static_cast<std::uint64_t>(kv.second.duty));
         w.u(kv.second.since_ms); w.u(kv.second.until_ms); w.s(kv.second.note); w.u(kv.second.generation);
@@ -452,6 +454,12 @@ void write_meta_records(Writer& w, const BusState& s) {
     for (const auto& n : s.session_notices) { w.rec("NOTICE"); w.s(n); }
     for (const auto& kv : s.stopped) { w.rec("STOP"); w.s(kv.first); w.u(kv.second); }
     for (const auto& ai : s.await_person) { w.rec("AWAIT"); w.s(ai); }
+    for (const auto& [ai, off] : s.notify_off) {
+        for (unsigned i = 0; i < static_cast<unsigned>(NoteKind::Count); ++i) {
+            const auto kind = static_cast<NoteKind>(i);
+            if ((off & bit(kind)) != 0) { w.rec("MUTE"); w.s(ai); w.s(kind_name(kind)); }
+        }
+    }
 }
 
 void write_msg_record(Writer& w, const BusMessage& m) {
@@ -593,7 +601,7 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
         } else if (tag == "SEEN") {
             std::string id;
             if (!r.s(id)) return bad("malformed SEEN");
-            out.seen_upstream_ids.insert(std::move(id));
+            out.seen_upstream_ids.edit().insert(std::move(id));
         } else if (tag == "PRES") {
             std::string ai; Presence p; std::uint64_t dv = 0;
             if (!(r.s(ai) && r.u(dv) && dv <= 2 && r.u(p.since_ms) && r.u(p.until_ms) &&
@@ -620,6 +628,11 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
             std::string ai; std::uint64_t since = 0;
             if (!(r.s(ai) && r.u(since)) || ai.empty() || ai != ascii_lower(ai)) return bad("malformed STOP");
             out.stopped[std::move(ai)] = since;
+        } else if (tag == "MUTE") {
+            std::string ai, kind;
+            if (!r.s(ai) || !r.s(kind) || ai.empty() || ai != ascii_lower(ai)) return bad("malformed MUTE");
+            // A kind this build does not have is one it never tells: nothing to turn off.
+            if (const auto k = kind_named(kind)) out.notify_off[ai] |= bit(*k);
         } else if (tag == "AWAIT") {
             std::string ai;
             if (!r.s(ai) || ai.empty() || ai != ascii_lower(ai)) return bad("malformed AWAIT");
@@ -640,6 +653,7 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
 std::string encode_state(const BusState& s) {
     Writer w;
     write_meta_records(w, s);
+    for (const auto& uid : *s.seen_upstream_ids) { w.rec("SEEN"); w.s(uid); }
     for (const auto& m : s.messages) write_msg_record(w, m);
     for (const auto& wk : s.wakes) write_wake_record(w, wk);
     for (const auto& bn : s.board) write_board_record(w, bn);

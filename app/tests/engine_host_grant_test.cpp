@@ -443,6 +443,7 @@ int main() {
                 "bus.meta",
                 "bus.wake",
                 "bus.board",
+                "bus.seen",
                 "bus.quarantine",
                 "bus.aside_owed",
                 "bus_state",

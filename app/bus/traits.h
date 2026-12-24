@@ -102,6 +102,9 @@ struct KeyedSnapshot {
     // Notices owed (bus.aside_owed, "<kind>/<key>" -> "newer" | "corrupt"): written by the commit that moves a
     // record into bus.quarantine, erased once the person has been told, so a restart in between still tells.
     std::map<std::string, std::string> aside_owed;
+    // Ids of the messages the outside bus has given (bus.seen, one record each): they grow with every one, so the
+    // meta record, written at every commit, does not hold them.
+    std::set<std::string> seen;
 };
 
 struct KeyedDelta {
@@ -118,6 +121,7 @@ struct KeyedDelta {
     std::vector<std::string> quarantine_dels;
     std::map<std::string, std::string> aside_owed_puts;
     std::vector<std::string> aside_owed_dels;
+    std::vector<std::string> seen_puts;  // never taken out
     bool delete_legacy = false;
 };
 
@@ -190,6 +194,7 @@ public:
         messages_.clear();
         wakes_.clear();
         board_.clear();
+        seen_.clear();
         ++commits_;
         return Status::Ok();
     }
@@ -217,6 +222,7 @@ public:
         out.board = board_;
         out.quarantine = quarantine_;
         out.aside_owed = aside_owed_;
+        out.seen = seen_;
         out.has_legacy = has_legacy_;
         out.legacy_bytes = state_.encoded_bytes;
         return Status::Ok();
@@ -274,6 +280,7 @@ private:
         for (const auto& id : delta.quarantine_dels) quarantine_.erase(id);
         for (const auto& kv : delta.aside_owed_puts) aside_owed_[kv.first] = kv.second;
         for (const auto& id : delta.aside_owed_dels) aside_owed_.erase(id);
+        seen_.insert(delta.seen_puts.begin(), delta.seen_puts.end());
         if (delta.delete_legacy) {
             has_legacy_ = false;
             state_.encoded_bytes.clear();
@@ -302,6 +309,7 @@ public:
         messages_.clear();
         wakes_.clear();
         board_.clear();
+        seen_.clear();
     }
 
     bool has_legacy_blob() const {
@@ -335,6 +343,7 @@ private:
     std::map<std::string, std::string> messages_;
     std::map<std::string, std::string> quarantine_;
     std::map<std::string, std::string> aside_owed_;
+    std::set<std::string> seen_;
     std::map<std::string, std::string> wakes_;
     std::map<std::string, std::string> board_;
     bool conflict_once_ = false;
@@ -370,6 +379,13 @@ public:
     enum class ReconcileProbe { StillPending, ConfirmedAccepted, ConfirmedNotAccepted, MayHaveAccepted };
     virtual ~WakeSink() = default;
     virtual WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) = 0;
+    // What deliver() would answer now without taking anything, where the sink knows it beforehand: FailedStart (no
+    // driver runs) or BusyRetryLater. Asked before a take, which writes every message it takes, twice: mail for an AI
+    // that is down is asked about on every pass and must not be written on every pass. Nothing: try.
+    virtual std::optional<WakeDeliveryOutcome> refuses_now(std::uint64_t /*session_id*/,
+                                                           const std::string& /*recipient_ai*/, bool /*steer*/) {
+        return std::nullopt;
+    }
     virtual ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t attempt_id,
                                          const std::string& message_id) = 0;
 };
