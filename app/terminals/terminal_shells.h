@@ -5,7 +5,7 @@
 // resizes its pseudoterminal, ends it on a close. It reads every shell's output into a terminal emulator of its own
 // (terminal_screen.h), keeps the input modes the program set (terminal_modes.h), and gives the screens as rows of
 // painted text, each row painted again only when the emulator says it changed. A shell that ends is reaped, and its
-// terminal shows how it ended, on its screen and in TerminalView::ended, until a window closes it.
+// terminal says how it ended (TerminalView::ended) until a window closes it.
 //
 // The shell is v1's: the person's login shell (SHELL, else the password database's, else /bin/sh) with -l, in the
 // directory asked for when it is one, else the home directory, with TERM=xterm-256color and COLORTERM=truecolor, and
@@ -15,7 +15,9 @@
 //
 // One thread uses it, and no call waits (terminal_runner.h gives it a thread of its own, never the engine's loop):
 // output is read without blocking, at most kReadBudget bytes a terminal a serve; input the pseudoterminal cannot take
-// now waits in order, up to kPendingLimit bytes, past which it is refused with a line in the log. POSIX only.
+// now waits in order, up to kPendingLimit bytes, past which it is dropped with a line in the log. The emulator's answers
+// to a program that asks without reading them are kept up to kAnswerLimit, and take none of the room for keys. POSIX
+// only.
 #pragma once
 
 #include "terminal_book.h"
@@ -51,9 +53,11 @@ class TerminalShells {
 public:
     static constexpr std::size_t kReadBudget = 64u * 1024u;
     static constexpr std::size_t kPendingLimit = 1024u * 1024u;
+    static constexpr std::size_t kAnswerLimit = 64u * 1024u;
 
     TerminalShells(ShellLaunch launch, ScreenFactory screens);
-    ~TerminalShells();  // ends every shell: SIGHUP to its process group, then SIGKILL 200 ms later to what is left
+    ~TerminalShells();  // ends every shell: SIGHUP to its process group, then SIGKILL 200 ms later to what is left,
+                        // which is reaped behind it: this never waits for a shell that will not go
     TerminalShells(const TerminalShells&) = delete;
     TerminalShells& operator=(const TerminalShells&) = delete;
 
@@ -79,7 +83,7 @@ private:
     };
     void spawn(const TerminalEffect& e);
     void flush(Running& t);
-    void end(Running& t, const std::string& how);
+    void end(Running& t, std::string how);
     void hang_up(Running& t);
     TerminalRef view(Running& t);
 
@@ -88,6 +92,7 @@ private:
     std::map<TerminalId, std::unique_ptr<Running>> running_;
     std::vector<Closing> closing_;       // shells of closed terminals, signalled and not yet reaped
     std::vector<std::pair<TerminalId, std::string>> ended_;
+    std::string answer_;
     bool changed_ = false;
 };
 

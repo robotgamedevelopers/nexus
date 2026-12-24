@@ -177,7 +177,7 @@ void test_terminals(const char* repo_root) {
         link.create("tab-9", "", 80, 24);
         std::vector<terminals::TerminalRefusal> refused;
         require(wait(server, desktop, [&] { refused = link.take_refusals(); return !refused.empty(); }) &&
-                    refused[0].why.find("owner") != std::string::npos, "and gets no shell");
+                    refused[0].why == terminals::kNotServed, "and gets no shell");
         require(server.terminals_ready_fd() == -1, "no shell started");
     }
 }
@@ -189,9 +189,13 @@ void test_wait() {
     const char byte = 1;
     const auto fd = static_cast<int>(shells.get());
     require(core::platform::write_all(shells_end, &byte, 1).ok(), "write");
-    require(!engine::message_before_shells(ours, fd), "a shell alone");
+    require(!engine::message_before_shells(ours, fd, 5000), "a shell alone");
     require(core::platform::write_all(theirs, &byte, 1).ok(), "write");
-    require(engine::message_before_shells(ours, fd), "a message goes first");
+    require(engine::message_before_shells(ours, fd, 5000), "a message goes first");
+    core::platform::Handle quiet, quiet_end;
+    require(core::platform::local_pair(quiet, quiet_end).ok(), "pairs");
+    require(engine::message_before_shells(quiet, static_cast<int>(quiet_end.get()), 1),
+            "nothing in time: the read, which has a limit, is asked");
 }
 
 }  // namespace

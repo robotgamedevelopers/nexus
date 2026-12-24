@@ -6,39 +6,33 @@
 #include "terminal_host.h"
 #include "terminal_shells.h"
 
-#include <deque>
+#include <chrono>
 #include <functional>
-#include <mutex>
-#include <string>
-#include <thread>
+#include <memory>
 
 namespace nexus::app::terminals {
 
 class TerminalRunner final : public TerminalHost {
 public:
-    // `launch` is asked for on the thread, before the first shell.
+    // `launch` is asked for on the thread, before the first shell. Throws when the system has no descriptor or thread
+    // to give.
     TerminalRunner(std::function<ShellLaunch()> launch, ScreenFactory screens);
-    ~TerminalRunner() override;     // ends every shell (~TerminalShells) and the thread
+    // Ends every shell (~TerminalShells) and the thread, and waits for that at most kStopWait: a thread held by the
+    // system (a directory on a network that does not answer) is left to end by itself, and its shells with it.
+    ~TerminalRunner() override;
     TerminalRunner(const TerminalRunner&) = delete;
     TerminalRunner& operator=(const TerminalRunner&) = delete;
 
+    static constexpr std::chrono::milliseconds kStopWait{1500};
+
     void post(TerminalEffect effect) override;
     bool pull(TerminalReport& out) override;
-    int ready_fd() const override { return ready_[0]; }
+    int ready_fd() const override;
 
 private:
-    void run();
-
-    std::function<ShellLaunch()> launch_;
-    ScreenFactory screens_;
-    int wake_[2] = {-1, -1};        // the loop writes: orders wait
-    int ready_[2] = {-1, -1};       // the thread writes: a report waits
-    std::mutex mu_;
-    std::deque<TerminalEffect> orders_;
-    TerminalReport report_;
-    bool reported_ = false;
-    bool stopping_ = false;
-    std::thread thread_;            // last: it starts once everything above is made
+    struct Shared;      // the thread's too, so that it outlives this object if it must
+    static void run(const std::shared_ptr<Shared>& s);
+    std::shared_ptr<Shared> s_;
 };
 
 }  // namespace nexus::app::terminals

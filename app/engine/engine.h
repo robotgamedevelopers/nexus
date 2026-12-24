@@ -740,8 +740,8 @@ struct UnifiedCutoverConfig {
     const UnifiedCutoverConfig& cfg,
     std::string_view reason);
 
-// Waits until the server child has something to read or a shell has something to show (`shells`, terminals_ready_fd):
-// true for a message, false for a shell alone.
-[[nodiscard]] bool message_before_shells(const core::platform::Handle& connection, int shells);
+// Waits until the server child has something to read or a shell has something to show (`shells`, terminals_ready_fd),
+// at most `timeout_ms` (-1: no limit): false for a shell alone, true for a message or for nothing in time.
+[[nodiscard]] bool message_before_shells(const core::platform::Handle& connection, int shells, int timeout_ms);
 
 }  // namespace nexus::app::engine

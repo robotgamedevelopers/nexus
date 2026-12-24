@@ -8,8 +8,6 @@
 namespace nexus::app::terminals {
 namespace {
 
-std::string named(TerminalId id) { return "terminal " + std::to_string(id); }
-
 std::uint32_t bounded(std::uint32_t value, std::uint32_t fallback, std::uint32_t most) {
     return value == 0 ? fallback : std::min(value, most);
 }
@@ -42,16 +40,16 @@ std::vector<TerminalId> TerminalBook::expire(std::uint64_t now_ms) {
 
 TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner, std::uint64_t now_ms) {
     TerminalOutcome out;
-    std::string input = std::move(action.input);
+    InputBytes input = std::move(action.input);
     action.input.clear();
-    const auto refuse = [&](std::string why) {
+    const auto refuse = [&](const char* why) {
         wipe(input);
-        out.refused = std::move(why);
+        out.refused = why;
         return out;
     };
-    if (!owner) return refuse("a terminal runs a shell as the server's owner, and this link was not made by its owner");
+    if (!owner) return refuse(kNotOwner);
     if (action.kind == ActionKind::Create) {
-        if (next_ == 0) return refuse("this server has made all the terminals one run can; restart it");  // 2^32
+        if (next_ == 0) return refuse(kRunFull);
         const TerminalId id = (TerminalId(epoch_) << 32) | next_++;
         Entry e;
         e.columns = bounded(action.columns, kDefaultTerminalColumns, kMaxTerminalColumns);
@@ -67,7 +65,7 @@ TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner, std::uin
     }
     if (action.kind == ActionKind::Reopen) {
         out.ends = expire(now_ms);
-        if (kept_.empty()) return refuse("no closed terminal is kept");
+        if (kept_.empty()) return refuse(kNoneKept);
         Entry& newest = terminals_[kept_.back().id];
         newest.kept = false;
         newest.reopened_as = action.opener;
@@ -76,9 +74,7 @@ TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner, std::uin
     }
     const auto it = terminals_.find(action.terminal);
     if (it == terminals_.end() || it->second.kept) {
-        return refuse(action.terminal != 0 && epoch_of(action.terminal) != epoch_
-                          ? named(action.terminal) + " ended when the server restarted"
-                          : "there is no " + named(action.terminal));
+        return refuse(action.terminal != 0 && epoch_of(action.terminal) != epoch_ ? kRestarted : kNoTerminal);
     }
     Entry& e = it->second;
     out.effect.id = action.terminal;
@@ -88,11 +84,10 @@ TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner, std::uin
             break;  // above
         case ActionKind::Input:
             if (e.state != State::Running) {
-                return refuse(named(action.terminal) + "'s shell has ended; its input was not sent");
+                return refuse(kShellEnded);
             }
             if (input.size() > kMaxTerminalInput) {
-                return refuse("input of " + std::to_string(input.size()) + " bytes to " + named(action.terminal) +
-                              " is more than one action carries");
+                return refuse(kInputTooLong);
             }
             if (!input.empty()) {
                 out.effect.kind = TerminalEffect::Kind::Write;
@@ -117,7 +112,7 @@ TerminalOutcome TerminalBook::apply(TerminalAction& action, bool owner, std::uin
             terminals_.erase(it);
             return out;
     }
-    return refuse("not a terminal's action");
+    return refuse(kNoTerminal);
 }
 
 bool TerminalBook::ended(TerminalId id, std::string how) {
@@ -130,12 +125,12 @@ bool TerminalBook::ended(TerminalId id, std::string how) {
         }
     }
     it->second.state = State::Ended;
-    it->second.ended = how.empty() ? std::string("ended") : std::move(how);
+    it->second.ended = how.empty() ? std::string("exit 0") : std::move(how);
     return false;
 }
 
-std::string ended_line(bool signaled, int code) {
-    return signaled ? "ended by signal " + std::to_string(code) : "exited with code " + std::to_string(code);
+std::string ended_code(bool signaled, int code) {
+    return (signaled ? "signal " : "exit ") + std::to_string(code);
 }
 
 std::uint32_t new_epoch() {

@@ -24,7 +24,9 @@ struct TerminalShells::Running {
     std::unique_ptr<platform::Process> process;     // null: never started, or handed to Closing
     std::unique_ptr<TerminalScreen> screen;         // null: this server has none, and `ended` says so
     TerminalModes modes;
-    std::string pending;            // input the pseudoterminal has not taken yet, in order
+    InputBytes pending;             // input the pseudoterminal has not taken yet, in order
+    std::size_t taken = 0;          // of `pending`, from its start: what it took, wiped
+    std::size_t waiting() const { return pending.size() - taken; }
     std::string ended;
     bool output_ended = false;
     std::vector<std::pair<std::uint64_t, LineRef>> lines;   // each row's revision and painted text
@@ -88,6 +90,9 @@ bool follow_history(const TerminalScreen& screen, std::uint64_t& first,
     return changed;
 }
 
+// A directory a shell can start in.
+bool can_enter(const std::string& path) { return is_directory(path) && ::access(path.c_str(), X_OK) == 0; }
+
 bool starts_with(const std::string& s, std::string_view prefix) { return s.compare(0, prefix.size(), prefix) == 0; }
 
 }  // namespace
@@ -101,7 +106,11 @@ ShellLaunch login_shell(const std::vector<std::string>& environment) {
         if (starts_with(var, "HOME=")) out.home = var.substr(5);
         out.environment.push_back(var);
     }
-    const passwd* pw = ::getpwuid(::getuid());
+    // The re-entrant form: the engine's loop asks the password database too, on its own thread.
+    passwd entry{};
+    passwd* pw = nullptr;
+    std::vector<char> names(16384);
+    if (::getpwuid_r(::getuid(), &entry, names.data(), names.size(), &pw) != 0) pw = nullptr;
     if ((shell.empty() || shell[0] != '/') && pw != nullptr && pw->pw_shell != nullptr) shell = pw->pw_shell;
     if (shell.empty() || shell[0] != '/') shell = "/bin/sh";
     if (out.home.empty() && pw != nullptr && pw->pw_dir != nullptr) {
@@ -132,7 +141,7 @@ TerminalShells::~TerminalShells() {
     for (Closing& c : closing_) {
         if (gone(*c.process, status)) continue;
         signal_group(*c.process, SIGKILL);
-        (void)c.process->wait(status);
+        c.process->abandon_unreaped();
     }
 }
 
@@ -147,11 +156,11 @@ void TerminalShells::apply(TerminalEffect e) {
         case TerminalEffect::Kind::Write:
             if (it != running_.end() && it->second->process) {
                 Running& t = *it->second;
-                if (t.pending.size() + e.input.size() > kPendingLimit) {
+                if (t.waiting() + e.input.size() > kPendingLimit) {
                     std::fprintf(stderr, "nexus engine: terminal %llu's shell is not reading its input; %zu bytes were "
                                  "not sent\n", static_cast<unsigned long long>(e.id), e.input.size());
                 } else {
-                    t.pending += e.input;
+                    t.pending.insert(t.pending.end(), e.input.begin(), e.input.end());
                     flush(t);
                 }
             }
@@ -190,16 +199,16 @@ void TerminalShells::spawn(const TerminalEffect& e) {
     running_[e.id] = std::move(owned);
     changed_ = true;
 
-    std::string why = "this server has no terminal screen";
+    std::string why = "no-emulator";
     if (screens_) t.screen = screens_(e.columns, e.rows, why);
     if (!t.screen) {
-        end(t, "could not start: " + why);
+        end(t, "failed " + why);
         return;
     }
     platform::Handle terminal;
     if (const auto s = platform::open_terminal(t.controller, terminal, static_cast<std::uint16_t>(e.columns),
                                                static_cast<std::uint16_t>(e.rows)); !s.ok()) {
-        end(t, "could not start: " + s.what);
+        end(t, "failed " + s.what);
         return;
     }
     platform::SpawnOptions o;
@@ -207,46 +216,47 @@ void TerminalShells::spawn(const TerminalEffect& e) {
     o.argv.insert(o.argv.end(), launch_.arguments.begin(), launch_.arguments.end());
     o.inherit_environment = false;
     o.environment = launch_.environment;
-    o.directory = is_directory(e.directory) ? e.directory : is_directory(launch_.home) ? launch_.home : "/";
+    o.directory = can_enter(e.directory) ? e.directory : can_enter(launch_.home) ? launch_.home : "/";
     o.handles = {{0, terminal.get()}, {1, terminal.get()}, {2, terminal.get()}};
     o.terminal = true;
+    o.defer_reap = true;    // so that the end of the server never waits for it
     auto process = std::make_unique<platform::Process>();
     if (const auto s = platform::Process::spawn(o, *process); !s.ok()) {
         t.controller.reset();
-        end(t, "could not start: " + s.what);
+        end(t, "failed " + s.what);
         return;
     }
     t.process = std::move(process);
 }
 
 void TerminalShells::flush(Running& t) {
-    std::size_t done = 0;
-    while (done < t.pending.size() && t.controller.valid()) {
-        const ssize_t n = ::write(static_cast<int>(t.controller.get()), t.pending.data() + done,
-                                  t.pending.size() - done);
+    while (t.waiting() != 0 && t.controller.valid()) {
+        std::uint8_t* at = t.pending.data() + t.taken;
+        const ssize_t n = ::write(static_cast<int>(t.controller.get()), at, t.waiting());
         if (n > 0) {
-            done += static_cast<std::size_t>(n);
+            // The bytes the shell took leave memory: they are overwritten, not just dropped.
+            std::memset(at, 0, static_cast<std::size_t>(n));
+            t.taken += static_cast<std::size_t>(n);
         } else if (n < 0 && errno == EINTR) {
             continue;
         } else {
             break;      // EAGAIN: the rest waits for POLLOUT; an error: the read sees the end
         }
     }
-    if (done == 0) return;
-    // The bytes the shell took leave memory: they are overwritten, not just dropped.
-    std::string rest = t.pending.substr(done);
-    wipe(t.pending);
-    t.pending = std::move(rest);
+    if (t.taken == t.pending.size()) {
+        t.pending.clear();
+        t.taken = 0;
+    } else if (t.taken > kPendingLimit) {
+        t.pending.erase(t.pending.begin(), t.pending.begin() + static_cast<std::ptrdiff_t>(t.taken));
+        t.taken = 0;
+    }
 }
 
-void TerminalShells::end(Running& t, const std::string& how) {
+void TerminalShells::end(Running& t, std::string how) {
     t.ended = how;
     wipe(t.pending);
-    if (t.screen) {
-        const std::string line = "\r\n\x1b[0;2m[" + how + "]\x1b[0m";
-        t.screen->write(line.data(), line.size());
-    }
-    ended_.emplace_back(t.id, how);
+    t.taken = 0;
+    ended_.emplace_back(t.id, std::move(how));
     changed_ = true;
 }
 
@@ -260,7 +270,7 @@ void TerminalShells::fds(std::vector<pollfd>& out) const {
     for (const auto& [id, t] : running_) {
         if (t->controller.valid() && !t->output_ended) {
             out.push_back(pollfd{static_cast<int>(t->controller.get()),
-                                 static_cast<short>(POLLIN | (t->pending.empty() ? 0 : POLLOUT)), 0});
+                                 static_cast<short>(POLLIN | (t->waiting() == 0 ? 0 : POLLOUT)), 0});
         }
     }
 }
@@ -275,8 +285,8 @@ int TerminalShells::wait_ms() const {
 bool TerminalShells::serve() {
     for (auto& [id, owned] : running_) {
         Running& t = *owned;
-        // Reaped before the read, so that every byte the shell wrote before it ended is read above the line that says
-        // how it ended, never below it.
+        // Reaped before the read, so that every byte the shell wrote before it ended is on the screen its end is told
+        // with.
         platform::ExitStatus status;
         const bool exited = t.process && gone(*t.process, status);
         if (t.controller.valid() && !t.output_ended) {
@@ -304,13 +314,17 @@ bool TerminalShells::serve() {
                 }
             }
             std::memset(buffer, 0, sizeof buffer);
-            // The emulator's answers to the program go back to it.
-            t.screen->take_answer(t.pending);
+            // The emulator's answers to the program go back to it, unless it asks without reading them.
+            answer_.clear();
+            t.screen->take_answer(answer_);
+            if (t.waiting() + answer_.size() <= kAnswerLimit) {
+                t.pending.insert(t.pending.end(), answer_.begin(), answer_.end());
+            }
             flush(t);
         }
         if (exited) {
             t.process.reset();
-            end(t, ended_line(status.signaled, status.code));
+            end(t, ended_code(status.signaled, status.code));
         }
     }
     const auto now = Clock::now();
@@ -373,9 +387,7 @@ TerminalRef TerminalShells::view(Running& t) {
             }
         }
     } else {
-        // No emulator to write it on: the line stands on the screen's first row.
-        t.lines.assign(t.rows, {0, std::make_shared<const std::string>()});
-        t.lines[0].second = std::make_shared<const std::string>("[" + t.ended + "]");
+        t.lines.assign(t.rows, {0, std::make_shared<const std::string>()});    // no emulator: an empty screen
     }
     v->lines.reserve(t.rows);
     for (const auto& [rev, line] : t.lines) v->lines.push_back(line);

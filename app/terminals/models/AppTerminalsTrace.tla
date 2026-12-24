@@ -4,16 +4,17 @@
    the trace is a behaviour of the model. After every step the walk records the code's own state: the run, which
    terminals the book holds and how, how many of each window's actions the server applied and the window still holds,
    what each shell was given, and what each tab shows. An action the window sent again and the server had applied
-   changes nothing the code shows, so the model takes those by itself (Again). *)
+   changes nothing the code shows, so the model takes those by itself (Again), as it does the window's putting what it
+   holds on its link, which the walk's windows do at once (Goes). *)
 EXTENDS Integers, Sequences, TLC, AppTerminalsTraceData
 
-VARIABLES epoch, term, applied, outbox, acked, cursor, knows, linked, sends, delivered, made, seen, seenEp, l
+VARIABLES epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, seen, seenEp, l
 
 T == INSTANCE AppTerminals WITH
     Clients <- TraceClients, Slots <- TraceSlots, MaxSends <- TraceMaxSends, MaxRestarts <- TraceRestarts, Bug <- "none"
 
-modelVars == <<epoch, term, applied, outbox, acked, cursor, knows, linked, sends, delivered, made, seen, seenEp>>
-traceVars == <<epoch, term, applied, outbox, acked, cursor, knows, linked, sends, delivered, made, seen, seenEp, l>>
+modelVars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, seen, seenEp>>
+traceVars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, seen, seenEp, l>>
 
 Matches(k) ==
     LET s == Trace[k] IN
@@ -36,8 +37,11 @@ TraceInit == l = 1 /\ T!Init
 
 Again(c) == l < Len(Trace) /\ cursor[c] < applied[c] /\ T!Deliver(c) /\ UNCHANGED l
 
+Goes(c) == l < Len(Trace) /\ T!Goes(c) /\ UNCHANGED l
+
 TraceNext ==
     /\ l < Len(Trace)
+    /\ \A c \in TraceClients : linked[c] => went[c] = Len(outbox[c])
     /\ l' = l + 1
     /\ LET s == Trace[l + 1] IN
        CASE s.op = "create"  -> T!Create(s.c)
@@ -61,10 +65,10 @@ TraceNext ==
 
 \* A step the model cannot take: the state stays and the record moves on, so TraceMatches judges the next record. Every
 \* step the walk records changes what Matches compares, so a step the model cannot take never matches by staying.
-Stuck == l < Len(Trace) /\ ~ENABLED TraceNext /\ ~ENABLED (\E c \in TraceClients : Again(c))
+Stuck == l < Len(Trace) /\ ~ENABLED TraceNext /\ ~ENABLED (\E c \in TraceClients : Again(c) \/ Goes(c))
 Stay == (l = Len(Trace) \/ Stuck) /\ l' = (IF l < Len(Trace) THEN l + 1 ELSE l) /\ UNCHANGED modelVars
 
-TraceSpec == TraceInit /\ [][TraceNext \/ (\E c \in TraceClients : Again(c)) \/ Stay]_traceVars
+TraceSpec == TraceInit /\ [][TraceNext \/ (\E c \in TraceClients : Again(c) \/ Goes(c)) \/ Stay]_traceVars
 
 InputOnceInOrder == T!InputOnceInOrder
 InputOnlyToItsRun == T!InputOnlyToItsRun

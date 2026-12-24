@@ -8,7 +8,8 @@
        holds again (cursor goes back to acked), since it cannot know which arrived;
      - the server counts, for its run alone, how many of each window's actions it applied, and takes the next one only;
      - a restart loses the count with the terminals; the window learns of the new run from the welcome on its next
-       link, and never sends the new run an action it had sent the old one: it drops them and numbers from 1 again.
+       link, and never sends the new run an action it had sent the old one: it drops all but the creates it had not sent
+       at all, which are for whichever run they reach, and numbers those from 1 again.
 
    What it keeps: each window's keys reach a shell once each and in order, across lost links (InputOnceInOrder); a
    shell is given only input typed for its own run (InputOnlyToItsRun) and only while it runs (NoInputUnlessRunning);
@@ -40,6 +41,7 @@ VARIABLES
     outbox,     \* per window: the actions it holds for the run it knows, in number order from 1
     acked,      \* per window: how many of them it knows were applied
     cursor,     \* per window: how many of them have gone to the server on this link
+    went,       \* per window: how many of them ever went to the run it knows
     knows,      \* per window: the run its last welcome named
     linked,     \* per window: its link is up and welcomed
     sends,      \* per window: how many actions it ever made (the bound); each create and key is one of these numbers
@@ -48,7 +50,7 @@ VARIABLES
     seen,       \* per window, per slot: what its tab shows
     seenEp      \* per window, per slot: the epoch of the terminal its tab shows
 
-vars == <<epoch, term, applied, outbox, acked, cursor, knows, linked, sends, delivered, made, seen, seenEp>>
+vars == <<epoch, term, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, seen, seenEp>>
 server == <<epoch, term, applied, delivered, made>>
 tabs == <<seen, seenEp>>
 
@@ -60,6 +62,7 @@ TypeOK ==
     /\ \A c \in Clients :
            /\ sends[c] \in 0..MaxSends
            /\ 0 <= acked[c] /\ acked[c] <= cursor[c] /\ cursor[c] <= Len(outbox[c]) /\ Len(outbox[c]) <= sends[c]
+           /\ went[c] <= Len(outbox[c]) /\ (linked[c] => cursor[c] <= went[c])
            /\ knows[c] \in 0..epoch
            /\ (linked[c] => knows[c] = epoch)
            /\ (knows[c] = epoch => acked[c] <= applied[c] /\ applied[c] <= Len(outbox[c]))
@@ -73,6 +76,7 @@ Init ==
     /\ outbox = [c \in Clients |-> <<>>]
     /\ acked = [c \in Clients |-> 0]
     /\ cursor = [c \in Clients |-> 0]
+    /\ went = [c \in Clients |-> 0]
     /\ knows = [c \in Clients |-> 0]
     /\ linked = [c \in Clients |-> TRUE]
     /\ sends = [c \in Clients |-> 0]
@@ -87,9 +91,9 @@ Do(c, a) ==
     /\ sends[c] < MaxSends
     /\ sends' = [sends EXCEPT ![c] = @ + 1]
     /\ outbox' = [outbox EXCEPT ![c] = Append(@, a)]
-    /\ UNCHANGED <<server, acked, cursor, knows, linked, tabs>>
+    /\ UNCHANGED <<server, acked, cursor, went, knows, linked, tabs>>
 
-Create(c) == linked[c] /\ Do(c, [kind |-> "create", slot |-> 0, ep |-> 0, key |-> sends[c] + 1, size |-> 0])
+Create(c) == Do(c, [kind |-> "create", slot |-> 0, ep |-> 0, key |-> sends[c] + 1, size |-> 0])
 
 \* Input only from a tab that shows the terminal running; linked or not.
 Input(c, s) ==
@@ -105,7 +109,7 @@ Close(c, s, k) ==
     /\ seen[c][s] \in {"running", "ended"} /\ seenEp[c][s] = knows[c]
     /\ Do(c, [kind |-> "close", slot |-> s, ep |-> seenEp[c][s], key |-> 0, size |-> k])
 
-Reopen(c) == linked[c] /\ Do(c, [kind |-> "reopen", slot |-> 0, ep |-> 0, key |-> 0, size |-> 0])
+Reopen(c) == Do(c, [kind |-> "reopen", slot |-> 0, ep |-> 0, key |-> 0, size |-> 0])
 
 \* ---- The server: TerminalServerLink::take, TerminalCentre::apply, TerminalBook::apply ----
 
@@ -141,18 +145,25 @@ Effect(c, a) ==
                ELSE \E s \in kept : term' = [term EXCEPT ![s].state = "running"]
             /\ UNCHANGED <<delivered, made>>
 
-\* The next action goes over the link. The server applies it if it is the next of this window's, and otherwise it was
+\* The window puts what it holds on the link, at once unless the link is full.
+Goes(c) ==
+    /\ linked[c]
+    /\ went[c] < Len(outbox[c])
+    /\ went' = [went EXCEPT ![c] = Len(outbox[c])]
+    /\ UNCHANGED <<server, outbox, acked, cursor, knows, linked, sends, tabs>>
+
+\* The next action reaches the server. The server applies it if it is the next of this window's, and otherwise it was
 \* applied on an earlier link: nothing.
 Deliver(c) ==
     /\ linked[c]
-    /\ cursor[c] < Len(outbox[c])
+    /\ cursor[c] < went[c]
     /\ cursor' = [cursor EXCEPT ![c] = @ + 1]
     /\ LET n == cursor[c] + 1 IN
        IF n = applied[c] + 1
        THEN applied' = [applied EXCEPT ![c] = n] /\ Effect(c, outbox[c][n])
        ELSE /\ UNCHANGED applied
             /\ IF Bug = "replay" THEN Effect(c, outbox[c][n]) ELSE UNCHANGED <<term, delivered, made>>
-    /\ UNCHANGED <<epoch, outbox, acked, knows, linked, sends, tabs>>
+    /\ UNCHANGED <<epoch, outbox, acked, went, knows, linked, sends, tabs>>
 
 \* The server's word of what it applied reaches the window, which holds those no longer and does not send them again.
 Ack(c) ==
@@ -160,19 +171,19 @@ Ack(c) ==
     /\ acked[c] < applied[c]
     /\ acked' = [acked EXCEPT ![c] = applied[c]]
     /\ cursor' = [cursor EXCEPT ![c] = IF @ < applied[c] THEN applied[c] ELSE @]
-    /\ UNCHANGED <<server, outbox, knows, linked, sends, tabs>>
+    /\ UNCHANGED <<server, outbox, went, knows, linked, sends, tabs>>
 
 \* A shell ends (it exits, or is killed): Ended, with its line.
 Exit(s) ==
     /\ term[s].state = "running"
     /\ term' = [term EXCEPT ![s].state = "ended"]
-    /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, knows, linked, sends, delivered, made, tabs>>
+    /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, tabs>>
 
 \* A kept terminal's time is past, or its shell ends, or it is the oldest past the most kept: it goes.
 Expire(s) ==
     /\ term[s].state = "kept"
     /\ term' = [term EXCEPT ![s].state = "closed"]
-    /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, knows, linked, sends, delivered, made, tabs>>
+    /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, went, knows, linked, sends, delivered, made, tabs>>
 
 Detach(c) ==
     /\ linked[c]
@@ -180,17 +191,21 @@ Detach(c) ==
     /\ IF Bug = "detach_kills"
        THEN term' = [s \in Slots |-> IF term[s].state = "running" THEN [term[s] EXCEPT !.state = "ended"] ELSE term[s]]
        ELSE UNCHANGED term
-    /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, knows, sends, delivered, made, tabs>>
+    /\ UNCHANGED <<epoch, applied, outbox, acked, cursor, went, knows, sends, delivered, made, tabs>>
+
+IsCreate(a) == a.kind = "create"
 
 \* A new link: hello and welcome (TerminalWindowLink::welcome).
 Attach(c) ==
     /\ ~linked[c]
     /\ linked' = [linked EXCEPT ![c] = TRUE]
     /\ knows' = [knows EXCEPT ![c] = epoch]
+    /\ went' = [went EXCEPT ![c] = IF knows[c] = epoch THEN @ ELSE 0]
     /\ IF knows[c] = epoch
        THEN /\ cursor' = [cursor EXCEPT ![c] = acked[c]]
             /\ UNCHANGED <<outbox, acked>>
-       ELSE /\ outbox' = [outbox EXCEPT ![c] = IF Bug \in {"resend_to_new_run", "any_epoch"} THEN @ ELSE <<>>]
+       ELSE /\ outbox' = [outbox EXCEPT ![c] = IF Bug \in {"resend_to_new_run", "any_epoch"} THEN @
+                                                       ELSE SelectSeq(SubSeq(@, went[c] + 1, Len(@)), IsCreate)]
             /\ acked' = [acked EXCEPT ![c] = 0]
             /\ cursor' = [cursor EXCEPT ![c] = 0]
     /\ UNCHANGED <<server, sends, tabs>>
@@ -204,7 +219,7 @@ Restart ==
                                 ELSE term[s]]
     /\ applied' = [c \in Clients |-> 0]
     /\ linked' = [c \in Clients |-> FALSE]
-    /\ UNCHANGED <<outbox, acked, cursor, knows, sends, delivered, made, tabs>>
+    /\ UNCHANGED <<outbox, acked, cursor, went, knows, sends, delivered, made, tabs>>
 
 \* ---- The window takes the state the server sends (terminal_view.h terminal_fate) ----
 \* One tab per slot: a tab that shows a terminal lost to a restart keeps showing so until the window dismisses it.
@@ -212,7 +227,7 @@ Restart ==
 SeenOf(c, s) ==
     IF seen[c][s] = "restarted" THEN "restarted"
     ELSE IF seen[c][s] \in {"running", "ended"} /\ seenEp[c][s] # epoch
-         THEN IF Bug = "restart_silent" THEN "absent" ELSE "restarted"
+         THEN IF Bug = "restart_silent" THEN "absent" ELSE IF Bug = "restart_kept" THEN seen[c][s] ELSE "restarted"
     ELSE IF Live(s) THEN IF Bug = "exit_hidden" THEN "running" ELSE term[s].state
     ELSE "absent"
 
@@ -223,22 +238,22 @@ Sync(c) ==
     /\ seen' = [seen EXCEPT ![c] = [s \in Slots |-> SeenOf(c, s)]]
     /\ seenEp' = [seenEp EXCEPT ![c] = [s \in Slots |-> SeenEpOf(c, s)]]
     /\ tabs' # tabs
-    /\ UNCHANGED <<server, outbox, acked, cursor, knows, linked, sends>>
+    /\ UNCHANGED <<server, outbox, acked, cursor, went, knows, linked, sends>>
 
 \* The window closes a tab that shows a terminal lost to a restart: nothing goes to the server.
 Dismiss(c, s) ==
     /\ seen[c][s] = "restarted"
     /\ seen' = [seen EXCEPT ![c][s] = "absent"]
-    /\ UNCHANGED <<server, outbox, acked, cursor, knows, linked, sends, seenEp>>
+    /\ UNCHANGED <<server, outbox, acked, cursor, went, knows, linked, sends, seenEp>>
 
 Next ==
     \/ \E c \in Clients :
-        \/ Create(c) \/ Reopen(c) \/ Deliver(c) \/ Ack(c) \/ Detach(c) \/ Attach(c) \/ Sync(c)
+        \/ Create(c) \/ Reopen(c) \/ Goes(c) \/ Deliver(c) \/ Ack(c) \/ Detach(c) \/ Attach(c) \/ Sync(c)
         \/ \E s \in Slots : Input(c, s) \/ Close(c, s, 0) \/ Close(c, s, 1) \/ Dismiss(c, s) \/ \E z \in Sizes : Resize(c, s, z)
     \/ \E s \in Slots : Exit(s) \/ Expire(s)
     \/ Restart
 
-Fairness == \A c \in Clients : WF_vars(Bug # "apply_stalls" /\ Deliver(c)) /\ WF_vars(Sync(c))
+Fairness == \A c \in Clients : WF_vars(Goes(c)) /\ WF_vars(Bug # "apply_stalls" /\ Deliver(c)) /\ WF_vars(Sync(c))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 SafeSpec == Init /\ [][Next]_vars

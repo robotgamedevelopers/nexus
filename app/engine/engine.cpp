@@ -6118,6 +6118,10 @@ int run_unified_l6_side(
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
+        // How long the parent may be silent before the read, with the limit of its own, is asked: shells that write
+        // meanwhile do not put that off.
+        const int silent_ms = host.config().limits.io_timeout_ms;
+        auto heard = std::chrono::steady_clock::now();
         while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
@@ -6126,12 +6130,17 @@ int run_unified_l6_side(
             }
             if (!server_eng.has_active_async_work() &&
                 !handler.has_deferred_replies()) {
-                if (const int shells = server_eng.terminals_ready_fd();
-                    shells >= 0 && !message_before_shells(borrowed.handle, shells)) {
-                    server_eng.tick_terminals();
-                    continue;
+                if (const int shells = server_eng.terminals_ready_fd(); shells >= 0) {
+                    const auto quiet = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - heard).count();
+                    const int left = silent_ms < 0 ? -1 : quiet < silent_ms ? static_cast<int>(silent_ms - quiet) : 0;
+                    if (left != 0 && !message_before_shells(borrowed.handle, shells, left)) {
+                        server_eng.tick_terminals();
+                        continue;
+                    }
                 }
                 Status s = host.recv_once(borrowed.handle, handler);
+                heard = std::chrono::steady_clock::now();
                 if (!s.ok()) {
                     if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                     write_opt_error(options, s.what);
@@ -6151,7 +6160,8 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
-            if (!got_msg) server_eng.tick_terminals();
+            if (got_msg) heard = std::chrono::steady_clock::now();
+            else server_eng.tick_terminals();
             if (!got_msg && server_eng.has_active_async_work() &&
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
