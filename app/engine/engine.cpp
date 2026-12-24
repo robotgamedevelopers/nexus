@@ -5248,6 +5248,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
     }
     win_sync_ = std::move(pending);
+    sync_transport_ = sync_transport;
     if (sync_transport != nullptr) open_window_secrets(*sync_transport);
     open_ = true;
     return Status{};
@@ -5490,15 +5491,14 @@ Status UnifiedWindowEngine::render_surface_rgba(
         (void)tick_window_sync();
         sync_roster_tabs();
         window::AnimationPolicy anim{};
-        const auto phase = win_sync_->ready() ? sync::LinkPhase::Connected : sync::LinkPhase::Connecting;
         const auto heard_at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
-        const auto heard_ms = static_cast<std::uint64_t>(std::max<std::int64_t>(0,
-            std::chrono::duration_cast<std::chrono::milliseconds>(heard_at.time_since_epoch()).count()));
         if (!awaiting_window_handover_) {
-            if (last_heard_.observe(win_sync_->ready(), win_sync_->arrivals(), heard_ms)) win_sync_->ask_heard();
-            heard_ms_ago_ = last_heard_.heard_ms_ago(heard_ms);
+            link_now_ = last_heard_.read(sync_transport_->standing(), win_sync_->ready(), win_sync_->arrivals(),
+                                         static_cast<std::uint64_t>(std::max<std::int64_t>(0,
+                std::chrono::duration_cast<std::chrono::milliseconds>(heard_at.time_since_epoch()).count())));
+            if (link_now_.ask) win_sync_->ask_heard();
         }
-        shell_.sync_from_engine(*win_sync_, phase, heard_ms_ago_, animation.delta_sec, anim);
+        shell_.sync_from_engine(*win_sync_, link_now_.phase, link_now_.heard_ms_ago, animation.delta_sec, anim);
     }
 
     checkpoint_composers();
@@ -5713,11 +5713,10 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
 }
 
 // v1.0.80 src/frame_host.cpp stepDisconnect. Lost: the link gives no state, or what it gives cannot be read (another
-// wire version), or the server has not been heard for kQuietMs (app/sync/link_heard.h).
+// wire version), or the server is not heard (app/sync/link_heard.h, which asks the transport where that knows).
 void UnifiedWindowEngine::follow_link(double now_sec) {
     if (!win_sync_ || awaiting_window_handover_) return;
-    const bool lost = !link_status_.is_ok() ||
-        sync::link_lost(win_sync_->ready() ? sync::LinkPhase::Connected : sync::LinkPhase::Connecting, heard_ms_ago_);
+    const bool lost = !link_status_.is_ok() || link_now_.lost();
     // A wire neither end can read says so in its own words, at once, whether a server was ever heard or not (v1.0.80
     // src/frame_host.cpp, View::refusal).
     shell_.set_link_refusal(link_status_.code == sync::Code::VersionMismatch ? link_status_.message : std::string());
