@@ -10,8 +10,10 @@
 //   - what shows it is closed last, and at open for a close that was cut short there.
 // Every word said is the game's (scripts/policy/session_life.star, scripts/policy/account_choice.star).
 #include "app/engine/engine.h"
+#include "app/engine/ui_layer_store.h"
 #include "app/starlark/json_lite.h"
 #include "app/sync/session_action.h"
+#include "app/sync/transcript_log.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -258,6 +260,91 @@ sync::Status UnifiedWindowEngine::load_session(std::uint64_t session_id) {
     return sent;
 }
 
+std::string UnifiedWindowEngine::opening_prompt() {
+    std::string settings = "{}";
+    if (const auto record = win_sync_->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey)) {
+        broker::JsonValue layer;
+        std::string error;
+        const auto document = ui_layer_store::record_text(*record);
+        if (document && broker::parse_json(*document, layer, error)) {
+            if (const auto* own = layer.find("settings"); own && own->is_object()) settings = broker::ui_json(*own);
+        }
+    }
+    const auto called = starlark_ ? starlark_->call("scripts/views/session_labels.star", "opening_prompt", "[" + settings + "]")
+                                  : starlark::CallResult{};
+    jl::JsonValue value;
+    std::string why = called.error;
+    if (called.ok && jl::parse_json(called.result_json, value, why) && value.as_string()) return *value.as_string();
+    std::fprintf(stderr, "nexus window: no opening prompt for a new session: %s\n", why.c_str());
+    return {};
+}
+
+std::string UnifiedWindowEngine::new_session_failed(const std::string& why) {
+    const auto called = starlark_ ? starlark_->call("scripts/views/session_labels.star", "new_session_failed",
+                                                    "[" + jl::json_escape(why) + "]")
+                                  : starlark::CallResult{};
+    jl::JsonValue value;
+    std::string error;
+    if (called.ok && jl::parse_json(called.result_json, value, error) && value.as_string()) return *value.as_string();
+    return why;
+}
+
+sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (tab == nullptr || tab->group != window::TabGroup::Ai) {
+        return sync::Status::make(sync::Code::Refused, "a new session is an AI's: none of its tabs is in front");
+    }
+    if (!open_ || !win_sync_ || awaiting_window_handover_) return sync::Status::make(sync::Code::Closed, "window disconnected");
+    if (checkpoint_blocked_) return sync::Status::make(sync::Code::Refused, "composer checkpoint could not be read");
+    sync::NewSessionRequest asked;
+    asked.ai = tab->title;
+    if (tab->session_id != 0) asked.like = std::to_string(tab->session_id);
+    asked.name = name;
+    asked.opening = opening_prompt();
+    // One on its way for the tab is the one they get (v1 src/sync/tab_sessions.cpp).
+    if (std::any_of(new_sessions_.begin(), new_sessions_.end(), [&](const auto& n) { return n.tab_id == tab->tab_id; }))
+        return sync::Status::ok();
+    std::uint64_t seq = 0;
+    const auto sent = win_sync_->send_command(sync::kCmdSessionNew, sync::encode_new_session_payload(asked), &seq);
+    if (sent.is_ok()) new_sessions_.push_back({tab->tab_id, tab->session_id, seq, {}});
+    return sent;
+}
+
+void UnifiedWindowEngine::apply_new_session_results() {
+    for (auto it = new_sessions_.begin(); it != new_sessions_.end();) {
+        std::string failed;
+        if (it->request.empty()) {
+            const auto result = win_sync_->take_command_result(it->command_seq);
+            if (!result) {
+                ++it;
+                continue;
+            }
+            (result->accepted ? it->request : failed).assign(result->payload.begin(), result->payload.end());
+        }
+        if (failed.empty()) {
+            const auto made = win_sync_->get("roster", "created:" + it->request);
+            const auto refused = win_sync_->get("roster", "failed:" + it->request);
+            if (!made && !refused) {
+                ++it;
+                continue;
+            }
+            if (made) {
+                // Shown as a loaded one is, once the tab's list has it. The last one asked for wins.
+                std::uint64_t id = 0;
+                if (sync::parse_canonical_session_id(std::string(made->value.begin(), made->value.end()), id)) {
+                    loading_ = LoadingSession{it->tab_id, id};
+                    show_loaded_session(it->tab_id);
+                }
+            } else {
+                failed.assign(refused->value.begin(), refused->value.end());
+            }
+        }
+        if (!failed.empty() && it->asked_from != 0)
+            shell_.problem_lines().say(it->asked_from, new_session_failed(failed));
+        it = new_sessions_.erase(it);
+    }
+}
+
 void UnifiedWindowEngine::show_loaded_session(std::uint64_t tab_id) {
     if (!loading_) return;
     const auto* sessions = shell_.tab_sessions(tab_id);
@@ -279,18 +366,24 @@ void UnifiedWindowEngine::wire_session_archive() {
             if (!win_sync_ || tab == nullptr || tab->group != window::TabGroup::Ai || open == nullptr) return std::nullopt;
             const auto id = asked != 0 ? asked : tab->session_id;
             if (id == 0 || std::find(open->begin(), open->end(), id) == open->end()) return std::nullopt;
-            // Work in it is what the person or another AI said; v1 sync::archivesWithoutAsking. It is read from what the
-            // server sent, for the session may be one lit in the menu that no tab shows: one whose turn runs, or that is
-            // not all here, is asked about. In hide mode other AIs' messages are not sent; a reply with no prompt of the
-            // person's before it is an answer to one.
+            // Work in it is what the person or another AI said; v1 sync::archivesWithoutAsking: the prompt a new session
+            // opens with, shown nowhere, and the AI's answer to it are none. It is read from what the server sent, for the
+            // session may be one lit in the menu that no tab shows; one that is not all here, by its history or because
+            // hide mode keeps other AIs' messages back, is asked about.
             bool dirty = !sending_bubbles(id).empty();
-            std::uint64_t turn = 0;
-            std::vector<sync::SyncedTranscriptEntry> entries;
-            if (win_sync_->record_version(sync::kKindSessionTranscript, std::to_string(id)) != 0) {
+            if (const auto held = win_sync_->get(sync::kKindSessionTranscript, std::to_string(id))) {
                 using Kind = sync::SyncedTranscriptKind;
-                dirty = dirty || !sync::read_replicated_session_transcript(*win_sync_, id, turn, entries) || turn != 0 ||
-                        win_sync_->history_first(id) > 1 ||
-                        std::any_of(entries.begin(), entries.end(), [](const auto& e) { return e.kind != Kind::CommandNotice || e.peer; });
+                std::uint64_t turn = 0;
+                std::vector<sync::SyncedTranscriptEntry> entries;
+                sync::TranscriptHead head;
+                const bool read = sync::read_replicated_session_transcript(*win_sync_, id, turn, entries) &&
+                                  sync::decode_transcript_head(store::ByteSpan(held->value.data(), held->value.size()), head);
+                const auto sealed = static_cast<std::uint64_t>(std::count_if(
+                    entries.begin(), entries.end(), [&](const auto& e) { return e.entry_seq <= head.sealed_count; }));
+                dirty = dirty || !read || sealed < head.sealed_count || win_sync_->history_first(id) > 1 ||
+                        std::any_of(entries.begin(), entries.end(), [](const auto& e) {
+                            return e.kind == Kind::Person || e.kind == Kind::Bus || e.peer;
+                        });
             }
             std::vector<std::string> prompts;
             if (const auto held = win_sync_->get(sync::kKindSessionPromptQueue, std::to_string(id));

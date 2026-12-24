@@ -46,6 +46,34 @@ bool decode_session_action_payload(std::string_view command, store::ByteSpan dat
     return true;
 }
 
+store::Bytes encode_new_session_payload(const NewSessionRequest& req) {
+    store::Writer w;
+    w.u16(kSessionActionFormatVersion);
+    w.str(req.ai);
+    w.str(req.like);
+    w.str(req.name);
+    w.str(req.opening);
+    return w.take();
+}
+
+bool decode_new_session_payload(store::ByteSpan data, NewSessionRequest& out) {
+    store::Reader r(data);
+    const std::uint16_t version = r.u16();
+    if (!r.ok() || version != kSessionActionFormatVersion) return false;
+    NewSessionRequest req;
+    req.ai = r.str();
+    req.like = r.str();
+    const std::string name = r.str();
+    req.opening = r.str();
+    std::uint64_t sid = 0;
+    if (!r.ok() || !r.done() || req.ai.empty() || (!req.like.empty() && !parse_canonical_session_id(req.like, sid)) ||
+        req.opening.size() > kMaxPromptBytes || name.size() > kMaxPromptBytes) return false;
+    req.name = session_name_as_kept(name);
+    if (!name.empty() && req.name.empty()) return false;
+    out = std::move(req);
+    return true;
+}
+
 ServerSync::CommandHandler make_session_action_command_handler(PromptSessionValidator validator,
                                                                ServerSync::CommandHandler fallback) {
     return [validator = std::move(validator), fallback = std::move(fallback)](

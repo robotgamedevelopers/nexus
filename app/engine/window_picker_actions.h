@@ -22,6 +22,8 @@ bool enter_command(const WindowActionContext& c, const starlark::detail::JsonVal
 bool command_ran(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 // {"do": "load_session", "id"}: the archived session is open again (app/sync/session_action.h).
 bool load_session(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
+// {"do": "new_session", "name"}: another session of the AI in front, called `name` where one is given.
+bool new_session(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 // {"do": "set_account", "name"}: the shown session goes on with that account.
 bool set_account(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 

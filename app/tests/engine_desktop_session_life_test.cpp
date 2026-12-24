@@ -3,6 +3,7 @@
 #include "desktop_test_harness.h"
 #include "app/sync/picker_info.h"
 #include "app/sync/session_action.h"
+#include "app/sync/session_info.h"
 
 #include <algorithm>
 #include <chrono>
@@ -339,6 +340,80 @@ void another_account(const char* root) {
     require(r.snap(sid).config.account == "fixture", "a step back in the AI's accounts");
 }
 
+// Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
+// has for it, which nothing shows; asked for once though its answer was lost.
+void a_new_session(const char* root) {
+    Rig r(root);
+    const auto first = r.shown();
+    const auto second = r.another();
+    r.act(sync::kCmdSessionSetModel, second, "opus");
+    r.act(sync::kCmdSessionSetAccount, second, "home");
+    r.press('n', kCommand);
+    r.press('n', kCommand);     // pressed again while it is on its way: the one on its way is the one they get
+    require(r.desktop->window().tick_window_sync().is_ok(), "it is asked for");
+    r.server->pump_sync();
+    r.desktop->link().drop_channel_queues(sync::kChannelCmd);
+    r.desktop->window_sync()->on_link_reconnected();
+    require(r.desktop->pump_until([&] { return r.shown() != second && r.shown() != first; }), "the tab shows a new session");
+    r.desktop->pump();
+    const auto made = r.shown();
+    require(r.open_sessions().size() == 3, "one was made");
+    require(r.snap(made).config.model == "opus" && r.snap(made).config.account == "home", "like the one that was in view");
+    require(r.prompts.size() == 1 && r.prompts[0].find("Let's begin") != std::string::npos, "its AI has the opening");
+    require(r.snap(made).transcript.empty() && r.snap(made).open_turn != 0, "which no conversation shows");
+    // Its AI's answer to the opening is no work of the person's: it closes with nothing asked.
+    r.host.enqueue_stdout("alpha", kResult);
+    r.desktop->pump();
+    r.press('w', kCommand);
+    require(!r.desktop->shell().archive_question_open(), "nothing asked");
+    require(r.desktop->pump_until([&] { return !r.is_open(made); }), "and it is archived");
+
+    // /new <name>, and an opening the person has turned off, while nexus runs.
+    edit(r.game / "scripts/views/theme.star", "\"session_new_prompt\": \"Let's begin\"", "\"session_new_prompt\": \"\"");
+    edit(r.game / "scripts/views/session_labels.star", "if opening_prompt() != \"Let's begin\" or opening_prompt({\"theme_mode\": \"none\"}) != \"Let's begin\":",
+         "if opening_prompt() != \"\":");
+    bool changed = false;
+    require(r.server->reload_starlark_if_changed(&changed).ok && changed, "the edited script is taken by the server");
+    require(r.desktop->window().reload_starlark_if_changed(&changed).ok, "and by the window");
+    const auto before = r.shown();
+    require(r.desktop->window().new_session("  release notes ").is_ok(), "ask for a named one");
+    require(r.desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+    require(r.desktop->pump_until([&] { return r.shown() != before; }), "it is shown");
+    r.desktop->pump();
+    require(sync::read_replicated_session_name(*r.desktop->window_sync(), r.shown()) == "release notes", "with its name");
+    require(r.prompts.size() == 1, "and nothing was sent");
+}
+
+// /goal, typed: to Claude as its own command, shown to the window once Claude holds it, answered, cleared by a stop.
+void a_goal(const char* root) {
+    Rig r(root);
+    const auto sid = r.shown();
+    const auto goal = [&] {
+        const auto held = sync::read_replicated_session_goal(*r.desktop->window_sync(), sid);
+        return held ? held->goal : std::string();
+    };
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "/goal");
+    require(r.desktop->pump_until([&] { return r.last_entry(sid).rfind("No active goal.", 0) == 0; }), "none is said");
+    require(r.prompts.empty(), "and nothing goes to the AI");
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "/goal win the match");
+    require(r.desktop->pump_until([&] { return r.prompts.size() == 1; }), "the command goes");
+    require(r.prompts[0].find(R"("content":"/goal win the match")") != std::string::npos, "alone");
+    require(goal().empty(), "no goal is shown that the AI has not said it has");
+    r.host.enqueue_stdout("alpha", R"({"type":"system","subtype":"local_command_output","content":"Goal set: win the match"})");
+    require(r.desktop->pump_until([&] { return goal() == "win the match"; }), "shown once it holds it");
+    r.host.enqueue_stdout("alpha", kResult);
+    r.desktop->pump();
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "/goal");
+    require(r.desktop->pump_until([&] { return r.last_entry(sid) == "**Active goal**\n\nwin the match"; }), "and answered");
+    r.act(sync::kCmdSessionStop, sid);
+    require(goal().empty(), "the person's stop ends it");
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "next");
+    require(r.desktop->pump_until([&] { return r.prompts.size() == 2; }), "the person prompts");
+    require(r.prompts[1].find(R"("content":"/goal clear")") != std::string::npos, "it is cleared in Claude first");
+    r.host.enqueue_stdout("alpha", kResult);
+    require(r.desktop->pump_until([&] { return r.prompts.size() == 3; }), "then the prompt goes");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -349,7 +424,9 @@ int main(int argc, char** argv) {
         closed_while_waiting(argv[1]);
         the_last_one(argv[1]);
         another_account(argv[1]);
-        std::cout << "desktop session life: 5/5 phases passed\n";
+        a_goal(argv[1]);
+        a_new_session(argv[1]);
+        std::cout << "desktop session life: 7/7 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

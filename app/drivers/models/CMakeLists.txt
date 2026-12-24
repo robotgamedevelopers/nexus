@@ -182,3 +182,21 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_catalog_ask_trace_faulty_late AppCatalogAskTrace AppCatalogAskTrace.cfg
                 invariant PROPERTY Matches
                 WALK app_drivers_catalog_ask_walk DATA AppCatalogAskTraceData SEED 1 STEPS 400 FAULTY late)
+
+# The person's /goal, and the stop that ends it (app/drivers/goal_command.cpp).
+app_drivers_tlc(app_drivers_tlc_goal_command AppGoalCommand AppGoalCommand.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_forget AppGoalCommand witnesses/WAppGoalCommandForget.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_behind AppGoalCommand witnesses/WAppGoalCommandBehind.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_given AppGoalCommand witnesses/WAppGoalCommandGiven.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_believe AppGoalCommand witnesses/WAppGoalCommandBelieve.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_goal_command_trace_${seed} AppGoalCommandTrace AppGoalCommandTrace.cfg pass
+                    WALK app_drivers_goal_command_walk DATA AppGoalCommandTraceData SEED ${seed} STEPS 150)
+endforeach()
+# A faulty walk: the person's prompt goes in a way that passes over the clear the stop left owed.
+app_drivers_tlc(app_drivers_tlc_goal_command_trace_faulty AppGoalCommandTrace AppGoalCommandTrace.cfg deadlock
+                WALK app_drivers_goal_command_walk DATA AppGoalCommandTraceData SEED 1 STEPS 150 FAULTY pass-over)

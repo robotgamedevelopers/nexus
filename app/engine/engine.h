@@ -547,6 +547,9 @@ private:
                                                  const std::vector<std::string>& args);
     // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
     std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
+    // /goal as typed, and the goals nexus keeps itself sent again when due (session_goal_person.cpp). `set`: a goal was set.
+    drivers::Status goal_command(const std::string& sid, const std::string& text, std::uint64_t now_ms, bool& set);
+    void remind_goals(std::uint64_t now_ms);
     // A session closed and loaded, and its account (session_life.cpp).
     std::string unsent_heading();
     sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;
@@ -568,6 +571,7 @@ private:
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
+    bool person_starts_ai(const std::string& sid, std::uint64_t now_ms);
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
@@ -811,6 +815,9 @@ public:
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
+    // A new session of the AI in front, like the one in view, shown once it is there and opened with the game's prompt
+    // (Command-N; /new with `name`) (session_life.cpp).
+    [[nodiscard]] sync::Status new_session(const std::string& name = {});
     // An archived session of an AI's, open again and shown in the tab in front (session_life.cpp).
     [[nodiscard]] sync::Status load_session(std::uint64_t session_id);
     // One of the person's acts on a session, by its command's name (app/sync/session_action.h).
@@ -884,6 +891,16 @@ private:
     bool entering_for_him_ = false;             // while one is entered
     // session_life.cpp
     void show_loaded_session(std::uint64_t tab_id);
+    void apply_new_session_results();
+    std::string opening_prompt();
+    std::string new_session_failed(const std::string& why);
+    struct NewSession {
+        std::uint64_t tab_id;
+        std::uint64_t asked_from;   // where a failure is said
+        std::uint64_t command_seq;
+        std::string request;        // the server's name for it, once it has answered
+    };
+    std::vector<NewSession> new_sessions_;
     void wire_session_archive();
     struct LoadingSession {
         std::uint64_t tab_id;

@@ -154,7 +154,28 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         snap.config.model = next.model;
         snap.config.effort = next.effort;
         snap.meter.reset();
-        snap.goal.clear();      // the old harness held it (session_goal.cpp)
+        // One the old harness held is gone; one nexus keeps goes on where the new harness has none of its own.
+        if (snap.goal_next_ms == 0 || harness_holds_goals(next.harness)) {
+            snap.goal.clear();
+            snap.goal_next_ms = 0;
+        }
+        snap.goal_clear_owed = false;
+        // A command that waited was for the old harness. A goal set goes on as one nexus keeps, due at once.
+        if (!harness_holds_goals(next.harness)) {
+            std::deque<SessionSnapshot::QueuedPrompt> kept;
+            for (auto& p : snap.queue) {
+                if (!p.command) {
+                    kept.push_back(std::move(p));
+                } else if (p.text == kGoalClear) {
+                    snap.goal.clear();
+                    snap.goal_next_ms = 0;
+                } else {
+                    snap.goal = p.text.substr(std::string_view("/goal ").size());
+                    snap.goal_next_ms = std::max<std::uint64_t>(now_ms, 1);
+                }
+            }
+            snap.queue = std::move(kept);
+        }
     }
     snap.config.account = next.account;
     snap.config.account_has_fallback = false;

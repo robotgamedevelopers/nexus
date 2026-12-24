@@ -1,9 +1,27 @@
 """Stock wording for session menus, session name answers, and migration notices."""
 
+load("scripts/views/theme.star", "resolve_theme")
+
 __exports__ = ("session_unnamed",)
 
 def session_unnamed():
     return "new session"
+
+def opening_prompt(layer = {}):
+    """What Command-N's new session is sent first, for the AI alone; "" sends nothing. The layer's
+    ui_text.session_new_prompt."""
+    resolved = resolve_theme(layer)
+    return (resolved if resolved["ok"] else resolve_theme())["theme"]["ui_text"]["session_new_prompt"]
+
+def new_session_failed(why):
+    return "Could not make a session: " + why
+
+def test_opening_prompt():
+    if opening_prompt() != "Let's begin" or opening_prompt({"theme_mode": "none"}) != "Let's begin":
+        fail("the stock opening")
+    for text in ["Good morning", ""]:
+        if opening_prompt({"ui_text": {"session_new_prompt": text}}) != text:
+            fail("the layer's opening")
 
 def import_fix_words(code):
     if code == "roster_files_pair":

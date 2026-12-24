@@ -49,7 +49,7 @@ void test_claude() {
     CHECK(said(a, output("Goal set: every test passes")) == "set:every test passes");
     CHECK(said(a, output("Goal cleared: every test passes")) == "cleared");
     CHECK(said(a, output("No goal set")) == "cleared");
-    CHECK(said(a, output("Compacted")).empty());
+    CHECK(said(a, output("Compacted")) == "said");      // no word of a goal, unless one was asked for
     CHECK(said(a, R"({"type":"active_goal","value":null})") == "cleared");
     CHECK(said(a, R"({"type":"active_goal","value":{"condition":"every test passes"}})").empty());
 }

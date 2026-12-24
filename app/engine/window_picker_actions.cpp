@@ -89,6 +89,14 @@ bool load_session(const WindowActionContext& c, const jl::JsonValue& action, std
     return asked(c, sync::kCmdSessionLoad, c.engine->load_session(id));
 }
 
+bool new_session(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!on_a_session(c, why)) return false;
+    const auto& object = *action.as_object();
+    const auto found = object.find("name");
+    const auto* name = found == object.end() ? nullptr : found->second.as_string();
+    return asked(c, sync::kCmdSessionNew, c.engine->new_session(name != nullptr ? *name : std::string()));
+}
+
 bool set_account(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto* name = named_text(action, "name", why);
     if (name == nullptr || !on_a_session(c, why)) return false;

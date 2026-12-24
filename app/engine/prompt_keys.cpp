@@ -311,6 +311,8 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
     if (!slash_position) {
         shell_.press_prompt(sid, seq);
         shell_.own_prompt_sent(sid);
+    } else if (!goal_set_text(text).empty()) {
+        shell_.own_prompt_sent(sid);    // a goal's words show as the person's, and its cue has sounded
     }
     if (entering_for_him_) entered_for_him_.insert(seq);
     sent_prompts_.sent({seq, sid, std::move(text), slash_position, false});
@@ -326,7 +328,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         if (!result->accepted) entered_for_him_.erase(sent.id);
         shell_.pressed_for_session(sent.session).answered(*result);
         if (!result->accepted) {
-            if (!sent.slash_position) shell_.own_prompt_refused(sent.session);
+            if (!sent.slash_position || !goal_set_text(sent.text).empty()) shell_.own_prompt_refused(sent.session);
             if (back) {
                 auto& draft = shell_.draft_for_session(sent.session);
                 // A goal's words are the person's to the AI: held, where something was typed since.
