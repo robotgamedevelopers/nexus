@@ -129,14 +129,17 @@ void CommittedDefinitionLoader::advance(const std::string& session_id) {
         return;
     }
 
+    // The home by its real path: v1 takes a home that is a link to its checkout, and the wall refuses to work through one.
+    std::string home = load.def.home_repo_dir;
+    (void)realpath_fn_(load.def.home_repo_dir, home);
     WalledRunRequest req;
     req.caller_ai = load.def.ai_name;
     req.conn = conn_ ? conn_(session_id, load.def.ai_name) : AsyncConnectionTag{};
     req.tool_name = "committed_definition";
     req.mode = WalledRunMode::SeatWorkspace;
-    req.argv = {config_.git_program, "-C", load.def.home_repo_dir};
+    req.argv = {config_.git_program, "-C", home};
     req.argv.insert(req.argv.end(), missing->begin(), missing->end());
-    req.working_directory = load.def.home_repo_dir;
+    req.working_directory = home;
     req.timeout_ms = config_.timeout_ms;
     // One byte past the reader's own bound, so a blob it would refuse is seen whole enough to be refused, never cut.
     OutputCapSpec cap;

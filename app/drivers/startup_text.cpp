@@ -1,6 +1,7 @@
 #include "startup_text.h"
 
 #include "json.h"
+#include "memory_loader.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -69,12 +70,6 @@ std::string decode_utf8_replace(std::string_view in, bool* had_invalid = nullptr
     return out;
 }
 
-bool valid_utf8(std::string_view in) {
-    bool invalid = false;
-    (void)decode_utf8_replace(in, &invalid);
-    return !invalid;
-}
-
 std::string rstrip_ws(std::string s) {
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\n' || s.back() == '\r' ||
                           s.back() == '\v' || s.back() == '\f')) {
@@ -130,6 +125,12 @@ std::pair<std::optional<std::string>, std::uint64_t> read_index(const std::strin
 
 } // namespace
 
+bool valid_utf8(std::string_view in) {
+    bool invalid = false;
+    (void)decode_utf8_replace(in, &invalid);
+    return !invalid;
+}
+
 const std::string_view kAiSetupGuide =
     "When the person asks to create a new nexus AI, offer two ways to begin. They can set up the AI "
     "directly or start with Nova Seed, a guide to choosing a name, keeping written memory, and shaping a "
@@ -149,10 +150,20 @@ const std::string_view kFileAccessRule =
     "inside your own directory or /tmp. If you need something outside them, ask the person for the exact "
     "path.";
 
+const std::string_view kChildChoice =
+    "Child agents: start each on any model you have, a costlier one than yours included, at any effort you choose "
+    "(the owner, 2026-12-18). Unless you choose otherwise, a child runs at medium effort.";
+
+std::string place_text(const std::string& work_dir) {
+    std::string work = work_dir;
+    (void)posix_realpath(work_dir, work);
+    return "\n" + work +
+           " is your one working place, on every account and in every conversation: your project shell starts there, and "
+           "so does every sub-agent's, so give a sub-agent the full paths it needs there.";
+}
+
 std::string child_choice_line(Harness harness) {
-    const std::string choice =
-        "Child agents: start each on any model you have, a costlier one than yours included, at any effort you choose "
-        "(the owner, 2026-12-18). Unless you choose otherwise, a child runs at medium effort.";
+    const std::string choice(kChildChoice);
     if (harness == Harness::Claude) {
         return "\n\n" + choice +
                " Give each Agent call the model you choose, and its effort: medium unless you choose another.";

@@ -613,6 +613,20 @@ void test_a_missing_memory_directory_refuses_the_start() {
     fs::create_directory(d.path / "notes");
     CHECK(rig.mgr->start_driver("s1").is_ok());
     CHECK(rig.host.spawned_specs().size() == 1);
+
+    // Nexus's own place is made again when it has gone since the roster was read, and the admin's is never opened.
+    Rig own(d.path / "login");
+    cfg.memory_dir = (d.path / "login/.nexus/server/ais/example-ai/memory").string();
+    fs::create_directories(d.path / "login/.nexus");
+    CHECK(own.mgr->create_or_update_session(cfg).is_ok());
+    CHECK(own.mgr->start_driver("s1").is_ok());
+    CHECK(mode_of(cfg.memory_dir) == 0700u);
+    Rig boss(d.path / "login");
+    boss.mgr->set_admin_authority([](const std::string&) { return true; });
+    cfg.memory_dir = (d.path / "never-there").string();
+    CHECK(boss.mgr->create_or_update_session(cfg).is_ok());
+    CHECK(boss.mgr->start_driver("s1").is_ok());
+    CHECK(!fs::exists(cfg.memory_dir));
     std::printf("  PASS test_a_missing_memory_directory_refuses_the_start\n");
 }
 

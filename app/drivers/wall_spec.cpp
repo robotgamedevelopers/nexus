@@ -1,5 +1,6 @@
 #include <filesystem>
 #include "wall_spec.h"
+#include "startup_text.h"
 #include "rooms.h"
 
 #include "common/ai_name.h"
@@ -1155,8 +1156,9 @@ std::string render_muse_subagent_md(std::string_view name, std::string_view mode
 
 std::string muse_subagent_instructions() {
     return "\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
-           " effort; wonder: muse-wonder-1.0, high): each has your nexus tools and no others. "
-           "They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
+           " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others. " +
+           std::string(kChildChoice) +
+           " They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
            "A sub-agent does not see these instructions, and Muse tells it its shell is disabled: "
            "begin every subagent_spawn objective with this note, word for word, then the task:\n" +
            std::string(kMuseChildToolsNote);
@@ -1170,8 +1172,8 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
          "General-purpose sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."},
         {"spark", "muse-spark-1.3", "medium",
          "Sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."},
-        {"wonder", "muse-wonder-1.0", "high",
-         "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at high effort."},
+        {"wonder", "muse-wonder-1.0", "medium",
+         "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at medium effort."},
     };
 #if !defined(_WIN32)
     int room_fd = -1;

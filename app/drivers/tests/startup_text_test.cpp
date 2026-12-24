@@ -239,6 +239,33 @@ void words_as_v1() {
         CHECK(drv::memory_reachable(h, false, true) == (shell || h == H::Codex));
         CHECK(drv::child_choice_line(h).empty() == shell);
     }
+    // v1's own lines, byte for byte, with no catalog (driver.py:36-45, 99-101; grok_account.py child_line; ai_dirs.py
+    // place_text), after one another in v1's order.
+    const std::string project = "\nYour assigned project is /work. Use the nexus_project project_shell tool there for "
+                                "files, Git, builds, tests and your project initialization.";
+    const std::string place = "\n/work is your one working place, on every account and in every conversation: your "
+                              "project shell starts there, and so does every sub-agent's, so give a sub-agent the full "
+                              "paths it needs there.";
+    const std::string choice(drv::kChildChoice);
+    CHECK(sha(drv::kChildChoice) == "d9f6f8ed1e17b50a727b61b1258007c74a8e5bf0745b5abc31872b1c6a587d7c");
+    CHECK(drv::compose_startup_context(H::Grok, "", "", "/work", true, false) ==
+          project +
+              "\nFind nexus_project tools with search_tool. Only use_tool with listed names. Board actions use "
+              "nexus_project__nexus_bus_status. A refused call can cancel all children. Tell workers too. Direct children "
+              "need subagent_type nexus-worker (depth 1). For parallel independent work call "
+              "nexus_project__nexus_child_batch once with action submit, tasks and the requested limit. Batches refill "
+              "automatically. Background children can outlive your reply.\n" +
+              choice +
+              " nexus-worker runs at medium, nexus-worker-<effort> at that effort; a nexus_child_batch task takes an "
+              "effort." +
+              place);
+    const std::string muse = drv::compose_startup_context(H::Muse, "", "", "/work", true, false);
+    CHECK(muse.rfind(project + "\nMuse's own shell and file tools are off here by design: your shell is the nexus MCP "
+                               "tool mcp__nexus__project_shell.\nYou can start sub-agents with subagent_spawn (default "
+                               "general-purpose or spark: muse-spark-1.3, medium effort; wonder: muse-wonder-1.0, "
+                               "medium): each has your nexus tools and no others. " +
+                         choice + " They keep running after your reply ends",
+                     0) == 0);
     // What Codex's line says of a child's effort is what Codex is set to.
     bool medium = false;
     for (const std::string& arg : drv::codex_config_overrides({}, "", "", true, 8))

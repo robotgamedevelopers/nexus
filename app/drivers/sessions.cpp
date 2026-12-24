@@ -1241,14 +1241,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // Row 1.16: the AI's memory must be one it may have (v1 refuses the start otherwise: memory.ts openMemoryDir,
     // memory.py open_memory_dir), checked against the person's login home; then its startup text, as v1 composes it.
     if (!admin && !rt.snap.config.memory_dir.empty() && !rt.snap.config.memory_off) {
-        Status mv = validate_memory_dir(rt.snap.config.memory_dir, server_home_, rt.snap.config.keep_out);
-        if (!mv.is_ok()) return Status::refused("the AI's memory directory cannot be used: " + mv.message());
-        // Nexus's own place was made when the roster was read; one ais.json names must be there (memory.py).
-        std::error_code ec;
-        if (!std::filesystem::is_directory(rt.snap.config.memory_dir, ec)) {
-            return Status::refused("the AI's memory directory " + rt.snap.config.memory_dir +
-                                   " does not exist or is not a directory");
-        }
+        Status mv = open_memory_dir(rt.snap.config.memory_dir, server_home_, rt.snap.config.keep_out);
+        if (!mv.is_ok()) return mv;
     }
     compose_startup_text(rt, admin);
     // Row 1.16: Grok's agent profiles and Antigravity's room, in the account home, as v1 writes them at each start
@@ -2770,7 +2764,8 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
         if (!text.empty()) text += "\n\n";
         text += words;
     }
-    if (!claude && !c.memory_dir.empty() && !c.memory_off) {
+    // Not the admin's: v1's rpc driver opens no memory for an AI with no sandbox (driver.py:2719-2730).
+    if (!claude && !admin && !c.memory_dir.empty() && !c.memory_off) {
         // The memory by its real path, as v1's driver names it once it has opened it (memory.py open_memory_dir).
         std::string real = c.memory_dir;
         (void)posix_realpath(c.memory_dir, real);

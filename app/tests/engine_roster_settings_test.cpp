@@ -758,6 +758,47 @@ int committed_first_start() {
     return 1;
 }
 
+// The other two ways the definition is not yet v1's, pinned the same way. v1 resolves it at every driver start:
+//   committed-restart: a commit made since the server opened is in the next start's text; v2 read it at open only.
+//   committed-refused: a definition that cannot be read refuses the start; v2 says so in the log and starts without it.
+// Both flip when a start waits for its own load.
+int committed_open(const std::string& which) {
+    CommittedRig r;
+    if (which == "refused") r.backend->checkouts.at(r.home.string()).files.clear();
+    engine::UnifiedServerEngine eng(r.config);
+    if (!eng.open().ok()) {
+        std::fprintf(stderr, "committed-%s: open failed\n", which.c_str());
+        return 1;
+    }
+    int runs = 0;
+    while (runs < 100 && eng.async_jobs().run_next_manual_work()) {
+        (void)eng.drain_async_completions();
+        ++runs;
+    }
+    if (which == "restart") {
+        if (r.start_cx1(eng).rfind(r.v1_text(), 0) != 0) {
+            std::fprintf(stderr, "committed-restart: the first start had no definition (a broken rig)\n");
+            return 1;
+        }
+        r.backend->checkouts.at(r.home.string()).files["README.md"].second = "Committed CX1-NEWER-WORD.\n";
+        if (!eng.drivers().handle_driver_crash(session_of(eng, "cx1"), "the rig ends it").is_ok()) {
+            std::fprintf(stderr, "committed-restart: the driver could not be ended\n");
+            return 1;
+        }
+    } else if (runs < 3) {
+        std::fprintf(stderr, "committed-refused: the load was not refused by its missing file (a broken rig)\n");
+        return 1;
+    }
+    const std::string carried = r.start_cx1(eng);
+    const bool open = which == "restart" ? carried.find("CX1-README-WORD") != std::string::npos
+                                         : carried.rfind("<no", 0) != 0 &&
+                                               carried.find("You are cx1") == std::string::npos;
+    std::printf(open ? "ROSTER committed-%s V1-NOT-MET\n" : "ROSTER committed-%s: not the pinned answer\n", which.c_str());
+    if (!open) std::fprintf(stderr, "carried:\n%s\n", carried.c_str());
+    eng.close();
+    return open ? 0 : 1;
+}
+
 #if defined(__linux__)
 std::string g_self_exe;
 
@@ -882,6 +923,8 @@ int main(int argc, char** argv) {
         committed_definition_through_the_wall();
     } else if (mode == "committed-first-start") {
         return committed_first_start();
+    } else if (mode == "committed-restart" || mode == "committed-refused") {
+        return committed_open(mode.substr(std::string("committed-").size()));
     } else if (mode == "real-wall") {
 #if defined(__linux__)
         real_wall_keep_out();

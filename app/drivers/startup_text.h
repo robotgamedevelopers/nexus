@@ -5,6 +5,8 @@
 //   1. The launcher (policy/nexus_policy.py, ai-driver): the AI's committed startup definition (prefix, home line,
 //      registry row, home files at HEAD^{commit}; ai_identity.resolve, which v2's read_committed_instructions ports),
 //      with the project's AGENTS.md block after it (project_agents, :956), given on --startup-context-fd.
+//      v1 then adds its table of nova-* commands and the tools that replace them (policy/nova_steer.py), whose words
+//      rest on the stand-ins it puts on the AI's PATH. v2 has neither yet, so the text here has no such table.
 //   2. The rpc driver (Codex, Grok, Antigravity, Muse) adds the AI's memory and its index, MEMORY.md
 //      (drivers/rpc/nexus_rpc/ai_dirs.py memory_text; driver.py:1649-1652). Claude reads its index itself, from the
 //      auto-memory directory it is given (drivers/claude/src/memory.ts withMemory), so Claude's text has none.
@@ -60,10 +62,18 @@ extern const std::string_view kFileAccessRule;
 // writable ones, which v2's session configuration does not have.)
 std::string extra_dirs_line(const std::vector<std::string>& read_dirs);
 
-// What a Claude or Codex AI is told of its children's model and effort (drivers/rpc/nexus_rpc/child-choice.txt with
-// startup-text.ts kClaudeChildLine, and driver.py codex_child_line); "" for the others, whose lines name the worker
-// types of the account's catalog.
+// Whether `in` decodes as strict UTF-8, as Python's bytes.decode("utf-8") takes it.
+bool valid_utf8(std::string_view in);
+
+// What every AI is told of its children's model and effort (drivers/rpc/nexus_rpc/child-choice.txt).
+extern const std::string_view kChildChoice;
+// The same with how Claude and Codex do it (startup-text.ts kClaudeChildLine, driver.py codex_child_line); "" for the
+// others, whose own sub-agent lines carry it (compose_startup_context, muse_subagent_instructions).
 std::string child_choice_line(Harness harness);
+
+// ai_dirs.py place_text for a harness that starts in the AI's work directory itself, as every one does in v2: v1's
+// second sentence, on the private room a harness starts in, is given only when it starts in one.
+std::string place_text(const std::string& work_dir);
 
 // Whether the harness's AI works through the nexus_project project_shell tool (v1 project_tools.PROJECT_HARNESSES):
 // Claude and Codex have shells of their own and are never told of it.

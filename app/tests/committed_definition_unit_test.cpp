@@ -265,12 +265,31 @@ void every_refusal() {
             [&](Rig& r) { k(r).files["README.md"].second.assign(drv::kMaxStartupContextBytes + 1, 'a'); },
             "README.md exceeds the startup context limit", 4);
     refused("empty", [&](Rig& r) { k(r).files["README.md"].second = " \n"; }, "must be non-empty UTF-8 text", 5);
+    refused("not-utf8", [&](Rig& r) { k(r).files["README.md"].second = "caf\xe9 rules\n"; },
+            "must be non-empty UTF-8 text", 5);
     refused("timed-out", [&](Rig& r) { r.backend->time_out_next = true; }, "could not be read in its wall: git it timed out", 1);
     // An answer past the runner's bound is never taken as whole: refused at once (in whichever words the reader
     // gives for what reached it), with no next run.
     refused("cut", [&](Rig& r) { r.backend->cut_next = true; }, "nova", 1);
     // The wall refuses an unknown seat before anything runs.
     refused("no-seat", [&](Rig& r) { r.seat_known = false; }, "could not be read in its wall", 0);
+}
+
+// v1 resolve: a home that is a link to its checkout is read there, and the home line names both.
+void a_home_through_a_link() {
+    Rig r("linked");
+    const fs::path link = r.root / "linked-home";
+    fs::create_directory_symlink(r.home, link);
+    auto d = r.def();
+    d.home_repo_dir = link.string();
+    (void)r.loader->load("7", d);
+    CHECK(r.run_all() == 8);
+    CHECK(r.done.size() == 1 && r.done[0].status.is_ok());
+    if (r.done.empty()) return;
+    if (!r.done[0].status.is_ok()) std::fprintf(stderr, "linked: %s\n", r.done[0].status.message().c_str());
+    CHECK(r.done[0].result.prompt_text.find("Home checkout: " + r.home.string() + " (the same folder as " +
+                                            link.string() + ", a link to it)") != std::string::npos);
+    for (const auto& a : r.backend->argvs) CHECK(a.size() > 6 && a[6] == r.home.string());
 }
 
 void no_git_program() {
@@ -318,6 +337,7 @@ int main() {
     registry_row_as_v1_writes_it();
     superseded_and_forgotten();
     every_refusal();
+    a_home_through_a_link();
     no_git_program();
     admin_runs_unwalled_as_in_v1();
     std::printf("app_engine_committed_definition_unit_test: %d checks, %d failed\n", g_checks, g_fails);
