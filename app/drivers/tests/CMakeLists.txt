@@ -24,6 +24,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME muse_terminal_unit COMMAND muse_terminal_test)
     set_tests_properties(muse_terminal_unit PROPERTIES LABELS unit TIMEOUT 60)
 
+    # A Muse turn's completed agentMessage is its reply text, and no other turn's ever is (v1 backends.py:2962-2965).
+    add_executable(muse_reply_test muse_reply_test.cpp)
+    target_link_libraries(muse_reply_test PRIVATE nexus_app_drivers)
+    target_compile_options(muse_reply_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME muse_reply_unit COMMAND muse_reply_test)
+    set_tests_properties(muse_reply_unit PROPERTIES LABELS unit TIMEOUT 60)
+
     add_executable(fake_vendor_cli fake_vendor_cli.cpp)
     target_link_libraries(fake_vendor_cli PRIVATE nexus_app_drivers)
     target_compile_options(fake_vendor_cli PRIVATE ${app_drivers_test_warnings})
