@@ -272,7 +272,7 @@ public:
     // on its next pass (take_wanted_definitions: never inside the start, since a /restart stops the AI's jobs after
     // its start), reads each definition off the loop, and lands it: the driver then starts on it and the queue goes,
     // or the start is refused with the reason and the queue stays. One landing is good for one start. A person's stop
-    // ends the wait. The state machine is app/drivers/models/StartDefinition.tla.
+    // ends the wait. The state machine is app/engine/models/StartDefinition.tla.
     using DefinitionRequired = std::function<bool(const std::string& ai_name)>;
     void set_definition_required(DefinitionRequired fn) { definition_required_ = std::move(fn); }
     std::vector<std::string> take_wanted_definitions();

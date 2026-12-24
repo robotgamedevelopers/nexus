@@ -1,0 +1,145 @@
+// Seeded trace walk binding app/engine/models/StartDefinition.tla to the real DriverSessionManager on a mock process
+// host (no process, clock or thread; an in-memory store). The walk is the engine's part: it takes the wanting starts
+// and lands their definitions, also when nobody waits any more. After every step it records the manager's own state.
+//
+// Faults (--faulty-KIND): extra-spawn records one more spawn than the host made, at the first landing (Matches must
+// refuse it); disabled-step records a take when no start wants one (the trace must deadlock).
+#include "app/drivers/sessions.h"
+#include "walk.h"
+
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace drv = nexus::app::drivers;
+namespace st = nexus::app::store;
+namespace fs = std::filesystem;
+using Wait = drv::DriverSessionManager::DefinitionWait;
+
+int main(int argc, char** argv) {
+    walk::Args args;
+    if (!walk::parse(argc, argv, args)) return 2;
+    if (!args.faulty.empty() && args.faulty != "extra-spawn" && args.faulty != "disabled-step") {
+        std::fprintf(stderr, "start_definition_walk: unknown fault '%s'\n", args.faulty.c_str());
+        return 1;
+    }
+    const fs::path root = fs::current_path() / "start-definition-walk";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "work", ec);
+
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    if (!st::Store::open(mem, "start-definition", st::OpenOptions{}, store).is_ok()) return 1;
+    int sent = 0;
+    drv::MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        drv::JsonValue doc;
+        if (drv::parse_json(line, doc).is_ok() && doc.get_str("type") == std::string("user")) ++sent;
+        return {};
+    });
+    std::unique_ptr<drv::DriverSessionManager> mgr;
+    if (!drv::DriverSessionManager::open(*store, host, "guid-walk", root.string(), mgr).is_ok()) return 1;
+    mgr->set_wall_wrapper([](const drv::SessionConfig&, const drv::HarnessLaunchOptions&, std::vector<std::string>& a,
+                             std::vector<int>&) {
+        a.insert(a.begin(), {"/test/wall-exec", "--"});
+        return drv::Status::ok();
+    });
+    mgr->set_definition_required([](const std::string&) { return true; });
+    drv::SessionConfig cfg;
+    cfg.session_id = "s1";
+    cfg.ai_name = "example-ai";
+    cfg.harness = drv::Harness::Claude;
+    cfg.binary = "/bin/example-claude";
+    cfg.project_dir = (root / "work").string();
+    if (!mgr->create_or_update_session(cfg).is_ok()) return 1;
+
+    std::vector<std::string> records;
+    int extra = 0;
+    auto snap = [&]() -> const drv::SessionSnapshot& { return *mgr->session("s1"); };
+    auto emit = [&](const char* op) {
+        const Wait w = mgr->definition_wait("s1");
+        const auto& s = snap();
+        records.push_back(std::string("[op |-> \"") + op + "\", wait |-> \"" +
+                          (w == Wait::None ? "none" : w == Wait::Wanted ? "wanted" : w == Wait::Loading ? "loading" : "fresh") +
+                          "\", alive |-> " + walk::boolean(s.driver_alive) + ", down |-> " + walk::boolean(s.driver_down) +
+                          ", stopped |-> " + walk::boolean(s.stopped_by_person) + ", turn |-> " +
+                          walk::boolean(s.open_turn != 0) + ", q |-> " + std::to_string(s.queue.size()) + ", sent |-> " +
+                          std::to_string(sent) + ", spawns |-> " +
+                          std::to_string(static_cast<int>(host.spawned_specs().size()) + extra) + "]");
+    };
+    drv::CommittedInstructionsResult good;
+    good.prompt_text = "You are a made-up AI.";
+    good.commit_sha = std::string(40, 'a');
+
+    walk::Random rnd(args.seed);
+    bool fault_reached = false;
+    std::uint64_t now = 1000;
+    int idle = 0;
+    emit("init");
+    while (static_cast<int>(records.size()) < args.steps + 1 && idle < 2000) {
+        const std::size_t had = records.size();
+        const Wait w = mgr->definition_wait("s1");
+        now += 10;
+        if (args.faulty == "disabled-step" && !fault_reached && records.size() > 3 && w != Wait::Wanted) {
+            fault_reached = true;
+            emit("take");
+            continue;
+        }
+        switch (rnd.below(12)) {
+            case 0:
+            case 1:
+            case 2:
+                if (!mgr->submit_prompt("s1", "p" + std::to_string(now), nullptr, false, now).is_ok()) return 1;
+                emit("submit");
+                break;
+            case 3:
+            case 4:
+                if (w != Wait::Wanted) break;
+                if (mgr->take_wanted_definitions() != std::vector<std::string>{"s1"}) return 1;
+                emit("take");
+                break;
+            case 5:
+            case 6:
+                if (!mgr->definition_landed("s1", drv::Status::ok(), good, now).is_ok()) return 1;
+                if (args.faulty == "extra-spawn" && !fault_reached) {
+                    fault_reached = true;
+                    extra = 1;
+                }
+                emit("ok");
+                break;
+            case 7:
+                (void)mgr->definition_landed("s1", drv::Status::refused("made up"), {}, now);
+                emit("refused");
+                break;
+            case 8:
+                if (!mgr->blank_slate("s1").is_ok()) return 1;
+                emit("stop");
+                break;
+            case 9:
+            case 10:
+                if (snap().open_turn == 0) break;
+                host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"ok"})");
+                if (!mgr->poll_session("s1", 0, now).is_ok()) return 1;
+                emit("turn");
+                break;
+            default:
+                if (snap().driver_alive) {
+                    if (!mgr->handle_driver_crash("s1", "the walk ends it").is_ok()) return 1;
+                    emit("ends");
+                } else {
+                    if (!mgr->start_driver("s1").is_ok()) return 1;
+                    emit("start");
+                }
+        }
+        idle = records.size() == had ? idle + 1 : 0;
+    }
+    if (!args.faulty.empty() && !fault_reached) {
+        std::fprintf(stderr, "start_definition_walk: fault '%s' was never reached\n", args.faulty.c_str());
+        return 1;
+    }
+    mgr.reset();
+    fs::remove_all(root, ec);
+    return walk::write(args.out, "StartDefinitionTraceData", records, "") ? 0 : 1;
+}
