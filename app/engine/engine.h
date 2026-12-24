@@ -233,6 +233,7 @@ struct ConfiguredRoster {
     // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
     std::vector<std::vector<std::string>> account_lists;
     std::vector<std::string> account_names;
+    std::vector<migration::V1Account> account_records;     // accounts.json, whole
     // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
     migration::V1Registry registry;
 };
@@ -507,6 +508,24 @@ private:
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
     // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
     std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
+    // A session closed and loaded, and its account (session_life.cpp).
+    std::string unsent_heading();
+    sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;
+    drivers::Status load_session(const std::string& sid);
+    drivers::Status close_session(const std::string& sid);
+    drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
+                                   std::uint64_t now_ms);
+    // At open: a close the server went in the middle of is finished, and a session whose account its AI no longer has,
+    // or that nothing here can run, goes to its AI's own.
+    drivers::Status settle_closed_sessions();
+    void settle_accounts();
+    drivers::Status finish_close(const std::string& sid, std::uint64_t id);
+    bool account_linked(const std::string& ai, const std::string& account) const;
+    std::string state_path(const std::string& below) const;
+    // How a session of the AI runs on the account; nullopt when nothing here runs its provider's harness.
+    std::optional<drivers::SessionSnapshot::NextAccount> account_launch(const std::string& ai,
+                                                                        const std::string& account) const;
+    store::Status make_session_like(const std::string& ai, const std::string& sid);
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
@@ -655,6 +674,8 @@ private:
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
     std::vector<std::string> roster_account_names_;
+    std::vector<migration::V1Account> roster_account_records_;
+    std::map<std::string, std::string> driver_binaries_;    // driver-launch.json: a provider's program
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,
@@ -732,6 +753,8 @@ public:
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
+    // An archived session of an AI's, open again and shown in the tab in front (session_life.cpp).
+    [[nodiscard]] sync::Status load_session(std::uint64_t session_id);
     // One of the person's acts on a session, by its command's name (app/sync/session_action.h).
     [[nodiscard]] sync::Status send_session_action(const char* command, std::uint64_t session_id,
                                                    const std::string& text = {});
@@ -780,6 +803,14 @@ private:
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
     std::set<std::uint64_t> entered_for_him_;   // commands on their way that a pick entered (enter_command)
     bool entering_for_him_ = false;             // while one is entered
+    // session_life.cpp
+    void show_loaded_session(std::uint64_t tab_id);
+    void wire_session_archive();
+    struct LoadingSession {
+        std::uint64_t tab_id;
+        std::uint64_t session_id;
+    };
+    std::optional<LoadingSession> loading_;     // asked for, shown once the server has opened it
     // session_actions.cpp
     void apply_session_action_results();
     struct SentAction {

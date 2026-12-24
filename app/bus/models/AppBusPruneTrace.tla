@@ -11,6 +11,7 @@ Step(r) ==
       [] r.op = "take"     -> Take(r.msgs, r.wakes, r.timers)
       [] r.op = "deliver"  -> Deliver(r.msgs, r.wakes, r.timers)
       [] r.op = "archive"  -> Archive(r.sess, r.cont)
+      [] r.op = "restore"  -> Restore(r.sess)
       [] r.op = "schedule" -> Schedule(r.wnum)
       [] r.op = "aside"    -> SetAsideWake(r.wnum)
       [] r.op = "revive"   -> ReviveWake(r.wnum)

@@ -2,6 +2,7 @@
 
 #include "app/engine/engine.h"
 #include "app/engine/window_state.h"
+#include "app/sync/session_action.h"
 
 #include <charconv>
 #include <utility>
@@ -12,10 +13,6 @@ namespace nexus::app::engine {
 namespace {
 
 namespace jl = nexus::starlark::detail;
-
-// The names of the server's acts (app/sync/session_action.h, piece D3).
-constexpr char kLoad[] = "session.load";
-constexpr char kSetAccount[] = "session.set_account";
 
 const std::string* named_text(const jl::JsonValue& action, const char* name, std::string& why) {
     const auto& object = *action.as_object();
@@ -36,17 +33,6 @@ bool on_a_session(const WindowActionContext& c, std::string& why) {
 bool asked(const WindowActionContext& c, const char* command, const sync::Status& status) {
     if (!status.is_ok()) c.engine->act_refused(c.engine->shown_session(), command, status.message);
     return true;
-}
-
-// The engine's own load (piece D3), which also shows the session in the tab in front once it is open; before D3 is in the
-// act alone is sent. Then the second of these goes, and the first is a plain call.
-template <class Engine>
-auto load(Engine& engine, std::uint64_t id, int) -> decltype(engine.load_session(id)) {
-    return engine.load_session(id);
-}
-template <class Engine>
-sync::Status load(Engine& engine, std::uint64_t id, long) {
-    return engine.send_session_action(kLoad, id);
 }
 
 }  // namespace
@@ -100,13 +86,13 @@ bool load_session(const WindowActionContext& c, const jl::JsonValue& action, std
         why = "that is no session's id";
         return false;
     }
-    return asked(c, kLoad, load(*c.engine, id, 0));
+    return asked(c, sync::kCmdSessionLoad, c.engine->load_session(id));
 }
 
 bool set_account(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto* name = named_text(action, "name", why);
     if (name == nullptr || !on_a_session(c, why)) return false;
-    return asked(c, kSetAccount, c.engine->send_session_action(kSetAccount, c.engine->shown_session(), *name));
+    return asked(c, sync::kCmdSessionSetAccount, c.engine->send_session_action(sync::kCmdSessionSetAccount, c.engine->shown_session(), *name));
 }
 
 }  // namespace nexus::app::engine

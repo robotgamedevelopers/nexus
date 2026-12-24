@@ -5,13 +5,14 @@
 // prompt under one; the tab strip stays the person's, but under the accounts; and an open one that nothing touches calls no
 // Starlark.
 //
-// The catalog and the archived sessions are made up, put in the server's store as its own records (app/sync/picker_info.h).
+// But for the last, which is closed and loaded for real, the catalog and the archived sessions are made up, put in the server's store as its own records (app/sync/picker_info.h).
 #include "desktop_test_harness.h"
 
 #include "app/engine/window_host.h"
 #include "app/engine/window_state.h"
 #include "app/sync/ai_info.h"
 #include "app/sync/picker_info.h"
+#include "app/sync/session_action.h"
 #include "app/sync/session_info.h"
 #include "app/window_prax/prax_painter.h"
 
@@ -227,8 +228,8 @@ void test_pickers(const char* repo_root) {
     key(kEnter);
     require(kind().empty(), "and picked");
     settle();
-    // Before piece D3 the server knows no such act; with it, the session is on that account.
-    require(said("The account was not changed: ") || info()->account == "second", "the server was asked for it");
+    require(desktop.pump_until([&] { return info() && info()->account == "second"; }), "the session is on it");
+    require(said("Switched to second") && !said("The account was not changed: "), "and the conversation says so");
 
     // The strip is the person's over the other pickers, and a picker goes with its tab.
     const auto& tabs = shell.tab_strip().tabs();
@@ -241,6 +242,23 @@ void test_pickers(const char* repo_root) {
     require(shell.select_tab(alpha.tab_id, g_now).is_ok(), "back");
     desktop.render_once();
     require(kind().empty(), "and does not come back");
+
+    // A session really closed, and loaded again from the list: the tab in front shows it, its conversation with it.
+    require(window.send_session_action(sync::kCmdSessionClose, sid).is_ok(), "alpha's session is closed");
+    const auto front = [&] { return shell.tab_strip().active_tab()->session_id; };
+    settle();
+    require(desktop.pump_until([&] { return front() != sid; }), "a fresh one stands in its place");
+    require(desktop.pump_until([&] {
+                const auto listed = sync::read_replicated_archived_sessions(*desktop.window_sync(), "alpha");
+                return listed.size() == 1 && listed.front().session_id == sid;
+            }), "and it is on the list, alone");
+    key('l', kCommand);
+    key(kEnter);
+    require(kind().empty(), "picked");
+    settle();
+    require(desktop.pump_until([&] { return front() == sid; }), "it is in front");
+    require(said("Switched to second") && info() && info()->account == "second", "as it was when it was closed");
+    require(sync::read_replicated_archived_sessions(*desktop.window_sync(), "alpha").empty(), "and off the list");
 
     // A locked window shows none.
     key('m', kCommand);
