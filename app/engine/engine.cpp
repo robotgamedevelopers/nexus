@@ -5268,6 +5268,12 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
     context.notch = window_notch_;
+    if (cfg_.window_comfort != nullptr &&
+        (!window_comfort_at_ || context.time_s < *window_comfort_at_ || context.time_s - *window_comfort_at_ >= 1.0)) {
+        window_comfort_ = cfg_.window_comfort();
+        window_comfort_at_ = context.time_s;
+    }
+    context.comfort = window_comfort_;
     if (cfg_.window_date_override) {
         context.calendar = local_calendar(cfg_.window_date_override());
     } else if (!cfg_.frame_time_override) {

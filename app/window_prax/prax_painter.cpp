@@ -38,6 +38,7 @@ public:
         window_->set_facts(f.facts);
         window_->set_edits(f.edits);
         window_->set_legacy(f.legacy);
+        window_->set_comfort(f.comfort, f.last_input_s);
         const bool ran = window_->run(f.time_s, static_cast<float>(f.width_px) / scale,
                                      static_cast<float>(f.height_px) / scale, error);
         window_->set_legacy({});   // its pixels are the caller's, and good for this call alone

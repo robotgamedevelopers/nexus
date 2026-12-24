@@ -30,6 +30,7 @@ NEXUS_APP_EXPORT int nexus_app_run_window(NexusAppRunOptions* options) {
     // The window role alone has an audio device, for its sounds; none under NEXUS_SILENT=1.
     cfg.window_sound_output =
         nexus::app::window_audio::systemUiAudio(std::getenv(nexus::app::window_audio::kUiAudioSilentVariable));
+    cfg.window_comfort = nexus::app::engine::system_window_comfort;
 #if defined(NEXUS_WINDOW_MODULE)
     // The window role draws with the Prax window (roadmap row 4.3), from the window module beside this one (in an
     // install, apps/<build id>/, where core placed both from its signed package): loaded here, by the window role

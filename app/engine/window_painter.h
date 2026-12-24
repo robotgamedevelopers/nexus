@@ -11,6 +11,7 @@
 // gives to the game (window.star event). Every word, colour, size and choice is the game's.
 #pragma once
 
+#include "app/engine/window_comfort.h"
 #include "app/engine/window_element_facts.h"
 
 #include <cstddef>
@@ -32,6 +33,8 @@ struct WindowPaint {
     std::uint32_t width_px = 0;
     std::uint32_t height_px = 0;
     float scale = 1.0f;                   // device px per logical px
+    WindowComfort comfort;                // what the system says of moving pictures
+    double last_input_s = 0.0;            // when the person last typed or pressed, on the window's clock
     std::vector<std::uint8_t>* rgba = nullptr;   // the frame out: RGBA8, width_px * 4 bytes a row, height_px rows
 };
 

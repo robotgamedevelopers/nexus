@@ -16,6 +16,7 @@
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/window_comfort.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_painter.h"
@@ -124,6 +125,8 @@ struct EngineConfig {
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
     // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
     std::time_t (*window_date_override)() = nullptr;
+    // Reduce Motion and the machine's power, asked about once a second; null: neither is ever said (a test, the server).
+    WindowComfort (*window_comfort)() = nullptr;
     // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
     // Empty: no grants. Nothing is implied for any seat name.
     std::vector<std::pair<std::string, std::string>> initial_grants;
@@ -642,6 +645,8 @@ private:
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
     std::optional<WindowNotch> window_notch_;
+    WindowComfort window_comfort_;
+    std::optional<double> window_comfort_at_;   // when it was asked, on the window's clock
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,

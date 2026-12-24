@@ -176,6 +176,30 @@ void away(const fs::path& game) {
     check(lit(r.lamp(8)) && r.lamp(0).b < 200, "back, its head is where it would be had it never been left");
 }
 
+// The system's say (v1.0.80 src/view.cpp idleAnimation): Reduce Motion stills it, and saving power does only with the
+// person's own time for it, counted from their last key or press.
+void comfort(const fs::path& game) {
+    Rig r(game);
+    const auto busy = cursor("pulse", 9);
+    const auto moves = [&](double time, const std::string& layer = "{}") {
+        r.draw(busy, time, layer);
+        return r.window.wants_frame(time);
+    };
+    check(moves(70), "an AI at work moves its bar");
+    r.window.set_comfort({true, false}, 70);
+    check(!moves(70.1), "not under Reduce Motion");
+    r.window.set_comfort({false, true}, 0);
+    check(moves(70.2), "on battery it goes on, by the shipped setting");
+    const std::string ten = R"({"transcript_style":{"battery_animation_idle_seconds":10}})";
+    r.window.set_comfort({false, true}, 65);
+    check(moves(74.9, ten), "with ten seconds set, it moves until ten after the last key");
+    check(!moves(75.1, ten), "and then stands");
+    r.window.set_comfort({false, true}, 75.2);
+    check(moves(75.3, ten), "the next key starts it again");
+    r.window.set_comfort({false, false}, 0);
+    check(moves(75.4, ten), "and on mains it always moves");
+}
+
 void live(const fs::path& game) {
     Rig r(game);
     const std::string layer = R"({"transcript_style":{"scanner_ink":"#ff0000","scanner_gap":30},"prompt_style":{"fill":"#00ff00"}})";
@@ -257,6 +281,7 @@ int main() {
     work(game);
     nudge(game);
     away(game);
+    comfort(game);
     live(game);
     refusals(game);
     if (failures != 0) return 1;

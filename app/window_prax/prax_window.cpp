@@ -99,6 +99,7 @@ struct PraxWindow::Impl {
     PrDrawGlyphDecoder* glyphs = nullptr;
     PrDrawRenderer* renderer = nullptr;
     PrAppDisplay display{};
+    PrAppUserPreferences preferences{};
     PrVec2 extent{0, 0};
     double time_s = 0.0;
     bool themed = false;                                 // a theme has been set: no frame is drawn before one
@@ -321,6 +322,12 @@ void PraxWindow::commit_tree() {
     if (std::find(live.begin(), live.end(), w.captured) == live.end()) w.captured = nullptr;
 }
 
+void PraxWindow::set_comfort(const engine::WindowComfort& comfort, double last_input_s) {
+    impl_->preferences.reducedMotion = comfort.reduced_motion;
+    impl_->frame->saving_power = comfort.saving_power;
+    impl_->frame->last_input_s = last_input_s;
+}
+
 void PraxWindow::set_scale(float pixel_ratio) {
     Impl& w = *impl_;
     if (!(pixel_ratio > 0.0f) || pixel_ratio == w.ratio) return;
@@ -369,6 +376,7 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
         desc.delta = 0.0;
         desc.extent = w.extent;
         desc.display = w.display;
+        desc.preferences = w.preferences;
 #if defined(NEXUS_PRAX_UPSTREAM)
         prUiSetRoundLimit(w.ui, 4);
 #else

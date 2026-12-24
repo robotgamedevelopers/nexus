@@ -60,6 +60,7 @@ public:
         double time_s = 0.0;                       // the window's clock, in real seconds
         std::optional<WindowCalendar> calendar;    // the person's date and time, none for a window that shows no clock
         std::optional<WindowNotch> notch;          // the camera housing over the window
+        WindowComfort comfort;                     // what the system says of moving pictures
     };
 
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node
@@ -103,6 +104,7 @@ private:
     WindowKeyRules keys_;   // which keys the game is asked about
     WindowFactsReader facts_;
     WindowEditsWriter edits_;
+    std::optional<double> last_input_s_;   // when the person last typed or pressed
     float width_ = 0.0f, height_ = 0.0f;   // the last frame's size, logical px
 
     // What the last frame call was made with.

@@ -211,6 +211,10 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     paint.width_px = width_px;
     paint.height_px = height_px;
     paint.scale = ratio;
+    paint.comfort = c.comfort;
+    // v1.0.80 src/view.h lastInput: a new window's is 100 seconds before its first frame.
+    if (!last_input_s_) last_input_s_ = c.time_s - 100.0;
+    paint.last_input_s = *last_input_s_;
     paint.rgba = &frame_;
     WindowPainter::Events events;
     painted_ = painter_->paint(paint, events, error);
@@ -248,6 +252,10 @@ bool WindowHost::locked_input(const Context& c, const core::interface::Input& in
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     using core::interface::InputKind;
     using HeaderInput = window::WindowShell::HeaderInput;
+    // v1.0.80 src/main.cpp:1309: a key, text and a press, and no pointer passing by.
+    if (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::pointer_down) {
+        last_input_s_ = c.time_s;
+    }
     // First of all, the lock is asked for its time: a window idle past it locks now, before an element could write what
     // was typed or copy what was selected. Then nothing of the painter's runs with what a locked window could read.
     (void)c.shell.header_input(c.time_s, HeaderInput::Passing);

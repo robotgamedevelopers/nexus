@@ -142,6 +142,8 @@ public:
     double time_s = 0.0;                          // the window's clock, in real seconds: the same in every round
     float scale = 1.0f;                           // device px per logical px
     float width = 0.0f, height = 0.0f;            // the window, logical px
+    bool saving_power = false;                    // on battery, or in low power mode
+    double last_input_s = 0.0;                    // when the person last typed or pressed
     bool keys_last = false;                       // the last input was a key: the pointer has not moved or pressed since
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
     std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it
@@ -157,6 +159,13 @@ public:
 
     // What the element writes itself (a draft, the clipboard). Never null.
     engine::WindowEdits& edits() const { return *edits_; }
+
+    // Whether something may move with nobody touching the window (v1.0.80 src/view.cpp idleAnimation): not under Reduce
+    // Motion, nor, while the machine saves power, `battery_seconds` after the last key or press. 0: it goes on.
+    bool idle_animation(double battery_seconds) const {
+        return !prUiUserPreferences(ui).reducedMotion &&
+               (!saving_power || battery_seconds == 0 || time_s - last_input_s < battery_seconds);
+    }
 
     // Tells the game something happened: a JSON object with a "kind", which goes to window.star event(). From declare(),
     // laid_out() or event(). Said again in a later round of the same frame, it is one event.

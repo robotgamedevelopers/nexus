@@ -62,6 +62,7 @@ struct Spec {
     std::vector<Session> others;
     double nudges = 0;
     bool still = false;
+    double battery_idle_seconds = 0;
     w::ScannerStyle style;
     std::optional<float> room, cell_width, cell_height, radius, gap, outline_width;
     std::optional<PrColor> off, on;
@@ -119,7 +120,7 @@ public:
         auto& s = next_;
         auto& y = s.style;
         std::optional<bool> still;
-        std::optional<double> nudges, share, person;
+        std::optional<double> nudges, share, person, battery_idle;
         std::optional<w::Motion> motion;
         // The ranges are v1's (src/window_app.cpp, transcript_style and ui_style).
         const auto between = [&](const char* name, double least, double most, double& out) {
@@ -148,6 +149,7 @@ public:
             !plain("pause", 3, y.pause) ||
             !plain("pulse_floor", 1, y.pulse_floor) || !plain("nudge_peak", 1, y.nudge_peak) ||
             !between("nudge_seconds", 0.05, 2, y.nudge_seconds) || !plain("nudge_dark_seconds", 2, y.nudge_dark_seconds) ||
+            !r.number(node, "battery_idle_seconds", 0, 3600, battery_idle, where) ||
             !r.number(node, "share_percent", 1, 100, share, where) ||
             !r.number(node, "person_max_percent", 1, 100, person, where) ||
             !r.choice(node, "motion", kMotions, motion, where) || !read_curve(r, node, where) ||
@@ -159,6 +161,7 @@ public:
             return r.fail(where + " needs room, cell_width, cell_height, gap, off and on");
         }
         s.still = still.value_or(false);
+        s.battery_idle_seconds = battery_idle.value_or(0);
         s.nudges = nudges.value_or(0);
         if (share) y.share_percent = static_cast<float>(*share);
         if (person) y.person_max_percent = static_cast<float>(*person);
@@ -176,7 +179,7 @@ public:
     void declare(Frame& f, PrLayoutNode parent) override {
         const auto& s = spec_;
         auto& strips = f.scanner_strips;
-        const bool still = s.still || prUiUserPreferences(f.ui).reducedMotion;      // v1: src/view.cpp idleAnimation
+        const bool still = s.still || !f.idle_animation(s.battery_idle_seconds);
         if (nudged_ && nudged_at_ != f.serial) {
             // Once, on the first round after it came.
             strips.nudge(s.session.key, f.time_s);

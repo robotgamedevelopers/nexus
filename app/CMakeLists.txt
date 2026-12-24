@@ -240,6 +240,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_key_rules.cpp
         engine/window_keys.h
         engine/window_keys.cpp
+        engine/window_comfort.h
         engine/window_state.h
         engine/window_state.cpp
         engine/window_sections/cursor.cpp
@@ -331,6 +332,13 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_platform
         ${CMAKE_DL_LIBS})
     target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
+    if(APPLE)
+        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm)
+        set_source_files_properties(engine/window_comfort_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(nexus_app_engine PUBLIC "-framework AppKit" "-framework IOKit")
+    else()
+        target_sources(nexus_app_engine PRIVATE engine/window_comfort.cpp)
+    endif()
     if(NEXUS_APP_TESTS)
         target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
     endif()
