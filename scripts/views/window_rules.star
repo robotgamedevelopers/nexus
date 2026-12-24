@@ -749,6 +749,10 @@ def event(state, event, layer = {}):
     config = client_config(layer)
     chord = event["chord"]
     binding = _bound(_tab_bindings(rules, config), chord, rules["platform"]) if chord else None
+    if binding == None and chord and rules["prompt_open"]:
+        # The archived sessions' key is an AI's own (_ai_bindings).
+        own = _bound(window_answer(rules, config)["shortcuts"], chord, rules["platform"])
+        binding = own if own != None and own[1] == "archived_sessions" else None
     if binding != None and rules["tab"] == "ai" and binding[1] in ["step_session", "stop"]:
         return []   # session_key's, which the engine asks next
     if chord in _HAND_DRAWN and (binding == None or binding[1] != _HAND_DRAWN[chord]):
