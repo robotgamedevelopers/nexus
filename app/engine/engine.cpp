@@ -2207,7 +2207,7 @@ Status UnifiedServerEngine::open_components(
     };
     bus_->set_left_running_fn(left_running);
     duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, left_running);
-    broker_ledger_ = std::make_unique<EngineOwnedLedger>(*owned_ledger_);
+    broker_ledger_ = std::make_unique<EngineOwnedLedger>(*owned_ledger_, [this] { return jobs_clock_->now_seconds(); });
     bcfg.owned_ledger = broker_ledger_.get();
     bcfg.duty_host = duty_host_.get();
 
@@ -3883,7 +3883,7 @@ void UnifiedServerEngine::open_job_sweeps() {
             });
         },
         [this](const std::string& ai, const std::string& host, const std::string& job) {
-            return broker_ledger_ && broker_ledger_->in_flight(ai, host, job);
+            return broker_ledger_ ? broker_ledger_->call_ended(ai, host, job) : std::optional<std::int64_t>{0};
         },
         [this] { return jobs_clock_->now_seconds(); });
 }

@@ -109,9 +109,9 @@ if(NOT WIN32)
     target_compile_options(app_broker_ssh_job_walk PRIVATE ${test_warnings})
 endif()
 # Row 1.19, jobs part 2: the sweep of the AI's nexus_ssh declarations (app/broker/ssh_job_sweep.h). The unit test runs
-# nothing (the ledger in memory, the machines' answers its own, time an argument, the coordinator run by hand); the walk
-# binds it to app/models/JobSweep.tla (app/models/CMakeLists.txt). The walled test states what the sweep's wiring to
-# nexus_ssh's runs brings (ssh_job_sweep.h): expected to fail, at its one line.
+# nothing (the ledger in memory, the machines' answers its own, time an argument); the walk binds it to
+# app/models/JobSweep.tla (app/models/CMakeLists.txt). Its asks through nexus_ssh's own runs: app_job_ledger_test and
+# app_engine_job_ledger_functional_test (app/CMakeLists.txt).
 if(TARGET nexus_app_ssh_job_sweep)
     add_executable(app_broker_ssh_job_sweep_test ssh_job_sweep_test.cpp)
     target_compile_definitions(app_broker_ssh_job_sweep_test PRIVATE ${test_definitions})
@@ -119,15 +119,6 @@ if(TARGET nexus_app_ssh_job_sweep)
     target_compile_options(app_broker_ssh_job_sweep_test PRIVATE ${test_warnings})
     add_test(NAME app_broker_ssh_job_sweep_test COMMAND app_broker_ssh_job_sweep_test)
     set_tests_properties(app_broker_ssh_job_sweep_test PROPERTIES LABELS unit TIMEOUT 30)
-
-    add_executable(app_broker_ssh_job_sweep_walled_test ssh_job_sweep_walled_test.cpp)
-    target_compile_definitions(app_broker_ssh_job_sweep_walled_test PRIVATE ${test_definitions})
-    target_link_libraries(app_broker_ssh_job_sweep_walled_test PRIVATE nexus_app_ssh_job_sweep)
-    target_compile_options(app_broker_ssh_job_sweep_walled_test PRIVATE ${test_warnings})
-    add_test(NAME app_broker_ssh_job_sweep_walled_test COMMAND app_broker_ssh_job_sweep_walled_test)
-    set_tests_properties(app_broker_ssh_job_sweep_walled_test PROPERTIES LABELS functional TIMEOUT 180
-        PASS_REGULAR_EXPRESSION "SSH_JOB_SWEEP walled_runner V1-NOT-MET"
-        FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
     add_executable(app_broker_ssh_job_sweep_walk ssh_job_sweep_walk.cpp)
     target_compile_definitions(app_broker_ssh_job_sweep_walk PRIVATE ${test_definitions})

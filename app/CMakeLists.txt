@@ -687,6 +687,21 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        # Rows 1.12, 1.19: the one job ledger (app/engine/job_ledger.h); the walk binds it to engine/models/JobLedger.tla.
+        foreach(which job_ledger_test job_ledger_walk)
+            add_executable(app_${which} tests/${which}.cpp)
+            target_link_libraries(app_${which} PRIVATE nexus_app_engine)
+            target_include_directories(app_${which} PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_options(app_${which} PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(app_${which} PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+        endforeach()
+        add_test(NAME app_job_ledger_test COMMAND app_job_ledger_test)
+        set_tests_properties(app_job_ledger_test PROPERTIES LABELS unit TIMEOUT 30)
+
         add_executable(app_walled_runner_walk tests/walled_runner_walk.cpp)
         target_link_libraries(app_walled_runner_walk PRIVATE nexus_app_walled_runner)
         target_include_directories(app_walled_runner_walk PRIVATE
@@ -909,6 +924,27 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_line_buffer_trace_bad EngineLineBufferTrace EngineLineBufferTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64 FAULTY count)
+            # The job ledger: no job that runs is forgotten, whatever became of its call and of the server, and every one
+            # comes off in the end; each reversed witness is one way it was, or could be, wrong.
+            engine_tlc(app_engine_tlc_job_ledger JobLedger JobLedger.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_job_ledger_live JobLedger JobLedgerLive.cfg pass NODEADLOCK)
+            foreach(w AtReply Memory Believes AsksOpen CutForgets)
+                string(TOLOWER ${w} lw)
+                engine_tlc(app_engine_tlc_job_ledger_${lw} JobLedger witnesses/WJobLedger${w}.cfg
+                           invariant PROPERTY NeverForgotten NODEADLOCK)
+            endforeach()
+            engine_tlc(app_engine_tlc_job_ledger_neverbelieves JobLedger witnesses/WJobLedgerNeverBelieves.cfg
+                       temporal PROPERTY Settled NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_job_ledger_trace_${seed} JobLedgerTrace JobLedgerTrace.cfg pass
+                           WALK app_job_ledger_walk DATA JobLedgerTraceData SEED ${seed} STEPS 600)
+            endforeach()
+            foreach(fault believes memory)
+                engine_tlc(app_engine_tlc_job_ledger_trace_faulty_${fault} JobLedgerTrace JobLedgerTrace.cfg
+                           invariant PROPERTY TraceMatches
+                           WALK app_job_ledger_walk DATA JobLedgerTraceData SEED 1 STEPS 600 FAULTY ${fault})
+            endforeach()
+
             engine_tlc(app_engine_tlc_walled_runner WalledRunner WalledRunner.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_reap WalledRunner witnesses/WWalledRunnerReapBeforeSweep.cfg
                        invariant PROPERTY NoReapWhileGroupAlive NODEADLOCK)

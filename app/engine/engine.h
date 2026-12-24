@@ -14,6 +14,7 @@
 #include "app/engine/async_jobs.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
+#include "app/engine/job_ledger.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
 #include "app/jobs/jobs.h"

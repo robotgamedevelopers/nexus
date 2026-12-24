@@ -435,6 +435,17 @@ bool said_started(std::string_view output, std::string_view job) {
     return false;
 }
 
+bool session_was_cut(std::string_view output) {
+    for (const std::string_view line : split_lines(output)) {
+        if (starts_with(line, "client_loop: ") || starts_with(line, "Read from remote host ") ||
+            starts_with(line, "Timeout, server ")) {
+            return true;
+        }
+        if (starts_with(line, "Connection to ") && line.find(" closed by remote host") != std::string_view::npos) return true;
+    }
+    return false;
+}
+
 JobReply job_reply(std::string_view host, std::string_view job, std::int64_t seconds, std::optional<int> code,
                    std::string_view output, bool truncated) {
     const std::string h(host), j(job);

@@ -902,6 +902,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     const std::vector<std::pair<const char*, std::string>> opts = {
         {"IdentitiesOnly=", "yes"}, {"IdentityFile=", with_key ? std::string(kBrokerKeyFileToken) : std::string("none")},
         {"IdentityAgent=", with_key ? std::string("none") : agent_sock}, {"BatchMode=", "yes"},
+        {"ConnectTimeout=", "15"},  // v1 SSH_OPTIONS
         {"StrictHostKeyChecking=", "yes"}, {"UserKnownHostsFile=", known_hosts}, {"GlobalKnownHostsFile=", "/dev/null"},
         {"UpdateHostKeys=", "no"}, {"ClearAllForwardings=", "yes"}, {"ForwardAgent=", "no"},
         {"ForwardX11=", "no"}, {"PermitLocalCommand=", "no"}, {"ControlMaster=", "no"},
@@ -1079,17 +1080,19 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     std::string body = joined_output(out);
     if (action == "run" || action == "wait") {
         // v1 job_reply. The ledger (v1 _record_ssh_ledger): a run's job is on it since before ssh started, and stays while
-        // it runs or may run; it comes off when the machine says it ended or never began, or ssh failed before the script
-        // said it had started.
+        // it runs or may run; it comes off when the machine says it ended or never began, or ssh never got a session.
         ssh_job::JobReply r = ssh_job::job_reply(
             host, plan.ssh_job, plan.timeout_seconds,
             out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
-        const bool cut_off = action == "run" && !r.completed && r.said != "running" && r.said != "timeout" &&
-                             r.said != "refused" && ssh_job::said_started(body, plan.ssh_job);
+        const bool no_word = action == "run" && !r.completed && r.said != "running" && r.said != "timeout" &&
+                             r.said != "refused";
+        const bool began = no_word && ssh_job::said_started(body, plan.ssh_job);
+        const bool cut_off = began || (no_word && ssh_job::session_was_cut(body));
         if (cut_off) {
             r.text += (r.text.empty() || r.text.back() == '\n' ? "" : "\n");
-            r.text += "The connection was cut after the command started on " + host + " as job " + plan.ssh_job + ". " +
-                      ssh_job::wait_again_words(host, plan.ssh_job);
+            r.text += (began ? "The connection was cut after the command started on "
+                             : "The connection was cut before the machine said whether the command started on ") +
+                      host + " as job " + plan.ssh_job + ". " + ssh_job::wait_again_words(host, plan.ssh_job);
         }
         if (action == "run" && (r.said == "running" || cut_off)) {
             // Again, for a sweep that asked before the script had made the job and was told there is none.

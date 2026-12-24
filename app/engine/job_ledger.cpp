@@ -5,6 +5,8 @@
 #include "app/bus/presence.h"
 #include "jobs/audit_gate.h"
 
+#include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace nexus::app::engine {
@@ -85,15 +87,24 @@ std::shared_ptr<void> EngineOwnedLedger::ssh_job_call(const std::string& ai_name
         calls_->open.insert(key);
     }
     return std::shared_ptr<void>(static_cast<void*>(nullptr), [calls = calls_, key](void*) {
+        const std::int64_t now = calls->now();
         std::lock_guard<std::mutex> lock(calls->mu);
         const auto it = calls->open.find(key);
         if (it != calls->open.end()) calls->open.erase(it);
+        for (auto e = calls->ended.begin(); e != calls->ended.end();) {
+            e = now - e->second > kNoRecordBelievedAfterSeconds ? calls->ended.erase(e) : std::next(e);
+        }
+        calls->ended[key] = now;
     });
 }
 
-bool EngineOwnedLedger::in_flight(const std::string& ai_name, const std::string& host, const std::string& job_id) const {
+std::optional<std::int64_t> EngineOwnedLedger::call_ended(const std::string& ai_name, const std::string& host,
+                                                          const std::string& job_id) const {
+    const std::string key = call_key(ai_name, host, job_id);
     std::lock_guard<std::mutex> lock(calls_->mu);
-    return calls_->open.count(call_key(ai_name, host, job_id)) != 0;
+    if (calls_->open.count(key) != 0) return std::nullopt;
+    const auto it = calls_->ended.find(key);
+    return it == calls_->ended.end() ? 0 : it->second;
 }
 
 bool JobSweeps::ask(const std::string& ai, const broker::ssh_job::SweepAsk& ask) {
@@ -103,14 +114,15 @@ bool JobSweeps::ask(const std::string& ai, const broker::ssh_job::SweepAsk& ask)
     const auto give = [mine, ticket = ask.ticket, now = now_](const MachineAnswer& said) {
         if (const auto s = mine.lock()) (void)s->answer(ticket, said, now());
     };
-    if (in_flight_ && in_flight_(ai, ask.host, ask.job)) {
+    const std::optional<std::int64_t> ended = call_ended_ ? call_ended_(ai, ask.host, ask.job) : std::int64_t{0};
+    if (!ended.has_value()) {
         give(MachineAnswer{MachineSays::running, {}});  // its own call says
         return true;
     }
     // Judged now, when the machine is asked: by its answer the job may have begun.
     bool believed = true;
     for (const jobs::OwnedEntry& e : ledger_.list(ai)) {
-        if (e.id == ask.own_id) believed = now_() - e.declared_unix >= believed_after_;
+        if (e.id == ask.own_id) believed = now_() - std::max({e.declared_unix, *ended, started_}) >= believed_after_;
     }
     return ask_ && ask_(ai, ask.host, ask.job, [give, believed](const MachineAnswer& said) {
         give(said.says == MachineSays::unknown && !believed ? MachineAnswer{MachineSays::running, {}} : said);
