@@ -465,6 +465,7 @@ const ChatMarkdown& ChatMarkdownCache::get(std::string_view source, bool preserv
         messages_.splice(messages_.begin(), messages_, found);
         return messages_.front().paragraphs;
     }
+    ++parses_;
     messages_.push_front({std::string(source), parse_chat_markdown(source, preserve_breaks), preserve_breaks});
     if (messages_.size() > 32) messages_.pop_back();
     return messages_.front().paragraphs;
