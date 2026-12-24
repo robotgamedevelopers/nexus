@@ -234,6 +234,7 @@ void WindowSync::on_link_reconnected() {
     server_major_ = 0;   // a new link may reach another server build
     refused_ = false;
     for (auto& cmd : pending_cmds_) cmd.sent = false;
+    resend_probe_ = !pending_cmds_.empty();
 }
 
 Status WindowSync::send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq) {
@@ -254,6 +255,13 @@ Status WindowSync::flush_pending_commands() {
     // server that refused this window either; they stay pending for the next link.
     if (needs_hello_ || refused_) return Status::ok();
     for (auto& cmd : pending_cmds_) {
+        // On a new link the lowest pending command goes alone, and the rest once an ack has come. The
+        // server may hold more unreported acks than its bound (ServerOptions::max_unreported_ack_bytes),
+        // and drops the link at the first new command it then reads. Sent all at once, the resent
+        // commands' answers and that drop would go together, on every link, for good. Every command
+        // below the lowest is reported by the hello, so the lowest is always answered: each link
+        // moves the watermark (models/AppSyncCmdHalf.tla WindowFlush).
+        if (resend_probe_ && &cmd != &pending_cmds_.front()) break;
         if (opts_.durable_commands && cmd.cmd_seq > checkpointed_commands_.last_sequence) break;
         if (cmd.sent) continue;
         store::Writer w;
@@ -477,6 +485,7 @@ Status WindowSync::handle_command_ack(store::ByteSpan body) {
     if (r.ok() && !r.done()) ack_epoch = r.u64();
     if (!r.ok() || !r.done() || client_id != opts_.client_id) return Status::make(Code::Refused, "bad CommandAck");
     if (ack_epoch != 0 && ack_epoch != client_epoch_) return Status::ok();
+    resend_probe_ = false;
 
     auto it = std::find_if(pending_cmds_.begin(), pending_cmds_.end(),
                            [cmd_seq](const PendingCmd& p) { return p.cmd_seq == cmd_seq; });
@@ -713,6 +722,7 @@ Status WindowSync::restore_handover(store::ByteSpan data, bool force_snapshot) {
     init_scratch_unlocked();
     queued_watches_.clear();
     needs_hello_ = true;
+    resend_probe_ = !pending_cmds_.empty();
     resync_due_ = false;
     force_snapshot_on_hello_ = force_snapshot;
     ready_ = false;

@@ -17,6 +17,7 @@ VARIABLES
     winNextCmd, winPendingCmds,
     winNeedsHello,   \* a hello is due; nothing is sent on sync.cmd before it
     winUnsent,       \* pending seqs not yet sent on this link (all of them after a reconnect)
+    winProbe,        \* a new link with commands pending: only the lowest is sent until an ack comes
     \* wires
     cmdWire,         \* set of seqs on sync.cmd
     ackWire,         \* set of [c, o]: the CommandAck for seq c with outcome o
@@ -37,7 +38,7 @@ VARIABLES
     fills,
     dropBy           \* who dropped the link last: "none", "env" (Drop, a restart, a take) or "server" (the ack bound)
 
-winCmdVars == <<winNextCmd, winPendingCmds, winNeedsHello, winUnsent>>
+winCmdVars == <<winNextCmd, winPendingCmds, winNeedsHello, winUnsent, winProbe>>
 wireCmdVars == <<cmdWire, ackWire, helloWire>>
 srvCmdVars == <<srvKnown, srvLastCmd, srvMemFailed, srvHeld, srvMemDrained, cmdExecCount>>
 durVars == <<srvDurableLastCmd, srvOutcome, srvDrained>>
@@ -68,11 +69,11 @@ AckRoom(last, memD) == Bug \in {"unbounded-acks", "run-when-over"} \/ last - mem
 \* What a step of ServerExecCmd(drop) does to this half's side of the link: it keeps it (drop is
 \* FALSE), or the server drops it itself at the ack bound (drop is TRUE): as LinkDropCmd, and
 \* AppSync.tla clears the stream in the same step.
-WireKeep(drop) == ~drop /\ UNCHANGED <<winNeedsHello, winUnsent, helloWire, dropBy>>
+WireKeep(drop) == ~drop /\ UNCHANGED <<winNeedsHello, winUnsent, winProbe, helloWire, dropBy>>
 WireDrop(drop) ==
     /\ drop
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
-    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
+    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds /\ winProbe' = (winPendingCmds # {})
     /\ srvKnown' = "cmd" /\ srvHeld' = {}
     /\ dropBy' = "server"
 \* A new command ran, leaving newLast the session's last seq: its ack is sent, or, past the bound,
@@ -95,6 +96,7 @@ CmdTypeOK ==
     /\ winPendingCmds \subseteq 1..MaxCmd
     /\ winNeedsHello \in BOOLEAN
     /\ winUnsent \subseteq winPendingCmds
+    /\ winProbe \in BOOLEAN
     /\ cmdWire \subseteq 1..MaxCmd
     /\ ackWire \subseteq [c: 1..MaxCmd, o: Outcomes]
     /\ helloWire \in -1..MaxCmd
@@ -113,7 +115,7 @@ CmdTypeOK ==
     /\ dropBy \in {"none", "env", "server"}
 
 CmdInit ==
-    /\ winNextCmd = 0 /\ winPendingCmds = {} /\ winNeedsHello = TRUE /\ winUnsent = {}
+    /\ winNextCmd = 0 /\ winPendingCmds = {} /\ winNeedsHello = TRUE /\ winUnsent = {} /\ winProbe = FALSE
     /\ cmdWire = {} /\ ackWire = {} /\ helloWire = -1
     /\ srvKnown = "none" /\ srvLastCmd = 0 /\ srvMemFailed = 0 /\ srvHeld = {} /\ srvMemDrained = 0
     /\ cmdExecCount = [ec \in Epochs \X (1..MaxCmd) |-> 0]
@@ -133,28 +135,35 @@ WindowSendHello ==
     /\ winNeedsHello
     /\ winNeedsHello' = FALSE
     /\ helloWire' = IF Bug = "hello-claims-pending" THEN winNextCmd ELSE Watermark
-    /\ UNCHANGED <<winNextCmd, winPendingCmds, winUnsent, cmdWire, ackWire, srvCmdVars, durVars, cCtl>>
+    /\ UNCHANGED <<winNextCmd, winPendingCmds, winUnsent, winProbe, cmdWire, ackWire, srvCmdVars, durVars, cCtl>>
 
 \* send_command queues the seq; flush_pending_commands sends every unsent pending seq, in order
-\* (the server takes the lowest first), and sends nothing while a hello is due.
+\* (the server takes the lowest first), and sends nothing while a hello is due, nor while the
+\* lowest pending seq, sent alone on a new link (winProbe), waits for its ack.
 WindowSendCmd ==
     /\ winNextCmd < MaxCmd
     /\ LET c == winNextCmd + 1
        IN /\ winNextCmd' = c
           /\ winPendingCmds' = winPendingCmds \cup {c}
-          /\ IF winNeedsHello
+          /\ IF winNeedsHello \/ winProbe
              THEN /\ winUnsent' = winUnsent \cup {c}
                   /\ UNCHANGED cmdWire
              ELSE /\ cmdWire' = cmdWire \cup winUnsent \cup {c}
                   /\ winUnsent' = {}
-    /\ UNCHANGED <<winNeedsHello, ackWire, helloWire, srvCmdVars, durVars, cCtl>>
+    /\ UNCHANGED <<winNeedsHello, winProbe, ackWire, helloWire, srvCmdVars, durVars, cCtl>>
 
-\* tick(): after the hello, the pending seqs a reconnect marked unsent go out, in order.
+\* tick(): after the hello, the pending seqs a reconnect marked unsent go out, in order: the lowest
+\* alone, and the rest once an ack has come. The hello reports every seq below the lowest, so the
+\* server answers the lowest whatever its ack bound says, and each link moves the watermark. Bug
+\* "resend-all": all go at once, and the server's drop at the bound (a new seq behind the resent
+\* ones) loses their answers with the link, on every link.
 WindowFlush ==
     /\ ~winNeedsHello /\ winUnsent # {}
-    /\ cmdWire' = cmdWire \cup winUnsent
-    /\ winUnsent' = {}
-    /\ UNCHANGED <<winNextCmd, winPendingCmds, winNeedsHello, ackWire, helloWire, srvCmdVars, durVars, cCtl>>
+    /\ LET now == IF winProbe /\ Bug # "resend-all" THEN winUnsent \cap {Min(winPendingCmds)} ELSE winUnsent
+       IN /\ now # {}
+          /\ cmdWire' = cmdWire \cup now
+          /\ winUnsent' = winUnsent \ now
+    /\ UNCHANGED <<winNextCmd, winPendingCmds, winNeedsHello, winProbe, ackWire, helloWire, srvCmdVars, durVars, cCtl>>
 
 \* The window drops a pending command on any ack, whatever its outcome (handle_command_ack).
 \* sync.cmd is one ordered stream and the server answers in seq order, so acks arrive lowest
@@ -165,6 +174,7 @@ WindowRecvAck ==
         /\ ackWire' = ackWire \ {a}
         /\ winPendingCmds' = winPendingCmds \ {a.c}
         /\ winUnsent' = winUnsent \ {a.c}
+    /\ winProbe' = FALSE
     /\ UNCHANGED <<winNextCmd, winNeedsHello, cmdWire, helloWire, srvCmdVars, durVars, cCtl>>
 
 \* ServerSync::handle_hello -> enter_epoch_unlocked: a session new to this server starts from the
@@ -308,7 +318,7 @@ SessionTakenCmd ==
     /\ takes < 1
     /\ takes' = takes + 1
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
-    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
+    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds /\ winProbe' = (winPendingCmds # {})
     /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {} /\ srvMemDrained' = 0
     /\ IF MayErase(clientEpoch) THEN Erased(clientEpoch) ELSE UNCHANGED durVars
     /\ UNCHANGED <<winNextCmd, winPendingCmds, cmdExecCount, fails, restarts, clientEpoch, connClient>>
@@ -326,7 +336,7 @@ EvictRecord ==
 \* hello and held commands (clear_link_buffers_unlocked).
 LinkDropCmd ==
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
-    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
+    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds /\ winProbe' = (winPendingCmds # {})
     /\ srvKnown' = IF srvKnown = "hello" THEN "cmd" ELSE srvKnown
     /\ srvHeld' = {}
     /\ UNCHANGED <<winNextCmd, winPendingCmds, srvLastCmd, srvMemFailed, srvMemDrained, cmdExecCount,
@@ -338,7 +348,7 @@ ServerRestartCmd ==
     /\ restarts < 1
     /\ restarts' = restarts + 1
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
-    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
+    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds /\ winProbe' = (winPendingCmds # {})
     /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {} /\ srvMemDrained' = 0
     /\ UNCHANGED <<winNextCmd, winPendingCmds, cmdExecCount, durVars, fails, takes, clientEpoch, connClient>>
 
@@ -347,7 +357,7 @@ ServerRestartCmd ==
 WindowRestart ==
     /\ clientEpoch < 2
     /\ clientEpoch' = clientEpoch + 1
-    /\ winNextCmd' = 0 /\ winPendingCmds' = {} /\ winNeedsHello' = TRUE /\ winUnsent' = {}
+    /\ winNextCmd' = 0 /\ winPendingCmds' = {} /\ winNeedsHello' = TRUE /\ winUnsent' = {} /\ winProbe' = FALSE
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
     /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {} /\ srvMemDrained' = 0
     /\ UNCHANGED <<cmdExecCount, durVars, fails, restarts, takes, connClient>>
