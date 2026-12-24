@@ -1946,7 +1946,7 @@ void test_c1_stack_overflow_guards() {
         tight.max_steps = 500000;
         tight.max_heap_bytes = 1024u * 1024u; // 1 MiB heap -> ~35k tuple / ~15k list
         const auto rep = host.load_modules({ModuleSource{"implicit_c1.star", implicit_src}}, tight);
-        if (!rep.ok) std::cerr << "the deep-walk module: " << rep.error << '\n';
+        if (!rep.ok) std::fprintf(stderr, "the deep-walk module: %s\n", rep.error.c_str());
         CHECK(rep.ok);
 
         auto run_all_four = [&]() {
