@@ -368,6 +368,8 @@ void motion(Game& game) {
     check(fill_at(25.0) != still, "on the mains it goes on");
 }
 
+}  // namespace
+
 int main() {
     // A press carries its place in a double click to Prax (v1's tabs open their menu on a first click alone); a core that
     // counts none sends 0, and each of its presses is a first one. Moves and releases have none.
