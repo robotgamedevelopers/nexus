@@ -18,12 +18,6 @@ target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_grok_batch_walk PRIVATE ${app_drivers_test_warnings})
 
 if(APP_DRIVERS_TESTS)
-    add_executable(app_drivers_midturn_restart_test midturn_restart_test.cpp)
-    target_link_libraries(app_drivers_midturn_restart_test PRIVATE nexus_app_drivers_mock_on)
-    target_compile_options(app_drivers_midturn_restart_test PRIVATE ${app_drivers_test_warnings})
-    add_test(NAME app_drivers_midturn_restart COMMAND app_drivers_midturn_restart_test)
-    set_tests_properties(app_drivers_midturn_restart PROPERTIES LABELS unit TIMEOUT 60)
-
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
     target_compile_options(muse_terminal_test PRIVATE ${app_drivers_test_warnings})
@@ -43,6 +37,9 @@ if(APP_DRIVERS_TESTS)
 
     add_test(NAME app_drivers_unit COMMAND app_drivers_test --unit)
     set_tests_properties(app_drivers_unit PROPERTIES LABELS unit TIMEOUT 60)
+
+    add_test(NAME app_drivers_midturn_restart COMMAND app_drivers_test --midturn-restart)
+    set_tests_properties(app_drivers_midturn_restart PROPERTIES LABELS unit TIMEOUT 60)
 
     add_test(NAME app_drivers_stop COMMAND app_drivers_test --stop)
     set_tests_properties(app_drivers_stop PROPERTIES LABELS unit TIMEOUT 60)
