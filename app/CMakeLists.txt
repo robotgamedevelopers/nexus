@@ -772,6 +772,13 @@ if(NEXUS_UNIFIED_ENGINE)
                 set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
             endforeach()
             unset(target)
+            # The window role's own loop with the Prax window in it: a server of another wire leaves it running, its card up.
+            add_executable(app_engine_surface_prax_test engine/engine_surface_test.cpp)
+            target_link_libraries(app_engine_surface_prax_test PRIVATE nexus_app_engine nexus_app_window_prax)
+            target_compile_options(app_engine_surface_prax_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_surface_prax_test PRIVATE NEXUS_TEST_PRAX_WINDOW=1)
+            add_test(NAME app_engine_surface_prax_test COMMAND app_engine_surface_prax_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_surface_prax_test PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state

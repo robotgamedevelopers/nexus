@@ -5,6 +5,7 @@
 
 #include "chrome.h"
 #include "client_lock.h"
+#include "disconnected.h"
 #include "codec.h"
 #include "pressed_prompts.h"
 #include "secret_dialog.h"
@@ -153,6 +154,16 @@ public:
     // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
     // sees (app/engine/window_host.h).
     void set_painter_cards(bool drawn);
+    // The server is lost (disconnected.h), and its card stands over the tab in front, a dashboard's or an AI's: nothing
+    // typed, pressed or scrolled reaches that tab. Only where the painter draws the card.
+    DisconnectNotice& disconnect_notice() noexcept { return disconnect_; }
+    bool disconnected_holds() const noexcept;
+    // The server and this window do not speak one wire: why, in the one line that says which end to update; empty for
+    // none. Its card stands at once in the Disconnected card's place.
+    void set_link_refusal(std::string line) { link_refusal_ = std::move(line); }
+    const std::string& link_refusal() const noexcept { return link_refusal_; }
+    // What the held tab had going ends: its menu, a selection being dragged or standing, a composition.
+    void end_held_tab_input();
     bool painter_cards() const noexcept { return painter_cards_; }
 
     // R248: Per-tab menus, pickers & popups suppress prompt caret/selection while open and restore on dismissal:
@@ -420,6 +431,8 @@ private:
     std::optional<PendingArchive> pending_archive_;
     bool painter_cards_ = false;
     bool help_ = false;
+    DisconnectNotice disconnect_;
+    std::string link_refusal_;
 
 
     struct PromptQueue {

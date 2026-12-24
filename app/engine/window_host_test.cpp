@@ -582,6 +582,31 @@ void clock_and_notch() {
     check(now && now->year == 2025 && now->month == 12 && now->minute < 60, "a time is a date in the person's zone");
 }
 
+// The Disconnected card holds its tab, a failing script or not: a stop goes on, and what is typed does not.
+void lost() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    (void)rig.shell.select_tab(1, 0.0);
+    check(rig.paint(), "painted");
+    rig.shell.set_link_refusal("update the server");
+    check(rig.shell.disconnected_holds() && rig.paint(), "held");
+    ci::Input text;
+    text.kind = ci::InputKind::text;
+    text.text = "typed";
+    check(rig.host.input(rig.context(), text), "text goes nowhere");
+    std::string failing = kGame;
+    failing.replace(failing.find("    if event[\"kind\"] == \"pick\":"), 0, "    fail(\"no event\")\n");
+    rig.write(failing);
+    rig.compile();
+    check(rig.paint(), "a script whose events fail");
+    check(rig.key(13) && rig.key('q') && rig.key('v', kCommand) && rig.host.input(rig.context(), text), "holds the tab all the same");
+    check(!rig.key(27, kCommand) && !rig.key(27), "and lets a stop and Escape by");
+    rig.shell.set_link_refusal({});
+    check(rig.paint() && !rig.shell.disconnected_holds(), "heard again");
+}
+
 void actions() {
     window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
     for (std::uint64_t id = 1; id <= 4; ++id) {
@@ -655,6 +680,7 @@ int main() {
     locked();
     clock_and_notch();
     cards();
+    lost();
     actions();
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

@@ -62,6 +62,8 @@ add_library(nexus_app_window STATIC
     client_lock.h
     client_lock.cpp
     composer.h
+    disconnected.h
+    disconnected.cpp
     transcript.h
     transcript.cpp
     transcript_control.h
