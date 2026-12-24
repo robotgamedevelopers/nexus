@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
         rec.mine_in = r.prompts.size() > begun;
         rec.own_runs = a.own_turn_running();
         rec.queued = s.queue.size();
-        rec.told = run == Run::Mine && cancelled() > cancels;
+        rec.told = run != Run::None && cancelled() > cancels;
         std::string held;
         for (const auto& l : a.held_own_turn_lines()) held += l;
         rec.held = owns_in(held);
@@ -115,6 +115,7 @@ int main(int argc, char** argv) {
                     --results;
                     ++own;
                     run = Run::Own;
+                    cancels = cancelled();
                     if (faulty != "unread") r.host.enqueue_stdout_all(grok_rig::runs(own_id()));
                     good = r.say(grok_rig::text(grok_rig::kSid, "OWN-" + std::to_string(own) + "."));
                     op = "ownbegins";

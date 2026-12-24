@@ -33,7 +33,7 @@ TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ open = r.open /\ unsent = r.unsent /\ queued = r.queued /\ stopped = r.stopped
              /\ held = r.held /\ shown = r.shown /\ mineIn = r.mineIn
-             /\ (run = "mine" => told = r.told)
+             /\ (run # "none" => told = r.told)
              /\ (quelled \/ ends > 0 \/ heldRuns) = r.ownRuns
 
 traceVars == <<run, mineIn, ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown,

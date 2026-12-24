@@ -261,7 +261,8 @@ private:
     void end_grok_own_turn(const JsonValue& update, std::uint64_t active_turn,
                            std::vector<proto::DriverMessage>& events_out);
     void grok_after_line(bool answers_prompt, std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
-    void release_grok_prompt(std::uint64_t now_ms);
+    void end_dropped_turn_wait(std::uint64_t active_turn, std::uint64_t now_ms,
+                               std::vector<proto::DriverMessage>& events_out);
     void note_grok_finished(const JsonValue& update, const std::string& child, bool idle);
     std::string take_grok_wake();
     // The token counts of an ACP prompt (v1 acp_usage): the cached input is taken out of the input.
@@ -323,7 +324,7 @@ private:
     std::size_t grok_wake_count_ = 0;                        // and how many there were
     std::set<std::string> grok_own_ids_;                     // Grok's own prompts begun, until each one's end is read
     std::set<std::string> grok_seen_ids_;                    // every prompt it has announced: one begins once
-    std::optional<std::uint64_t> grok_waits_since_ms_;       // since when a prompt waits for a dropped own turn's end
+    std::optional<std::uint64_t> grok_waits_since_ms_;       // since when the open turn waits for a dropped own turn's end
     mutable bool grok_stop_said_ = false;                    // the open turn was told to stop (encode_stop)
     bool host_spent_ = false;
     bool grok_wake_said_ = false;                            // the held own turn's wake went to the manager

@@ -473,6 +473,9 @@ private:
         // Set when the manager stopped this driver for a line over the reader's limit (handle_oversized_lines): no
         // line it wrote after is applied, as v1 reads nothing after that line. Cleared when the driver is reaped.
         bool stopped_for_oversized_line = false;
+        // This driver is being ended because its turn failed (HarnessAdapter::take_host_spent): its end is no crash, and
+        // what waits goes to a fresh one at once.
+        bool ended_after_failure = false;
         // Swap row 3.10: its input was closed by stop_idle_for_upgrade; the exit path gives it kUpgradeEndGraceMs and
         // reaps it quietly. Cleared when the driver is reaped.
         bool upgrade_ending = false;

@@ -112,6 +112,9 @@ bool HarnessAdapter::grok_own_line(std::string_view line, std::string_view metho
         claude_own_turn_lines_.emplace_back(line);
         claude_own_result_held_ = own_end;
         if (own_end) ++claude_own_results_held_;
+        // One that begins in a stopped turn is told to stop too, as the prompt behind it is (below).
+        if (begins && active_turn != 0 && grok_stop_said_)
+            agent_replies_.push_back(encode_stop(0, active_turn, vendor_sid_));
         if (first) {
             grok_wake_said_ = active_turn == 0;
             if (grok_wake_said_) events_out.push_back(proto::Wake{take_grok_wake()});
@@ -180,10 +183,12 @@ void HarnessAdapter::grok_after_line(bool answers_prompt, std::uint64_t active_t
     events_out.push_back(proto::Wake{take_grok_wake()});
 }
 
-void HarnessAdapter::release_grok_prompt(std::uint64_t now_ms) {
-    // A prompt waits only so long for the end of an own turn that was dropped and told to stop: Grok queues prompts
-    // itself, so the worst of writing it is that it is answered after that turn.
-    if (!claude_prompt_waits_ || !claude_own_turn_quelled_) {
+void HarnessAdapter::end_dropped_turn_wait(std::uint64_t active_turn, std::uint64_t now_ms,
+                                           std::vector<proto::DriverMessage>& events_out) {
+    // The open turn waits only so long for the end of an own turn that was dropped and told to stop. Its prompt is then
+    // written: Grok queues prompts itself, so the worst of it is that it is answered after that turn. A turn stopped
+    // before its prompt was written has nothing to wait for, and ends.
+    if (active_turn == 0 || !claude_own_turn_quelled_ || (!claude_prompt_waits_ && !claude_quelled_ends_turn_)) {
         grok_waits_since_ms_.reset();
         return;
     }
@@ -193,6 +198,10 @@ void HarnessAdapter::release_grok_prompt(std::uint64_t now_ms) {
     claude_own_turn_quelled_ = false;
     claude_prompt_waits_ = false;
     grok_own_ids_.clear();
+    if (std::exchange(claude_quelled_ends_turn_, false)) {
+        turn_active_ = false;
+        events_out.push_back(proto::Done{active_turn, proto::Outcome::Stopped, std::nullopt, std::nullopt});
+    }
 }
 
 } // namespace nexus::app::drivers

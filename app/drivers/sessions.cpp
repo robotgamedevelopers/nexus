@@ -3229,6 +3229,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             (void)rt.proc->terminate(true);
             rt.closing_since_ms = now_ms;
             rt.stopped_for_oversized_line = true;
+            rt.ended_after_failure = true;
         }
         if (er->code != proto::ErrorCode::NoCredential && (er->code != proto::ErrorCode::RateLimit || stopped_turn)) {
             return drain_queue_internal(rt, now_ms);
@@ -3461,13 +3462,14 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         // (its open turn and durable_live) on the next start. An open turn kept with no process would show work that
         // cannot happen. A failed commit still returns before the queue is drained.
         const bool quiet_end = rt.upgrade_ending && !had_open && !had_children;
+        const bool after_failure = std::exchange(rt.ended_after_failure, false) && !had_open;
         rt.proc.reset();
         reset_dead_driver(rt);
         if (!quiet_end) count_failed_start(rt);
         if ((had_open || had_children) && !faults_.drop_turn_return_on_crash) {
             ++rt.snap.return_owed;
             rt.snap.last_return_notice = "RETURNED: driver exited while turn/background work was open.";
-            rt.snap.driver_down = true;
+            if (!after_failure) rt.snap.driver_down = true;
         } else if (faults_.drop_turn_return_on_crash) {
             rt.snap.return_owed = 0;
             rt.snap.driver_down = true;

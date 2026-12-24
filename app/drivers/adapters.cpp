@@ -1909,7 +1909,7 @@ void HarnessAdapter::advance_clock(std::uint64_t now_ms) {
 
 void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
                                                 std::vector<proto::DriverMessage>& events_out) {
-    if (harness_ == Harness::Grok) release_grok_prompt(now_ms);
+    if (harness_ == Harness::Grok) end_dropped_turn_wait(active_turn, now_ms, events_out);
     if (harness_ != Harness::Claude || active_turn == 0 || !claude_awaiting_steer_ack_ || claude_steers_.empty()) {
         return;
     }

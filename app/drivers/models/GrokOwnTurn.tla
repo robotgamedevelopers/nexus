@@ -20,8 +20,8 @@
 (* fresh one.                                                              *)
 (*                                                                         *)
 (* Kept out: an own turn announced twice, credits and sign-in holds        *)
-(* (AppDrivers.tla), a stop of a turn whose prompt still waits, and an own *)
-(* turn whose end never comes (both in grok_own_turn_test.cpp).            *)
+(* (AppDrivers.tla); a stop, or a failure, of a turn whose prompt still    *)
+(* waits, and an own turn whose end never comes (grok_own_turn_test.cpp).  *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -116,7 +116,7 @@ OwnBegins ==
     /\ run = "none" /\ results > 0
     /\ run' = "own" /\ results' = results - 1 /\ n' = n + 1
     /\ UNCHANGED <<mineIn, ans, unsent, queued, ends, stopped, prompts, folded, turnStopped>>
-    /\ told' = (stopped /\ open = "none")
+    /\ told' = ((stopped /\ open = "none") \/ (turnStopped /\ Fault # "onecancel"))
     /\ IF Fault = "unread" THEN UNCHANGED <<open, held, heldRuns, quelled, shown, dropped>>
        ELSE IF open # "none"
        THEN held' = held \cup {n + 1} /\ heldRuns' = TRUE /\ UNCHANGED <<open, quelled, shown, dropped>>
@@ -183,6 +183,7 @@ PromptNotFolded == ~folded
 WakeCloses == open = "wake" => run = "own"
 \* A prompt's turn always has its prompt on the way: waiting, with Grok, or answered.
 PromptOnTheWay == open = "prompt" => unsent \/ mineIn \/ run = "mine" \/ ans
-StopReaches == (run = "mine" /\ turnStopped) => told
+\* What Grok runs for a stopped turn, or begins in it, has been told to stop.
+StopReaches == (run # "none" /\ turnStopped) => told
 WaitsOnlyForOwn == unsent => run = "own"
 =============================================================================

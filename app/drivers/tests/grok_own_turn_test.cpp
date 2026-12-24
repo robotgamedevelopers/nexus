@@ -155,6 +155,13 @@ void a_stop_reaches_the_prompt_behind_it() {
     CHECK(r.say(turn_completed("subagent-completed-c", "cancelled")) && r.wrote("session/cancel") == 1);
     CHECK(r.say(runs("mine")) && r.wrote("session/cancel") == 2);
     CHECK(r.answer(R"({"stopReason":"cancelled"})") && r.snap().open_turn == 0);
+    // Two results: the second own turn begins after the cancel ended the first, and is told too.
+    Rig two;
+    CHECK(two.ok && two.submit("work") && two.say(spawned("a")) && two.say(finished("a", "x")) &&
+          two.say(spawned("b")) && two.say(finished("b", "y")));
+    CHECK(two.say(runs("subagent-completed-a")) && two.mgr->blank_slate("s").is_ok());
+    CHECK(two.wrote("session/cancel") == 1 && two.say(turn_completed("subagent-completed-a", "cancelled")));
+    CHECK(two.say(runs("subagent-completed-b")) && two.wrote("session/cancel") == 2);
     std::printf("  PASS a_stop_reaches_the_prompt_behind_it\n");
 }
 
@@ -184,6 +191,13 @@ void a_wake_that_fails_ends_the_host() {
     CHECK(r.wrote("session/load") == 1 && r.prompts.size() == 1);
     CHECK(r.say(text(kSid, "ANSWER.")) && r.answer(kEnd) && r.snap().open_turn == 0);
     CHECK(r.ai_text().find("ANSWER.") != std::string::npos);
+    // Also with a sub-agent still running, and with nobody prompting again.
+    Rig busy;
+    CHECK(busy.ok && busy.submit("work") && busy.say(spawned("c")) && busy.submit("next"));
+    CHECK(busy.say(R"({"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"lost"}})"));
+    busy.prompts.clear();
+    for (int i = 0; i < 4; ++i) CHECK(busy.poll());
+    CHECK(busy.wrote("session/load") == 1 && busy.prompts.size() == 1 && busy.snap().child_count == 0);
     std::printf("  PASS a_wake_that_fails_ends_the_host\n");
 }
 
@@ -205,6 +219,15 @@ void a_prompt_never_waits_for_good() {
             CHECK(r.say(turn_completed("subagent-completed-c", "cancelled")) && r.snap().open_turn != 0);
             CHECK(r.answer(kEnd) && r.snap().open_turn == 0);
         }
+    }
+    {
+        // Stopped again while its prompt waits, and the dropped turn's end never comes: the turn still ends.
+        Rig r;
+        CHECK(r.ok && r.submit("work") && r.say(spawned("c")) && r.answer(kEnd) && r.mgr->blank_slate("s").is_ok());
+        CHECK(r.say(finished("c", "all well")) && r.say(runs("subagent-completed-c")) && r.submit("go on"));
+        CHECK(r.mgr->blank_slate("s").is_ok() && r.submit("instead") && r.snap().open_turn != 0);
+        r.now += 15'000;
+        CHECK(r.poll() && r.poll() && r.prompts.size() == 1 && r.wrote("go on") == 0 && r.wrote("instead") == 1);
     }
     std::printf("  PASS a_prompt_never_waits_for_good\n");
 }
