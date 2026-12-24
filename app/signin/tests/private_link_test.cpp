@@ -122,6 +122,7 @@ struct Pair {
         window = std::make_unique<PrivateWindow>(link.window);
         serve();
     }
+    ~Pair() { server.reset(); }     // while what its end tells is still here
     void serve() {
         server.reset();
         PrivateServer::Hooks h;
