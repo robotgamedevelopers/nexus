@@ -139,7 +139,11 @@ void run_suite(const char* repo_root) {
             require(server.async_jobs().run_next_manual_work(), "the fleet read runs");
             (void)server.drain_async_completions();
             // On the ledger before ssh starts.
-            require(own_list(server, ai).find("on bench1: ninja -C build") != std::string::npos,
+            const std::string listed = own_list(server, ai);
+            if (listed.find("on bench1: ninja -C build") == std::string::npos) {
+                std::cerr << listed << '\n' << (replies.empty() ? std::string("no reply") : replies.back()) << '\n';
+            }
+            require(listed.find("on bench1: ninja -C build") != std::string::npos,
                     "the job is on the ledger before ssh starts");
             if (!to_its_end) return;
             require(server.async_jobs().run_next_manual_work(), "ssh runs");
