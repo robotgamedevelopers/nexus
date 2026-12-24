@@ -8,6 +8,7 @@
 // session (BusEngine::tick sends a bare self-wake to the continuing session, ignoring author_session); (2) passes;
 // (3) fails: v2 has no notification-click surface. Fixture: tests/fixtures/v1-parity/row-29/README.md.
 #include "bus.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -20,13 +21,9 @@ namespace {
 
 using namespace nexus::app::bus;
 
-int g_pass = 0;
-int g_fail = 0;
-
 void result(const std::string& file, const std::string& name, bool ok, const std::string& detail) {
-    (ok ? g_pass : g_fail)++;
-    std::printf("%s %s/%s%s%s\n", ok ? "PASS" : "FAIL", file.c_str(), name.c_str(), detail.empty() ? "" : ": ",
-                detail.c_str());
+    v1p::Case c(file + "/" + name);
+    if (CHECK_V1(ok, detail)) std::printf("PASS %s/%s\n", file.c_str(), name.c_str());
 }
 
 using Row = std::map<std::string, std::string>;
@@ -50,7 +47,7 @@ std::vector<Row> load(const std::string& path) {
         for (std::size_t i = 0; i < head.size() && i < cells.size(); ++i) r[head[i]] = cells[i];
         rows.push_back(r);
     }
-    if (rows.empty()) std::fprintf(stderr, "fixture %s: no cases (missing?)\n", path.c_str());
+    SETUP(!rows.empty(), "fixture " + path + ": no cases (missing?)");
     return rows;
 }
 
@@ -99,10 +96,7 @@ void wakeRouting(const std::string& dir) {
     for (const Row& r : load(dir + "/wake-routing.tsv")) {
         const std::string name = r.at("case");
         Nexus n;
-        if (!n.ok) {
-            result("wake-routing", name, false, "rig setup refused");
-            continue;
-        }
+        SETUP(n.ok, "wake-routing " + name + ": rig setup refused");
         const ScheduleReceipt rc = n.bus.schedule(ScheduleRequest{n.sid.at(r.at("set_in")), r.at("author"), r.at("to"),
                                                                   name, "row 29 " + name, "", r.at("in"),
                                                                   dash(r.at("every")), dash(r.at("key"))});
@@ -110,10 +104,8 @@ void wakeRouting(const std::string& dir) {
             result("wake-routing", name, false, "schedule refused: " + rc.status.message);
             continue;
         }
-        if (const std::string c = dash(r.at("close_before_due")); !c.empty() && !n.bus.archive_session(n.sid.at(c)).ok) {
-            result("wake-routing", name, false, "close of " + c + " refused");
-            continue;
-        }
+        if (const std::string c = dash(r.at("close_before_due")); !c.empty())
+            SETUP(n.bus.archive_session(n.sid.at(c)).ok, "wake-routing " + name + ": close of " + c + " refused");
         n.clock.advance((minutes(r.at("in")) + 1) * 60'000ull);
         n.bus.tick();
         std::vector<std::string> landed;
@@ -132,10 +124,11 @@ void scheduledMarks(const std::string& dir) {
     for (const Row& r : load(dir + "/scheduled-marks.tsv")) {
         const std::string name = r.at("case");
         Nexus n;
+        SETUP(n.ok, "scheduled-marks " + name + ": rig setup refused");
         const ScheduleReceipt rc = n.bus.schedule(
             ScheduleRequest{n.sid.at(r.at("set_in")), r.at("author"), r.at("to"), name, "b", "", "10m", "", ""});
-        if (!n.ok || !rc.status.ok) {
-            result("scheduled-marks", name, false, "setup refused");
+        if (!rc.status.ok) {
+            result("scheduled-marks", name, false, "schedule refused: " + rc.status.message);
             continue;
         }
         const std::string text = n.bus.scheduled("ada", n.sid.at(r.at("asked_from")));
@@ -161,13 +154,11 @@ void notificationClick(const std::string& dir) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row_29");
     const std::string dir = argc > 1 ? argv[1] : "tests/fixtures/v1-parity/row-29";
     wakeRouting(dir);
     scheduledMarks(dir);
     notificationClick(dir);
-    std::printf("row 29: %d passed, %d failed\n", g_pass, g_fail);
-    parity_line("v1_parity_row_29", g_pass, g_fail);
-    return g_fail == 0 && g_pass > 0 ? 0 : 1;
+    return v1p::finish();
 }

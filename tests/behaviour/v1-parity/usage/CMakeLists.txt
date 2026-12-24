@@ -15,4 +15,5 @@ else()
 endif()
 
 add_test(NAME behaviour_v1_parity_usage COMMAND v1_parity_usage_test)
-set_tests_properties(behaviour_v1_parity_usage PROPERTIES LABELS "behaviour;v1-parity" TIMEOUT 60)
+set_tests_properties(behaviour_v1_parity_usage PROPERTIES LABELS "behaviour;v1-parity" TIMEOUT 60
+    FAIL_REGULAR_EXPRESSION "Sanitizer;runtime error:")
