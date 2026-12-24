@@ -134,8 +134,17 @@ public:
             typed_by_.reset();
             after_composition_.reset();
             return {};
-        default: return {};
+        case InputKind::pointer_down:
+        case InputKind::pointer_up:
+        case InputKind::pointer_move:
+        case InputKind::pointer_cancel:
+        case InputKind::pointer_leave:
+        case InputKind::scroll:
+        case InputKind::focus:
+        case InputKind::resize:
+        case InputKind::drop: return {};
         }
+        return {};
     }
 
     // The press just routed opened the holder of now (a key that opens the session menu): it is its press.
