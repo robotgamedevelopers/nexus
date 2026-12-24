@@ -511,6 +511,23 @@ void test_async_job() {
     coord.drain_completions();
     CHECK(late.size() == 1);
     CHECK(s.backend.sent.str().empty());
+
+    // One that waits its whole deadline for a descriptor slot is told that it never started, not that it may have run.
+    coord.set_descriptor_slots(1);
+    std::vector<ob::HttpsAnswer> waited;
+    for (int i = 0; i < 2; ++i) {
+        CHECK(coord.submit(ob::make_https_job(r.shared, get(), owner, 200,
+                                              [&](ob::HttpsAnswer a) { waited.push_back(std::move(a)); }),
+                           nullptr)
+                  .ok());
+    }
+    const int before = r.backend.connects;
+    CHECK(coord.check_deadlines(200 + ob::kDefaultTimeoutMs) == 2);
+    CHECK(coord.drain_completions() == 2);
+    CHECK(waited.size() == 2 && waited[0].outcome == ob::Outcome::timed_out && !has(waited[0].error, "never started"));
+    CHECK(waited.size() == 2 && waited[1].outcome == ob::Outcome::timed_out &&
+          has(waited[1].error, "never started: nothing was sent"));
+    CHECK(r.backend.connects == before);
     coord.shutdown();
 }
 

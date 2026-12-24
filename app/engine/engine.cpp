@@ -2500,7 +2500,8 @@ Status UnifiedServerEngine::open_components(
             }
             broker::BrokerInfraResult err;
             err.ok = false;
-            err.refused = (kind.rfind("ERROR:", 0) != 0);
+            // Its time ran out, or it never started: nobody refused it.
+            err.refused = kind.rfind("ERROR:", 0) != 0 && kind.rfind("TIMEOUT:", 0) != 0;
             err.text = kind;
             err.capability = tool_name + ".async";
             err.domain = domain;

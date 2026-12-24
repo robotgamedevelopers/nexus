@@ -1090,6 +1090,10 @@ engine::AsyncJobSpec make_mail_job(std::shared_ptr<const MailClient> client, std
     };
     const std::string timeout_words = " timed out after " + std::to_string(timeout_ms) + " ms";
     spec.make_timeout_reply = [tool, timeout_words]() { return "TIMEOUT: " + tool + timeout_words; };
+    spec.make_never_started_reply = [tool]() {
+        return "TIMEOUT: " + tool + " waited its whole deadline for a free connection and never started: nothing was sent, "
+               "so it is safe to call it again";
+    };
     spec.make_cancel_reply = [tool]() { return "CANCELLED: " + tool + " was cancelled"; };
     spec.make_stop_reply = [tool]() { return "STOPPED: the AI stopped while " + tool + " ran"; };
     spec.make_error_reply = [tool](const std::string& err) { return "ERROR: " + tool + " failed: " + err; };

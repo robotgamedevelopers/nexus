@@ -704,6 +704,23 @@ void test_mail_job() {
     CHECK(answers.empty());
     CHECK(coord.drain_completions() == 1);
     CHECK(answers.size() == 1 && answers[0].outcome == ob::Outcome::ok && has(answers[0].text, "(no messages in INBOX)"));
+
+    // One that waits its whole deadline for a descriptor slot is told that it never started, not that it may have run.
+    coord.set_descriptor_slots(1);
+    std::vector<ob::MailAnswer> waited;
+    for (int i = 0; i < 2; ++i) {
+        CHECK(coord.submit(ob::make_mail_job(r.shared, "emma", account(), list(), owner, 200,
+                                             [&](ob::MailAnswer a) { waited.push_back(std::move(a)); }),
+                           nullptr)
+                  .ok());
+    }
+    const int before = r.backend.connects;
+    CHECK(coord.check_deadlines(200 + ob::kMailTimeoutMs) == 2);
+    CHECK(coord.drain_completions() == 2);
+    CHECK(waited.size() == 2 && waited[0].outcome == ob::Outcome::timed_out && !has(waited[0].error, "never started"));
+    CHECK(waited.size() == 2 && waited[1].outcome == ob::Outcome::timed_out &&
+          has(waited[1].error, "never started: nothing was sent"));
+    CHECK(r.backend.connects == before);
     coord.shutdown();
 }
 

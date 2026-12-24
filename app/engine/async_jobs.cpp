@@ -391,7 +391,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     }
     if (own >= max_running_jobs_) return {Code::busy, 0, limit_reached_message(max_running_jobs_)};
     const bool holds = spec.work && spec.holds_descriptor;
-    const bool waits = holds && !descriptor_slots_.has_room();
+    const bool waits = holds && !descriptor_slots_.may_start(key);
     // Every waiting job is in state running, and has neither a worker nor a descriptor: not one of those counted here.
     if (!waits && running_count_locked() - waiting_work_.size() >= max_running_jobs_) {
         return {Code::busy, 0, limit_reached_message(max_running_jobs_)};

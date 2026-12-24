@@ -92,6 +92,10 @@ engine::AsyncJobSpec make_https_job(std::shared_ptr<HttpsClient> client, HttpsCa
     spec.make_timeout_reply = [tool, timeout_ms]() {
         return "TIMEOUT: " + tool + " timed out after " + std::to_string(timeout_ms) + " ms";
     };
+    spec.make_never_started_reply = [tool]() {
+        return "TIMEOUT: " + tool + " waited its whole deadline for a free connection and never started: nothing was sent, "
+               "so it is safe to call it again";
+    };
     spec.make_cancel_reply = [tool]() { return "CANCELLED: " + tool + " was cancelled"; };
     spec.make_stop_reply = [tool]() { return "STOPPED: the AI stopped while " + tool + " ran"; };
     spec.make_error_reply = [tool](const std::string& err) { return "ERROR: " + tool + " failed: " + err; };

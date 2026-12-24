@@ -1303,6 +1303,9 @@ if(NEXUS_UNIFIED_ENGINE)
 
             # Which jobs that hold a descriptor run and which wait (descriptor_slots.h), and its trace walk.
             engine_tlc(app_engine_tlc_descriptor_slots DescriptorSlots DescriptorSlots.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_descriptor_slots_one DescriptorSlots DescriptorSlotsOne.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_descriptor_slots_none_kept DescriptorSlots witnesses/WDescriptorSlotsNoneKept.cfg
+                       invariant PROPERTY NoAiHoldsAll NODEADLOCK)
             engine_tlc(app_engine_tlc_descriptor_slots_over DescriptorSlots witnesses/WDescriptorSlotsOverSlots.cfg
                        invariant PROPERTY WithinSlots NODEADLOCK)
             engine_tlc(app_engine_tlc_descriptor_slots_lost DescriptorSlots witnesses/WDescriptorSlotsLostSlot.cfg

@@ -180,10 +180,10 @@ int main() {
         const std::string now = engine.handle_rpc_async("emma", mail_call(i + 1), emma, on_reply);
         CHECK_MSG(now.empty(), now);
     }
-    CHECK(wire.dialled(slots));
+    CHECK(wire.dialled(slots - 1));
     {
         std::lock_guard<std::mutex> lock(wire.mu);
-        CHECK(static_cast<std::size_t>(wire.holding) == slots);
+        CHECK(static_cast<std::size_t>(wire.holding) == slots - 1);  // one is kept for an AI with none running
         CHECK(wire.without_descriptor == 0);
     }
     commits(30);
@@ -195,10 +195,9 @@ int main() {
     commits(30);
     for (const int fd : taken) ::close(fd);
 
-    // Ada's one call, behind some 236 of emma's, is the next to run.
+    // Ada's one call, behind some 236 of emma's, runs at once, though none of emma's ends.
     CHECK(engine.handle_rpc_async("ada", mail_call(9001), ada, on_reply).empty());
-    wire.end(1);
-    CHECK(wire.dialled(slots + 1));
+    CHECK(wire.dialled(slots));
     {
         std::lock_guard<std::mutex> lock(wire.mu);
         CHECK(!wire.hosts.empty() && wire.hosts.back() == "ada.example");
