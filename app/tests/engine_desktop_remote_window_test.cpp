@@ -303,6 +303,27 @@ void link_life(const char* repo_root) {
     w.stop_server();
 }
 
+// The server gives up on the window's link, for more waits to be read than it may hold (ChannelTransport::drop_link): that
+// link ends and no more, and the window finds the same server again by itself.
+void given_up(const char* repo_root) {
+    World w(repo_root);
+    w.config.window_outbox_override = 512u * 1024u;
+    w.start_server();
+    w.open_window();
+    require(w.until([&] { return w.connected() && w.session() != 0; }), "the window is linked");
+    sync::ServerSync* sync = nullptr;
+    for (std::uint64_t name = 0; name < 8 && sync == nullptr; ++name) sync = w.server->window_sync(name);
+    require(sync != nullptr, "the server has its sync");
+    const auto first = w.link->connection_id();
+    (void)sync->put_blob("more than it may hold", store::ByteSpan(store::Bytes(2u * 1024u * 1024u, 1)));
+    require(sync->links_dropped() == 1, "the server gives up on the link");
+    require(w.until([&] { return w.link->sessions_made() == 2 && w.connected(); }), "the window is linked again");
+    require(w.link->connection_id() == first + 1 && w.door->windows() == 1, "on a new link, the old one gone");
+    w.type_and_send("are you there?");
+    require(w.until([&] { return w.sent.size() == 1; }), "and its AI has the next prompt, from the same server");
+    w.stop_server();
+}
+
 std::string ask(World& w, const std::string& line) {
     namespace cp = nexus::core::platform;
     cp::Handle to;
@@ -690,6 +711,7 @@ int main(int argc, char** argv) {
         hostile(argv[1]);
         one_window(argv[1]);
         link_life(argv[1]);
+        given_up(argv[1]);
     } catch (const std::exception& e) {
         std::cerr << "app_engine_desktop_remote_window_test: " << e.what() << "\n";
         return 1;

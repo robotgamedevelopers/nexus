@@ -3738,6 +3738,7 @@ Status UnifiedServerEngine::attach_window(sync::ChannelTransport& transport, std
     if (!open_) return Status{Code::closed, 0, "attach_window: engine not open"};
     sync::ServerOptions options;
     options.expose_kind = local_window_record_kind;
+    if (cfg_.window_outbox_override != 0) options.max_outbox_bytes = cfg_.window_outbox_override;
     AttachedWindow made;
     const std::uint64_t name = next_window_++;
     made.connection = transport.connection_id();
