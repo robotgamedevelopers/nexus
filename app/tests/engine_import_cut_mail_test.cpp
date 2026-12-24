@@ -162,7 +162,10 @@ int main() {
         if (!opened.ok()) return 1;
         std::uint64_t now = 1'800'000'000'000ull + static_cast<std::uint64_t>(open) * 1'000'000;
         for (const char* sid : {"1", "2", "3", "4"}) {
-            const auto started = eng.drivers().admin_start(sid, true, now);
+            // With something waiting its driver starts on that; else the person's next prompt starts it.
+            const auto started = eng.drivers().session(sid)->driver_down
+                                     ? eng.drivers().admin_start(sid, true, now)
+                                     : eng.drivers().submit_prompt(sid, "Go on.", nullptr, false, now);
             check(started.is_ok(), std::string("session ") + sid + " starts: " + started.message());
             for (int i = 0; i < 40; ++i) {
                 (void)eng.tick_bus();
