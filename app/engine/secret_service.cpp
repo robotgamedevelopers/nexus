@@ -289,8 +289,7 @@ void SecretService::follow_holds() {
 void SecretService::tick() {
     // A turn that ended, was stopped or was followed by another ends its tool's wait.
     tool_asks_.settle([this](const std::string& session) {
-        const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session) : nullptr;
-        return s != nullptr ? s->open_turn : std::uint64_t{0};
+        return tool_turn(session);
     }, "refused: cancelled");
     follow_holds();
     if (link_) link_->tick();
@@ -325,14 +324,20 @@ std::string SecretService::ask_vault(std::uint64_t session, const std::string& n
     return refused;
 }
 
+// The turn in which `session`'s AI may ask: its open one, until the person stops it (v1's Asker.closed); 0 for none.
+std::uint64_t SecretService::tool_turn(const std::string& session) const {
+    const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session) : nullptr;
+    return s == nullptr || s->stopped_by_person ? 0 : s->open_turn;
+}
+
 void SecretService::ask_for_tool(const std::string& session, const std::string& account, const std::string& what,
                                  const std::string& why, ToolAsks::Done done) {
-    const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session) : nullptr;
+    const std::uint64_t turn = tool_turn(session);
     const auto id = number_of(session);
-    if (s == nullptr || !id || s->open_turn == 0) return done("refused: cancelled");
+    if (!id || turn == 0) return done("refused: cancelled");
     if (tool_asks_.open(session)) return done("refused: busy");
     const std::uint64_t n = next_ask_ + 1;      // ask()'s number for it: its answer may come before ask() returns
-    if (!tool_asks_.add(n, session, s->open_turn, std::move(done))) return;
+    if (!tool_asks_.add(n, session, turn, std::move(done))) return;
     const std::string refused = ask(*id, account, what, why, [this, n](const signin::SecretReply& reply) {
         tool_asks_.answered(n, reply.stored ? std::string("stored") : "refused: " + reply.reason);
     });

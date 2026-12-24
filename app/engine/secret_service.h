@@ -124,6 +124,7 @@ private:
     };
     void ask_again(const std::string& account);
     void follow_holds();
+    std::uint64_t tool_turn(const std::string& session) const;
     std::string session_name(signin::SessionId id) const;
 
     Env env_;

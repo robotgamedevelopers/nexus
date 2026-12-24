@@ -301,7 +301,7 @@ void tool(const std::string& repo_root) {
         // Its turn ends: it hears so, once, and the card is still the person's to answer.
         require(ask().empty(), "and once more");
         desktop.pump();
-        require(server.drivers().stop_open_turn(sid).is_ok(), "the person stops it");
+        require(server.drivers().blank_slate(sid).is_ok(), "the person stops it");
         for (int i = 0; i < 50 && late.empty(); ++i) {
             (void)server.tick_bus();
             desktop.pump(1);
