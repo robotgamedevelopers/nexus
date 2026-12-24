@@ -1097,6 +1097,17 @@ void testSteps() {
         const Result blind = recover("/usr/local/bin/claude", "2.1.289", b.kept_unit, "/keep", p);
         CHECK(blind.end == Result::End::RolledBack && !blind.back_failed && m.files["/opt/npm/claude/cli"] == "2.1.289");
     }
+    // With no chain and Claude's two links, the last names the new version's own file: the old program is not put over
+    // it (versions/2.1.360 would then hold 2.1.353), and the way back is said to have failed.
+    {
+        Machine m = bundleMachine("2.1.353");
+        Ports p = m.ports();
+        const Kept k = kept_paths(kBundleProgram, "2.1.353", "/keep", p);
+        m.kept[k.unit] = "2.1.353";
+        m.updater(m, {"install", "2.1.360"});
+        const Result r = recover(kBundleProgram, "2.1.353", k.unit, "/keep", p);
+        CHECK(r.back_failed && m.files[bundleOf("2.1.360")] == "2.1.360");
+    }
     // No AI ready before the install: nothing is installed (the check after could catch nothing), unless each was
     // refused only for a version too old, which is what the update is for.
     {
