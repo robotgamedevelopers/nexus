@@ -29,6 +29,37 @@ std::string lower(std::string s) {
 std::string at_or_empty(const Words& w, size_t i) { return i < w.size() ? w[i] : std::string(); }
 
 constexpr size_t kMaxPatternBuilt = 4096;
+constexpr size_t kMaxPatternProduct = 1u << 20;
+
+/**
+ * A bound on what a C library builds for a pattern that needs no reading of it: its length times every repeat in it,
+ * wherever that stands ({n,m} as m, {n,} as n + 1, + as 2), brackets and escapes included. It can only be too high, so
+ * pattern_built below, which reads the pattern, may be wrong about one without letting it past this. False too for a
+ * backslash before 1 to 9: a back-reference's matching has no bound.
+ */
+bool pattern_product_fits(const std::string& p) {
+    size_t product = std::max<size_t>(p.size(), 1);
+    for (size_t i = 0; i < p.size(); ++i) {
+        size_t times = 1;
+        if (p[i] == '\\' && i + 1 < p.size() && p[i + 1] >= '1' && p[i + 1] <= '9') return false;
+        if (p[i] == '+') times = 2;
+        if (p[i] == '{') {
+            size_t n = 0;
+            for (size_t j = i + 1; j < p.size() && (std::isdigit(static_cast<unsigned char>(p[j])) || p[j] == ','); ++j) {
+                if (p[j] == ',') {
+                    times = std::max(times, n + 1);
+                    n = 0;
+                } else {
+                    n = std::min(n * 10 + static_cast<size_t>(p[j] - '0'), kMaxPatternProduct);
+                }
+                times = std::max(times, n);
+            }
+        }
+        if (product > kMaxPatternProduct / times) return false;
+        product *= times;
+    }
+    return true;
+}
 
 /**
  * About how many nodes a C library builds for a POSIX extended expression: what stands side by side adds, and a repeat
@@ -56,7 +87,14 @@ size_t pattern_built(const std::string& p) {
             size_t k = i + 1;
             if (k < p.size() && p[k] == '^') ++k;
             if (k < p.size() && p[k] == ']') ++k;
-            while (k < p.size() && p[k] != ']') ++k;
+            while (k < p.size() && p[k] != ']') {
+                // [:alpha:], [.x.] and [=x=] are one item of the bracket: their ] does not end it.
+                size_t end = std::string::npos;
+                if (p[k] == '[' && k + 1 < p.size() && (p[k + 1] == ':' || p[k + 1] == '.' || p[k + 1] == '=')) {
+                    end = p.find(std::string{p[k + 1], ']'}, k + 2);
+                }
+                k = end == std::string::npos ? k + 1 : end + 2;
+            }
             i = k;
             put(1);
         } else if (c == '(') {
@@ -97,7 +135,7 @@ std::function<bool(const std::string&)> regex_of(const std::string& pattern, boo
     // regcomp copies what a {n} repeats and recurses into each (, in this process: a pattern past these is no name of a
     // process, and the call is refused as one that cannot be checked (judge.cpp).
     if (pattern.size() > 1024 || std::count(pattern.begin(), pattern.end(), '(') > 64 ||
-        pattern_built(pattern) > kMaxPatternBuilt) {
+        !pattern_product_fits(pattern) || pattern_built(pattern) > kMaxPatternBuilt) {
         throw std::length_error("kill pattern");
     }
     auto raw = std::make_unique<regex_t>();

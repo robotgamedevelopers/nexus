@@ -93,7 +93,13 @@ vault::Status find_claude_token(vault::VaultStore& vault, std::string_view ai_na
             return st;
         }
         token_out.clear();
-        if (st.code != vault::ErrorCode::secret_not_found && unread.ok()) unread = std::move(st);
+        if (st.code != vault::ErrorCode::secret_not_found && unread.ok()) {
+            unread = std::move(st);
+            // Not every failure of the vault names the seat (a damaged key's does not).
+            if (unread.message.find("'" + seat + "'") == std::string::npos) {
+                unread.message = "seat '" + seat + "': " + unread.message;
+            }
+        }
     }
     return unread;
 }

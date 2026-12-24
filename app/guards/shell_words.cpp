@@ -278,7 +278,8 @@ bool prefix_option_takes_value(std::string_view prefix, std::string_view option)
         std::string_view options;  // space-separated
     };
     static constexpr Valued kValued[] = {
-        {"sudo", "-u -g -C -D -h -p -r -t -U -T --user --group --chdir --host --prompt --role --type --other-user"},
+        {"sudo", "-u -g -C -D -h -p -r -t -U -T -R --user --group --close-from --chdir --host --prompt --role --type --other-user "
+                 "--command-timeout --chroot"},
         {"env", "-u -C -P --unset --chdir"},
         {"nice", "-n --adjustment"},
         {"xargs", "-I -L -n -P -s -E -d -a --max-args --max-procs --max-chars --delimiter --arg-file"},
@@ -289,15 +290,24 @@ bool prefix_option_takes_value(std::string_view prefix, std::string_view option)
         {"timeout", "-s -k --signal --kill-after"},
         {"gtimeout", "-s -k --signal --kill-after"},
     };
-    for (const auto& v : kValued) {
-        if (v.prefix != prefix) continue;
-        size_t at = 0;
-        while (at < v.options.size()) {
-            size_t sp = v.options.find(' ', at);
-            if (sp == std::string_view::npos) sp = v.options.size();
-            if (v.options.substr(at, sp - at) == option) return true;
-            at = sp + 1;
+    const auto listed = [prefix](std::string_view name) {
+        for (const auto& v : kValued) {
+            if (v.prefix != prefix) continue;
+            size_t at = 0;
+            while (at < v.options.size()) {
+                size_t sp = v.options.find(' ', at);
+                if (sp == std::string_view::npos) sp = v.options.size();
+                if (v.options.substr(at, sp - at) == name) return true;
+                at = sp + 1;
+            }
         }
+        return false;
+    };
+    if (option.size() < 2 || option[0] != '-' || option[1] == '-') return listed(option);
+    // A cluster (-nu): its first letter that takes a value takes the rest of the word, or the next word when it is last.
+    for (size_t j = 1; j < option.size(); ++j) {
+        const char name[2] = {'-', option[j]};
+        if (listed(std::string_view(name, 2))) return j + 1 == option.size();
     }
     return false;
 }
