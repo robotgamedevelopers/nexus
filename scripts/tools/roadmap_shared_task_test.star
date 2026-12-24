@@ -22,4 +22,4 @@ def test_nested_area_shared_task():
             fail(parsed["reason"])
         table = render_area_table(parsed["roadmap"], "outer", "roadmap.sexp")
         if "| All | ❌ |" not in table or "| complete | 0% |" not in table:
-            fail("Expected incomplete summary at 0% (todo first=%s), got:\n%s" % (first, table))
+            fail("Expected incomplete summary at 0%% (todo first=%s), got:\n%s" % (first, table))
