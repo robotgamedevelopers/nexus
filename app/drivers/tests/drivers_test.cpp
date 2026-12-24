@@ -1110,15 +1110,32 @@ void test_harness_adapters_and_catalog_sweep() {
         1, evs).is_ok());
     CHECK(claude.active_child_count() == 1);
     CHECK(claude.active_child_labels()[0] == "Run audit");
+    // A rejected window is only noted: the turn that then ends well had no limit (v1 drivers/claude/src/driver.ts:
+    // 2271-2283, "Only turn failures consume this observation").
     CHECK(claude.feed_vendor_line(
-        R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"5h limit","resetsAt":1900000000}})",
+        R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","message":"5h limit","resetsAt":1900000000}})",
         1, evs).is_ok());
-    CHECK(std::get<proto::Error>(evs[0]).code == proto::ErrorCode::UsageLimit);
-    CHECK(std::get<proto::Error>(evs[0]).resets_at == 1900000000ULL);
+    CHECK(evs.empty());
     CHECK(claude.feed_vendor_line(
         R"({"type":"result","is_error":false,"total_cost_usd":0.42,"usage":{"input_tokens":15400,"output_tokens":310},"context_used":40000,"context_window":200000})",
         1, evs).is_ok());
+    CHECK(evs.size() == 1);
     CHECK(std::get<proto::Done>(evs[0]).session_cost_usd.value_or(0.0) > 0.41);
+    // The turn that fails after it has that window's limit, with its reset time (v1 driver.ts:2508-2529).
+    {
+        HarnessAdapter failing(Harness::Claude);
+        std::vector<proto::DriverMessage> fev;
+        CHECK(failing.feed_vendor_line(
+            R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})",
+            2, fev).is_ok());
+        CHECK(fev.empty());
+        CHECK(failing.feed_vendor_line(R"({"type":"result","subtype":"error_during_execution","is_error":true})", 2, fev)
+                  .is_ok());
+        CHECK(!fev.empty() && std::holds_alternative<proto::Error>(fev[0]));
+        CHECK(std::get<proto::Error>(fev[0]).code == proto::ErrorCode::UsageLimit);
+        CHECK(std::get<proto::Error>(fev[0]).resets_at == 1900000000ULL);
+        CHECK(std::get<proto::Error>(fev[0]).turn == 2ULL);
+    }
 
     // 2. Grok permission refusal + background subagent Wake.
     JsonValue g_params, g_outcome;
@@ -1239,12 +1256,18 @@ void test_credits_reset_at_hold_and_auto_wake() {
     CHECK(mgr->send_automated_wake("10", "early-wake", 1500000ULL).code() == st::Status::Code::Refused);
     CHECK(mgr->check_reset_auto_wakes(1999000ULL).empty());
 
-    // At now >= reset_at: hold lifts, CreditsBook expires, and session wakes automatically!
+    // At now >= reset_at: hold lifts, CreditsBook expires, and session wakes automatically! The out itself stays
+    // until a turn answers, as v1's bubble does (src/server/credits.h:91-94; supervisor_test testCreditsResetAutoWake).
     const auto woke = mgr->check_reset_auto_wakes(2000000ULL);
     CHECK(woke.size() == 1 && woke[0] == "10");
-    CHECK(!mgr->session("10")->credits.out());
-    CHECK(mgr->session("10")->open_turn != 0);
+    CHECK(mgr->session("10")->credits.out());
+    CHECK(mgr->session("10")->credits.can_auto_send(2000000ULL, Harness::Mock, false));
+    const std::uint64_t wake_turn = mgr->session("10")->open_turn;
+    CHECK(wake_turn != 0);
     CHECK(CreditsBook::until(*store, "codex-acct", 2000ULL) == 0);
+    host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{wake_turn, "back"}));
+    CHECK(mgr->poll_session("10", 0, 2000100ULL).is_ok());
+    CHECK(!mgr->session("10")->credits.out());
 
     std::printf("  PASS test_credits_reset_at_hold_and_auto_wake\n");
 }
@@ -3739,7 +3762,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(woke.size() == 1 && woke[0] == "s1");
         const std::uint64_t t2 = mgr->session("s1")->open_turn;
         CHECK(t2 != 0);
-        // Suppose quota 100% set credits.out() mid-turn, then real Text progress arrives -> clears credits.out()!
+        // Still out after the reset until a turn answers (v1 credits.h:91-94); a quota row at 100% changes nothing
+        // (v1 supervisor.cpp:1299-1306); real Text progress from the open turn is the answer -> clears credits.out()!
         host.enqueue_stdout_all(proto::encode_driver_message(proto::Quota{300, 100, "gpt", 50, false}));
         CHECK(mgr->poll_session("s1", 0, 7000).is_ok());
         CHECK(mgr->session("s1")->credits.out());
@@ -4499,7 +4523,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(!sent.empty() && sent.back().find("peer-ping") != std::string::npos);
     }
 
-    // 2. UsageLimit with NO resets_at (reset_at == 0) and NO fallback MUST still refuse (matches admin_start & AppDrivers.tla).
+    // 2. UsageLimit with NO resets_at (reset_at == 0): out, nothing held, and the person's prompt goes as the check
+    //    (v1 src/server/credits.h:15-18; supervisor_test testCreditsHeld). Only an admin start is refused while out.
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -4521,17 +4546,19 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         ue.code = proto::ErrorCode::UsageLimit; // resets_at == std::nullopt
         host.enqueue_stdout_all(proto::encode_driver_message(ue));
         CHECK(mgr->poll_session("s-ul0", 0, 1000ULL).is_ok());
-        CHECK(mgr->session("s-ul0")->driver_down);
+        CHECK(!mgr->session("s-ul0")->driver_down);
         CHECK(mgr->session("s-ul0")->credits.out());
         CHECK(mgr->session("s-ul0")->credits.reset_at() == 0);
+        CHECK(!mgr->admin_start("s-ul0", true, 1000ULL).is_ok());
 
         std::uint64_t t2 = 0;
-        CHECK(mgr->submit_prompt("s-ul0", "person-probe", &t2, /*is_peer=*/false).code() ==
-              st::Status::Code::Refused);
-        CHECK(t2 == 0 && mgr->session("s-ul0")->driver_down && mgr->session("s-ul0")->open_turn == 0);
+        CHECK(mgr->submit_prompt("s-ul0", "person-probe", &t2, /*is_peer=*/false).is_ok());
+        CHECK(t2 == 2 && mgr->session("s-ul0")->open_turn == 2);
+        CHECK(mgr->session("s-ul0")->credits.out());   // sent, not answered: still out
     }
 
-    // 2b. Zero quota window (100% used, no fallback) while driver_down MUST refuse (matches admin_start & AppDrivers.tla).
+    // 2b. Zero quota window (100% used, no fallback) while driver_down: the admin start is refused, the person's own
+    //     prompt starts the driver (v1 hub.cpp:5494-5506 zeroQuotaWindow is read by the admin start alone).
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -4555,10 +4582,12 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(mgr->handle_driver_crash("s-qz", "crash-at-zero-quota").is_ok());
         CHECK(mgr->session("s-qz")->driver_down);
 
+        CHECK(!mgr->admin_start("s-qz", true, 1000ULL).is_ok());
+        CHECK(mgr->session("s-qz")->driver_down);
+
         std::uint64_t t2 = 0;
-        CHECK(mgr->submit_prompt("s-qz", "person-zero-quota", &t2, /*is_peer=*/false).code() ==
-              st::Status::Code::Refused);
-        CHECK(t2 == 0 && mgr->session("s-qz")->driver_down && mgr->session("s-qz")->open_turn == 0);
+        CHECK(mgr->submit_prompt("s-qz", "person-zero-quota", &t2, /*is_peer=*/false).is_ok());
+        CHECK(t2 != 0 && !mgr->session("s-qz")->driver_down && mgr->session("s-qz")->open_turn == t2);
     }
 
     // 3. Done{outcome = Error}: driver process is still alive; person MUST NOT be locked out.
@@ -4589,7 +4618,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(t2 == 2 && mgr->session("s-derr")->open_turn == 2);
     }
 
-    // 4. Genuine holds (sign_in_held and UsageLimit WITH known resets_at > 0 without fallback) MUST still refuse!
+    // 4. A sign-in hold refuses the person's prompt. A usage limit with its reset ahead holds the start (driver_down)
+    //    and everything but the person: their prompt goes (v1 supervisor.cpp:867 and 927-932; testCreditsAtStart).
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -4616,9 +4646,19 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             host.enqueue_stdout_all(proto::encode_driver_message(er));
             CHECK(mgr->poll_session(cfg.session_id, 0, 1000ULL).is_ok());
 
-            CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person", nullptr, false).code() == st::Status::Code::Refused);
-            CHECK(mgr->session(cfg.session_id)->open_turn == 0);
             CHECK(mgr->session(cfg.session_id)->driver_down);
+            if (kind == 0) {
+                CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person", nullptr, false).code() ==
+                      st::Status::Code::Refused);
+                CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+                CHECK(mgr->session(cfg.session_id)->driver_down);
+            } else {
+                std::uint64_t turn = 0;
+                CHECK(mgr->submit_prompt(cfg.session_id, "person-goes", &turn, false, 1000ULL).is_ok());
+                CHECK(turn != 0 && mgr->session(cfg.session_id)->open_turn == turn);
+                CHECK(mgr->session(cfg.session_id)->credits.out());
+                CHECK(!mgr->session(cfg.session_id)->credits.can_auto_send(1000ULL, Harness::Mock, false));
+            }
         }
     }
 

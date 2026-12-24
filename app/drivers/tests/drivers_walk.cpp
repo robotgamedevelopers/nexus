@@ -45,6 +45,7 @@ struct TraceStep {
     bool sign_in_held = false;
     bool stopped = false;
     std::uint64_t wakes_queued = 0;
+    bool open_wake = false;
     // Which code path made the step, where one model action has more than one: "reader" for the crash step reached
     // through a stdout line over the reader's limit (row 1.15), "" otherwise. Written to the trace and read by
     // nothing in the model; it lets a checked trace be searched for the step.
@@ -53,6 +54,7 @@ struct TraceStep {
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
 
+// reset_at 0: the limit says no reset time (AppDrivers.tla HitQuotaLimit(s, FALSE)).
 std::string make_usage_limit_json(Harness h, std::uint64_t turn, std::uint64_t reset_at, const char* msg) {
     if (h == Harness::Antigravity) {
         return std::string(R"({"jsonrpc":"2.0","error":{"code":-32029,"message":")") + msg +
@@ -63,7 +65,7 @@ std::string make_usage_limit_json(Harness h, std::uint64_t turn, std::uint64_t r
     e.fix = "wait";
     e.turn = turn;
     e.code = proto::ErrorCode::UsageLimit;
-    e.resets_at = reset_at;
+    if (reset_at != 0) e.resets_at = reset_at;
     return proto::encode_driver_message(e);
 }
 
@@ -154,6 +156,7 @@ int main(int argc, char** argv) {
     if (faulty == "ignorekillsubagent") faults.ignore_manage_subagents_kill = true;
     if (faulty == "concurrentsteer") faults.unbounded_queue_steers = true;
     if (faulty == "strandchildwake") faults.strand_child_wake = true;
+    if (faulty == "peersteerwhileheld") faults.peer_steer_while_held = true;
 
     std::unique_ptr<DriverSessionManager> mgr;
     if (!DriverSessionManager::open(*store, host, "srv-guid-walk", "/srv", mgr, faults).is_ok()) return 1;
@@ -219,6 +222,7 @@ int main(int argc, char** argv) {
         ts.sign_in_held = snap->sign_in_held;
         ts.stopped = snap->stopped_by_person;
         for (const auto& q : snap->queue) ts.wakes_queued += q.is_wake ? 1 : 0;
+        ts.open_wake = snap->open_turn_is_wake;
         return ts;
     };
 
@@ -273,13 +277,13 @@ int main(int argc, char** argv) {
     bool fault_fired = false;
     for (std::uint64_t step = 0; trace.size() < min_steps + 40 && step < 1200; ++step) {
         const SessionSnapshot* snap = mgr->session("s1");
-        const bool is_held = snap->credits.out() && snap->credits.reset_at() > clock && !has_fallback;
+        const bool is_held = snap->credits.out() && snap->credits.reset_at() > clock;
 
         // Deterministic fault trigger past halfway point so clean prefix + violation trace are captured cleanly.
         if (!faulty.empty() && !fault_fired && trace.size() >= min_steps) {
             if (faulty == "wakewhilethrottled") {
                 if (drain_and_switch(false, Harness::Mock)) continue;
-                if (snap->driver_down && (!snap->credits.out() || has_fallback) && !snap->credits.out()) {
+                if (snap->driver_down && !snap->credits.out()) {
                     if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                         trace.push_back(emit_state("admin_start"));
                         continue;
@@ -301,6 +305,36 @@ int main(int argc, char** argv) {
                     if (mgr->send_automated_wake("s1", "illegal-early-wake", clock * 1000ULL).is_ok()) {
                                                 fault_fired = true;
                         trace.push_back(emit_state("wake"));
+                        break;
+                    }
+                }
+            } else if (faulty == "peersteerwhileheld") {
+                // Another AI's message steered into the person's turn that opened while held (AppDrivers.tla
+                // PeerSteer): the manager's own check is off, so the steer goes, and the model has no such step.
+                if (drain_and_switch(false, Harness::Mock)) continue;
+                if (snap->driver_down && !snap->credits.out()) {
+                    if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
+                        trace.push_back(emit_state("admin_start"));
+                        continue;
+                    }
+                }
+                if (snap->open_turn == 0 && (is_held || !snap->driver_down)) {
+                    if (mgr->submit_prompt("s1", is_held ? "check" : "pre-limit", nullptr, false,
+                                           clock * 1000ULL).is_ok()) {
+                        trace.push_back(emit_state("open"));
+                        continue;
+                    }
+                }
+                if (snap->open_turn != 0 && !is_held) {
+                    host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "limit"));
+                    if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                    trace.push_back(emit_state("quota_limit"));
+                    continue;
+                }
+                if (snap->open_turn != 0 && is_held) {
+                    if (mgr->steer_open_turn("s1", "peer-while-held", false, nullptr, clock * 1000ULL).is_ok()) {
+                        fault_fired = true;
+                        trace.push_back(emit_state("peer_steer"));
                         break;
                     }
                 }
@@ -484,17 +518,11 @@ int main(int argc, char** argv) {
         }
 
         const std::uint32_t c = next_rand() % 100u;
-        const bool is_quota_zero =
-            snap->meter.has_value() &&
-            !zero_quota_window(snap->config.harness, snap->config.account_has_fallback,
-                               snap->meter->quota, snap->config.model).empty();
-        const bool can_human_open = (!snap->credits.out() && !is_quota_zero) || has_fallback;
-        // The person's prompt to a down driver goes through admin start's gate, which refuses while credits are
-        // out, fallback or not (submit_prompt). A refused prompt records no step and moves no clock, so wanting
-        // one in that state repeated it to the step limit and the walk ended with a dozen records.
-        const bool want_person_wake = faulty.empty() && !person_woke_down && snap->driver_down &&
-                                      snap->open_turn == 0 && can_human_open && !snap->credits.out();
-        if ((c < 18 || want_person_wake) && snap->open_turn == 0 && can_human_open) {
+        // The person's prompt opens whatever the credits or the quota say (AppDrivers.tla OpenHumanTurn), so wanting
+        // it on a down driver never repeats a refused step to the step limit.
+        const bool want_person_wake =
+            faulty.empty() && !person_woke_down && snap->driver_down && snap->open_turn == 0;
+        if ((c < 18 || want_person_wake) && snap->open_turn == 0) {
             const bool was_down = snap->driver_down;
             if (mgr->submit_prompt("s1", "work-" + std::to_string(trace.size()), nullptr, false).is_ok()) {
                 if (was_down) person_woke_down = true;
@@ -512,16 +540,41 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(make_meter_quota_json(next_qz));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
             trace.push_back(emit_state("meter_quota", next_qz));
-        } else if (c < 46 && snap->open_turn != 0 && !snap->credits.out() && !has_fallback) {
-            host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "usage limit"));
+        } else if (c < 46 && snap->open_turn != 0 && (!has_fallback || (children_shadow == 0 && !snap->mcp_wait_active))) {
+            const bool untimed = cfg.harness == Harness::Mock && next_rand() % 3u == 0;
+            host.enqueue_stdout_all(
+                make_usage_limit_json(cfg.harness, snap->open_turn, untimed ? 0 : clock + 1, "usage limit"));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                                    trace.push_back(emit_state("quota_limit"));
+            trace.push_back(emit_state("quota_limit", untimed));
+        } else if (c < 58 && is_held && snap->wake_pending && snap->open_turn == 0 && snap->driver_alive &&
+                   cfg.harness == Harness::Mock) {
+            // A wake the harness sends while held is kept (v1 heldWake_): it goes first at the reset, through the
+            // engine's reset path below.
+            host.enqueue_stdout_all(proto::encode_driver_message(proto::Wake{"kept-wake"}));
+            if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+            trace.push_back(emit_state("driver_wake"));
         } else if (c < 58 && snap->wake_pending && snap->open_turn == 0 && !is_held && !snap->stopped_by_person &&
                    !snap->sign_in_held) {
-            if (mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
-                                                trace.push_back(emit_state("wake"));
+            // Out of credits, the reset is the engine's own path (engine.cpp's tick: check_session_credit_reset), which
+            // puts a kept wake first, else opens the limit's go-on. Any other owed wake, or one the reset no longer
+            // sends (its reset time woke once already), goes as an automated wake.
+            bool woke = false;
+            if (snap->credits.out()) {
+                if (!mgr->check_session_credit_reset("s1", clock * 1000ULL, woke).is_ok()) return 1;
+                if (woke) {
+                    if (mgr->session("s1")->open_turn == 0) {
+                        std::fprintf(stderr, "app_drivers_walk: the reset woke and opened no turn\n");
+                        return 1;
+                    }
+                    TraceStep st = emit_state("wake");
+                    st.via = "reset";
+                    trace.push_back(std::move(st));
+                }
             }
-        } else if (c < 66 && snap->driver_down && (!snap->credits.out() || has_fallback) && !snap->credits.out()) {
+            if (!woke && mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
+                trace.push_back(emit_state("wake"));
+            }
+        } else if (c < 66 && snap->driver_down && !snap->credits.out()) {
             if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                 trace.push_back(emit_state("admin_start"));
             }
@@ -605,7 +658,7 @@ int main(int argc, char** argv) {
         } else if (c >= 97 && faulty.empty() && cfg.harness == Harness::Mock && snap->driver_alive &&
                    [&] {
                        // Row 2.7: the person's stop, the harness's own wake, a sign-out and a sign-in.
-                       const std::uint32_t d = next_rand() % 4u;
+                       const std::uint32_t d = next_rand() % 5u;
                        if (d == 0 && snap->open_turn == 0 && snap->queue.empty() && !snap->stopped_by_person) {
                            if (!mgr->blank_slate("s1").is_ok()) return false;
                            trace.push_back(emit_state("person_stop"));
@@ -630,6 +683,14 @@ int main(int argc, char** argv) {
                        if (d == 3 && snap->sign_in_held && snap->queue.empty()) {
                            if (!mgr->resume_after_sign_in("s1", clock * 1000ULL).is_ok()) return false;
                            trace.push_back(emit_state("sign_in"));
+                           return true;
+                       }
+                       if (d == 4 && snap->open_turn != 0) {
+                           // Another AI's message into the open turn, as the engine's bus delivery steers it: refused
+                           // while held.
+                           if (!mgr->steer_open_turn("s1", "peer-steer", false, nullptr, clock * 1000ULL).is_ok())
+                               return false;
+                           trace.push_back(emit_state("peer_steer"));
                            return true;
                        }
                        return false;
@@ -680,6 +741,7 @@ int main(int argc, char** argv) {
             << ", signInHeld |-> " << tbool(r.sign_in_held)
             << ", stopped |-> " << tbool(r.stopped)
             << ", wakesQueued |-> " << r.wakes_queued
+            << ", openWake |-> " << tbool(r.open_wake)
             << ", via |-> \"" << r.via << "\"]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";

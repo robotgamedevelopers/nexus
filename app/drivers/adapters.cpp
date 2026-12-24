@@ -2647,14 +2647,21 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             return Status::ok();
         }
         if (type == "rate_limit_event") {
-            if (const JsonValue* info = doc.get("rate_limit_info")) {
-                if (info->get_str("status").value_or("") == "rejected") {
-                    proto::Error err;
-                    err.code = proto::ErrorCode::UsageLimit;
-                    err.turn = active_turn;
-                    err.cause = info->get_str("message").value_or("Out of credits");
-                    err.resets_at = info->get_u64("resetsAt");
-                    events_out.push_back(std::move(err));
+            // Only a turn's failure takes this observation (v1 driver.ts:2271-2283): the window says which limit it
+            // is (Fable's own week a model limit, the five-hour or the week a usage limit, any other a rate limit)
+            // and when it resets. A turn that ends well after it had no limit at all.
+            const JsonValue* info = doc.get("rate_limit_info");
+            if (info && active_turn && info->get_str("status").value_or("") == "rejected") {
+                const std::string window = info->get_str("rateLimitType").value_or("");
+                if (!window.empty()) {
+                    ClaudeRejected r;
+                    r.turn = active_turn;
+                    r.code = window == "seven_day_fable" ? proto::ErrorCode::ModelLimit
+                             : (window == "five_hour" || window == "seven_day") ? proto::ErrorCode::UsageLimit
+                                                                                : proto::ErrorCode::RateLimit;
+                    if (const auto at = info->get_u64("resetsAt"); at && *at > 0 && *at <= proto::kMaxInteger)
+                        r.resets_at = at;
+                    claude_rejected_ = r;
                 }
             }
             return Status::ok();
@@ -2740,6 +2747,30 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             done.turn = active_turn;
             const bool is_err = doc.get_bool("is_error").value_or(false);
             done.outcome = is_err ? proto::Outcome::Error : proto::Outcome::Ok;
+            // The turn failed after Claude rejected a window of it: that is the turn's limit (v1 driver.ts:2508-2529),
+            // with the window's reset time for a usage or a rate limit.
+            if (const auto rejected = std::exchange(claude_rejected_, std::nullopt);
+                rejected && is_err && rejected->turn == active_turn) {
+                proto::Error err;
+                err.turn = active_turn;
+                err.code = rejected->code;
+                // The cause is Claude's own words for the failed turn, as v1 takes them (driver.ts:2484: the result
+                // when the subtype is success, else its errors joined); nexus adds none of its own.
+                std::string said;
+                if (doc.get_str("subtype").value_or("") == "success") {
+                    said = doc.get_str("result").value_or("");
+                } else if (const JsonValue* errs = doc.get("errors"); errs && errs->as_array()) {
+                    for (const auto& e : *errs->as_array()) {
+                        const auto text = e.as_string();
+                        if (!text) continue;
+                        if (!said.empty()) said += "; ";
+                        said += *text;
+                    }
+                }
+                err.cause = std::move(said);
+                if (rejected->code != proto::ErrorCode::ModelLimit) err.resets_at = rejected->resets_at;
+                events_out.push_back(std::move(err));
+            }
             done.session_cost_usd = doc.get_double("total_cost_usd");
             if (const JsonValue* u = doc.get("usage")) {
                 proto::Usage pu;
@@ -3702,13 +3733,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 codex_last_closed_id_ = *id;
             const auto* failure = turn_obj ? turn_obj->get("error") : nullptr;
             // Error closes the manager turn and lets the existing driver serve the next prompt.
+            // A usage limit says when the credits come back as the snapshot read before it said, or not at all.
+            const auto with_reset = [this](proto::Error e) {
+                if (e.code == proto::ErrorCode::UsageLimit && !e.resets_at) e.resets_at = codex_used_resets_at_;
+                return e;
+            };
             if (failure && failure->is_object()) {
-                events_out.push_back(codex_turn_failure(failure, active_turn));
+                events_out.push_back(with_reset(codex_turn_failure(failure, active_turn)));
                 codex_error_notice_.reset();
                 return Status::ok();
             }
             if (codex_error_notice_) {
-                events_out.push_back(std::move(*codex_error_notice_));
+                events_out.push_back(with_reset(std::move(*codex_error_notice_)));
                 codex_error_notice_.reset();
                 return Status::ok();
             }
@@ -3745,20 +3781,30 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         events_out.push_back(std::move(mu));
     } else if (method == "account/rateLimits/updated" && params) {
         const JsonValue* lim = params->get("rateLimits");
-        if (lim && lim->is_object()) {
+        // Only Codex's own limits (v1 codex_quota: limitId absent or "codex").
+        const auto limit_id = lim && lim->is_object() ? lim->get_str("limitId") : std::nullopt;
+        if (lim && lim->is_object() && (!limit_id || *limit_id == "codex")) {
             const JsonValue* cr = lim->get("credits");
             const bool has_fb = cr && (cr->get_bool("hasCredits").value_or(false) ||
                                        cr->get_bool("unlimited").value_or(false));
+            // The latest reset time of the windows used up: what the turn's usage limit then says (v1 codex_quota).
+            std::optional<std::uint64_t> used_resets;
             for (const char* k : {"primary", "secondary"}) {
                 if (const JsonValue* w = lim->get(k); w && w->is_object()) {
+                    const double pct = w->get_double("usedPercent").value_or(-1.0);
+                    const auto at = w->get_u64("resetsAt");
+                    if (pct >= 100.0 && at && *at > 0 && *at <= proto::kMaxInteger &&
+                        (!used_resets || *at > *used_resets))
+                        used_resets = at;
                     proto::Quota q;
                     q.minutes = static_cast<unsigned>(w->get_u64("windowDurationMins").value_or(0));
                     q.used_percent = static_cast<unsigned>(w->get_u64("usedPercent").value_or(0));
-                    q.resets_at = w->get_u64("resetsAt");
+                    q.resets_at = at;
                     q.has_fallback_credits = has_fb;
                     if (q.minutes > 0) events_out.push_back(std::move(q));
                 }
             }
+            codex_used_resets_at_ = used_resets;
         }
     } else if ((method == "thread/goal/updated" || method == "thread/goal/cleared") && params) {
         Status gs = goal_.on_notification(method, *params);

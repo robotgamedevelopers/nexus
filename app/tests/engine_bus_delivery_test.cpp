@@ -299,7 +299,11 @@ void test_startup_credit_expiration() {
         // Each tick can yield after one session. Allow a full three-session rotation.
         for (int i = 0; i < 3; ++i) (void)recovered.tick_bus();
         const auto* reported = recovered.drivers().session("44");
-        CHECK(reported != nullptr && !reported->credits.out() && reported->open_turn > 0);
+        // The reset has come: the hold lifts and the wake opens; the out stays until that turn answers (v1.0.80
+        // src/server/credits.h:91-94, supervisor_test testCreditsResetAutoWake).
+        CHECK(reported != nullptr && reported->credits.out() && reported->open_turn > 0);
+        CHECK(reported == nullptr || reported->credits.can_auto_send(manual_clock.now_ms(), reported->config.harness,
+                                                                     reported->config.account_has_fallback));
         if (reported != nullptr) {
             const auto resumed_turn = reported->open_turn;
             for (int i = 0; i < 3; ++i) (void)recovered.tick_bus();

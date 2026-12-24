@@ -772,10 +772,7 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
 }
 
 bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms) {
-    if (s.config.account.empty() || s.credits.out() ||
-        account_has_fallback_credits(s.config.harness, s.config.account_has_fallback)) {
-        return false;
-    }
+    if (s.config.account.empty() || s.credits.out()) return false;
     if (s.open_turn != 0 || s.child_count != 0) return false;
     const std::uint64_t book_reset = CreditsBook::until(store_, s.config.account, now_ms / 1000ULL);
     if (book_reset == 0) return false;
@@ -1106,6 +1103,13 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     if (it->second.snap.config.account != cfg.account ||
         it->second.snap.config.account_home != cfg.account_home) {
         if (it->second.snap.config.account != cfg.account) {
+            // A switch of account takes the out away: the credits that ran out were the old account's. A start held for
+            // them lifts (not a sign-in hold), and the limit's own "go on" goes no more: nothing is sent from here (v1
+            // Supervisor::setAccount, supervisor.cpp:660-676).
+            if (it->second.snap.credits.out()) {
+                if (!it->second.snap.sign_in_held) it->second.snap.driver_down = false;
+                it->second.snap.wake_pending = false;
+            }
             it->second.snap.credits.account_changed();
         }
         if (it->second.snap.sign_in_held) {
@@ -1726,19 +1730,22 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             rt.snap.starts_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
         }
-        const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
+        // Only automated/peer sends are gated by can_auto_send; a person's prompt is never blocked by it, out of
+        // credits or not (v1 supervisor.cpp:867). Out with no reset time holds nothing: what goes is the check.
+        // Nor does it wait behind what the hold keeps: in v1 a held message or wake is never in the line the
+        // person's prompt joins (supervisor.cpp:867, 1489-1497), so the first of the person's prompts goes now.
+        bool persons = !rt.snap.queue.front().is_peer && !rt.snap.queue.front().is_wake;
         // await_person is not a stop: the person may open, mail from another AI may not.
-        if (rt.snap.await_person && (front.is_peer || front.is_wake)) return Status::ok();
-        const bool has_fallback =
-            account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
-        if (rt.snap.credits.out() && !has_fallback) {
-            return Status::ok();
-        }
-        // Only automated/peer sends are gated by can_auto_send; a person's prompt is never blocked by it.
-        if ((front.is_peer || front.is_wake) &&
-            !rt.snap.credits.can_auto_send(effective_now, rt.snap.config.harness,
-                                           rt.snap.config.account_has_fallback)) {
-            return Status::ok();
+        if (rt.snap.await_person && !persons) return Status::ok();
+        if (!persons && !rt.snap.credits.can_auto_send(effective_now, rt.snap.config.harness,
+                                                       rt.snap.config.account_has_fallback)) {
+            const auto first = std::find_if(rt.snap.queue.begin(), rt.snap.queue.end(),
+                                            [](const SessionSnapshot::QueuedPrompt& q) { return !q.is_peer && !q.is_wake; });
+            if (first == rt.snap.queue.end()) return Status::ok();
+            SessionSnapshot::QueuedPrompt mine = std::move(*first);
+            rt.snap.queue.erase(first);
+            rt.snap.queue.push_front(std::move(mine));
+            persons = true;
         }
         if (boots_before_prompt(rt.snap.config.harness)) {
             Status ss = start_driver(rt.snap.config.session_id);
@@ -1752,6 +1759,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         const auto next_turn = rt.snap.next_turn;
         Status os =
             open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer);
+        if (os.is_ok() && persons) settle_held_wakes(rt, effective_now);
         // A throw during the write consumes this turn even if its error cannot be stored.
         if (os.is_ok() || rt.snap.next_turn != next_turn) return os;
         if (os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) {
@@ -1844,27 +1852,13 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         if (!ps.is_ok()) rt.snap.queue.pop_back();
         return ps;
     }
-    // A person's own prompt wakes a down driver using the exact same holds and quota
-    // checks as admin_start (sign_in_held, credits.out() without fallback even when
-    // reset_at == 0, and zero_quota_window without fallback all refuse).
+    // A person's own prompt starts a down driver. Credits never refuse it, held or not, with or without fallback
+    // credits, nor does a 0% window: it is the check, and the harness's own answer is what the person sees (v1
+    // supervisor.cpp:867 and 927-932; only an admin start is refused while out, can_admin_start). A sign-in hold
+    // still refuses it here.
     bool cleared_down = false;
     if (!is_peer && rt.snap.driver_down) {
-        AdminStartCheckInput chk;
-        chk.is_requester_admin = true;
-        chk.driver_down = rt.snap.driver_down;
-        chk.sign_in_held = rt.snap.sign_in_held;
-        chk.credits_out = rt.snap.credits.holds(0, account_has_fallback_credits(
-                                                       rt.snap.config.harness,
-                                                       rt.snap.config.account_has_fallback)) ||
-                          rt.snap.credits.out();
-        chk.reset_at_s = rt.snap.credits.reset_at();
-        chk.harness = rt.snap.config.harness;
-        chk.account_has_fallback = rt.snap.config.account_has_fallback;
-        chk.model = rt.snap.config.model;
-        if (rt.snap.meter.has_value()) chk.quota = rt.snap.meter->quota;
-
-        Status cs = can_admin_start(chk);
-        if (!cs.is_ok()) return cs;
+        if (rt.snap.sign_in_held) return Status::refused("Account needs a sign-in, which only the person can perform.");
         rt.snap.driver_down = false;
         cleared_down = true;
     }
@@ -1925,6 +1919,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         rt.snap.await_person = false;
     }
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer);
+    if (os.is_ok() && !is_peer) settle_held_wakes(rt, effective_now);
     if (person_first && !os.is_ok() && rt.snap.next_turn == previous_turn) {
         rt.snap.stopped_by_person = was_stopped;
         rt.snap.await_person = was_await;
@@ -2050,6 +2045,15 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     }
     if (!person && !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         return Status::refused("stopped by the person: held until the person prompts");
+    }
+    // Held for credits, nothing but the person's own words go to the account: the person's turn opens while held, and
+    // another AI's message does not steer into it (v1 Drivers::preparePrompt refuses a send not the person's before it
+    // steers, drivers.cpp:1268-1277).
+    if (now_ms > 0) last_now_ms_ = now_ms;
+    if (!person && !faults_.peer_steer_while_held &&
+        !rt.snap.credits.can_auto_send(now_ms > 0 ? now_ms : last_now_ms_, rt.snap.config.harness,
+                                       rt.snap.config.account_has_fallback)) {
+        return Status::refused("held for credits: another AI's message waits for the reset");
     }
     if (text.size() > max_write_line_bytes(rt.snap.config.harness)) {
         return Status::refused(std::string(kSteerLineTooLarge));
@@ -2301,7 +2305,7 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
-    if (!stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+    if (rt.snap.await_person || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         // Held, never lost: it goes once the person has prompted (v1 #1272: no recovery, limit or harness wake opens
         // a turn of a stopped AI).
         rt.snap.wake_pending = true;
@@ -2317,12 +2321,6 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
     if (rt.snap.open_turn != 0) {
         rt.snap.wake_pending = true;
         return persist_session(rt.snap);
-    }
-    if (!faults_.wake_while_throttled || rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
-        rt.snap.credits.answered();
-    } else {
-        // Faulty wake test mode: still clear credits_out on open so TLA trace matches LiftCreditHold.
-        rt.snap.credits.answered();
     }
     rt.snap.driver_down = false;
     return open_turn_internal(rt, std::move(prompt), true, now_ms, turn_out);
@@ -2457,10 +2455,7 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
 
     rt.snap.sign_in_held = false;
     rt.snap.turn_errored = false;
-    const bool credit_held =
-        rt.snap.credits.holds(now_ms, account_has_fallback_credits(rt.snap.config.harness,
-                                                                   rt.snap.config.account_has_fallback)) ||
-        rt.snap.credits.out();
+    const bool credit_held = rt.snap.credits.holds(now_ms) || rt.snap.credits.out();
     if (!credit_held) {
         rt.snap.driver_down = false;
     }
@@ -2502,6 +2497,22 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
         }
     }
     return resumed;
+}
+
+// A turn of the person's that opens takes the owed wakes with it. The limit's own wake and a driver's wake owed while
+// the AI was at rest go no more (v1 Supervisor::prompt drops the limit's "go on" when the person prompts,
+// supervisor.cpp:933-938; writeNext settles a held wake when any turn is written, :2441-2444); while the credits hold,
+// so do the wakes kept in the queue for the reset.
+void DriverSessionManager::settle_held_wakes(Runtime& rt, std::uint64_t now_ms) {
+    bool changed = std::exchange(rt.snap.wake_pending, false);
+    if (rt.snap.credits.holds(now_ms)) {
+        const std::size_t before = rt.snap.queue.size();
+        rt.snap.queue.erase(std::remove_if(rt.snap.queue.begin(), rt.snap.queue.end(),
+                                           [](const SessionSnapshot::QueuedPrompt& q) { return q.is_wake; }),
+                            rt.snap.queue.end());
+        changed = changed || before != rt.snap.queue.size();
+    }
+    if (changed) (void)persist_session(rt.snap);
 }
 
 void DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms, bool force) {
@@ -2635,25 +2646,10 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (q->has_fallback_credits) {
             rt.snap.config.account_has_fallback = true;
         }
-        const bool avail_verdict = (q->used_percent < 100) ||
-                                   account_has_fallback_credits(rt.snap.config.harness,
-                                                                rt.snap.config.account_has_fallback);
-        if (avail_verdict) {
-            if (!rt.snap.config.account.empty()) {
-                (void)clear_account_credits(rt.snap.config.account, now_ms);
-            } else if (rt.snap.credits.out()) {
-                rt.snap.credits.answered();
-                if (!rt.snap.sign_in_held) rt.snap.driver_down = false;
-            }
-        }
-        if (q->used_percent >= 100 && !account_has_fallback_credits(rt.snap.config.harness,
-                                                                    rt.snap.config.account_has_fallback)) {
-            rt.snap.credits.limit_reported(q->resets_at, rt.snap.config.account);
-            rt.snap.credits.exhausted();
-            if (q->resets_at && !rt.snap.config.account.empty()) {
-                (void)CreditsBook::record_out(store_, rt.snap.config.account, *q->resets_at);
-            }
-        }
+        // A quota row is a reading, recorded and nothing more: it never makes the AI out of credits (only a turn's
+        // usage limit does) and never brings the credits back (v1 supervisor.cpp:1299-1306), a Codex snapshot read in
+        // the turn included. Only v1's own usage lookup decides on a whole snapshot (Hub::usageLooked,
+        // hub.cpp:4044-4062); v2 has none yet.
         return Status::ok();
     }
     if (const auto* us = std::get_if<proto::Usage>(&msg)) {
@@ -2702,16 +2698,25 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
                 rt.snap.last_error_code = "usage-limit";
                 rt.snap.last_error_message = "Provider usage limit reached.";
             }
-            const bool fallback = account_has_fallback_credits(rt.snap.config.harness,
-                                                               rt.snap.config.account_has_fallback);
-            rt.snap.wake_pending = true;
-            if (!fallback) {
-                rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
-                rt.snap.credits.exhausted();
-                if (er->resets_at && !rt.snap.config.account.empty()) {
-                    (void)CreditsBook::record_out(store_, rt.snap.config.account, *er->resets_at);
-                }
+            // Out of credits, fallback credits or not (they answer only the admin start's 0% check). With a reset time
+            // ahead the start is held (driver_down, v1 held_): what waits goes at the reset, or behind the person's
+            // next prompt, which is never refused for credits. With no reset time nothing is held: a prompt or a
+            // wake is the check (v1 Supervisor::rotationExhausted, supervisor.cpp:527-554; credits.h:15-18).
+            // The limit's own wake ("go on" at the reset) is owed only when there is a reset ahead to wake at (v1
+            // rotationExhausted arms limitWake_ only with futureReset, supervisor.cpp:549-552): with none, or with
+            // fallback credits as before, nothing is left pending that no reset would ever send.
+            rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
+            rt.snap.credits.exhausted();
+            if (er->resets_at && !rt.snap.config.account.empty()) {
+                (void)CreditsBook::record_out(store_, rt.snap.config.account, *er->resets_at);
+            }
+            if (rt.snap.credits.held_out(now_ms != 0 ? now_ms : last_now_ms_)) {
                 rt.snap.driver_down = true;
+                // The go-on is for the work the limit cut: only a limit that came in an open turn owes it (v1
+                // limitInterrupted_, set only while Working, supervisor.cpp:1408-1414), once per reset time.
+                if (failed_turn != 0 && rt.snap.credits.reset_at() > rt.snap.credits.last_woke_reset_at()) {
+                    rt.snap.wake_pending = true;
+                }
             }
         } else if (er->code == proto::ErrorCode::RateLimit) {
             rt.snap.credits.throttled(er->resets_at);
@@ -3123,10 +3128,8 @@ Status DriverSessionManager::admin_start(const std::string& session_id, bool req
         // Prompts queued with no turn open (an earlier open failed) are something to start, driver down or not.
         chk.driver_down = rt.snap.driver_down || (rt.snap.open_turn == 0 && !rt.snap.queue.empty());
         chk.sign_in_held = rt.snap.sign_in_held;
-        chk.credits_out = rt.snap.credits.holds(now_ms, account_has_fallback_credits(
-                                                            rt.snap.config.harness,
-                                                            rt.snap.config.account_has_fallback)) ||
-                          rt.snap.credits.out();
+        // Out of credits refuses, fallback credits or not (v1 Supervisor::adminStartable, supervisor.cpp:999-1004).
+        chk.credits_out = rt.snap.credits.out();
         chk.reset_at_s = rt.snap.credits.reset_at();
         chk.harness = rt.snap.config.harness;
         chk.account_has_fallback = rt.snap.config.account_has_fallback;
@@ -3151,17 +3154,30 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     if (now_ms > 0) last_now_ms_ = now_ms;
     Runtime& rt = it->second;
-    if (!rt.snap.credits.check_reset_auto_wake(now_ms, rt.snap.config.harness,
-                                              rt.snap.config.account_has_fallback)) {
+    if (!rt.snap.credits.check_reset_auto_wake(now_ms)) {
         return Status::ok();
     }
     if (!rt.snap.sign_in_held) rt.snap.driver_down = false;
     woke = true;
-    if (rt.snap.wake_pending && rt.snap.open_turn == 0 && !rt.snap.sign_in_held &&
+    // The reset time has come: the hold lifts (the out stays until a turn answers). A wake the harness sent while
+    // held goes first, as it came; else nexus's own word to go on; the queue then follows (v1 Supervisor::tick,
+    // supervisor.cpp:1959-1990: the kept wake, else the limit's wake, put first).
+    if (rt.snap.wake_pending && rt.snap.open_turn == 0 && !rt.snap.sign_in_held && !rt.snap.await_person &&
         stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         // A driver's wake kept through the hold goes as that wake, its own words, and nothing else (v1
         // tests/server/supervisor_test.cpp:3396-3410).
-        if (!rt.snap.held_wake.empty()) return open_turn_internal(rt, rt.snap.held_wake, true, now_ms, nullptr);
+        if (!rt.snap.held_wake.empty()) {
+            if (rt.proc && rt.adapter->adopts_own_turn()) return adopt_own_turn(rt, rt.snap.held_wake, now_ms);
+            return open_turn_internal(rt, rt.snap.held_wake, true, now_ms, nullptr);
+        }
+        const auto kept = std::find_if(rt.snap.queue.begin(), rt.snap.queue.end(),
+                                       [](const SessionSnapshot::QueuedPrompt& q) { return q.is_wake; });
+        if (kept != rt.snap.queue.end()) {
+            SessionSnapshot::QueuedPrompt wake = *kept;
+            rt.snap.queue.erase(kept);
+            rt.snap.queue.push_front(std::move(wake));
+            return drain_queue_internal(rt, now_ms);
+        }
         return open_turn_internal(rt, "Credits have reset; resuming queued/pending work.",
                                   true, now_ms, nullptr);
     }

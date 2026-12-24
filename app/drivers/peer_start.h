@@ -48,7 +48,7 @@ inline std::uint64_t credits_hold_until_ms(const SessionSnapshot& s, std::uint64
 }
 
 inline bool credits_hold_peers(const SessionSnapshot& s, std::uint64_t now_ms) {
-    return s.credits.holds(now_ms, account_has_fallback_credits(s.config.harness, s.config.account_has_fallback));
+    return s.credits.holds(now_ms);
 }
 
 inline PeerStart peer_start(const SessionSnapshot& s, std::uint64_t now_ms) {

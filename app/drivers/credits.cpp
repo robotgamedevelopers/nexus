@@ -113,6 +113,7 @@ void SessionCredits::answered() {
     reported_ = 0;
     reported_account_.clear();
     wait_until_ = 0;
+    last_woke_reset_at_ = 0;   // v1 markTurnAnswered and creditsAvailable: a later limit may wake at its reset again
 }
 
 void SessionCredits::throttled(std::optional<std::uint64_t> reset_at_s) {
@@ -127,37 +128,27 @@ void SessionCredits::account_changed() {
     last_woke_reset_at_ = 0;
 }
 
-bool SessionCredits::held_out(std::uint64_t now_ms, bool has_fallback) const {
-    if (has_fallback) return false;
+bool SessionCredits::held_out(std::uint64_t now_ms) const {
     return out_ && reset_at_ > 0 && reset_at_ <= kMaxResetAtSeconds && (reset_at_ * 1000ULL) > now_ms;
 }
 
-bool SessionCredits::waits(std::uint64_t now_ms, bool has_fallback) const {
-    if (has_fallback) return false;
+bool SessionCredits::waits(std::uint64_t now_ms) const {
     return wait_until_ > 0 && wait_until_ <= kMaxResetAtSeconds && (wait_until_ * 1000ULL) > now_ms;
 }
 
-bool SessionCredits::holds(std::uint64_t now_ms, bool has_fallback) const {
-    return held_out(now_ms, has_fallback) || waits(now_ms, has_fallback);
+bool SessionCredits::holds(std::uint64_t now_ms) const {
+    return held_out(now_ms) || waits(now_ms);
 }
 
-bool SessionCredits::can_auto_send(std::uint64_t now_ms, Harness harness, bool account_has_fallback) const {
-    const bool fallback = app::drivers::account_has_fallback_credits(harness, account_has_fallback);
-    if (fallback) return true;
-    return !holds(now_ms, false);
+bool SessionCredits::can_auto_send(std::uint64_t now_ms, Harness, bool) const {
+    return !holds(now_ms);
 }
 
-bool SessionCredits::check_reset_auto_wake(std::uint64_t now_ms, Harness harness, bool account_has_fallback) {
-    if (!out_) return false;
-    const bool fallback = app::drivers::account_has_fallback_credits(harness, account_has_fallback);
-    if (!fallback) {
-        if (reset_at_ == 0 || (reset_at_ * 1000ULL) > now_ms) return false;
-    }
-    if (reset_at_ > 0 && reset_at_ <= last_woke_reset_at_ && !fallback) {
-        return false;
-    }
-    if (reset_at_ > last_woke_reset_at_) last_woke_reset_at_ = reset_at_;
-    answered();
+bool SessionCredits::check_reset_auto_wake(std::uint64_t now_ms) {
+    if (!out_ || reset_at_ == 0 || reset_at_ > kMaxResetAtSeconds || (reset_at_ * 1000ULL) > now_ms) return false;
+    // Once per reset time (v1 lastWokeResetAt_): the same reset reported again does not wake again.
+    if (reset_at_ <= last_woke_reset_at_) return false;
+    last_woke_reset_at_ = reset_at_;
     return true;
 }
 

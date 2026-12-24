@@ -35,6 +35,7 @@ struct DriverFaultToggles {
     bool unbounded_queue_steers = false;
     // Reversed witness (AppDriversTrace, faulty walk strandchildwake): the children's wake only marks wake_pending.
     bool strand_child_wake = false;
+    bool peer_steer_while_held = false;   // the walk's fault: another AI's steer goes into a held turn
 };
 
 struct SessionConfig {
@@ -432,6 +433,7 @@ private:
     void configure_adapter_context(Runtime& rt);
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
+    void settle_held_wakes(Runtime& rt, std::uint64_t now_ms);
     // adopt: the turn is one the harness began itself (HarnessAdapter::adopts_own_turn): opened as the wake's, and
     // nothing is written to the driver.
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,

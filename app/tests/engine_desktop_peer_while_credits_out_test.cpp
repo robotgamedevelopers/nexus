@@ -113,8 +113,9 @@ void test_peer_bus_while_target_credits_out_and_reopen(const char* repo_root) {
 
         host.enqueue_stdout(
             "alpha",
-            std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":)") +
+            std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":)") +
                 std::to_string(kResetSec) + R"(,"message":"Usage limit reached until reset"}})");
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"error_during_execution","is_error":true})");
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);

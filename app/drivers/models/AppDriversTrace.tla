@@ -11,7 +11,8 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, stopped, wakesQueued, cursor
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, stopped, wakesQueued,
+          openWake, peerSteered, cursor
 
 M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE
 
@@ -20,7 +21,7 @@ allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, 
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
                   cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
                   steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
-                  stopped, wakesQueued>>
+                  stopped, wakesQueued, openWake, peerSteered>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
@@ -31,7 +32,7 @@ TraceStep(r) ==
       [] r.op = "finish_child" -> M!FinishChild(r.s)
       [] r.op = "finish_child_quiet" -> M!FinishChildQuiet(r.s)
       [] r.op = "complete_ok"  -> M!CompleteTurnOk(r.s)
-      [] r.op = "quota_limit"  -> M!HitQuotaLimit(r.s)
+      [] r.op = "quota_limit"  -> M!HitQuotaLimit(r.s, ~r.val)
       [] r.op = "meter_quota"  -> M!MeterUpdate(r.s, r.val)
       [] r.op = "wake"         -> M!LiftCreditHoldWake(r.s)
       [] r.op = "admin_start"  -> M!AdminStart(r.s)
@@ -45,6 +46,7 @@ TraceStep(r) ==
       [] r.op = "driver_wake"  -> M!DriverWake(r.s)
       [] r.op = "sign_out"     -> M!SignOut(r.s)
       [] r.op = "sign_in"      -> M!SignIn(r.s)
+      [] r.op = "peer_steer"   -> M!PeerSteer(r.s)
       [] OTHER -> FALSE
 
 TraceInit == M!Init /\ cursor = 1
@@ -74,6 +76,7 @@ Matches == LET r == Trace[cursor] IN
         /\ r.signInHeld = signInHeld["s1"]
         /\ r.stopped = stopped["s1"]
         /\ r.wakesQueued = wakesQueued["s1"]
+        /\ (r.openTurns = 1 => r.openWake = openWake["s1"])
 
 TraceTypeOK == M!TypeOK
 TraceOneTurn == M!OneTurn
