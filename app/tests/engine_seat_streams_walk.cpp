@@ -1,6 +1,6 @@
 // Seeded trace walk binding app/engine/models/EngineSeatStreams.tla to the real nexus::app::engine::SeatStreams (no
 // sockets, no real time, no engine): three connections at the model's tiny size (a line limit of 2, a kept head of 2,
-// a budget of 4, pipes of 2), peers that write "x", a carriage return or a newline, shut their streams, read their
+// a budget of 6, pipes of 2), peers that write "x", a carriage return or a newline, shut their streams, read their
 // answers or never do,
 // and requests answered at once, later, small, or too large. Each step is taken on the real objects only when they
 // allow it, and the code's own state after it (every buffer, offset and flag, and both pipes) is recorded for TLC.
@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
     lim.head_bytes = 2;
     lim.stop_read_tx = 3;
     lim.conn_tx_cap = 2;
-    lim.budget = 4;
+    lim.budget = 6;
     lim.read_chunk = 2;
     lim.compact_at = 2;
     lim.stall_ms = 2;
