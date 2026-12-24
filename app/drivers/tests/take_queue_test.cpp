@@ -165,14 +165,14 @@ void test_a_failed_turn_gives_it_back() {
 void test_a_cut_turn_says_so() {
     Rig r;
     r.send("one");
-    r.send("two");
+    r.send("the second");
     CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
     r.host.exit_all(1);
     CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
     CHECK(r.snap().queue.empty());
     CHECK(r.shown().find("N:1 message written into the turn may not have reached ada; send again what you still want "
                          "it to have.|") != std::string::npos);
-    CHECK(r.count("two") == 1);
+    CHECK(r.count("the second") == 1);
 }
 
 // Read and answered in its own turn, it is done with: a later turn that fails, or a driver that goes under one, neither
