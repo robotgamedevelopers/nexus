@@ -436,7 +436,7 @@ void cleared_stays_cleared() {
     before.bus_prompt = "Nexus message from birch (id " + held + ")\nSent: 2026-09-21T13:40:00Z\n\nOld seeds";
     alder.insert(alder.begin(), before);
     st.raw_applied["nexus:held:1:" + held] = 1;
-    st.sessions[2].transcript.push_back(fixture_entry(4, "Context cleared.", kT0 + 9000));
+    for (const std::uint64_t id : {2, 3}) st.sessions[id].transcript.push_back(fixture_entry(4, "Context cleared.", kT0 + 5500));
     make_v1_from(v1, st);
     ImportReport rep;
     const Status got = import(v1, to, rep);
@@ -445,7 +445,8 @@ void cleared_stays_cleared() {
     const auto a = session_of(to, "1");
     check(a.transcript.size() == 2 && a.transcript[0].peer && a.transcript[0].text == fixture_bus_entry().text,
           "alder's tab begins after its last /clear (" + std::to_string(a.transcript.size()) + " entries)");
-    check(session_of(to, "2").transcript.empty(), "birch's, cleared last of all, is empty");
+    check(session_of(to, "2").transcript.size() == 1, "birch's has what v1's log added after its clear, and no more");
+    check(session_of(to, "3").transcript.empty(), "one cleared last of all is empty");
     auto os = store::make_os_fs();
     std::unique_ptr<store::Store> v2;
     store::OpenOptions opts;
@@ -459,8 +460,8 @@ void cleared_stays_cleared() {
     check(v2 && v2->get_into("bus.meta", "state", rec) &&
               bus::decode_meta(std::string(rec.value.begin(), rec.value.end()), bs).ok, "the registry decodes");
     for (const auto& s : bs.sessions) {
-        if (s.id == 2) check(!s.has_replied, "birch has not replied since");
-        if (s.id == 1) check(s.has_replied, "alder has");
+        if (s.id == 3) check(!s.has_replied, "a session with no answer since its clear has not replied");
+        if (s.id != 3) check(s.has_replied, "one with an answer since has");
     }
 }
 
