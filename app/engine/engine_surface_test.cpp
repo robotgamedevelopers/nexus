@@ -380,6 +380,7 @@ int main(int argc, char** argv) {
     // The same process with the Prax window in it: each engine its own.
     auto reference_config = config;
     reference_config.window_painter = nexus::app::window_prax::make_prax_painter();
+    if (!housing_tick(config)) return 1;
     config.window_painter = nexus::app::window_prax::make_prax_painter();
 #else
     const auto& reference_config = config;
