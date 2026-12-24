@@ -21,6 +21,9 @@ table FrameTick
     field width_logical id=0x8501aa610a17257b kind=10
     field height_logical id=0x16fc7d3272214d76 kind=10
     field scale id=0x6aacb9fbb71a1d91 kind=10
+    field present_at_ns id=0x754ec43fd896d08a kind=9
+    field headroom id=0xfaacfe93d519bdf4 kind=10
+    field potential_headroom id=0x19312adfd4d3148b kind=10
 
 table Handover
     field side id=0x4e0c8a18e635803e kind=7 enum=Side
@@ -64,6 +67,13 @@ table Input
     field width_px id=0x009020d4c0ed5f98 kind=8
     field height_px id=0x24e3e0fced851837 kind=8
     field scale id=0x6aacb9fbb71a1d91 kind=10
+    field clicks id=0xb2f9583e6f8cb8b4 kind=8
+    field scroll_lines id=0xb3062363f2bf4360 kind=1
+    field selection_start id=0x2a45b589c33e68ae kind=8
+    field selection_end id=0x12ea17079fa45a9b kind=8
+    field files id=0x69f800801812a5f0 kind=14 elem=12 type=InputFilesText array=unbounded
+    field image_bytes id=0x88cfca040e16c4ca kind=9
+    field read_failed id=0xb58de25feb51d16f kind=1
 
 table Manifest
     field major id=0xd52e23a5083356c2 kind=8
@@ -107,6 +117,15 @@ table Surface
     field kind id=0xef9c96d721673243 kind=7 enum=SurfaceKind
     field stride id=0x706dded8faccdf58 kind=8
     field format id=0x64db608eefff5c72 kind=8
+    field unchanged id=0x53c99f45fd3c7a3e kind=1
+    field color_space id=0x45c7d9315e6c1045 kind=8
+    field caret_x id=0xb89564bf307276f7 kind=8
+    field caret_y id=0xb89563bf30727544 kind=8
+    field caret_width id=0x36b96bac48f9238f kind=8
+    field caret_height id=0x4a1ad9eee4f2c972 kind=8
+
+table db1595f5c742dfbb.69f800801812a5f0
+    field value id=0x7ce4fd9430e80cea kind=12
 
 enum ChannelOp
     variant Open id=0x1f7698c061c208c9
@@ -124,6 +143,9 @@ enum InputKind
     variant Scroll id=0xa7698b3d20a6d1ec
     variant Resize id=0xa9df513a8df776c1
     variant Focus id=0x21905715d95b4173
+    variant Paste id=0xd374c80e17e18808
+    variant Drop id=0x1c30a872de45cf8c
+    variant PointerLeave id=0x3dd9814bada05fa1
 
 enum ProcessNoticeOp
     variant Spawned id=0x26f939f11aa52bf9
@@ -177,3 +199,6 @@ union Body
 - retired field Hello.record_versions id=0x05c943e2b1183200 — a re-added name or id is refused until this entry is acknowledged (issue #441)
 - retired field Manifest.record_versions id=0x05c943e2b1183200 — a re-added name or id is refused until this entry is acknowledged (issue #441)
 - retired field Manifest.record_write id=0x108914d09e097e70 — a re-added name or id is refused until this entry is acknowledged (issue #441)
+
+### 2026-12-24 (UTC) — interface minor 1: later fields of FrameTick, Surface and Input, and InputKind's Paste, Drop and PointerLeave
+- no compatibility-affecting edits; the wire absorbs the rest

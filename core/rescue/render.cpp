@@ -369,6 +369,7 @@ Status RescueSession::on_input(const nexus::core::interface::Input& input, const
     }
     case K::scroll: result.consumed = true; if (std::int32_t d = static_cast<std::int32_t>(input.dy); d != 0) scroll_view(d); return {};
     case K::key_up: case K::pointer_down: case K::pointer_up: case K::pointer_move: case K::pointer_cancel: case K::resize: case K::focus:
+    case K::pointer_leave: case K::paste: case K::drop:  // the rescue terminal takes no clipboard (Presenter::pop_input)
         result.consumed = true; return {};
     }
     return {};

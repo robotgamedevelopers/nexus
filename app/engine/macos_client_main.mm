@@ -6,6 +6,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
+#include "core/window/frame_pacer.h"
 #include "core/window/internal.h"
 
 #import <AppKit/AppKit.h>
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -68,6 +70,10 @@ namespace cp = nexus::core::platform;
 constexpr cw::OwnerId kWindowOwner = 1;
 using Clock = std::chrono::steady_clock;
 constexpr auto kFrameBudget = std::chrono::seconds(5);
+
+std::uint64_t steady_ns(Clock::time_point at) {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count());
+}
 
 cp::Status render_rescue(cr::DisplayRuntime& display, const std::string& message);
 
@@ -128,6 +134,8 @@ public:
     }
 
     void close_connection() { connection_.reset(); }
+    cp::native_handle connection() const { return connection_.get(); }
+    std::uint32_t agreed_minor() const { return session_.agreed_minor(); }
 
     bool exited() {
         if (!process_.running()) return true;
@@ -181,10 +189,13 @@ public:
 
     bool exchanged_sync() const { return forwarded_window_sync_ && forwarded_server_sync_; }
 
-    cp::Status step(cr::DisplayRuntime& display, const ci::FrameTick& tick) {
-        auto& presenter = display.presenter();
-        // Keep only one frame request in flight. A slow application cannot queue
-        // up obsolete frames or stall the next Cocoa event poll with writes.
+    // What the window's loop waits on beside its own events.
+    std::vector<cp::native_handle> connections() const { return {server_.connection(), window_.connection()}; }
+
+    void display_ticked(std::uint64_t present_at_ns) { pacer_.display_ticked(present_at_ns); }
+
+    // Reads what both sides sent. A finished frame goes to the presenter, which shows it at its next tick_frame.
+    cp::Status receive(cw::Presenter& presenter) {
         for (int i = 0; i < 32; ++i) {
             ci::Message from_server;
             ci::Message from_window;
@@ -204,8 +215,12 @@ public:
                 if (auto st = handle_window(presenter, from_window); !st.ok()) return st;
             }
         }
-        if (auto st = heartbeat_server(Clock::now()); !st.ok()) return st;
+        return heartbeat_server(Clock::now());
+    }
 
+    // Sends the person's input, at once, and then asks for a frame if the display is ready for one.
+    cp::Status step(cr::DisplayRuntime& display, const ci::FrameTick& tick) {
+        auto& presenter = display.presenter();
         for (int i = 0; i < 64; ++i) {
             ci::Message input;
             cw::OwnerId target = cw::kRescueOwner;
@@ -220,24 +235,20 @@ public:
                 continue;
             }
             if (!received) break;
-            if (target == kWindowOwner) {
+            if (target == kWindowOwner && ci::input_for_minor(input, window_.agreed_minor())) {
                 if (auto st = window_.send(input); !st.ok()) return st;
             }
         }
 
-        if (pending_frame_ != 0) {
-            if (Clock::now() >= deadline_) {
-                return cp::Status{cp::Code::closed, 0, "application window stopped producing frames"};
-            }
-            return {};
-        }
+        // One frame is in flight at a time (core/window/frame_pacer.h): a slow application cannot queue up obsolete
+        // frames or stall the next Cocoa event poll with writes.
+        const auto now = steady_ns(Clock::now());
+        if (pacer_.overdue(now)) return {cp::Code::closed, 0, "application window stopped producing frames"};
         ci::Message frame;
         frame.kind = ci::MessageKind::frame_tick;
         frame.frame_tick = tick;
-        if (auto st = window_.send(frame); !st.ok()) return st;
-        pending_frame_ = tick.frame_number;
-        deadline_ = Clock::now() + kFrameBudget;
-        return {};
+        if (!pacer_.take(tick.frame_number, now, frame.frame_tick.present_at_ns)) return {};
+        return window_.send(frame);
     }
 
 private:
@@ -269,23 +280,31 @@ private:
         }
         namespace caret = nexus::app::engine::composer_caret;
         if (message.kind == ci::MessageKind::channel && message.channel.name == caret::kChannelName) {
-            if (pending_frame_ != 0) (void)caret::decode(message.channel, window_caret_);
+            if (pacer_.in_flight() != 0) (void)caret::decode(message.channel, window_caret_);
             return {};
         }
         if (message.kind != ci::MessageKind::surface) return {};
         const auto& s = message.surface;
-        if (pending_frame_ == 0 || s.frame_number != pending_frame_ ||
-            s.kind != ci::SurfaceKind::iosurface || !message.handle.valid() ||
-            (s.format != 1 && s.format != 2)) {
+        using Answer = cw::FramePacer::Answer;
+        if (s.unchanged) {
+            if (pacer_.answered(s.frame_number, Answer::unchanged)) return {};
+            return {cp::Code::invalid, 0, "application answered a frame it was not asked for"};
+        }
+        namespace sf = ci::surface_format;
+        if (s.frame_number != pacer_.in_flight() || s.kind != ci::SurfaceKind::iosurface || !message.handle.valid() ||
+            (s.format != sf::rgba8 && s.format != sf::bgra8 && s.format != sf::rgba16f)) {
             return {cp::Code::invalid, 0, "application returned an invalid IOSurface frame"};
         }
-        const auto format = s.format == 2 ? cw::PixelFormat::bgra8 : cw::PixelFormat::rgba8;
-        const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride, format, window_caret_};
+        // Minor 1 names the caret in the surface; before it, a channel of the application's own did.
+        const cw::TextCaret caret_at = window_.agreed_minor() >= 1
+            ? cw::TextCaret{s.caret_x, s.caret_y, s.caret_width, s.caret_height} : window_caret_;
+        const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride,
+                                   cw::pixel_format(s.format), caret_at, s.color_space};
         if (auto st = presenter.submit_surface(kWindowOwner, desc, nullptr, std::move(message.handle)); !st.ok()) {
             return st;
         }
-        pending_frame_ = 0;
-        return {};
+        if (pacer_.answered(s.frame_number, Answer::surface)) return {};
+        return {cp::Code::invalid, 0, "application answered a frame it was not asked for"};
     }
 
     cp::Status heartbeat_server(Clock::time_point now) {
@@ -314,8 +333,7 @@ private:
     Clock::time_point next_beat_{};
     Clock::time_point beat_timeout_{};
     cw::TextCaret window_caret_{};
-    std::uint64_t pending_frame_ = 0;
-    Clock::time_point deadline_{};
+    cw::FramePacer pacer_{std::chrono::nanoseconds(kFrameBudget).count()};
 };
 
 int run_application_child(ci::Side side, const EngineConfig& cfg, const std::string& dylib_path) {
@@ -407,6 +425,14 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     opts.initial.width_px = cfg.viewport_w;
     opts.initial.height_px = cfg.viewport_h;
     opts.initial.scale = cfg.scale;
+    if (!headless) {
+        // v1's window as it opens (policy/rules/config.json window_width and window_height), in points, at the display's
+        // own scale. From then on every tick carries the window's real size and scale.
+        const CGFloat scale = NSScreen.mainScreen.backingScaleFactor;
+        opts.initial.scale = scale > 0.0 ? static_cast<float>(scale) : 1.0f;
+        opts.initial.width_px = static_cast<std::uint32_t>(std::lround(1000.0f * opts.initial.scale));
+        opts.initial.height_px = static_cast<std::uint32_t>(std::lround(780.0f * opts.initial.scale));
+    }
     // Use the Apple backing even without a window server so --once tests import
     // the child’s real IOSurface, instead of treating its handle as opaque.
     if (auto st = display.open(opts, 3, cw::make_backend_host()); !st.ok()) return failure(st);
@@ -419,14 +445,25 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     auto pair = std::make_unique<LocalApplicationPair>();
     auto status = pair->start(cfg, dylib_path);
     const auto once_deadline = Clock::now() + kFrameBudget;
+    std::vector<cp::native_handle> connections = pair->connections();
     for (;;) {
         @autoreleasepool {
             if (!status.ok()) {
                 (void)failure(status);
                 if (headless) return 1;
+                presenter.unwatch();
+                connections.clear();
                 pair.reset();
                 if (auto st = show_window_failure(display, status); !st.ok()) return failure(st);
                 status = {};
+            }
+            // Nothing here sleeps: the loop turns when the display is ready for a frame, the person did something, or a
+            // side sent something, and what came is shown or sent on in the same turn.
+            cw::FrameWake wake;
+            if (auto st = presenter.wait(connections, wake); !st.ok()) return failure(st);
+            if (pair) {
+                if (wake.display_ticked) pair->display_ticked(wake.present_at_ns);
+                status = pair->receive(presenter);
             }
             ci::FrameTick tick;
             const auto ticked = presenter.tick_frame(tick);
@@ -446,9 +483,8 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
                 std::printf("Nexus.app interactive startup ok: bidirectional local sync and child IOSurface %ux%u\n", w, h);
                 return 0;
             }
-            if (pair) status = pair->step(display, tick);
+            if (pair && status.ok()) status = pair->step(display, tick);
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
 }
 
