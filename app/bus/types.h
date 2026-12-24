@@ -409,7 +409,9 @@ enum class BusFault : std::uint8_t {
     // A prune takes waiting mail of an archived session: the reversed witness of AppBusPrune.tla NeverPruneUndelivered.
     PruneLive = 12,
     // A prune drops the fired mark a wake still waits on: the reversed witness of AppBusPrune.tla FiresOnce.
-    PruneCurrent = 13
+    PruneCurrent = 13,
+    // A prune drops the fired marks of a wake set aside: the reversed witness of AppBusPrune.tla FiresOnce (pruneaside).
+    PruneAsideMark = 14
 };
 
 // Codec & pure string/time helpers (codec.cpp).

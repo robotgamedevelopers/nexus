@@ -305,6 +305,56 @@ void test_revived_finished_record_goes_with_its_copy() {
     check(store.msg_dels.empty(), "revived: and prunes nothing again");
 }
 
+// A wake that fired and whose record is then set aside (a build that cannot read it, ticking meanwhile) does not fire
+// again when a build that can read it brings it back: its mark was kept.
+void test_wake_set_aside_keeps_its_mark() {
+    DeleteLog store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    Sink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    const Home h = make_home(bus);
+    ScheduleRequest req;
+    req.from_session = h.a1;
+    req.author_ai = "a";
+    req.to = "a";
+    req.subject = "once";
+    req.body = "self";
+    req.in = "5m";
+    const ScheduleReceipt rc = bus.schedule(req);
+    check(rc.status.ok, "aside wake: set");
+    clock.advance(5ull * 60 * 1000);
+    check(bus.tick() == 1, "aside wake: it fires");
+
+    KeyedSnapshot snap;
+    check(store.inner.load_keyed(snap).ok && snap.wakes.count(rc.id) == 1, "aside wake: its record is stored");
+    const std::string own = snap.wakes.at(rc.id);
+    std::string newer = own;
+    check(newer.rfind("NXBUS\t2\n", 0) == 0, "aside wake: this build's header");
+    newer.replace(6, 1, "3");
+    KeyedDelta plant;
+    plant.meta_bytes = snap.meta_bytes;
+    plant.wake_puts[rc.id] = newer;
+    check(store.inner.commit_keyed(snap.meta_version, plant).ok, "aside wake: a newer build's record");
+    check(bus.tick() == 0, "aside wake: set aside, it does not fire");
+    check(bus.dispatch_all() == 1 && !sink.taken.empty(), "aside wake: its occurrence is taken");
+    check(bus.confirm_vendor_turn(h.a1, sink.taken.back().expected_attempt, "vt").ok, "aside wake: and given");
+    clock.advance(60 * 1000);
+    check(bus.tick() == 0, "aside wake: nothing more fires");
+
+    check(store.inner.load_keyed(snap).ok && snap.quarantine.count("wake/" + rc.id) == 1, "aside wake: in quarantine");
+    KeyedDelta readable;
+    readable.meta_bytes = snap.meta_bytes;
+    readable.quarantine_puts["wake/" + rc.id] = own;
+    check(store.inner.commit_keyed(snap.meta_version, readable).ok, "aside wake: readable again");
+    check(bus.tick() == 0, "aside wake: back, it does not fire a second time");
+    check(bus.dispatch_all() == 0, "aside wake: and nothing is given again");
+    const BusState st = bus.snapshot();
+    check(st.wakes.empty() && st.quarantined.empty(), "aside wake: spent, it is swept");
+    (void)bus.tick();
+    check(bus.snapshot().fired_occurrences.empty(), "aside wake: and then its mark goes");
+}
+
 } // namespace
 
 int main() {
@@ -314,6 +364,7 @@ int main() {
     test_fired_marks();
     test_unreadable_record_survives();
     test_revived_finished_record_goes_with_its_copy();
+    test_wake_set_aside_keeps_its_mark();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

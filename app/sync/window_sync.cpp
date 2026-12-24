@@ -365,9 +365,11 @@ Status WindowSync::flush_pending_commands() {
         // On a new link the lowest pending command goes alone, and the rest once an ack has come. The
         // server may hold more unreported acks than its bound (ServerOptions::max_unreported_ack_bytes),
         // and drops the link at the first new command it then reads. Sent all at once, the resent
-        // commands' answers and that drop would go together, on every link, for good. Every command
-        // below the lowest is reported by the hello, so the lowest is always answered: each link
-        // moves the watermark (models/AppSyncCmdHalf.tla WindowFlush).
+        // commands' answers and that drop would go together, on every link, for good. The hello reports
+        // every command below the lowest, so the lowest is always answered and each link moves the
+        // watermark (models/AppSyncCmdHalf.tla WindowFlush). With durable_commands the hello reports only
+        // what the checkpoint has saved: a link may then still drop unanswered, until the checkpoint,
+        // which the window goes on writing whatever the link does, has caught up.
         if (resend_probe_ && &cmd != &pending_cmds_.front()) break;
         if (opts_.durable_commands && cmd.cmd_seq > checkpointed_commands_.last_sequence) break;
         if (cmd.sent) continue;
