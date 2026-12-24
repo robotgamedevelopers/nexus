@@ -722,7 +722,7 @@ bool WindowShell::is_prompt_suppressed() const noexcept {
     if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
         return true;
     }
-    const WidgetTree& active_tree = (secrets_.is_open() && secrets_.card().tab_id == tabs_.active_tab_id())
+    const WidgetTree& active_tree = (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id()))
                                         ? overlay_tree_
                                         : live_tree_;
     return renderer_.has_open_menu_or_popup(active_tree);
