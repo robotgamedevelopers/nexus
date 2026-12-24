@@ -252,6 +252,10 @@ public:
     jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
     std::size_t deliver_pending_ended_work_notices();
+    // Surfaces any failed one-time v1 login copy recorded in <state_dir>/migration/login-seeded/<account>
+    // ("failed\t<ai>\t<provider>") into the conversation transcript and <state_dir>/migration/login-seed-notices.txt,
+    // using person-facing words from scripts/views/session_labels.star.
+    std::size_t announce_failed_login_seeds();
     // Row 3.5: tells the person, once, of bus records a commit moved into bus.quarantine (AppBus NoticeAside):
     // one notice in each admin AI session's transcript, words from scripts/views/bus_notices.star. Runs at open
     // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
@@ -420,6 +424,12 @@ private:
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
     bool set_aside_words_missing_ = false;
+    bool pending_failed_login_seeds_ = true;
+    std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
+    bool legacy_account_homes_left_ = false;
+    void retry_failed_login_seed_notice();
+    bool move_legacy_account_homes();
+    std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
