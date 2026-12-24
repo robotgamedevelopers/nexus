@@ -194,6 +194,9 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
         // once. Claude's comes from the vault; every other provider's is in its driver's own home.
         const auto a = std::find_if(accounts_.begin(), accounts_.end(), [&](const auto& x) { return x.facts.name == account; });
         const bool reaches = env_.login_reaches_drivers || (a != accounts_.end() && a->facts.provider != "claude");
+        // A Claude login that was stored just now: the renewal learns of it, and it lets the account's sessions go on.
+        const bool claude = a != accounts_.end() && a->facts.provider == "claude";
+        if (reaches && claude && account != answered_ && env_.claude_stored && env_.claude_stored(account)) return;
         if (reaches && env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
     };
     h.tell = [this](signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) { say(id, fn, args); };
@@ -236,14 +239,6 @@ std::vector<std::string> SecretService::given_to(const std::string& account) con
         if (const auto it = linked_.find(ai); it != linked_.end() && it->second.count(account) != 0) out.push_back(ai);
     }
     return out;
-}
-
-bool SecretService::keep_claude_login(const std::string& account, const signin::SecretValue& record, std::string* why) {
-    if (keeper_ == nullptr) {
-        if (why != nullptr) *why = "this server keeps no secrets";
-        return false;
-    }
-    return keeper_->keep(account, "verified-claude.json", record, why) == signin::Kept::Durable;
 }
 
 std::string SecretService::session_name(signin::SessionId id) const { return std::to_string(id); }

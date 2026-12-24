@@ -87,6 +87,7 @@ struct LoginEnd {
     SecretValue value;
     std::string email;
     std::string why;
+    std::string account{};      // ClaudeLogin, once it is in the vault: the account it was kept for
 };
 
 struct LoginJob {

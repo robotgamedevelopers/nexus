@@ -87,6 +87,8 @@ public:
         std::function<bool(const std::string& account)> probe;
         // A driver is started with the login the vault holds for its account.
         bool login_reaches_drivers = false;
+        // Tells the renewal that a Claude login was stored (UnifiedServerEngine::claude_sign_in_stored). False: there is none.
+        std::function<bool(const std::string& account)> claude_stored{};
     };
     // Reads accounts.json and ais.json of `state_dir`; with neither there, no account is known and nothing is asked.
     SecretService(Env env, const std::string& state_dir);
@@ -116,8 +118,6 @@ public:
 
     signin::SignInHub& hub() { return *hub_; }
     void set_runner(signin::SignInHub::Runner runner, const std::string& host) { hub_->set_runner(std::move(runner), host); }
-    // Puts a verified Claude login in the vault, beside the account's own secrets (v1's verified-claude.json).
-    bool keep_claude_login(const std::string& account, const signin::SecretValue& record, std::string* why);
     std::vector<signin::HubAccount> accounts() const;
     // The AIs the account is given to, in the order of ais.json.
     std::vector<std::string> given_to(const std::string& account) const;

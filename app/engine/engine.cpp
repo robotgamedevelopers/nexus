@@ -2176,7 +2176,12 @@ Status UnifiedServerEngine::open_components(
                                return switch_session_account(session_id, account);
                            },
                            [this](const std::string& account) { return sign_ins_ && sign_ins_->confirms(account); },
-                           cfg_.login_reaches_drivers},
+                           cfg_.login_reaches_drivers,
+                           [this](const std::string& account) {
+                               if (!claude_desk_) return false;
+                               claude_sign_in_stored(account);
+                               return true;
+                           }},
         cfg_.state_dir);
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)

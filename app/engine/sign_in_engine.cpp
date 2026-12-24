@@ -2,6 +2,7 @@
 // its page, the vault it may go to, and the move of a session to the account that was signed in.
 #include "app/engine/engine.h"
 
+#include "app/engine/claude_renewer.h"
 #include "app/engine/secret_service.h"
 #include "app/engine/sign_in_runner.h"
 #include "app/signin/signin_gate.h"
@@ -120,8 +121,12 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         if (!said.ok || !jl::parse_json(said.result_json, value, bad) || value.as_string() == nullptr) return std::string();
         return *value.as_string();
     };
-    env.keep_claude = [this](const std::string& account, const signin::SecretValue& record, std::string* why) {
-        return secrets_ && secrets_->keep_claude_login(account, record, why);
+    env.keep_claude = [this](const std::string& account) -> SignInRunner::Env::Keep {
+        VaultClaudeSignInStore::Where where{cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_, account,
+                                            claude_sign_in_seats(claude_account_roster(account).holders)};
+        return [where = std::move(where)](const signin::SecretValue& record, std::string* why) {
+            return store_claude_sign_in(where, vault::SecretBytes(record.view()), renewal_pause, *why);
+        };
     };
     env.now_ms = [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; };
     env.run = cfg_.sign_in_run_override;

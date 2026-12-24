@@ -2,6 +2,7 @@
 
 #include "app/signin/vendor_login.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <utility>
@@ -173,6 +174,33 @@ signin::SignInHub::Runner SignInRunner::hooks() {
     return r;
 }
 
+namespace {
+
+struct ClaudeLoginTaker {
+    std::string account;
+    std::string email;
+    SignInRunner::Env::Keep keep;
+};
+
+// Whoever signed in, the login is kept: under the account that was asked for when it is that one's, under the account
+// whose email it is otherwise (nexus-claude-auth file_login). An identity no account here has cannot be kept where it
+// would be read. `takers`: the asked account first.
+void keep_claude_login(const std::vector<ClaudeLoginTaker>& takers, LoginEnd& end) {
+    const auto taker = std::find_if(takers.begin(), takers.end(),
+                                    [&](const ClaudeLoginTaker& t) { return signin::same_address(t.email, end.email); });
+    std::string why;
+    if (taker == takers.end()) {
+        end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, "it exited " + std::to_string(signin::login_status::kOtherEmail)};
+    } else if (!taker->keep || !taker->keep(end.value, &why)) {
+        end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, "its login could not be kept: " + why};
+    } else {
+        end.account = taker->account;
+        end.value = {};
+    }
+}
+
+}  // namespace
+
 void SignInRunner::start(std::uint64_t id, const std::string& name, bool device) {
     if (const auto it = runs_.find(name); it != runs_.end()) {
         it->second.inbox->stop();
@@ -248,6 +276,15 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
         return st.is_ok();
     };
 
+    std::vector<ClaudeLoginTaker> takers;
+    if (job.how == LoginJob::How::ClaudeVerified && env_.keep_claude) {
+        takers.push_back({a->name, a->email, env_.keep_claude(a->name)});
+        for (const HubAccount& other : env_.accounts()) {
+            if (other.provider != "claude" || other.email.empty() || other.name == a->name) continue;
+            takers.push_back({other.name, other.email, env_.keep_claude(other.name)});
+        }
+    }
+
     AsyncJobSpec spec;
     spec.ai_name = kSeat;
     spec.conn = env_.conn;
@@ -255,7 +292,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     spec.started_at_ms = env_.now_ms ? env_.now_ms() : 0;
     spec.on_cancel = [inbox = run.inbox] { inbox->stop(); };
     spec.on_reply = [](std::string) {};
-    spec.work = [job = std::move(job), heard, go = env_.run, root = env_.harness_root](const std::atomic<bool>&) {
+    spec.work = [job = std::move(job), heard, takers = std::move(takers), go = env_.run, root = env_.harness_root](const std::atomic<bool>&) {
 #if !defined(_WIN32)
         // The harness's own directory, when no driver of its has started here yet.
         (void)::mkdir(root.c_str(), 0700);
@@ -264,6 +301,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
         LoginEnd end;
         try {
             end = go(job);
+            if (end.kind == LoginEnd::Kind::ClaudeLogin) keep_claude_login(takers, end);
         } catch (...) {     // out of memory, most likely: an end all the same, or the account would wait for it for ever
             end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, "it could not be run"};
         }
@@ -329,28 +367,9 @@ void SignInRunner::ended(const std::string& name, const Run& run, LoginEnd end) 
             hub_.sign_in_printed(name, end.value);
             return;
         case LoginEnd::Kind::ClaudeLogin:
-            break;
+            signed_in(name, end.account, run);      // kept by the run (keep_claude_login)
+            return;
     }
-    // Whoever signed in, the login is kept: under this account when it is this one's, under the account whose email it is
-    // otherwise (nexus-claude-auth file_login); an identity no account here has cannot be kept where it would be read.
-    std::string actual;
-    if (const auto asked = account(name); asked && signin::same_address(asked->email, end.email)) actual = name;
-    if (actual.empty() && env_.accounts) {
-        for (const HubAccount& a : env_.accounts()) {
-            if (a.provider == "claude" && signin::same_address(a.email, end.email)) actual = a.name;
-        }
-    }
-    if (actual.empty()) {
-        log(log_name(run.id, name) + "the browser signed in as an identity no account here has: not kept");
-        hub_.sign_in_exited(name, run.id, "it exited " + std::to_string(signin::login_status::kOtherEmail));
-        return;
-    }
-    std::string why;
-    if (!env_.keep_claude || !env_.keep_claude(actual, end.value, &why)) {
-        hub_.sign_in_exited(name, run.id, "its login could not be kept: " + why);
-        return;
-    }
-    signed_in(name, actual, run);
 }
 
 void SignInRunner::signed_in(const std::string& asked, const std::string& actual, const Run& run) {

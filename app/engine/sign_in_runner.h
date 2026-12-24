@@ -67,8 +67,11 @@ public:
         // would be one file (v2 has one home for an AI's provider, where v1 had one for each account).
         std::function<std::optional<Target>(const signin::HubAccount& account)> target;
         std::function<std::string(const std::string& part, const std::string& provider, const std::string& account)> words;
-        // Puts a verified Claude login (v1's verified-claude.json) in the vault. False, with why, when it could not.
-        std::function<bool(const std::string& account, const signin::SecretValue& record, std::string* why)> keep_claude;
+        // What puts a verified Claude login (v1's verified-claude.json) in the vault for `account`. Asked on the loop; what
+        // it answers is called on the run's own thread, as it waits for a renewal of the account to end. False, with
+        // why, when the login could not be kept.
+        using Keep = std::function<bool(const signin::SecretValue& record, std::string* why)>;
+        std::function<Keep(const std::string& account)> keep_claude;
         std::function<std::uint64_t()> now_ms;
         // A test's run in place of the real one.
         std::function<signin::LoginEnd(const signin::LoginJob& job)> run;
