@@ -270,6 +270,29 @@ void events_and_actions() {
     const auto before = rig.host.event_calls();
     check(rig.key('t', kCommand) && rig.host.event_calls() == before, "a key an element takes is not the game's");
 
+    // An element that lets a key pass may have said something first (a menu a window key closed): that is carried out
+    // before the key is asked about.
+    rig.painter->takes = false;
+    rig.painter->says = {R"({"kind":"pick","id":"2"})"};
+    check(rig.key('t', kCommand) && rig.shell.tab_strip().active_tab_id() == 1 && rig.painter->says.empty(),
+          "what an element said of a key it let pass comes before the key's own action");
+    check(rig.shell.select_tab(1, 0.0).is_ok() && rig.shell.set_tab_sessions(1, {10, 11}).is_ok(), "two sessions");
+
+    // The painted session menu is the window's own: it keeps its input, and the prompt under it is still.
+    auto done = engine::run_window_actions({rig.shell, 0.0, nullptr, nullptr}, R"([{"do":"menu_shown"}])");
+    check(done.done == 1 && rig.shell.active_tab_menu() == window::TabMenuKind::SessionMenu && rig.shell.is_prompt_suppressed(),
+          "the menu shows");
+    rig.painter->takes = true;
+    check(rig.press() && rig.shell.menus_painted(), "and the window still has the input");
+    check(has(engine::window_state_json({rig.shell, nullptr, 1, 1}),
+              R"("menu":{"open":"session","sessions":[{"id":"10","name":"","look":"grey","shown":true},{"id":"11")"),
+          "the state has the menu's rows: " + engine::window_state_json({rig.shell, nullptr, 1, 1}));
+    done = engine::run_window_actions({rig.shell, 0.0, nullptr, nullptr},
+                                      R"([{"do":"menu_hidden"},{"do":"select_session","id":"11"},{"do":"select_session","id":"12"}])");
+    check(done.done == 2 && done.refused.size() == 1 && rig.shell.active_tab_menu() == window::TabMenuKind::None &&
+              rig.shell.tab_strip().active_tab()->session_id == 11,
+          "a session of the tab's is shown, and no other");
+
     // A hand-drawn menu has every input.
     check(rig.shell.open_tab_menu(1, window::TabMenuKind::AccountMenu).is_ok(), "a hand-drawn menu opens");
     const int inputs = rig.painter->inputs;
