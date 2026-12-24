@@ -71,7 +71,7 @@ struct GateOptions {
 struct GateReport {
     std::uint64_t wakes = 0;          // wakes and timers moved into the live bus
     std::uint64_t sessions = 0;       // driver session records given what v1 owed
-    std::uint64_t open_turns = 0;     // v1 open turns handed to v2's restart recovery
+    std::uint64_t open_turns = 0;     // v1 open turns cut, their RETURNED owed
     std::uint64_t shown_prompts = 0;  // queued with their entry already written (continuation, waiting)
     std::uint64_t person_prompts = 0; // the person's queued prompts
     std::uint64_t held_messages = 0;  // held mail put into the bus

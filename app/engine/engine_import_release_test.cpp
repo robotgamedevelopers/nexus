@@ -4,7 +4,7 @@
 // - a made-up v1 (app/migration/tests/importer_v1_fixture.h make_v1_for_gate) imports, and is released at a time
 //   given as an argument; the engine then opens the state directory (the clock is an argument: ManualClock)
 // - the mail v1 held for alder is in the bus, not said to be delivered; both wakes are in the live bus
-// - birch's open v1 turn is cut by the engine's restart recovery (RETURNED owed) and its owed prompts are queued
+// - birch's open v1 turn is cut by the release, as v2's restart cuts one (RETURNED owed) and its owed prompts are queued
 // - with alder's driver started (a made-up driver program that answers each turn), the person's queued prompt opens its
 //   turn with its one entry; then the bus gives the held mail, which is Delivered and has exactly one entry
 // - nothing in v2 starts a driver for owed work yet, after a release as after a restart (gate 3's rows): the test does
@@ -87,8 +87,10 @@ int main() {
     }
 
     {
-        // v2's first open writes no session's record again: of a store of a real size each such write is a compaction of the
-        // whole of it, and core waits two seconds for the server's hello.
+        // v2's first open writes no session's record again for what the import left out: of a store of a real size each such
+        // write is a compaction of the whole of it, and core waits two seconds for the server's hello. (This v1 names no
+        // program for its drivers. With one, the engine gives each AI's sessions their launch settings at its first open,
+        // engine.cpp provision_primary_drivers: they depend on where v2 runs, and are its own to write.)
         const auto records = [&] {
             const auto os = nexus::app::store::make_os_fs();
             std::unique_ptr<nexus::app::store::Store> store;
@@ -153,7 +155,7 @@ done
 
         const auto* birch = eng.drivers().session("2");
         check(birch != nullptr && birch->open_turn == 0 && birch->return_owed >= 1,
-              "birch's open v1 turn is cut by the restart recovery, RETURNED owed");
+              "birch's open v1 turn is cut, RETURNED owed");
         check(birch != nullptr && birch->queue.size() == 4, "birch's owed prompts are queued");
 
         const auto* alder = eng.drivers().session("1");

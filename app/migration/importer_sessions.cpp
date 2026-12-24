@@ -4,8 +4,8 @@
 // predecessor (importer.h, importer_v1_state.h).
 //
 // What maps to what (v1.0.80 src/store/store.h; v2 app/drivers/sessions.h, app/bus/types.h):
-//   a session's id          kept: v1's ids are the bus's ids, and the bus's next id is v1's next. v2 mints its own
-//                           server id at its first open (engine.cpp resolve_server_guid); v1's sessions stay reachable
+//   a session's id          kept: v1's ids are the bus's ids, and the bus's next id is v1's next. v2's own
+//                           server id is drawn here, as the engine would at its first open (server_guid.h); v1's sessions stay reachable
 //                           as <v1 server id>.<id> through the predecessor, below v1's next id.
 //   info                    the AI, the harness, the account, the model and the effort; the instance (v1's empty is
 //                           the default, "local"); /name as the bus slug; closed or archived as archived. The AI's
@@ -144,7 +144,7 @@ public:
 
     Status write(V1Source&, ImportSink& v2) override {
         // Checksum: SHA-256 over "<kind>\n<key>\n<length>\n<bytes>" for each record written, in the order written
-        // (the driver session records by id, what v1 still owes by id, then bus.meta). Count: the sessions.
+        // (the driver session records by id, what v1 still owes by id, then bus.meta), as they are without v2's server id (importer.h KindTally). Count: the sessions.
         std::string summed;
         tally_ = KindTally{};
         notices_ = read_notices_;
@@ -161,9 +161,9 @@ public:
                                "id was minted for this import: " + v1_id);
         }
         bs_.predecessors.assign(1, bus::PredecessorServer{v1_id, bs_.next_session_id});
-        // The checksum is over what comes of v1 alone, so that two imports of one v1 agree: without the id v2's server is
-        // given here. With it the engine finds nothing to write again at its first open: it mints one, and stamps every
-        // session's record with it, a commit each (engine.cpp resolve_server_guid, DriverSessionManager::recover_from_store).
+        // The id v2's server is to have, which the engine would else mint at its first open and stamp every session's record
+        // with, a commit each (engine.cpp resolve_server_guid, DriverSessionManager::recover_from_store). The checksum is
+        // over what comes of v1 alone, so that two imports of one v1 agree (importer.h KindTally).
         const std::string meta = bus::encode_meta(bs_);
         std::string guid;
         if (const auto minted = engine::generate_server_guid(guid); !minted.ok()) {
@@ -171,20 +171,23 @@ public:
         }
         bs_.server_guid = guid;
         const std::string stamped_meta = bus::encode_meta(bs_);
-        const auto stamped = [&](const store::Bytes& bytes) {
-            // The one place of that key: a quote in any text of the record is escaped.
-            const std::string named = std::string("\"global_id\":\"") + kNoServer;
-            store::Bytes out = bytes;
-            const auto at = std::search(out.begin(), out.end(), named.begin(), named.end());
-            if (at != out.end()) std::copy(guid.begin(), guid.end(), at + static_cast<std::ptrdiff_t>(named.size() - guid.size()));
-            return out;
+        // The one place of that key in a record: a quote in any text of it is escaped.
+        const std::string named = std::string("\"global_id\":\"") + kNoServer;
+        const auto stamp = [&](store::Bytes& bytes) {
+            const auto at = std::search(bytes.begin(), bytes.end(), named.begin(), named.end());
+            if (at == bytes.end()) return false;
+            std::copy(guid.begin(), guid.end(), at + static_cast<std::ptrdiff_t>(named.size() - guid.size()));
+            return true;
         };
 
         std::unique_ptr<store::Store> st;
         if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
         const auto committed = st->transact([&](store::Transaction& tx) {
             for (auto& [key, bytes] : records_) {
-                if (auto s = tx.put(std::string(drivers::DriverSessionManager::kSessionKind), key, stamped(bytes),
+                store::Bytes named_ours = bytes;
+                // v2 sets aside a session whose record names another server than its registry.
+                if (!stamp(named_ours)) return store::Status::failed("session " + key + "'s record has no place for the server's id");
+                if (auto s = tx.put(std::string(drivers::DriverSessionManager::kSessionKind), key, named_ours,
                                     store::SchemaVersion{1, 1, 1});
                     !s.is_ok()) {
                     return s;
