@@ -565,12 +565,12 @@ void test_transport_caller_context_child_refusals_and_spoof_resistance() {
         R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"set","name":"FOO"}}})");
     CHECK(sec_set_child.find("child subagents cannot open interactive vault secret prompt") != std::string::npos);
 
-    // Even an ADMIN AI's child subagent (rowan_child) is refused nexus_secrets exec, mutating nexus_github,
+    // Even an ADMIN AI's child subagent (rowan_child) is refused nexus_secrets grant, mutating nexus_github,
     // direct engine ops, and nexus_game_call!
-    const std::string admin_child_exec = eng.seat_endpoints()->send_virtual_request(
+    const std::string admin_child_grant = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/true,
-        R"({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","only":["TOK"],"command":["/bin/true"]}}})");
-    CHECK(admin_child_exec.find("non-child admin AIs") != std::string::npos);
+        R"({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"grant","seat":"emma","names":["TOK"]}}})");
+    CHECK(admin_child_grant.find("requires non-child admin AI") != std::string::npos);
 
     const std::string admin_child_gh = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/true,
@@ -972,7 +972,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
         const std::string fa_exec = eng2.seat_endpoints()->send_virtual_request(
             "82", /*is_child=*/false,
             R"({"jsonrpc":"2.0","id":82,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","only":["TOK"],"command":["/bin/true"]}}})");
-        CHECK(fa_exec.find("non-child admin") != std::string::npos);
+        CHECK(fa_exec.find("v2-secrets-exec-scope") != std::string::npos);
 
         eng2.close();
     }

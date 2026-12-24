@@ -1,6 +1,6 @@
 // Engine JSON-RPC binds is_child from the accepted connection or the driver
-// credential. The request body cannot set it. An admin child is refused
-// nexus_secrets exec and nexus_fleet secrets; a non-child admin still reaches the runner.
+// credential. The request body cannot set it. An admin child is refused what only the admin itself may do
+// (nexus_secrets grant is the probe here), and is given nexus_secrets exec and nexus_fleet secrets as the admin is (v1).
 #include "app/engine/engine.h"
 #include "app/store/fs.h"
 #include "core/platform/platform.h"
@@ -25,12 +25,13 @@ std::string rpc(const std::string& tool, const std::string& arguments, const std
            "\",\"arguments\":" + arguments + "}}";
 }
 
-bool scope_refused(const std::string& reply) {
-    return reply.find("v2-secrets-exec-scope") != std::string::npos;
+// The refusal a call gets only when its connection or credential says it is a child's.
+bool child_refused(const std::string& reply) {
+    return reply.find("requires non-child admin AI") != std::string::npos;
 }
 
 bool reached_runner(const std::string& reply) {
-    if (scope_refused(reply)) return false;
+    if (child_refused(reply) || reply.find("v2-secrets-exec-scope") != std::string::npos) return false;
     return reply.find("SECRETS EXEC ERROR") != std::string::npos ||
            reply.find("NOVA BRIDGE ERROR") != std::string::npos;
 }
@@ -116,6 +117,7 @@ int main() {
     const std::string exec_args =
         R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","x"]})";
     const std::string fleet_args = R"({"action":"help","secrets":["API_KEY_DEMO"]})";
+    const std::string grant_args = R"({"action":"grant","seat":"ada","names":["API_KEY_DEMO"]})";
     const std::string fleet_plain = R"({"action":"help"})";
 
     const auto child = eng.open_async_connection(11, true);
@@ -123,10 +125,10 @@ int main() {
 
     const std::string child_exec = eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), child, {});
     const std::string child_fleet = eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_args), child, {});
-    CHECK(scope_refused(child_exec));
-    CHECK(scope_refused(child_fleet));
-    CHECK(child_exec.find("SECRETS EXEC ERROR") == std::string::npos);
-    CHECK(child_fleet.find("NOVA BRIDGE ERROR") == std::string::npos);
+    CHECK(reached_runner(child_exec));
+    CHECK(child_fleet.find("not in the store") != std::string::npos);
+    CHECK(child_refused(eng.handle_rpc_async("quinn", rpc("nexus_secrets", grant_args), child, {})));
+    CHECK(!child_refused(eng.handle_rpc_async("quinn", rpc("nexus_secrets", grant_args), plain, {})));
 
     // A fleet call that names no secrets is not the secrets.exec gate.
     const std::string child_plain = eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_plain), child, {});
@@ -134,8 +136,8 @@ int main() {
 
     // A false is_child in the JSON body does not clear the accepted connection.
     const std::string child_json =
-        eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args, ",\"is_child\":false"), child, {});
-    CHECK(scope_refused(child_json));
+        eng.handle_rpc_async("quinn", rpc("nexus_secrets", grant_args, ",\"is_child\":false"), child, {});
+    CHECK(child_refused(child_json));
 
     const std::string spoof_args =
         R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","x"],"is_child":false})";
@@ -151,8 +153,8 @@ int main() {
 
     // A true is_child in the JSON body does not mark the connection.
     const std::string admin_json =
-        eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args, ",\"is_child\":true"), plain, {});
-    CHECK(reached_runner(admin_json));
+        eng.handle_rpc_async("quinn", rpc("nexus_secrets", grant_args, ",\"is_child\":true"), plain, {});
+    CHECK(admin_json.find("\"result\"") != std::string::npos && !child_refused(admin_json));
 
     const std::string params_spoof =
         std::string(R"({"jsonrpc":"2.0","id":)") + std::to_string(next_id++) +
@@ -175,14 +177,16 @@ int main() {
 
     std::string child_cred;
     CHECK(eng.issue_seat_credential("quinn", "7", true, child_cred).ok());
-    CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args))));
-    CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_fleet", fleet_args))));
-    CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args, ",\"is_child\":false"))));
+    CHECK(child_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", grant_args))));
+    CHECK(child_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", grant_args, ",\"is_child\":false"))));
+    CHECK(reached_runner(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args))));
+    CHECK(eng.handle_driver_rpc(child_cred, rpc("nexus_fleet", fleet_args)).find("not in the store") != std::string::npos);
 
     // A parent credential for the same seat and session does not erase the child credential.
     std::string admin_cred;
     CHECK(eng.issue_seat_credential("quinn", "7", false, admin_cred).ok());
-    CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args))));
+    CHECK(child_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", grant_args))));
+    CHECK(!child_refused(eng.handle_driver_rpc(admin_cred, rpc("nexus_secrets", grant_args))));
     CHECK(reached_runner(eng.handle_driver_rpc(admin_cred, rpc("nexus_secrets", exec_args))));
     CHECK(eng.handle_driver_rpc(admin_cred, rpc("nexus_fleet", fleet_args)).find("not in the store") !=
           std::string::npos);
@@ -205,8 +209,10 @@ int main() {
         eng.seat_endpoints()->send_virtual_request("9", true, rpc("nexus_secrets", exec_args));
     const std::string seat_child_fleet =
         eng.seat_endpoints()->send_virtual_request("9", true, rpc("nexus_fleet", fleet_args));
-    CHECK(scope_refused(seat_child_exec));
-    CHECK(scope_refused(seat_child_fleet));
+    CHECK(reached_runner(seat_child_exec));
+    CHECK(seat_child_fleet.find("not in the store") != std::string::npos);
+    CHECK(child_refused(eng.seat_endpoints()->send_virtual_request("9", true, rpc("nexus_secrets", grant_args))));
+    CHECK(!child_refused(eng.seat_endpoints()->send_virtual_request("9", false, rpc("nexus_secrets", grant_args))));
     const std::string seat_parent_exec =
         eng.seat_endpoints()->send_virtual_request("9", false, rpc("nexus_secrets", exec_args));
     CHECK(reached_runner(seat_parent_exec));
@@ -234,7 +240,7 @@ int main() {
     CHECK(eng.async_connection_session(base + 1) == Bound("quinn", "9"));
 
     engine::AsyncConnectionTag missing{engine::SeatEndpointManager::kSeatConnIdBase, 1};
-    CHECK(scope_refused(eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), missing, {})));
+    CHECK(child_refused(eng.handle_rpc_async("quinn", rpc("nexus_secrets", grant_args), missing, {})));
 
     check_failed_store_answers_no_seat();
     return check::finish("engine_child_transport");
