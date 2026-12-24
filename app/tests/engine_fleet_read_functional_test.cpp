@@ -8,6 +8,7 @@
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -75,8 +76,11 @@ void run_suite() {
         ~Cleanup() { (void)cp::remove_tree(p.string()); }
     } cleanup{base};
     const fs::path state = base / "state";
-    CHECK(cp::durable_make_directory(state.string()).ok() || fs::create_directories(state));
-    CHECK(::chmod(state.c_str(), 0700) == 0);
+    (void)cp::remove_tree(base.string());
+    for (const fs::path& dir : {base, state}) {
+        CHECK(cp::durable_make_directory(dir.string()).ok());
+        CHECK(::chmod(dir.c_str(), 0700) == 0);
+    }
     const fs::path conf = state / "nexus-config";
     write_file(conf / "accounts.json",
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
@@ -98,7 +102,10 @@ void run_suite() {
     cfg.walled_process_backend_override = backend;
     cfg.seat_wall_builder_override = &wall;
     engine::UnifiedServerEngine eng(cfg);
-    CHECK(eng.open().ok());
+    const cp::Status opened = eng.open();
+    if (!opened.ok()) std::fprintf(stderr, "engine open failed: %s\n", opened.what.c_str());
+    CHECK(opened.ok());
+    if (!opened.ok()) return;
     CHECK(!fs::exists(state / "broker" / "runs" / "bo-left00"));  // swept at the start
 
     std::vector<std::string> replies;
