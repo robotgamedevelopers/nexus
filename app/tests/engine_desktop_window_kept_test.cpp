@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -18,8 +19,10 @@ namespace {
 using namespace nexus::app;
 using namespace nexus::app::test;
 namespace ci = nexus::core::interface;
+namespace fs = std::filesystem;
 
-constexpr std::uint32_t kCommand = ci::mod::meta;
+constexpr std::uint32_t kCommand = ci::mod::super;
+constexpr std::uint32_t kCommand = ci::mod::alt;
 constexpr std::uint32_t kEnter = 13;
 
 // Keeps the view the game made, draws the hand-drawn picture and takes no input.
