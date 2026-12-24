@@ -57,8 +57,8 @@ bool identity_equal(const PqIdentity& a, const PqIdentity& b) {
 void make_unwrapped_vault(const std::string& root, PqIdentity& a, PqIdentity& b) {
     VaultStore v(root);
     CHECK_OK(v.load());
-    CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner::glenn, a, true, false));
-    CHECK_OK(v.create_seat_identity("bravo", "bravo", Owner::glenn, b, false, false));
+    CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner("quill"), a, true, false));
+    CHECK_OK(v.create_seat_identity("bravo", "bravo", Owner("quill"), b, false, false));
     CHECK_OK(v.accept_secret("bravo", "API_TOKEN", SecretBytes("wrap-test-secret-value-0001"), b));
 }
 
@@ -79,7 +79,7 @@ void test_fresh_vault_writes_only_wrapped_keys() {
         CHECK(m.state == WrapMarker::State::active);
         CHECK(store->items.count(m.id) == 1);
         CHECK(m.check == wrap_key_check(store->items.at(m.id)));
-        CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner::glenn, made, true, false));
+        CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner("quill"), made, true, false));
         const std::string file = read_bytes(dir / "vault" / "keys" / "alpha.nxkey");
         CHECK(is_wrapped_file(dir / "vault" / "keys" / "alpha.nxkey"));
         // Nothing of the plaintext key file is on disk: not its header, not its recipient.
@@ -159,7 +159,7 @@ void test_missing_wrapping_key_is_refused_never_regenerated() {
     CHECK(read_bytes(dir / "vault" / "keys" / "alpha.nxkey") == key_before);
     // Nor does a later seat key go to disk in plaintext through the refused store.
     PqIdentity c;
-    CHECK_REFUSED(v.create_seat_identity("charlie", "charlie", Owner::glenn, c), ErrorCode::missing_key);
+    CHECK_REFUSED(v.create_seat_identity("charlie", "charlie", Owner("quill"), c), ErrorCode::missing_key);
     CHECK(!fs_std::exists(dir / "vault" / "keys" / "charlie.nxkey"));
 
     // Put back, the same vault opens with the same identities.
@@ -274,7 +274,7 @@ void test_unwrapped_open_of_wrapped_vault_refuses() {
     CHECK_REFUSED(s, ErrorCode::missing_key);
     CHECK(contains(s.message, "wrapped"));
     PqIdentity c;
-    CHECK_REFUSED(bare.create_seat_identity("charlie", "charlie", Owner::glenn, c), ErrorCode::missing_key);
+    CHECK_REFUSED(bare.create_seat_identity("charlie", "charlie", Owner("quill"), c), ErrorCode::missing_key);
     CHECK(!fs_std::exists(dir / "vault" / "keys" / "charlie.nxkey"));
     // A plaintext key file put into a wrapped vault behind the server's back is refused while the vault is open.
     VaultStore open(root, store);
@@ -283,7 +283,7 @@ void test_unwrapped_open_of_wrapped_vault_refuses() {
         VaultStore plain_writer((dir / "other").string());
         CHECK_OK(plain_writer.load());
         PqIdentity d;
-        CHECK_OK(plain_writer.create_seat_identity("alpha", "alpha", Owner::glenn, d, true, false));
+        CHECK_OK(plain_writer.create_seat_identity("alpha", "alpha", Owner("quill"), d, true, false));
         fs_std::copy_file(dir / "other" / "keys" / "alpha.nxkey", dir / "vault" / "keys" / "alpha.nxkey",
                           fs_std::copy_options::overwrite_existing);
     }
@@ -298,8 +298,8 @@ void test_wrapped_key_is_bound_to_its_seat() {
     VaultStore v(root, store);
     CHECK_OK(v.load());
     PqIdentity a, b;
-    CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner::glenn, a, true, false));
-    CHECK_OK(v.create_seat_identity("bravo", "bravo", Owner::glenn, b, false, false));
+    CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner("quill"), a, true, false));
+    CHECK_OK(v.create_seat_identity("bravo", "bravo", Owner("quill"), b, false, false));
     fs_std::copy_file(dir / "vault" / "keys" / "alpha.nxkey", dir / "vault" / "keys" / "bravo.nxkey",
                       fs_std::copy_options::overwrite_existing);
     PqIdentity got;
@@ -386,7 +386,7 @@ void test_rekey_writes_wrapped_key() {
     VaultStore v(root, store);
     CHECK_OK(v.load());
     PqIdentity a;
-    CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner::glenn, a, true, false));
+    CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner("quill"), a, true, false));
     CHECK_OK(v.accept_secret("alpha", "API_TOKEN", SecretBytes("wrap-test-secret-value-0002"), a));
     PqIdentity fresh;
     CHECK_OK(generate_pq_identity(fresh));
@@ -490,7 +490,7 @@ void test_file_store() {
     VaultStore v((dir / "state" / "vault").string(), file_store);
     CHECK_OK(v.load());
     PqIdentity a, back;
-    CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner::glenn, a, true, false));
+    CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner("quill"), a, true, false));
     VaultStore again((dir / "state" / "vault").string(), file_store);
     CHECK_OK(again.load());
     CHECK_OK(again.load_local_identity("alpha", back));
@@ -592,6 +592,35 @@ void test_server_store_follows_env() {
 }
 #endif
 
+// The vault takes its wrapping-key store and the configured mas_owner together, as the server gives them: that
+// owner's seat gets its _MAS key and another owner's does not, and a wrapped vault holding a _MAS key is refused by
+// a store told of no mas_owner.
+void test_wrapped_vault_keeps_the_mas_owner_rule() {
+    const fs_std::path dir = fresh_dir("mas-owner");
+    const std::string root = (dir / "vault").string();
+    auto store = std::make_shared<MemoryWrapKeyStore>();
+    {
+        VaultStore v(root, store, "quill");
+        CHECK_OK(v.load());
+        CHECK(v.wraps_seat_keys());
+        CHECK(v.holds_mas(Owner("quill")) && !v.holds_mas(Owner("harbor")));
+        PqIdentity a, b;
+        CHECK_OK(v.create_seat_identity("alpha", "alpha", Owner("quill"), a, true, false));
+        CHECK_OK(v.create_seat_identity("bravo", "bravo", Owner("harbor"), b, false, false));
+        CHECK_OK(v.mint_identity_keys("alpha", a));
+        CHECK_OK(v.mint_identity_keys("bravo", b));
+        SshKeySelection sa, sb;
+        CHECK_OK(v.select_ssh_keys("alpha", sa));
+        CHECK_OK(v.select_ssh_keys("bravo", sb));
+        CHECK(sa.key_names == (std::vector<std::string>{"ID_ALPHA", "ID_ALPHA_MAS"}));
+        CHECK(sb.key_names == (std::vector<std::string>{"ID_BRAVO"}));
+    }
+    VaultStore again(root, store, "quill");
+    CHECK_OK(again.load());
+    VaultStore nobody(root, store);
+    CHECK_REFUSED(nobody.load(), ErrorCode::owner_scope_denied);
+}
+
 } // namespace
 
 int main() {
@@ -608,6 +637,7 @@ int main() {
     test_file_store();
     test_resolve_wrap_location();
     test_unreadable_seat_key_marks_only_that_seat();
+    test_wrapped_vault_keeps_the_mas_owner_rule();
 #if !defined(_WIN32)
     test_server_store_follows_env();
 #endif

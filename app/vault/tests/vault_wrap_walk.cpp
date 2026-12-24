@@ -159,8 +159,8 @@ int main(int argc, char** argv) {
     {
         VaultStore bare(w.root.string());
         PqIdentity a, b;
-        if (!bare.load().ok() || !bare.create_seat_identity("s1", "s1", Owner::glenn, a, true, false).ok() ||
-            !bare.create_seat_identity("s2", "s2", Owner::glenn, b, false, false).ok()) {
+        if (!bare.load().ok() || !bare.create_seat_identity("s1", "s1", Owner("quill"), a, true, false).ok() ||
+            !bare.create_seat_identity("s2", "s2", Owner("quill"), b, false, false).ok()) {
             std::fprintf(stderr, "walk: setup failed\n");
             return 1;
         }
@@ -254,7 +254,7 @@ int main(int argc, char** argv) {
         } else if (w.phase == "open" && !s3_made && pick <= 6) {
             w.context = "create";
             PqIdentity c;
-            const Status cs = open->create_seat_identity("s3", "s3", Owner::glenn, c, false, false);
+            const Status cs = open->create_seat_identity("s3", "s3", Owner("quill"), c, false, false);
             if (!cs.ok()) {
                 std::fprintf(stderr, "walk: create failed: %s\n", cs.format().c_str());
                 ++failures;
