@@ -83,10 +83,10 @@ public:
     // Whether the window holds a press (not one that began on the hand-drawn page).
     virtual bool holds_press() const = 0;
 
-    // The window takes no input for now (it lost the focus, Escape during a drag, something hand-drawn covers it): a
-    // press it held is cancelled (a drag goes back), one the page held is forgotten, its hover leaves, and nothing
-    // keeps the keyboard when `blur`. What the elements say meanwhile comes with the next paint's or input's events.
-    virtual void cancel(double time_s, bool blur) = 0;
+    // The window takes no input for now (it lost the focus, Escape during a drag, something hand-drawn opened over it):
+    // a press it held is cancelled (a drag goes back) and its hover leaves. `covered`: what opened over it takes the
+    // release of a press the page held too, so that one is forgotten as well. `blur`: nothing keeps the keyboard. What the elements say meanwhile comes with the next paint's or input's events.
+    virtual void cancel(double time_s, bool covered, bool blur) = 0;
 
     // Forgets the tree and every element, with all they hold: the window is locked, and the game has no lock screen.
     virtual void forget() = 0;
