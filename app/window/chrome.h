@@ -100,6 +100,12 @@ struct TabState {
     std::string brief;
 };
 
+// Where the person put a tab: the tab, as app/engine/tab_layout.h names it, and its group of the settings' tab_groups.
+struct TabPlace {
+    std::string key, group;
+    bool operator==(const TabPlace& o) const noexcept { return key == o.key && group == o.group; }
+};
+
 struct TabRect {
     std::uint64_t tab_id = 0;
     TabGroup group = TabGroup::Ai;

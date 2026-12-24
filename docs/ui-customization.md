@@ -59,7 +59,7 @@ there. Long data (a transcript's text, an image's bytes) is not in it: the eleme
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`, `select`), `open_session_menu`, `reload_dashboard`, `open_link` (`url`, a web address, in the
+`to`, `strip`, `select`), `arrange_tabs` (`tabs`, every tab as `[id, group]` in order), `open_session_menu`, `reload_dashboard`, `open_link` (`url`, a web address, in the
 system's browser), `zoom` (`steps`, the text scale). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
@@ -99,6 +99,14 @@ window's keys that go through it are the tab keys, hide mode, the session menu's
 still decides the rest. A piece that adds an action to `app/engine/window_actions.cpp` adds its name to `_CARRIED_OUT`
 there, and its keys follow the rules from then on. `nexus_ui set` takes `tab_navigation` and
 `tab_navigation_wrap`; it still refuses `repeating_keys` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+
+## Tabs moved between groups
+
+`tab_groups` says which kinds of tab each group holds and, in `accepts_from`, from which other groups it takes one:
+`{"id": "ais", "types": ["ai"], "accepts_from": ["terminals"]}` lets a terminal's tab be dragged, or moved with the
+`tab_reorder` keys, in among the AIs. Shipped, no group takes any. Where the person left the tabs is kept across launches in
+the window's home (`tab-layout.json`), but for a terminal's; a group that no longer accepts a tab gives it back to its own.
+`scripts/views/window_layout.star` has the rules.
 
 ## What happens on an edit
 
@@ -158,13 +166,12 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - the overlay's faded `bg0` (`overlay_opacity`);
 - the prompt's selection colour (`textSelection` keeps the palette's);
 - the selected pill's HDR lift (only SDR);
-- the camera housing's place, which the Mac window does not measure yet, and the name of the account for the control
-  under the selected tab (`centered_account_menu` false), which the state does not carry yet: the header draws both;
+- the camera housing's place, which the Mac window does not measure yet: the header draws it;
 - of a dashboard's page: its fields have no clipboard (core owns the window), as on v1's Mac, where Command stays with the
   window; staying as it was drawn while the window says it is disconnected;
   the link's own line under a page that failed; suspending it behind a hidden overlay when
-  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches;
-- moving a tab into another group (`tab_groups` `accepts_from`), and tabs of a fork's own types (v1's
+  `ui_flags.dashboard_background_updates` is off;
+- tabs of a fork's own types (v1's
   `src/native_tabs.*`);
 - a closed terminal kept for a while and brought back (v1's `src/terminal_undo.h`), and a terminal's title through an ssh
   session: with the terminals (row 4.19);
