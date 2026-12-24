@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Runs the referee (app/tests/window_referee.cpp) over every scene, several at once, and prints its table in the order of
+# scenes.txt.
+#
+#   referee.sh <app_window_referee> <repository> <v1's pictures, with states/> <out> [<scene> ...]
+set -uo pipefail
+referee=$1 repo=$2 v1=$3 out=$4
+shift 4
+mkdir -p "$out/said"
+names=("$@")
+[ $# -gt 0 ] || mapfile -t names < <(sed -n 's/^\([a-z0-9-]*\) *|.*/\1/p' "$repo/tools/window-reference/scenes.txt")
+printf '%s\n' "${names[@]}" | xargs -P "$(nproc)" -I {} sh -c '"$0" "$1" "$2/states" "$2" "$3" "$4" > "$3/said/$4" 2>&1; echo "exit=$?" >> "$3/said/$4"' \
+    "$referee" "$repo" "$v1" "$out" {}
+for name in "${names[@]}"; do sed -e '/^exit=0$/d' -e '/pictures are v1/d' "$out/said/$name"; done
