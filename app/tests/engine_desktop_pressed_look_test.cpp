@@ -22,7 +22,7 @@ void enter(Desktop& desktop, const std::string& text) {
     input = {};
     input.kind = ci::InputKind::key_down;
     input.key_sym = 13;
-    desktop.window().route_input(input);
+    send_with_enter(desktop.window(), input);
 }
 
 void run(const char* repo_root) {
@@ -73,7 +73,7 @@ void run(const char* repo_root) {
     desktop.render_once();
     require(look() == sync::CursorLook::Grey, "and the AI is shown stopped, as it is");
     allowed = true;
-    require(!desktop.shell().draft_for_session(alpha.session_id).text.empty(), "the words refused are still in the prompt");
+    require(desktop.shell().draft_for_session(alpha.session_id).held_text == "Not for you.", "the words refused are held again");
     desktop.shell().draft_for_session(alpha.session_id) = window::DraftState{};
     desktop.pump();
 

@@ -144,7 +144,9 @@ void by_hand(engine::UnifiedServerEngine& server, Desktop& desktop, Ear& ear, co
     type(desktop, "Hello.");
     ear.hears("", "typing");
     press(desktop, kEnter);
-    ear.hears("send", "Enter on text");
+    ear.hears("", "Enter on text holds it");
+    press(desktop, kEnter);
+    ear.hears("send", "Enter again sends it");
     for (int round = 0; round < 8 && !shell.draft_for_session(alpha.session_id).text.empty(); ++round) desktop.pump(1);
     require(shell.draft_for_session(alpha.session_id).text.empty(), "the prompt was taken");
     desktop.pump(24);
