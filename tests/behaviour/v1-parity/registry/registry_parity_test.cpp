@@ -192,8 +192,9 @@ void check_tools_list(const JsonValue& want_tools, const fs::path& fixture) {
     HostProcessRunner runner;
     JsonValue differ;
     std::string differ_why;
+    bool there = false;
     const JsonValue* adds = nullptr;
-    if (parse_json(nexus::v1_parity::overrides_read(fixture / "overrides.json", nullptr), differ, differ_why)) {
+    if (parse_json(nexus::v1_parity::overrides_read(fixture / "overrides.json", &there), differ, differ_why)) {
         adds = differ.find("description_adds");
     }
     Workspace w = make_workspace(fixture, 0);
