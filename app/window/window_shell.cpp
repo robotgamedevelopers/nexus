@@ -1308,7 +1308,7 @@ bool WindowShell::tab_header_input_clear() const noexcept {
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
     const TabMenuKind menu = active_tab_menu();
     return lock_.draws_content() && (painter_cards_ || (!secret_on_active && !archive_question_open())) &&
-           ((menus_painted_ && menu == TabMenuKind::SessionMenu) ||
+           (picker() != nullptr || (menus_painted_ && menu == TabMenuKind::SessionMenu) ||
             (menu == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_)));
 }
 
