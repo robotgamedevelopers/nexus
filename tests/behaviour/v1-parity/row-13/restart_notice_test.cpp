@@ -22,6 +22,9 @@
 #include <string>
 #include <vector>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #ifndef ROW13_FIXTURE
 #define ROW13_FIXTURE "tests/fixtures/v1-parity/row-13/cases.json"
 #endif
@@ -110,7 +113,15 @@ struct FakeVendor {
             const JsonValue* params = doc.get("params");
             const JsonValue* parts = params ? params->get("prompt") : nullptr;
             const auto* arr = parts ? parts->as_array() : nullptr;
-            prompts.push_back(arr && !arr->empty() ? (*arr)[0].get_str("text").value_or("") : "");
+            // The prompt's text part: Grok's first prompt has the standing instructions before it, as a resource
+            // (row 1.16; v1 backends.py:2678-2689).
+            std::string said;
+            for (std::size_t i = 0; arr && i < arr->size(); ++i) {
+                if ((*arr)[i].get_str("type").value_or("") != "text") continue;
+                said = (*arr)[i].get_str("text").value_or("");
+                break;
+            }
+            prompts.push_back(said);
             if (!hold_turn) result(R"({"stopReason":"end_turn"})");
         } else if (method == "turn/start") {
             const JsonValue* params = doc.get("params");
@@ -178,7 +189,8 @@ struct Rig {
             r.fail("submit_prompt " + quoted(prompt) + " refused: " + s.message());
             return false;
         }
-        for (int i = 0; i < 8 && mgr->session(sid)->open_turn != 0; ++i) {
+        // A prompt may wait in the queue while the harness opens its session (row 2.3): poll until it has run.
+        for (int i = 0; i < 8 && (mgr->session(sid)->open_turn != 0 || !mgr->session(sid)->queue.empty()); ++i) {
             if (!poll().is_ok()) break;
         }
         if (mgr->session(sid)->open_turn != 0) {
@@ -284,7 +296,12 @@ Result run_scenario(const JsonValue& sc, const std::string& h, const JsonValue& 
     const auto prompts = strs(sc.get("prompts"));
 
     Rig rig;
-    rig.home = "/srv/row13-" + h;
+    // A real directory of the test's own (in its working directory): a Grok, Antigravity or Muse start writes its
+    // profiles or room in the account home (row 1.16, app/drivers/rooms.h), and a path that cannot be made fails it.
+    char cwd[4096];
+    SETUP(::getcwd(cwd, sizeof cwd) != nullptr, r.scenario + "[" + h + "]: could not read the working directory");
+    rig.home = std::string(cwd) + "/.row13-home-" + h;
+    (void)::mkdir(rig.home.c_str(), 0700);
     SETUP(rig.open().is_ok() && rig.create(harness_of(h)).is_ok(),
           r.scenario + "[" + h + "]: could not open the manager or create the session");
 

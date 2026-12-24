@@ -63,12 +63,15 @@ public:
         const OpenUrl* open_url = nullptr;         // what opens a link, null for none
         std::string version;                       // this nexus's own, as the window says it
         std::string home;                          // the window's own directory, empty for none
+        WindowTerminals* terminals = nullptr;      // null: no server
         const std::string* layer_json = nullptr;   // the settings layer, for a test; null: the one the sync holds
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
         double time_s = 0.0;                       // the window's clock, in real seconds
         std::optional<WindowCalendar> calendar;    // the person's date and time, none for a window that shows no clock
         std::optional<WindowNotch> notch;          // the camera housing over the window
+        WindowComfort comfort;                     // what the system says of moving pictures
+        std::optional<WindowLinkElsewhere> elsewhere;   // the link to a server on another machine
     };
 
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node
@@ -116,6 +119,7 @@ private:
     WindowKeyRules keys_;   // which keys the game is asked about
     WindowFactsReader facts_;
     WindowEditsWriter edits_;
+    double last_input_s_ = -100.0;         // when the person last typed or pressed (v1.0.80 src/view.h lastInput)
     float width_ = 0.0f, height_ = 0.0f;   // the last frame's size, logical px
 
     // What the last frame call was made with.
@@ -133,6 +137,7 @@ private:
     bool painted_locked_ = false;   // and it was the lock's
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
+    bool mac_mode_ = true;      // the game's: a PC keyboard's text fields edit as a Mac's (window_edit_keys.h)
     std::map<std::string, std::string> said_;   // what say() last said of each cause, until it is over
     KeptKey kept_key_;          // the key that pressed a button, until it is let go
     std::vector<std::uint8_t> frame_;

@@ -27,6 +27,9 @@ inline constexpr std::string_view kHeldJoin = "\n\n";
 // The most a message holds, the held text and the draft together (v1 src/view.h kPromptBytes).
 inline constexpr std::size_t kPromptBytes = 32u * 1024u;
 
+// The file a long paste goes as (v1 src/frame_host.cpp).
+inline constexpr std::string_view kPastedName = "pasted.txt";
+
 namespace composer {
 
 inline bool blank(std::string_view text) noexcept { return text.find_first_not_of(" \t\n\r\f\v") == text.npos; }
@@ -141,6 +144,18 @@ inline std::string take(DraftState& draft) {
     for (auto& message : draft.returned) message.bytes = 0;
     forget_sent(draft);
     return std::exchange(draft.held_text, {});
+}
+
+// The person takes away the newest image.
+inline void remove_newest_image(DraftState& draft) {
+    if (draft.quoted_images.empty()) return;
+    draft.quoted_images.pop_back();
+    std::uint64_t left = draft.quoted_images.size();
+    for (auto& message : draft.returned) {
+        message.images = std::min(message.images, left);
+        left -= message.images;
+    }
+    forget_sent(draft);
 }
 
 // The images a send takes with it.

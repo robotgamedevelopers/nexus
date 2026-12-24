@@ -28,12 +28,14 @@
 #include "pr/layout_value.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace nexus::app::window_prax {
@@ -63,7 +65,16 @@ struct Box {
     bool drawn = false;
     PrRect at{};
 };
-Box bar, goal;           // the state's lights, and the outline round the goal
+Box bar, goal, sent;     // the state's lights, the outline round the goal, and the first picture of a sent message
+
+// The adapter supplies only mouse events. Exercise both device types at the transcript element boundary.
+Element* transcript_element = nullptr;
+Frame* drawn_frame = nullptr;
+std::unique_ptr<Element> observed_transcript() {
+    auto element = make_transcript();
+    transcript_element = element.get();
+    return element;
+}
 
 class Probe final : public Element {
 public:
@@ -71,10 +82,11 @@ public:
     void commit() override {}
     void declare(Frame&, PrLayoutNode) override {}
     void laid_out(Frame& f) override {
+        drawn_frame = &f;
         drawn.clear();
         nodes = 0;
         walk(f, prLayoutTreeRoot(f.tree));
-        for (const auto& [name, out] : {std::pair{"scanner", &bar}, {"active-goal", &goal}}) {
+        for (const auto& [name, out] : {std::pair{"scanner", &bar}, {"active-goal", &goal}, {"sent_picture", &sent}}) {
             const auto node = f.find(name);
             *out = node == kPrLayoutNodeNone ? Box{} : Box{true, f.bounds(node)};
         }
@@ -121,7 +133,7 @@ MakeElement find_element_kind(std::string_view kind) {
     if (kind == "button") return make_button;
     if (kind == "text_field") return make_text_field;
     if (kind == "bubble") return make_bubble;
-    if (kind == "transcript") return make_transcript;
+    if (kind == "transcript") return observed_transcript;
     if (kind == "scanner") return make_scanner;
     if (kind == "probe") return make_probe;
     return nullptr;
@@ -141,6 +153,9 @@ struct Facts final : engine::WindowFacts {
         if (found == sessions.end()) return std::nullopt;
         return engine::TranscriptFacts{revision, open_turn, &found->second};
     }
+    window::SentPictures pictures;
+    const window::SentPicture* sent_picture(std::uint64_t id, std::string_view line) const override { return pictures.find(id, line); }
+    std::string_view sent_message(std::uint64_t id, const std::string& text) const override { return pictures.shown(id, text); }
 };
 
 struct Rig {
@@ -150,6 +165,7 @@ struct Rig {
     Facts facts;
     std::string session = "7", extra, layer = "{}";
     std::string cursor;    // the state's lights; none for no such section
+    std::string prompt;    // the state's prompt section; none for no such section
     std::string under;     // the nodes of what the person said that is no entry yet
     bool hide = true;
     double time = 1000.0;
@@ -157,6 +173,8 @@ struct Rig {
     std::string refused;   // why the last tree was
 
     Rig() {
+        transcript_element = nullptr;
+        drawn_frame = nullptr;
         std::string error;
         const auto loaded = game.load_game_tree(NEXUS_REPO_ROOT);
         check(loaded.ok, "the scripts load: " + loaded.error);
@@ -186,7 +204,7 @@ struct Rig {
                                   "\"link\":{\"ready\":true},\"modal\":{\"open\":\"\",\"covers\":false},\"tabs\":{\"tabs\":[],"
                                   "\"selected\":\"\"},\"session\":{\"id\":\"" + session + "\",\"hide\":" +
                                   (hide ? "true" : "false") + extra + "}" +
-                                  (cursor.empty() ? "" : ",\"cursor\":" + cursor) + "}";
+                                  (cursor.empty() ? "" : ",\"cursor\":" + cursor) + (prompt.empty() ? "" : ",\"prompt\":" + prompt) + "}";
         const auto frame = game.call("scripts/views/window.star", "frame", "[" + state + "," + layer + "]");
         const auto view = game.call("scripts/views/window_transcript.star", "view", "[" + state + "," + layer + ",[" + under + "]]");
         check(frame.ok && view.ok, "the game answers: " + frame.error + view.error);
@@ -441,6 +459,59 @@ void hide_mode_keeps_the_place_from(bool first) {
               std::to_string(need(before.text).at.top));
 }
 
+// Inside a long reply, whose pieces the other mode never laid out, and in a joined one's: the text at the view's top stays.
+void hide_mode_keeps_the_text_of_a_long_reply() {
+    Rig r;
+    for (int i = 0; i < 20; ++i) {
+        r.add(Kind::Ai, "answer " + std::to_string(i));
+        r.add(Kind::Bus, "emma\nnote " + std::to_string(i));
+    }
+    std::string text;
+    for (int i = 0; i < 60; ++i) {
+        text += (i != 0 ? "\n\n" : "") + std::string("part ") + std::to_string(i) + (i % 2 != 0 ? std::string(300, 'w') : "");
+    }
+    r.add(Kind::Ai, text);
+    r.look();
+    r.scroll(700, 3);   // only as far as this has the reply been laid out
+    const auto at_top = [&] {
+        const Drawn* best = nullptr;
+        for (const auto& d : drawn) {
+            if (d.text.rfind("part ", 0) == 0 && d.at.top <= 0 && (best == nullptr || d.at.top > best->at.top)) best = &d;
+        }
+        return best != nullptr ? *best : Drawn{};
+    };
+    const Drawn before = at_top();
+    check(!before.text.empty(), "inside the reply");
+    r.set_hide(false);
+    check(near(need(before.text).at.top, before.at.top, 1.5f), "the same line in the other mode: " +
+          std::to_string(before.at.top) + " then " + std::to_string(need(before.text).at.top));
+    r.set_hide(true);
+    check(near(need(before.text).at.top, before.at.top, 1.5f), "and back");
+}
+
+// A wheel's turn goes as far over replies never laid out, whose heights were guessed wrong, as over any.
+void a_glide_over_guesses_goes_all_the_way() {
+    Rig r;
+    for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
+    r.look();
+    const float from = need("answer 52").at.top;
+    core::interface::Input up;
+    up.kind = core::interface::InputKind::scroll;
+    up.x = 500;
+    up.y = 300;
+    up.dy = 3 * core::interface::kScrollLinePoints;
+    up.scroll_lines = true;
+    r.window.push(up);
+    float last = from;
+    for (int i = 0; i < 60; ++i) {
+        r.frames(1);
+        const float now = need("answer 52").at.top;
+        check(now > last - 0.5f, "and never back: " + std::to_string(last) + " then " + std::to_string(now));
+        last = now;
+    }
+    check(near(last - from, 120, 1.5f), "it goes its three lines: " + std::to_string(last - from));
+}
+
 void hide_mode_keeps_the_place() {
     hide_mode_keeps_the_place_from(false);
     hide_mode_keeps_the_place_from(true);   // the other mode was never laid out: its heights are guesses
@@ -558,6 +629,19 @@ void a_quoted_code_block_keeps_its_tabs() {
     if (!r.window.offer(press)) r.window.push(press);
     r.frames();
     check(edits.quoted == "all:\n\techo hi", "a double-click quotes it: " + edits.quoted);
+}
+
+// v1.0.80 src/view.cpp: the notice's bubble and ink, in the game's words.
+void what_was_cut_and_not_copied_stands_under_the_entries() {
+    Rig r;
+    r.add(Kind::Ai, "hello");
+    r.extra = R"(,"cut":{"omitted":8232,"given":1048576},"image_not_copied":"/ai/ada/chart.png")";
+    r.look();
+    const auto cut = need("8,232 of 1,048,576 bytes were left out: the prompt holds 32 KB.");
+    const auto image = need("Could not copy the image /ai/ada/chart.png: the system refused the clipboard.");
+    check(need("hello").at.bottom < image.at.top && image.at.bottom < cut.at.top, "under the entries, the cut last");
+    r.set_layer(R"({"ui_text":{"cut_prompt":"{omitted} gone"}})");
+    check(shows("8,232 gone"), "a word, live");
 }
 
 // ---- Tool lines ----
@@ -837,6 +921,39 @@ void a_goal_stands_over_the_conversation() {
     r.frames(10);
     check(near(goal.at.top, top, 1.0f), "it stands where it did over a conversation taller than its page: " +
                                             std::to_string(top) + " then " + std::to_string(goal.at.top));
+    // It takes no pointer: a wheel turned over it scrolls the conversation under it.
+    const auto turned = [&](float x, float y, float dy) {
+        core::interface::Input wheel;
+        wheel.kind = core::interface::InputKind::scroll;
+        wheel.x = x;
+        wheel.y = y;
+        wheel.dy = dy;
+        const float was = need("entry 57").at.top;
+        if (!r.window.offer(wheel)) r.window.push(wheel);
+        r.frames(60);
+        return need("entry 57").at.top - was;
+    };
+    const float middle = (goal.at.top + goal.at.bottom) / 2, beside = turned(200, 400, 60), over = turned(500, middle, 60),
+                edge = turned(goal.at.left + 6, middle, 60);
+    check(beside > 30 && near(over, beside, 1.0f) && near(edge, beside, 1.0f),
+          "a wheel over the goal scrolls the conversation as one beside it: " + std::to_string(beside) + ", on its words " +
+              std::to_string(over) + ", on its edge " + std::to_string(edge));
+    // Its light moves while the AI rests, and stands still where the settings hold it.
+    // Prax's compositor asks for a frame until its last tree has been drawn.
+    const auto asks = [&] {
+        Pixels pixels;
+        std::string error;
+        r.frames(120);
+        check(r.window.render(pixels, error), "drawn: " + error);
+        return r.window.wants_frame(r.time);
+    };
+    check(asks(), "the outline breathes");
+    r.set_layer(R"({"transcript_style":{"idle_animations":false}})");
+    check(!asks(), "and asks for no frame when nothing may move");
+    // As bold as ui_style says, whatever a card's strong words are.
+    r.set_layer(R"({"ui_style":{"bold_weight":500},"message_card":{"email_weight":400}})");
+    check(need("Keep the build green").weight == 500, "its weight is ui_style.bold_weight");
+    r.set_layer("{}");
     // Longer than a third of the area is high: its last line ends with the mark.
     std::string words = "read";
     for (int i = 0; i < 200; ++i) words += " and then read";
@@ -857,6 +974,169 @@ void a_goal_stands_over_the_conversation() {
     check(!goal.drawn, "no goal, no outline");
 }
 
+// A PNG of w by h pixels, one colour, its data stored and not deflated.
+std::shared_ptr<const std::string> png(std::uint32_t w, std::uint32_t h) {
+    const auto be = [](std::uint32_t v) {
+        return std::string{static_cast<char>(v >> 24), static_cast<char>(v >> 16), static_cast<char>(v >> 8), static_cast<char>(v)};
+    };
+    const auto chunk = [&](const std::string& type, const std::string& data) {
+        std::uint32_t crc = 0xffffffffu;
+        for (const unsigned char c : type + data) {
+            crc ^= c;
+            for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+        return be(static_cast<std::uint32_t>(data.size())) + type + data + be(crc ^ 0xffffffffu);
+    };
+    std::string rows;
+    for (std::uint32_t y = 0; y < h; ++y) rows += std::string(1, '\0') + std::string(w, static_cast<char>(0xc0));
+    std::string z = "\x78\x01";
+    for (std::size_t at = 0; at < rows.size(); at += 65535) {
+        const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(65535, rows.size() - at));
+        z += static_cast<char>(at + n >= rows.size() ? 1 : 0);
+        for (const std::uint32_t v : {n, ~n}) z += {static_cast<char>(v), static_cast<char>(v >> 8)};
+        z += rows.substr(at, n);
+    }
+    std::uint32_t a = 1, b = 0;
+    for (const unsigned char c : rows) b = (b + (a = (a + c) % 65521)) % 65521;
+    z += be((b << 16) | a);
+    return std::make_shared<const std::string>("\x89PNG\r\n\x1a\n" + chunk("IHDR", be(w) + be(h) + std::string("\x08\0\0\0\0", 5)) +
+                                               chunk("IDAT", z) + chunk("IEND", ""));
+}
+
+void sent_pictures_stand_above_their_message() {
+    Rig r;
+    r.hide = false;
+    const std::string marker = "[plot.png (9 bytes) #1]", path = "incoming/abc/plot.png";
+    r.facts.pictures.keep(7, marker, png(300, 200), 300, 200);
+    const auto until_drawn = [&] {
+        for (int i = 0; i < 200 && !sent.drawn; ++i) {
+            r.frames(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));   // the decode is on a thread of its own
+        }
+        r.frames(3);
+    };
+    // On its way: the image above the words, and its line is not in them.
+    r.under = R"({"kind":"bubble","key":"sending.0","session":"7","look":{"side":"end","fill":"#333333","image_gap":28,)"
+              R"("max_width_percent":50,"text":{"image":{"max_height":480,"radius":25,"corner_share":0.25}}},"text":")" + marker + R"(\nwhat is this?"})";
+    r.look();
+    until_drawn();
+    check(sent.drawn && near(sent.at.right - sent.at.left, 300) && near(sent.at.bottom - sent.at.top, 200), "at its own size");
+    check(find("what is this?") != nullptr && !shows("plot.png"), "its line is taken out of the words");
+    const float above = need("what is this?").bubble.top - sent.at.bottom;
+    check(near(above, 28), "one spacing above them: " + std::to_string(above));
+    const PrRect on_its_way = sent.at;
+    // An entry now: named by its path, and it stands where it did.
+    r.facts.pictures.keep(7, path, png(300, 200), 300, 200);
+    r.facts.pictures.label(7, path + "\nwhat is this?", marker + "\nwhat is this?");
+    r.under.clear();
+    r.add(Kind::Person, path + "\nwhat is this?");
+    r.look();
+    until_drawn();
+    check(sent.drawn && near(sent.at.right - sent.at.left, 300) && !shows("plot.png"), "the entry shows it too");
+    check(near(sent.at.bottom - sent.at.top, on_its_way.bottom - on_its_way.top), "at the same size");
+    // A large one is no wider than a message; an image alone has no bubble.
+    r.facts.pictures.keep(7, "incoming/big.png", png(2000, 500), 2000, 500);
+    r.facts.sessions[7].clear();
+    r.add(Kind::Person, "incoming/big.png");
+    sent = {};
+    r.look();
+    until_drawn();
+    check(sent.drawn && sent.at.right - sent.at.left < 500 && sent.at.right <= kRight + 30, "no wider than a message at its widest");
+    check(drawn.empty(), "an image alone has no words");
+    // One this window no longer holds is named as it was sent; one it never held, by its path.
+    r.facts.sessions[7].clear();
+    r.facts.pictures = {};
+    r.facts.pictures.label(7, path, marker);
+    r.add(Kind::Person, path);
+    r.add(Kind::Person, "incoming/other.png");
+    r.look();
+    check(shows("[plot.png (9 bytes) #1]") && shows("incoming/other.png"), "a picture not held is named");
+}
+
+void a_message_just_sent_lights_up() {
+    Rig r;
+    r.hide = false;
+    const auto sending = [&](const std::string& texts) { r.prompt = "{\"sending\":[" + texts + "]}"; };
+    r.layer = R"({"transcript_style":{"person_flash_peak":2,"person_flash_seconds":0.5}})";
+    r.add(Kind::Person, "before");
+    sending("\"old\"");
+    r.look();
+    r.frames(120);
+    Pixels pixels;
+    std::string error;
+    check(r.window.render(pixels, error) && !r.window.wants_frame(r.time), "what was on its way as the session came to show is old");
+    sending("\"old\",\"now\"");
+    r.look();
+    check(r.window.wants_frame(r.time), "a message just sent has a light that fades");
+    // It is an entry at once: brighter than the one before it, on a display that can, and less so with time.
+    r.window.set_display(4, 4);
+    r.add(Kind::Person, "now");
+    r.frames(1);
+    const float bright = need("now").ink.r, plain = need("before").ink.r;
+    check(bright > plain * 1.05f, "its words are lit: " + std::to_string(bright) + " beside " + std::to_string(plain));
+    r.frames(12);
+    check(need("now").ink.r < bright && need("now").ink.r > plain, "and fade: " + std::to_string(need("now").ink.r));
+    r.frames(60);
+    check(near(need("now").ink.r, plain, 0.001f), "to the ink of every other");
+    r.window.set_display(1, 1);
+    r.frames(60);
+    check(r.window.render(pixels, error) && !r.window.wants_frame(r.time), "and is over in its time");
+    r.set_layer("{}");
+    sending("\"old\",\"now\",\"next\"");
+    r.look();
+    r.frames(120);
+    check(r.window.render(pixels, error) && !r.window.wants_frame(r.time), "as shipped, it has none");
+}
+
+// v1's own case (sentBalanceMeasuresOnce) and the reply's: what is drawn again is not set again.
+void a_still_frame_sets_no_text() {
+    Rig r;
+    r.hide = false;
+    std::string words;
+    for (int i = 0; i < 4; ++i) words += "alpha bravo charlie delta ";
+    for (int i = 0; i < 6; ++i) {
+        r.add(Kind::Person, words + std::to_string(i));
+        r.add(Kind::Ai, "First " + words + "\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | " + words + " |").sealed = true;
+    }
+    r.cursor = R"({"session":"7","look":"pulse","agents":90,"nudges":0,"others":[]})";
+    r.extra = R"(,"goal":"Keep the build green")";
+    r.look();
+    r.frames(30);
+    const auto settled = r.window.shapings();
+    check(settled > 0, "text is set and measured");
+    r.extra.clear();
+    r.cursor.clear();
+    r.look();
+    r.frames(30);
+    const auto still = r.window.shapings();
+    r.frames(60);
+    check(r.window.shapings() == still, "sixty still frames set none: " + std::to_string(r.window.shapings() - still));
+    // A reply that grows sets what grew, however much stands above it: a word on a short paragraph costs the same at the
+    // end of a long reply as at the end of a short one.
+    const auto cost = [&](int paragraphs) {
+        Rig g;
+        g.hide = false;
+        std::string text;
+        for (int i = 0; i < paragraphs; ++i) text += words + std::to_string(i) + "\n\n";
+        auto& entry = g.add(Kind::Ai, text + "The end");
+        entry.sealed = false;
+        g.facts.open_turn = 1;
+        g.look();
+        g.frames(30);
+        const auto before = g.window.shapings();
+        for (int i = 0; i < 20; ++i) {
+            g.facts.sessions[7].back().text += " word";
+            ++g.facts.revision;
+            g.frames(2);
+        }
+        return g.window.shapings() - before;
+    };
+    const auto few = cost(2), many = cost(40);
+    check(few >= 20, "each word is set: " + std::to_string(few));
+    check(many <= few + 20, "twenty words more cost " + std::to_string(many) + " settings under forty paragraphs, " +
+                                std::to_string(few) + " under two");
+}
+
 void a_long_conversation_costs_what_is_in_sight() {
     Rig r;
     for (int i = 0; i < 40; ++i) r.add(i % 2 != 0 ? Kind::Ai : Kind::Person, "entry " + std::to_string(i));
@@ -867,6 +1147,76 @@ void a_long_conversation_costs_what_is_in_sight() {
     r.frames(10);
     check(shows("entry 9999") && !shows("entry 5000"), "at its end, only the newest are laid out");
     check(nodes <= few + 4, "10,000 entries lay out as many nodes as 40: " + std::to_string(nodes) + " and " + std::to_string(few));
+}
+
+// v1.0.80 src/chat_selection.cpp: a finger drag is for scrolling. Within link_slop (3 px) a finger lift
+// opens the pressed link, while a mouse lift that selects even one character does not.
+struct Gesture {
+    bool selected = false;
+    int opened = 0;
+};
+
+Gesture drag(bool touch, bool link, bool move) {
+    Rig r;
+    r.add(Kind::Ai, link ? "[alpha](https://example.invalid/)" : "alpha");
+    if (!link) r.add(Kind::Person, "bravo");
+    r.look();
+    const auto first = need("alpha").at;
+    const auto last = link ? first : need("bravo").at;
+    Gesture result;
+    check(transcript_element && drawn_frame, "a transcript and its frame");
+    if (!transcript_element || !drawn_frame) return result;
+
+    if (!find("alpha") || (!link && !find("bravo"))) return result;
+    PrVec2 from{first.left + 1, (first.top + first.bottom) / 2};
+    PrVec2 to{last.left + 24, (last.top + last.bottom) / 2};
+    if (link) {
+        // Straddle a caret boundary without assuming a font width.
+        const auto hit = [&](float x) {
+            PrLayoutTextPosition pos{};
+            auto& f = *drawn_frame;
+            const auto parent = prLayoutNodeParent(f.tree, f.topmost({x, from.y}));
+            prLayoutTextPositionFromPoint(f.tree, parent, {prLayoutUnitFromPx(x), prLayoutUnitFromPx(from.y)}, &pos);
+            return pos.offset;
+        };
+        const auto start = hit(from.x);
+        while (from.x + 3 < first.right && hit(from.x + 3) == start) ++from.x;
+        check(from.x + 3 < first.right, "a caret boundary on the link");
+        if (from.x + 3 >= first.right) return result;
+        to = {from.x + 3, from.y};
+    }
+    r.window.take_events();
+    PrAppEvent e{};
+    e.pointer.type = static_cast<PrAppPointerType>(touch ? PrAppPointerType_Touch : PrAppPointerType_Mouse);
+    e.pointer.primary = true;
+    const auto send = [&](PrAppEventKind kind, PrVec2 point) {
+        e.kind = kind;
+        e.pointer.clicks = kind == PrAppEventKind_PointerDown ? 1u : 0u;
+        e.pointer.position = point;
+        check(transcript_element->event(*drawn_frame, e), "gesture reaches the transcript");
+        for (const auto& event : r.window.take_events()) {
+            if (event == R"({"kind":"transcript_selection","selected":true})") result.selected = true;
+            if (event == R"({"kind":"link","url":"https://example.invalid/"})") ++result.opened;
+        }
+    };
+    send(PrAppEventKind_PointerDown, from);
+    if (move) send(PrAppEventKind_PointerMove, to);
+    send(PrAppEventKind_PointerUp, to);
+    return result;
+}
+
+void cross_message_drag() {
+    check(drag(false, false, true).selected, "a mouse drag across messages selects");
+    check(!drag(true, false, true).selected, "a finger drag across messages never selects");
+}
+
+void short_link_drag() {
+    const auto mouse = drag(false, true, false);  // the first changed position arrives with the lift
+    check(mouse.selected, "the mouse release selects a character");
+    check(mouse.opened == 0, "a mouse selection made on release does not open the link");
+    const auto finger = drag(true, true, true);
+    check(!finger.selected, "moving a finger within link slop never selects");
+    check(finger.opened == 1, "lifting a finger within link slop opens the link once");
 }
 
 void run(void (*test)(), const char* name) {
@@ -881,6 +1231,8 @@ void run(void (*test)(), const char* name) {
 
 int main() {
     using namespace nexus::app::window_prax;
+    run(cross_message_drag, "cross_message_drag");
+    run(short_link_drag, "short_link_drag");
     run(each_kind_has_its_bubble, "each_kind_has_its_bubble");
     run(the_shipped_looks_are_v1s, "the_shipped_looks_are_v1s");
     run(a_switch_and_a_compaction_are_blue, "a_switch_and_a_compaction_are_blue");
@@ -889,6 +1241,9 @@ int main() {
     run(hide_mode_hides_chatter, "hide_mode_hides_chatter");
     run(hide_mode_keeps_the_place, "hide_mode_keeps_the_place");
     run(entries_that_come_between_move_nothing, "entries_that_come_between_move_nothing");
+    run(hide_mode_keeps_the_text_of_a_long_reply, "hide_mode_keeps_the_text_of_a_long_reply");
+    run(a_glide_over_guesses_goes_all_the_way, "a_glide_over_guesses_goes_all_the_way");
+    run(what_was_cut_and_not_copied_stands_under_the_entries, "what_was_cut_and_not_copied_stands_under_the_entries");
     run(a_quoted_code_block_keeps_its_tabs, "a_quoted_code_block_keeps_its_tabs");
     run(history_as_a_scroll_leaves_the_end_moves_nothing, "history_as_a_scroll_leaves_the_end_moves_nothing");
     run(tool_lines, "tool_lines");
@@ -900,6 +1255,9 @@ int main() {
     run(a_live_edit_is_on_the_next_frame, "a_live_edit_is_on_the_next_frame");
     run(the_lights_stand_on_the_last_line, "the_lights_stand_on_the_last_line");
     run(a_goal_stands_over_the_conversation, "a_goal_stands_over_the_conversation");
+    run(sent_pictures_stand_above_their_message, "sent_pictures_stand_above_their_message");
+    run(a_message_just_sent_lights_up, "a_message_just_sent_lights_up");
+    run(a_still_frame_sets_no_text, "a_still_frame_sets_no_text");
     run(a_long_conversation_costs_what_is_in_sight, "a_long_conversation_costs_what_is_in_sight");
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

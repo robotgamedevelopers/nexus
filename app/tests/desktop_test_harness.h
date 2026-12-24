@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/engine/engine.h"
+#include "claude_token_fixture.h"
 #include "app/engine/window_record_kinds.h"
 #include "desktop_send.h"
 #include "desktop_stream_wait.h"
@@ -90,6 +91,7 @@ inline std::string write_roster_fixtures(const std::filesystem::path& state_dir,
     const auto binary = (state_dir.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    store_claude_fixture_tokens(config_dir);
     return binary;
 }
 
@@ -249,6 +251,15 @@ public:
     ~Desktop() { server_.stop_sync_channel(); }
 
     sync::MemoryChannelPair& link() { return link_; }
+
+    // A dashboard's tab with no server's list behind it, for a test that needs a tab that is no AI's.
+    void open_board() {
+        window::TabState board;
+        board.tab_id = 1;
+        board.group = window::TabGroup::Dashboard;
+        board.title = "Dashboard";
+        require(window_.shell().open_tab(board).is_ok(), "open a dashboard's tab");
+    }
 
     void render_once() {
         require(window_.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",

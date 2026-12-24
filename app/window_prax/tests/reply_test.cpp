@@ -451,7 +451,7 @@ void images(Screen& s) {
     s.settle();
     check(count(s.pixels(), s.box("r/image"), 20, 30, 200) > 55000, "a rewritten file shows its new picture");
 
-    // Named twice, it is there twice.
+    // Named twice, it is there twice, as in v1.0.80 (its own offscreen frame shows both).
     s.show(text + "\n\n![a plot](/w/plot.png)");
     s.settle();
     check(count(s.pixels(), NodeBox{"", 0, 0, kWidth, kHeight, ""}, 20, 30, 200) > 110000, "the same image twice");

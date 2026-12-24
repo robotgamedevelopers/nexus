@@ -4,7 +4,7 @@ Start from the shared `v2` branch in a standalone development session. The Decem
 
 ## First live conversation
 
-Use a Mac with Xcode, CMake, Ninja, Cargo, rustc and cached locked Rust dependencies, plus the provider CLIs. If `cargo metadata --locked --offline --filter-platform <triple> --manifest-path app/starlark/rust/Cargo.toml` cannot see the locked crates for the target being built, fetch that target once with `cargo fetch --locked --target <triple> --manifest-path app/starlark/rust/Cargo.toml`, then configure again. The same check covers the other v2 cargo crates. From the repository root, build and run the focused offline checks in a fresh build directory.
+Use a Mac with Xcode, CMake, Ninja, Cargo, rustc and cached locked Rust dependencies, plus the provider CLIs. If `cargo metadata --locked --offline --filter-platform <triple> --manifest-path app/starlark/rust/Cargo.toml` cannot see the locked crates for the target being built, fetch that target once with `cargo fetch --locked --target <triple> --manifest-path app/starlark/rust/Cargo.toml`, then configure again. The same check covers the other v2 cargo crates. Or get every v2 crate's locked sources for every platform at once, from the clone's own remote and not crates.io: `git -c lfs.fetchexclude= lfs pull --include=vendor/crates/crates.tar`; configure then checks each crate against its Cargo.lock checksum and builds every crate from that archive with no network (`cmake/cargo_vendor.cmake`). From the repository root, build and run the focused offline checks in a fresh build directory.
 
 ```sh
 cmake -S . -B build-v2 -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -44,3 +44,19 @@ ctest --test-dir build-parity -L v1-parity --output-on-failure
 ```
 
 Journal protection records the acknowledged length and sequence. On the Studio the synthetic median commit rose from 0.54 ms to 1.83 ms. Recheck this cost on the target workload. A writable open enrolls a valid legacy journal. It cannot infer data already missing before enrollment.
+
+## A window on another machine
+
+The window of one Mac can show the server of another. On the window's machine, name the server in `~/.nexus/client/config`, as v1 did, and start nexus again:
+
+```
+server studio
+```
+
+The window runs `core link` there over ssh once, with no password prompt, and then speaks UDP to the server on a port and a key made for it alone. A name `ssh` knows will do; `localhost`, or no line, is this machine's own server. The server must be running: the window starts none, and asks again by itself, at first after a quarter of a second and then every four seconds. `server-command <words>` runs something else there in place of `core link`; it must print the same one line.
+
+The server's end is `app/engine/window_door.h`, the window's `app/engine/remote_link.h`, and `app_engine_desktop_remote_window_test` runs both.
+
+Each server has a folder of its own beside the settings, `~/.nexus/client/servers/<host>-<digest>/`: the words not sent yet, the prompts with no answer yet, and the tabs. Naming another server starts from that server's folder; nothing meant for one is sent to another.
+
+A core's sockets answer the login that runs it and no other, root included: `core status`, `core swap` and `core link` are run as the person whose core it is (`sudo -u <person>` from root).

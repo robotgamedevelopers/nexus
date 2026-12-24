@@ -114,7 +114,7 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
         }
         DraftUploadFile file;
         file.name = name;
-        file.marker = "[" + name + " (" + std::to_string(bytes.size()) + " bytes) #" +
+        file.marker = "[" + (name == window::kPastedName ? std::string("Pasted") : name) + " (" + std::to_string(bytes.size()) + " bytes) #" +
                       std::to_string(++next_attachment_number_) + "]";
         file.bytes = std::move(bytes);
         markers += file.marker + "\n";
@@ -147,6 +147,15 @@ bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
             sid, attachment_words("attachment_upload_failed_text",
                                   "[" + jl::json_escape(name) + "," + jl::json_escape("malformed-upload") + "]"));
         return false;
+    }
+    // Its bubble shows each image from its first frame, by its marker, so the message does not change shape when the
+    // server's own entry takes its place (v1 keepSentPicture).
+    for (auto& file : upload.files) {
+        const auto extent = window::inspect_image_header(file.bytes);
+        file.shown = std::make_shared<const std::string>(file.bytes.begin(), file.bytes.end());
+        file.width_px = extent.width_px;
+        file.height_px = extent.height_px;
+        shell_.sent_pictures().keep(sid, file.marker, file.shown, file.width_px, file.height_px, true);
     }
     draft_uploads_.emplace(sid, std::move(upload));
     shell_.press_prompt(sid, window::PressedPrompts::kUnsent);     // at work from the press, not from the files' arrival
@@ -217,6 +226,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
             up.text.replace(pos, file.marker.size(), answer->text);
             pos += answer->text.size();
         }
+        shell_.sent_pictures().keep(sid, answer->text, file.shown, file.width_px, file.height_px);
         if (++up.next < up.files.size()) {
             const auto& next = up.files[up.next];
             if (!win_sync_->send_upload(std::to_string(sid), next.name, next.bytes, &up.upload_id).is_ok()) {
@@ -249,6 +259,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
         }
         if (!shell_.pressed_for_session(sid).sent(seq)) shell_.press_prompt(sid, seq);
         shell_.own_prompt_sent(sid);
+        shell_.sent_pictures().label(sid, up.text, up.shown);
         window::SentPrompt sent{seq, sid, std::move(up.shown)};
         sent.typed = std::move(up.typed);
         sent.placed = std::move(up.text);

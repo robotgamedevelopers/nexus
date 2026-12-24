@@ -428,8 +428,10 @@ void test_failed_start_finish_commit() {
     } store;
     struct FailedStartSink final : WakeSink {
         FinishStore& store;
+        int calls = 0;
         explicit FailedStartSink(FinishStore& s) : store(s) {}
         WakeDeliveryOutcome deliver(const WakeDeliveryRequest&) override {
+            ++calls;
             store.fail = true;
             return {WakeDeliveryOutcome::Kind::FailedStart, {}, "driver unavailable"};
         }
@@ -453,7 +455,148 @@ void test_failed_start_finish_commit() {
           "finish failure: surface storage failure with driver detail and no committed wake failure");
     check(bus.delivery_status("alpha", receipt.message_id).find("awaiting confirmation") != std::string::npos,
           "finish failure: durable state still pending");
-    check(bus.dispatch_session(to).attempted_messages == 0, "finish failure: no immediate duplicate");
+    // Row 3.8 BUS-1 (audit 06 M1): this asserted attempted_messages == 0, the tab held behind a take whose finish
+    // was refused. The bus now keeps the driver's answer (a failed start: the driver never had the message) and
+    // records it before the next take, so the tab is not held; the message, recorded wake_failed, is tried again,
+    // which gives it no second time: the driver never had it.
+    const auto again = bus.dispatch_session(to);
+    check(again.attempted_messages == 1 && sink.calls == 2,
+          "finish failure: the kept failed start is recorded and the message is tried again, not held");
+    store.fail = false;
+}
+
+// Row 3.8 BUS-1 (audit 06 M1): the driver accepted the turn and the finish commit that records it was refused. The bus
+// keeps that answer and records it with the tab's next commit: the message reads delivered, the next one is given,
+// and the first is never given again, neither by the next dispatch nor by a probe after the driver exits.
+void test_accepted_finish_refused_is_recorded_later() {
+    struct KeyedFailStore final : StoreBackend {
+        MemoryStoreBackend data;
+        bool fail = false;
+        Status load(StoredState& out) override { return data.load(out); }
+        Status commit(std::uint64_t expected, const StoredState& next) override {
+            if (fail) return Status::Refused("write_failed", "mock finish write failed");
+            return data.commit(expected, next);
+        }
+        bool supports_keyed() const override { return true; }
+        bool peek_keyed_version(std::uint64_t& v) const override { return data.peek_keyed_version(v); }
+        Status load_keyed(KeyedSnapshot& out) override { return data.load_keyed(out); }
+        Status commit_keyed(std::uint64_t expected, const KeyedDelta& delta) override {
+            if (fail) return Status::Refused("write_failed", "mock finish write failed");
+            return data.commit_keyed(expected, delta);
+        }
+    };
+    struct ArmingSink final : WakeSink {
+        KeyedFailStore& store;
+        bool arm = true;
+        ReconcileProbe probe = ReconcileProbe::StillPending;
+        std::vector<WakeDeliveryRequest> delivered;
+        explicit ArmingSink(KeyedFailStore& s) : store(s) {}
+        WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+            delivered.push_back(req);
+            if (arm) store.fail = true;
+            return {WakeDeliveryOutcome::Kind::AcceptedInTurn, "vt-" + std::to_string(req.expected_attempt), {}};
+        }
+        ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override { return probe; }
+    };
+    for (const bool forget : {false, true}) {
+        KeyedFailStore store;
+        ArmingSink sink(store);
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        BusEngine bus(store, clock, scanner, sink);
+        // The negative control: the refused finish forgotten, as before (AppBus.tla Mode "finishforget").
+        if (forget) bus.set_fault_for_test(BusFault::FinishForget);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "accepted finish refused: init");
+        check(bus.add_ai("alpha").ok && bus.add_ai("beta").ok, "accepted finish refused: roster");
+        std::uint64_t from = 0, to = 0;
+        check(bus.open_session("alpha", from).ok && bus.open_session("beta", to, {}, "local", true).ok,
+              "accepted finish refused: sessions");
+        const auto m1 = bus.send(SendRequest{from, {}, "beta", "one", "first", {}, {}});
+        const auto first = bus.dispatch_session(to);
+        store.fail = false;
+        sink.arm = false;
+        check(!first.status.ok && first.attempted_messages == 1 && sink.delivered.size() == 1,
+              "accepted finish refused: the driver had m1 and the finish was refused");
+        check(bus.delivery_status("alpha", m1.message_id).find("awaiting confirmation") != std::string::npos,
+              "accepted finish refused: the store still says m1 is taken");
+        const auto m2 = bus.send(SendRequest{from, {}, "beta", "two", "second", {}, {}});
+        const auto second = bus.dispatch_session(to);
+        const bool m2_given = sink.delivered.size() == 2 && sink.delivered[1].message_ids.size() == 1 &&
+                              sink.delivered[1].message_ids[0] == m2.message_id;
+        if (!forget) {
+            check(second.status.ok && second.attempted_messages == 1 && m2_given,
+                  "accepted finish refused: the next dispatch gives m2 alone, not m1 again");
+            check(bus.delivery_status("alpha", m1.message_id).rfind("DELIVERED", 0) == 0,
+                  "accepted finish refused: m1 is recorded delivered");
+        } else {
+            check(second.attempted_messages == 0 && sink.delivered.size() == 1,
+                  "finish forgotten (negative control): the tab is held behind m1");
+        }
+        // The driver exits and a probe that cannot know says not accepted: m1 must not be requeued and given twice.
+        sink.probe = WakeSink::ReconcileProbe::ConfirmedNotAccepted;
+        check(bus.on_driver_exit(to).ok, "accepted finish refused: driver exit reconciles");
+        (void)bus.dispatch_session(to);
+        std::size_t m1_given = 0;
+        for (const auto& d : sink.delivered)
+            m1_given += static_cast<std::size_t>(std::count(d.message_ids.begin(), d.message_ids.end(), m1.message_id));
+        if (!forget) {
+            check(m1_given == 1, "accepted finish refused: m1 was given once in all");
+        } else {
+            check(m1_given == 2, "finish forgotten (negative control): the probe requeues m1 and it is given twice");
+        }
+    }
+}
+
+// The kept answer is also recorded when the driver exits before any further dispatch, and a probe is never asked
+// about that attempt while it is kept.
+void test_kept_finish_recorded_on_driver_exit() {
+    struct KeyedFailStore final : StoreBackend {
+        MemoryStoreBackend data;
+        int fail = 0;
+        Status load(StoredState& out) override { return data.load(out); }
+        Status commit(std::uint64_t expected, const StoredState& next) override { return data.commit(expected, next); }
+        bool supports_keyed() const override { return true; }
+        bool peek_keyed_version(std::uint64_t& v) const override { return data.peek_keyed_version(v); }
+        Status load_keyed(KeyedSnapshot& out) override { return data.load_keyed(out); }
+        Status commit_keyed(std::uint64_t expected, const KeyedDelta& delta) override {
+            if (fail > 0) {
+                --fail;
+                return Status::Refused("write_failed", "mock write failed");
+            }
+            return data.commit_keyed(expected, delta);
+        }
+    };
+    struct OnceSink final : WakeSink {
+        KeyedFailStore& store;
+        int probes = 0;
+        explicit OnceSink(KeyedFailStore& s) : store(s) {}
+        WakeDeliveryOutcome deliver(const WakeDeliveryRequest&) override {
+            store.fail = 2;  // the finish, and the first try to record it
+            return {WakeDeliveryOutcome::Kind::AcceptedInTurn, "vt-once", {}};
+        }
+        ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+            ++probes;
+            return ReconcileProbe::ConfirmedNotAccepted;
+        }
+    };
+    KeyedFailStore store;
+    OnceSink sink(store);
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "kept finish: init");
+    check(bus.add_ai("alpha").ok && bus.add_ai("beta").ok, "kept finish: roster");
+    std::uint64_t from = 0, to = 0;
+    check(bus.open_session("alpha", from).ok && bus.open_session("beta", to, {}, "local", true).ok, "kept finish: sessions");
+    const auto m1 = bus.send(SendRequest{from, {}, "beta", "one", "first", {}, {}});
+    check(!bus.dispatch_session(to).status.ok, "kept finish: the finish was refused");
+    check(!bus.on_driver_exit(to).ok, "kept finish: a refused record is reported, not hidden");
+    check(bus.delivery_status("alpha", m1.message_id).find("awaiting confirmation") != std::string::npos &&
+              sink.probes == 0,
+          "kept finish: still taken, and no probe was asked about a kept answer");
+    check(bus.on_driver_exit(to).ok, "kept finish: the store writes again and the exit is reconciled");
+    check(bus.delivery_status("alpha", m1.message_id).rfind("DELIVERED", 0) == 0 && sink.probes == 0,
+          "kept finish: recorded delivered from the kept answer, never requeued by the probe");
 }
 
 void test_session_page_after_id() {
@@ -1646,6 +1789,74 @@ void test_board_cas_and_concurrency(bool legacy) {
 }
 
 
+// The return summary names at most 20 waiting and 20 sent messages, and says how many more there are (v1:
+// src/sync/ledger.cpp:258-259 "- and N more"); it never cuts a list silently.
+void test_return_summary_says_how_many_more() {
+    std::printf("-- return_summary_says_how_many_more\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "more: init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "more: add AIs");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok && bus.open_session("rowan", r1, {}, "local", true).ok,
+          "more: open sessions");
+    // rowan replies once, so its later return summary is not suppressed as a fresh session's.
+    check(bus.send(SendRequest{e1, {}, "rowan", "hello", "hi", {}, {}}).status.ok, "more: first mail");
+    check(bus.dispatch_session(r1).delivered_messages == 1, "more: first mail delivered");
+
+    check(bus.set_duty("rowan", Duty::Off, "+2h", "away", r1).ok, "more: rowan off duty");
+    check(bus.set_duty("emma", Duty::Off, "+2h", "away", e1).ok, "more: emma off duty");
+    for (int i = 0; i < 25; ++i) {
+        clock.advance(1000);
+        check(bus.send(SendRequest{e1, {}, "rowan", "to-rowan-" + std::to_string(i), "body", {}, {}}).status.ok,
+              "more: emma's mail held");
+        check(bus.send(SendRequest{r1, {}, "emma", "to-emma-" + std::to_string(i), "body", {}, {}}).status.ok,
+              "more: rowan's mail held");
+    }
+    std::string summary;
+    check(bus.set_duty("rowan", Duty::Available, {}, {}, r1, &summary).ok, "more: rowan back");
+    const auto count = [&](const std::string& needle) {
+        std::size_t n = 0;
+        for (std::size_t at = summary.find(needle); at != std::string::npos; at = summary.find(needle, at + 1)) ++n;
+        return n;
+    };
+    check(count("- and 5 more") == 1, "more: the waiting list says 5 more");
+    check(count("- 5 older, not named here") == 1, "more: the sent list counts its 5 oldest");
+    check(count(": to-rowan-") == 20 && count(": to-emma-") == 20, "more: 20 named in each list");
+    check(summary.find(": to-emma-24") != std::string::npos && summary.find(": to-emma-4\n") == std::string::npos &&
+              summary.find(": to-emma-5") != std::string::npos,
+          "more: the sent list names the newest 20, as v1 names the newest");
+}
+
+// A message is bounded as v1.0.80 bounds it (drivers/rpc/nexus_rpc/bus_tool.py:253): subject at most 4096
+// characters (not bytes), body at most 1 MiB of UTF-8, and an empty body is a message.
+void test_send_bounds_are_v1s() {
+    std::printf("-- send_bounds_are_v1s\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "bounds: init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "bounds: add AIs");
+    std::uint64_t e1 = 0;
+    check(bus.open_session("emma", e1).ok, "bounds: open session");
+    std::string e4096;
+    for (int i = 0; i < 4096; ++i) e4096 += "\xc3\xa9";  // 4096 characters, 8192 bytes
+    check(bus.send(SendRequest{e1, {}, "rowan", e4096, "b", {}, {}}).status.ok, "bounds: 4096-character subject sent");
+    check(bus.send(SendRequest{e1, {}, "rowan", e4096 + "a", "b", {}, {}}).status.code == "bad_subject",
+          "bounds: 4097-character subject refused");
+    check(bus.send(SendRequest{e1, {}, "rowan", "s", std::string(1048576, 'b'), {}, {}}).status.ok,
+          "bounds: 1 MiB body sent");
+    check(bus.send(SendRequest{e1, {}, "rowan", "s", std::string(1048575, 'b') + "\xc3\xa9", {}, {}}).status.code ==
+              "body_too_long",
+          "bounds: 1 MiB plus one byte refused, counted in bytes");
+    check(bus.send(SendRequest{e1, {}, "rowan", "s", "", {}, {}}).status.ok, "bounds: empty body sent");
+}
+
 // Row 3.9: the only count limit in nexus is 1,024 child agents. One AI keeps any number of open board notes and
 // pending one-shot wakes; v1.0.80 refused the 51st of each (src/sync/notes.cpp kMaxOpenPerAuthor), v1 main removed it.
 void test_no_per_ai_note_or_wake_cap() {
@@ -2363,6 +2574,8 @@ void test_stop_and_stay_stopped(bool fault) {
 
 int main() {
     test_failed_start_finish_commit();
+    test_accepted_finish_refused_is_recorded_later();
+    test_kept_finish_recorded_on_driver_exit();
     test_bus_quarantine();
     test_peer_mail_passes_held_peer_timer();
     test_due_batch_preserves_order();
@@ -2392,6 +2605,8 @@ int main() {
     test_newest_open_notes();
     test_board_cas_and_concurrency(false);
     test_board_cas_and_concurrency(true);
+    test_return_summary_says_how_many_more();
+    test_send_bounds_are_v1s();
     test_no_per_ai_note_or_wake_cap();
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();

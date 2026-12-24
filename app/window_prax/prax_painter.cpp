@@ -40,6 +40,7 @@ public:
         window_->set_facts(f.facts);
         window_->set_edits(f.edits);
         window_->set_legacy(f.legacy);
+        window_->set_comfort(f.comfort, f.last_input_s);
         const bool ran = window_->run(f.time_s, static_cast<float>(f.width_px) / scale,
                                      static_cast<float>(f.height_px) / scale, error);
         window_->set_legacy({});   // its pixels are the caller's, and good for this call alone
@@ -84,15 +85,13 @@ public:
             if (!taken) window_->push(e);
             return settle(time_s, events);
         case InputKind::key_down:
+        case InputKind::text:
         case InputKind::paste:
-        case InputKind::text: return taken ? settle(time_s, events) : pass(events);
-        case InputKind::pointer_leave: {
-            // Nothing is hovered any more; the hand-drawn window hears of it too.
+        case InputKind::drop: return taken ? settle(time_s, events) : pass(events);
+        case InputKind::pointer_leave:   // no press is held: the hand-drawn page hears of it too
             window_->leave();
             (void)settle(time_s, events);
             return false;
-        }
-        case InputKind::drop:
         case InputKind::focus:
         case InputKind::resize: return false;
         }

@@ -142,6 +142,11 @@ bool parse_canonical_session_id(std::string_view sid, std::uint64_t& out_sid) no
     return true;
 }
 
+std::string command_request_id(const SyncCommand& cmd) {
+    return cmd.public_name.empty() ? make_prompt_request_id(cmd.client_id, cmd.client_epoch, cmd.cmd_seq)
+                                   : make_prompt_request_id(cmd.public_name, 0, cmd.cmd_seq);
+}
+
 std::string make_prompt_request_id(std::string_view client_id,
                                    std::uint64_t client_epoch,
                                    std::uint64_t cmd_seq) {
@@ -371,7 +376,7 @@ static store::Status enqueue_row_in_tx(store::Transaction& tx,
     store::Status ss = tx.put(kKindPromptOutbox, kOutboxSeqKey, encode_u64_be(next_seq));
     if (!ss.is_ok()) return ss;
 
-    out_request_id = make_prompt_request_id(cmd.client_id, cmd.client_epoch, cmd.cmd_seq);
+    out_request_id = command_request_id(cmd);
     PromptOutboxRecord rec;
     rec.enqueue_seq = next_seq;
     if (out_enqueue_seq) *out_enqueue_seq = next_seq;

@@ -57,6 +57,16 @@ target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
+# nexus_ssh action login (app/broker/ssh_login.h): v1.0.80's test_ssh_login.py, ported. Files under its own working
+# directory, ssh a recording runner: no clock, socket or network.
+add_executable(app_broker_ssh_login_test broker_ssh_login_test.cpp)
+target_compile_definitions(app_broker_ssh_login_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_ssh_login_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_ssh_login_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_ssh_login_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_ssh_login_test COMMAND app_broker_ssh_login_test)
+set_tests_properties(app_broker_ssh_login_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_ui_tool_test ui_tool_test.cpp)
 target_compile_definitions(app_ui_tool_test PRIVATE ${test_definitions})
 target_link_libraries(app_ui_tool_test PRIVATE nexus_app_broker)
@@ -68,6 +78,63 @@ if(TARGET nexus_app_starlark)
 endif()
 add_test(NAME app_ui_tool_test COMMAND app_ui_tool_test)
 set_tests_properties(app_ui_tool_test PROPERTIES LABELS "unit" TIMEOUT 60)
+# Row 1.19: nexus_ssh's remote job script, its cap and its reading (app/broker/ssh_job.h). The unit test runs nothing;
+# the functional test runs the real script under /bin/sh in its own directory; the walk binds it to
+# app/models/SshJob.tla (app/models/CMakeLists.txt). The script is POSIX sh, run on the fleet's machines: the two
+# that run it are not built for Windows.
+add_executable(app_broker_ssh_job_test ssh_job_test.cpp)
+target_compile_definitions(app_broker_ssh_job_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_ssh_job_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_ssh_job_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_ssh_job_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_ssh_job_test COMMAND app_broker_ssh_job_test)
+set_tests_properties(app_broker_ssh_job_test PROPERTIES LABELS unit TIMEOUT 30)
+if(NOT WIN32)
+    add_executable(app_broker_ssh_job_functional_test ssh_job_functional_test.cpp)
+    target_compile_definitions(app_broker_ssh_job_functional_test PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_functional_test PRIVATE nexus_app_broker)
+    target_include_directories(app_broker_ssh_job_functional_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_options(app_broker_ssh_job_functional_test PRIVATE ${test_warnings})
+    add_test(NAME app_broker_ssh_job_functional_test COMMAND app_broker_ssh_job_functional_test)
+    # Its own directory: the script's homes are made under the working directory.
+    set(ssh_job_functional_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_ssh_job_functional_test")
+    file(MAKE_DIRECTORY "${ssh_job_functional_dir}")
+    set_tests_properties(app_broker_ssh_job_functional_test PROPERTIES LABELS functional TIMEOUT 120
+        WORKING_DIRECTORY "${ssh_job_functional_dir}")
+
+    add_executable(app_broker_ssh_job_walk ssh_job_walk.cpp)
+    target_compile_definitions(app_broker_ssh_job_walk PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_walk PRIVATE nexus_app_broker)
+    target_include_directories(app_broker_ssh_job_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_options(app_broker_ssh_job_walk PRIVATE ${test_warnings})
+endif()
+# Row 1.19, jobs part 2: the sweep of the AI's nexus_ssh declarations (app/broker/ssh_job_sweep.h). The unit test runs
+# nothing (the ledger in memory, the machines' answers its own, time an argument, the coordinator run by hand); the walk
+# binds it to app/models/JobSweep.tla (app/models/CMakeLists.txt). The walled test states what the sweep's wiring to
+# nexus_ssh's runs brings (ssh_job_sweep.h): expected to fail, at its one line.
+if(TARGET nexus_app_ssh_job_sweep)
+    add_executable(app_broker_ssh_job_sweep_test ssh_job_sweep_test.cpp)
+    target_compile_definitions(app_broker_ssh_job_sweep_test PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_sweep_test PRIVATE nexus_app_ssh_job_sweep)
+    target_compile_options(app_broker_ssh_job_sweep_test PRIVATE ${test_warnings})
+    add_test(NAME app_broker_ssh_job_sweep_test COMMAND app_broker_ssh_job_sweep_test)
+    set_tests_properties(app_broker_ssh_job_sweep_test PROPERTIES LABELS unit TIMEOUT 30)
+
+    add_executable(app_broker_ssh_job_sweep_walled_test ssh_job_sweep_walled_test.cpp)
+    target_compile_definitions(app_broker_ssh_job_sweep_walled_test PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_sweep_walled_test PRIVATE nexus_app_ssh_job_sweep)
+    target_compile_options(app_broker_ssh_job_sweep_walled_test PRIVATE ${test_warnings})
+    add_test(NAME app_broker_ssh_job_sweep_walled_test COMMAND app_broker_ssh_job_sweep_walled_test)
+    set_tests_properties(app_broker_ssh_job_sweep_walled_test PROPERTIES LABELS functional TIMEOUT 180
+        PASS_REGULAR_EXPRESSION "SSH_JOB_SWEEP walled_runner V1-NOT-MET"
+        FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
+    add_executable(app_broker_ssh_job_sweep_walk ssh_job_sweep_walk.cpp)
+    target_compile_definitions(app_broker_ssh_job_sweep_walk PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_sweep_walk PRIVATE nexus_app_ssh_job_sweep)
+    target_compile_options(app_broker_ssh_job_sweep_walk PRIVATE ${test_warnings})
+endif()
+
 # The window's keys: the translator from a platform's key to a chord, and the game's rules against v1.0.80's answers
 # (tests/fixtures/v1-parity/window-rules).
 add_executable(app_window_keys_test window_keys_test.cpp ../engine/window_keys.cpp)
@@ -90,6 +157,19 @@ target_include_directories(app_registry_tool_test PRIVATE ${PROJECT_SOURCE_DIR}/
 target_compile_options(app_registry_tool_test PRIVATE ${test_warnings})
 add_test(NAME app_registry_tool_test COMMAND app_registry_tool_test)
 set_tests_properties(app_registry_tool_test PROPERTIES LABELS unit TIMEOUT 30)
+
+# nexus_fleet secrets (v1 076cbed36): unit on a recording runner; functional runs a stand-in nova-fleet script.
+add_executable(app_broker_fleet_secrets_test broker_fleet_secrets_test.cpp)
+target_compile_definitions(app_broker_fleet_secrets_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_fleet_secrets_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_fleet_secrets_test PRIVATE ${PROJECT_SOURCE_DIR}/../core ${PROJECT_SOURCE_DIR}/..)
+target_compile_options(app_broker_fleet_secrets_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_fleet_secrets_test COMMAND app_broker_fleet_secrets_test)
+set_tests_properties(app_broker_fleet_secrets_test PROPERTIES LABELS unit TIMEOUT 30)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fleet_secrets_functional)
+add_test(NAME app_broker_fleet_secrets_functional_test COMMAND app_broker_fleet_secrets_test functional
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fleet_secrets_functional)
+set_tests_properties(app_broker_fleet_secrets_functional_test PROPERTIES LABELS functional TIMEOUT 60)
 
 add_test(NAME app_host_check_only
     COMMAND $<TARGET_FILE:nexus_app_host> server --check-only --module $<TARGET_FILE:nexus_application>)
@@ -136,10 +216,18 @@ target_compile_options(app_walled_runner_unit_test PRIVATE ${test_warnings})
 add_test(NAME app_walled_runner_unit_test COMMAND app_walled_runner_unit_test)
 set_tests_properties(app_walled_runner_unit_test PROPERTIES LABELS unit TIMEOUT 60)
 
+add_executable(app_walled_runner_broker_test walled_runner_broker_test.cpp)
+target_compile_definitions(app_walled_runner_broker_test PRIVATE ${test_definitions})
+target_link_libraries(app_walled_runner_broker_test PRIVATE nexus_app_walled_runner)
+target_include_directories(app_walled_runner_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_walled_runner_broker_test PRIVATE ${test_warnings})
+add_test(NAME app_walled_runner_broker_test COMMAND app_walled_runner_broker_test)
+set_tests_properties(app_walled_runner_broker_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_custom_target(app_test_suite
-    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test
+    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test app_broker_fleet_secrets_test
             app_async_jobs_unit_test app_async_jobs_functional_test
-            app_walled_runner_unit_test
+            app_walled_runner_unit_test app_walled_runner_broker_test
             app_runtime_walk app_broker_walk
             nexus_application nexus_app_host nexus_broker_host)
 
@@ -190,6 +278,18 @@ app_check_test(app_inputs_planted_ssl "forbidden in app runtime A1"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libssl.so.3 -P ${inputs_script})
 app_check_test(app_inputs_planted_other "not on app A1 list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libgtk-4.so.1 -P ${inputs_script})
+
+# ALSO_ALLOWED lets exactly the names it gives through: with the application module's TLS library allowed, a window
+# library, Prax, and another version of the same library are still refused.
+app_check_test(app_inputs_planted_also_window "not on app A1 list"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DALSO_ALLOWED=libssl.so.3,libcrypto.so.3
+    -DLIBRARIES=libc.so.6,libssl.so.3,libcrypto.so.3,libfontconfig.so.1 -P ${inputs_script})
+app_check_test(app_inputs_planted_also_prax "links no Prax"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DALSO_ALLOWED=libssl.so.3,libcrypto.so.3
+    -DLIBRARIES=libc.so.6,libssl.so.3,libprax.so -P ${inputs_script})
+app_check_test(app_inputs_planted_also_other_ssl "forbidden in app runtime A1"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DALSO_ALLOWED=libssl.so.3,libcrypto.so.3
+    -DLIBRARIES=libc.so.6,libssl.so.1.1 -P ${inputs_script})
 
 app_check_test(app_inputs_planted_prax_san "links no Prax"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libprax.so -P ${inputs_script})

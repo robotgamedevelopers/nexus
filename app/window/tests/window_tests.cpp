@@ -1247,6 +1247,9 @@ void test_window_handover_roundtrip_and_crc_corruption() {
     d.quoted_images.push_back(QuotedImageRef{"/tmp/x.png", "blob-1", "img", {1, 2, 3}, ImageHeader{ImageFormat::Png, 64, 64}});
     a.selection_for_session(20) = TranscriptSelection{true, 1, 2, 4, 8};
 
+    a.text_steps() = -3;
+    a.draft_for_session(20).held_text = "held, not sent";
+    a.tab_places() = {{"ai:Emma", "boards"}, {"tab:7", ""}};
     const auto blob = a.save_handover();
 
     // Corrupt byte must fail CRC32C without touching target state!
@@ -1255,12 +1258,15 @@ void test_window_handover_roundtrip_and_crc_corruption() {
     WindowShell b(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     CHECK(!b.restore_handover(store_ns::ByteSpan(corrupt)).is_ok());
     CHECK(b.tab_strip().tabs().empty());
+    b.text_steps() = 1;   // what it read from the disk, before the other's last choice was there
 
     // Valid handover preserves tabs, active tab, draft, quoted images, selection, scroll, and undo stack!
     CHECK(b.restore_handover(store_ns::ByteSpan(blob)).is_ok());
     CHECK(b.tab_strip().tabs().size() == 2);
     CHECK(b.tab_strip().active_tab_id() == 2);
     CHECK(std::abs(b.tab_strip().find_tab(2)->scroll_y - 312.5f) < 0.02f);
+    CHECK(b.text_steps() == -3 && b.tab_places() == a.tab_places());
+    CHECK(b.draft_for_session(20).held_text == "held, not sent");
     CHECK(b.draft_for_session(20).text == "unsent prompt with image");
     CHECK(b.draft_for_session(20).quoted_images.size() == 1);
     CHECK(b.selection_for_session(20).active && b.selection_for_session(20).end_block == 4);
@@ -2614,6 +2620,8 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
     }
     // Switching to tab 2 suppresses tab 2's prompt until tab 2's menu closes!
     CHECK(shell.select_tab(2, 3.0).is_ok());
+    // A session shown again has its caret at its draft's end: its words are selected anew.
+    shell.draft_for_session(202).selection_anchor = 0;
     CHECK(shell.is_prompt_suppressed());
     {
         const RenderedFrame rf_t2 = shell.render_active_frame(4);
@@ -2624,9 +2632,20 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
     {
         const RenderedFrame rf_t2_ok = shell.render_active_frame(5);
         const auto [c2_ok, s2_ok] = count_prompt_visuals(rf_t2_ok, comp_id);
-        CHECK(c2_ok == 0 && s2_ok == 1);
+        // A tab come to has its caret at its draft's end and nothing selected (v1.0.80 src/view.cpp :7546).
+        const auto* come_to = shell.tab_strip().active_tab();
+        const auto& its = shell.draft_for_session(come_to->session_id);
+        CHECK(!its.text.empty() && its.caret == its.text.size() && its.selection_anchor == its.caret);
+        CHECK(c2_ok <= 1 && s2_ok == 0);
     }
     CHECK(shell.select_tab(1, 3.5).is_ok());
+    {
+        auto& back = shell.draft_for_session(101);
+        CHECK(back.caret == back.text.size() && back.selection_anchor == back.caret);
+        back.selection_anchor = 6;
+        back.caret = 14;
+    }
+    shell.draft_for_session(101).selection_anchor = 6;
 
     // 4. Secret dialog (`open_secret_prompt`) suppresses prompt caret + selection and restores both on cancel/submit!
     CHECK(shell.open_secret_prompt(1, "emma", "default", "TEST_KEY").is_ok());
@@ -3502,7 +3521,8 @@ void test_composer_pointer_selection() {
     CHECK(shell.select_tab(2, 2.0).is_ok());
     shell.move_prompt_selection(x0, y, 2.1);
     CHECK(draft.caret == 4 && draft.selection_anchor == 4);
-    CHECK(shell.draft_for_session(202).caret == 0);
+    // Its own caret is at its draft's end, where coming to a session puts it: the drag left behind moves neither.
+    CHECK(shell.draft_for_session(202).caret == 13 && shell.draft_for_session(202).selection_anchor == 13);
 }
 
 void test_composer_visual_wrapping_preserves_draft_offsets() {
@@ -3759,8 +3779,20 @@ void test_command_w_archives_sessions_without_closing_the_ai_tab() {
     CHECK(press(close).action_id == "ask_archive_session");
     CHECK(shell.select_tab(42, 1.0).is_ok());
     CHECK(!shell.archive_question_open());
-    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab);
-    CHECK(shell.tab_strip().find_tab(42) == nullptr);
+    // A terminal closes by the window's own rules (scripts/views/window_rules.star), never by the hand-drawn key.
+    CHECK(press(close).kind == UiActionKind::None);
+    CHECK(shell.tab_strip().find_tab(42) != nullptr);
+
+    // Of several terminals the key goes to the one on the left, not to the last shown; then to the right; then back.
+    for (const std::uint64_t id : {51u, 52u, 53u}) {
+        terminal.tab_id = id;
+        CHECK(shell.open_tab(terminal).is_ok());
+    }
+    CHECK(shell.select_tab(51, 1.0).is_ok() && shell.select_tab(53, 1.0).is_ok());
+    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab && shell.tab_strip().active_tab_id() == 52);
+    CHECK(shell.select_tab(41, 1.0).is_ok() && shell.select_tab(51, 1.0).is_ok());
+    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab && shell.tab_strip().active_tab_id() == 52);
+    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab && shell.tab_strip().active_tab_id() == 41);
 
     WindowShell lockable({}, PlatformAuthKind::AppleLocalAuthentication, 10.0, true);
     CHECK(lockable.open_tab(tab).is_ok());

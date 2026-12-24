@@ -5,7 +5,15 @@ namespace nexus::app::migration {
 
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds() {
     std::vector<std::unique_ptr<ImportKind>> kinds;
+    kinds.push_back(make_v1_build_kind());
     kinds.push_back(make_roster_kind());
+    kinds.push_back(make_house_kind());
+    kinds.push_back(make_sessions_kind());
+    kinds.push_back(make_bus_messages_kind());
+    kinds.push_back(make_board_kind());
+    kinds.push_back(make_timers_kind());
+    kinds.push_back(make_dashboards_kind());
+    kinds.push_back(make_registry_kind());
     return kinds;
 }
 

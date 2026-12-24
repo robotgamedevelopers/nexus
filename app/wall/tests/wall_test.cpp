@@ -76,6 +76,7 @@ struct ScopedUniqueTempDir {
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
+#include <sys/sysctl.h>
 #endif
 #endif
 
@@ -174,6 +175,20 @@ int probe_child_main(int argc, char** argv) {
         std::printf("READ_ERRNO=%d\n", errno);
         return 10;
     }
+#if defined(__APPLE__)
+    if (mode == "read-procargs" && argc == 4) {
+        // Another process's arguments and environment, as ps -E reads them.
+        int mib[3] = {CTL_KERN, KERN_PROCARGS2, std::atoi(argv[3])};
+        std::vector<char> buf(1024 * 1024);
+        std::size_t len = buf.size();
+        if (::sysctl(mib, 3, buf.data(), &len, nullptr, 0) == 0) {
+            std::printf("PROCARGS_OK\n");
+            return 0;
+        }
+        std::printf("PROCARGS_ERRNO=%d\n", errno);
+        return 13;
+    }
+#endif
     if (mode == "check-fds" && argc == 5) {
         const int closed_fd = std::atoi(argv[3]);
         const int kept_fd = std::atoi(argv[4]);
@@ -370,7 +385,8 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     const std::string nx_harness = login_home + "/.nexus/server/harness/claude/agy";
     for (const auto& d : {ai_home, tmp_dir, sdk, nx_builds, nx_harness, login_home + "/.ssh",
                           login_home + "/.config/nova-bus", login_home + "/Documents",
-                          login_home + "/Music", login_home + "/.nexus/server/keys"}) {
+                          login_home + "/Music", login_home + "/.nexus/server/keys",
+                          login_home + "/.nexus-vault-wrap"}) {
         fs::create_directories(d);
     }
 
@@ -385,6 +401,8 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
         login_home + "/.nexus/server/keys",
         login_home + "/Documents",
         login_home + "/Music/Apple Music",
+        login_home + "/.nexus-vault-wrap",
+        login_home + "/.nexus-vault-wrap/0123.key",
         ai_home + "/../sibling",
         sdk,
         ai_home,
@@ -405,7 +423,20 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.ssh") == kept.end());
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus/server/keys") == kept.end());
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/Documents") == kept.end());
-    CHECK(dropped.size() == 12);
+    CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap") == kept.end());
+    CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap/0123.key") == kept.end());
+    CHECK(dropped.size() == 14);
+
+    // The seats' MCP endpoints, ~/.nexus/mcp/<seat>/ep-*: the floor has no seat to narrow by, so an exception for the
+    // directory would open every seat's endpoints to any grant. No place in it passes, this seat's own included, nor
+    // the server's copy of it, in any case.
+    for (const char* in : {"/.nexus/mcp", "/.nexus/mcp/emma", "/.nexus/mcp/emma/ep-1", "/.nexus/mcp/stella/ep-1",
+                           "/.nexus/MCP/stella/ep-1", "/.nexus/server/mcp", "/.nexus/server/mcp/emma/ep-1",
+                           "/.nexus/server/mcp/stella/ep-1"}) {
+        std::vector<std::string> out;
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, &out).empty());
+        CHECK(out.size() == 1);
+    }
 
     // Command pre-flight refusals.
     for (const char* bad : {
@@ -562,6 +593,29 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
         CHECK(contains_code(p_bad.refusals, "wall_floor_read"));
         CHECK(p_bad.linux_plan.seccomp_program.size() > 10);
 
+        // The vault's resolved wrap directory (spec.protected_dirs) is refused by the plan itself, and so is any
+        // directory holding it, even with no engine check in front (t-sp-later-vault).
+        {
+            const std::string wrap_parent = base + "/p_keys";
+            const std::string wrap_dir = wrap_parent + "/vault-wrap";
+            fs::create_directories(wrap_dir);
+            WallPolicySpec w = s;
+            w.extra_read_dirs = {sdk, wrap_parent};
+            CHECK(!contains_code(build_plan(w, fake_linux).refusals, "wall_floor_read"));
+            w.protected_dirs = {wrap_dir};
+            for (const std::string& grant : {wrap_parent, wrap_dir, wrap_dir + "/in"}) {
+                if (grant == wrap_dir + "/in") fs::create_directories(grant);
+                w.extra_read_dirs = {sdk, grant};
+                CHECK(contains_code(build_plan(w, fake_linux).refusals, "wall_floor_read"));
+                w.extra_read_dirs = {sdk};
+                w.extra_write_dirs = {grant};
+                CHECK(contains_code(build_plan(w, fake_linux).refusals, "wall_floor_write"));
+                w.extra_write_dirs.clear();
+            }
+            w.extra_read_dirs = {sdk};
+            CHECK(!contains_code(build_plan(w, fake_linux).refusals, "wall_floor_read"));
+        }
+
         // Child wall cannot widen outside parent's outer_write_dirs/outer_read_dirs.
         WallPolicySpec ch;
         ch.role = SeatRole::child;
@@ -624,8 +678,13 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
 
         HostCapabilities abi2 = fake_linux;
         abi2.landlock_abi = 2;
-        // ABI 2 + net_deny=true with empty ports works via seccomp; net_deny=false + no_ssh fails ssh_unenforceable!
-        CHECK(build_plan(s, abi2).ok());
+        // Below ABI 6 nothing keeps the seat's signals inside the wall: refused, as v1 (abi_too_old); at 6 it plans.
+        CHECK(contains_code(build_plan(s, abi2).refusals, "abi_too_old"));
+        HostCapabilities abi5 = fake_linux;
+        abi5.landlock_abi = 5;
+        CHECK(contains_code(build_plan(s, abi5).refusals, "abi_too_old"));
+        abi5.landlock_abi = 6;
+        CHECK(build_plan(s, abi5).ok());
         s.net_deny = false;
         CHECK(contains_code(build_plan(s, abi2).refusals, "ssh_unenforceable"));
     }
@@ -1000,6 +1059,32 @@ void test_live_kernel_wall_probes(const std::string& base) {
 #endif
     }
 
+#if defined(__APPLE__)
+    // 5b) macOS lets a walled program read the arguments and environment of another process of its login: the kernel asks
+    //     no sandbox about it (policy.cpp, at (allow sysctl-read)). So the wall promises nothing there, and what is shown
+    //     is said, not judged: a macOS that refuses it is only better. What is checked is the guard we do have: a program
+    //     with a secret in its arguments or its environment is not started.
+    {
+        const std::string pid = std::to_string(::getpid());
+        WallPolicySpec s = base_spec();
+        s.argv = {self_exe, "--probe", "read-procargs", pid};
+        const RunResult r = run_walled(s);
+        CHECK_DETAIL(r.launched && (r.exit_code == 0 || r.exit_code == 13), r.stdout_text + r.stderr_text);
+        std::printf("   another process's arguments, read from inside the macOS wall: %s",
+                    r.exit_code == 0 ? "yes (as known)\n" : "refused by this macOS\n");
+        const std::string secret = "sk-ant-api03-very-sensitive-token-abcde";
+        for (const bool in_env : {false, true}) {
+            WallPolicySpec with = base_spec();
+            with.argv = {self_exe, "--probe", "read-procargs", pid};
+            if (in_env) with.explicit_env = {"MADE_UP=" + secret};
+            else with.argv.push_back(secret);
+            const WallPlan plan = build_plan(with, probe_host_wall());
+            CHECK(!plan.ok() && contains_code(plan.refusals, "secret_in_env_or_argv"));
+            CHECK(!any_detail_contains(plan.refusals, secret));
+        }
+    }
+#endif
+
     // 6) Kernel egress checks: allowed loopback port succeeds; port 22, non-allowed port, UDP fail EPERM/EACCES!
     {
         WallPolicySpec s = base_spec();
@@ -1236,7 +1321,7 @@ int main(int argc, char** argv) {
         HostCapabilities lin_host;
         lin_host.os = TargetOS::linux_os;
         lin_host.landlock_available = true;
-        lin_host.landlock_abi = 3;
+        lin_host.landlock_abi = 6;
         lin_host.seccomp_available = true;
         WallPolicySpec lspec;
         lspec.role = SeatRole::ai;
@@ -1859,6 +1944,68 @@ int main(int argc, char** argv) {
 #endif
         }
 #endif
+    }
+
+    // Row 1.3: macOS Seatbelt allow_unix_sockets ordering (after DENY, before NOSOCK), ancestor metadata, and deny_sockets refusal.
+    // Every path is under this test's own working directory (as the other planner checks here): the machine's temporary
+    // directory and /private/var differ from one Mac to the next, and a plan names real paths.
+    {
+        const fs::path sroot = fs::absolute("wall_test_sock_policy");
+        std::error_code sec;
+        fs::remove_all(sroot, sec);
+        fs::create_directories(sroot / "home" / "proj");
+        fs::create_directories(sroot / "tmp");
+        fs::create_directories(sroot / "sockdir");
+        fs::create_directories(sroot / "blocked_tree");
+        fs::create_directories(sroot / "forbidden_socks");
+        const std::string real_root = fs::canonical(sroot).string();
+
+        HostCapabilities mac_host;
+        mac_host.os = TargetOS::macos;
+        mac_host.arch = CpuArch::arm64;
+        mac_host.sandbox_exec_available = true;
+
+        WallPolicySpec sp;
+        sp.role = SeatRole::ai;
+        sp.seat_name = "emma";
+        sp.login_home = (sroot / "home").string();
+        sp.ai_home = (sroot / "home" / "proj").string();
+        sp.tmp_dir = (sroot / "tmp").string();
+        sp.cwd = (sroot / "home" / "proj").string();
+        sp.deny_dirs = {real_root + "/blocked_tree"};
+        sp.deny_sockets = {real_root + "/forbidden_socks"};
+        sp.allow_unix_sockets = {real_root + "/sockdir/e1234-1.sock"};
+        sp.preflight_command = false;
+        sp.argv = {"/bin/sh", "-c", "true"};  // /bin/true is not on macOS (it is /usr/bin/true); /bin/sh is on both
+
+        auto say_refusals = [](const WallPlan& plan) {
+            for (const auto& r : plan.refusals) std::fprintf(stderr, "  refusal %s: %s\n", r.code.c_str(), r.detail.c_str());
+        };
+        const WallPlan ok_plan = build_plan(sp, mac_host, default_secret_detector());
+        if (!ok_plan.ok()) say_refusals(ok_plan);
+        CHECK(ok_plan.ok());
+        const auto pos_anc =
+            ok_plan.darwin.profile_text.find("(allow file-read-metadata (literal \"" + real_root + "/sockdir\"))");
+        const auto pos_deny = ok_plan.darwin.profile_text.find("(param \"DENY0\")");
+        const auto pos_sock = ok_plan.darwin.profile_text.find("(allow file-read-metadata network-outbound (literal (param \"SOCK0\")))");
+        const auto pos_nosock = ok_plan.darwin.profile_text.find("(param \"NOSOCK0\")");
+        CHECK(pos_anc != std::string::npos);
+        CHECK(pos_deny != std::string::npos);
+        CHECK(pos_sock != std::string::npos);
+        CHECK(pos_nosock != std::string::npos);
+        CHECK(pos_deny < pos_sock && pos_sock < pos_nosock);
+
+        // Allowing a socket inside deny_sockets MUST refuse with allow_socket_inside_deny_sockets!
+        sp.allow_unix_sockets = {real_root + "/forbidden_socks/seat.sock"};
+        const WallPlan bad_plan = build_plan(sp, mac_host, default_secret_detector());
+        CHECK(!bad_plan.ok());
+        bool saw_code = false;
+        for (const auto& r : bad_plan.refusals) {
+            if (r.code == "allow_socket_inside_deny_sockets") saw_code = true;
+        }
+        if (!saw_code) say_refusals(bad_plan);
+        CHECK(saw_code);
+        fs::remove_all(sroot, sec);
     }
 
 #if !defined(_WIN32)

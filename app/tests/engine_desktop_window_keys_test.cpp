@@ -82,6 +82,7 @@ class Bystander final : public engine::WindowPainter {
 public:
     bool show(const std::string&, const std::string&, std::string&) override { return true; }
     bool paint(const engine::WindowPaint& frame, Events&, std::string&) override {
+        comfort = frame.comfort;
         *frame.rgba = std::vector<std::uint8_t>(frame.legacy.rgba,
                                                 frame.legacy.rgba + std::size_t{frame.width_px} * frame.height_px * 4u);
         return true;
@@ -93,6 +94,8 @@ public:
     void forget() override {}
     engine::WindowOutput output() const override { return {}; }
     bool wants_frame(double) const override { return false; }
+
+    engine::WindowComfort comfort;
 };
 
 void test_live_keys(const char* repo_root) {
@@ -113,12 +116,17 @@ void test_live_keys(const char* repo_root) {
     config.clock_override = &clock;
     config.driver_process_host_override = &host;
     config.local_roster_window = true;
-    config.window_painter = std::make_shared<Bystander>();
+    const auto painter = std::make_shared<Bystander>();
+    config.window_painter = painter;
+    config.window_comfort = [] { return engine::WindowComfort{true, true}; };
     engine::UnifiedServerEngine server(config);
     const auto opening = server.open();
     if (!opening.ok()) throw std::runtime_error("fresh server: " + opening.what);
     Desktop desktop(server, config);
     desktop.select(desktop.tab("alpha"));
+
+    desktop.render_once();
+    require(painter->comfort.reduced_motion && painter->comfort.saving_power, "what the system says of motion is drawn by");
 
     // 1. As shipped.
     press(desktop, kDown, kCommand, true);

@@ -80,6 +80,11 @@ void AsyncJobCoordinator::drain_wake_pipe_nonblocking() {
     }
 }
 
+core::platform::native_handle AsyncJobCoordinator::wakeup_read_handle() {
+    std::lock_guard<std::mutex> lock(wake_read_mu_);
+    return wake_read_.valid() ? wake_read_.get() : core::platform::invalid_handle;
+}
+
 void AsyncJobCoordinator::wait_for_wakeup(int timeout_ms) {
     {
         std::lock_guard<std::mutex> lock(wake_read_mu_);
@@ -292,6 +297,12 @@ bool AsyncJobCoordinator::is_ai_stopped(std::string_view ai_name) const {
     return stopped_ais_.count(key) > 0;
 }
 
+std::size_t AsyncJobCoordinator::queued_count_locked() const {
+    std::size_t n = waiting_work_.size();
+    for (const Room& room : rooms_) n += room.queue.size();
+    return n;
+}
+
 std::size_t AsyncJobCoordinator::running_count_locked() const {
     std::size_t n = 0;
     for (const auto& [jid, rec] : jobs_) {
@@ -320,9 +331,9 @@ Status AsyncJobCoordinator::ensure_thread_for_start_locked() {
     if (force_thread_spawn_fault_) {
         return {Code::os, EAGAIN, "async job thread spawn refused: resource temporarily unavailable"};
     }
-    // An idle thread takes it, or, with max_workers_ threads already, one not running a job does: a thread runs only
-    // a job whose worker is busy, and a job is started only when fewer than max_workers_ are.
-    if (idle_workers_ > ready_.size() || workers_.size() >= max_workers_) return Status{};
+    // An idle thread takes it, or, with every room's threads there already, one not running a job does: a thread runs
+    // only a job whose worker is busy, and a room starts a job only when fewer than max_workers_ of its own are.
+    if (idle_workers_ > ready_.size() || workers_.size() >= rooms_.size() * max_workers_) return Status{};
     try {
         workers_.emplace_back(&AsyncJobCoordinator::worker_loop, this);
     } catch (const std::system_error& e) {
@@ -335,16 +346,16 @@ Status AsyncJobCoordinator::ensure_thread_for_start_locked() {
 
 // Starts queued jobs, oldest first, while a worker is free. With caller_takes_one, the calling worker thread (which
 // has just freed its worker) takes the first itself, so no thread is created or woken for it.
-void AsyncJobCoordinator::start_queued_locked(bool caller_takes_one) {
-    while (!shutting_down_ && !work_queue_.empty() && busy_workers_ < max_workers_) {
-        WorkItem item = std::move(work_queue_.front());
-        work_queue_.pop_front();
+void AsyncJobCoordinator::start_queued_locked(Room& room, bool caller_takes_one) {
+    while (!shutting_down_ && !room.queue.empty() && room.busy_workers < max_workers_) {
+        WorkItem item = std::move(room.queue.front());
+        room.queue.pop_front();
         auto& rec = item.rec;
         rec->state = AsyncJobState::running;
         rec->worker_active = true;
         rec->group_alive = true;
         rec->start_unstamped = true;
-        ++busy_workers_;
+        ++room.busy_workers;
         if (!caller_takes_one) (void)ensure_thread_for_start_locked();
         ready_.push_back(std::move(item));
         if (!manual_executor_ && !caller_takes_one) worker_cv_.notify_one();
@@ -355,14 +366,30 @@ void AsyncJobCoordinator::start_queued_locked(bool caller_takes_one) {
 // Takes every job that has ended while queued out of the queue (it never starts); the items go to `dropped`, so
 // their closures are destroyed after mu_ is released.
 void AsyncJobCoordinator::unqueue_ended_locked(std::vector<WorkItem>& dropped) {
-    for (auto it = work_queue_.begin(); it != work_queue_.end();) {
-        if (it->rec->state != AsyncJobState::queued) {
-            dropped.push_back(std::move(*it));
-            it = work_queue_.erase(it);
+    for (auto it = waiting_work_.begin(); it != waiting_work_.end();) {
+        if (it->second.rec->state != AsyncJobState::queued) {
+            (void)descriptor_slots_.drop(it->first);
+            it->second.rec->waiting = false;
+            dropped.push_back(std::move(it->second));
+            it = waiting_work_.erase(it);
         } else {
             ++it;
         }
     }
+    const std::size_t from_queue = dropped.size();
+    for (Room& room : rooms_) {
+        for (auto it = room.queue.begin(); it != room.queue.end();) {
+            if (it->rec->state != AsyncJobState::queued) {
+                dropped.push_back(std::move(*it));
+                it = room.queue.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    // Only now, as it appends to a room's queue. Every worker of that room is busy (a job was
+    // queued for one), so nothing starts here.
+    for (std::size_t i = from_queue; i < dropped.size(); ++i) release_slot_locked(*dropped[i].rec);
 }
 
 Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id) {
@@ -384,13 +411,18 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     // No count of jobs refuses one: a job with work starts now if a worker is free and none waits, else it is
     // queued behind the others (row 3.9).
     const bool with_work = static_cast<bool>(spec.work);
-    const bool start_now = with_work && work_queue_.empty() && busy_workers_ < max_workers_;
+    // One that holds a descriptor needs a slot first (descriptor_slots.h).
+    const bool holds = with_work && spec.holds_descriptor;
+    const bool waits = holds && !descriptor_slots_.has_room();
+    Room& room = room_of(spec.reserved_room);
+    const bool start_now = with_work && !waits && room.queue.empty() && room.busy_workers < max_workers_;
     if (start_now) {
         if (Status ws = ensure_thread_for_start_locked(); !ws.ok()) return ws;
     }
 
     auto rec = std::make_shared<JobRecord>();
     rec->job_id = ++next_job_id_;
+    rec->reserved_room = spec.reserved_room;
     rec->ai_key = key;
     rec->ai_name = std::move(spec.ai_name);
     rec->session_id = std::move(spec.session_id);
@@ -419,14 +451,33 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     jobs_.emplace(jid, rec);
     if (out_job_id) *out_job_id = jid;
 
-    if (start_now) {
-        ++busy_workers_;
+    if (holds) {
+        rec->holds_slot = descriptor_slots_.admit(jid, key);
+        rec->waiting = !rec->holds_slot;
+    }
+    if (rec->waiting) {
+        waiting_work_.emplace(jid, WorkItem{rec, std::move(spec.work)});
+    } else if (start_now) {
+        ++room.busy_workers;
         ready_.push_back(WorkItem{rec, std::move(spec.work)});
         if (!manual_executor_) worker_cv_.notify_one();
     } else if (with_work) {
-        work_queue_.push_back(WorkItem{rec, std::move(spec.work)});
+        room.queue.push_back(WorkItem{rec, std::move(spec.work)});
     }
     return Status{};
+}
+
+void AsyncJobCoordinator::release_slot_locked(JobRecord& rec) {
+    if (!rec.holds_slot) return;
+    rec.holds_slot = false;
+    const auto next = descriptor_slots_.finish(rec.ai_key);
+    if (!next) return;
+    const auto it = waiting_work_.find(*next);
+    if (it == waiting_work_.end()) return;  // never: a job leaves both together
+    it->second.rec->waiting = false;
+    it->second.rec->holds_slot = true;
+    room_of(it->second.rec->reserved_room).queue.push_back(std::move(it->second));
+    waiting_work_.erase(it);
 }
 
 // The job's worker is free again (its work returned, or it ended before a thread took it): the oldest queued job
@@ -434,12 +485,16 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
 void AsyncJobCoordinator::release_worker_locked(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one) {
     if (!rec || !rec->worker_active) return;
     rec->worker_active = false;
-    if (busy_workers_ > 0) --busy_workers_;
+    Room& room = room_of(rec->reserved_room);
+    if (room.busy_workers > 0) --room.busy_workers;
     if (rec->state != AsyncJobState::running && !rec->on_reply) {
         retired_order_.push_back(rec->job_id);
         prune_retired_jobs_locked();
     }
-    start_queued_locked(caller_takes_one);
+    release_slot_locked(*rec);
+    start_queued_locked(room, caller_takes_one);
+    // The slot may have gone to a job of the other room, which has a worker free.
+    for (Room& other : rooms_) start_queued_locked(other, /*caller_takes_one=*/false);
 }
 
 void AsyncJobCoordinator::release_worker(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one) {
@@ -815,14 +870,16 @@ std::size_t AsyncJobCoordinator::running_job_count() const {
 
 std::size_t AsyncJobCoordinator::queued_job_count() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return work_queue_.size();
+    return queued_count_locked();
 }
 
 std::vector<std::uint64_t> AsyncJobCoordinator::queued_job_ids() const {
     std::lock_guard<std::mutex> lock(mu_);
     std::vector<std::uint64_t> out;
-    out.reserve(work_queue_.size());
-    for (const auto& item : work_queue_) out.push_back(item.rec->job_id);
+    out.reserve(queued_count_locked());
+    for (const Room& room : rooms_) {
+        for (const auto& item : room.queue) out.push_back(item.rec->job_id);
+    }
     return out;
 }
 
@@ -903,7 +960,7 @@ std::vector<AsyncJobSnapshot> AsyncJobCoordinator::snapshot_jobs() const {
         out.push_back(AsyncJobSnapshot{
             rec->job_id, rec->ai_name, rec->session_id, rec->conn, rec->tool_name,
             rec->started_at_ms, rec->deadline_ms, rec->state,
-            rec->group_alive, rec->worker_active, rec->replies_delivered});
+            rec->group_alive, rec->worker_active, rec->waiting, rec->replies_delivered});
     }
     return out;
 }
@@ -916,13 +973,19 @@ std::optional<AsyncJobSnapshot> AsyncJobCoordinator::snapshot_job(std::uint64_t 
     return AsyncJobSnapshot{
         rec->job_id, rec->ai_name, rec->session_id, rec->conn, rec->tool_name,
         rec->started_at_ms, rec->deadline_ms, rec->state,
-        rec->group_alive, rec->worker_active, rec->replies_delivered};
+        rec->group_alive, rec->worker_active, rec->waiting, rec->replies_delivered};
 }
 
 void AsyncJobCoordinator::set_max_workers_for_test(std::size_t workers) {
     std::lock_guard<std::mutex> lock(mu_);
     max_workers_ = workers;
-    start_queued_locked(/*caller_takes_one=*/false);
+    for (Room& room : rooms_) start_queued_locked(room, /*caller_takes_one=*/false);
+}
+
+void AsyncJobCoordinator::set_descriptor_slots(std::size_t slots) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (descriptor_slots_.running() != 0 || descriptor_slots_.waiting() != 0) return;
+    descriptor_slots_ = DescriptorSlots(slots);
 }
 
 void AsyncJobCoordinator::set_thread_spawn_fault_for_test(bool fail) {
@@ -936,20 +999,30 @@ void AsyncJobCoordinator::shutdown() {
     std::vector<WorkItem> dropped;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (shutting_down_ && workers_.empty() && work_queue_.empty() && ready_.empty()) return;
+        if (shutting_down_ && workers_.empty() && queued_count_locked() == 0 && ready_.empty()) return;
         shutting_down_ = true;
         active_connections_.clear();
         // Started jobs no thread has taken, and queued ones, never run.
         for (auto& wi : ready_) {
             if (wi.rec && wi.rec->worker_active) {
                 wi.rec->worker_active = false;
-                if (busy_workers_ > 0) --busy_workers_;
+                Room& room = room_of(wi.rec->reserved_room);
+                if (room.busy_workers > 0) --room.busy_workers;
             }
             dropped.push_back(std::move(wi));
         }
         ready_.clear();
-        for (auto& wi : work_queue_) dropped.push_back(std::move(wi));
-        work_queue_.clear();
+        for (Room& room : rooms_) {
+            for (auto& wi : room.queue) dropped.push_back(std::move(wi));
+            room.queue.clear();
+        }
+        for (auto& [jid, wi] : waiting_work_) {
+            (void)jid;
+            wi.rec->waiting = false;
+            dropped.push_back(std::move(wi));
+        }
+        waiting_work_.clear();
+        descriptor_slots_ = DescriptorSlots(descriptor_slots_.slots());
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
             if (is_live(rec->state)) {
@@ -982,7 +1055,7 @@ void AsyncJobCoordinator::shutdown() {
     {
         std::lock_guard<std::mutex> lock(mu_);
         // Release any remaining callback closures after all worker threads have joined.
-        busy_workers_ = 0;
+        for (Room& room : rooms_) room.busy_workers = 0;
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
             rec->worker_active = false;

@@ -43,6 +43,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -143,6 +144,8 @@ public:
     double time_s = 0.0;                          // the window's clock, in real seconds: the same in every round
     float scale = 1.0f;                           // device px per logical px
     float width = 0.0f, height = 0.0f;            // the window, logical px
+    bool saving_power = false;                    // on battery, or in low power mode
+    double last_input_s = 0.0;                    // when the person last typed or pressed
     bool keys_last = false;                       // the last input was a key: the pointer has not moved or pressed since
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
     std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it
@@ -159,6 +162,14 @@ public:
 
     // What the element writes itself (a draft, the clipboard). Never null.
     engine::WindowEdits& edits() const { return *edits_; }
+
+    // Whether something may move with nobody touching the window (v1.0.80 src/view.cpp idleAnimation): not under Reduce
+    // Motion, nor, while the machine saves power, `battery_seconds` after the last key or press, or after `since`, when
+    // the thing itself last changed. 0: it goes on.
+    bool idle_animation(double battery_seconds, double since = -100.0) const {
+        return !prUiUserPreferences(ui).reducedMotion &&
+               (!saving_power || battery_seconds == 0 || time_s - std::max(since, last_input_s) < battery_seconds);
+    }
 
     // Tells the game something happened: a JSON object with a "kind", which goes to window.star event(). From declare(),
     // laid_out() or event(). Said again in a later round of the same frame, it is one event.
@@ -233,6 +244,7 @@ public:
     // The advance of `text` in the kit's font of `role`, whole px (v1: src/view.cpp tabAdvance).
     float advance(std::string_view text, PrKitTextRole role) { return advance(text, kit->fonts[role]); }
     float advance(std::string_view text, PrTextFont* font);
+    std::uint64_t advances() const { return advances_; }   // texts measured by advance() so far
 
     // Whether the topmost thing at a point that takes the pointer is `node` or inside it, as last laid out: false
     // where a layer or a later node covers it.
@@ -262,6 +274,7 @@ private:
     const engine::WindowFacts* facts_ = nullptr;
     engine::WindowEdits* edits_ = nullptr;
     PrTextLayout* measure_ = nullptr;
+    std::uint64_t advances_ = 0;
     std::map<std::string, std::shared_ptr<void>> kept_;
     std::vector<Keyed> keyed_;            // the last round's
     std::vector<std::string> events_;     // this frame's
@@ -306,11 +319,21 @@ public:
     }
     // Whether a key that keyboard() took types nothing: its text goes nowhere, even once the key took this element away.
     virtual bool keeps_text() const { return false; }
+    // Whether the window's facts have moved on from what this element last laid out in a way the next input depends on (a
+    // draft changed by another hand): true has the window laid out again before the input.
+    virtual bool behind(const Frame& f) const {
+        (void)f;
+        return false;
+    }
     // Whether an animation of this element is running.
     virtual bool wants_frame(double now_s) const {
         (void)now_s;
         return false;
     }
+
+    // The text layouts it has made of its own, to measure and to set text (v1: View::typesetLayouts): a round that draws
+    // what the last one did makes none.
+    virtual std::uint64_t shapings() const { return 0; }
 
     // The node's key, or, for a node with none, its place in the tree.
     const std::string& key() const noexcept { return key_; }

@@ -48,6 +48,7 @@ struct JsonValue {
 
     int64_t as_int_or(int64_t def) const {
         if (const auto* i = std::get_if<int64_t>(&data)) return *i;
+        if (std::holds_alternative<uint64_t>(data)) return INT64_MAX;  // above INT64_MAX: not the default
         if (const auto* d = std::get_if<double>(&data)) return static_cast<int64_t>(*d);
         return def;
     }

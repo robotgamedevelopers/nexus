@@ -762,6 +762,57 @@ int main() {
         check(still.rgba == before_refusal.rgba, "with the tree and the theme it had before they were refused");
         check(show(state) && paint(17.1), "and takes the next good one: " + paint_error);
 
+        // A tab dropped on another group's strip, where that group accepts it: said once, by the strip it is on, with
+        // nothing chosen; where it does not, nothing is said.
+        const std::string three = R"({"tabs":[{"id":"1","kind":"dashboard","title":"d"},{"id":"2","kind":"ai","ai":"ada"},)"
+                                  R"({"id":"3","kind":"ai","ai":"bo"}],"selected":"2"})";
+        for (const bool accepted : {true, false}) {
+            const std::string layer = std::string(R"({"tab_groups":[{"id":"boards","types":["dashboard"],"accepts_from":[)") +
+                                      (accepted ? "\"ais\"" : "") + R"(]},{"id":"ais","types":["ai"]}]})";
+            const std::string header = game.must("header", R"([{"tabs":)" + three + "}," + layer + "]");
+            const std::string whole = R"({"kind":"panel","key":"window","width_percent":100,"height_percent":100,"children":[)" + header + "]}";
+            const double at = accepted ? 18.0 : 19.0;
+            check(painter->show(game.must("kit_theme", "[{}]"), whole, paint_error) && paint(at), "two groups: " + paint_error);
+            if (!window.set_tree(whole, error) || !window.run(at, 640.0f, 200.0f, error)) return 1;
+            const auto board = window.box("tab:1"), ada = window.box("tab:2");
+            check(board && ada && board->x < ada->x, "a strip each");
+            if (!board || !ada) return 1;
+            const float ax = ada->x + ada->w / 2.0f, tx = board->x + 3.0f;
+            std::string heard;
+            const auto hear = [&] {
+                for (const auto& e : events) heard += e;
+            };
+            (void)send(Kind::pointer_down, ax, cy, at + 0.1);
+            for (int step = 1; step <= 12; ++step) {
+                (void)send(Kind::pointer_move, ax + (tx - ax) * static_cast<float>(step) / 12.0f, cy, at + 0.1 + step * 0.01);
+                hear();
+            }
+            (void)send(Kind::pointer_up, tx, cy, at + 0.3);
+            hear();
+            events.clear();
+            check(paint(at + 0.4), "drawn after the drop: " + paint_error);
+            hear();
+            const std::string want = accepted ? R"({"kind":"tab_received","strip":"tabs:boards","id":"2","to":0})" : "";
+            check(heard == want, "dropped on the other strip: " + heard);
+        }
+
+        // A window with no tab: its one line in its own middle, whatever it says.
+        PraxWindow alone(1.0f);
+        check(alone.set_theme(game.must("kit_theme", "[{}]"), error), "its theme: " + error);
+        for (const bool ready : {false, true}) {
+            const auto made = game.host.call("scripts/views/window_empty.star", "view",
+                                             std::string(R"([{"tabs":{"tabs":[]},"link":{"ready":)") + (ready ? "true" : "false") + "}},{}]");
+            check(made.ok, "the page of no tab: " + made.error);
+            const std::string whole = R"({"kind":"panel","key":"window","width_percent":100,"height_percent":100,"children":)" + made.result_json + "}";
+            if (!alone.set_tree(whole, error) || !alone.run(20.0, 640.0f, 200.0f, error)) {
+                check(false, "it is laid out: " + error);
+                return 1;
+            }
+            const auto line = alone.box("no_tabs_line");
+            check(line && std::abs(line->x + line->w / 2.0f - 320.0f) < 1.0f && std::abs(line->y + line->h / 2.0f - 100.0f) < 1.0f &&
+                      line->w <= 640.0f, "in the middle: " + (line ? std::to_string(line->x) + ", " + std::to_string(line->y) : "none"));
+        }
+
         // The tab under a layer's button is not pressed through it.
         check(show(state, R"(,{"kind":"layer","key":"over","align":"start","children":[)"
                           R"({"kind":"panel","key":"cover","fill":"#202020","width":640,"height":55}]})") &&

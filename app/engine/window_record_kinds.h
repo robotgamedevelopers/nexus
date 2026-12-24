@@ -5,6 +5,8 @@
 #pragma once
 
 #include "app/engine/ui_layer_store.h"
+#include "app/sync/ai_info.h"
+#include "app/sync/attention_record.h"
 #include "app/sync/prompt_outbox.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/dashboards.h"
@@ -14,16 +16,27 @@
 
 namespace nexus::app::engine {
 
+// Which server this is: one record, kServerIdentityKey, its id as text. A window's own choices about a server's
+// conversations (/quiet) are kept under it.
+inline constexpr const char* kServerIdentityKind = "server_identity";
+inline constexpr const char* kServerIdentityKey = "id";
+// The server's own key for the names it gives windows' commands: in the store, and in no list below.
+inline constexpr const char* kWindowNameKeyKind = "window_name_key";
+
 // The kinds both windows read: the roster, the sprint records, the server's dashboards (the tabs at the head of
 // every strip, v1.0.80 src/sync/dashboards.h), and each session's projected facts.
 // session_name is the session's own name (v1.0.80 SessionInfo::name, /name; src/sync/sessions.h), which the
 // tab and the session menu show.
 inline bool window_session_record_kind(std::string_view kind) {
-    return kind == "roster" || kind == "sprint" || kind == sync::kKindSessionCursor ||
+    return kind == "roster" || kind == kServerIdentityKind || kind == "sprint" || kind == sync::kKindSessionCursor ||
            kind == sync::kKindSessionMeter || kind == sync::kKindSessionAgents ||
            kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
            kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName ||
-           kind == sync::kKindSessionInfo || kind == sync::kKindSessionCredits || kind == sync::kKindDashboards;
+           kind == sync::kKindSessionInfo || kind == sync::kKindSessionCredits || kind == sync::kKindSessionGoal ||
+           kind == sync::kKindSessionCompacting ||
+           kind == sync::kKindDashboards ||
+           kind == sync::kKindAiInfo || kind == sync::kKindAttention || kind == sync::kKindServerRun ||
+           kind == sync::kKindWindowView;
 }
 
 // The local window also reads the person's window layer (ui_layer); start_sync_channel still keeps it

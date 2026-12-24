@@ -47,7 +47,7 @@ sync::ServerSync::BlobResolution refuse(std::string code) {
 
 }  // namespace
 
-sync::ServerSync::BlobResolution UnifiedServerEngine::resolve_window_blob(const std::string& blob_id) {
+sync::ServerSync::BlobResolution UnifiedServerEngine::resolve_window_blob(std::uint64_t window, const std::string& blob_id) {
     std::string sid, path;
     if (!sync::parse_reply_image_blob_id(blob_id, sid, path)) return refuse("not-found");
     // Only a session this window may show: the same gate its prompts pass (window_session_allowed).
@@ -91,17 +91,18 @@ sync::ServerSync::BlobResolution UnifiedServerEngine::resolve_window_blob(const 
         *read = read_reply_image(scope, path);
         return std::string("ok");
     };
-    spec.on_reply = [this, blob_id, read](std::string outcome) {
-        if (!server_sync_) return;
+    spec.on_reply = [this, window, blob_id, read](std::string outcome) {
+        sync::ServerSync* const asker = window_sync(window);
+        if (asker == nullptr) return;
         if (outcome == "ok" && read->ok) {
-            (void)server_sync_->answer_blob(blob_id, store::ByteSpan(read->bytes));
+            (void)asker->answer_blob(blob_id, store::ByteSpan(read->bytes));
             return;
         }
         // The reason on the wire: the code, then a space and its detail when it has one (a size, an extent,
         // the denied folder), for the words (scripts/views/reply_images.star reply_image_refusal_text).
         std::string reason = outcome == "ok" ? read->refusal : std::string("unreadable");
         if (outcome == "ok" && !read->detail.empty()) reason += " " + read->detail;
-        (void)server_sync_->refuse_blob(blob_id, reason);
+        (void)asker->refuse_blob(blob_id, reason);
     };
     if (!jobs->submit(std::move(spec)).ok()) return refuse("unreadable");
     sync::ServerSync::BlobResolution later;

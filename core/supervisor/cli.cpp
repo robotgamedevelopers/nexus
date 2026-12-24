@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <array>
+#include "crypto/crypto.h"
 #include "crypto/pq_sign.h"
 #include <chrono>
 #include <cstdlib>
@@ -90,10 +91,10 @@ std::string boot_build_state(const std::string& root, const std::string& id) { i
 
 int cli_err(std::FILE* err, const char* what, const Status& s) { std::fprintf(err, "%s (%s)\n", what, s.what.c_str()); return 1; }
 
+// One update: record::update itself waits for a held record.lock until its own 500 ms steady-clock deadline, so that
+// is the verb's whole wait. (The retries this once had predate that wait; on top of it they made 50 x 500 ms.)
 Status update_record_locked(const std::string& root, const std::function<Status(record::CoreRecord&)>& fn) { platform::EmergencyFdReserve reserve; (void)reserve.reserve(8);
-    record::WriteOptions wopts; wopts.fd_reserve = &reserve; Status s; for (int tries = 0; tries < 50; ++tries) { s = record::update(root, fn, wopts);
-        if (s.code != Code::busy) return s;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2)); } return s; }
+    record::WriteOptions wopts; wopts.fd_reserve = &reserve; return record::update(root, fn, wopts); }
 
 
 Status ensure_parent_dirs(const std::string& path) { for (std::size_t i = 1; i < path.size(); ++i) { if (path[i] != '/' && path[i] != '\\') continue;
@@ -619,15 +620,19 @@ Status check_trusted_keys_file(const std::string& root, const std::string& key_f
     return Status{};
 }
 
+// Waits for a held trusted_keys.lock until a 100 ms steady-clock deadline, busy past it. Measured on the clock, not
+// counted in sleeps: a 2 ms sleep lasts a whole timer tick on Windows (about 12 to 16 ms), so 50 counted sleeps
+// waited about 0.8 s there.
+constexpr int kTrustKeyLockWaitMs = 100;
+
 Status acquire_trust_key_lock(const std::string& root, platform::Lock& out_lock) {
     const std::string lock_path = root + "/trusted_keys.lock";
-    Status s;
-    for (int tries = 0; tries < 50; ++tries) {
-        s = platform::Lock::try_acquire(lock_path, out_lock);
-        if (s.code != Code::busy) return s;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTrustKeyLockWaitMs);
+    for (;;) {
+        Status s = platform::Lock::try_acquire(lock_path, out_lock);
+        if (s.code != Code::busy || std::chrono::steady_clock::now() >= deadline) return s;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    return s;
 }
 
 Status install_trusted_keys_file(const std::string& root, const std::string& key_file, bool allow_replace,
@@ -1117,10 +1122,62 @@ std::string resolve_status_phase(bool daemon_up, const std::string& live_reply,
     return daemon_up ? "running" : "stopped";
 }
 
+constexpr int kLinkAnswerMs = 5000;    // the server answers from its loop, which may be mid-step
+
+// `core link ROOT --bind ADDRESS --client NAME`: what a window on another machine runs here over ssh, once
+// (core/link/link.h bootstrap). It asks the application that runs for a session, on the socket the application's server
+// holds beside ROOT, and prints the one line it answers: NEXUS CONNECT, a port and a key. The key is said there alone.
+// It starts nothing: with no server running it says so and fails, and the window asks again.
+int cmd_link(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
+    std::string bind, client;
+    bool ok = args.size() == 6;
+    for (std::size_t i = 2; ok && i < args.size(); i += 2) {
+        if (args[i] == "--bind") bind = args[i + 1];
+        else if (args[i] == "--client") client = args[i + 1];
+        else ok = false;
+    }
+    if (!ok || bind.empty() || client.empty() || (bind + client).find_first_of(" \n") != std::string::npos) {
+        std::fprintf(err, "usage: core link ROOT --bind ADDRESS --client NAME\n");
+        return 2;
+    }
+    platform::Handle connection;
+    if (Status s = platform::connect_local(args[1] + "/../window.sock", connection); !s.ok()) {
+        std::fprintf(err, "nexus core link: no nexus server answers here: %s\n", s.what.c_str());
+        return 1;
+    }
+    const std::string ask = "LINK " + bind + " " + client + "\n";
+    std::string said;
+    const auto wipe = [&said] { crypto::secure_zero(said.data(), said.size()); };
+    said.reserve(1024);     // never moved: no copy of the key is left behind
+    Status s = platform::write_all_timeout(connection, ask.data(), ask.size(), kLinkAnswerMs);
+    while (s.ok() && said.find('\n') == std::string::npos && said.size() < 512) {
+        char buffer[256];
+        std::size_t got = 0;
+        s = platform::read_some_timeout(connection, buffer, sizeof buffer, kLinkAnswerMs, got);
+        if (!s.ok() || got == 0) break;
+        said.append(buffer, got);
+        crypto::secure_zero(buffer, sizeof buffer);
+    }
+    const auto end = said.find('\n');
+    int code = 1;
+    if (end != std::string::npos && said.rfind("NEXUS CONNECT ", 0) == 0) {
+        std::fwrite(said.data(), 1, end + 1, out);
+        std::fflush(out);
+        code = 0;
+    } else if (end != std::string::npos && said.rfind("ERROR ", 0) == 0) {
+        std::fprintf(err, "nexus core link: %s\n", said.substr(6, end - 6).c_str());
+    } else {
+        std::fprintf(err, "nexus core link: the server gave no answer\n");
+    }
+    wipe();
+    return code;
+}
+
 int recovery_verb(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     const std::string word = args.empty() ? std::string() : args[0];
     if (word == "status") return cmd_status(args, out, err);
     if (word == "logs") return cmd_logs(args, out, err);
+    if (word == "link") return cmd_link(args, out, err);
     if (word == "rollback") return cmd_rollback(args, out, err);
     if (word == "last-good") return cmd_last_good(args, out, err);
     if (word == "shun") return cmd_shun(args, out, err);
@@ -1133,7 +1190,7 @@ int recovery_verb(const std::vector<std::string>& args, std::FILE* out, std::FIL
     if (word == "sign-app") return cmd_sign_app(args, out, err);
     if (word == "service-config") return cmd_service_config(args, out, err);
     if (word == "boot" || word == "install-boot" || word == "mark-good" || word == "service") return boot::verb(args);
-    std::fprintf(err, "usage: core <status|logs|swap|reset-record|rollback|last-good|shun|boot|install|place-app|trust-key|keygen|sign-app|service-config|install-boot|mark-good|service> ...\n");
+    std::fprintf(err, "usage: core <status|logs|link|swap|reset-record|rollback|last-good|shun|boot|install|place-app|trust-key|keygen|sign-app|service-config|install-boot|mark-good|service> ...\n");
     return 2;
 }
 

@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "claude_token_fixture.h"
 #include "desktop_send.h"
 
 #include <cerrno>
@@ -278,6 +279,7 @@ void test_cursor_meter_and_error_transitions(const char* repo_root) {
     const auto binary = (state.path.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     unsigned alpha_sends = 0;
     unsigned beta_sends = 0;

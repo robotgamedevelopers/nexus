@@ -754,6 +754,7 @@ PlatformWallEnforcer::PlatformWallEnforcer(std::string state_dir,
       wall_exec_bin_(std::move(wall_exec_bin)),
       real_login_home_(!login_home.empty() ? canonical_clean(login_home) : resolve_os_login_home()),
       core_root_(!core_root.empty() ? canonical_clean(core_root) : std::string{}) {
+    if (!state_dir_.empty()) add_vault_wrap_dir(state_dir_ + "-vault-wrap");
     if (core_root_.empty()) {
         if (const char* app_r = std::getenv("NEXUS_APP_ROOT"); app_r != nullptr && app_r[0] == '/') {
             core_root_ = canonical_clean(app_r);
@@ -1118,6 +1119,20 @@ std::string PlatformWallEnforcer::resolve_wall_exec_bin(std::string* refusal_rea
     return {};
 }
 
+// Whether `dir` is exactly one of the seat's own MCP endpoint directories, <state_dir>/mcp/<seat>/ep-<...> (row 1.3),
+// after symlinks are resolved and the case and the macOS firmlink folded. The state allow-list holds no mcp rule:
+// this exact place is the only way into <state_dir>/mcp, for the driver's mcp_config_dir alone.
+static bool is_own_mcp_endpoint_dir(const std::string& c_state, bool fold, const std::string& seat_name,
+                                    const std::string& dir) {
+    if (c_state.empty() || dir.empty() || !is_valid_single_segment(seat_name)) return false;
+    const std::string f_dir = fold_wall_path(canonical_clean(dir), fold);
+    const std::string f_own = fold_wall_path(c_state, fold) + "/mcp/" + (fold ? ascii_lower(seat_name) : seat_name);
+    const std::size_t slash = f_dir.rfind('/');
+    if (slash == std::string::npos || slash != f_own.size() || f_dir.compare(0, slash, f_own) != 0) return false;
+    const std::string leaf = f_dir.substr(slash + 1);
+    return is_valid_single_segment(leaf) && leaf.size() > 3u && leaf.compare(0, 3, "ep-") == 0;
+}
+
 bool has_nested_account_secrets(const std::string& dir) {
 #if !defined(_WIN32)
     if (dir.empty() || dir == "/") return false;
@@ -1137,6 +1152,7 @@ Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_n
                                                        const std::string& own_account,
                                                        bool case_fold,
                                                        bool is_write) const {
+    // <state>/mcp has no rule here: the driver's own endpoint directory is held to its exact place instead (row 1.3).
     const std::string f_state = fold_wall_path(canonical_clean(state_dir_), case_fold);
     if (f_state.empty() || c_path.empty()) return Status{};
 
@@ -1173,8 +1189,7 @@ Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_n
                         is_same_or_under_raw(f_path, f_state + "/tmp/" + f_seat) ||
                         is_same_or_under_raw(f_path, f_state + "/ais/" + f_seat) ||
                         is_same_or_under_raw(f_path, f_state + "/server/ais/" + f_seat + "/memory") ||
-                        (!is_write && (is_same_or_under_raw(f_path, f_state + "/mcp/" + f_seat) ||
-                                       ro_bin_or_build_raw(f_state) ||
+                        (!is_write && (ro_bin_or_build_raw(f_state) ||
                                        ro_bin_or_build_raw(f_state + "/server")));
         if (!ok) {
             return Status{Code::invalid, 0,
@@ -1275,6 +1290,15 @@ Status PlatformWallEnforcer::compute_expected_write_roots(const wall::WallPolicy
     return Status{};
 }
 
+void PlatformWallEnforcer::add_vault_wrap_dir(const std::string& dir) {
+    if (dir.empty() || dir[0] != '/') return;
+    const std::string c = canonical_clean(dir);
+    if (c.empty() || c == "/") return;
+    if (std::find(vault_wrap_dirs_.begin(), vault_wrap_dirs_.end(), c) == vault_wrap_dirs_.end()) {
+        vault_wrap_dirs_.push_back(c);
+    }
+}
+
 Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& pspec,
                                                    const std::string& account_home,
                                                    const std::string& own_account) const {
@@ -1342,6 +1366,14 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
                               "wall refused: path overlaps sibling AI directory: " + raw};
             }
         }
+        // The seat keys' wrapping key (app/vault/include/nexus/vault/wrap.h): never granted, nor read through a
+        // directory that holds it.
+        for (const std::string& wd : vault_wrap_dirs_) {
+            if (overlaps_forbidden(c, wd, path_fold || detect_path_case_fold(wd))) {
+                return Status{Code::invalid, 0,
+                              "wall refused: path holds or is the vault's wrapping key directory: " + raw};
+            }
+        }
         if (is_write) {
             if (!c_home.empty() &&
                 fold_wall_path(c, path_fold) == fold_wall_path(c_home, path_fold) &&
@@ -1379,6 +1411,18 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
     for (const std::string& r : pspec.extra_read_dirs) {
         if (Status s = check_path(r, false, true); !s.ok()) return s;
     }
+    // The seat's own MCP configuration directory, <state_dir>/mcp/<seat>/<endpoint>, read only (row 1.3). It is held
+    // to that exact place rather than passed through wall_floor: the floor refuses all of ~/.nexus but a short list
+    // and has no seat to narrow by, so an exception there would open every seat's endpoints to any read grant.
+    if (!pspec.mcp_config_dir.empty()) {
+        const bool fold = state_case_fold_ || detect_path_case_fold(c_state);
+        if (has_sensitive_cred_segment(pspec.mcp_config_dir) ||
+            !is_own_mcp_endpoint_dir(c_state, fold, pspec.seat_name, pspec.mcp_config_dir)) {
+            return Status{Code::invalid, 0,
+                          "wall refused: MCP config directory is not one of the seat's own endpoints under "
+                          "state_dir/mcp/<seat>/ep-*: " + pspec.mcp_config_dir};
+        }
+    }
     for (const std::string& ef : pspec.extra_exec_files) {
         if (Status s = check_path(ef, false, true); !s.ok()) return s;
     }
@@ -1390,12 +1434,27 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
                                             core::held::SpawnRequest* held_req,
                                             std::vector<int>* driver_preserve_fds,
                                             std::vector<std::string>* out_env,
-                                            const std::string& own_account) const {
+                                            const std::string& own_account,
+                                            const BrokerWallRequest* broker) const {
     if (argv.empty()) {
         return Status{Code::invalid, 0, "wall refused: empty command argv"};
     }
     std::vector<std::string> expected_writes;
-    if (Status ews = compute_expected_write_roots(pspec, expected_writes); !ews.ok()) return ews;
+    std::vector<std::string> broker_reads;
+    if (broker != nullptr) {
+        // A broker run writes only its scratch directory and reads only that and its granted directories.
+        std::string scratch;
+        if (Status s = expected_non_symlink_dir_path(broker->scratch_dir, scratch); !s.ok()) return s;
+        expected_writes.push_back(scratch);
+        broker_reads.push_back(scratch);
+        for (const std::string& rd : broker->read_dirs) {
+            std::string exp_r;
+            if (Status s = expected_non_symlink_dir_path(rd, exp_r); !s.ok()) return s;
+            broker_reads.push_back(exp_r);
+        }
+    } else if (Status ews = compute_expected_write_roots(pspec, expected_writes); !ews.ok()) {
+        return ews;
+    }
 
     const wall::HostCapabilities host = wall::probe_host_wall();
     wall::WallPlan plan = wall::build_plan(pspec, host);
@@ -1419,19 +1478,36 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
                           "wall refused: exact write root mismatch in built plan: " + plan.write_dirs[i]};
         }
     }
-    for (const std::string& wd : plan.write_dirs) {
+    // A broker run is held to its own request instead: the scratch directory (expected_writes above) and its grants.
+    if (broker != nullptr) {
+        for (const std::string& rd : plan.read_dirs) {
+            if (std::find(broker_reads.begin(), broker_reads.end(), rd) == broker_reads.end() &&
+                std::find(broker_reads.begin(), broker_reads.end(), canonical_clean(rd)) == broker_reads.end()) {
+                return Status{Code::invalid, 0, "wall refused: broker run read grant outside its request: " + rd};
+            }
+        }
+    }
+    const std::vector<std::string> none;
+    for (const std::string& wd : broker != nullptr ? none : plan.write_dirs) {
         if (Status sas = check_policy_state_dir_allowlist(pspec, wd, wd, own_account, true); !sas.ok()) return sas;
         if (Status sas = check_policy_state_dir_allowlist(pspec, canonical_clean(wd), wd, own_account, true); !sas.ok()) {
             return sas;
         }
     }
-    for (const std::string& rd : plan.read_dirs) {
+    const std::string c_state_post = canonical_clean(state_dir_);
+    const bool fold_post = state_case_fold_ || detect_path_case_fold(c_state_post);
+    for (const std::string& rd : broker != nullptr ? none : plan.read_dirs) {
+        // The driver's own MCP endpoint directory, held to its exact place in validate_policy_paths.
+        if (!pspec.mcp_config_dir.empty() && canonical_clean(rd) == canonical_clean(pspec.mcp_config_dir) &&
+            is_own_mcp_endpoint_dir(c_state_post, fold_post, pspec.seat_name, rd)) {
+            continue;
+        }
         if (Status sas = check_policy_state_dir_allowlist(pspec, rd, rd, own_account, false); !sas.ok()) return sas;
         if (Status sas = check_policy_state_dir_allowlist(pspec, canonical_clean(rd), rd, own_account, false); !sas.ok()) {
             return sas;
         }
     }
-    for (const std::string& ef : plan.exec_files) {
+    for (const std::string& ef : broker != nullptr ? none : plan.exec_files) {
         if (Status sas = check_policy_state_dir_allowlist(pspec, ef, ef, own_account, false); !sas.ok()) return sas;
         if (Status sas = check_policy_state_dir_allowlist(pspec, canonical_clean(ef), ef, own_account, false); !sas.ok()) {
             return sas;
@@ -1623,6 +1699,10 @@ Status PlatformWallEnforcer::build_job_policy(const jobs::WallSpec& spec,
     populate_sibling_homes(out_pspec.seat_name, out_pspec.sibling_homes);
     collect_core_homes(out_pspec.core_root, out_pspec.login_home, canonical_clean(state_dir_), {},
                        out_pspec.caller_env, out_pspec.deny_dirs);
+    for (const std::string& wd : vault_wrap_dirs_) {
+        out_pspec.deny_dirs.push_back(wd);
+        out_pspec.protected_dirs.push_back(wd);
+    }
     return validate_policy_paths(out_pspec, {});
 }
 
@@ -2176,6 +2256,10 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     collect_core_homes(pspec.core_root, real_login_home_, canonical_clean(state_dir_),
                        !scfg.account_home.empty() ? canonical_clean(scfg.account_home) : std::string{},
                        pspec.caller_env, pspec.deny_dirs);
+    for (const std::string& wd : vault_wrap_dirs_) {
+        pspec.deny_dirs.push_back(wd);
+        pspec.protected_dirs.push_back(wd);
+    }
 
     pspec.net_deny = true;
     for (const std::string& tok : wopts.net_tcp) {
@@ -2289,6 +2373,79 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     add_baseline_env("LOGNAME", nullptr);
 
     return wrap_with_plan(pspec, argv, nullptr, &preserve_fds, &environment);
+}
+
+Status PlatformWallEnforcer::wrap_broker_argv(const BrokerWallRequest& req,
+                                              std::vector<std::string>& argv,
+                                              std::vector<std::string>& environment,
+                                              std::vector<int>& preserve_fds) const {
+    if (!is_valid_single_segment(req.run_name)) {
+        return Status{Code::invalid, 0, "broker wall refused: invalid run name"};
+    }
+    if (real_login_home_.empty() || real_login_home_ == "/") {
+        return Status{Code::invalid, 0, "broker wall refused: cannot resolve OS user login_home"};
+    }
+#if !defined(_WIN32)
+    if (Status ds = verify_real_dir_nofol(req.scratch_dir, false); !ds.ok()) return ds;
+#endif
+    wall::WallPolicySpec pspec;
+    // The server's own run, as v1 ran gh and ssh as the server login: the wall's server-configurable role, walled
+    // (admin_unwalled stays false, and wrap_with_plan refuses an unwalled plan), with ssh allowed.
+    pspec.role = wall::SeatRole::admin;
+    pspec.admin_unwalled = false;
+    pspec.seat_name = req.run_name;
+    // As build_driver_policy: login_home is state_dir_ so the automatic <login_home>/.nexus/server deny does not
+    // cover the broker's own directory; the real login home's credential and core directories are denied below.
+    pspec.login_home = state_dir_;
+    pspec.core_root = core_root_;
+    pspec.ai_home = req.scratch_dir;
+    pspec.tmp_dir = req.scratch_dir;
+    pspec.cwd = req.scratch_dir;
+    pspec.extra_read_dirs = req.read_dirs;
+    pspec.no_ssh = false;
+    pspec.strip_agent_env = true;
+    pspec.scan_argv_for_secrets = false;      // checked exactly by the walled runner (BrokerOwned)
+    pspec.preflight_command = false;          // argv is the broker's; its words go to gh or the remote shell
+    pspec.argv = argv;
+    for (const char* sub : {"/.ssh", "/.config/nova-secrets", "/.config/nova-bus", "/.nexus/core"}) {
+        const std::string d = canonical_clean(real_login_home_) + sub;
+        if (std::find(pspec.deny_dirs.begin(), pspec.deny_dirs.end(), d) == pspec.deny_dirs.end()) {
+            pspec.deny_dirs.push_back(d);
+        }
+    }
+    collect_core_homes(pspec.core_root, real_login_home_, canonical_clean(state_dir_), std::string{},
+                       pspec.caller_env, pspec.deny_dirs);
+    // The vault's wrapping key, as for a driver and a job.
+    for (const std::string& wd : vault_wrap_dirs_) {
+        pspec.deny_dirs.push_back(wd);
+        pspec.protected_dirs.push_back(wd);
+    }
+    pspec.net_deny = true;
+    for (const std::string& tok : req.net_tcp) {
+        std::uint16_t port = 0;
+        if (!parse_tcp_port(tok, port)) {
+            return Status{Code::invalid, 0, "broker wall refused: net_tcp entry is not a TCP port (1-65535): " + tok};
+        }
+        pspec.net_egress_tcp.push_back(port);
+    }
+    for (const std::string& kv : environment) {
+        const std::size_t eq = kv.find('=');
+        if (eq == std::string::npos || eq == 0) continue;
+        pspec.caller_env.push_back(kv);
+        pspec.pass_env.push_back(kv.substr(0, eq));
+    }
+    for (const char* key : {"PATH", "LANG"}) {
+        bool have = false;
+        for (const std::string& kv : pspec.caller_env) {
+            if (kv.rfind(std::string(key) + "=", 0) == 0) have = true;
+        }
+        if (!have) {
+            pspec.caller_env.push_back(std::string(key) + "=" +
+                                       (std::string(key) == "PATH" ? "/usr/local/bin:/usr/bin:/bin" : "C.UTF-8"));
+            pspec.pass_env.push_back(key);
+        }
+    }
+    return wrap_with_plan(pspec, argv, nullptr, &preserve_fds, &environment, {}, &req);
 }
 
 drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& scfg,
@@ -2653,6 +2810,11 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     collect_core_homes(pspec.core_root, pspec.login_home, canonical_clean(state_dir_),
                        !scfg.account_home.empty() ? canonical_clean(scfg.account_home) : std::string{},
                        pspec.caller_env, pspec.deny_dirs);
+    // The vault's wrapping key: denied to a driver as to a job (build_job_policy), wherever the person put it.
+    for (const std::string& wd : vault_wrap_dirs_) {
+        pspec.deny_dirs.push_back(wd);
+        pspec.protected_dirs.push_back(wd);
+    }
     // The session's wall spec (lopts.wall, filled by start_driver from SessionConfig) says what the driver may
     // reach: outbound TCP on its net_tcp ports to any host (WallOptions' default is {"443"}, its provider's HTTPS;
     // v1's --net-tcp), its MCP bridge's dial fd, and the directories it may read but never write (macOS only).
@@ -2664,14 +2826,37 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         }
         pspec.net_egress_tcp.push_back(port);
     }
-    if (lopts.wall.dial_fd.has_value()) {
-        const int dfd = *lopts.wall.dial_fd;
+    if (!lopts.mcp_config_dir.empty()) {
+        pspec.mcp_config_dir = lopts.mcp_config_dir;
+    }
+    if (!lopts.wall.mcp_socket.empty()) {
+        pspec.allow_unix_sockets.push_back(lopts.wall.mcp_socket);
+    }
+    if (!lopts.wall.child_mcp_socket.empty() && lopts.wall.child_mcp_socket != lopts.wall.mcp_socket) {
+        pspec.allow_unix_sockets.push_back(lopts.wall.child_mcp_socket);
+    }
+    auto add_checked_dial_fd = [&](std::optional<int> opt_fd) -> drivers::Status {
+        if (!opt_fd.has_value()) return drivers::Status::ok();
+        const int dfd = *opt_fd;
         if (dfd < 3) return drivers::Status::refused("wall refused: dial fd must be >= 3");
         if (std::find(preserve_fds.begin(), preserve_fds.end(), dfd) == preserve_fds.end()) {
             return drivers::Status::refused("wall refused: the MCP bridge dial fd is not among the driver's kept fds");
         }
-        pspec.dial_fds.push_back(dfd);
+        if (std::find(pspec.dial_fds.begin(), pspec.dial_fds.end(), dfd) == pspec.dial_fds.end()) {
+            pspec.dial_fds.push_back(dfd);
+        }
+        return drivers::Status::ok();
+    };
+    if (drivers::Status ds = add_checked_dial_fd(lopts.wall.dial_fd); !ds.is_ok()) return ds;
+    if (drivers::Status ds = add_checked_dial_fd(lopts.wall.child_dial_fd); !ds.is_ok()) return ds;
+#if defined(__linux__)
+    if (!pspec.dial_fds.empty()) {
+        const std::string helper = resolve_wall_exec_bin(nullptr);
+        if (!helper.empty()) {
+            pspec.helper_exec_files.push_back(helper);
+        }
     }
+#endif
 #if defined(__linux__)
     // The Linux wall cannot hold a read-only hole inside a write grant without putting directory entries the AI
     // named into the plan (PR #1270, third read), so a driver whose session sets deny_write does not start.
@@ -2837,6 +3022,8 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     pspec.preflight_command = false;
     pspec.argv = argv;
 
+    // build_driver_policy validated the spec before the seat's MCP endpoint and its harness's own directory were added to
+    // it: the whole spec is validated again, so each is held to its place (validate_policy_paths).
     if (const Status vs = validate_policy_paths(pspec, scfg.account_home, scfg.account); !vs.ok()) {
         return drivers::Status::refused(vs.what);
     }

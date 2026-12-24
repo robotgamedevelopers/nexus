@@ -10,15 +10,24 @@
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
+#include "app/engine/tab_layout.h"
+#include "app/engine/ai_facts.h"
+#include "app/engine/session_facts.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/committed_definition.h"
+#include "app/engine/seat_endpoints.h"
+#include "app/engine/attention_facts.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/window_comfort.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_overlay.h"
+#include "app/engine/window_door.h"
+#include "app/engine/window_terminals.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -30,7 +39,10 @@
 #include "app/store/store.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/sync/window_claims.h"
 #include "app/sync/transcript_log.h"
+#include "app/terminals/terminal_link.h"
+#include "app/terminals/terminal_screen.h"
 #include "app/ui_kit/ui_reconciler.h"
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/vault.h"
@@ -76,6 +88,7 @@ struct AsyncMcpToolPlan {
     std::function<broker::BrokerInfraResult(const std::atomic<bool>& cancel_requested)> work;
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
+    bool holds_descriptor = false;  // AsyncJobSpec::holds_descriptor: the work has a socket open while it runs
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
@@ -99,6 +112,9 @@ struct EngineConfig {
     bool fold_peer_talk = false;
     std::string nova_bin_dir;
     std::string wall_exec_bin;
+    // Where the vault's seat keys are wrapped (app/vault/include/nexus/vault/wrap.h). The server's entry points set
+    // it from its state dir (make_server_wrap_key_store); nullptr leaves seat keys as they are on disk (tests).
+    std::shared_ptr<vault::WrapKeyStore> vault_wrap_store;
     // Row 1.16: the person's login home, v1's server HOME: where each AI's memory lives unless ais.json names one
     // (~/.nexus/server/ais/<AI>/memory) and where its home root is unless ais.json's "home_root" says (~/nexus).
     // Empty: no AI gets nexus's own place for its memory. The production entries set it from HOME; tests name one.
@@ -109,6 +125,13 @@ struct EngineConfig {
     std::string machine_name;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
+    // TEST-ONLY seam (row 3.8, ENG-8): the filesystem the engine's store opens on, so a test can inject a store
+    // fault (a failing directory sync). Not owned; it must outlive the engine. nullptr (every non-test caller)
+    // uses store::make_os_fs().
+    store::Fs* store_fs_override = nullptr;
+    // What the AI health check sees of the files (app/engine/ai_checks.h). Unset: the real files, or, with a process
+    // host override (whose programs are not on the disk), one where everything is there.
+    std::shared_ptr<AiFileLook> ai_file_look_override;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
     // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
     const std::map<std::string, std::string>* driver_env_override = nullptr;
@@ -125,6 +148,8 @@ struct EngineConfig {
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
     // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
     std::time_t (*window_date_override)() = nullptr;
+    // Reduce Motion and the machine's power, asked about once a second; null: neither is ever said (a test, the server).
+    WindowComfort (*window_comfort)() = nullptr;
     // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
     // Empty: no grants. Nothing is implied for any seat name.
     std::vector<std::pair<std::string, std::string>> initial_grants;
@@ -137,6 +162,9 @@ struct EngineConfig {
     // the same client_id and epoch into both windows, so the second one's seqs would be answered
     // with the first one's outcomes. Restore a handover once.
     std::string sync_client_id;
+    // The window's server on another machine, as ssh takes its host, and what ssh runs there (remote_link.h
+    // use_configured_server). Empty: core's own server child. A window handover is good for the same host alone.
+    std::string server_host, server_command;
     // Scoped to one local L6 installation and configured by the window runner.
     std::string composer_checkpoint_path;
     // Installed by the host for a trusted window. Never infer authority from a client id.
@@ -159,6 +187,11 @@ struct EngineConfig {
     // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
     window_audio::UiAudioOpen window_sound_output;
     bool window_sound_thread = true;
+    // The server's terminals' emulator (app/terminals/terminal_screen.h), given by the application module's server side
+    // when the build has it (engine/engine_entry.cpp). Null: a terminal says this build has none.
+    terminals::ScreenFactory terminal_screens;
+    // A test's shells in place of real ones.
+    std::function<std::unique_ptr<terminals::TerminalHost>()> terminal_host_override;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -166,12 +199,32 @@ struct EngineConfig {
     std::vector<std::pair<std::string, std::string>> starlark_rpc_exports_extra;
     // Of those extra exports, the ones treated as sprint verbs for test fixtures exercising sprint_store_cas_tx.
     std::vector<std::pair<std::string, std::string>> starlark_sprint_verbs_extra;
+    // The wall-clock deadline of one script call, for a test whose answer must not depend on how busy the machine is.
+    // 0: the product's own (starlark::EvalLimits).
+    std::uint64_t starlark_deadline_ms = 0;
 #endif
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
     AsyncMcpToolPlanner async_mcp_planner;
+    // Forces live Unix socket / Linux dial_fd seat endpoints even when driver_process_host_override is set.
+    bool seat_endpoints_live_transport = false;
+    // Simulates Linux --dial-fd launch specs in pure zero-socket unit tests.
+    bool seat_endpoints_synthetic_dial_fd = false;
     std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
     const SeatWallBuilder* seat_wall_builder_override = nullptr;
+    // Row 1.16 part 2b: each AI's startup definition (v1's registry row: its startup home, prefix and files, and its
+    // name, harness, model, pronouns and note; policy/ai_identity.py resolve), by AI name. At open every session of an
+    // AI it names has its committed definition read, with git inside that AI's wall (committed_definition.h), and the
+    // text becomes the base of the session's startup text. Unset, or none for an AI: none is read for it.
+    std::function<std::optional<drivers::CommittedInstructionsRequest>(const std::string& ai)>
+        committed_definition_source;
+    // git's absolute path for those reads; empty: found at open (find_git_program).
+    std::string git_program;
+    // Stands in for the program run that reads the fleet's registry for nexus_ssh (tests).
+    std::shared_ptr<broker::ProcessRunner> fleet_registry_runner_override;
+    // Stands in for the server login's home (from its uid) as nexus_ssh's place for the fleet's known_hosts and the AIs'
+    // login keys (tests).
+    std::string ssh_home_override;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -183,24 +236,35 @@ struct ConfiguredRoster {
     bool files_present = false;
     std::string owner;
     std::string workspace_org;
+    // Config key "mas_owner": the owner who holds the mas-bandwidth domain. Empty when the config names none:
+    // then no owner holds it. Never a built-in name.
+    std::string mas_owner;
     std::vector<std::string> ais;
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
+    AccountTexts account_texts;      // every account of accounts.json, by name
     std::vector<std::string> account_providers;
     std::string admin_name;
     // Row 1.16: each AI's settings from ais.json and accounts.json (app/engine/roster_settings.h), by index as ais.
     std::vector<RosterAiSettings> settings;
+    // Each AI's whole account list (ais.json), beside the one it runs on (accounts), and every account accounts.json
+    // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
+    std::vector<std::vector<std::string>> account_lists;
+    std::vector<std::string> account_names;
+    // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
+    migration::V1Registry registry;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
-class A2StoreBusBackend final : public bus::StoreBackend {
+class A2StoreBusBackend final : public bus::StoreBackend, public broker::BusStoreTransaction {
 public:
     explicit A2StoreBusBackend(store::Store& store);
     ~A2StoreBusBackend() override;
     A2StoreBusBackend(const A2StoreBusBackend&) = delete;
     A2StoreBusBackend& operator=(const A2StoreBusBackend&) = delete;
+    [[nodiscard]] const store::Store& bus_store() const override { return store_; }
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
@@ -209,8 +273,7 @@ public:
     [[nodiscard]] bus::Status load_keyed_message(const std::string& message_id, bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-                                          const std::function<store::Status(store::Transaction&)>& stage,
-                                          std::uint64_t* committed_version = nullptr);
+                                          const std::function<store::Status(store::Transaction&)>& stage) override;
     // Swap row 3.1: the meta record's version alone, and a commit that says the version it made, so the bus
     // keeps what it wrote decoded instead of reading every record again.
     [[nodiscard]] bool peek_keyed_version(std::uint64_t& out_version) const override;
@@ -219,6 +282,9 @@ public:
                                                      std::uint64_t& new_meta_version) override;
 
 private:
+    [[nodiscard]] bus::Status commit_keyed_staged(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+                                                  const std::function<store::Status(store::Transaction&)>& stage,
+                                                  std::uint64_t* committed_version);
     store::Store& store_;
     // Counts store batches that write a bus record but not bus.meta (an import, a repair, a test planting a
     // record): the meta version alone cannot show them (outside_generation). Shared with the watch callback,
@@ -243,6 +309,9 @@ void rasterize_rendered_frame(
     std::uint32_t canvas_rgba = 0x13161bffu);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
+// Whether an "engine_grant" row's value says held: "1", or "1 <by>" (engine_grants.cpp). "0 <by>" is a revoked row.
+[[nodiscard]] bool grant_row_held(const store::Bytes& value);
+
 class UnifiedServerEngine {
 public:
     explicit UnifiedServerEngine(EngineConfig cfg);
@@ -273,6 +342,16 @@ public:
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     store::Store& store() noexcept { return *store_; }
+    // Row 3.8 (ENG-4, BUS-9): fail stop, as v1 does. Once a store commit failed for good or with an uncertain outcome,
+    // the store refuses every write until it is reopened and memory may lack a durable batch. This then answers not ok
+    // (Code::os, what "store_failed" or "store_uncertain"). handle_rpc and handle_rpc_async run nothing more and put
+    // fail_stop_reply in place of the op's own answer, and drop late answers. Their hosts never send that reply: the
+    // L6 server handler (on_heartbeat, on_channel, flush_deferred_replies) and the SSP server loop check after each
+    // piece of engine work and, once this is not ok, write nothing more (no reply, ack or heartbeat) and exit with
+    // Code::os, so core restarts the server and its open recovers the store. Within the pass that failed the store,
+    // what its hosts wrote before the failing commit (earlier replies, committed sync deltas) stays sent. ok while the
+    // store has not failed.
+    [[nodiscard]] core::platform::Status fail_stop() const;
     vault::VaultStore& vault() noexcept { return *vault_; }
     vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }
     const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }
@@ -284,6 +363,10 @@ public:
     bus::BusEngine& bus() noexcept { return *bus_; }
     bus::Clock& bus_clock() noexcept { return *bus_clock_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
+    // Which sessions want the person, and what each window views (app/engine/attention_facts.h).
+    AttentionFacts& attention() noexcept { return *attention_; }
+    // What is known of each AI and its accounts (app/engine/ai_facts.h).
+    AiFacts& ai_facts() noexcept { return *ai_facts_; }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
@@ -314,6 +397,17 @@ public:
     void stop_sync_channel();
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
+    // A window on another machine, over a link of its own (app/engine/window_door.h), beside core's own window: the same
+    // records, commands, images, files and secrets. `window` names it from here on; the transport outlives detach_window.
+    [[nodiscard]] core::platform::Status attach_window(sync::ChannelTransport& transport, std::uint64_t& window);
+    void detach_window(std::uint64_t window);
+    const std::string& state_dir() const noexcept { return cfg_.state_dir; }
+    // One window's sync, 0 the start_sync_channel one's; null when it has gone.
+    sync::ServerSync* window_sync(std::uint64_t window) noexcept;
+    // The server's terminals (engine/terminals_engine.cpp): reads and sends what is due on the link's own channel,
+    // never waiting; and a descriptor that is readable while a shell has something new (-1: none runs).
+    void tick_terminals();
+    [[nodiscard]] int terminals_ready_fd() const;
     std::size_t tick_bus();
     // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
     [[nodiscard]] bool drivers_at_work() const;
@@ -344,11 +438,16 @@ public:
     const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
     WalledProcessRunner* walled_runner() noexcept { return walled_runner_.get(); }
     const WalledProcessRunner* walled_runner() const noexcept { return walled_runner_.get(); }
-    AsyncConnectionTag open_async_connection(std::uint64_t connection_id);
+    // child is the acceptor's flag. A seat endpoint passes its own is_child.
+    // Never taken from RPC JSON.
+    AsyncConnectionTag open_async_connection(std::uint64_t connection_id, bool child = false);
     AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
     bool bind_async_connection_session(AsyncConnectionTag conn,
                                        std::string ai_name,
                                        std::string session_id);
+    // The (AI, session) a connection is bound to; nullopt when it is not bound.
+    [[nodiscard]] std::optional<std::pair<std::string, std::string>> async_connection_session(
+        std::uint64_t connection_id) const;
     void on_async_connection_closed(std::uint64_t connection_id);
     void stop_ai_async_jobs(std::string_view ai_name);
     void resume_ai_async_jobs(std::string_view ai_name);
@@ -361,8 +460,11 @@ public:
     [[nodiscard]] std::string async_drain_refusal() const;
 
     // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
-    // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
-    // covers any other grant for that same actor. No seat name is special.
+    // An empty actor, an empty grant, a missing row or a revoked row is a deny. A stored "admin" grant
+    // covers any other grant for that same actor. No seat name is special. grant_capability and
+    // revoke_capability write without a caller (EngineConfig::initial_grants, tests); in a running server
+    // a grant is given and taken back only through capability.grant and capability.revoke
+    // (handle_capability_rpc). A revoke writes a revoked row, never an erase, so a row's version only grows.
     [[nodiscard]] core::platform::Status grant_capability(const std::string& actor, const std::string& grant);
     [[nodiscard]] core::platform::Status revoke_capability(const std::string& actor, const std::string& grant);
     [[nodiscard]] bool has_grant(const std::string& actor, const std::string& grant) const;
@@ -375,16 +477,37 @@ public:
     [[nodiscard]] const std::string& transport_caller() const noexcept { return roster_owner_; }
     [[nodiscard]] const std::string& roster_owner() const noexcept { return roster_owner_; }
     [[nodiscard]] const std::string& roster_org() const noexcept { return roster_org_; }
+    [[nodiscard]] const std::string& roster_mas_owner() const noexcept { return roster_mas_owner_; }
 
     // Credential issued for one seat at driver spawn. Presenting it authenticates that
     // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
     [[nodiscard]] static std::vector<std::pair<std::string, std::string>> rpc_exported_functions();
 
+    [[nodiscard]] bool has_configured_roster() const noexcept { return !roster_ais_.empty(); }
+    [[nodiscard]] core::platform::Status reload_configured_roster();
+    [[nodiscard]] std::uint64_t engine_now_ms() const noexcept;
     [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
+    [[nodiscard]] core::platform::Status issue_seat_credential(const std::string& seat,
+                                                               std::string_view session_id,
+                                                               bool is_child,
+                                                               std::string& out_credential);
+    void revoke_seat_credential(std::string_view credential);
+    [[nodiscard]] std::optional<DriverSeatIdentity> identity_for_driver_credential(std::string_view credential) const;
     [[nodiscard]] std::string principal_for_driver_credential(std::string_view credential) const;
     [[nodiscard]] std::string handle_driver_rpc(std::string_view credential, std::string_view request_json);
     [[nodiscard]] std::string handle_driver_rpc_async(std::string_view credential, std::string_view request_json,
-                                                      AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+                                                      AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
+                                                      bool mcp_only = false);
+
+    SeatEndpointManager* seat_endpoints() noexcept { return seat_endpoints_.get(); }
+    const SeatEndpointManager* seat_endpoints() const noexcept { return seat_endpoints_.get(); }
+    std::size_t pump_seat_endpoints();
+    [[nodiscard]] bool has_open_seat_endpoints() const noexcept;
+    // The loop's idle wait: with seat endpoints open, one poll over them, `loop_connection` and the async wakeup
+    // handle (SeatEndpointManager::wait_for_io); else the async wakeup alone. True when there is work to do.
+    bool wait_for_seat_or_async_wakeup(int timeout_ms,
+                                       core::platform::native_handle loop_connection = core::platform::invalid_handle,
+                                       const std::vector<std::intptr_t>& windows = {});
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
@@ -401,10 +524,10 @@ private:
     std::unique_ptr<SecretService> secrets_;
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
-    sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
+    sync::ServerSync::BlobResolution resolve_window_blob(std::uint64_t window, const std::string& blob_id);
     // An attachment the window sent whole: placed in its session's working directory off the loop
     // (app/engine/attachment_engine.cpp).
-    sync::ServerSync::UploadDecision receive_window_upload(sync::ServerSync::Upload upload);
+    sync::ServerSync::UploadDecision receive_window_upload(std::uint64_t window, sync::ServerSync::Upload upload);
     bool window_session_allowed(const std::string& sid, const bus::BusState& local_routes) const;
     bus::BusState window_prompt_routes(const store::Transaction* tx = nullptr) const;
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
@@ -441,7 +564,18 @@ private:
     bool open_ = false;
     std::string server_guid_;
     [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json,
-                                               AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+                                               AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
+                                               std::string_view bound_session_id = "0",
+                                               bool bound_is_child = false,
+                                               bool mcp_only = false);
+    [[nodiscard]] bool async_connection_is_child(std::uint64_t connection_id) const;
+    // capability.grant, capability.revoke and capability.list for the caller the connection bound (engine_grants.cpp).
+    [[nodiscard]] std::string handle_capability_rpc(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] bool may_change_grant(const std::string& caller_ai, const std::string& actor,
+                                        const std::string& grant, bool revoke) const;
+    [[nodiscard]] bool grant_actor_on_roster(const std::string& actor) const;
+    // An EngineConfig::initial_grants entry, written at open only where its row is missing (never over a revoke).
+    [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -477,6 +611,7 @@ private:
 
     std::unique_ptr<drivers::ProcessHost> owned_driver_proc_host_;
     drivers::ProcessHost* driver_proc_host_ = nullptr;
+    std::unique_ptr<SeatEndpointManager> seat_endpoints_;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
 
@@ -495,7 +630,24 @@ private:
     std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
+    std::unique_ptr<AiFacts> ai_facts_;
+    std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<sync::ServerSync> server_sync_;
+    // What every window's sync is given: the kinds it may see, and who answers its commands, blobs and files.
+    std::unique_ptr<sync::ServerSync> make_window_sync(std::uint64_t window, sync::ChannelTransport& transport,
+                                                       sync::ServerOptions options);
+    struct AttachedWindow {
+        std::unique_ptr<sync::ServerSync> sync;
+        std::uint64_t connection = 0;
+    };
+    std::map<std::uint64_t, AttachedWindow> windows_;   // attach_window's, by name
+    std::uint64_t next_window_ = 1;
+    std::string window_name_key_;   // what names a window's commands where every window reads (ServerOptions::public_name)
+    // A window whose id another says is ended: its link finds no sync at its next turn (window_door.cpp).
+    sync::WindowClaims claims_{[this](std::uint64_t window) { detach_window(window); }};
+    void open_terminals(sync::ChannelTransport& transport);
+    std::unique_ptr<terminals::TerminalCentre> terminals_;
+    std::unique_ptr<terminals::TerminalServerLink> terminal_link_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
 
@@ -510,9 +662,15 @@ private:
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
     std::unique_ptr<WalledProcessRunner> walled_runner_;
+    // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
+    std::unique_ptr<CommittedDefinitionLoader> committed_loader_;
+    std::map<std::string, AsyncConnectionTag> committed_conns_;
+    void load_committed_definitions();
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;
+    // nexus_mail's wiring (app/engine/outbound_tools.h): planned off the loop when no injected planner takes the call.
+    std::shared_ptr<struct OutboundTools> outbound_tools_;
     ChildBatchHooks child_batch_hooks_;
     mutable std::mutex pending_batch_mu_;
     std::map<std::uint64_t, std::shared_ptr<broker::BrokerInfraResult>> pending_batch_results_;
@@ -529,12 +687,19 @@ private:
 
     std::string roster_owner_;
     std::string roster_org_;
+    std::string roster_mas_owner_;
     std::string roster_admin_;
-    std::map<std::string, std::string> driver_credentials_;
+    std::map<std::string, DriverSeatIdentity> driver_credentials_;
     mutable std::mutex driver_cred_mu_;
+    // connection_id -> child accept. Set when the socket is accepted, cleared when it closes.
+    std::map<std::uint64_t, bool> async_conn_child_;
+    mutable std::mutex async_conn_child_mu_;
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
+    std::vector<std::vector<std::string>> roster_account_lists_;
+    std::vector<std::string> roster_account_names_;
+    AccountTexts account_texts_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,
@@ -548,6 +713,9 @@ class WindowSounds;
 // v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
 [[nodiscard]] std::string goal_set_text(const std::string& text);
 class TabOrder;
+class TextScale;
+class TabLayoutFile;
+class TerminalsFile;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -579,11 +747,13 @@ public:
     void send_draft(bool after_files = false);
     void take_queue();
     void clear_prompt();
+    void clear_draft();
     void prompt_notice(const std::string& text);
     // What this window sent and the state heard does not show yet.
     const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
     // The session's sending bubbles, oldest first, the one whose files are still going last.
     [[nodiscard]] std::vector<std::string> sending_bubbles(std::uint64_t session_id) const;
+    [[nodiscard]] std::vector<std::string> shown_sending() const { return sending_bubbles(shown_session()); }
     // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
     WindowSounds& sounds() noexcept { return *sounds_; }
     // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
@@ -608,6 +778,8 @@ public:
     [[nodiscard]] sync::Status send_session_action(const char* command, std::uint64_t session_id,
                                                    const std::string& text = {});
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // This window's end of the server's terminals; null without a server.
+    terminals::TerminalWindowLink* window_terminals() noexcept { return terminal_link_.get(); }
     // Where the screen's camera housing lies over the window, logical px from its top left, y down; all 0 for none. For
     // each frame tick, before its frame is drawn (core's FrameTick, once it carries it).
     void set_window_notch(float left, float top, float right, float bottom);
@@ -644,8 +816,10 @@ public:
 private:
     void checkpoint_roster_selection();
     std::string sound_scope() const;
+    std::string server_identity() const;
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
+    bool start_from_checkpoint(ComposerCheckpoint& checkpoint, sync::WindowSync* synchronizer, bool start);
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
@@ -658,9 +832,12 @@ private:
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
+    void sync_tabs();
     void sync_dashboard_tabs();
     std::optional<std::uint64_t> dashboards_version_;   // the list the strip's dashboard tabs were made from
     std::optional<WindowNotch> window_notch_;
+    WindowComfort window_comfort_;
+    std::optional<double> window_comfort_at_;   // when it was asked, on the window's clock
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,
@@ -689,16 +866,22 @@ private:
     // prompt_keys.cpp
     std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     std::string prompt_key_name(const std::string& chord);
+    void read_prompt_chords();
+    // A key of the prompt's that depends on its draft: its history, and its newest image. Whether it was one here.
+    bool prompt_edit_key(const core::interface::Input& input);
     bool send_prompt(std::uint64_t session_id, std::string text, std::optional<std::size_t> slash_position);
     void settle_sent_prompts();
     void cancel_uploads();                   // the shown session's AI was stopped: what is still going is never sent
     std::map<std::uint64_t, window::DraftState> kept_drafts() const;
-    std::map<std::string, std::string> prompt_chords_;       // chord to the game's name for it
+    std::map<std::string, std::string> prompt_chords_, prompt_edit_chords_;     // chord to the game's name for it
+    std::set<std::string> prompt_repeats_;                   // those of the second a held key goes on with
     std::optional<std::pair<std::uint64_t, std::uint64_t>> prompt_chords_seen_;   // the scripts and layer they are of
     struct DraftUploadFile {
         std::string marker;
         std::string name;
         std::vector<std::uint8_t> bytes;
+        std::shared_ptr<const std::string> shown;   // the same bytes, as the message's picture has them
+        std::uint32_t width_px = 0, height_px = 0;
     };
     struct DraftUpload {
         std::uint64_t order = 0;     // when it was pressed (composer.h pressed_after)
@@ -741,9 +924,21 @@ private:
     void open_window_secrets(sync::ChannelTransport& transport);
     void show_secret_ask();
     std::string shown_secret_;      // the ask the dialog holds, empty for none
+    sync::ChannelTransport* sync_transport_ = nullptr;   // the one win_sync_ borrows
+    std::uint64_t sync_link_id_ = 0;                     // its connection when win_sync_ last spoke on it
+    std::unique_ptr<terminals::TerminalWindowLink> terminal_link_;
+    std::unique_ptr<WindowTerminals> terminal_tabs_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
+    std::unique_ptr<TextScale> text_scale_;                // beside the selection
+    std::unique_ptr<TerminalsFile> terminals_file_;
+    bool terminals_handed_over_ = false;
+    void save_terminals();
+    void load_terminals(bool select);
+    std::unique_ptr<TabLayoutFile> tab_layout_;            // beside the selection
+    KeptDashboard kept_dashboard_;
+    bool order_handed_tabs_ = false;                       // a strip an older window handed over is put in the server's order
     std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
     bool reported_tab_order_write_error_ = false;
     bool restore_roster_selection_ = true;
@@ -859,6 +1054,11 @@ struct UnifiedCutoverConfig {
     bool dry_run = true;
     migration::PosixSubprocessServiceController::Config subprocess_service_cfg{};
 };
+
+// Sets opts.owner, unless it is set, to the install's owner by the server's own rule (load_configured_roster) on v1's
+// nexus-config: the name the v2 server will use. An install with no nexus-config leaves it empty. A config the server
+// would refuse is refused, and opts is unchanged.
+[[nodiscard]] core::platform::Status give_handover_owner(migration::HandoverOptions& opts);
 
 // Executes a unified v1 -> v2 dry-run (dry_run == true) or live cutover (dry_run == false).
 // Enforces #1120 supervision wiring: any non-`--dry-run` real cutover invocation REFUSES

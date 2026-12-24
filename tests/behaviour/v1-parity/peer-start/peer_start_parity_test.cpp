@@ -42,7 +42,7 @@
 #include "../window_prompt.h"
 #include "../common/v1_check.h"
 #include "../common/work_dir.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/drivers/protocol.h"
 #include "app/starlark/json_lite.h"
 
@@ -247,7 +247,7 @@ struct Rig {
     // after a server start (v2 creates the session at provision and starts its driver at its first prompt).
     void add(const std::string& ai) {
         vault::PqIdentity id;
-        (void)eng->vault().create_seat_identity(ai, ai, vault::Owner::glenn, id, /*is_admin=*/true, /*is_server=*/false);
+        (void)eng->vault().create_seat_identity(ai, ai, vault::Owner{"made-up-owner"}, id, /*is_admin=*/true, /*is_server=*/false);
         require(eng->bus().add_ai(ai).ok, "add_ai " + ai);
         std::uint64_t s = 0;
         require(eng->bus().open_session(ai, s, "main", "local", true).ok, "open_session " + ai);

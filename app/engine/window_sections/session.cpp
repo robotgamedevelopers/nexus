@@ -1,6 +1,8 @@
 #include "app/engine/window_state.h"
 
 #include "app/starlark/json_lite.h"
+#include "app/sync/session_info.h"
+#include "app/sync/sync.h"
 
 #include <ctime>
 
@@ -32,8 +34,13 @@ std::string session(const WindowStateInput& in) {
     std::string out = "{\"id\":\"" + std::to_string(tab->session_id) + "\",\"ai\":" + jl::json_escape(tab->title) +
                       ",\"hide\":" + (in.shell.hide_mode() ? "true" : "false");
     if (const auto credits = in.shell.out_of_credits_for_session(tab->session_id)) {
-        out += ",\"credits\":{\"account\":" + jl::json_escape(credits->account);
-        const std::string resets = local_parts(credits->reset_at);
+        // The shell knows that they are out; on which account and until when is the server's own record.
+        sync::SessionCreditsRecord facts;
+        if (in.sync != nullptr) facts = sync::read_replicated_session_credits(*in.sync, tab->session_id).value_or(facts);
+        if (!facts.out) facts = {tab->session_id, true, credits->reset_at, credits->account};
+        out += ",\"credits\":{\"account\":" + jl::json_escape(facts.account) + ",\"email\":" + jl::json_escape(facts.account_email) +
+               ",\"label\":" + jl::json_escape(facts.account_label);
+        const std::string resets = local_parts(facts.reset_at);
         out += resets.empty() ? "}" : ",\"resets\":" + resets + "}";
     }
     // What the hand-drawn window says over the conversation (a driver that stopped, a turn that failed, a prompt whose
@@ -43,6 +50,18 @@ std::string session(const WindowStateInput& in) {
     const bool credits_alone = status != nullptr && status->credits_out && !status->uncertain_dispatch && !status->sign_in_held;
     if (const auto banner = in.shell.session_status_banner_for(tab->session_id); banner && banner->active && !credits_alone) {
         out += ",\"problem\":" + jl::json_escape(banner->summary);
+    }
+    if (in.sync != nullptr && sync::read_replicated_session_compacting(*in.sync, tab->session_id)) out += ",\"compacting\":true";
+    // The goal its AI works at, while it has one.
+    if (in.sync != nullptr) {
+        if (const auto goal = sync::read_replicated_session_goal(*in.sync, tab->session_id)) {
+            out += ",\"goal\":" + jl::json_escape(goal->goal);
+        }
+    }
+    const auto& notes = in.shell.prompt_notes();
+    if (const auto image = notes.image(tab->session_id); !image.empty()) out += ",\"image_not_copied\":" + jl::json_escape(image);
+    if (const auto& cut = notes.cut(); cut && cut->session == tab->session_id) {
+        out += ",\"cut\":{\"omitted\":" + std::to_string(cut->omitted) + ",\"given\":" + std::to_string(cut->given) + "}";
     }
     return out + "}";
 }

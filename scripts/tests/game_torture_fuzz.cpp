@@ -71,7 +71,7 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                 const bool smuggle_raw = (rng.below(3u) == 0u);
                 const bool stored_ok = (rng.below(2u) == 1u);
                 std::string call_args =
-                    "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"account\":\"glenn\",\"session_id\":\"s1\",\"is_child\":" +
+                    "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"account\":\"person-acct\",\"session_id\":\"s1\",\"is_child\":" +
                     std::string(is_child ? "true" : "false") +
                     "},{\"action\":\"set\",\"name\":\"OPENAI_KEY\"" +
                     (smuggle_raw ? (",\"value\":\"" + kRawSecret + "\"") : std::string()) +
@@ -84,7 +84,7 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                     CHECK(res.find("\"ok\":false") != std::string::npos);
                 } else {
                     CHECK(res.find("\"status\":\"stored\"") != std::string::npos);
-                    CHECK(res.find("\"vault/emma/glenn\"") != std::string::npos);
+                    CHECK(res.find("\"vault/emma/person-acct\"") != std::string::npos);
                 }
             } else if (kind == 1u) {
                 // nexus_session_open is not a tool: child, spoof, overlong, and ordinary calls are all refused.
@@ -93,7 +93,7 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                 const bool overlong = (rng.below(5u) == 0u);
                 const std::string raw_name = overlong ? std::string(70u, 'A') : "  Carbon Worker " + std::to_string(i % 99u) + "  ";
                 std::string call_args =
-                    "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"account\":\"glenn\",\"session_id\":\"s1\",\"is_child\":" +
+                    "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"account\":\"person-acct\",\"session_id\":\"s1\",\"is_child\":" +
                     std::string(is_child ? "true" : "false") +
                     "},\"nexus_session_open\",{\"name\":\"" + raw_name + "\",\"brief\":\"Run DST leg\"" +
                     (spoof_steal ? ",\"focus_steal\":true" : "") + "}]";
@@ -120,7 +120,7 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                 const bool want_mas = (rng.below(2u) == 1u);
                 std::string call_args =
                     "[{\"ai\":\"emma\",\"owner\":\"" + std::string(is_glenn ? "glenn" : "patrick") +
-                    "\",\"workspace_org\":\"" + std::string(is_mas ? "mas-bandwidth" : "robotgamedevelopers") +
+                    "\",\"mas_owner\":\"glenn\",\"workspace_org\":\"" + std::string(is_mas ? "mas-bandwidth" : "robotgamedevelopers") +
                     "\",\"op\":\"ssh\",\"target\":\"space\",\"key_requested\":\"" +
                     std::string(want_mas ? "ID_EMMA_MAS" : "ID_EMMA") + "\"},{}]";
                 CHECK(bridge.call_into("policy/credentials.star", "resolve_credentials", call_args, res, err));
@@ -130,14 +130,14 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                     CHECK(res.find("\"outcome\":\"allowed\"") != std::string::npos);
                 }
             } else if (kind == 4u) {
-                // S2 child wall narrowing: forbidden /Users/glenn/Music or /.ssh widening ALWAYS refused
+                // S2 child wall narrowing: forbidden /Users/person/Music or /.ssh widening ALWAYS refused
                 const bool widen = (rng.below(2u) == 1u);
                 std::string call_args =
-                    "[{\"read\":[\"/usr\",\"/Users/glenn/NexusWorkspaces/emma\"],"
-                    "\"write\":[\"/Users/glenn/NexusWorkspaces/emma\",\"/tmp/emma\"],"
+                    "[{\"read\":[\"/usr\",\"/Users/person/NexusWorkspaces/emma\"],"
+                    "\"write\":[\"/Users/person/NexusWorkspaces/emma\",\"/tmp/emma\"],"
                     "\"egress\":[\"api.anthropic.com:443\"]},"
-                    "{\"read\":[\"" + std::string(widen ? "/Users/glenn/.ssh" : "/usr/bin") + "\"],"
-                    "\"write\":[\"" + std::string(widen ? "/Users/glenn/Music" : "/tmp/emma/sub") + "\"],"
+                    "{\"read\":[\"" + std::string(widen ? "/Users/person/.ssh" : "/usr/bin") + "\"],"
+                    "\"write\":[\"" + std::string(widen ? "/Users/person/Music" : "/tmp/emma/sub") + "\"],"
                     "\"egress\":[]}]";
                 CHECK(bridge.call_into("policy/wall.star", "narrow_child_wall", call_args, res, err));
                 if (widen) {
@@ -149,8 +149,8 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                 // S2 SEC-02 GitHub credential/env-exfil denial
                 const bool evil = (rng.below(2u) == 1u);
                 std::string call_args = evil
-                    ? "[{\"owner\":\"glenn\",\"workspace_org\":\"mas-bandwidth\",\"args\":[\"api\",\"/user\",\"--jq\",\"env.GH_TOKEN\"]}]"
-                    : "[{\"owner\":\"glenn\",\"workspace_org\":\"robotgamedevelopers\",\"args\":[\"pr\",\"list\",\"--repo\",\"robotgamedevelopers/nexus\"]}]";
+                    ? "[{\"owner\":\"glenn\",\"mas_owner\":\"glenn\",\"workspace_org\":\"mas-bandwidth\",\"args\":[\"api\",\"/user\",\"--jq\",\"env.GH_TOKEN\"]}]"
+                    : "[{\"owner\":\"glenn\",\"mas_owner\":\"glenn\",\"workspace_org\":\"robotgamedevelopers\",\"args\":[\"pr\",\"list\",\"--repo\",\"robotgamedevelopers/nexus\"]}]";
                 CHECK(bridge.call_into("policy/ssh_github.star", "decide_github_call", call_args, res, err));
                 if (evil) {
                     CHECK(res.find("\"allowed\":false") != std::string::npos);

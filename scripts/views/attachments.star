@@ -43,6 +43,10 @@ def attachment_uploading_text():
     """A prompt sent while an attachment of the same conversation is still uploading."""
     return "An attachment is uploading. Send this bubble when it finishes."
 
+def paste_too_long_text():
+    """A paste larger than one attachment may be."""
+    return "The paste exceeds the 32 MiB attachment limit."
+
 def attachment_paths_too_long_text():
     """The prompt, its attachments' paths in, is past the prompt limit."""
     return "Attachment paths exceed the prompt limit."

@@ -91,8 +91,9 @@ public:
     SecretService(const SecretService&) = delete;
     SecretService& operator=(const SecretService&) = delete;
 
-    void attach(sync::ChannelTransport& transport);
-    void detach();
+    // Each window has a channel of its own, by the engine's name for the window.
+    void attach(std::uint64_t window, sync::ChannelTransport& transport);
+    void detach(std::uint64_t window);
     void tick();
     // The person sent this session a prompt: one held for its sign-in asks for it again, as v1's next start did.
     void prompted(const std::string& session_id);
@@ -109,7 +110,12 @@ public:
 
     signin::SignInHub& hub() { return *hub_; }
     void set_runner(signin::SignInHub::Runner runner, const std::string& host) { hub_->set_runner(std::move(runner), host); }
-    bool window_linked() const { return link_ && link_->linked(); }
+    bool window_linked() const {
+        for (const auto& [name, link] : links_) {
+            if (link->linked()) return true;
+        }
+        return false;
+    }
 
 private:
     struct Seen {
@@ -125,7 +131,7 @@ private:
     std::map<std::string, std::set<std::string>> linked_;   // each AI's accounts
     std::unique_ptr<VaultSecretKeeper> keeper_;
     std::unique_ptr<signin::SignInHub> hub_;
-    std::unique_ptr<signin::PrivateServer> link_;
+    std::map<std::uint64_t, std::unique_ptr<signin::PrivateServer>> links_;
     std::set<std::string> held_;                            // the accounts a session is held for, as last seen
     std::map<std::string, Seen> seen_;                      // each session, as last seen
     bool followed_ = false;

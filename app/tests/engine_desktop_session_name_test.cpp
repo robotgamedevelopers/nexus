@@ -28,7 +28,8 @@ void test_the_lists() {
         for (std::string_view kind : {"roster", "sprint", sync::kKindSessionCursor, sync::kKindSessionMeter,
                                       sync::kKindSessionAgents, sync::kKindSessionStatus,
                                       sync::kKindSessionTranscript, sync::kKindSessionPromptQueue,
-                                      sync::kKindSessionInfo, sync::kKindSessionCredits}) {
+                                      sync::kKindSessionInfo, sync::kKindSessionCredits,
+                                      sync::kKindSessionGoal, sync::kKindSessionCompacting}) {
             require(list(kind), "both windows read every projected session kind");
         }
         // Raw driver, bus and outbox records never reach a window.

@@ -47,7 +47,12 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
                                        ",\"queued\":" + std::to_string(queued) + "}]");
         // The person's empty Enter is their prompt to the AI: it ends the AI's stop, whatever the script said. The
         // caller ends it for the AI's other sessions and its mail, as for a prompt.
-        if (const auto ended = drivers_->end_stop_by_person(sid, now_ms); !ended.is_ok()) return ended;
+        if (const auto ended = drivers_->end_stop_by_person(sid, now_ms); !ended.is_ok()) {
+            const auto* now = drivers_->session(sid);
+            if (!now || now->stopped_by_person || now->await_person || store_->failed()) return ended;
+            // The stop has ended; what was held stays in the queue and is tried again, as behind a prompt.
+            std::fprintf(stderr, "nexus engine: what session %s held waits: %s\n", sid.c_str(), ended.message().c_str());
+        }
         const auto* fields = plan ? plan->as_object() : nullptr;
         if (!fields) return drivers::Status::ok();      // idle, or working with nothing queued: nothing to take
         const auto join = fields->find("join");

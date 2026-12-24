@@ -54,18 +54,23 @@ bool DriverSessionManager::joins_next_take(const std::string& session_id) const 
     return it != sessions_.end() && it->second.take.join_next;
 }
 
-std::size_t DriverSessionManager::join_persons_prompts(const Runtime& rt, std::string_view join, std::string& out) const {
+std::size_t DriverSessionManager::join_persons_prompts(const Runtime& rt, std::string_view join, std::string& out,
+                                                       std::string* entry) const {
     // Oldest first, as many as fit one line to this harness; the rest go the same way after them.
     std::size_t parts = 0;
     out.clear();
     for (const auto& p : rt.snap.queue) {
         if (!is_persons(p)) continue;
+        if (entry == nullptr && p.shown) break;
         std::string next = out;
         if (parts != 0) next += join;
         next += p.text;
         if (parts != 0 && !queued_prompt_fits(rt, next, false)) break;
         out = std::move(next);
         ++parts;
+        if (entry == nullptr || p.shown) continue;
+        if (!entry->empty()) *entry += join;
+        *entry += p.text;
     }
     return parts;
 }
@@ -91,6 +96,7 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
             rt.take.join = std::string(join);
             return ws;
         }
+        if (store_.failed()) return ws;     // fail-stop: nothing more after a failed commit
         // Not written (the line would not fit, or the driver would not take it): the queue is as it was.
     }
     rt.take.join_next = true;
@@ -104,7 +110,8 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
 Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join,
                                              std::uint64_t now_ms, bool& written) {
     std::string text;
-    const std::size_t parts = join_persons_prompts(rt, join, text);
+    std::string entry;
+    const std::size_t parts = join_persons_prompts(rt, join, text, &entry);
     const std::uint64_t steer_id = rt.next_steer_id;
     const std::uint64_t turn = rt.snap.open_turn;
     const bool was_peer = rt.snap.open_turn_is_peer;
@@ -123,8 +130,10 @@ Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& ses
             rt.notice_cuts.push_back({rt.snap.transcript.size(), rt.snap.transcript.size() != before, {}, false});
         }
     }
-    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn,
-                                                                 scrub_text(text), false});
+    if (!entry.empty()) {
+        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
+                                                                     turn, scrub_text(entry), false});
+    }
     rt.take.steered.push_back({steer_id, std::move(text)});
     return persist_session(rt.snap);
 }
@@ -188,7 +197,7 @@ void DriverSessionManager::before_queued_open(Runtime& rt) {
         take.entry_shown = true;    // opens alone, before the joined ones
         return;
     }
-    if (!take.join_next) return;
+    if (!take.join_next || queue.front().shown) return;     // one shown already opens alone, with no second entry
     std::string text;
     std::size_t left = join_persons_prompts(rt, take.join, text);
     std::deque<SessionSnapshot::QueuedPrompt> rest;

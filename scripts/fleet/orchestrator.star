@@ -1,11 +1,11 @@
 """Game Layer S6: Fleet Orchestration (retiring Go nova-fleet wrapper)."""
 
-__exports__ = ("api_read_verb", "api_apply", "api_status", "api_cancel", "api_teardown")
+__exports__ = ("api_read_verb", "api_apply", "api_status", "api_cancel", "api_teardown", "api_set_guard_people")
 
 load("records.star", "api_list", "api_show", "api_write", "err", "ok_res")
 load("inventory.star", "query_inventory", "targets")
 load("rented.star", "report_rented")
-load("guards.star", "DEFAULT_RULES", "check_commits", "verify_approved_targets")
+load("guards.star", "check_commits", "set_guard_people", "verify_approved_targets")
 
 READ_VERBS = ["plays", "show", "check", "plan", "rented", "targets", "help"]
 WRITE_VERBS = ["apply", "up", "cancel", "teardown", "commit-guard"]
@@ -45,7 +45,7 @@ def api_read_verb(verb, args = None):
             return inv_res
         guard_res = {"ok": True, "passed": True, "checked": 0, "refused": []}
         if args.get("project", ""):
-            guard_res = check_commits(args["project"], args.get("rev", "HEAD"), args.get("rules", DEFAULT_RULES))
+            guard_res = check_commits(args["project"], args.get("rev", "HEAD"))
         return ok_res({"plan": True, "targets": inv_res["targets"], "commit_guard": guard_res})
     if verb == "rented":
         return report_rented(rented, host_clock_now(), args.get("volumes", []))
@@ -82,7 +82,6 @@ def api_apply(req):
     approved = req.get("approved_targets", None)
     project = req.get("project", "")
     rev = req.get("rev", "HEAD")
-    rules = req.get("rules", DEFAULT_RULES)
 
     if not _is_job_id(actor) or not _is_job_id(run_id) or profile not in PLAYBOOK_PROFILES:
         return err("bad_apply", "supply valid actor, run_id, and play profile", "choose play from " + ",".join(PLAYBOOK_PROFILES))
@@ -93,7 +92,7 @@ def api_apply(req):
 
     fault = host_fault_mode()
     if project and fault != "unapprovedapply":
-        chk = check_commits(project, rev, rules)
+        chk = check_commits(project, rev)
         if not chk["ok"]:
             return chk
         if not chk["passed"]:
@@ -119,6 +118,19 @@ def api_apply(req):
 
     run = host_edges_plays_start(run_id, profile, actor)
     return ok_res({"run": run, "reused": False, "dry_run": False})
+
+def api_set_guard_people(req):
+    """{"people": [<address>, ...], "reason": <line>, "dry_run": <bool>}: the addresses the commit guard guards."""
+    rc = _resolve_orch_caller(req)
+    if not rc["ok"]:
+        return rc["err"]
+    reason = req.get("reason", "")
+    if type(reason) != "string" or "\r" in reason or "\n" in reason:
+        return err("bad_reason", "reason must be single-line text", "remove line breaks")
+    dry_run = req.get("dry_run", False)
+    if type(dry_run) != "bool":
+        return err("bad_request", "dry_run must be true or false", "pass a bool")
+    return set_guard_people(rc["actor"], req.get("people", None), reason, dry_run)
 
 def api_status(run_id):
     r = host_edges_plays_status(run_id)
@@ -220,10 +232,31 @@ def test_orchestrator():
     stale = api_apply({"actor": "admin", "profile": "up", "run_id": "run-stale", "approved_targets": {"b1": "0" * 64}})
     _assert(not stale["ok"] and stale["code"] == "inventory_changed", "stale target digest refused")
 
-    # Commit-guard refusal before apply
-    host_edges_seed_commits("nexus", [{"sha": "dead123", "author_mail": "glenn@mas-bandwidth.com", "committer_mail": "glenn@mas-bandwidth.com", "body": "Co-Authored-By: AI"}])
+    # Commit-guard refusal before apply. With no owner configured the guard refuses by name, even with no commits.
+    host_edges_seed_commits("nexus", [])
+    unconfigured = api_apply({"actor": "admin", "profile": "up", "run_id": "run-u", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
+    _assert(not unconfigured["ok"] and unconfigured["code"] == "no_guarded_person" and not api_status("run-u")["ok"], "no configured owner: apply refused, no run")
+    # The record is written by the verb: refused without the capability, to a spoofed actor, and for a list that would
+    # turn the guard off; a dry run writes nothing.
+    host_caller_set("worker")
+    _assert(api_set_guard_people({"people": ["person@example.com"]})["code"] == "forbidden", "worker may not set guarded people")
+    _assert(api_set_guard_people({"actor": "admin", "people": ["person@example.com"]})["code"] == "forbidden", "spoofed actor may not set guarded people")
+    host_caller_set("admin")
+    _assert(api_set_guard_people({"people": []})["code"] == "no_guarded_person", "an empty list is refused")
+    _assert(api_set_guard_people({"people": ["Person <person@example.com>"]})["code"] == "bad_rules", "a malformed address is refused")
+    for hidden in ["person@example.com\x00", "per\u200bson@example.com"]:
+        _assert(api_set_guard_people({"people": [hidden]})["code"] == "bad_rules", "an address with an invisible character is refused")
+    _assert(api_set_guard_people({"people": ["person@example.com"], "dry_run": True})["ok"], "dry run answers")
+    _assert(api_read_verb("plan", {"project": "nexus"})["commit_guard"]["code"] == "no_guarded_person", "refused and dry calls wrote nothing")
+    _assert(api_set_guard_people({"people": ["Person@Example.com"], "reason": "init"})["people"] == ["person@example.com"], "admin sets guarded people")
+    _assert(api_set_guard_people({"people": ["person@example.com"]})["changed"] == "none", "the same people again changes nothing")
+    host_edges_seed_commits("nexus", [{"sha": "dead123", "author_mail": "person@example.com", "committer_mail": "person@example.com", "body": "Co-Authored-By: AI"}])
     guarded = api_apply({"actor": "admin", "profile": "up", "run_id": "run-g", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
     _assert(not guarded["ok"] and guarded["code"] == "commit_guard_failed", "commit-guard blocks fleet apply")
+    # Rules in the request are not read: a caller cannot name a guarded person of its own to slip past the guard.
+    spoof_rules = api_apply({"actor": "admin", "profile": "up", "run_id": "run-r", "approved_targets": tgt, "project": "nexus", "rev": "HEAD",
+                             "rules": "person nobody@example.com\nmarker co-authored-by:\n"})
+    _assert(not spoof_rules["ok"] and spoof_rules["code"] == "commit_guard_failed", "request rules ignored")
 
     # Clean apply + idempotent retry with same runId
     host_edges_seed_commits("nexus", [])

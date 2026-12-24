@@ -70,13 +70,14 @@ public:
     void commit_tree();
 
     // Device pixels per logical px, from the next run on.
-    void set_scale(float pixel_ratio);
-    // What the elements read themselves; null for nothing. It outlives its use.
+    void set_scale(float pixel_ratio);    // What the elements read themselves; null for nothing. It outlives its use.
     void set_facts(const engine::WindowFacts* facts);
     // A test's network and clocks for the pages made after it (page/page_view.h); it outlives its use.
     void set_page_host(const PageHost* host);
     // What the elements write themselves; null for nothing. It outlives its use.
     void set_edits(engine::WindowEdits* edits);
+    // What the system says of moving pictures, and when the person last typed or pressed, for the next runs.
+    void set_comfort(const engine::WindowComfort& comfort, double last_input_s);
     // The hand-drawn window's picture for the next runs; its pixels are read during them.
     void set_legacy(const engine::LegacyPicture& picture);
 
@@ -90,6 +91,9 @@ public:
 
     // The last run's pixels, at its size times the pixel ratio.
     bool render(Pixels& out, std::string& error);
+
+    // How many times brighter than white the display shows now, and could (1: it cannot).
+    void set_display(float headroom, float potential_headroom);
 
     // Offers an input to the elements, the topmost first; whether one took it. An element that takes a press of the
     // primary button gets its moves and its end alone. Nothing before the first run.
@@ -125,6 +129,10 @@ public:
 
     // Whether the topmost thing under a point (logical px) is the hand-drawn window's picture.
     bool on_legacy(float x, float y) const;
+
+    // The texts shaped so far: by Prax as it laid the window out, and by the elements in force to measure and to set
+    // text. A still frame adds none.
+    std::uint64_t shapings() const;
 
     // How many elements of a kind the window holds state for: those of the tree in force.
     std::size_t count(std::string_view kind) const;

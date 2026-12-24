@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <string>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -133,9 +134,22 @@ Status ensure_private_dir(const std::string& path) {
                     return Status::fail(ErrorCode::io_error, cur + " exists and is not a directory");
                 }
             } else if (errno == ENOENT) {
-                if (::mkdir(cur.c_str(), 0700) != 0 && errno != EEXIST) {
-                    return Status::fail(ErrorCode::io_error, "mkdir failed for " + cur, {}, {}, {},
-                                        "check parent directory permissions", errno);
+                if (::mkdir(cur.c_str(), 0700) != 0) {
+                    if (errno != EEXIST) {
+                        return Status::fail(ErrorCode::io_error, "mkdir failed for " + cur, {}, {}, {},
+                                            "check parent directory permissions", errno);
+                    }
+                } else {
+                    // The new directory's name is durable only once its parent is synced: a file written durably
+                    // inside it (a vault's wrapping key) must not vanish with its directory after a crash.
+                    std::string made = cur;
+                    while (made.size() > 1 && made.back() == '/') made.pop_back();
+                    const std::string parent = parent_dir(made);
+                    ScopedFd pfd(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+                    if (pfd.fd < 0 || sync_fd(pfd.fd) != 0) {
+                        return Status::fail(ErrorCode::io_error, "directory sync failed for " + parent, {}, {}, {},
+                                            "the new directory " + made + " is not yet durable; retry", errno);
+                    }
                 }
             } else {
                 return Status::fail(ErrorCode::io_error, "stat failed for " + cur, {}, {}, {}, {}, errno);
@@ -156,6 +170,23 @@ Status ensure_private_dir(const std::string& path) {
     }
     return Status::success();
 #endif
+}
+
+Status sync_parent_of(const std::string& path) {
+    std::string dir = path;
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    const std::string parent = parent_dir(dir);
+    if (Status f = maybe_fault(FsOp::sync_dir, parent); !f.ok()) return f;
+#if !defined(_WIN32)
+    ScopedFd pfd(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    // A parent this user may not read is one an administrator made, with the directory in it: not ours to sync.
+    if (pfd.fd < 0 && errno == EACCES) return Status::success();
+    if (pfd.fd < 0 || sync_fd(pfd.fd) != 0) {
+        return Status::fail(ErrorCode::io_error, "directory sync failed for " + parent, {}, {}, {},
+                            "the name " + dir + " is not yet durable; retry", errno);
+    }
+#endif
+    return Status::success();
 }
 
 Status durable_replace(const std::string& path, const void* data, std::size_t len) {
@@ -289,6 +320,80 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
 #endif
 }
 
+Status durable_create_new(const std::string& path, const void* data, std::size_t len, bool* existed) {
+    if (existed) *existed = false;
+    if (path.empty() || (!data && len > 0)) {
+        return Status::fail(ErrorCode::invalid_argument, "invalid path or buffer for durable create");
+    }
+#if defined(_WIN32)
+    const std::string tmp = path + ".new";
+    if (Status ws = durable_replace(tmp, data, len); !ws.ok()) return ws;
+    if (auto f = maybe_fault(FsOp::rename_temp, path); !f.ok()) {
+        ::DeleteFileA(tmp.c_str());
+        return f;
+    }
+    if (!::MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        const DWORD e = ::GetLastError();
+        ::DeleteFileA(tmp.c_str());
+        const bool there = e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS;
+        if (there && existed) *existed = true;
+        return Status::fail(ErrorCode::io_error, there ? "already exists, not written over: " + path
+                                                       : "MoveFileExA failed onto " + path,
+                            {}, {}, {}, {}, static_cast<int>(e));
+    }
+    return Status::success();
+#else
+    const std::string tmp = path + ".new." + std::to_string(static_cast<long>(::getpid()));
+    if (auto f = maybe_fault(FsOp::open_temp, tmp); !f.ok()) return f;
+    ::unlink(tmp.c_str()); // a stale one from this pid's predecessor: never linked, never used
+    ScopedFd fd(::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    if (fd.fd < 0) {
+        return Status::fail(ErrorCode::io_error, "cannot create temp file " + tmp, {}, {}, {},
+                            "verify the directory is writable and not a symlink", errno);
+    }
+    auto fail_unlink = [&](Status st) {
+        ::unlink(tmp.c_str());
+        return st;
+    };
+    if (::fchmod(fd.fd, 0600) != 0) return fail_unlink(Status::fail(ErrorCode::io_error, "fchmod 0600 failed on " + tmp, {}, {}, {}, {}, errno));
+    if (auto f = maybe_fault(FsOp::write_temp, tmp); !f.ok()) return fail_unlink(f);
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    std::size_t off = 0;
+    while (off < len) {
+        const ssize_t n = ::write(fd.fd, p + off, std::min<std::size_t>(len - off, 1u << 24));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return fail_unlink(Status::fail(ErrorCode::io_error, "write failed on " + tmp, {}, {}, {}, {}, errno));
+        }
+        off += static_cast<std::size_t>(n);
+    }
+    if (auto f = maybe_fault(FsOp::sync_temp, tmp); !f.ok()) return fail_unlink(f);
+    if (sync_fd(fd.fd) != 0) return fail_unlink(Status::fail(ErrorCode::io_error, "fsync failed on " + tmp, {}, {}, {}, {}, errno));
+    if (auto f = maybe_fault(FsOp::close_temp, tmp); !f.ok()) return fail_unlink(f);
+    if (::close(fd.release()) != 0 && errno != EINTR) {
+        return fail_unlink(Status::fail(ErrorCode::io_error, "close failed on " + tmp, {}, {}, {}, {}, errno));
+    }
+    if (auto f = maybe_fault(FsOp::rename_temp, path); !f.ok()) return fail_unlink(f);
+    if (::link(tmp.c_str(), path.c_str()) != 0) {
+        const int e = errno;
+        const bool there = e == EEXIST;
+        if (there && existed) *existed = true;
+        return fail_unlink(Status::fail(ErrorCode::io_error,
+                                        there ? "already exists, not written over: " + path : "link failed onto " + path,
+                                        {}, {}, {}, {}, e));
+    }
+    ::unlink(tmp.c_str());
+    const std::string dir = parent_dir(path);
+    if (auto f = maybe_fault(FsOp::sync_dir, dir); !f.ok()) return f;
+    ScopedFd dfd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (dfd.fd < 0 || sync_fd(dfd.fd) != 0) {
+        return Status::fail(ErrorCode::io_error, "directory sync failed for " + dir, {}, {}, {},
+                            "directory metadata not yet durable; retry", errno);
+    }
+    return Status::success();
+#endif
+}
+
 Status check_private_regular_file(const std::string& path, std::uint64_t expected_uid) {
     if (path.empty()) return Status::fail(ErrorCode::invalid_argument, "empty path");
 #if defined(_WIN32)
@@ -335,7 +440,9 @@ Status secure_read_file(const std::string& path, std::size_t max_bytes, SecretBy
                              FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD e = ::GetLastError();
-        return Status::fail(e == ERROR_FILE_NOT_FOUND ? ErrorCode::missing_key : ErrorCode::io_error,
+        // As ENOENT is on the other systems: the file, or a directory on the way to it, is not there.
+        const bool absent = e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+        return Status::fail(absent ? ErrorCode::missing_key : ErrorCode::io_error,
                             "cannot open " + path, {}, {}, {}, {}, static_cast<int>(e));
     }
     LARGE_INTEGER sz{};

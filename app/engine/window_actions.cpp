@@ -5,6 +5,10 @@
 
 #include "app/engine/window_transcript_actions.h"
 
+#include "app/engine/tab_layout.h"
+#include "app/engine/text_scale.h"
+#include "app/engine/url_opener.h"
+#include "app/engine/window_terminals.h"
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -37,13 +41,16 @@ std::optional<std::int64_t> number_field(const jl::JsonValue& action, const char
 }
 
 // A tab's or a session's id, as the state writes it: a decimal number in a string. 0 for anything else.
+std::uint64_t id_of(const std::string& text) {
+    std::uint64_t value = 0;
+    const auto* end = text.data() + text.size();
+    const auto read = std::from_chars(text.data(), end, value);
+    return read.ec == std::errc{} && read.ptr == end ? value : 0;
+}
+
 std::uint64_t id_field(const jl::JsonValue& action, const char* name) {
     const auto* text = text_field(action, name);
-    if (text == nullptr) return 0;
-    std::uint64_t value = 0;
-    const auto* end = text->data() + text->size();
-    const auto read = std::from_chars(text->data(), end, value);
-    return read.ec == std::errc{} && read.ptr == end ? value : 0;
+    return text != nullptr ? id_of(*text) : 0;
 }
 
 // {"do": "select_tab", "id"}
@@ -118,6 +125,27 @@ bool move_tab(const WindowActionContext& c, const jl::JsonValue& action, std::st
     return true;
 }
 
+// {"do": "arrange_tabs", "tabs": [[id, group], ...]}: every tab, in the person's order, each with the group of
+// tab_groups it was moved to, "" for its own.
+// Which group takes a tab is the game's to say (scripts/views/window_layout.star).
+bool arrange(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto& object = *action.as_object();
+    const auto list = object.find("tabs");
+    const auto* tabs = list != object.end() ? list->second.as_array() : nullptr;
+    std::vector<std::pair<std::uint64_t, std::string>> rows;
+    for (std::size_t i = 0; tabs != nullptr && i < tabs->size(); ++i) {
+        const auto* row = (*tabs)[i].as_array();
+        const auto* id = row != nullptr && row->size() == 2 ? (*row)[0].as_string() : nullptr;
+        const auto* group = id != nullptr ? (*row)[1].as_string() : nullptr;
+        rows.emplace_back(group != nullptr ? id_of(*id) : 0, group != nullptr ? *group : std::string());
+    }
+    if (!arrange_tabs(c.shell.tab_strip(), c.shell.tab_places(), rows)) {
+        why = "it needs every tab once, each with a group or none";
+        return false;
+    }
+    return true;
+}
+
 // {"do": "menu_shown"}: the active tab's session menu shows, so the prompt under it has no caret and takes no text.
 bool menu_shown(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
     if (c.shell.open_tab_menu(c.shell.tab_strip().active_tab_id(), window::TabMenuKind::SessionMenu).is_ok()) return true;
@@ -142,6 +170,38 @@ bool select_session(const WindowActionContext& c, const jl::JsonValue& action, s
 // {"do": "archive_lit", "id"}: the archive this key asks for is of that session, lit in the menu, not of the one shown.
 bool archive_lit(const WindowActionContext& c, const jl::JsonValue& action, std::string&) {
     c.shell.archive_lit_session(id_field(action, "id"));
+    return true;
+}
+
+// {"do": "open_terminal", "directory"}: a new terminal on the server, in a tab of its own; without a directory its shell
+// starts in the home directory.
+bool open_terminal(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* directory = text_field(action, "directory");
+    if (c.terminals == nullptr || !c.terminals->open(c.shell, directory != nullptr ? *directory : std::string(), c.now_s)) {
+        why = "this window has no server to run one";
+        return false;
+    }
+    return true;
+}
+
+// {"do": "close_terminal", "id", "keep_seconds", "keep_most"}: the tab goes, and its shell, kept that long for
+// reopen_terminal with at most that many kept; without them it ends at once.
+bool close_terminal(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto count = [&](const char* name) {
+        const auto value = number_field(action, name);
+        return value ? static_cast<std::uint32_t>(std::clamp<std::int64_t>(*value, 0, UINT32_MAX)) : 0u;
+    };
+    if (c.terminals == nullptr ||
+        !c.terminals->close(c.shell, id_field(action, "id"), count("keep_seconds"), count("keep_most"), c.now_s)) {
+        why = "there is no such terminal's tab";
+        return false;
+    }
+    return true;
+}
+
+// {"do": "reopen_terminal"}: the newest closed terminal whose shell is still kept; nothing when none is.
+bool reopen_terminal(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    if (c.terminals != nullptr) c.terminals->reopen();
     return true;
 }
 
@@ -196,6 +256,17 @@ bool with_engine(const WindowActionContext& c, std::string& why) {
     if (c.engine == nullptr) why = "there is no window to act on";
     return c.engine != nullptr;
 }
+// {"do": "prompt_key", "key"}: a press of one of the prompt's keys, by the game's name for it (window_prompt.star
+// prompt_chords); the game is asked what it does, with the draft's words, which its state does not hold.
+bool prompt_key(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    const auto* key = text_field(action, "key");
+    if (key == nullptr || !c.engine->prompt_key(*key, c.now_s)) {
+        why = "the prompt has no such key now";
+        return false;
+    }
+    return true;
+}
 bool nudge(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
     if (!with_engine(c, why)) return false;
     c.engine->nudge_shown();
@@ -232,6 +303,12 @@ bool clear_prompt(const WindowActionContext& c, const jl::JsonValue&, std::strin
     c.engine->clear_prompt();
     return true;
 }
+// {"do": "clear_draft"}: what is typed goes, as a command that ran in the window does; what is held above it stays.
+bool clear_draft(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->clear_draft();
+    return true;
+}
 // {"do": "prompt_notice", "text"}: one line for the person; what he typed stays.
 bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     if (!with_engine(c, why)) return false;
@@ -241,6 +318,23 @@ bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, st
         return false;
     }
     c.engine->prompt_notice(*text);
+    return true;
+}
+
+// {"do": "prompt_cut", "given", "kept"}: of what was typed or pasted, the bytes; what was left out is said under the
+// conversation until the draft changes (window_transcript.star foot).
+bool prompt_cut(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto given = number_field(action, "given"), kept = number_field(action, "kept");
+    if (!given || !kept || *kept < 0 || *given <= *kept) {
+        why = "it needs how many bytes were given, and how many of them kept";
+        return false;
+    }
+    const auto* tab = c.shell.tab_strip().active_tab();
+    if (tab == nullptr || tab->group != window::TabGroup::Ai || !c.shell.client_lock().draws_content()) {
+        why = "no conversation is shown";
+        return false;
+    }
+    c.shell.prompt_was_cut(tab->session_id, static_cast<std::size_t>(*given), static_cast<std::size_t>(*kept));
     return true;
 }
 
@@ -273,22 +367,15 @@ bool reload_dashboard(const WindowActionContext& c, const jl::JsonValue&, std::s
     return true;
 }
 
-// Whether `url` is a web address, the only kind the system is ever given (v1.0.80: src/url_opener.h webLink): any other
-// scheme, and any byte an opener's command line could take for its own, is refused.
-bool web_link(std::string_view url) {
-    const auto starts = [&](std::string_view scheme) {
-        if (url.size() <= scheme.size()) return false;
-        for (std::size_t i = 0; i < scheme.size(); ++i) {
-            const char c = url[i] >= 'A' && url[i] <= 'Z' ? static_cast<char>(url[i] - 'A' + 'a') : url[i];
-            if (c != scheme[i]) return false;
-        }
-        return true;
-    };
-    if (!starts("https://") && !starts("http://")) return false;
-    return std::none_of(url.begin(), url.end(), [](char ch) {
-        const auto c = static_cast<unsigned char>(ch);
-        return c <= 0x20 || c == 0x7f || c == '"' || c == '\\' || c == '<' || c == '>';
-    });
+// {"do": "zoom", "steps"}: the text scale, in whole steps from 1; the game says how far they go.
+bool zoom(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto steps = number_field(action, "steps");
+    if (!steps || *steps > kMaxTextSteps || *steps < -kMaxTextSteps) {
+        why = "it needs a whole number of steps";
+        return false;
+    }
+    c.shell.text_steps() = static_cast<int>(*steps);
+    return true;
 }
 
 // {"do": "open_link", "url"}: in the system's browser. Never while the window is locked (v1.0.80: src/window_lock.h
@@ -331,12 +418,16 @@ constexpr Action kActions[] = {
     {"copy_message", copy_message},
     {"transcript_selected", transcript_selected},
     {"quote", quote_clip},
+    {"attach_text", attach_text},
+    {"image_not_copied", image_not_copied},
     {"menu_shown", menu_shown},
     {"menu_hidden", menu_hidden},
     {"select_session", select_session},
     {"archive_lit", archive_lit},
     {"reload_dashboard", reload_dashboard},
     {"open_link", open_link},
+    {"arrange_tabs", arrange},
+    {"zoom", zoom},
     {"hide_mode", hide_mode},
     {"hide_window", hide_window},
     {"none", none, true},
@@ -345,13 +436,19 @@ constexpr Action kActions[] = {
     {"card_dismiss", card_dismiss},
     {"ask_unlock", ask_unlock, true},
     {"sound", sound},
+    {"prompt_key", prompt_key},
     {"nudge", nudge},
     {"hold", hold},
     {"release", release},
     {"send_draft", send_draft},
     {"take_queue", take_queue},
     {"clear_prompt", clear_prompt},
+    {"clear_draft", clear_draft},
     {"prompt_notice", prompt_notice},
+    {"prompt_cut", prompt_cut},
+    {"open_terminal", open_terminal},
+    {"close_terminal", close_terminal},
+    {"reopen_terminal", reopen_terminal},
 };
 
 const Action* find_action(std::string_view name) {

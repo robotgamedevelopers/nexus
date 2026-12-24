@@ -140,15 +140,45 @@ void reconcile_dashboards() {
     CHECK(strip.select_tab(12).is_ok());
     strip.reconcile_dashboard_tabs({board(1)});
     CHECK(order(strip) == "1 50 60 " && strip.active_tab_id() == 50);
+    // The tab that showed before it does again, not the one beside it, though dashboards went in between.
+    CHECK(strip.select_tab(60).is_ok());
+    strip.reconcile_dashboard_tabs({board(1), board(10), board(11)});
+    CHECK(strip.select_tab(10).is_ok() && strip.select_tab(11).is_ok());
+    strip.reconcile_dashboard_tabs({board(1)});
+    CHECK(order(strip) == "1 50 60 " && strip.active_tab_id() == 60);
+    CHECK(strip.shown_tabs() == std::vector<std::uint64_t>({50, 60}));
+    TabStrip old;   // an older window's own dashboard tab, closed there
+    CHECK(old.add_tab(board(1)).is_ok() && old.add_tab(tab(50, "ada")).is_ok() && old.close_tab(1).is_ok());
+    old.reconcile_dashboard_tabs({});
+    CHECK(!old.undo_close_tab().is_ok() && order(old) == "50 ");
     TabStrip alone;
     CHECK(alone.add_tab(board(1)).is_ok());
     alone.reconcile_dashboard_tabs({board(10), board(11)});
     CHECK(order(alone) == "10 11 " && alone.active_tab_id() == 10);
 }
 
+// A tab closed, or an AI that left, gives way to the one that showed before it, and to its neighbour only when none did
+// (v1.0.80: src/model.cpp remove_at and remove_ais).
+void back_to_the_last_shown() {
+    TabStrip strip;
+    for (const std::uint64_t id : {61u, 62u, 63u}) CHECK(strip.add_tab(tab(id, "zsh", TabGroup::Terminal)).is_ok());
+    CHECK(strip.select_tab(61).is_ok() && strip.select_tab(62).is_ok());
+    CHECK(strip.close_tab(62).is_ok() && strip.active_tab_id() == 61);
+    CHECK(strip.undo_close_tab().is_ok() && strip.active_tab_id() == 62);
+    CHECK(strip.close_tab(63).is_ok() && strip.active_tab_id() == 62);
+    const auto ada = tab(50, "ada"), bo = tab(51, "bo"), cy = tab(52, "cy");
+    CHECK(strip.reconcile_roster_tabs({ada, bo, cy}).is_ok());
+    CHECK(strip.select_tab(50).is_ok() && strip.select_tab(52).is_ok() && strip.select_tab(51).is_ok());
+    CHECK(strip.reconcile_roster_tabs({ada}).is_ok() && strip.active_tab_id() == 50);
+    TabStrip fresh;
+    for (const std::uint64_t id : {61u, 62u}) CHECK(fresh.add_tab(tab(id, "zsh", TabGroup::Terminal)).is_ok());
+    CHECK(fresh.close_tab(61).is_ok() && fresh.active_tab_id() == 62);   // it alone had shown: its neighbour
+}
+
 }  // namespace
 
 int main() {
+    back_to_the_last_shown();
     reconcile_dashboards();
     reconcile_visible_tabs();
     reconcile_restored_tabs();

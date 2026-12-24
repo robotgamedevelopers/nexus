@@ -9,11 +9,13 @@
 // To carry a new long datum: a virtual here with an empty default, and its answer in window_facts_reader.cpp.
 #pragma once
 
+#include "app/window/sent_pictures.h"
 #include "app/engine/window_clip.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,6 +23,10 @@
 
 namespace nexus::app::sync {
 struct SyncedTranscriptEntry;   // app/sync/session_cursor.h
+}
+
+namespace nexus::app::terminals {
+struct TerminalView;            // app/terminals/terminal_view.h
 }
 
 namespace nexus::app::engine {
@@ -89,8 +95,25 @@ public:
     // The window's own directory on this machine, for what an element keeps there (a page's own storage); empty: it
     // keeps nothing past this run.
     virtual std::string home() const { return {}; }
+    // The screen of the server's terminal that tab `tab` shows; null when it shows none yet. The same pointer is the same
+    // screen.
+    virtual std::shared_ptr<const terminals::TerminalView> terminal(std::uint64_t tab) const { (void)tab; return nullptr; }
     // A session's draft; false when it has none.
     virtual bool draft(std::uint64_t session_id, WindowDraft& out) const { (void)session_id; (void)out; return false; }
+    // The file's bytes of the image at `index` of those that go with a session's draft, borrowed for the call; none
+    // while they are still on their way. False for no such image.
+    virtual bool draft_image(std::uint64_t session_id, std::size_t index, const BytesFn& read) const {
+        (void)session_id; (void)index; (void)read;
+        return false;
+    }
+    // The image this window sent with a message of `session_id` that names it on `line`: null for none it still holds.
+    // Good until the next input.
+    virtual const window::SentPicture* sent_picture(std::uint64_t session_id, std::string_view line) const {
+        (void)session_id; (void)line;
+        return nullptr;
+    }
+    // How a message sent as `text` reads: an image's path as the name it was sent under. Good while `text` is.
+    virtual std::string_view sent_message(std::uint64_t session_id, const std::string& text) const { (void)session_id; return text; }
 };
 
 // What an element writes itself, on the input that asks for it: what is too long, or comes too often, for the game (a
@@ -104,6 +127,12 @@ public:
     virtual bool set_draft(std::uint64_t session_id, const WindowDraft& draft) { (void)session_id; (void)draft; return false; }
     // What is typed in the open secret dialog is now this; false, and unchanged, when it cannot hold it.
     virtual bool set_secret(std::string_view text) { (void)text; return false; }
+    // What was typed into the terminal of tab `tab`, as its program reads it, and its view's new size in cells.
+    virtual bool terminal_input(std::uint64_t tab, std::string_view bytes) { (void)tab; (void)bytes; return false; }
+    virtual bool terminal_resize(std::uint64_t tab, std::uint32_t columns, std::uint32_t rows) {
+        (void)tab; (void)columns; (void)rows;
+        return false;
+    }
     // Puts plain text on the system's clipboard; false where the window cannot yet.
     virtual bool copy_text(std::string_view text) { (void)text; return false; }
     // Puts a copy on the system's clipboard in every flavour it has: its text, its HTML, an image's own bytes. False

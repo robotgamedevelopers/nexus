@@ -34,8 +34,12 @@ PrAppKey key_of_symbol(std::uint32_t sym) {
     case 0xFF08u: case 8u: case 127u: return PrAppKey_Backspace;
     case 0xFFFFu: case 0xF728u: return PrAppKey_Delete;
     case 0xFF09u: case '\t': return PrAppKey_Tab;
+    case 0xFF63u: case 0xF727u: return PrAppKey_Insert;
     default: break;
     }
+    // F1 to F12: X11's, and AppKit's function keys.
+    if (sym >= 0xFFBEu && sym <= 0xFFC9u) return static_cast<PrAppKey>(PrAppKey_F1 + (sym - 0xFFBEu));
+    if (sym >= 0xF704u && sym <= 0xF70Fu) return static_cast<PrAppKey>(PrAppKey_F1 + (sym - 0xF704u));
     // A printable key is its ASCII character, uppercase for letters.
     if (sym >= 'a' && sym <= 'z') return static_cast<PrAppKey>(sym - 'a' + 'A');
     if (sym >= 32u && sym < 127u) return static_cast<PrAppKey>(sym);
@@ -113,7 +117,10 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         out.keyboard.text = text;
         return true;
     case InputKind::text:
-        out.kind = input.composing ? PrAppEventKind_CompositionUpdate : PrAppEventKind_Text;
+        // Typed text holds no line break (Enter is a key): one that does was pasted, which a terminal asks about first
+        // and gives to a program that wants to know. Until core says itself what is a paste (piece P2).
+        out.kind = input.composing ? PrAppEventKind_CompositionUpdate
+                   : input.text.find_first_of("\r\n") != std::string::npos ? PrAppEventKind_Paste : PrAppEventKind_Text;
         out.input.text = text;
         if (input.composing) {
             // The composition's selection: its start and its caret, in bytes (engine.cpp route_input).
@@ -122,15 +129,14 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
             out.input.selection = PrAppTextRange{std::min(a, b), std::max(a, b)};
         }
         return true;
-    case InputKind::focus:
-    case InputKind::resize:
-    case InputKind::drop:            // files, which are the engine's
-    case InputKind::pointer_leave: return false;
     case InputKind::paste:
-        if (text.size == 0) return false;   // a picture or files, the engine's too
         out.kind = PrAppEventKind_Paste;
         out.input.text = text;
-        return true;
+        return !input.text.empty();
+    case InputKind::focus:
+    case InputKind::resize:
+    case InputKind::pointer_leave:   // PraxWindow::leave
+    case InputKind::drop: return false;
     }
     return false;
 }

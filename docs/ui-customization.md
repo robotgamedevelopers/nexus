@@ -1,8 +1,8 @@
 # Changing the window while nexus runs
 
 **What is not ported yet is still drawn by hand.** The Prax window draws the whole window (roadmap row 4.3): the AI tabs'
-strip and its line, and an AI tab's conversation, from the Starlark below; and under them the hand-drawn picture of what
-is not ported yet (the composer; the menus, which have the whole page while one is open; the other tabs' pages), which
+strip and its line, and an AI tab's conversation and prompt, from the Starlark below; and under them the hand-drawn
+picture of what is not ported yet (the menus, which have the whole page while one is open; the other tabs' pages), which
 one node, `legacy`, shows. A click there is the hand-drawn window's, as it was. The lock screen, the secret dialog and
 the archive question are hand-drawn over the whole window. Each part that is ported takes its room from `legacy`, until
 nothing is left of it.
@@ -41,6 +41,8 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `reply` | the text of one message: Markdown, code, tables, quotes, links and images | `elements/reply.h`, and its look's in `elements/reply_look.h` |
 | `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |
 | `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
+| `prompt` | the box the person types in: it edits and draws the session's draft itself | `elements/prompt.h` |
+| `stamp` | an image that goes with the next message, small | `elements/stamp.h` |
 | `drop_menu` | the menu that drops from the selected tab, one shape with it | `elements/drop_menu.h` |
 | `html_page` | a dashboard's web page | `elements/html_page.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
@@ -60,12 +62,12 @@ The engine names one module, `scripts/views/window.star`, and calls it only when
 
 `state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
 `clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `dashboard` (how often
-the page was asked to go home and to reload), `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+the page was asked to go home and to reload), `text` (the text scale's `steps`), `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three and `text` are
 there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`, `select`), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `reload_dashboard`, `open_link` (`url`, a web address, in the system's browser), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
+`to`, `strip`, `select`), `arrange_tabs` (`tabs`, every tab as `[id, group]` in order), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `reload_dashboard`, `open_link` (`url`, a web address, in the system's browser), `zoom` (`steps`, the text scale), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
 (`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
@@ -100,6 +102,7 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | the next press |
 | The prompt's keys, the sound of each press and its order, and when a send is refused | the layer's `ui_keys` and `clear_draft_keys`; `scripts/views/window_prompt.star` (`prompt_chords`, `prompt_actions`) | the next press |
+| The prompt's box, its caret, selection and faces; the held, sending and unread bubbles above it; the images over it | your layer (`prompt_style`, `ui_style`, `transcript_style.pending_*`); `scripts/views/window_prompt.star` (`prompt_node`, `bubbles`, `tray`) | the next frame |
 | The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
 | `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
 | The overlay: its hotkey, how long it zooms and fades and from what size, which apps opening over it hide it, how long a show may be without the keyboard | `scripts/views/window_overlay.star` (`settings`), and the layer's `ui_style.overlay_*` and `hide_when_apps_open`; the layer cannot change the hotkey, which is locked | the next press; a changed hotkey is taken at once |
@@ -126,6 +129,22 @@ window's keys that go through it are the tab keys, hide mode, the session menu's
 still decides the rest. A piece that adds an action to `app/engine/window_actions.cpp` adds its name to `_CARRIED_OUT`
 there, and its keys follow the rules from then on. `nexus_ui set` takes `tab_navigation` and
 `tab_navigation_wrap`; it still refuses `repeating_keys`, `sounds` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+
+## The text scale
+
+Command-plus and Command-minus make the whole window's text larger or smaller, by `ui_style` `zoom_step` between `zoom_min` and
+`zoom_max`. A part knows nothing of it: `window.star` gives each its settings with every length that goes with the text already
+multiplied, by the table in `scripts/views/window_zoom.star`. Add a new such setting there, or it stays as it is at every scale.
+A length that is no setting is multiplied where it is used, by `ui_style.text_scale` (1 when it is not there).
+
+## Tabs moved between groups
+
+`tab_groups` says which kinds of tab each group holds and, in `accepts_from`, from which other groups it takes one:
+`{"id": "ais", "types": ["ai"], "accepts_from": ["terminals"]}` lets a terminal's tab be dragged, or moved with the
+`tab_reorder` keys, in among the AIs. Shipped, no group takes any. Where the person left the tabs is kept across launches in
+the window's home (`tab-layout.json`), but for a terminal's. Of the tabs only one moved out of its kind's group stays where
+it is when `tab_groups` is edited, and a group that no longer accepts it gives it back.
+`scripts/views/window_layout.star` has the rules.
 
 ## What happens on an edit
 
@@ -171,7 +190,8 @@ hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp
 - the clock at the row's end, which gives a wide selected tab its room in a narrow window;
 - no dot for work or unread messages, as v1's strip has none (work shows in the knight rider bar);
 - the session menu, which a click on the selected tab or Command-Up and Down opens, one shape with its tab;
-- a drag stays within its group (dashboards, AIs, terminals): a move out of it is refused, and Escape cancels a drag;
+- a drag stays within its group (shipped: dashboards, AIs, terminals) but for a group that accepts it (below), and Escape
+  cancels a drag;
 - the line under it, across the window (v1's `TabDivider`);
 - its theme: palette and text roles, with letter spacing and the `ui_fonts` families.
 
@@ -180,19 +200,23 @@ lives in a module of its own (`application_window`), which only the window role 
 build made.
 
 Not yet ported, from v1's `windowTheme` and the strip:
-- the text zoom factor `k` (every size is at zoom 1);
+- the text scale in what is still drawn by hand (the prompt; a page of its own, a terminal's, whose top the taller header
+  covers), and in the few lengths that are no setting (the find bar's gaps, an image's
+  greatest height, the stroke of a lamp that is out, a table's rules);
 - the overlay's faded `bg0` (`overlay_opacity`);
-- the prompt's selection colour (`textSelection` keeps the palette's);
 - the selected pill's HDR lift (only SDR);
-- the camera housing's place, which the Mac window does not measure yet, and the name of the account for the control
-  under the selected tab (`centered_account_menu` false), which the state does not carry yet: the header draws both;
-- of a dashboard's page: a link opens nothing until the window has an opener for the system's browser; its fields have no
-  clipboard (core owns the window); the text zoom; staying as it was drawn while the window says it is disconnected;
+- the camera housing's place, which the Mac window does not measure yet: the header draws it;
+- a link opens in the browser with the overlay left as it is: hiding it first, and showing it again when nothing opened, comes
+  with the overlay's own piece;
+- of a dashboard's page: its fields have no clipboard (core owns the window), as on v1's Mac, where Command stays with the
+  window; staying as it was drawn while the window says it is disconnected;
   the link's own line under a page that failed; suspending it behind a hidden overlay when
-  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches; and,
-  when the dashboard that shows leaves the server's list, going back to the tab selected before it (its neighbour is
-  shown);
-- moving a tab into another group (`tab_groups` `accepts_from`), and tabs of a fork's own types (v1's
+  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches, kept only once a
+  tab was moved between groups;
+- the account under the selected tab (`centered_account_menu` false) is named, but a click on it opens no picker yet (the
+  action `account_picker` is refused, with a line in the log), and an account the session picks by itself is not said to
+  be ("Account · auto (name)"): the state has no such mark;
+- tabs of a fork's own types (v1's
   `src/native_tabs.*`);
 - a closed terminal kept for a while and brought back (v1's `src/terminal_undo.h`), and a terminal's title through an ssh
   session: with the terminals (row 4.19);

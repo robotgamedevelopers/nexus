@@ -2,9 +2,11 @@
 // a word (session_settings.cpp): what the conversation shows and what a line's size limit leaves, beside the walk, which
 // checks the order of the prompts. Mock processes only: no real time, sockets or network.
 #include "sessions.h"
+#include "json.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -47,9 +49,31 @@ struct Rig {
     explicit Rig(Harness harness = Harness::Claude) {
         host.set_reply_handler([this](std::string_view line) {
             lines.emplace_back(line);
+            // Grok and Muse are given their first prompt once their session is open (row 2.3).
+            JsonValue v;
+            if (!parse_json(line, v).is_ok() || !v.get_u64("id")) return std::vector<std::string>{};
+            const std::string id = std::to_string(*v.get_u64("id"));
+            const auto method = v.get_str("method").value_or("");
+            if (method == "initialize") return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
+            if (method == "session/new" || method == "session/start")
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"s-1","session":{"sessionId":"s-1"}}})"};
             return std::vector<std::string>{};
         });
         CHECK(st::Store::open(mem, "take", st::OpenOptions{}, store).is_ok());
+        reopen();
+        SessionConfig cfg;
+        cfg.session_id = "1";
+        cfg.ai_name = "ada";
+        cfg.harness = harness;
+        cfg.binary = "/bin/driver";
+        // Grok's and Muse's room is written there at each start (rooms.h), inside the test's own directory.
+        const auto home = std::filesystem::current_path() / "take-queue-homes" / std::string(harness_name(harness));
+        std::filesystem::create_directories(home);
+        std::filesystem::permissions(home, std::filesystem::perms::owner_all);
+        cfg.account_home = home.string();
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    void reopen() {
         CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
         mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                                  std::vector<int>&) {
@@ -57,13 +81,6 @@ struct Rig {
             return Status::ok();
         });
         mgr->set_admin_authority([](const std::string&) { return true; });
-        SessionConfig cfg;
-        cfg.session_id = "1";
-        cfg.ai_name = "ada";
-        cfg.harness = harness;
-        cfg.binary = "/bin/driver";
-        if (harness != Harness::Muse) cfg.account_home = "/srv/homes/ada";    // Muse would write its room there
-        CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
 
     const SessionSnapshot& snap() const { return *mgr->session("1"); }
@@ -122,7 +139,7 @@ void test_given_back_is_shown_once() {
     CHECK(r.snap().open_turn == 1);     // the harness may still take it in
     r.say(kResult);
     CHECK(r.snap().open_turn == 2);
-    CHECK(r.count("two") == 2);
+    CHECK(r.count("\"two\"") == 2);
     CHECK(r.shown() == "P:one|P:two|");
     r.say(kResult);
     r.send("two");
@@ -135,6 +152,8 @@ void test_joined_next_turn() {
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());      // no turn open: nothing, and nothing kept for later
     CHECK(!g.mgr->joins_next_take("1"));
     g.send("one");
+    for (int i = 0; i < 4 && g.snap().open_turn == 0; ++i) CHECK(g.mgr->poll_session("1", 0, ++g.now).is_ok());
+    CHECK(g.snap().open_turn == 1);
     g.send("two");
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
@@ -142,7 +161,7 @@ void test_joined_next_turn() {
     CHECK(g.mgr->joins_next_take("1"));
     g.send("three");
     CHECK(g.snap().queue.size() == 2);
-    CHECK(g.count("two") == 0);
+    CHECK(g.count("\"two\"") == 0);
     // The person's stop takes it back.
     CHECK(g.mgr->blank_slate("1").is_ok());
     CHECK(!g.mgr->joins_next_take("1"));
@@ -172,7 +191,7 @@ void test_a_cut_turn_says_so() {
     CHECK(r.snap().queue.empty());
     CHECK(r.shown().find("N:1 message written into the turn may not have reached ada; send again what you still want "
                          "it to have.|") != std::string::npos);
-    CHECK(r.count("two") == 1);
+    CHECK(r.count("\"two\"") == 1);   // the standing instructions have the word too
 }
 
 // Read and answered in its own turn, it is done with: a later turn that fails, or a driver that goes under one, neither
@@ -198,7 +217,7 @@ void test_a_later_turn_leaves_it_alone() {
         }
         CHECK(r.snap().open_turn == 0);
         CHECK(r.snap().queue.empty());
-        CHECK(r.count("two") == 1);
+        CHECK(r.count("\"two\"") == 1);
         CHECK(r.shown().find("may not have reached") == std::string::npos);
     }
 }
@@ -216,7 +235,7 @@ void test_given_back_then_failed_is_not_queued_twice() {
     r.say(limit);
     r.say(limit);       // once more, with no turn open
     CHECK(r.snap().queue.empty());
-    CHECK(r.count("two") == 2);
+    CHECK(r.count("\"two\"") == 2);
     CHECK(r.shown() == "P:one|P:two|");
 }
 
@@ -243,6 +262,55 @@ void test_no_write_lacks_them() {
     CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
     CHECK(r.snap().queue.empty());
     CHECK(r.shown().find("P:two|") != std::string::npos);
+}
+
+// A prompt whose entry is there already (the importer's) is given with the rest, and is not shown again: neither written
+// into a running turn, nor opening one, where it goes alone and the others joined after it.
+void test_one_shown_already_is_not_shown_again() {
+    for (const bool into_turn : {true, false}) {
+        Rig r;
+        SessionSnapshot imported = r.snap();
+        if (!into_turn) imported.queue.push_back({"peer", true, false});
+        imported.queue.push_back({"old", false, false, true});
+        imported.queue.push_back({"new", false, false});
+        imported.queue.push_back({"last", false, false});
+        CHECK(r.store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), "1", encode_session_record(imported),
+                          st::SchemaVersion{1, 1, 1});
+        }).is_ok());
+        r.mgr.reset();
+        r.reopen();
+        CHECK(r.snap().queue.size() == imported.queue.size());
+        if (into_turn) {
+            // A wake's turn runs before them.
+            auto queue = r.snap().queue.size();
+            CHECK(r.mgr->submit_prompt("1", "now", nullptr, false, ++r.now).is_ok());
+            CHECK(r.snap().open_turn == 1 && r.snap().queue.size() == queue);
+            CHECK(r.shown().empty());               // "old" opened it, shown before
+            CHECK(r.mgr->take_queue("1", "+", ++r.now).is_ok());
+            CHECK(r.shown() == "P:new+last+now|");
+        } else {
+            CHECK(r.mgr->start_driver("1").is_ok());
+            CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            CHECK(r.snap().open_turn == 1 && r.snap().open_turn_is_peer);
+            CHECK(r.mgr->take_queue("1", "+", ++r.now).is_ok());
+            CHECK(r.shown() == "P:peer|P:new+last|");
+            CHECK(r.count("old+new+last") == 1);
+        }
+    }
+}
+
+// The store fails as the queue is to be written in: nothing goes to the driver, no stop either, and the failure is said.
+void test_a_failed_commit_stops_nothing() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    const auto lines = r.lines.size();
+    r.mem.fail_next_write(4);
+    CHECK(!r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    CHECK(r.store->failed());
+    CHECK(r.lines.size() == lines);
+    CHECK(r.snap().queue.size() == 1);
 }
 
 // What one line cannot hold goes joined after it: nothing is lost, nothing refused.
@@ -401,6 +469,7 @@ int muse_is_told_as_v1_tells_it() {
     CHECK(r.mgr->set_model_or_effort("1", true, "muse-wonder").is_ok());
     CHECK(r.mgr->set_model_or_effort("1", false, "high").is_ok());
     r.send("one");
+    for (int i = 0; i < 4 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
     CHECK(r.count("turn/start") == 1);
     if (r.count("session/setModel") == 0 || r.count("reasoningEffort") == 0) {
         std::printf("SESSION-SETTINGS muse V1-NOT-MET\n");
@@ -429,6 +498,8 @@ int main(int argc, char** argv) {
     test_given_back_is_shown_once();
     test_joined_next_turn();
     test_a_join_past_the_line_limit();
+    test_one_shown_already_is_not_shown_again();
+    test_a_failed_commit_stops_nothing();
     test_settings_say_nothing();
     std::printf("app_drivers_take_queue: %d checks passed\n", g_checks);
     return 0;

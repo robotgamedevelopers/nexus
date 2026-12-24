@@ -4,10 +4,12 @@
 // No process, no real time: a mock host and an in-memory store.
 #include "sessions.h"
 #include "driver_messages.h"
+#include "json.h"
 #include "tool_line.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -45,7 +47,11 @@ struct Bench {
         cfg.ai_name = "emma";
         cfg.harness = harness;
         cfg.binary = "/bin/fixture";
-        cfg.account_home = "/srv/fixture-account";
+        // Grok's and Antigravity's room is written there at each start (rooms.h), inside the test's own directory.
+        const auto home = std::filesystem::current_path() / "transcript-entries-homes" / std::string(harness_name(harness));
+        std::filesystem::create_directories(home);
+        std::filesystem::permissions(home, std::filesystem::perms::owner_all);
+        cfg.account_home = home.string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
@@ -129,8 +135,20 @@ void test_tools_with_no_line() {
     b.raw(tool_use("mcp__nexus__nexus_bus_send", R"({"to":"rowan","body":"hi"})"));
     CHECK(b.items().size() == 1);
 
+    // Grok is given its first prompt once its session is open (row 2.3).
     Bench g(Harness::Grok);
-    g.prompt("go");
+    g.host.set_reply_handler([](std::string_view line) -> std::vector<std::string> {
+        JsonValue v;
+        if (!parse_json(line, v).is_ok() || !v.get_u64("id")) return {};
+        const std::string id = std::to_string(*v.get_u64("id"));
+        const auto method = v.get_str("method").value_or("");
+        if (method == "initialize") return {R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
+        if (method == "session/new") return {R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"root"}})"};
+        return {};
+    });
+    CHECK(g.mgr->submit_prompt("7", "go").is_ok());
+    for (int i = 0; i < 4 && g.snap().open_turn == 0; ++i) CHECK(g.mgr->poll_session("7", 0, 1000).is_ok());
+    CHECK(g.snap().open_turn != 0);
     g.raw(R"({"method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call","toolCallId":"1","kind":"execute","title":"ls"}}})");
     CHECK(g.items().size() == 1);
 }

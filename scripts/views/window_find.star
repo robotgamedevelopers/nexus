@@ -71,6 +71,8 @@ def motion(state, layer = {}):
         "find": {
             "open": find.get("open", False),
             "query": find.get("query", ""),
+            # Older entries are still coming: a match among them is brought into view when it arrives.
+            "loading": find.get("loading", False),
             "match": colors["find_match"],
             "current": colors["find_current"],
             # What decides which text the transcript shows and how it reads: when it changes, find reads it again.
@@ -124,13 +126,14 @@ def find_bar(state, layer = {}):
         return []
     config = client_config(layer)
     inset = config["ui_style"]["column_inset"]
+    scale = config["ui_style"].get("text_scale", 1)   # the person's (window_zoom.star)
     return [{
         "kind": "row",
         "key": "find-bar",
         "align": "center",
-        "gap": BAR_GAP,
-        "padding_top": BAR_PADDING,
-        "padding_bottom": BAR_PADDING,
+        "gap": BAR_GAP * scale,
+        "padding_top": BAR_PADDING * scale,
+        "padding_bottom": BAR_PADDING * scale,
         "padding_left": inset,
         "padding_right": inset,
         "children": [
@@ -216,6 +219,8 @@ def event(state, event, layer = {}):
         return [{"do": "sound", "cue": COPIED_CUE}]
     if kind == "image_copied":
         return [{"do": "sound", "cue": IMAGE_COPIED_CUE}]
+    if kind == "image_not_copied":
+        return [{"do": "image_not_copied", "image": event["image"]}]
     if kind == "image_menu_moved":
         return [{"do": "sound", "cue": MENU_STEP_CUE}]
     if kind in ["quoted", "image_quoted"]:
@@ -329,6 +334,7 @@ def test_events():
         ({"kind": "pressed", "key": "find-previous"}, {"do": "find", "what": "previous"}),
         ({"kind": "find_count", "session": "7", "current": 1, "total": 2, "capped": False}, {"do": "find", "what": "count", "session": "7", "current": 1, "total": 2, "capped": False}),
         ({"kind": "copied"}, {"do": "sound", "cue": COPIED_CUE}),
+        ({"kind": "image_not_copied", "image": "/a.png"}, {"do": "image_not_copied", "image": "/a.png"}),
         ({"kind": "quoted", "clip": "c"}, {"do": "quote", "clip": "c"}),
     ]:
         if event(s, given)[0] != want:

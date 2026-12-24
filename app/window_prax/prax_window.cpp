@@ -99,6 +99,7 @@ struct PraxWindow::Impl {
     PrDrawGlyphDecoder* glyphs = nullptr;
     PrDrawRenderer* renderer = nullptr;
     PrAppDisplay display{};
+    PrAppUserPreferences preferences{};
     PrVec2 extent{0, 0};
     double time_s = 0.0;
     bool themed = false;                                 // a theme has been set: no frame is drawn before one
@@ -129,6 +130,14 @@ struct PraxWindow::Impl {
         prFontSetDestroy(fonts);
         prFontSystemDestroy(system);
     }
+
+    // The texts Prax shaped in the layout of the round just over: its own counts are of the last layout alone.
+    void count_layout() {
+        if (laid_out) inlines_shaped += prLayoutTreeStats(tree).inlinesShaped;
+        laid_out = false;
+    }
+    std::uint64_t inlines_shaped = 0;
+    bool laid_out = false;
 
     void build() {
         frame->keyed_.clear();
@@ -202,6 +211,12 @@ bool PraxWindow::ready() const noexcept {
     const Impl& w = *impl_;
     return w.system != nullptr && w.fonts != nullptr && w.shaper != nullptr && w.tree != nullptr && w.ui != nullptr &&
            w.kit != nullptr && w.renderer != nullptr;
+}
+
+void PraxWindow::set_display(float headroom, float potential_headroom) {
+    // As Prax's app reports a display: 1 for one that shows nothing brighter than white.
+    impl_->display.headroom = headroom > 1.0f ? headroom : 1.0f;
+    impl_->display.potentialHeadroom = potential_headroom > 1.0f ? potential_headroom : 1.0f;
 }
 
 bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
@@ -323,6 +338,12 @@ void PraxWindow::commit_tree() {
     if (std::find(live.begin(), live.end(), w.captured) == live.end()) w.captured = nullptr;
 }
 
+void PraxWindow::set_comfort(const engine::WindowComfort& comfort, double last_input_s) {
+    impl_->preferences.reducedMotion = comfort.reduced_motion;
+    impl_->frame->saving_power = comfort.saving_power;
+    impl_->frame->last_input_s = last_input_s;
+}
+
 void PraxWindow::set_scale(float pixel_ratio) {
     Impl& w = *impl_;
     if (!(pixel_ratio > 0.0f) || pixel_ratio == w.ratio) return;
@@ -373,12 +394,20 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
         desc.delta = 0.0;
         desc.extent = w.extent;
         desc.display = w.display;
+        desc.preferences = w.preferences;
 #if defined(NEXUS_PRAX_UPSTREAM)
         prUiSetRoundLimit(w.ui, 4);
 #else
         desc.maxRounds = 4;
 #endif
-        prUiFrame(w.ui, &desc, [](void* context, PrUi*, const PrUiRound*) { static_cast<Impl*>(context)->build(); }, &w);
+        w.laid_out = false;
+        prUiFrame(w.ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
+            auto& impl = *static_cast<Impl*>(context);
+            impl.count_layout();
+            impl.build();
+            impl.laid_out = true;   // Prax lays it out once this returns
+        }, &w);
+        w.count_layout();
         for (Element* element : w.elements->elements()) element->laid_out(f);
         if (!f.again_) break;
     }
@@ -405,7 +434,9 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (!w.ran) return false;
     // A tree put in force since is laid out first: what an element knows of its nodes is of the tree it draws.
     std::string error;
-    if (w.stale && !refresh(w.time_s, error)) return false;
+    const auto& live = w.elements->elements();
+    const bool behind = std::any_of(live.begin(), live.end(), [&](const Element* e) { return e->behind(*w.frame); });
+    if ((w.stale || behind) && !refresh(w.time_s, error)) return false;
     PrAppEvent event{};
     if (!prax_event(input, event)) return false;
     if (event.kind == PrAppEventKind_KeyDown) w.frame->keys_last = true;
@@ -529,6 +560,12 @@ bool PraxWindow::on_legacy(float x, float y) const {
         if (w.frame->inside(top, page)) return true;
     }
     return false;
+}
+
+std::uint64_t PraxWindow::shapings() const {
+    std::uint64_t made = impl_->frame->advances() + impl_->inlines_shaped;
+    for (const Element* element : impl_->elements->elements()) made += element->shapings();
+    return made;
 }
 
 std::size_t PraxWindow::count(std::string_view kind) const { return impl_->elements->count(kind); }

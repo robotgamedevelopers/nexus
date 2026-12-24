@@ -51,6 +51,8 @@ public:
         ++paints;
         facts = f.facts;
         edits = f.edits;
+        comfort = f.comfort;
+        last_input_s = f.last_input_s;
         if (fails) return false;
         f.rgba->assign(static_cast<std::size_t>(f.width_px) * f.height_px * 4u, 7);
         for (auto& e : says) events.push_back(e);
@@ -90,6 +92,8 @@ public:
     bool takes = false, has_keyboard = false, keeps = false, holds = false, fails = false, writes = false;
     bool menus = false;
     const engine::WindowFacts* facts = nullptr;
+    engine::WindowComfort comfort;
+    double last_input_s = 0.0;
     engine::WindowEdits* edits = nullptr;
     std::uint64_t seen_in_cancel = 0;
     bool read_in_cancel = false, wrote_in_cancel = false;
@@ -147,6 +151,7 @@ struct Rig {
     std::uint64_t scripts = 1;
     std::string script_error;
     double now = 1.0;
+    engine::WindowComfort said;
     std::vector<std::uint8_t> rgba;
 
     void write(const std::string& text) {
@@ -176,6 +181,7 @@ struct Rig {
         c.script_error = script_error;
         c.scripts = scripts;
         c.time_s = now;
+        c.comfort = said;
         return c;
     }
     bool paint(std::string* why = nullptr) {
@@ -199,6 +205,37 @@ struct Rig {
         return host.input(context(), e);
     }
 };
+
+// The system's say of moving pictures goes to the painter with each frame, and the time of the last key or press.
+void comfort() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    rig.now = 500.0;
+    check(rig.paint() && !rig.painter->comfort.reduced_motion && !rig.painter->comfort.saving_power, "nothing said");
+    check(rig.painter->last_input_s == -100.0, "a new window's last key is long ago");
+    rig.said = {true, true};
+    rig.now = 501.0;
+    ci::Input passing;
+    passing.kind = ci::InputKind::pointer_move;
+    (void)rig.host.input(rig.context(), passing);
+    check(rig.paint() && rig.painter->comfort.reduced_motion && rig.painter->comfort.saving_power, "both said");
+    check(rig.painter->last_input_s == -100.0, "a pointer passing by is no input");
+    (void)rig.press();
+    check(rig.paint() && rig.painter->last_input_s == 501.0, "a press is");
+    rig.now = 502.0;
+    (void)rig.key('a');
+    check(rig.paint() && rig.painter->last_input_s == 502.0, "and a key");
+    for (const auto kind : {ci::InputKind::text, ci::InputKind::paste}) {
+        rig.now += 1.0;
+        ci::Input words;
+        words.kind = kind;
+        words.text = "a";
+        (void)rig.host.input(rig.context(), words);
+        check(rig.paint() && rig.painter->last_input_s == rig.now, "and text, typed or pasted");
+    }
+}
 
 void still_window() {
     Rig rig;
@@ -661,7 +698,9 @@ void clock_and_notch() {
               has(state, R"("notch":{"left":400.000,"top":0.000,"right":600.000,"bottom":32.500})"),
           "the date and the housing: " + state);
     rig.shell.client_lock() = window::ClientLock(60.0, true);
+    rig.shell.text_steps() = 3;
     check(!has(engine::window_state_json(in), "clock"), "a locked window has no header, and no clock to draw");
+    check(has(engine::window_state_json(in), R"("text":{"steps":3})"), "but its card is at the person's text scale");
     const auto now = engine::local_calendar(1766620000);
     check(now && now->year == 2025 && now->month == 12 && now->minute < 60, "a time is a date in the person's zone");
 }
@@ -711,6 +750,26 @@ void actions() {
     check(r.done == 1 && order() == "1342", "a tab moves to the end of its strip: " + order());
     r = engine::run_window_actions(context, R"([{"do":"move_tab","id":"2","to":0,"strip":["1","3","4","2"]}])");
     check(r.done == 0 && r.refused.size() == 1 && order() == "1342", "never out of its group: " + order());
+    // Every tab placed, each in a group: kept as given, and the strip's own order within each kind with it.
+    const auto layout = [&] {
+        std::string out;
+        for (const auto& place : shell.tab_places()) out += place.key + "=" + place.group + " ";
+        return out;
+    };
+    for (const char* bad : {R"([{"do":"arrange_tabs"}])", R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["3","a"]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["4",7]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["9","a"]]}])"}) {
+        r = engine::run_window_actions(context, bad);
+        check(r.refused.size() == 1 && layout().empty() && order() == "1342", std::string("refused: ") + bad);
+    }
+    r = engine::run_window_actions(context, R"([{"do":"arrange_tabs","tabs":[["2","chat"],["1",""],["4",""],["3","ais"]]}])");
+    check(r.done == 1 && layout() == "ai:t2=chat dashboard:t1= ai:t4= ai:t3=ais " && order() == "1243",
+          "arranged: " + layout() + order());
+    const auto state = engine::window_state_json(engine::WindowStateInput{shell});
+    check(has(state, R"("layout":[["2","chat"],["1",""],["4",""],["3","ais"]])"), "and in the state: " + state);
+    shell.tab_places().clear();
+
     for (const char* bad : {R"([{"do":"move_tab","id":"2","to":-1,"strip":["1"]}])", R"([{"do":"move_tab","id":"2"}])",
                             R"([{"do":"move_tab","id":"2","to":9,"strip":["3"]}])", R"([{"do":"select_tab","id":3}])",
                             R"([{"do":"select_tab","id":"3x"}])", R"([{"do":7}])", R"([7])", R"([{}])"}) {
@@ -724,6 +783,17 @@ void actions() {
           "no reload with no dashboard showing, and choosing one is not going home");
     r = engine::run_window_actions(context, R"([{"do":"reload_dashboard"},{"do":"select_tab","id":"1"}])");
     check(r.done == 2 && shell.dashboard_page().home == 1 && shell.dashboard_page().reload == 1, "both are asked");
+
+    // The text scale: whole steps, and in the state once chosen.
+    const auto text = [&] {
+        const std::string state = engine::window_state_json(engine::WindowStateInput{shell});
+        return has(state, R"("text":{})") ? std::string("none") : has(state, R"("text":{"steps":-2})") ? "-2" : state;
+    };
+    check(text() == "none", "no scale before one is chosen: " + text());
+    check(engine::run_window_actions(context, R"([{"do":"zoom","steps":-2}])").done == 1 && text() == "-2", "a scale is chosen: " + text());
+    for (const char* bad : {R"([{"do":"zoom"}])", R"([{"do":"zoom","steps":1.5}])", R"([{"do":"zoom","steps":1000000}])"}) {
+        check(engine::run_window_actions(context, bad).refused.size() == 1 && text() == "-2", std::string("refused: ") + bad);
+    }
 
     // A link: only a web address, only with something to open it, and never while the window is locked.
     std::vector<std::string> opened;
@@ -757,6 +827,7 @@ void actions() {
 }  // namespace
 
 int main() {
+    comfort();
     still_window();
     failures_keep_the_window();
     bad_settings();

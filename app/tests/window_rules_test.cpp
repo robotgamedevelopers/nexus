@@ -83,8 +83,10 @@ std::string text_of(const JsonValue& value) {
 
 std::vector<ModuleSource> rule_modules(const std::string& repo) {
     std::vector<ModuleSource> modules;
-    for (const char* name : {"theme", "window_config", "window_words", "commands", "window_help", "window_accounts", "window_find",
-                             "window_rules"}) {
+    for (const char* name : {"theme", "window_config", "window_words", "commands", "window_help", "window_layout", "window_accounts",
+                             // The prompt's chords are among those the rules name (window_prompt.star).
+                             "attachments", "reply_images", "window_reply", "window_find", "window_scanner", "window_transcript",
+                             "window_sounds", "window_prompt", "window_rules"}) {
         const std::string path = std::string("scripts/views/") + name + ".star";
         modules.push_back({path, read_file(repo + "/" + path)});
     }

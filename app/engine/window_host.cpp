@@ -4,6 +4,7 @@
 #include "app/broker/ui_tool.h"
 #include "app/engine/engine.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_edit_keys.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_keys.h"
 #include "app/engine/window_state.h"
@@ -19,7 +20,7 @@ namespace {
 namespace jl = nexus::starlark::detail;
 
 // The game's frame: its theme and its tree, each as JSON.
-bool read_frame(const std::string& json, std::string& theme_json, std::string& view_json, std::string& error) {
+bool read_frame(const std::string& json, std::string& theme_json, std::string& view_json, bool& mac_mode, std::string& error) {
     jl::JsonValue value;
     if (!jl::parse_json(json, value, error)) return false;
     const auto* object = value.as_object();
@@ -29,6 +30,8 @@ bool read_frame(const std::string& json, std::string& theme_json, std::string& v
     }
     theme_json = jl::json_dump(object->at("theme"));
     view_json = jl::json_dump(object->at("view"));
+    const auto mac = object->find("mac_mode");
+    mac_mode = mac == object->end() || !(mac->second == jl::JsonValue(false));
     return true;
 }
 
@@ -72,7 +75,7 @@ bool WindowHost::draw_with(const Context& c, const std::string& layer, Good& out
         return false;
     }
     out.layer = layer;
-    return read_frame(json, out.theme, out.view, why) && painter_->show(out.theme, out.view, why);
+    return read_frame(json, out.theme, out.view, mac_mode_, why) && painter_->show(out.theme, out.view, why);
 }
 
 void WindowHost::say(const char* cause, const char* what, const std::string& why) {
@@ -87,13 +90,21 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     facts_.set_source(c.sync, c.shell);
     facts_.set_home(c.home);
     edits_.set_target(c.shell);
+    edits_.set_terminals(c.terminals);
+    facts_.set_terminals(c.terminals);
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
     const auto* front = c.shell.tab_strip().active_tab();
     c.shell.transcript_control().follow(front != nullptr ? front->tab_id : 0,
                                         front != nullptr && front->group == window::TabGroup::Ai ? front->session_id : 0);
-    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch,
-                                                           c.engine != nullptr ? c.engine->secrets() : nullptr, c.version});
+    if (const auto& cut = c.shell.prompt_notes().cut()) {
+        const auto session = cut->session;
+        c.shell.prompt_notes().settle(c.shell.draft_for_session(session).text);
+    }
+    std::string state = window_state_json(WindowStateInput{
+        c.shell, c.sync, width_, height_, c.calendar, c.notch, c.elsewhere,
+        c.engine != nullptr ? c.engine->secrets() : nullptr, c.version,
+        c.engine != nullptr ? c.engine->shown_sending() : std::vector<std::string>{}, c.terminals});
     const std::string* const given = c.layer_json;
     if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
         c.script_error == script_error_ && event_error_ == drawn_event_error_ && state == state_) {
@@ -191,7 +202,7 @@ bool WindowHost::ask(const Context& c, const std::string& event, std::string& ac
 }
 
 void WindowHost::act(const Context& c, const std::string& actions) {
-    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, &edits_, c.open_url}, actions);
+    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, &edits_, c.open_url, c.terminals}, actions);
     for (const auto& why : result.refused) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
 }
 
@@ -240,6 +251,8 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     paint.width_px = width_px;
     paint.height_px = height_px;
     paint.scale = ratio;
+    paint.comfort = c.comfort;
+    paint.last_input_s = last_input_s_;
     paint.rgba = &frame_;
     WindowPainter::Events events;
     painted_ = painter_->paint(paint, events, error);
@@ -286,11 +299,18 @@ bool WindowHost::rescue_key(const Context& c, const core::interface::Input& inpu
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     using core::interface::InputKind;
     using HeaderInput = window::WindowShell::HeaderInput;
+    // v1.0.80 src/main.cpp:1309: a key, text (a paste is one here) and a press, and no pointer passing by.
+    if (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste ||
+        input.kind == InputKind::pointer_down) {
+        last_input_s_ = c.time_s;
+    }
     // First of all, the lock is asked for its time: a window idle past it locks now, before an element could write what
     // was typed or copy what was selected. Then nothing of the painter's runs with what a locked window could read.
     (void)c.shell.header_input(c.time_s, HeaderInput::Passing);
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
+    edits_.set_terminals(c.terminals);
+    facts_.set_terminals(c.terminals);
     if (input.kind == InputKind::resize) return false;
     // The text of a key that pressed a button goes nowhere, whatever that press opened, closed or gave the keyboard to.
     // So do its repeats (kept_key.h).
@@ -357,7 +377,11 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
         if (held) return !rescue_key(c, input);
     }
     if (!taken && !held && (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {
-        taken = painter_->focused_input(input, c.time_s, events);
+        // A text field's editing keys are a Mac's by position on every keyboard, unless ui_flags.mac_mode is off.
+        const EditKey edit = input.kind == InputKind::key_down ? edit_key(input, mac_mode_) : EditKey{};
+        auto as = input;
+        if (edit.what == EditKey::Do::Rewrite) as.modifiers = edit.modifiers;
+        if (edit.what != EditKey::Do::Drop) taken = painter_->focused_input(as, c.time_s, events);
         if (taken && input.kind == InputKind::key_down && painter_->keeps_text()) kept_key_.pressed(input.key_sym);
     }
     if (!taken) {

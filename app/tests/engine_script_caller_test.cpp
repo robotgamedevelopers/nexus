@@ -56,6 +56,10 @@ std::string mcp_game_call(engine::UnifiedServerEngine& eng,
         "\"arguments\":{\"module\":\"" + mod + "\",\"fn\":\"" + fn + "\",\"args\":" + args_json + "}}}");
 }
 
+// These cases ask who may call what, never how fast: on a busy machine a run_tick, whose store commits count against the
+// product's 500 ms, was refused for its time (423-test runs on loaded benches, 2026-12-24). ctest's TIMEOUT bounds the test.
+constexpr std::uint64_t kScriptDeadlineMs = 10u * 60u * 1000u;
+
 bool engine_refused(const std::string& r) {
     return r.find("REFUSED") != std::string::npos || r.find("\"error\":") != std::string::npos;
 }
@@ -199,6 +203,7 @@ void test_sprint_write_refusal_every_branch(const std::string& base_dir, FixedCl
     cfg.state_dir = base_dir + "/s4_state";
     cfg.game_dir = game_dir;
     cfg.clock_override = &clock;
+    cfg.starlark_deadline_ms = kScriptDeadlineMs;
     // raw_cas.star is NOT in starlark_sprint_verbs_extra (in_sprint_verb == false).
     cfg.starlark_rpc_exports_extra.emplace_back("scripts/tools/raw_cas.star", "cas");
     // verb_cas.star IS in starlark_sprint_verbs_extra (in_sprint_verb == true).
@@ -449,6 +454,11 @@ void test_sprint_write_refusal_every_branch(const std::string& base_dir, FixedCl
     expect_refusal("scripts/tools/verb_cas.star", exp_wc,
                    "{" + close_w_json + ",\"sprint/card/c1\":" + mut_card("\"read_ok_count\":0", "\"read_ok_count\":1") + "}",
                    "raising read_ok_count on sprint/card/c1");
+    // Above INT64_MAX it is still a raise, not a count the guard cannot read and takes for 0.
+    expect_refusal("scripts/tools/verb_cas.star", exp_wc,
+                   "{" + close_w_json + ",\"sprint/card/c1\":" +
+                       mut_card("\"read_ok_count\":0", "\"read_ok_count\":18446744073709551615") + "}",
+                   "raising read_ok_count on sprint/card/c1");
     expect_refusal("scripts/tools/verb_cas.star", exp_wc,
                    "{" + close_w_json + ",\"sprint/card/c1\":" + mut_card("\"author_seats\":[]", "\"author_seats\":[\"stella\"]") + "}",
                    "adding author stella to sprint/card/c1");
@@ -513,6 +523,7 @@ void test_concurrent_per_call_starlark_context_and_driver_creds(const std::strin
         cfg.state_dir = base_dir + "/s5_empty_roster";
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.clock_override = &clock;
+        cfg.starlark_deadline_ms = kScriptDeadlineMs;
         engine::UnifiedServerEngine eng(cfg);
         CHECK(eng.open().ok());
         std::string cred;
@@ -558,6 +569,7 @@ void test_concurrent_per_call_starlark_context_and_driver_creds(const std::strin
         cfg.state_dir = state_dir;
         cfg.game_dir = game_dir;
         cfg.clock_override = &clock;
+        cfg.starlark_deadline_ms = kScriptDeadlineMs;
         cfg.starlark_rpc_exports_extra.emplace_back("scripts/tools/ctx_probe.star", "who_am_i");
         engine::UnifiedServerEngine eng(cfg);
         CHECK(eng.open().ok());
@@ -651,6 +663,7 @@ int main() {
         cfg.state_dir = dir + "/s1";
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.clock_override = &clock;
+        cfg.starlark_deadline_ms = kScriptDeadlineMs;
         // Even if test_*, _private, or walk_* are placed in starlark_rpc_exports_extra, they stay refused.
         cfg.starlark_rpc_exports_extra.emplace_back("scripts/sprint/mcp_verbs.star", "test_mcp_verbs_end_to_end");
         cfg.starlark_rpc_exports_extra.emplace_back("scripts/sprint/mcp_verbs.star", "_cap_lines");
@@ -682,6 +695,7 @@ int main() {
                  {"scripts/policy/housekeeping.star", "plan_housekeeping"},
                  {"scripts/policy/fleet_hooks.star", "decide_fleet_play"},
                  {"scripts/policy/fleet_hooks.star", "decide_reserve_grant"},
+                 {"scripts/policy/fleet_hooks.star", "decide_fleet_secrets"},
              }) {
             CHECK(engine_refused(rpc_starlark(eng, "rowan", pmod, pfn, "[{}]")));
             CHECK(engine_refused(mcp_game_call(eng, "rowan", pmod, pfn, "[{}]")));
@@ -707,6 +721,13 @@ int main() {
                 R"({"jsonrpc":"2.0","method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"land_card","args":[]}}})");
             CHECK(r_no_id.find(R"("id":null,)") != std::string::npos);
             CHECK(engine_refused(r_no_id));
+        }
+        {
+            const std::string r_num_err = eng.handle_rpc(
+                "emma",
+                R"({"jsonrpc":"2.0","id":18446744073709551615,"method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"set_identity","args":[]}}})");
+            CHECK(r_num_err.find(R"("id":18446744073709551615,)") != std::string::npos);
+            CHECK(engine_refused(r_num_err));
         }
 
         // Relative / traversal module path spellings and test_*/_private/walk_* stay refused.
@@ -742,8 +763,8 @@ int main() {
         // Coordinator "rowan" sets identity and hooks on his server bus session ("live-rowan").
         CHECK(verb_succeeded(rpc_starlark(
             eng, "rowan", kVerbs, "dispatch",
-            R"(["identity",{"name":"Rowan","email":"rowan@mas-bandwidth.com","reason":"init"}])")));
-        CHECK(sprint_val(eng, "sprint/meta").find("rowan@mas-bandwidth.com") != std::string::npos);
+            R"(["identity",{"name":"Rowan","email":"rowan@example.com","reason":"init"}])")));
+        CHECK(sprint_val(eng, "sprint/meta").find("rowan@example.com") != std::string::npos);
         CHECK(verb_succeeded(rpc_starlark(
             eng, "rowan", kVerbs, "dispatch", R"(["hook",{"role":"coordinator"}])")));
         CHECK(sprint_val(eng, "sprint/row/rowan").find(R"("session":"live-rowan")") != std::string::npos);
@@ -791,7 +812,9 @@ int main() {
         // Hold stella so run_tick deals c1.w1 deterministically to emma.
         CHECK(verb_succeeded(rpc_starlark(
             eng, "rowan", kVerbs, "dispatch", R"(["hold",{"kind":"row","target":"stella","reason":"pin"}])")));
-        CHECK(!engine_refused(rpc_starlark(eng, "rowan", kRun, "run_tick", "[1000]")));
+        const std::string r_tick = rpc_starlark(eng, "rowan", kRun, "run_tick", "[1000]");
+        if (engine_refused(r_tick)) std::fprintf(stderr, "run_tick refused: %s\n", r_tick.c_str());
+        CHECK(!engine_refused(r_tick));
         CHECK(sprint_val(eng, "sprint/consumer/c1.w1").find(R"("seat":"emma")") != std::string::npos);
 
         clock.set(1'796'000'042'000ULL);
@@ -886,6 +909,7 @@ int main() {
         cfg.state_dir = dir + "/s2";
         cfg.game_dir = game_dir;
         cfg.clock_override = &clock;
+        cfg.starlark_deadline_ms = kScriptDeadlineMs;
         for (const char* fn : {"claim", "release", "active", "try_set_caller"}) {
             cfg.starlark_rpc_exports_extra.emplace_back("scripts/tools/reserve_probe.star", fn);
         }
@@ -936,6 +960,7 @@ int main() {
         cfg.state_dir = roster_dir;
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.clock_override = &clock;
+        cfg.starlark_deadline_ms = kScriptDeadlineMs;
         engine::UnifiedServerEngine eng(cfg);
         CHECK(eng.open().ok());
 
