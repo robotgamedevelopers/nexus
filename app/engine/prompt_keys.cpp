@@ -143,6 +143,7 @@ void UnifiedWindowEngine::nudge_shown() {
     const auto sid = shown_session();
     if (sid == 0) return;
     (void)shell_.cursor_for_session(sid).on_nudge(false);
+    shell_.nudge_scanner(sid);      // the working bar flashes and sweeps again from its left
     auto& draft = shell_.draft_for_session(sid);
     if (composer::blank(composer::body(draft))) composer::clear_text(draft);   // spaces alone are nothing typed
 }
