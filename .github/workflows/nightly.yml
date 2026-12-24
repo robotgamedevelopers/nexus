@@ -231,6 +231,12 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: v2-models
+      # The build directory outlives the run. A run ended with its machine, or killed outright, left its states there.
+      - name: Remove the TLC states an earlier run left
+        shell: bash
+        run: |
+          mkdir -p "$NEXUS_BUILD"
+          find "$NEXUS_BUILD" -type d -path '*/work/*/states' -prune -exec rm -rf {} +
       - name: Configure and build v2 with every model, witness and trace check
         shell: bash
         run: |
@@ -255,6 +261,12 @@ jobs:
           set -euo pipefail
           NEXUS_TLC_CORES=2 bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^model$' \
             -j "$(( JOBS > 2 ? JOBS / 2 : 1 ))" --output-on-failure
+      # Each check removes its own states when TLC ends (its tlc.cmake). One cut by a cancel or a time limit cannot, and
+      # one model's states have filled a runner's disk (57 GB, 2026-12-24).
+      - name: Remove the TLC states of a check that was cut
+        if: always() && env.NEXUS_BUILD != ''
+        shell: bash
+        run: find "${NEXUS_BUILD:?}" -type d -path '*/work/*/states' -prune -exec rm -rf {} +
 
   # v2's nightly tier (label nightly; per-commit CI runs -LE '^nightly$'): core's torture, chaos and load runs, the
   # packaging cutover, the full-stack end to end and the wall-clock benches (ui_kit's, the window's frame time, the A13,
