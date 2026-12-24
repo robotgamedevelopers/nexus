@@ -122,6 +122,11 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
     cfg.ai_name = "ada";  // invented
     cfg.harness = h;
     cfg.binary = std::string("/bin/") + std::string(harness_name(h));
+    // v2 starts Grok and Antigravity only with an isolated account home (app/drivers/wall_spec.cpp); synthetic.
+    if (h == Harness::Grok || h == Harness::Antigravity) {
+        cfg.account_home = dir + "/account";
+        cfg.include_project_tools = false;
+    }
     SETUP(mgr->create_or_update_session(cfg).is_ok(), name + ": session not created");
     // Grok, Antigravity and Muse open their session before the first prompt (row 2.3): the driver starts and the
     // vendor answers its open (initialize is request 1, the open 2), as v1's driver awaits it.
