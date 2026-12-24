@@ -126,8 +126,8 @@ app_bus_tlc(app_bus_tlc_restart_pendinghidesexit AppRestart witnesses/WAppRestar
             PROPERTY ReadyIsSeenAlive)
 
 # Another AI's message to an AI whose driver is not running (row 2.6, t-sp-peer-start): the rule, then each reversed
-# case, which must break the invariant named. Its trace binding goes on the engine walk of the session manager and the
-# bus (app/tests/restart_walk.cpp, AppRestart.tla) when that lands.
+# case, which must break the invariant named. The code is bound to it by the engine walk of the session manager and the
+# bus: AppRestart.tla carries the same start and the same count of failed starts (app/tests/restart_walk.cpp).
 app_bus_tlc(app_bus_tlc_peer_start AppPeerStart AppPeerStart.cfg pass)
 app_bus_tlc(app_bus_tlc_peer_start_stopped AppPeerStart witnesses/WAppPeerStartStartsStopped.cfg invariant
             PROPERTY NoStartWhileHeld)

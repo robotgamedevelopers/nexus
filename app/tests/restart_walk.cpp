@@ -384,6 +384,8 @@ struct TabState {
     std::set<int> held;      // the bus: messages for the tab it holds (MessageStage::Held)
     std::set<int> waiting;   // the bus: messages for the tab not yet taken by a driver (Queued, WakeFailed, TakenPending)
     std::set<int> written;   // of those held, waiting or queued: written to a driver of the tab at least once
+    std::uint32_t failed_starts = 0;  // SessionSnapshot::failed_starts and starts_held
+    bool starts_held = false;
     int steers = 0;          // messages of other AIs accepted as steers and not yet written
     std::set<int> live_ids() const {
         std::set<int> all = held;
@@ -422,7 +424,8 @@ std::string State::text() const {
                walk::boolean(x.stopped) + ", down |-> " + walk::boolean(x.down) + ", wr |-> " + tla_str(x.wr) +
                ", stale |-> " + std::to_string(x.stale) + ", strays |-> " + std::to_string(x.strays) +
                ", said |-> " + walk::boolean(x.said) + ", bh |-> " + tla_set(x.held) + ", bq |-> " +
-               tla_set(x.waiting) + ", w |-> " + tla_set(x.written) + ", steers |-> " + std::to_string(x.steers) +
+               tla_set(x.waiting) + ", w |-> " + tla_set(x.written) + ", fs |-> " + std::to_string(x.failed_starts) + ", sh |-> " +
+               walk::boolean(x.starts_held) + ", steers |-> " + std::to_string(x.steers) +
                "]";
     }
     out += "], busStop |-> [";
@@ -572,6 +575,8 @@ struct Walk {
             }
             x.stopped = snap->stopped_by_person;
             x.down = snap->driver_down;
+            x.failed_starts = snap->failed_starts;
+            x.starts_held = snap->starts_held;
             x.wr = !x.live ? "ok" : p->wr == Wr::Ok ? "ok" : p->wr == Wr::Closed ? "closed" : "full";
             x.stale = host.stale(t);
             x.strays = host.strays(t, p != nullptr ? p->pid : -1);
