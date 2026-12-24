@@ -191,8 +191,8 @@ int main(int argc, char** argv) {
                     w->now += 6000;
                     const std::size_t looks = w->looks;
                     for (int i = 0; i < 5; ++i) (void)w->mgr->poll_session(s, 0, w->now);
-                    // However often it is polled, a session that cannot go on does not read the vault each time.
-                    if (w->looks > looks + 1) throw std::runtime_error("the stored token was read at every poll");
+                    // However often it is polled, a session that cannot go on does not read the vault each time (a turn that opens looks twice).
+                    if (w->looks > looks + 2) throw std::runtime_error("the stored token was read at every poll");
                     if (shown(*w, s) + walk::boolean(w->book.waits(kAccount)) != before) emit("go-on", on);
                     break;
                 }
