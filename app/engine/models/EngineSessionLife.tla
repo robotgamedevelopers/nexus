@@ -64,7 +64,8 @@ Make ==
     /\ s' = Fresh(s)
     /\ UNCHANGED <<job, sent, typed, fresh, lasts, crashes>>
 
-\* The person's prompt: its own turn, or behind the one open. It ends the AI's stop.
+\* The person's prompt: its own turn, or behind the one open. It ends the AI's stop. Prompts a restart left queued wait for
+\* it, and the oldest goes first, so as many wait as before. (A turn's own end is AppDrivers'.)
 Sendable(x, i) == i \in x.open /\ (i \notin x.turn \/ x.q[i] < MaxQueue)
 Sent(x, i) == IF i \in x.turn THEN [x EXCEPT !.q[i] = @ + 1, !.stopped = FALSE]
               ELSE [x EXCEPT !.turn = @ \cup {i}, !.stopped = FALSE]
@@ -74,15 +75,6 @@ Send(i) ==
     /\ typed' = [typed EXCEPT ![i] = @ + 1]
     /\ sent' = IF i \in s.turn THEN sent ELSE [sent EXCEPT ![i] = @ + 1]
     /\ UNCHANGED <<job, fresh, lasts, crashes>>
-
-\* The oldest queued prompt opens its turn once none is open (after a restart; a turn's own end is AppDrivers').
-Drains(x) == {i \in x.open : i \notin x.turn /\ x.q[i] > 0 /\ ~x.stopped}
-Drained(x) == LET d == Drains(x) IN [x EXCEPT !.turn = @ \cup d, !.q = [i \in Ids |-> IF i \in d THEN x.q[i] - 1 ELSE x.q[i]]]
-Drain ==
-    /\ Idle /\ Drains(s) # {}
-    /\ sent' = [i \in Ids |-> IF i \in Drains(s) THEN sent[i] + 1 ELSE sent[i]]
-    /\ s' = Drained(s)
-    /\ UNCHANGED <<job, typed, fresh, lasts, crashes>>
 
 Begun(kind, i) == [kind |-> kind, id |-> i, step |-> 1, last |-> kind = "close" /\ IsLast(s, i)]
 AskClose(i) ==
@@ -118,7 +110,7 @@ LoadStep ==
     /\ job' = IF job.step = 2 THEN None ELSE [job EXCEPT !.step = 2]
     /\ UNCHANGED <<sent, typed, fresh, lasts, crashes>>
 
-\* The server goes: no turn outlives it, and the act it was in is begun again, judged by what is stored now.
+\* The server goes: no turn outlives it, what was queued waits, and the act it was in is begun again, judged by what is stored now.
 Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
@@ -127,7 +119,7 @@ Crash ==
               THEN None ELSE Begun(job.kind, job.id)
     /\ UNCHANGED <<sent, typed, fresh, lasts>>
 
-Next == Make \/ Drain \/ CloseStep \/ LoadStep \/ Crash \/ \E i \in Ids : Send(i) \/ AskClose(i) \/ AskLoad(i)
+Next == Make \/ CloseStep \/ LoadStep \/ Crash \/ \E i \in Ids : Send(i) \/ AskClose(i) \/ AskLoad(i)
 
 Spec == Init /\ [][Next]_vars
 

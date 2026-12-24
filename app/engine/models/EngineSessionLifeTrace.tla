@@ -5,7 +5,7 @@
    done. In a record with `cut` the store failed at one of the act's writes,
    the server was opened again on what was durable, and the act done again:
    what is left must be what one uninterrupted act leaves, the turns the
-   restart ended and the queues it drained apart. *)
+   restart ended apart. *)
 EXTENDS EngineSessionLife, Sequences, EngineSessionLifeTraceData
 
 VARIABLE i
@@ -18,7 +18,7 @@ Act(r, x) ==
       [] r.op = "close" -> Closed(x, r.id)
       [] r.op = "load"  -> Loaded(x, r.id)
       [] OTHER          -> [x EXCEPT !.next = 0]
-After(r) == IF r.cut THEN Drained(Act(r, Restarted(s))) ELSE Act(r, s)
+After(r) == IF r.cut THEN Act(r, Restarted(s)) ELSE Act(r, s)
 
 Holds(x, r) ==
     /\ x.open = r.open /\ x.arch = r.arch /\ x.turn = r.turn /\ x.stopped = r.stopped
