@@ -57,6 +57,14 @@ int main() {
     if (::realpath(base.c_str(), resolved) != nullptr) base = resolved;
     const std::string v1 = base + "/v1", to = base + "/v2";
     mig::testing::make_v1_whole(v1);
+    mig::testing::make_v1_given(v1);
+    // birch's place is on the machine v1's config names, and v1's drivers names the program that runs it
+    fs::create_directories(base + "/shed");
+    mig::testing::fixture_put(v1 + "/nexus-config/ais.json",
+                              "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"],\"admin\":true},"
+                              "{\"name\":\"birch\",\"accounts\":[\"acct-north\"],\"admin\":false,\"instances\":[{\"name\":"
+                              "\"main\",\"machine\":\"shed-1\",\"dir\":\"" + base + "/shed\"}]}]}\n");
+    mig::testing::fixture_put(v1 + "/drivers", "driver claude /made/up/node /made/up/main.js --claude " + base + "/duty-driver\n");
     fs::remove(v1 + "/credits");
     {
         mig::ImportOptions o;
@@ -118,6 +126,10 @@ done
             }
             return n;
         };
+        const auto* birch = eng.drivers().session("2");
+        check(birch != nullptr && birch->config.binary == child.string() && birch->config.project_dir == base + "/shed",
+              "birch's session has the program v1's drivers names, in its place on the machine v1's config names: " +
+                  (birch == nullptr ? std::string("none") : birch->config.binary + " in " + birch->config.project_dir));
         const auto* alder = eng.drivers().session("1");
         check(alder != nullptr, "alder's session is there");
         if (alder != nullptr) {

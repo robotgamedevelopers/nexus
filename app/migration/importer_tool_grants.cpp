@@ -8,12 +8,14 @@
 // it would be a good one and give what v1 refused, so it is not, and is a notice. What v1 makes of a line, v2 does
 // (app/broker/registry_tool.cpp tool_grants_allow).
 #include "importer.h"
+#include "v1_json.h"
 
 #include "v1_parsers.h"
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 
 #if !defined(_WIN32)
 #include <fcntl.h>
@@ -64,11 +66,25 @@ public:
     Status write(V1Source&, ImportSink& v2) override {
         // Checksum: SHA-256 over the file. Count: its lines that are not blank or a comment.
         tally_ = KindTally{0, sha256_hex_str(text_)};
-        for (std::size_t at = 0; at < text_.size();) {
-            const std::size_t nl = std::min(text_.find('\n', at), text_.size());
-            const std::size_t first = text_.find_first_not_of(" \t\r\v\f", at);
-            if (first < nl && text_[first] != '#') ++tally_.count;
-            at = nl + 1;
+        bool good = true;
+        std::string unasked;
+        std::istringstream lines(text_);
+        for (std::string line; std::getline(lines, line);) {
+            std::istringstream words(line);
+            std::string ai, power, more;
+            if (!(words >> ai) || ai[0] == '#') continue;
+            ++tally_.count;
+            good = good && words >> power && !(words >> more) && is_v1_name(ai) && is_v1_name(power);
+            if (power.compare(0, 9, "registry.") != 0 && power.compare(0, 7, "config.") != 0) {
+                unasked += (unasked.empty() ? "" : ", ") + ai + " " + power;
+            }
+        }
+        if (!good) {
+            notices_.push_back("a line of tool-grants is not \"<AI> <power>\": the file is carried as it is, and grants nothing in "
+                               "v2 as it did in v1");
+        } else if (!unasked.empty()) {
+            notices_.push_back("v2 looks into tool-grants for the registry's and the configuration's powers only, so far; these "
+                               "are carried, and give nothing yet: " + unasked);
         }
         return carried_ ? v2.write_file(kFile, text_) : Status::Ok();
     }

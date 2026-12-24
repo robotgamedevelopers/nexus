@@ -9,8 +9,9 @@
 //               never its lines; a v1 with none gives an empty one; the state directory owns its grants from then on, also
 //               when the file is deleted; not after an import of a running v1
 //   untrusted   a fleet file, a directory or a manifest another login could write is left and named, and so is one with two
-//               names or a link; a damaged capacity or credentials.json is left and the import goes on
+//               names or a link; the journal goes only with its state; a damaged capacity or credentials.json is left and the import goes on
 #include "../importer.h"
+#include "../importer_gate.h"
 #include "importer_v1_fixture.h"
 
 #include "../../engine/jobs_store.h"
@@ -92,6 +93,17 @@ struct Run {
         check(false, "the report has the kind " + kind);
         return 0;
     }
+    std::string released() const {
+        GateOptions g;
+        g.from = v1;
+        g.to = to;
+        GateReport gate;
+        const Status st = release_v1_gate(g, gate);
+        check(st.ok(), "the release succeeds: " + st.message);
+        std::string all;
+        for (const auto& line : gate.notices) all += line + "\n";
+        return all;
+    }
     bool same(const std::string& rel) const {
         struct stat st {};
         return ::lstat((to + "/" + rel).c_str(), &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0077) == 0 &&
@@ -134,8 +146,14 @@ void stopped() {
     check(r.notices("cairns").find("does not read them yet") != std::string::npos &&
               r.notices("services").find("nothing in v2 starts services yet") != std::string::npos,
           "what nothing in v2 uses yet is named");
-    check(r.notices("tool_grants").empty() && r.notices("fleet_config").empty() && r.notices("credential_names").empty(),
-          "and nothing else");
+    check(r.notices("tool_grants").find("give nothing yet: birch reserve.set") != std::string::npos &&
+              r.notices("tool_grants").find("registry.machine.set") == std::string::npos,
+          "so is a power v2 does not ask the grants for: " + r.notices("tool_grants"));
+    check(r.notices("fleet_config").find("do not read it yet") != std::string::npos &&
+              r.notices("reserve").find("does not use that pool yet") != std::string::npos &&
+              r.notices("dashboards").find("`asked-every` is carried") != std::string::npos &&
+              r.notices("credential_names").empty(),
+          "and what else is carried for later");
     check(state_dir_owns_grants(r.to), "the state directory owns its grants");
     fs::remove(r.to + "/tool-grants");
     check(state_dir_owns_grants(r.to), "also once the person deleted them all: v1's never come back");
@@ -155,6 +173,10 @@ void running() {
     }
     check(!state_dir_owns_grants(r.to), "v2 still reads v1's grants");
     ::close(lock);
+    check(r.released().find("made while v1 ran") != std::string::npos, "and the release says what such an import lacks");
+    Run whole;
+    whole.import();
+    check(whole.released().find("made while v1 ran") == std::string::npos, "but not of an import of a stopped v1");
 }
 
 void grants() {
@@ -191,8 +213,14 @@ void untrusted() {
     fs::create_hard_link(r.v1 + "/cairn/1/log.jsonl", r.v1 + "/cairn/1/log2");
     fixture_put(r.v1 + "/reserve/capacity", "many\n");
     fixture_put(r.v1 + "/nexus-config/credentials.json", "{\"version\":");
-    fixture_put(r.v1 + "/drivers", "driver claude /made/up/node /made/up/main.js\n"
-                                   "primary-driver codex [\"/made/up/python\", \"--binary\", \"/made/up/two words\"]\n");
+    fixture_put(r.v1 + "/drivers", "driver claude /made/up/node /made/up/main.js --claude /made/up/old-claude\n"
+                                   "driver claude /made/up/node /made/up/main.js\n"
+                                   "primary-driver codex [\"/made/up/python\", \"--binary\", \"/made/up/two  words\"]\n"
+                                   "primary-driver grok [\"/made/up/python\", 7, \"--binary\", \"/made/up/grok\"]\n"
+                                   "primary-driver muse [\"python\", \"--binary\", \"/made/up/muse\"]\n"
+                                   "driver antigravity [\"/made/up/python\", \"--binary\", \"/made/up/agy\"]\n");
+    fixture_put(r.v1 + "/config", "claude /made/up/other claude\nclaude /made/up/third\n");
+    fs::create_hard_link(r.v1 + "/cairn/1/entries/nexus-1/beans.json", r.v1 + "/cairn/1/entries/nexus-1/beans.json.77.tmp");
     r.import();
     const std::string said = r.notices("fleet_config") + r.notices("services") + r.notices("cairns") + r.notices("reserve") +
                              r.notices("credential_names");
@@ -203,8 +231,11 @@ void untrusted() {
     }
     check(said.find("reserve/capacity is not a number") != std::string::npos, "and so is the capacity");
     check(slurp(r.to + "/nexus-config/driver-launch.json") ==
-              "{\"binaries\":{\"claude\":\"/made/up/other-claude\",\"codex\":\"/made/up/two words\"},\"version\":1}\n",
-          "a Claude line from before setup takes the config's; the installing AI's own command counts");
+              "{\"binaries\":{\"claude\":\"/made/up/other claude\",\"codex\":\"/made/up/two  words\"},\"version\":1}\n",
+          "the last line of a harness counts, then the installing AI's own command, then the config's claude; a line v1 refuses "
+          "names none: " + slurp(r.to + "/nexus-config/driver-launch.json"));
+    check(r.same("cairn/1/entries/nexus-1/beans.json") && !r.has("cairn/1/entries/nexus-1/beans.json.77.tmp"),
+          "a note whose write was cut after it was whole is carried, once");
     fs::remove(r.v1 + "/drivers");
     fs::remove(r.v1 + "/config");
     fs::remove_all(r.to);
@@ -212,7 +243,21 @@ void untrusted() {
     check(!r.has("nexus-config/driver-launch.json") &&
               r.notices("driver_launch").find("names no program for claude") != std::string::npos,
           "with none named, the harness the AIs run is named: " + r.notices("driver_launch"));
-    check(r.same("fleet-config/history.jsonl"), "the rest is carried");
+    check(!r.has("fleet-config/history.jsonl") && said.find("history.jsonl is not carried: it and fleet-config/state.json") !=
+                                                      std::string::npos,
+          "the journal does not go without its state");
+    check(::chmod((fleet + "/state.json").c_str(), 0600) == 0 && ::chmod((r.v1 + "/nexus-config/credentials.json").c_str(), 0664) == 0 &&
+              ::chmod((fleet + "/profiles/shed").c_str(), 0700) == 0 && ::chmod(fleet.c_str(), 0775) == 0,
+          "chmod");
+    fixture_put(r.v1 + "/nexus-config/credentials.json", "{\"version\":1,\"mail\":{\"birch\":\"BIRCH_MAIL\"}}\n");
+    fs::remove_all(r.to);
+    r.import();
+    check(!r.has("nexus-config/credentials.json") &&
+              r.notices("credential_names").find("another login could write it") != std::string::npos,
+          "names another login could have written are left, though they read");
+    check(!r.has("fleet-config") && r.notices("fleet_config") ==
+              "fleet-config is not carried: another login could write it, so v1 does not read it\n",
+          "and so is all of a fleet directory another login can write in: " + r.notices("fleet_config"));
 }
 
 }  // namespace

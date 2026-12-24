@@ -80,7 +80,9 @@ public:
         driver_lines(text);
         if (const Status st = vault_jobs(v1); !st.ok()) return st;
         if (const Status st = policy(v1, "server"); !st.ok()) return st;
-        if (v1.client() != nullptr) {
+        if (v1.client() == nullptr) {
+            notices_.push_back("v1's window directory was not given (--client), so its settings and rules were not looked at");
+        } else {
             if (const Status st = v1.client()->read_file("config", text, exists); !st.ok()) return st;
             settings(text, "window_setting", {"nova-config", "server", "server-command"}, {});
             if (const Status st = policy(*v1.client(), "client"); !st.ok()) return st;
@@ -227,7 +229,9 @@ private:
         bool exists = false;
         if (type != std::filesystem::file_type::regular && type != std::filesystem::file_type::not_found) {
             why = "it is not a plain file";
-        } else if (const Status st = from.read_file("policy.bundle.json", text, exists); !st.ok() || !exists) {
+        } else if (const Status st = from.read_file("policy.bundle.json", text, exists); st.code == StatusCode::Refused) {
+            why = "it does not read as a file of v1's";
+        } else if (!st.ok() || !exists) {
             return st;
         } else {
             why = difference(text, side);

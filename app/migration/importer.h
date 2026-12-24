@@ -66,6 +66,8 @@ inline constexpr const char* kV1GatedMailKind = "import.v1_mail";
 //                        (importer_ended_work.cpp).
 inline constexpr const char* kV1GatedEndedWorkKind = "import.v1_ended";
 
+// The receipt's note of an import made while v1 ran, without what is carried at the switch only (V1Source::stopped).
+inline constexpr const char* kV1RunningNote = "v1_running";
 // The receipt's note of v1's window directory, "window_dir\t<path>" (importer_window.cpp), for the gate.
 inline constexpr const char* kV1WindowDirNote = "window_dir";
 

@@ -169,6 +169,11 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         const std::size_t tab = std::min(line.find('\t', read.size()), line.size() - 1);
         then[line.substr(read.size(), tab - read.size())] = line.substr(tab + 1);
     }
+    if (text.find(std::string("\nnote\t") + kV1RunningNote + "\n") != std::string::npos) {
+        notices.push_back("this import was made while v1 ran, so what is carried at the switch only is not in v2 (each kind left "
+                          "out has a notice in " + path + "), and v2 still reads v1's tool-grants: to have it, import into a new "
+                          "directory now that v1 is stopped, and release that one");
+    }
     if (dir.empty()) return Status::Ok();
     std::string typed, tabs;
     std::unique_ptr<V1Source> window;

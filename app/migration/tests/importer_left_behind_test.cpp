@@ -190,6 +190,10 @@ void packaged_rules() {
     }
     fs::remove(r.v1 + "/policy.bundle.json");
     fs::rename(r.client + "/policy.bundle.json", r.client + "/other.json");
+    fs::create_hard_link(r.client + "/other.json", r.client + "/policy.bundle.json");
+    r.import();
+    check(r.left() == std::vector<std::string>{"policy\tclient"}, "one with two names is named: " + r.said());
+    fs::remove(r.client + "/policy.bundle.json");
     fs::create_symlink("other.json", r.client + "/policy.bundle.json");
     r.import();
     check(r.left() == std::vector<std::string>{"policy\tclient"} && r.said().find("not a plain file") != std::string::npos,

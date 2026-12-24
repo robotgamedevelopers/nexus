@@ -37,6 +37,7 @@ struct Files {
     bool at_switch = false;
     bool only_mine = false;              // v1 reads one only when no other login can write it (ReadOwned, ownerPath)
     std::string what;                    // for the notices
+    std::vector<std::string> together;   // files that are one store: all of them or none
     std::string unread;                  // why nothing in v2 reads it yet; empty: something does
     std::function<Status(const std::string& rel, const std::string& bytes)> check;  // why one is not taken
 };
@@ -53,8 +54,28 @@ public:
             notices_.push_back("v1 is running: " + of_.what + " carried at the switch only");
             return Status::Ok();
         }
+        left_.clear();
         for (const std::string& root : of_.roots) {
+            // v1 asks the same of the directories above (tools/config/fleet_job.go profile, ownerPath).
+            if (const auto slash = root.find('/'); of_.only_mine && slash != std::string::npos) {
+                const std::string above = root.substr(0, slash);
+                if (left_.count(above) != 0) continue;
+                if (const std::string why = others_can_write(v1, above); !why.empty()) {
+                    leave(above, why);
+                    continue;
+                }
+            }
             if (const Status st = walk(v1, root); !st.ok()) return st;
+        }
+        const auto one_left = std::find_if(of_.together.begin(), of_.together.end(), [&](const std::string& f) { return left_.count(f) != 0; });
+        if (one_left != of_.together.end()) {
+            const std::string first = *one_left;
+            for (const std::string& f : of_.together) {
+                const auto it = std::find_if(found_.begin(), found_.end(), [&](const Found& x) { return x.rel == f; });
+                if (it == found_.end()) continue;
+                found_.erase(it);
+                leave(f, "it and " + first + " are one store");
+            }
         }
         if (!found_.empty() && !of_.unread.empty()) notices_.push_back(of_.unread);
         return Status::Ok();
@@ -92,6 +113,24 @@ private:
         std::uint64_t size = 0;
     };
 
+    void leave(const std::string& rel, const std::string& why) {
+        left_.insert(rel);
+        notices_.push_back(rel + " is not carried: " + why);
+    }
+
+    static std::string others_can_write(const V1Source& v1, const std::string& rel) {
+#if !defined(_WIN32)
+        struct stat st {};
+        if (::fstatat(v1.root_fd(), rel.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(st.st_mode) &&
+            ((st.st_mode & 0022) != 0 || st.st_uid != ::geteuid())) {
+            return "another login could write it, so v1 does not read it";
+        }
+#else
+        (void)v1, (void)rel;
+#endif
+        return {};
+    }
+
     // `rel`, a file or a directory with all under it, in name order. Missing: nothing.
     Status walk(V1Source& v1, const std::string& rel) {
 #if defined(_WIN32)
@@ -108,10 +147,9 @@ private:
         const bool dir = S_ISDIR(st.st_mode);
         std::string why;
         if (!dir && !S_ISREG(st.st_mode)) why = "it is not a plain file";
-        else if (!dir && st.st_nlink != 1) why = "it has two names";
-        else if (of_.only_mine && ((st.st_mode & 0022) != 0 || st.st_uid != ::geteuid())) why = "another login could write it, so v1 does not read it";
+        else if (of_.only_mine) why = others_can_write(v1, rel);
         if (!why.empty()) {
-            notices_.push_back(rel + " is not carried: " + why);
+            leave(rel, why);
             return Status::Ok();
         }
         if (dir) {
@@ -135,11 +173,15 @@ private:
         };
         const bool log = rel.size() > 10 && rel.compare(rel.size() - 10, 10, "/log.jsonl") == 0;
         const V1Growth growth = v1.stopped() ? V1Growth::Still : log ? V1Growth::Appends : V1Growth::Replaced;
-        if (const Status rs = v1.stream_file(rel, piece, exists, kV1WholeFile, growth); !rs.ok()) return rs;
+        if (const Status rs = v1.stream_file(rel, piece, exists, kV1WholeFile, growth); !rs.ok()) {
+            if (rs.code != StatusCode::Refused || st.st_nlink == 1) return rs;
+            leave(rel, "it has two names");
+            return Status::Ok();
+        }
         if (!exists) return Status::Ok();
         if (of_.check) {
             if (const Status bad = of_.check(rel, bytes); !bad.ok()) {
-                notices_.push_back(rel + " is not carried: " + bad.message);
+                leave(rel, bad.message);
                 return Status::Ok();
             }
         }
@@ -150,6 +192,7 @@ private:
 
     Files of_;
     std::vector<Found> found_;
+    std::set<std::string> left_;
     std::vector<std::string> notices_;
     KindTally tally_;
 };
@@ -170,6 +213,7 @@ std::unique_ptr<ImportKind> make_credential_names_kind() {
     Files f;
     f.kind = "credential_names";
     f.roots = {"nexus-config/credentials.json"};
+    f.only_mine = true;  // src/server/credentials.cpp
     f.what = "the credentials' names are";
     f.check = [](const std::string&, const std::string& bytes) {
         std::string canonical;
@@ -184,7 +228,9 @@ std::unique_ptr<ImportKind> make_fleet_config_kind() {
     f.roots = {"fleet-config/state.json", "fleet-config/history.jsonl", "fleet-config/profiles"};
     f.at_switch = true;
     f.only_mine = true;
+    f.together = {"fleet-config/state.json", "fleet-config/history.jsonl"};
     f.what = "the fleet's configuration is";
+    f.unread = "the fleet's configuration is carried to fleet-config/, but v2's nexus_config and nexus_fleet do not read it yet";
     return std::make_unique<FilesKind>(std::move(f));
 }
 

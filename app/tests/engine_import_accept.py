@@ -543,14 +543,22 @@ def main():
           sha(b"".join(sorted(lines))))
     window(sys.argv[2] if len(sys.argv) == 3 else None, sessions)
     programs, settings = {}, (read(os.path.join(v1, "config")) or b"").split(b"\n")
+    commands = {b"driver": {}, b"primary-driver": {}}
     for line in (read(os.path.join(v1, "drivers")) or b"").split(b"\n"):
-        words = line.split()
-        flag = next((w for w in (b"--claude", b"--binary") if w in words), None)
-        if words[:1] == [b"driver"] and flag:
-            programs[words[1]] = words[words.index(flag) + 1]
-    for words in map(bytes.split, settings):
-        if words[:1] == [b"claude"]:
-            programs.setdefault(b"claude", words[1])
+        words = line.strip().split(None, 2)
+        if len(words) == 3 and words[0] in commands:
+            command = words[2].split()
+            if words[0] == b"primary-driver" and words[2].startswith(b"["):
+                command = [w.encode() for w in json.loads(words[2])]
+            commands[words[0]][words[1]] = command
+    for sort in commands.values():
+        for harness, words in sort.items():
+            found = [b for a, b in zip(words, words[1:]) if a in (b"--claude", b"--binary") and b.startswith(b"/")]
+            if found:
+                programs.setdefault(harness, found[0])
+    named = [line.strip().split(None, 1)[1] for line in settings if line.split()[:1] == [b"claude"] and len(line.split()) > 1]
+    if named:
+        programs.setdefault(b"claude", named[0])
     print("driver_launch", len(programs), "sha256", sha(b"".join(b"%s %s\n" % p for p in sorted(programs.items()))),
           "machine", sha(next((w[1] for w in map(bytes.split, settings) if w[:1] == [b"machine"]), b"")))
     print("reserve capacity", int(read(os.path.join(v1, "reserve", "capacity")) or b"1"), "leases 0")
@@ -566,10 +574,12 @@ def main():
         lines = sorted(b"%s %s\n" % (os.fsencode(rel), of(data)) for rel, data in found.items())
         print("files", kind, len(lines), "sha256", sha(b"".join(lines)))
     client, left = sys.argv[2] if len(sys.argv) == 3 else None, []
-    for line in settings:
+    for n, line in enumerate(settings, 1):
         word = line.split()[:1]
         if word and word[0] in (b"bus-launcher", b"bus-names", b"retire-at-idle", b"mock-provider"):
             left.append(b"setting\t" + word[0])
+        elif word and word[0][:1] != b"#" and word[0] not in (b"machine", b"claude", b"dashboard", b"asked-every"):
+            left.append(b"setting\tline %d (not a setting v1 has)" % n)
     for line in ((client and read(os.path.join(client, "config"))) or b"").split(b"\n"):
         if line.split() and not line.split()[0].startswith(b"#"):
             left.append(b"window_setting\t" + line.split()[0])
@@ -586,7 +596,7 @@ def main():
              if os.path.lexists(os.path.join(v1, n))]
     print("left_behind", len(set(left)), "sha256", sha(b"".join(line + b"\n" for line in sorted(set(left)))))
     asked = [w[1] for w in map(bytes.split, settings) if w[:1] == [b"asked-every"] and len(w) == 2]
-    print("asked_every", (asked or [b"none"])[-1].decode())
+    print("asked_every", (asked or [b"none"])[0].decode())
     config = os.path.join(v1, "nexus-config")
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:

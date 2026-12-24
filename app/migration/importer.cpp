@@ -616,6 +616,30 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists,
         exists, kV1WholeFile, growth, bounds);
 }
 
+#if !defined(_WIN32)
+// Whether the file `st`, named `leaf` in `dir`, has beside it the name v1's own write of it began under.
+static bool has_tmp_name(int dir, const std::string& leaf, const struct stat& st) {
+    const int fd = ::openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return false;
+    DIR* list = ::fdopendir(fd);
+    if (list == nullptr) {
+        ::close(fd);
+        return false;
+    }
+    bool found = false;
+    while (const dirent* e = found ? nullptr : ::readdir(list)) {
+        const std::string name = e->d_name;
+        struct stat other {};
+        found = name.size() > leaf.size() + 5 && name.compare(0, leaf.size() + 1, leaf + ".") == 0 &&
+                name.compare(name.size() - 4, 4, ".tmp") == 0 &&
+                ::fstatat(dir, e->d_name, &other, AT_SYMLINK_NOFOLLOW) == 0 && other.st_dev == st.st_dev &&
+                other.st_ino == st.st_ino;
+    }
+    ::closedir(list);
+    return found;
+}
+#endif
+
 Status V1Source::open_leaf(std::string_view rel, int& fd, bool& exists) const {
     fd = -1;
     exists = false;
@@ -652,8 +676,10 @@ Status V1Source::open_leaf(std::string_view rel, int& fd, bool& exists) const {
         return Status::ConcurrentV1Mutation("import: v1 file " + std::string(rel) + " changed while it was opened",
                                             "run the import again");
     }
-    // v1 never links one of its files twice: a second link is one planted to a file outside v1, read through it.
-    if (st.st_nlink != 1) {
+    // v1 never links one of its files twice: a second link is one planted to a file outside v1, read through it. But a write
+    // of a cairn's note (v1.0.80 tools/cairn/store.go writeNew) links "<name>" to its "<name>.<hex>.tmp" and then takes that
+    // name away: cut between the two, the file has both, and is whole.
+    if (st.st_nlink != 1 && !(st.st_nlink == 2 && has_tmp_name(parent.get(), leaf, st))) {
         return Status::Refused("import: v1 file " + std::string(rel) + " has " + std::to_string(st.st_nlink) +
                                " links; a file with more than one is not read");
     }
@@ -1590,7 +1616,8 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     for (auto& k : *kinds) {
         if (const Status st = k->write(*v1, sink); !st.ok()) return st;
         report.kinds.emplace_back(std::string(k->name()), k->tally());
-        for (const std::string& n : k->notices()) report.notices.emplace_back(std::string(k->name()), n);
+        if (!stopped) report.notes.push_back(kV1RunningNote);
+    for (const std::string& n : k->notices()) report.notices.emplace_back(std::string(k->name()), n);
         for (std::string& n : k->notes()) report.notes.push_back(std::move(n));
         tell(opts.observer, "write_kind", k->name());
     }

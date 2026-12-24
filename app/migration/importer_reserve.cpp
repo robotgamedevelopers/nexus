@@ -34,6 +34,9 @@ public:
             capacity_ = 0;
             notices_.push_back("v1's reserve/capacity is not a number from 1 to 1024, as v1 needs it: not carried, and v2 "
                                "has 1 slot");
+        } else {
+            notices_.push_back("the number of build slots is carried into v2's own pool, but v2's nexus_reserve does not use "
+                               "that pool yet: it asks the host's nova-reserve, which has its own number");
         }
         return Status::Ok();
     }

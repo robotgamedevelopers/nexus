@@ -124,11 +124,13 @@ void none() {
     check(import(v1, t.path + "/v2a", rep).ok(), "a v1 with no config imports");
     const KindTally* tally = tally_of(rep, "dashboards");
     check(tally != nullptr && tally->count == 0 && !fs::exists(t.path + "/v2a/config"), "no config: nothing carried");
-    fixture_put(v1 + "/config", "machine studio-a\nasked-every 7\n");
+    fixture_put(v1 + "/config", "machine studio-a\nasked-every 7\nmachine studio-b\n");
     check(import(v1, t.path + "/v2b", rep).ok(), "a v1 config with no dashboard imports");
     check(slurp(t.path + "/v2b/config") == "machine studio-a\nasked-every 7\n" &&
-              std::none_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) { return n.first == "dashboards"; }),
-          "no dashboard line: the machine's name and how often the questions are asked, no notice");
+              std::count_if(rep.notices.begin(), rep.notices.end(), [](const auto& n) { return n.first == "dashboards"; }) == 2 &&
+              std::any_of(rep.notices.begin(), rep.notices.end(),
+                          [](const auto& n) { return n.second.find("config line 3: `machine` is set again") == 0; }),
+          "no dashboard line: the machine's first name and how often the questions are asked, which nothing asks yet");
     fixture_put(v1 + "/config", "asked-every weekly\n");
     check(import(v1, t.path + "/v2c", rep).ok() && !fs::exists(t.path + "/v2c/config"), "an asked-every v1 refuses is left");
     check(std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {

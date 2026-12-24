@@ -16,7 +16,8 @@ server directory was opened. `<S>` is v1's server directory, `~/.nexus/server`. 
 Already decided elsewhere, so not on this page. The importer carries these today: the session store and its transcripts,
 bus messages, board notes and their files, timers, what v1 still owed its drivers, `accounts.json` and `ais.json`, the
 `dashboard` lines of `config`, and `house/`. Row 5.3 (`t-sp-import-native`) also names duty, the own-work ledger, the
-credits book and the settings layer `ui-layer.json`: they are to be imported, and nothing carries them yet.
+credits book and the settings layer `ui-layer.json`: they are carried too (`app/migration/importer_kinds.cpp` lists every
+kind; the receipt's `left_behind` lines name what none takes).
 
 ## The table
 
