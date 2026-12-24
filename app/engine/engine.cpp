@@ -3663,6 +3663,41 @@ static std::string projection_stamp(const drivers::SessionSnapshot& snap) {
     return out + snap.last_error_code + ' ' + snap.last_error_message;
 }
 
+store::Status UnifiedServerEngine::publish_limit_offer(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+    LimitOfferInputs in;
+    if (ai_facts_ && drivers::awaits_choice(snap)) {
+        const auto& cfg = snap.config;
+        in.linked = ai_facts_->linked(cfg.ai_name);
+        in.current_usable = ai_facts_->usable(cfg.ai_name, cfg.account);
+        const std::uint64_t now_s = (bus_clock_ ? bus_clock_->now_ms() : 0ULL) / 1000ULL;
+        for (auto& name : ai_facts_->usable_subscriptions(cfg.ai_name, std::string(drivers::harness_name(cfg.harness)))) {
+            if (drivers::CreditsBook::until(*store_, name, now_s) == 0) in.usable.push_back(std::move(name));
+        }
+    }
+    const auto ask = [this](const char* fn, const std::string& args) -> std::string {
+        if (!starlark_) return {};
+        const auto said = starlark_->call("scripts/policy/after_limit.star", fn, args);
+        nexus::starlark::detail::JsonValue value;
+        std::string why;
+        if (said.ok && nexus::starlark::detail::parse_json(said.result_json, value, why)) {
+            const auto* text = value.as_string();
+            return text != nullptr ? *text : std::string();
+        }
+        std::fprintf(stderr, "nexus engine: %s failed: %s\n", fn, said.ok ? why.c_str() : said.error.c_str());
+        return {};
+    };
+    const auto rec = limit_offers_.offer(snap, sid, in, starlark_ ? starlark_->live_generation() : 0, ask);
+    const auto key = std::to_string(sid);
+    const auto held = store_->get(sync::kKindSessionLimit, key);
+    if (!rec) {
+        if (!held) return store::Status::ok();
+        return store_->transact([&](store::Transaction& tx) { return tx.erase(sync::kKindSessionLimit, key); });
+    }
+    const auto value = sync::encode_session_limit_record(*rec);
+    if (held && held->value == value) return store::Status::ok();
+    return store_->transact([&](store::Transaction& tx) { return tx.put(sync::kKindSessionLimit, key, value); });
+}
+
 store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
     // This runs for every session many times a second: a transcript that did not change is not copied and compared.
     std::string stamp = projection_stamp(snap);
@@ -3687,6 +3722,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         published_activity_.erase(sid);
     }
     if (const auto facts = publish_session_facts(*store_, *cursor_, snap, sid); !facts.is_ok()) return facts;
+    if (const auto limit = publish_limit_offer(snap, sid); !limit.is_ok()) return limit;
     sync::SessionActivityInputs activity;
     activity.session_id = sid;
     activity.ai = snap.config.ai_name;

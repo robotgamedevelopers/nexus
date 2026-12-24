@@ -49,6 +49,28 @@ struct SessionCreditsRecord {
     }
 };
 
+// The choice a model's limit waits for (port piece D1; v1.0.80 SessionInfo limitRequest, limitAccount, limitModel, and
+// `owner`, the account that is at the limit): held while the choice waits, erased when it does not. An empty account or
+// model is an option there is not. The request names this limit: an answer to an older one is not taken.
+inline constexpr const char* kKindSessionLimit = "session_limit";
+
+struct SessionLimitRecord {
+    std::uint64_t session_id = 0;
+    std::uint64_t request = 0;
+    std::string owner;
+    std::string account;
+    std::string model;
+    bool operator==(const SessionLimitRecord& o) const noexcept {
+        return session_id == o.session_id && request == o.request && owner == o.owner && account == o.account &&
+               model == o.model;
+    }
+};
+
+[[nodiscard]] store::Bytes encode_session_limit_record(const SessionLimitRecord& rec);
+[[nodiscard]] bool decode_session_limit_record(store::ByteSpan data, SessionLimitRecord& out);
+[[nodiscard]] std::optional<SessionLimitRecord> read_replicated_session_limit(const WindowSync& win,
+                                                                              std::uint64_t session_id);
+
 [[nodiscard]] store::Bytes encode_session_credits_record(const SessionCreditsRecord& rec);
 [[nodiscard]] bool decode_session_credits_record(store::ByteSpan data, SessionCreditsRecord& out);
 [[nodiscard]] std::optional<SessionCreditsRecord> read_replicated_session_credits(const WindowSync& win,

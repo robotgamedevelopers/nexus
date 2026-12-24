@@ -2645,10 +2645,12 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (const JsonValue* info = doc.get("rate_limit_info")) {
                 if (info->get_str("status").value_or("") == "rejected") {
                     proto::Error err;
-                    err.code = proto::ErrorCode::UsageLimit;
+                    // Fable's own week is that model's limit, not the account's (v1 drivers/claude/src/driver.ts:2271).
+                    const bool fable = info->get_str("rateLimitType").value_or("") == "seven_day_fable";
+                    err.code = fable ? proto::ErrorCode::ModelLimit : proto::ErrorCode::UsageLimit;
                     err.turn = active_turn;
                     err.cause = info->get_str("message").value_or("Out of credits");
-                    err.resets_at = info->get_u64("resetsAt");
+                    if (!fable) err.resets_at = info->get_u64("resetsAt");
                     events_out.push_back(std::move(err));
                 }
             }

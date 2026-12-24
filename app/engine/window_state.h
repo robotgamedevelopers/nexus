@@ -58,7 +58,9 @@ std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", 
                                                     // server's dashboard has its "url" and "profile" too
 std::string dashboard(const WindowStateInput& in);  // {"home", "reload"}: how often each was asked (app/window/dashboard_page.h)
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "credits":
-                                                    // {"account", "resets"} while it is out of them}, {} for none
+                                                    // {"account", "resets"} while it is out of them,
+                                                    // "limit_offer": {"request", "owner", "account", "model", "waiting",
+                                                    // "connected"} while its model's limit waits for a choice}, {} for none
 // What the state cursor shows: the selected tab's session, {"session", "look": "none"|"grey"|"pulse"|"red"|"outline",
 // "agents", "nudges"}, and "others", every other session of the window's tabs, {"session", "look", "agents"}.
 std::string cursor(const WindowStateInput& in);

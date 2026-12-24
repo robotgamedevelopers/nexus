@@ -54,6 +54,13 @@ public:
     // Whether the last check found the AI cannot run (its idle sessions then show down, as v1 Hub::refresh).
     [[nodiscard]] bool not_ready(const std::string& ai) const;
 
+    // The AI's accounts in link order, and of those its subscriptions of its harness's provider that are signed in and
+    // that no session found out of credits (v1 Hub::subscriptionsFor, usable).
+    [[nodiscard]] std::vector<std::string> linked(const std::string& ai) const;
+    [[nodiscard]] std::vector<std::string> usable_subscriptions(const std::string& ai, const std::string& provider) const;
+    // Linked to the AI and signed in.
+    [[nodiscard]] bool usable(const std::string& ai, const std::string& account) const;
+
     // What the next check of the AI would look at.
     [[nodiscard]] AiSubject subject(const std::string& ai) const;
     [[nodiscard]] sync::AiInfoRecord record(const std::string& ai) const;

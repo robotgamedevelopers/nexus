@@ -66,6 +66,8 @@ add_library(nexus_app_drivers_base STATIC
     agent_requests.cpp
     credits.h
     credits.cpp
+    model_limit.h
+    model_limit.cpp
     harness_update.h
     harness_update.cpp
     claude_renewal.h

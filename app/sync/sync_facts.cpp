@@ -175,6 +175,18 @@ std::optional<std::string> info_facts(const store::Record& r) {
         .done();
 }
 
+std::optional<std::string> limit_facts(const store::Record& r) {
+    SessionLimitRecord l;
+    if (!decode_session_limit_record(r.value, l)) return std::nullopt;
+    return Obj()
+        .num("session_id", l.session_id)
+        .num("request", l.request)
+        .str("owner", l.owner)
+        .str("account", l.account)
+        .str("model", l.model)
+        .done();
+}
+
 std::optional<std::string> credits_facts(const store::Record& r) {
     SessionCreditsRecord c;
     if (!decode_session_credits_record(r.value, c)) return std::nullopt;
@@ -276,7 +288,8 @@ std::optional<std::string> record_facts_json(std::string_view kind, const store:
 bool sync_facts_kind(std::string_view kind) noexcept {
     return kind == "roster" || kind == kKindSessionName || kind == kKindSessionCursor || kind == kKindSessionMeter ||
            kind == kKindSessionAgents || kind == kKindSessionStatus || kind == kKindSessionPromptQueue ||
-           kind == kKindSessionInfo || kind == kKindSessionCredits || kind == kKindDashboards ||
+           kind == kKindSessionInfo || kind == kKindSessionCredits || kind == kKindSessionLimit ||
+           kind == kKindDashboards ||
            kind == kKindAiInfo || kind == kKindAttention || kind == kKindServerRun || kind == kKindWindowView;
 }
 
@@ -292,6 +305,7 @@ std::optional<std::string> decoded_facts(std::string_view kind, const store::Rec
     if (kind == kKindSessionPromptQueue) return queue_facts(record);
     if (kind == kKindSessionInfo) return info_facts(record);
     if (kind == kKindSessionCredits) return credits_facts(record);
+    if (kind == kKindSessionLimit) return limit_facts(record);
     if (kind == kKindDashboards) return dashboards_facts(record);
     if (kind == kKindAiInfo) return ai_facts(record);
     if (kind == kKindAttention) return attention_facts(record);

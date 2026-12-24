@@ -1,6 +1,7 @@
 #include "app/engine/window_state.h"
 
 #include "app/starlark/json_lite.h"
+#include "app/sync/session_info.h"
 
 #include <ctime>
 
@@ -35,6 +36,14 @@ std::string session(const WindowStateInput& in) {
         out += ",\"credits\":{\"account\":" + jl::json_escape(credits->account);
         const std::string resets = local_parts(credits->reset_at);
         out += resets.empty() ? "}" : ",\"resets\":" + resets + "}";
+    }
+    // A model at its limit, whose choice waits (v1.0.80 src/frame_host.cpp currentLimit): the keys of window_rules.star's
+    // limit_offer, and the request and account an answer names. `waiting` is for the answer on its way, which no act
+    // sends yet.
+    if (const auto limit = in.sync != nullptr ? sync::read_replicated_session_limit(*in.sync, tab->session_id) : std::nullopt) {
+        out += ",\"limit_offer\":{\"request\":\"" + std::to_string(limit->request) + "\",\"owner\":" + jl::json_escape(limit->owner) +
+               ",\"account\":" + jl::json_escape(limit->account) + ",\"model\":" + jl::json_escape(limit->model) +
+               ",\"waiting\":false,\"connected\":" + (in.sync->ready() ? "true}" : "false}");
     }
     // What the hand-drawn window says over the conversation (a driver that stopped, a turn that failed, a prompt whose
     // delivery is not known, a sign-in to do): the picture's top is not shown while the conversation is drawn here. That

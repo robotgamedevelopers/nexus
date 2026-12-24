@@ -6,6 +6,7 @@
 #include "harness_update.h"
 #include "memory_loader.h"
 #include "meter.h"
+#include "model_limit.h"
 #include "process.h"
 #include "protocol.h"
 #include "status.h"
@@ -150,6 +151,7 @@ struct SessionSnapshot {
     bool compacting = false;    // the harness compacts the AI's context now; in memory only, as in v1
     std::optional<SessionMeter> meter;
     SessionCredits credits;
+    ModelLimit model_limit;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
 };
 

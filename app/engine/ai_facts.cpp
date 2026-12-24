@@ -115,6 +115,28 @@ AiSubject AiFacts::subject(const std::string& name) const {
     return s;
 }
 
+std::vector<std::string> AiFacts::linked(const std::string& name) const {
+    const std::size_t i = index_of(name);
+    return i == config_.registry.ais.size() ? std::vector<std::string>{} : config_.registry.ais[i].accounts;
+}
+
+std::vector<std::string> AiFacts::usable_subscriptions(const std::string& name, const std::string& provider) const {
+    std::vector<std::string> out;
+    for (const std::string& linked_name : linked(name)) {
+        const auto* a = account(linked_name);
+        if (a != nullptr && a->billing == migration::V1Billing::Subscription && a->provider == provider &&
+            !refused(a->name) && !out_of_credits(a->name)) {
+            out.push_back(a->name);
+        }
+    }
+    return out;
+}
+
+bool AiFacts::usable(const std::string& name, const std::string& wanted) const {
+    const auto names = linked(name);
+    return std::find(names.begin(), names.end(), wanted) != names.end() && !refused(wanted);
+}
+
 sync::AiInfoRecord AiFacts::record(const std::string& name) const {
     sync::AiInfoRecord rec;
     rec.ai = name;

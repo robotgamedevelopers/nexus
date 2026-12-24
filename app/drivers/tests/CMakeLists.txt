@@ -56,6 +56,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_transcript_entries COMMAND app_drivers_transcript_entries_test)
     set_tests_properties(app_drivers_transcript_entries PROPERTIES LABELS unit TIMEOUT 60)
 
+    # A model's own limit: which are, and when the person's choice waits (port piece D1).
+    add_executable(app_drivers_model_limit_test model_limit_test.cpp)
+    target_link_libraries(app_drivers_model_limit_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_model_limit_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_model_limit COMMAND app_drivers_model_limit_test)
+    set_tests_properties(app_drivers_model_limit PROPERTIES LABELS unit TIMEOUT 60)
+
     # The same source against the library as shipped (no NEXUS_DRIVERS_MOCK_HARNESS): a non-admin Mock session is
     # refused at start and nothing is spawned; the admin seat's still starts.
     add_executable(app_drivers_mock_refused_test drivers_test.cpp)

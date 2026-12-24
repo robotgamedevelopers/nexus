@@ -25,7 +25,8 @@ inline bool window_session_record_kind(std::string_view kind) {
            kind == sync::kKindSessionMeter || kind == sync::kKindSessionAgents ||
            kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
            kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName ||
-           kind == sync::kKindSessionInfo || kind == sync::kKindSessionCredits || kind == sync::kKindDashboards ||
+           kind == sync::kKindSessionInfo || kind == sync::kKindSessionCredits || kind == sync::kKindSessionLimit ||
+           kind == sync::kKindDashboards ||
            kind == sync::kKindAiInfo || kind == sync::kKindAttention || kind == sync::kKindServerRun ||
            kind == sync::kKindWindowView;
 }

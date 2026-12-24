@@ -107,6 +107,14 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["credits_reset_at"] = JsonValue(s.credits.reset_at());
     o["credits_account"] = s.credits.out_account();
     o["credits_last_woke"] = JsonValue(s.credits.last_woke_reset_at());
+    if (s.model_limit.request != 0) {
+        JsonValue::Object limit;
+        limit["request"] = JsonValue(s.model_limit.request);
+        limit["account"] = s.model_limit.account;
+        limit["model"] = s.model_limit.model;
+        limit["spent_accounts"] = serialize_string_list(s.model_limit.spent_accounts);
+        o["model_limit"] = JsonValue(std::move(limit));
+    }
     o["open_turn_is_peer"] = s.open_turn_is_peer;
     o["turn_answered"] = s.turn_answered;
     o["mcp_wait_active"] = s.mcp_wait_active;
@@ -248,6 +256,13 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
                         doc.get_u64("credits_reset_at").value_or(0),
                         doc.get_str("credits_account").value_or(""),
                         doc.get_u64("credits_last_woke").value_or(0));
+    if (const auto* limit = doc.get("model_limit")) {
+        out.model_limit.request = limit->get_u64("request").value_or(0);
+        out.model_limit.account = limit->get_str("account").value_or("");
+        out.model_limit.model = limit->get_str("model").value_or("");
+        wall = deserialize_string_list(limit->get("spent_accounts"), "spent_accounts", out.model_limit.spent_accounts);
+        if (!wall.is_ok()) return wall;
+    }
     out.open_turn_is_peer = doc.get_bool("open_turn_is_peer").value_or(false);
     out.turn_answered = doc.get_bool("turn_answered").value_or(false);
     out.mcp_wait_active = doc.get_bool("mcp_wait_active").value_or(false);
@@ -2577,6 +2592,16 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     if (const auto* er = std::get_if<proto::Error>(&msg)) {
         if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
         const auto failed_turn = rt.snap.open_turn;
+        // Fable's own limit is that model's, never the account's (model_limit.h).
+        proto::Error judged;
+        if (er->code == proto::ErrorCode::UsageLimit && rt.snap.meter &&
+            fable_only_limit(rt.snap.meter->quota, rt.snap.config.model)) {
+            judged = *er;
+            judged.code = proto::ErrorCode::ModelLimit;
+            er = &judged;
+        }
+        if (er->code == proto::ErrorCode::ModelLimit && failed_turn != 0 && rt.discard_steers_for_turn != failed_turn)
+            note_model_limit(rt.snap);
         give_back_failed_turn(rt);
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
@@ -2701,6 +2726,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.mcp_wait_tool.clear();
         if (dn->outcome == proto::Outcome::Ok && !rt.snap.turn_errored) {
             mark_turn_answered(rt, now_ms, true);
+            rt.snap.model_limit = {};
             if (rt.snap.return_carried) {
                 // Confirm step of EndedWork.tla: ONLY clear RETURNED on confirmed completion!
                 rt.snap.return_owed = 0;

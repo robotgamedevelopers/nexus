@@ -148,6 +148,8 @@ void test_sync_facts_live(const char* repo_root) {
                 "    return sync_facts(\"session_name\")\n"
                 "def statuses():\n"
                 "    return sync_facts(\"session_status\")\n"
+                "def limits():\n"
+                "    return [r[\"facts\"][\"owner\"] + \"/\" + r[\"facts\"][\"account\"] + \"/\" + r[\"facts\"][\"model\"] for r in sync_facts(\"session_limit\")]\n"
                 "def credits():\n"
                 "    return [str(r[\"facts\"][\"out\"]) + \"/\" + str(r[\"facts\"][\"reset_at\"]) + \"/\" + r[\"facts\"][\"account\"] for r in sync_facts(\"session_credits\")]\n"
                 "def dashboards():\n"
@@ -232,6 +234,9 @@ void test_sync_facts_live(const char* repo_root) {
         sync::encode_session_credits_record({alpha, true, 1800000000u, "main"}));
     require(desktop.pump_until([&] { return has(call(desktop, "credits"), "True/1800000000/main"); }),
             "the script reads the credits facts");
+    put(server.store(), sync::kKindSessionLimit, alpha, sync::encode_session_limit_record({alpha, 9, "main", "spare", "opus"}));
+    require(desktop.pump_until([&] { return has(call(desktop, "limits"), "main/spare/opus"); }),
+            "the script reads the limit choice");
 
     // 10. The server's dashboards, in order.
     {

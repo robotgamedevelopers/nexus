@@ -11,6 +11,7 @@
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
 #include "app/engine/ai_facts.h"
+#include "app/engine/limit_offer.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/attention_facts.h"
@@ -507,6 +508,9 @@ private:
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<AiFacts> ai_facts_;
+    LimitOffers limit_offers_;
+    // The session's limit choice as its record (limit_offer.h), written when it changed.
+    [[nodiscard]] store::Status publish_limit_offer(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     std::uint64_t next_sync_conn_id_ = 1;
