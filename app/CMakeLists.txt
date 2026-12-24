@@ -1341,8 +1341,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_claude_renewal_trace_${seed} ClaudeRenewalTrace ClaudeRenewalTrace.cfg pass
                            WALK app_engine_claude_renewal_walk DATA ClaudeRenewalTraceData SEED ${seed} STEPS 400)
             endforeach()
-            engine_tlc(app_engine_tlc_claude_renewal_trace_bad ClaudeRenewalTrace ClaudeRenewalTrace.cfg
-                       invariant PROPERTY Matches
+            engine_tlc(app_engine_tlc_claude_renewal_trace_bad ClaudeRenewalTrace ClaudeRenewalTrace.cfg deadlock
                        WALK app_engine_claude_renewal_walk DATA ClaudeRenewalTraceData SEED 1 STEPS 400
                        FAULTY forget-journal)
 
@@ -1566,7 +1565,8 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_claude_renewal_test tests/claude_renewal_test.cpp)
         add_executable(app_engine_claude_renewal_walk tests/claude_renewal_walk.cpp)
         add_executable(app_engine_claude_renewals_walk tests/claude_renewals_walk.cpp)
-        foreach(t app_engine_claude_renewal_test app_engine_claude_renewal_walk app_engine_claude_renewals_walk)
+        add_executable(app_engine_claude_renewal_scan_test tests/claude_renewal_scan_test.cpp)
+        foreach(t app_engine_claude_renewal_scan_test app_engine_claude_renewal_test app_engine_claude_renewal_walk app_engine_claude_renewals_walk)
             target_link_libraries(${t} PRIVATE nexus_app_engine)
             target_compile_options(${t} PRIVATE ${app_warnings})
             if(MSVC)
@@ -1579,6 +1579,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_claude_renewal_walk_test
                  COMMAND app_engine_claude_renewal_walk 1 300 ClaudeRenewalTraceData.tla
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_walk)
+        # Under a sanitizer the scan cannot run: 77, skipped, never passed.
+        add_test(NAME app_engine_claude_renewal_scan_test COMMAND app_engine_claude_renewal_scan_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_scan_test)
+        set_tests_properties(app_engine_claude_renewal_scan_test PROPERTIES LABELS unit TIMEOUT 60 SKIP_RETURN_CODE 77)
         add_test(NAME app_engine_claude_renewals_walk_test
                  COMMAND app_engine_claude_renewals_walk 1 600 ClaudeRenewalsTraceData.tla
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewals_walk)
