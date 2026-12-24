@@ -101,6 +101,8 @@ def masked(text, rules):
 
 
 def parity_line(suite, passed, failed):
+    # The lines tests/behaviour/v1-parity/common/v1_check.h prints, which inverse_step.py reads: V1-CARD, then PARITY.
+    print("V1-CARD %s checks=%d failed=%d cases=%d listed=0 list=no" % (suite, passed + failed, failed, passed + failed))
     line = "PARITY %s passed=%d failed=%d" % (suite, passed, failed)
     print(line)
     import os
@@ -110,6 +112,12 @@ def parity_line(suite, passed, failed):
         with open(os.path.join(d, suite), "w", encoding="utf-8") as fh:
             fh.write(line + "\n")
 
+def could_not_run(why):
+    # common/v1_check.h's SETUP: a broken rig is exit 2 and one line, never counted, with no PARITY line.
+    print(f"V1-SETUP-FAILED v1_parity_cairn COULD NOT RUN: {why}")
+    return 2
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--broker", default=os.environ.get("NEXUS_BROKER_HOST", ""))
@@ -117,8 +125,7 @@ def main():
     ap.add_argument("--require-own", action="store_true")
     a = ap.parse_args()
     if not a.broker or not os.access(a.broker, os.X_OK):
-        print(f"COULD NOT RUN: no broker host binary (--broker or NEXUS_BROKER_HOST): {a.broker!r}")
-        return 2
+        return could_not_run(f"no broker host binary (--broker or NEXUS_BROKER_HOST): {a.broker!r}")
     cases = json.load(open(os.path.join(FIXTURE, "cases.json"), encoding="utf-8"))
     expected = json.load(open(os.path.join(FIXTURE, "expected.json"), encoding="utf-8"))
     want = {(s["name"], r["name"]): r for s in expected["scenarios"] for r in s["results"]}
@@ -136,12 +143,13 @@ def main():
                 init = b.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                             "clientInfo": {"name": "v1-parity", "version": "0"}})
                 if "result" not in init:
-                    print(f"COULD NOT RUN: initialize refused: {init}")
-                    return 2
+                    return could_not_run(f"initialize refused: {init}")
                 listed = b.rpc("tools/list", {})
                 tools = {t["name"]: t for t in listed.get("result", {}).get("tools", [])}
-                if "nexus_cairn" not in tools:
-                    print(f"FAIL {sc['name']}: tools/list has no nexus_cairn")
+                if "nexus_cairn" in tools:
+                    passed += 1
+                else:
+                    failed.append(f"{sc['name']}/tools-list: tools/list has no nexus_cairn")
                 for c in sc["calls"]:
                     exp = want[(sc["name"], c["name"])]
                     reply = b.rpc("tools/call", {"name": "nexus_cairn", "arguments": expand(c["args"])})
@@ -160,8 +168,7 @@ def main():
                                       f"    v2: isError={is_err}{' (JSON-RPC error)' if by_protocol else ''} "
                                       f"{masked(text, rules)[:600]!r}")
             except RuntimeError as e:
-                print(f"COULD NOT RUN: {sc['name']}: {e}")
-                return 2
+                return could_not_run(f"{sc['name']}: {e}")
             finally:
                 b.close()
     for f in failed:

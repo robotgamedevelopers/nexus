@@ -43,9 +43,13 @@ public:
         if (owner != Owner::None) return {owner, false};
         return {taken ? Owner::Element : on_page ? Owner::Page : Owner::Kit, false};
     }
-    // The window takes no input for now: whatever is held is forgotten, the page's too, for its release may go to what
-    // opened over it. `to` says who held it, and `leave` that a hover ended.
-    Route cancel() { return {std::exchange(owner_, Owner::None), std::exchange(hover_, false)}; }
+    // The window's press is cancelled, and its hover ends. A press of the page's goes on, unless the window is `covered`:
+    // its release then may go to what opened over it, so it is forgotten too. `to` says who held what was let go, and
+    // `leave` that a hover ended.
+    Route cancel(bool covered) {
+        const bool gone = held() || covered;
+        return {gone ? std::exchange(owner_, Owner::None) : Owner::None, std::exchange(hover_, false)};
+    }
 
     Owner owner() const noexcept { return owner_; }
     bool hovering() const noexcept { return hover_; }
