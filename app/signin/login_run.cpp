@@ -792,11 +792,12 @@ private:
         const bool asked = status.started();
         const std::optional<int> code = asked ? status.all(said) : std::nullopt;
         const std::string email = code && *code == 0 ? claude_status_email(said) : std::string();
-        const std::string debug = said; wipeBytes(said); said = debug;
+        log("DEBUG size " + std::to_string(said.size()) + " [" + said + "] code " + (code ? std::to_string(*code) : "none"));
+        wipeBytes(said);
         if (email.empty()) {
             log(!asked ? "Claude was not asked who signed in"
                 : !code           ? "Claude did not answer who signed in in time"
-                                  : "Claude did not say who signed in: it exited " + std::to_string(*code) + " DEBUG[" + said + "]");
+                                  : "Claude did not say who signed in: it exited " + std::to_string(*code));
             return exited(login_status::kNotPersonal);
         }
         LoginEnd end = exited(login_status::kNotPersonal);

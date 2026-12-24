@@ -2542,6 +2542,10 @@ drivers::Status PlatformWallEnforcer::wrap_login(const LoginWall& login, std::ve
     pspec.sibling_homes = login.sibling_homes;
     collect_core_homes(pspec.core_root, pspec.login_home, canonical_clean(state_dir_), home, pspec.caller_env,
                        pspec.deny_dirs);
+    for (const std::string& wd : vault_wrap_dirs_) {     // as for a driver
+        pspec.deny_dirs.push_back(wd);
+        pspec.protected_dirs.push_back(wd);
+    }
     pspec.net_deny = true;
     pspec.net_egress_tcp = {443};
     pspec.net_listen_tcp = login.listen_tcp;
