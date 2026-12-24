@@ -1137,9 +1137,81 @@ bool record_repo_target(const std::string& norm, std::string& out_repo, std::str
         out_repo = norm;
         return true;
     }
+    // A repository of the owner the call already names whole: the wider one stands.
+    const std::string owner = to_lower(norm.substr(0, norm.find('/') + 1));
+    if (to_lower(out_repo) == owner + "*") return true;
     if (to_lower(out_repo) != to_lower(norm)) {
         err_out = "SEC-02 REFUSED: conflicting repository targets ('" + out_repo + "' vs '" + norm + "')";
         return false;
+    }
+    return true;
+}
+
+// A whole owner's repositories (gh search --owner, repo list, `user:` and `org:` in a search): "<owner>/*". Beside a named
+// repository it may only be that repository's owner, which is what every rule on a read is about.
+bool record_owner_target(const std::string& owner, std::string& out_repo, std::string& err_out) {
+    if (!is_valid_gh_slug(owner)) {
+        err_out = "SEC-02 REFUSED: invalid owner '" + owner + "' (one owner's name)";
+        return false;
+    }
+    if (out_repo.empty()) {
+        out_repo = owner + "/*";
+        return true;
+    }
+    if (to_lower(out_repo.substr(0, out_repo.find('/'))) != to_lower(owner)) {
+        err_out = "SEC-02 REFUSED: conflicting repository targets ('" + out_repo + "' vs '" + owner + "/*')";
+        return false;
+    }
+    return true;
+}
+
+// Text gh puts in a GitHub search query, whose own words widen what it reaches: GitHub joins every repo:, user: and org:
+// it finds as "any of", and an OR or a group takes words out of their filter. Each one named is a target of the call like
+// any other; quotes hide nothing, since gh adds its own.
+bool record_search_targets(const std::string& text, std::string& out_repo, std::string& err_out) {
+    const std::string low = to_lower(text);
+    const auto word_char = [&low](std::size_t i) {
+        const unsigned char c = static_cast<unsigned char>(low[i]);
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+    };
+    for (std::size_t i = 0; i < low.size(); ++i) {
+        if (low[i] == '(' || low[i] == ')') {
+            err_out = "SEC-02 REFUSED: a gh search takes no parentheses";
+            return false;
+        }
+        if (!word_char(i) || (i > 0 && word_char(i - 1))) continue;
+        std::size_t end = i;
+        while (end < low.size() && word_char(end)) ++end;
+        const std::string word = low.substr(i, end - i);
+        if (word == "or") {
+            err_out = "SEC-02 REFUSED: a gh search takes no OR; make a call for each";
+            return false;
+        }
+        std::size_t colon = end;
+        while (colon < low.size() && std::isspace(static_cast<unsigned char>(low[colon])) != 0) ++colon;
+        if (colon >= low.size() || low[colon] != ':') continue;
+        const bool repo = word == "repo" || word == "repository";
+        const bool owner = word == "user" || word == "org" || word == "owner" || word == "organization";
+        if (word == "enterprise") {
+            err_out = "SEC-02 REFUSED: a gh search takes no enterprise:";
+            return false;
+        }
+        if (!repo && !owner) continue;
+        std::size_t at = colon + 1;
+        while (at < text.size() && (std::isspace(static_cast<unsigned char>(text[at])) != 0 || text[at] == '"' || text[at] == '\'')) ++at;
+        std::size_t stop = at;
+        while (stop < text.size() && std::isspace(static_cast<unsigned char>(text[stop])) == 0 && text[stop] != '"' && text[stop] != '\'') ++stop;
+        const std::string value = text.substr(at, stop - at);
+        if (owner) {
+            if (!record_owner_target(value, out_repo, err_out)) return false;
+            continue;
+        }
+        std::string norm;
+        if (!parse_strict_repo_flag(value, norm)) {
+            err_out = "SEC-02 REFUSED: invalid repo: '" + value + "' in a gh search (must be <owner>/<repo>)";
+            return false;
+        }
+        if (!record_repo_target(norm, out_repo, err_out)) return false;
     }
     return true;
 }
@@ -1369,6 +1441,16 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             saw_raw_field = true;
             return {};
         }
+        if (cmd0 == "search" && lname == "--owner") {
+            if (!record_owner_target(val, out_repo, repo_err)) return repo_err;
+            return {};
+        }
+        // `gh search` and a filtered `pr list` or `issue list` build one search query of their flags' values.
+        if (lname != "--json" && lname != "--jq" && lname != "--template" &&
+            (cmd0 == "search" || ((cmd0 == "pr" || cmd0 == "issue" || cmd0 == "label") && subcommand() == "list"))) {
+            if (!record_search_targets(val, out_repo, repo_err)) return repo_err;
+            return {};
+        }
         if (lname == "--jq" || lname == "--template") {
             if (to_lower(val).find("env") != std::string::npos) {
                 return "SEC-02 REFUSED: " + lname + " expression cannot inspect env";
@@ -1458,6 +1540,12 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             (ep_path.size() >= 3 && ep_path.compare(ep_path.size() - 3, 3, "/..") == 0)) {
             return "SEC-02 REFUSED: invalid gh api endpoint path";
         }
+        // A dot written %2e is a dot to whoever decodes the path (a segment ".." leaves the repository it names).
+        if (to_lower(ep_path).find("%2e%2e") != std::string::npos || to_lower(ep_path).find("%2e.") != std::string::npos ||
+            to_lower(ep_path).find(".%2e") != std::string::npos || ep_path.find("%25") != std::string::npos ||
+            ep_path.find('\\') != std::string::npos) {
+            return "SEC-02 REFUSED: invalid gh api endpoint path";
+        }
         const std::string ep_low = to_lower(ep_path);
         if (ep_low == "graphql" || ep_low.rfind("graphql/", 0) == 0) {
             return "SEC-02 REFUSED: gh api graphql is disallowed in central broker mode";
@@ -1500,6 +1588,32 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
         return "SEC-02 REFUSED: gh " + cmd0 + " " + cmd1 + " is not in the broker allowlist";
     }
     out_writes = out_writes || sub_writes;
+
+    if (cmd0 == "search") {
+        for (std::size_t i = 2; i < positionals.size(); ++i) {
+            if (!record_search_targets(positionals[i], out_repo, repo_err)) return repo_err;
+        }
+        if (out_repo.empty()) {
+            return "SEC-02 REFUSED: name what gh search looks in: --repo <owner>/<repo> or --owner <owner>";
+        }
+        return {};
+    }
+    if (cmd0 == "repo") {
+        // The repository, or the owner, is the argument: gh repo has no --repo.
+        if (positionals.size() != 3) {
+            return "SEC-02 REFUSED: gh repo " + cmd1 + " takes one " + (cmd1 == "list" ? "<owner>" : "<owner>/<repo>");
+        }
+        if (cmd1 == "list") {
+            if (!record_owner_target(positionals[2], out_repo, repo_err)) return repo_err;
+            return {};
+        }
+        std::string norm;
+        if (!parse_strict_repo_flag(positionals[2], norm)) {
+            return "SEC-02 REFUSED: invalid repository '" + positionals[2] + "' (must be <owner>/<repo>)";
+        }
+        if (!record_repo_target(norm, out_repo, repo_err)) return repo_err;
+        return {};
+    }
 
     for (std::size_t i = 2; i < positionals.size(); ++i) {
         std::string url_repo;
