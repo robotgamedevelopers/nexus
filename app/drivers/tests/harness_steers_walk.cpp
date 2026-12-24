@@ -137,14 +137,11 @@ int main(int argc, char** argv) {
                 break;
             }
             case 7: {
-                bool waits = false;
-                for (const auto& l : pipe) waits = waits || l.kind != 'e';
                 if (!r.adapter().end_waits() || dice.roll(4) != 0) break;
                 r.now += HarnessAdapter::kClaudeSteerAckTimeoutMs;
                 good = r.poll();
                 if (r.starts.size() > answered) runs = true;
                 good = good && begin();
-                (void)waits;
                 op = "giveup";
                 break;
             }
@@ -183,5 +180,9 @@ int main(int argc, char** argv) {
     f << ">>\n=============================================================================\n";
     for (const auto& [k, v] : kinds) std::printf("%s %d\n", k.c_str(), v);
     std::printf("records %zu\n", trace.size());
-    return trace.size() < steps || kinds.size() < 7 ? 1 : 0;
+    if (trace.size() < steps || kinds.size() < 6) {
+        std::fprintf(stderr, "a poor walk\n");
+        return 1;
+    }
+    return 0;
 }

@@ -261,6 +261,11 @@ public:
     // A prompt of nexus's that crossed Claude's own turn: what that turn said so far, for the turn just opened. Claude
     // ends its own turn first, inside the open one, then runs the prompt (v1 driver.ts:1693-1720, 2462-2475).
     std::vector<std::string> take_crossed_lines();
+    // The same for a turn that is open already and whose prompt is about to be written (muse_host.cpp).
+    std::vector<std::string> cross_own_turns() {
+        begin_past_own_turns();
+        return take_crossed_lines();
+    }
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
     bool can_dispatch_queued_steer(std::uint64_t now_ms);

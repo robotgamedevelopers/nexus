@@ -149,6 +149,8 @@ Status DriverSessionManager::take_muse_model_answer(Runtime& rt, std::string_vie
     }
     if (rt.unsent_prompt.empty()) return end_unbegun_muse_turn(rt, {}, now_ms);
     rt.muse_model_req = 0;
+    // A turn Muse began itself meanwhile goes first, as with any prompt that crosses one (harness_own_turn.cpp).
+    if (Status rs = replay_own_lines(rt, rt.adapter->cross_own_turns(), now_ms); !rs.is_ok()) return rs;
     return push_pending_steers(rt, now_ms);
 }
 

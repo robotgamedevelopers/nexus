@@ -418,6 +418,30 @@ void a_prompt_crosses_muses_own_turn() {
     CHECK(r.snap().open_turn == 0 && r.ai_text() == "OWN-ONE|OWN-TWO|THE-ANSWER|");
 }
 
+// The same while the prompt waits for a model chosen since (muse_host.cpp): the own turn that began meanwhile goes first.
+void muses_own_turn_begins_while_a_prompt_waits_for_its_model() {
+    Rig r(Harness::Muse);
+    r.person("one");
+    r.takes("t1");
+    r.ends("t1");
+    SessionConfig c = r.snap().config;
+    c.model = "model-b";
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    const std::uint64_t turn = r.person("two");
+    CHECK(r.count("session/setModel") == 1 && r.count("two") == 0);
+    r.begins("own");
+    r.says("own", "OWN");
+    CHECK(r.snap().open_turn == turn);
+    r.answer("session/setModel", "{}");
+    CHECK(r.snap().open_turn == turn && r.count("two") == 0);
+    r.ends("own");
+    CHECK(r.snap().open_turn == turn && r.count("two") == 1);
+    r.takes("t2");
+    r.says("t2", "ANSWER");
+    r.ends("t2");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "OWN|ANSWER|");
+}
+
 // Codex: turn/start joins the turn that runs, and its answer says so (backends.py:1851-1857).
 void a_prompt_joins_codexs_own_turn() {
     Rig r(Harness::Codex);
@@ -496,6 +520,7 @@ int main() {
         RUN(a_stopped_ais_own_turn_is_interrupted(h));
     }
     RUN(a_prompt_crosses_muses_own_turn());
+    RUN(muses_own_turn_begins_while_a_prompt_waits_for_its_model());
     RUN(a_prompt_joins_codexs_own_turn());
     RUN(codexs_own_turn_ends_before_the_prompt_is_taken());
     std::printf("PASS own_turn_test\n");
