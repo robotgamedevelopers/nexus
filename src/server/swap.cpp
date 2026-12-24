@@ -173,6 +173,8 @@ void SwapCheck::launch(ReadBack readBack) {
 void SwapCheck::look() {
     using namespace std::chrono_literals;
     if (state_ != State::Running) return;
+    // A stuck read holds this slot until restart. A later swap waits for its own ten-minute deadline,
+    // then the server gives it up and drains. Never start a second reader to get past a stuck one.
     if (running_.valid() && running_.wait_for(0ms) != std::future_status::ready) return;
     if (queued_) {
         // The old result, even for a repeat of the same hash, belongs to a different request.
@@ -180,6 +182,7 @@ void SwapCheck::look() {
         launch(std::exchange(queued_, {}));
         return;
     }
+    if (!running_.valid()) return;  // No launch result to consume. The swap deadline still applies.
     why_ = running_.get();
     state_ = why_.empty() ? State::Whole : State::Damaged;
 }
