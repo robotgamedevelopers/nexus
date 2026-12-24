@@ -5,90 +5,67 @@
 // application_window, whose one export makes the painter. The server role never loads it. Checked on the binaries:
 // app_window_prax_module_checks in app/CMakeLists.txt.
 //
-// The painter draws what the game describes: it calls the game's entry module (window.star frame and with_error) through
-// `call_view` and draws the tree it returns. The engine gives it the window's own state (its tabs, which is selected) and
-// the settings layer; every word, colour, size and choice is the game's, including which node is the band it draws.
+// The painter draws the whole window from the tree the game made (scripts/views/window.star frame). It calls no
+// Starlark itself: the window host (app/engine/window_host.h) calls the game when something changed, and hands the
+// painter the theme and the tree. What the person does comes back as events, JSON objects with a "kind", which the host
+// gives to the game (window.star event). Every word, colour, size and choice is the game's.
 #pragma once
+
+#include "app/engine/window_element_facts.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <optional>
 #include <string>
-#include <utility>
 #include <vector>
+
+namespace nexus::core::interface {
+struct Input;   // core/interface/interface.h
+}
 
 namespace nexus::app::engine {
 
-// Calls `fn` of the game's `module` with `args_json`; the result's JSON in `out`, or false with the reason in `out`.
-using ViewCall = std::function<bool(const std::string& module, const std::string& fn, const std::string& args_json,
-                                    std::string& out)>;
-
 struct WindowPaint {
-    ViewCall call_view;
-    std::string view_module;    // the game's entry module, whose frame and with_error the painter calls
-    std::string state_json;     // the window's own state: {"tabs": [{"id", "kind", "ai", "title", ...}], "selected"}
-    std::string layer_json;     // the settings layer's settings, {} for none
-    std::string script_error;   // the game's last compile error, empty for none
-    double time_s = 0.0;        // the window's clock, in real seconds
+    const WindowFacts* facts = nullptr;   // null: no facts
+    LegacyPicture legacy;
+    double time_s = 0.0;                  // the window's clock, in real seconds
     std::uint32_t width_px = 0;
     std::uint32_t height_px = 0;
-    float scale = 1.0f;         // device px per logical px
-    std::uint8_t* rgba = nullptr;  // the frame, RGBA8, width_px * 4 bytes a row, height_px rows
-};
-
-// A pointer event in logical px from the window's top left.
-struct WindowPointer {
-    enum class Kind : std::uint8_t { Move, Down, Up, Cancel };
-    Kind kind = Kind::Move;
-    float x = 0.0f;
-    float y = 0.0f;
-};
-
-// What the person did with a pointer event the painter took: a tab chosen; a click (press and release on it, no drag)
-// on the tab the state selects; or a tab moved to another place in its strip, counted in that strip's order without
-// it, with the strip's tabs in the state's order. Ids as the state named them.
-struct WindowPointerResult {
-    std::optional<std::string> chosen_tab;
-    std::optional<std::string> clicked_selected;
-    std::optional<std::pair<std::string, std::size_t>> moved_tab;
-    std::vector<std::string> moved_strip;
-};
-
-// A key pressed while the window has the keyboard: one of the keys a strip's tabs move with, unmodified, or any other
-// key or text (Other), which goes to the hand-drawn window and takes the keyboard from the strip.
-struct WindowKey {
-    enum class Kind : std::uint8_t { Left, Right, Other };
-    Kind kind = Kind::Other;
-    bool repeated = false;
+    float scale = 1.0f;                   // device px per logical px
+    std::vector<std::uint8_t>* rgba = nullptr;   // the frame out: RGBA8, width_px * 4 bytes a row, height_px rows
 };
 
 class WindowPainter {
 public:
+    // JSON objects, each with a "kind", in the order they happened.
+    using Events = std::vector<std::string>;
+
     virtual ~WindowPainter() = default;
 
-    // Draws its band (the box of the game's band node) over the frame; false with the reason when nothing was drawn (the frame is left as
-    // it was, and the painter takes no input until it draws again).
-    virtual bool paint(const WindowPaint& frame, std::string& error) = 0;
+    // The game's new theme and tree, drawn from the next round on. False with the reason: the engine refuses one of
+    // them, and the theme and tree in force stay.
+    virtual bool show(const std::string& theme_json, const std::string& view_json, std::string& error) = 0;
 
-    // The band is not drawn this frame (the window is locked, or a dialog covers the header): the painter takes no
-    // input, lets go of any press it held, and its hover leaves.
-    virtual void drop(double time_s) = 0;
+    // Draws the whole window into `frame.rgba`; false with the reason when nothing was drawn (nothing shown yet, or
+    // Prax failed), and the frame out is left as it was. What the elements said meanwhile is added to `events`.
+    virtual bool paint(const WindowPaint& frame, Events& events, std::string& error) = 0;
 
-    // The band stays drawn but takes no input for now (the window lost the focus, Escape during a drag, a menu
-    // opened over it): any press it held is cancelled (a drag goes back) and its hover leaves. Whether a press was held.
-    virtual bool cancel(double time_s) = 0;
+    // An input, offered to the elements, the last drawn (the topmost) first, and then, for a pointer or a scroll, to
+    // Prax's kit. Whether the window took it. A press over the `legacy` node is not taken unless an element takes it,
+    // nor are its moves and release wherever they go; every other press is, with its moves and release. A key or text
+    // that no element took is not taken here: the game's bindings come next, and then focused_input.
+    virtual bool input(const core::interface::Input& input, double time_s, Events& events) = 0;
 
-    // Whether the painter takes this pointer event: a press that begins in its band, and the moves and release of that
-    // press wherever they go; a move over its band with no press held anywhere (its hover). A press that began outside
-    // the band is never the painter's, nor are its moves and release.
-    virtual bool pointer(const WindowPointer& event, double time_s, WindowPointerResult& result) = 0;
+    // A key or text that neither an element nor the game's bindings took, for the node that has the keyboard; false
+    // when nothing in the window has it.
+    virtual bool focused_input(const core::interface::Input& input, double time_s, Events& events) = 0;
 
-    // Whether the painter takes this key: a strip's own key while one of its tabs has the keyboard (a click gave it).
-    // A held key's repeats are taken and do nothing (v1: a tab changes on the press only). Left on the first tab and
-    // Right on the last step round as the game says (window.star strip_key). Any other key takes the keyboard from the
-    // strip and is not taken.
-    virtual bool key(const WindowKey& event, double time_s, WindowPointerResult& result) = 0;
+    // The window takes no input for now (it lost the focus, Escape during a drag, something hand-drawn covers it): a
+    // press it held is cancelled (a drag goes back), its hover leaves, and nothing keeps the keyboard when `blur`.
+    // Whether a press was held.
+    virtual bool cancel(double time_s, bool blur) = 0;
+
+    // Whether an animation is running, so another frame is wanted though nothing changed.
+    virtual bool wants_frame(double time_s) const = 0;
 };
 
 }  // namespace nexus::app::engine
