@@ -251,7 +251,7 @@ public:
                                "one tab can answer such a message by its id");
         }
         if (const Status st = commit_v2_bus(b, kKind, puts, summed); !st.ok()) return st;
-        tally_.count = puts.size();
+        tally_.count = found_.size();  // messages: the ids kept as seen are records beside them
         tally_.sha256 = sha256_hex_str(summed);
         return Status::Ok();
     }
