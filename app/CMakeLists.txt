@@ -171,6 +171,7 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(bus)
     add_subdirectory(sync)
     add_subdirectory(window)
+    add_subdirectory(window_audio)
     add_subdirectory(starlark)
     # The Prax window (row 4.3): v1's window carried into v2, over Prax at v1's pin (app/window_prax/CMakeLists.txt).
     # Prax builds with Clang only (its headers use Clang's builtins, such as __is_trivially_destructible, which GCC 15
@@ -246,6 +247,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_painter.h
         engine/press_owner.h
         engine/window_record_kinds.h
+        engine/window_sounds.h
+        engine/window_sounds.cpp
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -292,6 +295,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_bus
         nexus_app_sync
         nexus_app_window
+        nexus_app_window_audio
         nexus_app_starlark
         nexus_ui_kit
         nexus_app_migration
@@ -690,7 +694,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 two_windows_steer_queued_prompt two_windows_queued_crash two_windows_queued_stop_clear two_windows_queued_reopen
                 two_windows_account_isolation two_windows_shared_account_credits two_windows_shared_account_sign_in two_windows_multi_ai_config
                 two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect
-                pressed_look)
+                pressed_look sounds)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)

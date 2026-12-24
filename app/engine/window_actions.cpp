@@ -1,5 +1,8 @@
 #include "app/engine/window_actions.h"
 
+#include "app/engine/engine.h"
+#include "app/engine/window_sounds.h"
+
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -113,6 +116,16 @@ bool open_session_menu(const WindowActionContext& c, const jl::JsonValue&, std::
     return true;
 }
 
+// {"do": "sound", "cue"}: a cue of the layer's `sounds` (app/engine/window_sounds.h).
+bool sound(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* cue = text_field(action, "cue");
+    if (cue == nullptr) {
+        why = "it needs the cue's name";
+        return false;
+    }
+    return c.engine == nullptr || c.engine->sounds().play(*cue, why);
+}
+
 using ActionFn = bool (*)(const WindowActionContext&, const jl::JsonValue&, std::string& why);
 struct Action {
     std::string_view name;
@@ -124,6 +137,7 @@ constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
     {"open_session_menu", open_session_menu},
+    {"sound", sound},
 };
 
 const Action* find_action(std::string_view name) {
@@ -152,11 +166,21 @@ WindowActionResult run_window_actions(const WindowActionContext& context, std::s
         return result;
     }
     result.asked = list->size();
+    // Of the cues asked for at once the voice plays the newest: the others are let go before they cost anything.
+    std::size_t last_sound = list->size();
+    for (std::size_t i = 0; i < list->size(); ++i) {
+        const auto* name = text_field((*list)[i], "do");
+        if (name != nullptr && *name == "sound") last_sound = i;
+    }
     for (const auto& item : *list) {
         const auto* name = text_field(item, "do");
         const auto* action = name != nullptr ? find_action(*name) : nullptr;
         if (action == nullptr) {
             result.refused.push_back("no window action is named '" + (name != nullptr ? *name : std::string()) + "'");
+            continue;
+        }
+        if (action->run == sound && &item != list->data() + last_sound) {
+            ++result.done;
             continue;
         }
         std::string why;

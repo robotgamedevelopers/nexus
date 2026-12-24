@@ -1,6 +1,6 @@
 // Engine Layer A11: Window Shell & Core L7 Handover Codec (n2-app-11-window).
 // Coordinates Chrome/TabStrip, ClientLock, A10 SessionCursorEngine sync, Inline Images (#1098),
-// TerminalTabView, UiAudioEngine, and 240 Hz WidgetRenderer across Engine swaps without drops.
+// TerminalTabView, and 240 Hz WidgetRenderer across Engine swaps without drops.
 #pragma once
 
 #include "chrome.h"
@@ -8,6 +8,7 @@
 #include "codec.h"
 #include "pressed_prompts.h"
 #include "secret_dialog.h"
+#include "sound_events.h"
 #include "terminal_audio.h"
 #include "transcript.h"
 #include "widget_renderer.h"
@@ -169,7 +170,7 @@ public:
     // A native press/release pair is optional for callers that already deliver complete clicks.
     UiAction click(float px, float py, double now_sec, bool extend_selection = false,
                    bool wait_for_session_release = false);
-    void move_session_menu_pointer(float px, float py);
+    void move_session_menu_pointer(float px, float py, bool press = false);
     void release_session_menu_pointer(float px, float py, double now_sec);
     void cancel_session_menu_pointer() noexcept { pressed_menu_session_ = 0; }
     void move_prompt_selection(float px, float py, double now_sec);
@@ -229,8 +230,13 @@ public:
     const ClientLock& client_lock() const noexcept { return lock_; }
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
-    UiAudioEngine& audio() noexcept { return audio_; }
-    const UiAudioEngine& audio() const noexcept { return audio_; }
+    SoundEvents& sounds() noexcept { return sounds_; }
+    // This window sent the session a prompt, or the server refused it: one of its own has no sound when it shows.
+    void own_prompt_sent(std::uint64_t session_id) { ++shown_prompts_[session_id].own; }
+    void own_prompt_refused(std::uint64_t session_id) {
+        auto& own = shown_prompts_[session_id].own;
+        if (own != 0) --own;
+    }
     WidgetRenderer& renderer() noexcept { return renderer_; }
     const WidgetRenderer& renderer() const noexcept { return renderer_; }
 
@@ -314,7 +320,15 @@ private:
     ClientLock lock_;
     std::unique_ptr<LockAuthenticator> auth_;
     ReplyImageCache images_;
-    UiAudioEngine audio_;
+    SoundEvents sounds_;
+    struct ShownPrompts {
+        std::size_t count = 0;      // the person's prompts in the session's transcript
+        std::size_t own = 0;        // this window's, sent and not yet shown
+        std::uint64_t heard = 0;    // the last sync_pass_ it was heard in, the link up
+        std::uint64_t mark = 0;     // WindowSync::catch_up_mark then
+    };
+    std::map<std::uint64_t, ShownPrompts> shown_prompts_;
+    std::uint64_t sync_pass_ = 1;
     WidgetRenderer renderer_;
     std::uint64_t rendered_tab_id_ = 0;
     std::uint64_t prompt_drag_tab_ = 0;
@@ -352,9 +366,8 @@ private:
     std::map<std::uint64_t, SessionStatusSurface> session_statuses_;
     std::map<std::uint64_t, store::Bytes> last_synced_transcript_raw_;
 
-    UiAction request_session_archive(const TabState& tab, double now_sec);
-    UiAction submit_session_archive(std::uint64_t tab_id, std::uint64_t session_id,
-                                    CueSlot cue, double now_sec);
+    UiAction request_session_archive(const TabState& tab);
+    UiAction submit_session_archive(std::uint64_t tab_id, std::uint64_t session_id, const char* event);
     QuestionOverlay archive_question(const ResponsiveMetrics& metrics) const noexcept;
 
     struct PendingArchive {
