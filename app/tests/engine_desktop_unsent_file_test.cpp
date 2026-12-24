@@ -111,12 +111,13 @@ void finish(World& w, Desktop& desk, engine::UnifiedServerEngine& server, std::u
 
 // Sends `words`, and returns once alpha's driver has them. The rounds draw frames and write files, whose time is the
 // machine's own, so the wait has a bound in rounds and none in seconds.
-void prompt(World& w, Desktop& desk, std::uint64_t sid, const std::string& words) {
+void prompt(World& w, Desktop& desk, std::uint64_t sid, const std::string& words, Said* said = nullptr) {
     const int before = w.times(words);
     require(desk.window().submit_session_prompt(std::to_string(sid), words).is_ok(), ("sent: " + words).c_str());
     for (int i = 0; i < 400 && w.times(words) == before; ++i) {
         (void)desk.window().flush_composer_checkpoint_for_test();
         desk.pump(1);
+        if (said != nullptr) said->look();
     }
     require(w.times(words) == before + 1, ("the AI has it: " + words).c_str());
     require(desk.pump_until([&] { return desk.window_sync()->pending_command_count() == 0; }), "and it is answered");
@@ -180,15 +181,10 @@ void unwritable(const char* repo_root) {
         finish(w, desk, server, sid);
         require(desk.window().flush_composer_checkpoint_for_test().ok() && fs::exists(w.file()), "the file is written");
         fs::rename(there, away);
-        prompt(w, desk, sid, "unkept one");
-        finish(w, desk, server, sid);
-        // The conversation says so, with the file's name, between a write that failed twice and the next prompt.
         Said said{desk, sid, {}};
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-        while (!said.has("is not being saved") && std::chrono::steady_clock::now() < until) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            (void)desk.window().tick_window_sync();
-        }
+        prompt(w, desk, sid, "unkept one", &said);
+        finish(w, desk, server, sid);
+        // Said as soon as it holds a command up, with the file's name.
         require(said.has("is not being saved") && said.has(w.file().string()), "the conversation says so");
         prompt(w, desk, sid, "unkept two");
         require(desk.window().send_session_action(sync::kCmdSessionStop, sid).is_ok(), "a stop is sent");
