@@ -395,8 +395,9 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     // Write key and initial empty seat vault durably BEFORE committing registry.nvmeta (C13):
     // a crash at any point before save_registry() leaves the seat unregistered so the next boot
     // recreates it cleanly instead of bricking with missing_key.
-    const std::string encoded = encode_private_identity(id);
+    std::string encoded = encode_private_identity(id);
     Status ws = fs::durable_replace(key_file_path(seat), encoded.data(), encoded.size());
+    wipe_memory(encoded.data(), encoded.size());
     if (!ws.ok()) return ws;
 
     VaultPayload empty;

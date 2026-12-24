@@ -157,6 +157,17 @@ void SecretBytes::assign_utf8(std::string_view utf8) {
 
 void SecretBytes::resize(std::size_t new_size) {
     if (new_size < data_.size()) wipe_memory(data_.data() + new_size, data_.size() - new_size);
+    if (new_size > data_.capacity()) {
+        // Growing past capacity reallocates: copy into the new buffer here and wipe the old one before it is freed,
+        // rather than let the vector free the old bytes as they are.
+        std::vector<std::uint8_t> grown;
+        grown.reserve(new_size);
+        grown.assign(data_.begin(), data_.end());
+        grown.resize(new_size, 0);
+        wipe_memory(data_.data(), data_.size());
+        data_.swap(grown);
+        return;
+    }
     data_.resize(new_size, 0);
 }
 
@@ -300,18 +311,28 @@ bool base64_decode(std::string_view b64, std::vector<std::uint8_t>& out) {
         if (c == '/' || c == '_') return 63;
         return -1;
     };
+    // The decoded bytes may be a key: reserve their whole length first so push_back never reallocates (a
+    // reallocation frees the bytes decoded so far unwiped), and wipe whatever a refusal leaves behind.
+    auto refuse = [&out]() {
+        if (!out.empty()) wipe_memory(out.data(), out.size());
+        out.clear();
+        return false;
+    };
+    if (!out.empty()) wipe_memory(out.data(), out.size());
     out.clear();
     if (b64.empty()) return true;
     while (!b64.empty() && b64.back() == '=') b64.remove_suffix(1);
     if (b64.size() % 4 == 1) return false;
+    if (out.capacity() < (b64.size() * 3) / 4 + 1) {
+        std::vector<std::uint8_t> fresh;
+        out.swap(fresh);
+        out.reserve((b64.size() * 3) / 4 + 1);
+    }
     std::uint32_t acc = 0;
     int bits = 0;
     for (unsigned char c : b64) {
         const int v = val(c);
-        if (v < 0) {
-            out.clear();
-            return false;
-        }
+        if (v < 0) return refuse();
         acc = (acc << 6) | static_cast<std::uint32_t>(v);
         bits += 6;
         if (bits >= 8) {
@@ -319,10 +340,8 @@ bool base64_decode(std::string_view b64, std::vector<std::uint8_t>& out) {
             out.push_back(static_cast<std::uint8_t>((acc >> bits) & 0xFF));
         }
     }
-    if (bits > 0 && ((acc & ((1u << bits) - 1u)) != 0)) {
-        out.clear();
-        return false;
-    }
+    if (bits > 0 && ((acc & ((1u << bits) - 1u)) != 0)) return refuse();
+    acc = 0;
     return true;
 }
 
