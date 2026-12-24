@@ -77,6 +77,7 @@ add_library(nexus_app_drivers_base STATIC
     muse_resume_read.h
     muse_resume_read.cpp
     process.h
+    process_group.h
     process_mock.cpp
     ${drivers_os_process}
 )

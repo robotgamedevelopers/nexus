@@ -17,12 +17,14 @@ using JsonArray = std::vector<JsonValue>;
 using JsonObject = std::map<std::string, JsonValue>;
 
 struct JsonValue {
-    std::variant<std::nullptr_t, bool, std::string, double, int64_t, JsonArray, JsonObject> data;
+    // uint64_t holds only a whole number above INT64_MAX, so an int from Starlark keeps every digit both ways.
+    std::variant<std::nullptr_t, bool, std::string, double, int64_t, JsonArray, JsonObject, uint64_t> data;
 
     JsonValue() : data(nullptr) {}
     explicit JsonValue(std::nullptr_t) : data(nullptr) {}
     explicit JsonValue(bool b) : data(b) {}
     explicit JsonValue(int64_t i) : data(i) {}
+    explicit JsonValue(uint64_t u) : data(u) {}
     explicit JsonValue(double d) : data(d) {}
     explicit JsonValue(std::string s) : data(std::move(s)) {}
     explicit JsonValue(JsonArray a) : data(std::move(a)) {}
@@ -77,6 +79,7 @@ struct JsonValue {
     if (v.is_null()) return "null";
     if (const auto* b = std::get_if<bool>(&v.data)) return *b ? "true" : "false";
     if (const auto* i = std::get_if<int64_t>(&v.data)) return std::to_string(*i);
+    if (const auto* u = std::get_if<uint64_t>(&v.data)) return std::to_string(*u);
     if (const auto* d = std::get_if<double>(&v.data)) {
         if (!std::isfinite(*d)) return "null";
         char buf[64];
@@ -334,6 +337,18 @@ private:
                 }
             } catch (...) {
                 is_float = true;
+            }
+            // A whole number above INT64_MAX (up to UINT64_MAX) stays exact; it used to become a double.
+            if (is_float && token[0] != '-') {
+                try {
+                    size_t idx = 0;
+                    const unsigned long long u = std::stoull(token, &idx, 10);
+                    if (idx == token.size()) {
+                        out = JsonValue(static_cast<uint64_t>(u));
+                        return true;
+                    }
+                } catch (...) {
+                }
             }
         }
         try {
