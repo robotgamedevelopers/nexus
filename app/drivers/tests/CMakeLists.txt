@@ -405,6 +405,11 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_take_queue_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_take_queue COMMAND app_drivers_take_queue_test)
     set_tests_properties(app_drivers_take_queue PROPERTIES LABELS unit TIMEOUT 60)
+    # Expected to fail: Muse's adapter does not send its model and effort as v1 does (session_settings.cpp).
+    add_test(NAME app_drivers_settings_muse COMMAND app_drivers_take_queue_test --muse)
+    set_tests_properties(app_drivers_settings_muse PROPERTIES LABELS "unit;expected-fail" TIMEOUT 60
+                         PASS_REGULAR_EXPRESSION "SESSION-SETTINGS muse V1-NOT-MET"
+                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)
