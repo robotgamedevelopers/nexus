@@ -853,12 +853,25 @@ void func_slice1_aurora_hardening() {
         CHECK_OK(platform::write_all(a, hdr, 8));
         CHECK_OK(platform::write_all(a, body.data(), body.size()));
 
-        // The frame is whole and flagged with a handle: even a poll waits for the handle (it is in flight right
-        // behind the frame; on Windows its id is a write of its own), and refuses at the I/O timeout when none comes.
+        // The frame is whole and flagged with a handle: a poll says nothing is there yet, at once (on Windows, where the
+        // handle's id is a write of its own, the first one waits), and one refuses at the I/O timeout when none comes.
         Message got;
         bool ready = true;
-        CHECK_REFUSED(core.poll_recv(c, got, ready), platform::Code::busy);
-        CHECK(!ready);
+        const auto since = std::chrono::steady_clock::now();
+        const auto gone = [&] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - since).count(); };
+        platform::Status said;
+        int polls = 0;
+        while (said.ok() && gone() < 5000) {
+            said = core.poll_recv(c, got, ready);
+            CHECK(!ready);
+            ++polls;
+#if !defined(_WIN32)
+            if (polls == 1) CHECK(said.ok() && gone() < 100);
+#endif
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK_REFUSED(said, platform::Code::busy);
+        CHECK(gone() >= 200 && gone() < 2000);
         CHECK(core.phase() == Phase::refused);
     }
 

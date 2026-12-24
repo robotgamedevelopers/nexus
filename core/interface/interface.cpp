@@ -472,7 +472,7 @@ Status decode_message(const void* data, std::size_t size, Message& out) {
 
 Session::Session(Role role, Limits limits) : role_(role), limits_(limits) {}
 Session::Session(Session&& o) noexcept
-    : unsent_(std::move(o.unsent_)), unsent_bytes_(std::exchange(o.unsent_bytes_, 0)), rx_buf_(std::move(o.rx_buf_)), role_(o.role_), limits_(o.limits_), phase_(o.phase_.load()), has_peer_(o.has_peer_.load()),
+    : unsent_(std::move(o.unsent_)), unsent_bytes_(std::exchange(o.unsent_bytes_, 0)), handle_waited_for_(std::exchange(o.handle_waited_for_, false)), handle_since_(o.handle_since_), rx_buf_(std::move(o.rx_buf_)), role_(o.role_), limits_(o.limits_), phase_(o.phase_.load()), has_peer_(o.has_peer_.load()),
       hello_sent_(o.hello_sent_.load()), hello_reply_sent_(o.hello_reply_sent_.load()), refusal_sent_(o.refusal_sent_.load()),
       peer_side_(o.peer_side_.load()), peer_hello_(std::move(o.peer_hello_)), hello_count_(o.hello_count_.load()),
       delivered_count_(o.delivered_count_.load()), minor_(o.minor_.load()), send_buf_(std::move(o.send_buf_)), recv_buf_(std::move(o.recv_buf_)), decode_region_(std::move(o.decode_region_)) {
@@ -481,6 +481,7 @@ Session::Session(Session&& o) noexcept
 Session& Session::operator=(Session&& o) noexcept {
     if (this != &o) {
         unsent_ = std::move(o.unsent_); unsent_bytes_ = std::exchange(o.unsent_bytes_, 0); o.unsent_.clear();
+        handle_waited_for_ = std::exchange(o.handle_waited_for_, false); handle_since_ = o.handle_since_;
         rx_buf_ = std::move(o.rx_buf_); role_ = o.role_; limits_ = o.limits_;
         phase_.store(o.phase_.load()); has_peer_.store(o.has_peer_.load());
         hello_sent_.store(o.hello_sent_.load()); hello_reply_sent_.store(o.hello_reply_sent_.load()); refusal_sent_.store(o.refusal_sent_.load());
@@ -704,11 +705,18 @@ Status Session::poll_recv_with_timeout(const Handle& connection, Message& out, b
     Handle attached;
     if (has_handle_flag) {
         // The frame is whole, and its handle comes behind it: at once, or when a sender that does not wait has room for it.
-        // A poll does not wait for it: the frame stays here, and the next poll looks again.
+        // A poll does not wait for it: the frame stays here and the next poll looks again, until as long as a read may
+        // take has gone by since the frame was whole. Then it is refused.
 #if !defined(_WIN32)
         if (handle_timeout_ms == 0) {
             const Status now = recv_handle_timeout(connection, attached, 0);
-            if (now.code == Code::busy) return Status{};
+            if (now.code == Code::busy) {
+                const auto at = std::chrono::steady_clock::now();
+                if (!std::exchange(handle_waited_for_, true)) handle_since_ = at;
+                if (limits_.io_timeout_ms < 0 || at - handle_since_ < std::chrono::milliseconds(limits_.io_timeout_ms != 0 ? limits_.io_timeout_ms : 1000)) return Status{};
+                rx_buf_.clear(); phase_.store(Phase::refused, std::memory_order_release);
+                return refuse(Code::busy, "interface recv: the handle of a frame did not come");
+            }
             if (!now.ok()) { rx_buf_.clear(); phase_.store(Phase::refused, std::memory_order_release); return now; }
         }
 #endif
@@ -718,6 +726,7 @@ Status Session::poll_recv_with_timeout(const Handle& connection, Message& out, b
         Status hrs = attached.valid() ? Status{} : recv_handle_timeout(connection, attached, wait_ms);
         if (!hrs.ok()) { rx_buf_.clear(); phase_.store(Phase::refused, std::memory_order_release); return hrs; }
     }
+    handle_waited_for_ = false;
     rx_buf_.clear(); decoded.handle = std::move(attached);
     if (Status vs = validate_recv(decoded); !vs.ok()) return vs;
     out = std::move(decoded); ready = true;

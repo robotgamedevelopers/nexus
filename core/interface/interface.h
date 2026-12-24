@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -258,6 +259,8 @@ private: Status check_limits() const;
     };
     std::deque<Unsent> unsent_;
     std::size_t unsent_bytes_ = 0;
+    bool handle_waited_for_ = false;    // rx_buf_ holds a whole frame whose handle has not come, since handle_since_
+    std::chrono::steady_clock::time_point handle_since_{};
     Status validate_rx_header(std::uint32_t& out_len);
     Status poll_recv_with_timeout(const platform::Handle& connection, Message& out, bool& ready, int handle_timeout_ms);
     std::vector<std::uint8_t> rx_buf_;
