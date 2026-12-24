@@ -9,6 +9,7 @@
 #include "policy/session.h"
 
 #include <algorithm>
+#include <limits>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -111,6 +112,12 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
     }
     if (had == nullptr && id != next) {
         return refuse("session " + std::to_string(id) + " is not held, and the next made is " + std::to_string(next));
+    }
+    // Ids never wrap: a session made takes the next id to one past it, and past the highest that is 0
+    // (store::Store::commit refuses the same).
+    if (had == nullptr && id == std::numeric_limits<SessionId>::max()) {
+        return refuse("session " + std::to_string(id) + " is the highest session id, so it is not made: no session "
+            "can be made after it");
     }
     if (had == nullptr && !changes.front().info) {
         return refuse("session " + std::to_string(id) + " is not held, and the step does not make it");
@@ -218,6 +225,15 @@ bool MemoryStore::commit(SessionId id, const std::vector<SessionChange>& changes
     if (changes.empty() && client.empty()) {
         if (why != nullptr) {
             *why = "a step with no change and no client changes nothing";
+        }
+        return false;
+    }
+    // A client's counter never wraps: past the highest number its next action would be 0 (store::Store::commit
+    // refuses the same).
+    if (!client.empty() && applied(client) == std::numeric_limits<std::uint64_t>::max()) {
+        if (why != nullptr) {
+            *why = "client " + client + " has applied up to " + std::to_string(applied(client)) + ", the highest "
+                "action number, so it can take no more actions";
         }
         return false;
     }

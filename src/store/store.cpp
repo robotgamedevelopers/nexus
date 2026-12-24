@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 
 namespace nexus::store {
 
@@ -545,13 +546,20 @@ Status Store::open(Fs& fs, const std::string& dir, const StoreOptions& options, 
     }
     // An older format, migrated as it was read: written in this one before any step, so that nothing later depends on
     // reading the older one again.
+    // A migration that cannot be written (Refused: nothing changed on disk) leaves the store readable as it is and
+    // takes no steps (read_only_): its next open reads the older format again.
     if (s->legacy_read_) {
-        if (!(st = s->journal_.compact(s->encode_snapshot())).is_ok()) {
+        st = s->compact_journal();
+        if (st.code() == Status::Code::Refused) {
+            s->read_only_ = "its AI tabs were read as sessions, but they cannot be written in the sessions format (" +
+                st.message() + "), so the store is open to read only";
+        } else if (!st.is_ok()) {
             return Status::failed("store " + dir + ": its AI tabs were read as sessions, but writing them in the "
                                   "sessions format failed (" + st.message() + "); the store is as it was, so run "
                                   "nexus-server again once the disk takes writes");
+        } else {
+            s->legacy_.clear();
         }
-        s->legacy_.clear();
     }
     if (report != nullptr) {
         report->fresh = s->journal_.last_seq() == 0;
@@ -734,7 +742,11 @@ void Store::apply(std::uint64_t session, std::span<const Change> changes, const 
     if (!changes.empty()) {
         const bool made = sessions_.find(session) == sessions_.end();
         if (made) {
-            next_session_ = session + 1;    // refusal() let it be made only as the next
+            // refusal() let it be made only as the next. Past the highest id the next stays there: a session at it
+            // (made by an older server) is read, and no session is made after it (commit).
+            if (session != std::numeric_limits<std::uint64_t>::max()) {
+                next_session_ = session + 1;
+            }
         }
         Session& t = sessions_[session];
         bool dirtied = false;
@@ -814,12 +826,32 @@ Status Store::commit(std::uint64_t session, std::span<const Change> changes, con
     if (!refused.empty()) {
         return Status::refused("store " + dir_ + ": " + refused);
     }
+    if (!read_only_.empty()) {
+        return Status::refused("store " + dir_ + ": " + read_only_);
+    }
+    // Ids never wrap: a session made takes the next id to one past it, and past the highest that is 0, which no open
+    // reads back. Checked here, on the steps this server takes, never on replay: a record an older server wrote is
+    // read as it is (refusal() is the rule both share).
+    if (!changes.empty() && session == std::numeric_limits<std::uint64_t>::max() && this->session(session) == nullptr) {
+        return Status::refused("store " + dir_ + ": session " + std::to_string(session) + " is the highest session "
+                               "id, so it is not made: no session can be made after it");
+    }
+    // A client's counter never wraps: past the highest number its next action would be 0.
+    if (!client.empty() && applied(client) == std::numeric_limits<std::uint64_t>::max()) {
+        return Status::refused("store " + dir_ + ": client " + client + " has applied up to " +
+                               std::to_string(applied(client)) + ", the highest action number, so it can take no "
+                               "more actions");
+    }
     if (!client.empty() && num != applied(client) + 1) {
         return Status::refused("store " + dir_ + ": client " + client + " has applied up to " +
                                std::to_string(applied(client)) + ", so its next action is " +
                                std::to_string(applied(client) + 1) + ", not " + std::to_string(num));
     }
     Status s = journal_.append(encode_record(session, changes, client, num));
+    // Refused (the highest record number, a record too long): nothing was kept or written, and the store goes on.
+    if (s.code() == Status::Code::Refused) {
+        return s;
+    }
     if (s.is_ok() && !batching_) {
         s = held_alive();
     }
@@ -870,7 +902,7 @@ void Store::compact_if_due() {
     if (journal_.log_bytes() <= std::max(options_.compact_bytes, compact_at_)) {
         return;
     }
-    const Status s = journal_.compact(encode_snapshot());
+    const Status s = compact_journal();
     if (s.code() == Status::Code::Refused) {
         compact_at_ = journal_.log_bytes() + options_.compact_bytes;
         note_ = s.message();
@@ -882,7 +914,19 @@ void Store::compact_if_due() {
     }
 }
 
-// The session an older format's AI tab became; with `make`, a tab not seen before becomes the next session.
+// The store's snapshot, written by compaction; Refused, nothing changed, when a snapshot cannot hold the store: with a
+// session at the highest id its next id would be 0, which no open reads back, so the log keeps every step instead.
+Status Store::compact_journal() {
+    if (sessions_.count(std::numeric_limits<std::uint64_t>::max()) != 0) {
+        return Status::refused("store " + dir_ + ": it holds session " + std::to_string(std::numeric_limits<std::uint64_t>::max()) + ", the "
+                               "highest session id, which a snapshot cannot hold, so the log is not compacted; the "
+                               "snapshot and the log stay as they are, readable");
+    }
+    return journal_.compact(encode_snapshot());
+}
+
+// The session an older format's AI tab became; with `make`, a tab not seen before becomes the next session. Ids never
+// wrap: a tab past the highest id gets 0 (no id is left; the caller refuses the record).
 std::uint64_t Store::legacy_session(const std::string& tab, bool make) {
     auto it = legacy_.find(tab);
     if (it != legacy_.end()) {
@@ -891,7 +935,13 @@ std::uint64_t Store::legacy_session(const std::string& tab, bool make) {
     if (!make) {
         return 0;
     }
-    const std::uint64_t id = next_session_++;
+    if (next_session_ == std::numeric_limits<std::uint64_t>::max() && sessions_.count(next_session_) != 0) {
+        return 0;
+    }
+    const std::uint64_t id = next_session_;
+    if (next_session_ != std::numeric_limits<std::uint64_t>::max()) {
+        ++next_session_;
+    }
     Session& s = sessions_[id];
     s.info.ai_name = tab;
     s.info.harness = options_.legacy_harness;
@@ -1003,6 +1053,10 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
         }
         if (!changes.empty()) {
             session = legacy_session(tab, true);
+            if (session == 0) {
+                return unreadable(dir_, what, "AI tab " + tab + " is new past the highest session id, so no id is "
+                                  "left for it");
+            }
         }
     }
     // When every change in a framed record was of a kind a later server added, `changes` is empty even though the
@@ -1110,6 +1164,9 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
                 return unreadable(dir_, what);
             }
             id = legacy_session(tab, true);     // in the order written: by name, so ids 1, 2, ... in name order
+            if (id == 0) {
+                return unreadable(dir_, what, "AI tab " + tab + " is past the highest session id");
+            }
             info = sessions_[id].info;
         }
         Session& t = sessions_[id];

@@ -48,7 +48,7 @@ Unbounded == 1000000
 \* fits under either, and Unbounded stands for it.
 J == INSTANCE Journal WITH Hdr <- 16, SnapHdr <- 24, RecLens <- TraceRecLens, SnapLens <- TraceSnapLens,
                            SnapCap <- Unbounded,
-                           MaxRots <- Unbounded, CutFails <- TRUE,
+                           MaxRots <- Unbounded, CutFails <- TRUE, MaxSeq <- TraceMaxSeq,
                            MaxWrites <- Unbounded, MaxCrashes <- Unbounded, MaxCompacts <- Unbounded, Bug <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
@@ -89,6 +89,9 @@ Step(r) ==
     ELSE IF r.op = "recover" THEN J!Recover
     ELSE IF r.op = "crash" THEN J!CrashWith(r.keep, FateOf(r.fates))
     ELSE IF r.op = "ack" THEN J!Ack(r.n)
+    \* append or compact refused at the highest record number (journal_walk --max-seq), the code's last number r.n:
+    \* nothing changes
+    ELSE IF r.op = "refuse" THEN r.n = seq /\ J!RefuseAtMax
     ELSE FALSE
 
 traceVars == <<data, dur, dnow, ddur, dpend, pc, seq, dseq, hist, whist, acked, writes, crashes, compacts, torn, wrong,
@@ -124,5 +127,6 @@ NoAckedLost == J!NoAckedLost
 CutExact == J!CutExact
 NoWholeRecordDestroyed == J!NoWholeRecordDestroyed
 RefusesOnlyWithCause == J!RefusesOnlyWithCause
+NoWrap == J!NoWrap
 
 =============================================================================

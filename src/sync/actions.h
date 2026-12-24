@@ -136,6 +136,8 @@ public:
     std::uint64_t add(Action action);
 
     std::uint64_t first() const { return first_; }              // the number of the oldest action held
+    // first_ + size wraps only past 2^64 - 1 actions from one client, which no window reaches; the store refuses a
+    // client at that number (store::Store::commit).
     std::uint64_t next() const { return first_ + held_->size(); } // the number the next action gets
     const std::vector<Action>& held() const { return *held_; }  // actions first() .. next() - 1
 

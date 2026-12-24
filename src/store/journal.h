@@ -4,6 +4,7 @@
 #include "store/status.h"
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,9 @@ namespace nexus::store {
 // On disk, in `dir`:
 //   log            records, back to back. A record: u32 n (payload bytes, at least 1), u32 crc, u64 seq, then the
 //                  payload; crc is CRC-32C of n, seq and the payload. Numbers are little-endian. Records are numbered
-//                  1, 2, 3, ... with no gaps across the snapshot and the log.
+//                  1, 2, 3, ... with no gaps across the snapshot and the log. Numbers never wrap: at 2^64 - 1 the
+//                  journal takes no more records (append and compact are Refused, nothing changed), and a journal
+//                  at it still opens, every record readable.
 //   snapshot       u32 magic "NXSN", u32 format (1), u64 seq, u32 n, u32 crc, then n payload bytes; crc is CRC-32C of
 //                  the header's first 20 bytes and the payload. It stands for records 1..seq. Missing: seq 0.
 //   snapshot.tmp, log.new   a compaction in progress; removed by open.
@@ -120,6 +123,9 @@ public:
     const std::string& dir() const { return dir_; }
     // Test-only: a smaller payload limit than kMaxPayload, so a test reaches the limit without 4 GiB of payload.
     void test_max_payload(std::uint64_t n) { max_payload_ = n; }
+    // Test-only: a lower highest record number than 2^64 - 1, so a walk reaches it (journal_walk --max-seq; the trace
+    // binds Journal.tla's MaxSeq to it).
+    void test_max_seq(std::uint64_t n) { max_seq_ = n; }
 
 private:
     Status fail(Status s);
@@ -140,6 +146,7 @@ private:
     bool open_ = false;
     bool failed_ = false;
     std::uint64_t max_payload_ = kMaxPayload;
+    std::uint64_t max_seq_ = std::numeric_limits<std::uint64_t>::max();   // the highest record number
 };
 
 } // namespace nexus::store

@@ -40,6 +40,7 @@ CONSTANTS
     MaxCompacts,  \* bound: compactions started
     MaxRots,      \* bound: damage to the log's durable bytes (a bad sector, a badly restored file)
     CutFails,     \* TRUE: the cut after a failed sync can fail too (TruncFail)
+    MaxSeq,       \* the highest record number (2^64 - 1 in the code: a u64); numbers never wrap past it
     Bug
 
 ASSUME Hdr >= 1 /\ SnapHdr >= 1
@@ -48,10 +49,11 @@ ASSUME \A n \in SnapLens : n >= SnapHdr
 ASSUME SnapCap \in Nat
 ASSUME MaxRots \in Nat
 ASSUME CutFails \in BOOLEAN
+ASSUME MaxSeq \in Nat /\ MaxSeq >= 1
 
 Bugs == {"none", "accepttorn", "cuttoofar", "notruncate", "ackbeforesync", "renamebeforesync", "nodirsync",
          "compactnosync", "noskip", "truncoffbyone", "nosizecheck", "noopensync", "nofailcut",
-         "noaside", "refusecovered"}
+         "noaside", "refusecovered", "wrapseq", "compactatmax"}
 ASSUME Bug \in Bugs
 
 Names == {"log", "snapshot", "snapshot.tmp", "log.new"}
@@ -100,6 +102,10 @@ Last(s) == s[Len(s)]
 
 Pcs == {"up", "open", "trunc", "truncsync", "c2", "c3", "c4", "c4b", "c5", "c6", "c7", "c8", "failcut", "failed",
         "aside", "asidesync", "dead"}
+
+\* The number after s as the code's u64 computes it: past MaxSeq it wraps to 0. The code never takes that step: append
+\* refuses at MaxSeq (BROKEN wrapseq: it wraps).
+NextNum(s) == IF s = MaxSeq THEN 0 ELSE s + 1
 
 -----------------------------------------------------------------------------
 (* Files and directory *)
@@ -221,15 +227,23 @@ LogI == dnow["log"]
 -----------------------------------------------------------------------------
 (* Running: append, sync, acknowledge *)
 
-\* AppendRec: a record of n units at the end of the log, not yet durable.
+\* AppendRec: a record of n units at the end of the log, not yet durable. Only below the highest number (BROKEN
+\* wrapseq: at it too, numbered 0 as the u64 wraps).
 AppendRec(n) ==
     /\ pc = "up" /\ n \in RecLens /\ writes < MaxWrites
-    /\ data' = [data EXCEPT ![LogI] = @ \o RecUnits(seq + 1, n, writes + 1)]
-    /\ seq' = seq + 1
+    /\ seq < MaxSeq \/ Bug = "wrapseq"
+    /\ data' = [data EXCEPT ![LogI] = @ \o RecUnits(NextNum(seq), n, writes + 1)]
+    /\ seq' = NextNum(seq)
     /\ writes' = writes + 1
     /\ hist' = Append(hist, writes + 1)
     /\ UNCHANGED <<dur, dnow, ddur, dpend, pc, dseq, whist, acked, crashes, compacts, torn, wrong, broken, found,
                    lost, damage>>
+
+\* Journal::append and Journal::compact at the highest number: refused before anything changes, and the journal goes
+\* on (a step that changes nothing).
+RefuseAtMax ==
+    /\ pc = "up" /\ seq = MaxSeq
+    /\ UNCHANGED vars
 
 \* sync(name): the file's units are durable (those a failed sync lost, damaged). The log while running (only when
 \* something is new) and at every open, cut or not (BROKEN noopensync: only after a cut); the snapshot under its
@@ -306,8 +320,12 @@ Ack(a) ==
 (* Compaction: snapshot.tmp written, synced, renamed to snapshot, directory synced; then log.new created and renamed
    over log, directory synced. It starts only with the log synced (BROKEN compactnosync: without). *)
 
+\* At the highest number the journal takes no more records, so compaction is refused there before anything is written
+\* (RefuseAtMax; BROKEN compactatmax: it is written). A journal at the highest number still opens, readable: Recover
+\* refuses no number.
 CreateSnapTmp ==
     /\ pc = "up" /\ compacts < MaxCompacts /\ writes < MaxWrites
+    /\ seq < MaxSeq \/ Bug = "compactatmax"
     /\ dseq = seq \/ Bug = "compactnosync"
     /\ dnow["snapshot.tmp"] = 0
     /\ LET i == NewIno IN
@@ -490,6 +508,7 @@ Idle == pc \in {"up", "dead"} /\ UNCHANGED vars
 -----------------------------------------------------------------------------
 Next ==
     \/ \E n \in RecLens : AppendRec(n)
+    \/ RefuseAtMax
     \/ \E n \in Names : SyncFile(n)
     \/ \E a \in 1..MaxWrites : Ack(a)
     \/ CreateSnapTmp
@@ -544,5 +563,16 @@ CoveredDisk ==
         ch == Chain(lf, 1, 0, <<>>)
     IN dnow["snapshot"] # 0 /\ SnapWhole(sf) /\ CoveredLog(lf, ch.recs, ch.cut, sf[1][2])
 RefusesOnlyWithCause == pc = "dead" => ~CoveredDisk
+
+\* Record numbers never wrap: the code's number is within 0 .. MaxSeq, every record in any file is numbered 1 ..
+\* MaxSeq, and no snapshot the code writes stands for MaxSeq (compaction is refused there).
+NoWrap ==
+    /\ seq \in 0..MaxSeq
+    /\ \A i \in Inos : \A j \in 1..Len(data[i]) :
+           /\ data[i][j][1] = 1 => data[i][j][2] \in 1..MaxSeq
+           /\ data[i][j][1] = 2 => data[i][j][2] \in 0..(MaxSeq - 1)
+
+\* While the journal runs, its last record number never goes down (a wrap would take it to 0).
+SeqNeverDecreases == [][pc = "up" /\ pc' = "up" => seq' >= seq]_vars
 
 =============================================================================

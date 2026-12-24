@@ -224,6 +224,8 @@ public:
     std::uint64_t applied(const std::string& client) const override;
     std::vector<std::pair<std::string, std::uint64_t>> appliedFrom(const std::string& prefix) const override;
     bool failed() const override { return false; }
+    // Test-only: a client's counter set directly, so a test reaches the highest number without 2^64 - 1 actions.
+    void testSetApplied(const std::string& client, std::uint64_t num) { applied_[client] = num; }
 
 private:
     std::map<SessionId, StoredSession> sessions_;
