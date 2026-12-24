@@ -125,6 +125,8 @@ int main() {
     mig::ImportOptions io;
     io.from = v1;
     io.to = to;
+    io.home_dir = io.from + "-home";  // a release needs an import given one
+    fs::create_directories(io.home_dir);
     mig::ImportReport rep;
     const auto imported = mig::run_import(io, rep);
     check(imported.ok(), "the import succeeds: " + imported.message);
