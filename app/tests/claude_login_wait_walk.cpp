@@ -92,16 +92,17 @@ struct World {
         mgr->set_driver_log([](std::string_view) {});
         // As the engine wires them (claude_renewals_engine.cpp), with the stored token a flag.
         mgr->set_claude_token_source([this](const SessionConfig&, int&) {
-            return token_ended ? Status::refused(std::string(DriverSessionManager::kLoginRenewing)) : Status::ok();
+            return token_ended ? Status::refused("a start went on an ended token") : Status::ok();
         });
-        mgr->set_login_renewer({[this](const SessionConfig& cfg, const DriverSessionManager::LoginRenewer::Turn& t) {
-                                    return book.may_open(cfg.account, t.starting, t.refused, t.person,
-                                                         [this] {
-                                                             ++looks;
-                                                             return token_ended;
-                                                         });
-                                },
-                                [this](const std::string& account) { return book.refused(account, now); }});
+        mgr->set_login_gate([this](const SessionConfig& cfg, std::string&) {
+            const bool may = book.may_start(cfg.account, mgr->owes_go_on(cfg.session_id), [this] {
+                ++looks;
+                return token_ended;
+            });
+            return may ? DriverSessionManager::StartAnswer::Ready : DriverSessionManager::StartAnswer::Waits;
+        });
+        mgr->set_login_changing([this](const std::string& account) { return book.waits(account); });
+        mgr->set_login_refused([this](const std::string& account) { return book.refused(account, now); });
         for (const char* id : kIds) {
             SessionConfig cfg;
             cfg.session_id = id;
@@ -116,12 +117,10 @@ struct World {
     }
     const SessionSnapshot& snap(const std::string& id) const { return *mgr->session(id); }
     std::int64_t pid(const std::string& id) const { return mgr->driver_pid(id); }
-    // A driver whose start waits for the login has it at the poll after the answer (start_after_old_driver).
-    void start_owed() {
+    // The drivers of restarts whose starts waited speak too.
+    void started() {
         for (const char* id : kIds) {
-            if (!snap(id).stopped_by_person || snap(id).driver_alive) continue;
-            (void)mgr->poll_session(id, 0, now);
-            speaks(id);
+            if (snap(id).stopped_by_person) speaks(id);
         }
     }
     // A restart's fresh driver is seen alive (else it is ended after 45 s: AppRestart.tla's).
@@ -145,7 +144,7 @@ std::string shown(const World& w, const std::string& id) {
     std::string q;
     for (const auto& p : s.queue) q += (q.empty() ? "" : ", ") + std::string(p.is_peer ? "\"m\"" : "\"p\"");
     return std::string("[open |-> \"") + open + "\", q |-> <<" + q + ">>, alive |-> " + walk::boolean(s.driver_alive) + ", stopped |-> " +
-           walk::boolean(s.stopped_by_person || s.await_person) + "]";
+           walk::boolean(s.stopped_by_person || s.await_person) + ", waits |-> " + walk::boolean(w.mgr->start_waits(id)) + "]";
 }
 
 }  // namespace
@@ -206,7 +205,6 @@ int main(int argc, char** argv) {
                     break;
                 }
                 case 6: {
-                    if (snap.stopped_by_person && !snap.driver_alive) break;  // its start is the release's step
                     // The timed check: only a session with a go-on owed and nothing waiting shows a step.
                     const std::string before = shown(*w, s) + walk::boolean(w->book.waits(kAccount));
                     w->now += 6000;
@@ -255,14 +253,14 @@ int main(int argc, char** argv) {
                         case ClaudeRenewals::Then::nothing: throw std::runtime_error("a run's end told nothing");
                         case ClaudeRenewals::Then::sign_in: lost(); break;
                         case ClaudeRenewals::Then::go_on:
-                            w->mgr->login_free(kAccount, w->now);
-                            w->start_owed();
+                            (void)w->mgr->login_answered(kAccount, w->now);
+                            w->started();
                             emit("free", words);
                             break;
                         case ClaudeRenewals::Then::release: {
                             const bool renewed = outcome == RenewalOutcome::renewed;
                             (void)w->mgr->login_renewed(kAccount, renewed, w->now);
-                            w->start_owed();
+                            w->started();
                             emit(renewed ? "renewed" : "live");
                             break;
                         }

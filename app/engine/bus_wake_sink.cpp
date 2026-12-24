@@ -68,7 +68,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             out.retry_at_ms = bus::kRetryOnNewMail;
             return out;
         }
-        if (drivers::DriverSessionManager::boots_before_prompt(snap->config.harness)) {
+        if (drivers_.starts_before_prompt(sid)) {
             // It opens its session first: started now, and the message given once it takes a prompt.
             const auto started = drivers_.start_for_message(sid);
             out.kind = started.is_ok() ? bus::WakeDeliveryOutcome::Kind::BusyRetryLater

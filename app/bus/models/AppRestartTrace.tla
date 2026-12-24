@@ -11,8 +11,7 @@
 (* A record the model cannot reach that way is rejected, and TLC prints which *)
 (* fields differ. The model's state the code does not show (a restart's       *)
 (* pending and seen marks, the hold for the person, a closing session, v2's   *)
-(* restart_pending, a login awaited, a start owed) follows from the steps, as *)
-(* the code's must.                                                           *)
+(* restart_pending) follows from the steps, as the code's must.               *)
 (*                                                                            *)
 (* The rules along the trace (AppRestartObserved.cfg, and the survey cfg that *)
 (* prints every record that breaks one): AppRestart's invariants, of the      *)
@@ -26,14 +25,16 @@ traceVars == <<tab, busStop, busAwait, curStop, out, last, ghost, cursor, bad>>
 
 \* The harness of each AI is the walk's choice, written in the trace.
 TraceCodexAIs == {CodexAI}
+\* And the AIs whose starts wait for their definition and login.
+TraceNeeds == NeedsAIs
 
 \* What the code shows of a tab: a stopped turn's stop line is seen by the driver's host only once written.
 ObsTab(x) ==
-    [proc |-> x.proc, boot |-> x.boot, turn |-> x.turn, intr |-> IF x.intr = "sent" THEN "sent" ELSE "no",
+    [proc |-> x.proc, need |-> x.need, boot |-> x.boot, turn |-> x.turn, intr |-> IF x.intr = "sent" THEN "sent" ELSE "no",
      q |-> x.q, stopped |-> x.stopped, down |-> x.down, wr |-> x.wr, stale |-> x.stale, said |-> x.said,
      bh |-> x.bh, bq |-> x.bq, w |-> x.w, fs |-> x.fs, sh |-> x.sh]
 RecTab(x) ==
-    [proc |-> x.proc, boot |-> x.boot, turn |-> x.turn, intr |-> x.intr, q |-> x.q, stopped |-> x.stopped,
+    [proc |-> x.proc, need |-> x.need, boot |-> x.boot, turn |-> x.turn, intr |-> x.intr, q |-> x.q, stopped |-> x.stopped,
      down |-> x.down, wr |-> x.wr, stale |-> x.stale, said |-> x.said, bh |-> x.bh, bq |-> x.bq, w |-> x.w,
      fs |-> x.fs, sh |-> x.sh]
 RecOut(r) == [spawned |-> r.spawned, gave |-> r.gave, again |-> r.again, pre |-> r.pre, took |-> r.took,
@@ -80,7 +81,7 @@ TraceNext ==
 TraceSpec == TraceInit /\ [][TraceNext]_traceVars
 
 \* The fields of the model's state and of the record that differ, in a fixed order, as text.
-TabFields == <<"proc", "boot", "turn", "intr", "q", "stopped", "down", "wr", "stale", "said", "bh", "bq", "w", "fs", "sh">>
+TabFields == <<"proc", "need", "boot", "turn", "intr", "q", "stopped", "down", "wr", "stale", "said", "bh", "bq", "w", "fs", "sh">>
 AiList == <<"a", "b">>
 OutFields == <<"spawned", "gave", "again", "pre", "took", "wrote", "answer">>
 
@@ -127,7 +128,6 @@ Matches ==
 ObsRestartAnswerTrue == RestartAnswerTrue
 ObsRestartPendingIsReal == RestartPendingIsReal
 ObsReadyIsSeenAlive == ReadyIsSeenAlive
-ObsNoStartUnrenewed == NoStartUnrenewed
 ObsNoOldDriver == NoOldDriver /\ \A t \in Tabs : Trace[cursor].s[t].strays = 0
 ObsBlankSlateHolds == BlankSlateHolds
 ObsOnlyThatAi == OnlyThatAi
@@ -137,6 +137,9 @@ ObsHeldMailOnce == HeldMailOnce
 ObsMailNeverLost == MailNeverLost
 ObsStopStays == StopStays
 ObsNothingStartsStopped == NothingStartsStopped
+ObsWaitIsReal == WaitIsReal
+ObsOnlyThroughGate == OnlyThroughGate
+ObsPromptKept == PromptKept
 
 RECURSIVE FalseNames(_)
 FalseNames(ps) == IF ps = <<>> THEN <<>> ELSE (IF Head(ps)[2] THEN <<>> ELSE <<Head(ps)[1]>>) \o FalseNames(Tail(ps))
@@ -146,11 +149,12 @@ FalseNames(ps) == IF ps = <<>> THEN <<>> ELSE (IF Head(ps)[2] THEN <<>> ELSE <<H
 ObsBroken ==
     LET all == << <<"RestartAnswerTrue", ObsRestartAnswerTrue>>, <<"RestartPendingIsReal", ObsRestartPendingIsReal>>,
                   <<"ReadyIsSeenAlive", ObsReadyIsSeenAlive>>, <<"NoOldDriver", ObsNoOldDriver>>,
-                  <<"NoStartUnrenewed", ObsNoStartUnrenewed>>,
                   <<"BlankSlateHolds", ObsBlankSlateHolds>>, <<"OnlyThatAi", ObsOnlyThatAi>>,
                   <<"HeldMailAfterPerson", ObsHeldMailAfterPerson>>, <<"HoldOnlyWhileOwed", ObsHoldOnlyWhileOwed>>,
                   <<"HeldMailOnce", ObsHeldMailOnce>>, <<"MailNeverLost", ObsMailNeverLost>>,
-                  <<"StopStays", ObsStopStays>>, <<"NothingStartsStopped", ObsNothingStartsStopped>> >>
+                  <<"StopStays", ObsStopStays>>, <<"NothingStartsStopped", ObsNothingStartsStopped>>,
+                  <<"WaitIsReal", ObsWaitIsReal>>, <<"OnlyThroughGate", ObsOnlyThroughGate>>,
+                  <<"PromptKept", ObsPromptKept>> >>
     IN FalseNames(all)
 ObsSurvey ==
     ObsBroken = <<>> \/ PrintT(<<"BROKEN at record", cursor, Trace[cursor].op, Trace[cursor].tab, ObsBroken>>)

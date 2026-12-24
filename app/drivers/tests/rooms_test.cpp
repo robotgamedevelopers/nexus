@@ -658,6 +658,72 @@ void test_owed_instructions_outlive_the_driver() {
     std::printf("  PASS test_owed_instructions_outlive_the_driver\n");
 }
 
+// The engine's part: the start each wanting session waits on gets this definition.
+void land_definition(DriverSessionManager& mgr, const char* word, std::uint64_t now) {
+    CommittedInstructionsResult def;
+    def.prompt_text = word;
+    def.commit_sha = std::string(40, 'a');
+    for (const auto& id : mgr.take_wanted_definitions()) CHECK(mgr.definition_landed(id, Status::ok(), def, now).is_ok());
+}
+
+// A driver handed over by a swap between its start and its first prompt has its instructions in the process that is
+// gone: it is started again, on its own definition, before that prompt goes. /clear keeps what the start was given.
+void test_a_handover_before_the_first_prompt_keeps_the_definition() {
+    Dir d("handed-over");
+    const fs::path home = d.path / "account";
+    const fs::path project = d.path / "work";
+    fs::create_directories(project);
+    Rig rig(d.path);
+    std::vector<std::string> prompts;
+    rig.host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue doc;
+        if (!parse_json(line, doc).is_ok()) return {};
+        const std::string method = doc.get_str("method").value_or("");
+        if (method == "session/prompt") prompts.emplace_back(line);
+        if (method != "session/new" && method != "session/load") return {};
+        return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(doc.get_u64("id").value_or(0)) +
+                ",\"result\":{\"sessionId\":\"grok-conversation-1\"}}"};
+    });
+    const auto needed = [](const std::string&) { return true; };
+    rig.mgr->set_definition_required(needed);
+    CHECK(rig.start(Harness::Grok, home, project, true).is_ok());
+    CHECK(rig.host.spawned_specs().empty());
+    land_definition(*rig.mgr, "FIRST-WORD", 1000);
+    std::uint64_t now = 1000;
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(rig.host.spawned_specs().size() == 1 && prompts.empty());
+
+    std::map<std::string, HandoverProcessState> live;
+    CHECK(rig.mgr->detach_session_for_handover("s1", live["s1"]).is_ok());
+    rig.mgr.reset();
+    CHECK(DriverSessionManager::open_for_swap(*rig.store, rig.host, "srv-rooms", d.path.string(), live, rig.mgr, {}, now,
+                                              [](const std::string&) { return false; }).is_ok());
+    rig.mgr->set_wall_wrapper(pass_through_wall);
+    rig.mgr->set_definition_required(needed);
+    CHECK(rig.mgr->session("s1")->driver_alive);
+    // Another AI's message is what starts it again: taken into the queue, so the bus never gives it twice.
+    std::uint64_t turn = 9;
+    CHECK(rig.mgr->submit_bus_prompt("s1", "one", BusGive{1, 1}, &turn, true).is_ok());
+    CHECK(turn == 0 && rig.mgr->session("s1")->queue.size() == 1);
+    CHECK(rig.mgr->submit_prompt("s1", "two").is_ok());
+    CHECK(prompts.empty());
+    land_definition(*rig.mgr, "SECOND-WORD", now);
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(rig.host.spawned_specs().size() == 2);
+    CHECK(prompts.size() == 1);
+    CHECK(prompts.front().find("SECOND-WORD") != std::string::npos && prompts.front().find("one") != std::string::npos);
+    CHECK(rig.mgr->session("s1")->queue.size() == 1);
+
+    // /clear, with the definition no longer asked at each start: the new conversation is still given it.
+    CHECK(rig.mgr->clear_session_context("s1").is_ok());
+    CHECK(rig.mgr->session("s1")->instructions_commit_sha == std::string(40, 'a'));
+    rig.mgr->set_definition_required(nullptr);
+    CHECK(rig.mgr->submit_prompt("s1", "after clear").is_ok());
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(prompts.size() == 2 && prompts.back().find("SECOND-WORD") != std::string::npos);
+    std::printf("  PASS test_a_handover_before_the_first_prompt_keeps_the_definition\n");
+}
+
 // v1 memory.py open_memory_dir: a memory directory ais.json names that is not there refuses the start.
 void test_a_missing_memory_directory_refuses_the_start() {
     Dir d("no-memory");
@@ -712,6 +778,7 @@ int main() {
     test_links_are_refused_not_followed();
     test_group_writable_room_directory_is_refused();
     test_owed_instructions_outlive_the_driver();
+    test_a_handover_before_the_first_prompt_keeps_the_definition();
     test_a_missing_memory_directory_refuses_the_start();
     std::printf("app_drivers_rooms: %d checks passed\n", g_checks);
     return 0;

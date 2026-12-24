@@ -267,6 +267,13 @@ if(APP_DRIVERS_TESTS)
         set_tests_properties(app_drivers_rooms PROPERTIES LABELS unit TIMEOUT 60)
     endif()
 
+    # What the person wrote is kept when no driver would start, whatever refused it.
+    add_executable(app_drivers_refused_start_test refused_start_test.cpp)
+    target_link_libraries(app_drivers_refused_start_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_refused_start_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_refused_start COMMAND app_drivers_refused_start_test)
+    set_tests_properties(app_drivers_refused_start PROPERTIES LABELS unit TIMEOUT 60)
+
     # Row 3.8 (after-commit): a failed preempt yield, a refused account release, and the exactness of a failed turn's
     # undo. MemFs and scripted hosts only.
     add_executable(app_drivers_after_commit_test after_commit_test.cpp)

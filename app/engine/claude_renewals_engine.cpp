@@ -85,28 +85,34 @@ void UnifiedServerEngine::open_claude_renewals() {
         },
         {now, [this](const std::string& account) { claude_desk_->book.ended_token(account); },
          [this](const std::string& account) { claude_desk_->book.has_sign_in(account); }}));
-    drivers_->set_login_renewer(
-        {[this, now](const drivers::SessionConfig& cfg, const drivers::DriverSessionManager::LoginRenewer::Turn& turn) {
-             if (roster_account_emails_.count(cfg.account) == 0) return true;
-             return claude_desk_->book.may_open(cfg.account, turn.starting, turn.refused, turn.person, [&] {
-                 // A token with life left, or a start that says what is wrong with the login.
-                 return verified_start(*vault_, cfg.account, claude_account_roster(cfg.account), now()).is ==
-                        VerifiedStart::Is::renewing;
-             });
-         },
-         [this, now](const std::string& account) {
-             // A login that is not stored, or is lost, needs the person at once.
-             if (roster_account_emails_.count(account) == 0) return false;
-             const VerifiedStart stored = verified_start(*vault_, account, claude_account_roster(account), now());
-             if (stored.is != VerifiedStart::Is::token && stored.is != VerifiedStart::Is::renewing &&
-                 stored.is != VerifiedStart::Is::failed) {  // failed: the vault could not be read just then
-                 return false;
-             }
-             const bool answered = claude_desk_->book.refused(account, static_cast<std::uint64_t>(now()));
-             log(account, answered ? "a driver's token was refused; it is renewed before any sign-in is asked"
-                                   : "refused again after two renewals: the person signs in");
-             return answered;
-         }});
+    using StartAnswer = drivers::DriverSessionManager::StartAnswer;
+    drivers_->set_login_gate([this, now](const drivers::SessionConfig& cfg, std::string&) {
+        if (cfg.harness != drivers::Harness::Claude || roster_account_emails_.count(cfg.account) == 0) {
+            return StartAnswer::Ready;
+        }
+        // A token with life left, or a start that says what is wrong with the login (claude_token.cpp).
+        const bool may = claude_desk_->book.may_start(cfg.account, drivers_->owes_go_on(cfg.session_id), [&] {
+            return verified_start(*vault_, cfg.account, claude_account_roster(cfg.account), now()).is ==
+                   VerifiedStart::Is::renewing;
+        });
+        return may ? StartAnswer::Ready : StartAnswer::Waits;
+    });
+    drivers_->set_login_changing([this](const std::string& account) {
+        return roster_account_emails_.count(account) != 0 && claude_desk_->book.waits(account);
+    });
+    drivers_->set_login_refused([this, now](const std::string& account) {
+        // A login that is not stored, or is lost, needs the person at once.
+        if (roster_account_emails_.count(account) == 0) return false;
+        const VerifiedStart stored = verified_start(*vault_, account, claude_account_roster(account), now());
+        if (stored.is != VerifiedStart::Is::token && stored.is != VerifiedStart::Is::renewing &&
+            stored.is != VerifiedStart::Is::failed) {  // failed: the vault could not be read just then
+            return false;
+        }
+        const bool answered = claude_desk_->book.refused(account, static_cast<std::uint64_t>(now()));
+        log(account, answered ? "a driver's token was refused; it is renewed before any sign-in is asked"
+                              : "refused again after two renewals: the person signs in");
+        return answered;
+    });
 }
 
 void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
@@ -173,7 +179,7 @@ void UnifiedServerEngine::finish_claude_renewal(const std::string& account, Rene
     }
     switch (end.then) {
         case ClaudeRenewals::Then::nothing: break;
-        case ClaudeRenewals::Then::go_on: drivers_->login_free(account, now_ms); break;
+        case ClaudeRenewals::Then::go_on: (void)drivers_->login_answered(account, now_ms); break;
         case ClaudeRenewals::Then::release:
             (void)drivers_->login_renewed(account, result.outcome == RenewalOutcome::renewed, now_ms);
             break;

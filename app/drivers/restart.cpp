@@ -127,12 +127,6 @@ Status DriverSessionManager::start_fresh_driver(Runtime& rt, const std::string& 
     return ss;
 }
 
-// What a driver's start waits for once the old driver is gone, one after the other: its login, when the server is renewing it
-// or its provider cannot be reached (sign_in.cpp). The one place for such a wait: another goes beside it here.
-bool DriverSessionManager::start_waits(const Runtime& rt) const {
-    return waits_for_login(rt, /*person=*/rt.restart.has_value());
-}
-
 bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
     if (rt.start_owed && rt.proc) rt.start_owed = false;  // started
     if ((rt.start_owed || rt.restart) && !session_is_live(session_id)) {
@@ -146,10 +140,7 @@ bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string
         // KILLed at the end of its grace; one the kernel will not let go fails the start, never a second one beside it.
         if (now_ms < *rt.start_owed_since_ms + kCodexBootStepTimeoutMs) return true;
         why = "the old driver did not end";
-    } else if (start_waits(rt)) {
-        return true;  // what the start needs is on its way: however long, it is no failed start
     } else if (Status ss = start_fresh_driver(rt, session_id, now_ms); !ss.is_ok()) {
-        if (ss.message() == kLoginRenewing) return true;
         why = ss.message();
     }
     rt.start_owed = false;
@@ -190,6 +181,7 @@ void DriverSessionManager::fail_pending_restart(const std::string& ai_name, cons
             rt.restart.reset();  // a tab closed meanwhile has no part in it
             continue;
         }
+        end_start_wait(rt);  // a tab still waiting to start is stopped with the rest
         if (rt.restart && !rt.restart->ready_line.empty()) {
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::Notice, 0,
@@ -336,8 +328,8 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
             continue;
         }
         poll_reaps(now);
-        if (old_driver_ending(sid) || waits_for_login(rt, true)) {
-            rt.start_owed = true;  // started by the poll that finds nothing in its way (start_after_old_driver)
+        if (old_driver_ending(sid)) {
+            rt.start_owed = true;  // started by the poll that sees it gone (start_after_old_driver)
             rt.start_owed_since_ms.reset();
         } else if (Status ss = start_fresh_driver(rt, sid, now); !ss.is_ok()) {
             say_failed(sid, ss.message());

@@ -245,7 +245,7 @@ drivers::DriverSessionManager::ClaudeTokenSource make_claude_token_source(vault:
                 }
                 case VerifiedStart::Is::renewing:
                     if (verified.ended) verified.ended(cfg.account);
-                    return drivers::Status::refused(std::string(drivers::DriverSessionManager::kLoginRenewing));
+                    return drivers::Status::refused("the login of the account " + cfg.account + " is being renewed");
                 case VerifiedStart::Is::none: return sign_in_needed(cfg, " is not logged in");
                 case VerifiedStart::Is::lost:
                     return sign_in_needed(cfg, start.signed_in.phase == RenewalPhase::revoked
