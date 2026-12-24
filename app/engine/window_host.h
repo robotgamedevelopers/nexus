@@ -27,6 +27,7 @@
 #include "core/interface/interface.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -75,6 +76,8 @@ public:
     // How often the game has been called, for the tests of cost.
     std::uint64_t frame_calls() const noexcept { return frame_calls_; }
     std::uint64_t event_calls() const noexcept { return event_calls_; }
+    // The lines written to stderr of what failed: one a failure, however often the window is drawn while it lasts.
+    std::uint64_t lines_said() const noexcept { return lines_said_; }
 
 private:
     struct Good {
@@ -111,10 +114,12 @@ private:
     bool painted_ = false;      // the last frame drawn is the window's, not the hand-drawn picture alone
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
-    std::string said_;          // what say() last said, empty once it is over
+    std::map<std::string, std::string> said_;   // what say() last said of each kind of failure, until that one is over
+    bool drop_text_ = false;    // the next input, if it is text, was typed by a key that types nothing
     std::vector<std::uint8_t> frame_;
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;
+    std::uint64_t lines_said_ = 0;
 };
 
 }  // namespace nexus::app::engine

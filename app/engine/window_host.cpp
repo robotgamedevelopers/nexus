@@ -31,6 +31,10 @@ bool read_frame(const std::string& json, std::string& theme_json, std::string& v
     return true;
 }
 
+// What say() names a failure by: two that last together are each said once.
+constexpr const char* kLayerNotDrawn = "the settings layer is not drawn, the last good one is";
+constexpr const char* kLastGoodShown = "the last good window is shown";
+
 bool is_escape(const core::interface::Input& input) { return key_name(input) == "Escape"; }
 
 // Whether something still drawn by hand covers the whole window: the lock screen, the secret dialog, the archive
@@ -71,10 +75,11 @@ bool WindowHost::draw_with(const Context& c, const std::string& layer, Good& out
 }
 
 void WindowHost::say(const char* what, const std::string& why) {
-    std::string line = std::string(what) + ": " + why;
-    if (line == said_) return;
-    std::fprintf(stderr, "nexus window: %s\n", line.c_str());
-    said_ = std::move(line);
+    std::string& said = said_[what];
+    if (said == why) return;
+    std::fprintf(stderr, "nexus window: %s: %s\n", what, why.c_str());
+    ++lines_said_;
+    said = why;
 }
 
 bool WindowHost::refresh(const Context& c, std::string& error) {
@@ -112,16 +117,18 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         std::string again;
         if (last != layer_ && draw_with(c, last, made, again)) {
             ok = true;
-            say("the settings layer is not drawn, the last good one is", failure);
+            say(kLayerNotDrawn, failure);
         }
+    } else {
+        said_.erase(kLayerNotDrawn);
     }
-    if (ok && c.script_error.empty() && event_error_.empty() && failure.empty()) said_.clear();
     const bool covered = hand_drawn_covers(c.shell);
     if (ok) {
         failure = !c.script_error.empty() ? c.script_error : event_error_;
         // The tree of a covered window is never the one a failing script falls back to, nor has it room for the line.
         if (!covered) good_ = std::move(made);
         if (covered || failure.empty()) {
+            if (failure.empty()) said_.erase(kLastGoodShown);
             drawable_ = true;
             failure_.clear();
             return true;
@@ -136,7 +143,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         error = failure_;
         return false;
     }
-    say("the last good window is shown", failure);
+    say(kLastGoodShown, failure);
     std::string shown, why;
     if (!call(c, "with_error", "[" + good_.view + "," + jl::json_escape(failure) + "," + good_.layer + "]", shown) ||
         !painter_->show(good_.theme, shown, why)) {
@@ -211,6 +218,10 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
     if (input.kind == InputKind::resize) return false;
+    // The text of a key that pressed a button goes nowhere, whatever that press opened, closed or gave the keyboard to.
+    // A pointer that moves meanwhile changes nothing of that.
+    if (input.kind != InputKind::pointer_move && input.kind != InputKind::pointer_leave &&
+        std::exchange(drop_text_, false) && input.kind == InputKind::text) return true;
     if (input.kind == InputKind::focus) {
         // The window lost the focus: a press it held is cancelled (a drag goes back) and its hover leaves. The
         // hand-drawn window hears of it too.
@@ -248,6 +259,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     }
     if (!taken && (input.kind == InputKind::key_down || input.kind == InputKind::text)) {
         taken = painter_->focused_input(input, c.time_s, events);
+        drop_text_ = taken && input.kind == InputKind::key_down && painter_->keeps_text();
     }
     if (!taken) {
         dispatch(c, events);

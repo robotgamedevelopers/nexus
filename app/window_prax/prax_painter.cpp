@@ -86,9 +86,12 @@ public:
 
     bool focused_input(const core::interface::Input& e, double time_s, Events& events) override {
         if (!window_->keyboard(e)) return false;
+        keeps_text_ = window_->keeps_text(e);   // asked before the key is carried out, which may take its element away
         window_->push(e);
         return settle(time_s, events);
     }
+
+    bool keeps_text() const override { return keeps_text_; }
 
     bool holds_press() const override { return press_.held(); }
 
@@ -158,6 +161,7 @@ private:
     std::unique_ptr<PraxWindow> window_ = std::make_unique<PraxWindow>(1.0f);
     Pixels pixels_;
     engine::PressOwner press_;
+    bool keeps_text_ = false;
 };
 
 }  // namespace

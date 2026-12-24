@@ -68,6 +68,7 @@ public:
         ++focused;
         return has_keyboard;
     }
+    bool keeps_text() const override { return keeps; }
     bool holds_press() const override { return holds; }
     void cancel(double, bool, bool) override {
         ++cancels;
@@ -85,7 +86,7 @@ public:
 
     std::string shown;
     Events says;
-    bool takes = false, has_keyboard = false, holds = false, fails = false, writes = false;
+    bool takes = false, has_keyboard = false, keeps = false, holds = false, fails = false, writes = false;
     const engine::WindowFacts* facts = nullptr;
     engine::WindowEdits* edits = nullptr;
     std::uint64_t seen_in_cancel = 0;
@@ -261,6 +262,34 @@ void failures_keep_the_window() {
     }
 }
 
+// Two failures that last together, the settings layer's and the script's, are each said once however often the window
+// changes meanwhile, and again when one comes back.
+void failures_said_once() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    rig.tab(2, "bo");
+    (void)rig.shell.select_tab(1, 0.0);
+    check(rig.paint() && rig.host.lines_said() == 0, "a good window says nothing");
+    rig.layer = R"({"unresolved":true})";
+    rig.write("def broken(:");
+    rig.compile();
+    for (int i = 0; i < 6; ++i) {
+        (void)rig.shell.select_tab(i % 2 == 0 ? 2 : 1, 0.0);
+        check(rig.paint(), "the last good window through both");
+    }
+    check(rig.host.lines_said() == 2, "one line each: " + std::to_string(rig.host.lines_said()));
+    rig.layer = "{}";
+    check(rig.paint() && rig.host.lines_said() == 2, "the layer is mended, and the script's failure is not said again");
+    rig.layer = R"({"unresolved":true})";
+    check(rig.paint() && rig.host.lines_said() == 3, "a layer that fails anew is said again");
+    rig.layer = "{}";
+    rig.write(kGame);
+    rig.compile();
+    check(rig.paint() && rig.host.lines_said() == 3, "all mended");
+}
+
 void events_and_actions() {
     Rig rig;
     rig.write(kGame);
@@ -299,6 +328,28 @@ void events_and_actions() {
     rig.painter->takes = true;
     const auto before = rig.host.event_calls();
     check(rig.key('t', kCommand) && rig.host.event_calls() == before, "a key an element takes is not the game's");
+
+    // The text of a key that pressed a button is dropped, though the button and its keyboard are gone by then; one
+    // text, that key's: the next goes where the keyboard is.
+    const auto type = [&rig] {
+        ci::Input e;
+        e.kind = ci::InputKind::text;
+        e.text = " ";
+        return rig.host.input(rig.context(), e);
+    };
+    rig.painter->takes = false;
+    rig.painter->keeps = true;
+    check(rig.key(' '), "Space on a button");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    const int offered = rig.painter->inputs;
+    check(type() && rig.painter->inputs == offered, "its text is dropped, and no element sees it");
+    check(!type(), "text after that is the composer's");
+    rig.painter->has_keyboard = rig.painter->keeps = true;
+    check(rig.key(' '), "Space on a button again");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    check(!rig.key('q') && !type(), "another key's text is never dropped for it");
+    rig.painter->has_keyboard = true;
+    check(rig.key('q') && type(), "a text field's key and text both reach it");
 
     // Escape cancels a press the window holds, and no other: a drag of the page's is the page's.
     rig.painter->takes = false;
@@ -447,6 +498,7 @@ int main() {
     still_window();
     failures_keep_the_window();
     bad_settings();
+    failures_said_once();
     events_and_actions();
     locked();
     actions();

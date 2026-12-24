@@ -67,6 +67,10 @@ public:
     // and that says it is for it (Element::keyboard); false when there is none, and it is the hand-drawn window's.
     virtual bool focused_input(const core::interface::Input& input, double time_s, Events& events) = 0;
 
+    // Whether the key focused_input took last types nothing: the text that follows it is dropped, whatever has the
+    // keyboard by then (Space on a button whose press puts the keyboard back in the prompt).
+    virtual bool keeps_text() const { return false; }
+
     // Whether the window holds a press (not one that began on the hand-drawn page).
     virtual bool holds_press() const = 0;
 
