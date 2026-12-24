@@ -699,14 +699,14 @@ NOT_YET = {
         "ui_style.cursor_working_chroma", "ui_style.cursor_working_hue", "ui_style.cursor_working_lightness",
     ],
     "the account menu, the pickers and their cards (W6, W7)": [
-        "account_auto_label", "account_menu.dialog_text_em", "account_picker_keys", "account_picker_shortcuts",
+        "account_menu.dialog_text_em", "account_picker_keys", "account_picker_shortcuts",
         "account_shortcuts", "account_switch_keys", "limit_choice_keys", "message_card.email_ink",
         "message_card.row_gap", "message_card.row_height", "message_card.selected_fill",
         "message_card.selected_ink", "message_card.selected_opacity", "message_card.selected_radius",
         "message_card.side_extension", "message_card.unselected_weight", "message_card.vertical_extension",
         "message_card.visible_rows", "modals.logout", "modals.server", "modals.vault", "sign_in_on_select",
         "ui_flags.archive_clean_session_without_asking", "ui_flags.selector_wrap",
-        "ui_style.account_anchor_extra_height", "ui_style.account_chevron_scale",
+       
         "ui_style.account_row_extra_height", "ui_style.dialog_inset", "ui_style.selector_padding_lines",
         "ui_text.account_switch_pending", "ui_text.account_title", "ui_text.cancel", "ui_text.change_server",
         "ui_text.connect_choose_account", "ui_text.connect_sign_out", "ui_text.effort_item",
@@ -734,12 +734,12 @@ NOT_YET = {
     ],
     "the transcript's goal, flash and offline state (W1b)": [
         "output_selection_keys", "ui_colors.connecting_ink", "ui_style.connecting_text_size",
-        "ui_text.close_needs_ai", "ui_text.connecting_label", "ui_text.disconnected_label", "ui_text.help_failed",
+        "ui_text.close_needs_ai", "ui_text.connecting_label", "ui_text.help_failed",
         "ui_text.help_missing", "ui_text.image_copy_failed", "ui_text.session_new_prompt",
         "ui_text.stop_needs_ai",
     ],
     "dashboards (W9)": [
-        "ui_flags.dashboard_background_updates", "ui_style.dashboard_retry_seconds", "ui_text.dashboard_failed",
+       
         "ui_text.dashboard_unavailable",
     ],
     "terminals and registered tabs (W10)": [
@@ -750,9 +750,6 @@ NOT_YET = {
         "ui_flags.performance_recording", "ui_style.default_zoom_desktop", "ui_style.highlight_hdr_flash",
         "ui_style.highlight_hdr_floor", "ui_style.highlight_hdr_pulse", "ui_style.sessions_kept_per_tab",
         "ui_style.window_height", "ui_style.window_width", "ui_style.zoom_max",
-    ],
-    "the header's two lines (W8)": [
-        "ui_style.strip_border_height", "ui_style.tab_divider_height",
     ],
     "phones and tablets, which v2 has no window for (roadmap row 4.20), and the lock's time, which v1 read on a phone alone": [
         "lock_idle_minutes", "phone", "ui_flags.mobile_full_width_replies", "ui_flags.mobile_tap_ends_editing",

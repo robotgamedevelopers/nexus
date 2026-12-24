@@ -56,8 +56,12 @@ _FRAMES = {
                                                                  "notch": {"left": 400, "top": 0, "right": 600, "bottom": 40}}),
     "under a camera, narrow": dict(_state(platform = "macos"), window = {"width": 640, "height": 780, "platform": "macos", "version": "2",
                                                                          "notch": {"left": 290, "top": 0, "right": 350, "bottom": 40}}),
-    "a dashboard": _state(selected = "1"),
+    # The one state with an address, which app_window_prax_settings_test never draws: a page is fetched.
+    "a dashboard": _state(selected = "1", tabs = {"selected": "1", "tabs": [
+        dict(_TABS[0], url = "https://sprint.example/", profile = "sprint"),
+    ] + _TABS[1:]}),
     "a terminal": _state(selected = "4"),
+    "disconnected": _state(link = {"ready": True, "holds": True, "refusal": ""}),
     "no link": _state(link = {"ready": False}, tabs = {"tabs": [], "selected": ""}, session = {}),
     "help": _state(modal = {"open": "help"}),
     "help, a Mac": _state(platform = "macos", modal = {"open": "help"}),

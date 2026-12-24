@@ -114,6 +114,9 @@ const std::map<std::string, std::string> kBeside = {
     {"transcript_style.tool_chevron_gap", R"({"transcript_style":{"tool_chevron":true}})"},
     {"transcript_style.tool_chevron_ink", R"({"transcript_style":{"tool_chevron":true}})"},
     {"transcript_style.tool_chevron_size", R"({"transcript_style":{"tool_chevron":true}})"},
+    {"account_auto_label", R"({"centered_account_menu":false})"},
+    {"ui_style.account_anchor_extra_height", R"({"centered_account_menu":false})"},
+    {"ui_style.account_chevron_scale", R"({"centered_account_menu":false})"},
     {"ui_flags.opaque_history_backdrop", R"({"transcript_style":{"conversation_panel":false}})"},
 };
 

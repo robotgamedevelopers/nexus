@@ -755,6 +755,9 @@ def drawn_theme(layer = {}, palette_name = "dark"):
     for name in ["tab_style", "ui_palette", "ui_colors", "transcript_style"]:
         if type(theme[name]) != "dict":
             return {"ok": False, "error": name + " must be an object"}
+    # The header's line, whose two heights are ui_style's (v1.0.80: src/view.cpp strip).
+    for name in ["strip_border_height", "tab_divider_height"]:
+        theme[name] = theme.get("ui_style", {}).get(name, theme[name])
     theme["palette"] = dict(PALETTES[mode], **theme["ui_palette"])
     return {"ok": True, "theme": theme}
 
