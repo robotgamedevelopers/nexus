@@ -113,7 +113,9 @@ _DRAWN = dict({
     "tool_pitch": (0, 4000), "code_line_height": (0.01, 100), "small_line_height": (0.01, 100),
     "meta_line_height": (0.01, 100), "display_line_height": (0.01, 100), "normal_weight": (1, 1000),
     "heading_weight": (1, 1000), "letter_spacing": (0, 100), "list_column_em": (0, 3500), "quote_line_pitch": (0, 3500),
-    "highlight_sdr_pulse": (0, 10), "highlight_sdr_flash": (0, 10), "image_copy_flash_opacity": (0, 1),
+    "highlight_sdr_pulse": (0, 10), "highlight_sdr_flash": (0, 10), "highlight_hdr_floor": (0, 10),
+    "highlight_hdr_pulse": (0, 10), "highlight_hdr_flash": (0, 10), "bold_weight": (1, 1000), "terminal_size": (1, 1000),
+    "image_copy_flash_opacity": (0, 1),
     "scanner_dim_gain": (0, 1), "scroll_page_fraction": (0, 10), "glyph_birth_spacing": (0, 3600),
 }, **{
     "cursor_" + name + "_" + part: (0, most)
