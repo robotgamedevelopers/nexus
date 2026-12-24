@@ -24,8 +24,7 @@ namespace nexus::app::drivers {
 
 namespace {
 
-// One an import brought with its entry already written goes as its own turn: joined, it would be shown twice.
-bool is_persons(const SessionSnapshot::QueuedPrompt& p) { return !p.is_peer && !p.is_wake && !p.shown; }
+bool is_persons(const SessionSnapshot::QueuedPrompt& p) { return !p.is_peer && !p.is_wake; }
 
 // Whether a steer the harness did not take in comes back at the turn's end (HarnessAdapter::take_untaken_steers). Only
 // Claude's does today; to another harness the queue goes as the next turn, so that no prompt of the person's can be
