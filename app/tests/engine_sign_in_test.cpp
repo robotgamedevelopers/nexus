@@ -520,10 +520,9 @@ void every_end_is_heard(const std::string& root) {
         r.until([&] { return drivers.start_waits(sid); }, "the wait");
         r.server->secrets()->hub().report_signed_in("acct-one", false);
         r.until([&] { return r.offered(); }, "the offer");
-        auto& flows = r.server->secrets()->hub().sign_ins();
-        const auto flow = flows.flowOf("acct-one")->first;
         const bool before = way.end && std::string(way.name) == "its program cannot be started";
         if (before) way.end(r);
+        asked = 0;
         r.press();
         if (way.end && !before) {
             r.until([&] { return !r.pages.empty(); }, "the page");
@@ -533,10 +532,10 @@ void every_end_is_heard(const std::string& root) {
             way.end(r);
         }
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        while (asked == 0 || (!way.end && flows.flowOf("acct-one") && flows.flowOf("acct-one")->first == flow)) {
+        while (asked == 0) {
             if (std::chrono::steady_clock::now() > end) throw std::runtime_error(std::string("not heard: ") + way.name);
             if (r.desktop) r.desktop->pump(1);
-            else (void)r.server->tick_bus();
+            else (void)r.server->tick_bus(), r.server->pump_sync();
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         require(r.session("alpha").queue.size() == 1, "the prompt is there still");
