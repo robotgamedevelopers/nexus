@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -12,6 +12,30 @@ from nexus_rpc import antigravity_account, backends, driver, usage  # noqa: E402
 
 
 class AntigravityQuotaTests(unittest.TestCase):
+    def test_ordinary_turns_do_not_poll_cloud_code(self):
+        # One new host and a prompt on the same host. ACP gives the plan and the token meter on its own.
+        args = SimpleNamespace(harness="antigravity", account="sample", account_home=None, cwd=".",
+                               instructions="", model=None, effort=None, resume=None, reset_asked=False)
+        turn = driver.Turn(args, "hello", 1)
+        init = {"agentCapabilities": {"_meta": {"antigravity": {"systemPrompt": {"append": True}}}}}
+        session = {"sessionId": "sample", "_meta": {"antigravity": {"tier": {"name": "Google AI Pro"}}}}
+        end = {"stopReason": "end_turn", "usage": {"inputTokens": 11, "outputTokens": 3}}
+        rpc = SimpleNamespace(events=[], call=AsyncMock(side_effect=[init, session, end, end]))
+        with patch.object(backends, "generation", return_value=0), patch.object(backends, "time") as clock, \
+                patch.object(backends, "account_efforts", return_value=({}, [])), \
+                patch.object(backends, "session_catalog", return_value=None), patch.object(driver, "emit") as emit, \
+                patch.object(backends, "antigravity_quota") as lookup:
+            clock.time.return_value = 7
+            # All the answers are in memory. No event loop, socket or timer is needed.
+            for call in (backends.acp, backends.acp_prompt):
+                with self.assertRaises(StopIteration):
+                    call(rpc, turn).send(None)
+        self.assertEqual([c.args[0] for c in rpc.call.await_args_list],
+                         ["initialize", "session/new", "session/prompt", "session/prompt"])
+        self.assertIn("credential", [c.args[0] for c in emit.call_args_list])
+        self.assertEqual([c.args[0] for c in emit.call_args_list].count("session-usage"), 2)
+        lookup.assert_not_awaited()
+
     def test_read_oauth_token_and_expiry(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
