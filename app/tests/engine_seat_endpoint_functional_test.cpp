@@ -9,7 +9,7 @@
 //      verifying another seat's MCP socket and state_dir/vault are blocked while own MCP socket succeeds).
 #include "app/broker/json.h"
 #include "app/drivers/json.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/engine/engine.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/tests/claude_token_fixture.h"

@@ -70,6 +70,7 @@ std::int64_t get_i64(const jl::JsonObject& o, const char* k, std::int64_t def = 
     const auto it = o.find(k);
     if (it == o.end()) return def;
     if (const auto* i = std::get_if<std::int64_t>(&it->second.data)) return *i;
+    if (std::holds_alternative<std::uint64_t>(it->second.data)) return INT64_MAX;  // above INT64_MAX: not the default
     if (const auto* d = std::get_if<double>(&it->second.data)) return static_cast<std::int64_t>(*d);
     return def;
 }
@@ -348,6 +349,7 @@ Status A2OwnedStore::load(std::uint64_t& next_id, std::vector<jobs::OwnedEntry>&
         e.ssh_host = get_str(o, "ssh_host");
         e.ssh_job = get_str(o, "ssh_job");
         e.past_until = get_bool(o, "past_until");
+        e.origin = get_str(o, "origin");
         entries.push_back(std::move(e));
     }
     return Status{};
@@ -368,6 +370,8 @@ Status A2OwnedStore::upsert(const jobs::OwnedEntry& e) {
     o["ssh_host"] = jl::JsonValue(e.ssh_host);
     o["ssh_job"] = jl::JsonValue(e.ssh_job);
     o["past_until"] = jl::JsonValue(e.past_until);
+    // Written only when set, so the AI's own entries keep the record they always had.
+    if (!e.origin.empty()) o["origin"] = jl::JsonValue(e.origin);
     return store_put(store_, kKindOwned, "e/" + e.owner + "/" + e.id, jl::json_dump(jl::JsonValue(std::move(o))));
 }
 

@@ -7,11 +7,16 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <shared_mutex>
 #include <sstream>
 
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#endif
 #include <pwd.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -422,6 +427,69 @@ struct PreparedFdCloser {
     }
 };
 
+// A BrokerOwned run's scratch directory: removed once, when the program has ended (the worker calls remove()), or
+// when the run is dropped without running (the destructor). remove_all never follows a link the program left there.
+struct ScratchDirOwner {
+    std::string dir;
+    std::atomic<bool> removed{false};
+    explicit ScratchDirOwner(std::string d) : dir(std::move(d)) {}
+    ScratchDirOwner(const ScratchDirOwner&) = delete;
+    ScratchDirOwner& operator=(const ScratchDirOwner&) = delete;
+    ~ScratchDirOwner() { remove(); }
+    void remove() noexcept {
+        if (dir.empty() || removed.exchange(true)) return;
+        std::error_code ec;
+        fs::remove_all(fs::path(dir), ec);
+    }
+};
+
+bool is_tcp_port_token(std::string_view tok) noexcept {
+    if (tok.empty() || tok.size() > 5) return false;
+    unsigned v = 0;
+    for (const char c : tok) {
+        if (c < '0' || c > '9') return false;
+        v = v * 10U + static_cast<unsigned>(c - '0');
+    }
+    return v >= 1U && v <= 65535U;
+}
+
+#if !defined(_WIN32)
+// A directory this process owns, not a link, writable by no one else.
+bool is_private_owned_dir(const std::string& path) {
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() &&
+           (st.st_mode & 0022) == 0;
+}
+#endif
+
+// Makes <broker_root>/runs/<seat>-XXXXXX (0700) for one BrokerOwned run.
+Status make_broker_scratch(const std::string& broker_clean, const std::string& seat, std::string& out_dir) {
+    out_dir.clear();
+#if defined(_WIN32)
+    (void)broker_clean;
+    (void)seat;
+    return Status{Code::invalid, 0, "broker wall refused: no broker wall on this platform"};
+#else
+    if (!is_private_owned_dir(broker_clean)) {
+        return Status{Code::invalid, 0, "broker wall refused: broker_root must be a private directory this server owns"};
+    }
+    const std::string runs = broker_clean + "/runs";
+    if (::mkdir(runs.c_str(), 0700) != 0 && errno != EEXIST) {
+        return Status{Code::os, errno, "broker wall refused: cannot make the broker's runs directory"};
+    }
+    if (!is_private_owned_dir(runs)) {
+        return Status{Code::invalid, 0, "broker wall refused: the broker's runs directory is not private"};
+    }
+    std::string tmpl = runs + "/" + seat + "-XXXXXX";
+    if (::mkdtemp(tmpl.data()) == nullptr) {
+        return Status{Code::os, errno, "broker wall refused: cannot make the run's scratch directory"};
+    }
+    (void)::chmod(tmpl.c_str(), 0700);
+    out_dir = canonical_or_weak(tmpl);
+    return Status{};
+#endif
+}
+
 std::vector<std::string> build_scrubbed_unwalled_env(const std::vector<std::string>& server_env) {
     std::vector<std::string> out;
     auto copy_safe_from_process = [&](const char* key, const char* fallback) {
@@ -551,6 +619,52 @@ std::string scrub_one_shot(std::string_view input,
     return std::string(input);
 }
 
+// Row 1.12 part 5: puts a broker run's key where its argv names it. Linux: a memfd (close-on-exec in this process,
+// mapped to prepared.key_fd at spawn) written whole, 0600, then sealed against any change; ssh opens it again through
+// /dev/fd/<n> as often as it reads the key, each time from its start. Elsewhere: a new 0600 file in the scratch
+// directory, never over anything, removed with the directory when the run ends.
+Status place_broker_key(WalledPreparedSpawn& prepared, const vault::SecretBytes& key, core::platform::Handle& out) {
+#if defined(__linux__)
+    if (prepared.key_fd < 3) return Status{Code::invalid, 0, "the run has no key descriptor"};
+    const int fd = static_cast<int>(::syscall(SYS_memfd_create, "nexus-ssh-key", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+    if (fd < 0) return Status{Code::os, errno, "memfd_create for the run's key failed"};
+    core::platform::Handle h(fd);
+    std::size_t done = 0;
+    while (done < key.size()) {
+        const ssize_t n = ::write(fd, key.data() + done, key.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return Status{Code::os, errno, "the run's key could not be written"};
+        done += static_cast<std::size_t>(n);
+    }
+    if (::fchmod(fd, 0600) != 0) return Status{Code::os, errno, "the run's key could not be made 0600"};
+    if (::fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL) != 0) {
+        return Status{Code::os, errno, "the run's key could not be sealed"};
+    }
+    prepared.key_parent_fd = fd;
+    out = std::move(h);
+    return Status{};
+#elif !defined(_WIN32)
+    (void)out;
+    if (prepared.key_file.empty()) return Status{Code::invalid, 0, "the run has no key file"};
+    const int fd = ::open(prepared.key_file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return Status{Code::os, errno, "the run's key file could not be made"};
+    core::platform::Handle h(fd);
+    std::size_t done = 0;
+    while (done < key.size()) {
+        const ssize_t n = ::write(fd, key.data() + done, key.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return Status{Code::os, errno, "the run's key file could not be written"};
+        done += static_cast<std::size_t>(n);
+    }
+    return Status{};
+#else
+    (void)prepared;
+    (void)key;
+    (void)out;
+    return Status{Code::invalid, 0, "a broker key is not available on this platform"};
+#endif
+}
+
 class DefaultOsWalledProcessBackend final : public WalledProcessBackend {
 public:
     Status execute(const WalledPreparedSpawn& prepared,
@@ -627,6 +741,10 @@ public:
         sopts.environment = spawn_env;
         sopts.directory = prepared.working_directory;
         sopts.handles.push_back({STDIN_FILENO, null_h.get()});
+        // A broker run's key file (row 1.12 part 5): the sealed memfd, at the descriptor its argv names.
+        if (prepared.key_fd >= 3 && prepared.key_parent_fd >= 0) {
+            sopts.handles.push_back({prepared.key_fd, static_cast<core::platform::native_handle>(prepared.key_parent_fd)});
+        }
         sopts.handles.push_back({STDOUT_FILENO, out_write.get()});
         sopts.handles.push_back({STDERR_FILENO, err_write.get()});
         for (int pfd : prepared.preserve_fds) {
@@ -850,6 +968,7 @@ const char* walled_run_mode_name(WalledRunMode mode) noexcept {
         case WalledRunMode::SeatWorkspace: return "seat_workspace";
         case WalledRunMode::PinnedHelper: return "pinned_helper";
         case WalledRunMode::AdminUnwalled: return "admin_unwalled";
+        case WalledRunMode::BrokerOwned: return "broker_owned";
     }
     return "unknown";
 }
@@ -867,6 +986,14 @@ OutputCapSpec OutputCapSpec::for_tool(std::string_view tool_name) noexcept {
         s.head_bytes = 0;
         s.tail_bytes = 131072;
         s.tail_cut_marker = true;
+        return s;
+    }
+    if (tool_name == "nexus_ssh") {
+        // v1 reads twice what it answers with (nexus_rpc/broker_tools.py run: LIMIT * 2): a job's reply is the
+        // script's own line and then the last 131,072 bytes of its output, and none of that may be cut here.
+        OutputCapSpec s;
+        s.head_bytes = 262144;
+        s.tail_bytes = 0;
         return s;
     }
     OutputCapSpec s;
@@ -1065,15 +1192,27 @@ struct WalledProcessRunner::StreamHub {
     }
 };
 
+struct WalledProcessRunner::Link {
+    std::shared_mutex mu;
+    const WalledProcessRunner* runner = nullptr;
+};
+
 WalledProcessRunner::WalledProcessRunner(AsyncJobCoordinator& coordinator, WalledRunnerConfig config)
     : coordinator_(coordinator),
       cfg_(std::move(config)),
       backend_(cfg_.backend ? cfg_.backend : make_os_walled_process_backend()),
-      stream_hub_(std::make_shared<StreamHub>()) {
+      stream_hub_(std::make_shared<StreamHub>()),
+      link_(std::make_shared<Link>()) {
     helper_dir_status_ = resolve_pinned_helper_dir(cfg_.pinned_helper_dir, resolved_helper_dir_);
+    link_->runner = this;
 }
 
 WalledProcessRunner::~WalledProcessRunner() {
+    {
+        // A job that starts after this builds no plan: it ends with an error, never touches a dead runner.
+        std::unique_lock<std::shared_mutex> lk(link_->mu);
+        link_->runner = nullptr;
+    }
     if (stream_hub_) {
         std::lock_guard<std::mutex> lk(stream_hub_->mu);
         stream_hub_->closed = true;
@@ -1086,40 +1225,47 @@ std::uint64_t WalledProcessRunner::now_ms() const {
     return 0ULL;
 }
 
-Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledPreparedSpawn& out_prepared) const {
-    out_prepared = WalledPreparedSpawn{};
-    out_prepared.mode = req.mode;
+Status SeatWallBuilder::wrap_broker_argv(const BrokerWallRequest&, std::vector<std::string>&,
+                                         std::vector<std::string>&, std::vector<int>&) const {
+    return Status{Code::invalid, 0, "broker wall refused: this wall builder has no broker wall"};
+}
 
+Status WalledProcessRunner::resolve_seat(const WalledRunRequest& req, WalledSeatConfig& out) const {
     if (req.caller_ai.empty() || has_nul(req.caller_ai) ||
         req.caller_ai == "server" || !is_valid_single_segment(req.caller_ai)) {
         return Status{Code::invalid, 0, "walled runner refused: missing or invalid caller_ai"};
     }
-    if (!cfg_.seat_lookup) {
+    const SeatConfigLookup& lookup = req.mode == WalledRunMode::BrokerOwned && cfg_.broker_caller_lookup
+                                         ? cfg_.broker_caller_lookup
+                                         : cfg_.seat_lookup;
+    if (!lookup) {
         return Status{Code::invalid, 0, "wall refused: no server seat lookup installed"};
     }
-    const std::optional<WalledSeatConfig> seat_opt = cfg_.seat_lookup(req.caller_ai, req.conn);
-    if (!seat_opt.has_value() || seat_opt->seat_name != req.caller_ai) {
+    std::optional<WalledSeatConfig> seat = lookup(req.caller_ai, req.conn);
+    if (!seat.has_value() || seat->seat_name != req.caller_ai) {
         return Status{Code::invalid, 0, "wall refused: unknown or unbound caller seat/session"};
     }
-    const WalledSeatConfig& seat = *seat_opt;
+    out = std::move(*seat);
+    if (cfg_.wall_builder != nullptr) out.sibling_homes = cfg_.wall_builder->sibling_homes_of(out.seat_name);
+    return Status{};
+}
+
+Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const WalledSeatConfig& seat,
+                                            WalledPreparedSpawn& out_prepared) const {
+    out_prepared = WalledPreparedSpawn{};
+    out_prepared.mode = req.mode;
     out_prepared.resolved_session_id = seat.session_id.empty() ? std::string("0") : seat.session_id;
 
-    for (const auto& [sec_name, sec_val] : req.injected_secrets) {
+    for (const std::string& sec_name : req.secret_names) {
         if (!is_valid_env_identifier(sec_name)) {
             return Status{Code::invalid, 0, "walled runner refused: invalid injected secret variable name"};
         }
         if (is_forbidden_secret_env_name(sec_name)) {
             return Status{Code::invalid, 0, "walled runner refused: forbidden injected secret variable name: " + sec_name};
         }
-        if (has_nul(sec_val.view_utf8())) {
-            return Status{Code::invalid, 0, "walled runner refused: injected secret contains NUL byte"};
-        }
-        const std::size_t min_secret_len = vault::RedactorConfig{}.min_secret_len;
-        if (sec_val.size() < min_secret_len) {
-            return Status{Code::invalid, 0,
-                          "walled runner refused: injected secret shorter than redactor minimum length (" +
-                              std::to_string(min_secret_len) + " bytes)"};
-        }
+    }
+    if (!req.secret_names.empty() && !req.fetch_secrets) {
+        return Status{Code::invalid, 0, "walled runner refused: secrets named with no way to fetch them"};
     }
 
     // Item 2: untrusted_env is completely refused for PinnedHelper, AdminUnwalled, and admin SeatWorkspace;
@@ -1271,6 +1417,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
         wreq.ro_paths = std::move(effective_ro);
         wreq.keep_out = seat.keep_out;
         wreq.deny_write = seat.deny_write;
+        wreq.sibling_homes = seat.sibling_homes;
         if (req.inherit_session_net_tcp) {
             wreq.net_tcp = seat.net_tcp;
         }
@@ -1293,7 +1440,139 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
         return Status{};
     };
 
+    if (req.mode != WalledRunMode::BrokerOwned &&
+        (!req.broker_grant.read_dirs.empty() || !req.broker_grant.net_tcp.empty() || req.broker_before ||
+         req.broker_after || req.broker_key_secret)) {
+        return Status{Code::invalid, 0, "walled runner refused: a broker grant is for BrokerOwned runs only"};
+    }
+
     switch (req.mode) {
+        case WalledRunMode::BrokerOwned: {
+            // The broker's own run: the seat above proved who asked (from the connection), and nothing of the
+            // seat is granted. No caller environment, no seat paths, no working directory but the scratch one.
+            if (!req.untrusted_env.empty()) {
+                return Status{Code::invalid, 0, "broker wall refused: untrusted_env is forbidden in a broker run"};
+            }
+            if (!req.narrow_rw_paths.empty() || !req.narrow_ro_paths.empty() || !req.working_directory.empty() ||
+                req.inherit_session_net_tcp) {
+                return Status{Code::invalid, 0, "broker wall refused: a broker run takes no seat paths or seat network"};
+            }
+            if (req.argv.empty() || req.argv[0].empty() || !fs::path(req.argv[0]).is_absolute()) {
+                return Status{Code::invalid, 0, "broker wall refused: program path must be absolute"};
+            }
+            for (const std::string& a : req.argv) {
+                if (has_nul(a)) return Status{Code::invalid, 0, "broker wall refused: argv contains NUL"};
+            }
+            if (cfg_.wall_builder == nullptr) {
+                return Status{Code::invalid, 0, "broker wall refused: no wall builder installed"};
+            }
+            if (cfg_.broker_root.empty() || has_nul(cfg_.broker_root) || !fs::path(cfg_.broker_root).is_absolute() ||
+                path_is_leaf_symlink(fs::path(cfg_.broker_root))) {
+                return Status{Code::invalid, 0, "broker wall refused: no broker_root configured"};
+            }
+            const std::string broker_clean = canonical_or_weak(cfg_.broker_root);
+            if (broker_clean.empty() || is_root_path(broker_clean) ||
+                (!state_clean.empty() && is_same_or_under(state_clean, broker_clean))) {
+                return Status{Code::invalid, 0, "broker wall refused: broker_root may not be or contain state_dir"};
+            }
+            const std::string runs_clean = broker_clean + "/runs";
+            std::vector<std::string> read_dirs;
+            for (const std::string& raw : req.broker_grant.read_dirs) {
+                if (raw.empty() || has_nul(raw) || !fs::path(raw).is_absolute() ||
+                    path_is_leaf_symlink(fs::path(raw))) {
+                    return Status{Code::invalid, 0, "broker wall refused: a granted directory must be absolute"};
+                }
+                const std::string c = canonical_or_weak(raw);
+                if (c.empty() || !is_same_or_under(c, broker_clean) || c == broker_clean ||
+                    is_same_or_under(c, runs_clean)) {
+                    return Status{Code::invalid, 0,
+                                  "broker wall refused: a granted directory must lie inside broker_root, outside runs/"};
+                }
+                read_dirs.push_back(c);
+            }
+            for (const std::string& tok : req.broker_grant.net_tcp) {
+                if (!is_tcp_port_token(tok)) {
+                    return Status{Code::invalid, 0, "broker wall refused: net_tcp entry is not a TCP port: " + tok};
+                }
+            }
+
+            std::string scratch;
+            if (Status ms = make_broker_scratch(broker_clean, seat.seat_name, scratch); !ms.ok()) return ms;
+            ScratchDirOwner scratch_guard(scratch);
+
+            BrokerWallRequest breq;
+            breq.run_name = seat.seat_name;
+            breq.scratch_dir = scratch;
+            breq.read_dirs = read_dirs;
+            breq.net_tcp = req.broker_grant.net_tcp;
+
+            std::vector<std::string> full_argv = req.argv;
+            std::vector<std::string> plan_env;
+            for (const std::string& kv : req.server_env) {
+                const std::size_t eq = kv.find('=');
+                if (eq != std::string::npos && eq > 0 && !has_nul(kv)) {
+                    const std::string_view name = std::string_view(kv).substr(0, eq);
+                    if (!is_forbidden_untrusted_env_name(name)) {
+                        set_or_replace_env(plan_env, name, std::string_view(kv).substr(eq + 1));
+                    }
+                }
+            }
+            // Row 1.12 part 5: a key the program reads as a file (place_broker_key, filled on the worker). Its place is
+            // named to the program in its environment: NEXUS_BROKER_KEY_FD on Linux, NEXUS_BROKER_KEY_FILE elsewhere.
+            const bool with_key = static_cast<bool>(req.broker_key_secret);
+            std::vector<int> preserve_fds;
+#if defined(__linux__)
+            // The child's key descriptor: a number held open here while the wall is planned, so no descriptor the
+            // plan keeps (its plan memfd above all) can take it; kept across the wall's close-all, never mapped from
+            // this placeholder.
+            core::platform::Handle key_slot;
+            if (with_key) {
+                const int ph = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+                if (ph < 0) return Status{Code::os, errno, "broker wall refused: no descriptor for the key"};
+                key_slot = core::platform::Handle(ph);
+                preserve_fds.push_back(ph);
+                set_or_replace_env(plan_env, "NEXUS_BROKER_KEY_FD", std::to_string(ph));
+            }
+#else
+            if (with_key) {
+                out_prepared.key_file = scratch + "/login-key";
+                if (out_prepared.key_file.find_first_of("\"'\n\\") != std::string::npos) {
+                    return Status{Code::invalid, 0, "broker wall refused: the scratch path cannot be quoted for ssh"};
+                }
+                set_or_replace_env(plan_env, "NEXUS_BROKER_KEY_FILE", "\"" + out_prepared.key_file + "\"");
+            }
+#endif
+            PreparedFdCloser fd_guard;
+            Status ws = cfg_.wall_builder->wrap_broker_argv(breq, full_argv, plan_env, preserve_fds);
+            fd_guard.fds = std::move(preserve_fds);
+            if (!ws.ok()) {
+#if defined(__linux__)
+                if (key_slot.valid()) {
+                    const int ph = static_cast<int>(key_slot.get());
+                    fd_guard.fds.erase(std::remove(fd_guard.fds.begin(), fd_guard.fds.end(), ph), fd_guard.fds.end());
+                }
+#endif
+                return ws;
+            }
+#if defined(__linux__)
+            if (with_key) {
+                const int ph = static_cast<int>(key_slot.get());
+                fd_guard.fds.erase(std::remove(fd_guard.fds.begin(), fd_guard.fds.end(), ph), fd_guard.fds.end());
+                out_prepared.key_fd = ph;
+            }
+#endif
+
+            out_prepared.unwalled = false;
+            out_prepared.argv = std::move(full_argv);
+            out_prepared.base_environment = std::move(plan_env);
+            out_prepared.working_directory = scratch;
+            out_prepared.scratch_dir = scratch;
+            out_prepared.preserve_fds = std::move(fd_guard.fds);
+            fd_guard.fds.clear();
+            scratch_guard.dir.clear();  // submit() owns it from here
+            return Status{};
+        }
+
         case WalledRunMode::PinnedHelper: {
             if (!helper_dir_status_.ok()) {
                 return helper_dir_status_;
@@ -1399,6 +1678,30 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
     return Status{Code::invalid, 0, "wall refused: unknown WalledRunMode"};
 }
 
+// Checks the secrets `fetch_secrets` gave at the run's start: exactly the names submit checked, no NUL, and each at
+// least the redactor's minimum length (a shorter one could not be scrubbed from the output).
+static Status check_fetched_secrets(const std::vector<std::string>& names,
+                                    const std::vector<std::pair<std::string, vault::SecretBytes>>& secrets) {
+    if (secrets.size() != names.size()) {
+        return Status{Code::invalid, 0, "walled runner refused: fetched secrets do not match the names submitted"};
+    }
+    for (const auto& [sec_name, sec_val] : secrets) {
+        if (std::count(names.begin(), names.end(), sec_name) != 1) {
+            return Status{Code::invalid, 0, "walled runner refused: fetched secrets do not match the names submitted"};
+        }
+        if (has_nul(sec_val.view_utf8())) {
+            return Status{Code::invalid, 0, "walled runner refused: injected secret contains NUL byte"};
+        }
+        const std::size_t min_secret_len = vault::RedactorConfig{}.min_secret_len;
+        if (sec_val.size() < min_secret_len) {
+            return Status{Code::invalid, 0,
+                          "walled runner refused: injected secret shorter than redactor minimum length (" +
+                              std::to_string(min_secret_len) + " bytes)"};
+        }
+    }
+    return Status{};
+}
+
 Status WalledProcessRunner::submit(WalledRunRequest req,
                                    WalledRunCallback on_complete,
                                    std::uint64_t* out_job_id) {
@@ -1408,33 +1711,26 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     const vault::Redactor* effective_shared_redactor =
         cfg_.shared_redactor != nullptr ? cfg_.shared_redactor : &kDefaultStructuralRedactor;
 
-    std::shared_ptr<vault::Redactor> per_run_redactor;
-    if (!req.injected_secrets.empty()) {
-        vault::RedactorConfig rcfg;
-        rcfg.scrub_structural_keys = false;
-        per_run_redactor = std::make_shared<vault::Redactor>(rcfg);
-        for (const auto& [name, val] : req.injected_secrets) {
-            if (!val.empty()) {
-                per_run_redactor->add_secret(name, val);
-            }
+    // The whole request is checked now, so a refusal is this call's answer; the plan this builds is released at once.
+    // A run may wait for a worker (it is queued past 1,024 busy workers) for as long as others run: it must hold
+    // no descriptor meanwhile, so its plan is built again, and its secrets fetched, when it starts. (A broker run's
+    // secret is read from the vault at its submit, as only the loop may read it: broker_walled_run.cpp submit_broker_run.)
+    std::string resolved_session_id;
+    WalledSeatConfig seat;
+    {
+        WalledPreparedSpawn checked;
+        Status ps = resolve_seat(req, seat);
+        if (ps.ok()) ps = prepare_request(req, seat, checked);
+        if (!ps.ok()) {
+            ps.what = scrub_one_shot(ps.what, nullptr, effective_shared_redactor);
+            return ps;
         }
+        resolved_session_id = checked.resolved_session_id;
+        PreparedFdCloser release_now(std::move(checked.preserve_fds));
+        ScratchDirOwner remove_now(checked.scratch_dir);
     }
 
-    WalledPreparedSpawn prepared;
-    if (Status ps = prepare_request(req, prepared); !ps.ok()) {
-        ps.what = scrub_one_shot(ps.what, per_run_redactor.get(), effective_shared_redactor);
-        return ps;
-    }
-    const std::string resolved_session_id = prepared.resolved_session_id;
-    auto fd_owner = std::make_shared<PreparedFdCloser>(std::move(prepared.preserve_fds));
-    prepared.preserve_fds = fd_owner->fds;
-
-    const std::uint64_t started_ms = now_ms();
-    constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
-    const std::uint64_t deadline_ms =
-        (req.timeout_ms > 0)
-            ? ((started_ms <= kMaxU64 - req.timeout_ms) ? (started_ms + req.timeout_ms) : kMaxU64)
-            : 0ULL;
+    const std::uint64_t submitted_ms = now_ms();
     const OutputCapSpec cap_spec =
         req.output_cap_override.has_value() ? *req.output_cap_override : OutputCapSpec::for_tool(req.tool_name);
     const std::string cmd_hint = !req.command_hint.empty()
@@ -1449,10 +1745,18 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     auto cancel_slot = std::make_shared<LiveCancelSlot>();
 
     struct RunState {
+        // What the run's start needs: the request (secret names and their fetch, never values) and the runner.
+        // The seat is the one submit read on the loop: a worker may not read the engine's sessions, vault or roster.
+        WalledRunRequest request;
+        WalledSeatConfig seat;
+        std::shared_ptr<Link> link;
+        // Set at the start, inside the work.
         WalledPreparedSpawn prepared;
         std::shared_ptr<PreparedFdCloser> fd_owner;
+        std::shared_ptr<ScratchDirOwner> scratch_owner;
+        core::platform::Handle key_handle;
         std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
-        std::shared_ptr<vault::Redactor> per_run_redactor;
+        std::shared_ptr<vault::Redactor> per_run_redactor;  // guarded by out_mu
         const vault::Redactor* shared_redactor = nullptr;
         std::shared_ptr<WalledProcessBackend> backend;
         std::function<std::uint64_t()> clock_ms;
@@ -1461,7 +1765,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         AsyncConnectionTag conn;
         std::string ai_key;
         std::uint64_t timeout_ms = 0;
-        std::uint64_t deadline_ms = 0;
+        std::uint64_t deadline_ms = 0;  // set at the start: clock_ms() + timeout_ms
         std::function<void(WalledStreamKind, std::string_view)> on_output;
 
         std::mutex out_mu;
@@ -1482,10 +1786,6 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
 
     const std::uint64_t run_seq = stream_hub_->next_run_seq.fetch_add(1, std::memory_order_relaxed) + 1;
     auto state = std::make_shared<RunState>(cap_spec, cmd_hint);
-    state->prepared = std::move(prepared);
-    state->fd_owner = std::move(fd_owner);
-    state->injected_secrets = std::move(req.injected_secrets);
-    state->per_run_redactor = per_run_redactor;
     state->shared_redactor = effective_shared_redactor;
     state->backend = backend_;
     state->clock_ms = cfg_.clock_ms;
@@ -1494,8 +1794,10 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->conn = req.conn;
     state->ai_key = ascii_lower_copy(req.caller_ai);
     state->timeout_ms = req.timeout_ms;
-    state->deadline_ms = deadline_ms;
     state->on_output = std::move(req.on_output);
+    state->link = link_;
+    state->seat = std::move(seat);
+    state->request = req;  // with its fetch_secrets: the start checks the request as submit did
 
     AsyncJobSpec spec;
     spec.ai_name = std::move(req.caller_ai);
@@ -1508,8 +1810,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     } else {
         spec.tool_name = walled_run_mode_name(req.mode);
     }
-    spec.started_at_ms = started_ms;
-    spec.deadline_ms = deadline_ms;
+    // The coordinator's deadline is the same timeout: it counts from the start for a job that waited (async_jobs.h).
+    constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+    spec.started_at_ms = submitted_ms;
+    spec.deadline_ms = (state->timeout_ms > 0)
+        ? ((submitted_ms <= kMaxU64 - state->timeout_ms) ? (submitted_ms + state->timeout_ms) : kMaxU64)
+        : 0ULL;
 
     std::shared_ptr<StreamHub> hub = stream_hub_;
     spec.on_cancel = [cancel_slot, hub, run_seq]() {
@@ -1527,6 +1833,93 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     };
 
     spec.work = [state, cancel_slot](const std::atomic<bool>& cancel_requested) -> std::string {
+        // The run starts now: its deadline, its plan and its secrets are all taken here, never at submit.
+        constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+        const std::uint64_t start_ms = state->clock_ms ? state->clock_ms() : 0ULL;
+        state->deadline_ms = (state->timeout_ms > 0)
+            ? ((start_ms <= kMax - state->timeout_ms) ? (start_ms + state->timeout_ms) : kMax)
+            : 0ULL;
+        auto refuse_at_start = [&](const std::string& what) -> std::string {
+            WalledRunResult res;
+            res.ok = false;
+            std::shared_ptr<vault::Redactor> red;
+            {
+                std::lock_guard<std::mutex> lk(state->out_mu);
+                red = state->per_run_redactor;
+            }
+            res.error = scrub_one_shot(what, red.get(), state->shared_redactor);
+            for (auto& [k, v] : state->injected_secrets) {
+                (void)k;
+                v.clear();
+            }
+            state->injected_secrets.clear();
+            if (state->fd_owner) state->fd_owner->close_all();
+            if (state->scratch_owner) state->scratch_owner->remove();
+            std::lock_guard<std::mutex> lk(state->out_mu);
+            state->worker_result = std::move(res);
+            return "work";
+        };
+        {
+            std::shared_lock<std::shared_mutex> lk(state->link->mu);
+            if (state->link->runner == nullptr) return refuse_at_start("walled runner closed before the run started");
+            WalledPreparedSpawn prepared;
+            if (Status ps = state->link->runner->prepare_request(state->request, state->seat, prepared); !ps.ok()) {
+                return refuse_at_start(ps.what);
+            }
+            state->fd_owner = std::make_shared<PreparedFdCloser>(std::move(prepared.preserve_fds));
+            prepared.preserve_fds = state->fd_owner->fds;
+            if (!prepared.scratch_dir.empty()) state->scratch_owner = std::make_shared<ScratchDirOwner>(prepared.scratch_dir);
+            state->prepared = std::move(prepared);
+        }
+        if (!state->request.secret_names.empty()) {
+            Status fs = state->request.fetch_secrets(state->injected_secrets);
+            if (fs.ok()) fs = check_fetched_secrets(state->request.secret_names, state->injected_secrets);
+            if (!fs.ok()) return refuse_at_start(fs.what);
+            vault::RedactorConfig rcfg;
+            rcfg.scrub_structural_keys = false;
+            auto red = std::make_shared<vault::Redactor>(rcfg);
+            for (const auto& [name, val] : state->injected_secrets) {
+                if (!val.empty()) red->add_secret(name, val);
+            }
+            {
+                std::lock_guard<std::mutex> lk(state->out_mu);
+                state->per_run_redactor = std::move(red);
+            }
+            if (state->request.mode == WalledRunMode::BrokerOwned) {
+                // The words in a broker run's argv are the AI's own (a branch name, a remote command), which v1 passes as
+                // they are: a pattern that takes `disk-nova-space-timer-fix` for a key refuses honest calls. What must
+                // never be there is a secret the server itself holds for this run, and that is known exactly.
+                for (const auto& [name, val] : state->injected_secrets) {
+                    for (const std::string& a : state->request.argv) {
+                        if (a.find(val.view_utf8()) != std::string::npos) {
+                            return refuse_at_start("broker wall refused: the secret " + name + " is in argv");
+                        }
+                    }
+                }
+            }
+        }
+
+        // A broker run's key (row 1.12 part 5), read here on the worker, before the scrubbers are made so they hide it,
+        // and put where the run's argv names it: a sealed 0600 memfd on Linux, a 0600 file in the scratch dir elsewhere.
+        Status key_st;
+        if (state->request.broker_key_secret) {
+            vault::SecretBytes key;
+            key_st = state->request.broker_key_secret(key);
+            if (key_st.ok() && key.empty()) key_st = Status{Code::invalid, 0, "the run's key is empty"};
+            if (key_st.ok()) {
+                std::lock_guard<std::mutex> lk(state->out_mu);
+                if (!state->per_run_redactor) {
+                    vault::RedactorConfig rcfg;
+                    rcfg.scrub_structural_keys = false;
+                    state->per_run_redactor = std::make_shared<vault::Redactor>(rcfg);
+                }
+                state->per_run_redactor->add_secret("NEXUS_BROKER_KEY", key);
+            }
+            if (key_st.ok()) {
+                key_st = place_broker_key(state->prepared, key, state->key_handle);
+            }
+            key.clear();
+        }
         ChainedStreamScrubber out_scrubber(state->per_run_redactor.get(), state->shared_redactor);
         ChainedStreamScrubber err_scrubber(state->per_run_redactor.get(), state->shared_redactor);
 
@@ -1557,6 +1950,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         };
 
         auto release_post_spawn = [state]() {
+            state->key_handle.reset();
+            state->prepared.key_parent_fd = -1;
             state->fd_owner->close_all();
             state->prepared.preserve_fds.clear();
             for (auto& [k, v] : state->injected_secrets) {
@@ -1590,9 +1985,19 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         };
 
         WalledBackendOutcome bout;
-        Status exec_st = state->backend->execute(
-            state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+        Status exec_st;
+        exec_st = key_st;
+        if (exec_st.ok() && state->request.broker_before) exec_st = state->request.broker_before(state->prepared.scratch_dir, cancel_requested);
+        if (exec_st.ok()) {
+            exec_st = state->backend->execute(
+                state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+        }
         release_post_spawn();
+        if (exec_st.ok() && state->request.broker_after && bout.launched && !bout.timed_out && !bout.cancelled) {
+            exec_st = state->request.broker_after(state->prepared.scratch_dir, bout, cancel_requested);
+        }
+        // The program and its group have ended: a broker run's scratch directory goes now.
+        if (state->scratch_owner) state->scratch_owner->remove();
 
         push_scrubbed(WalledStreamKind::Stdout, out_scrubber.finish());
         push_scrubbed(WalledStreamKind::Stderr, err_scrubber.finish());
@@ -1696,8 +2101,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             final_res.error = "STOPPED: AI seat was stopped";
         } else if (starts_with(tag, "error:")) {
             final_res.ok = false;
-            final_res.error = scrub_one_shot(
-                std::string_view(tag).substr(6), state->per_run_redactor.get(), state->shared_redactor);
+            std::shared_ptr<vault::Redactor> red;
+            {
+                std::lock_guard<std::mutex> lk(state->out_mu);
+                red = state->per_run_redactor;
+            }
+            final_res.error = scrub_one_shot(std::string_view(tag).substr(6), red.get(), state->shared_redactor);
         }
 
         cb(std::move(final_res));

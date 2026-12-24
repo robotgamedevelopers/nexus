@@ -1339,7 +1339,7 @@ Status write_grok_room(std::string_view account_home, bool include_project_tools
 #else
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path home{std::string(account_home)};
+    const fs::path home{std::string(account_home)};   // braces: with parentheses this declares a function
     fs::create_directories(home / "room", ec);
     fs::create_directories(home / ".grok" / "tmp", ec);
     const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";

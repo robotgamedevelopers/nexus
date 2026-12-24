@@ -5,6 +5,7 @@
 #include "meter.h"
 #include "protocol.h"
 #include "codex_images.h"
+#include "hook_calls.h"
 #include "status.h"
 
 #include <cstdint>
@@ -70,6 +71,9 @@ struct CodexGoalTracker {
     Status on_notification(std::string_view method, const JsonValue& params, bool* changed = nullptr);
     Status on_answer(std::string_view method, const JsonValue& result, std::uint64_t at_revision,
                      bool* changed = nullptr);
+
+private:
+    Status read(const JsonValue& goal, bool* changed);
 };
 
 // Formats a permission refusal log line when Grok/MCP rejects an unserved tool (never leaking args).
@@ -97,6 +101,15 @@ public:
     // Encodes control / turn JSON lines sent to the child CLI's stdin.
     std::string encode_initialize(std::uint64_t req_id, std::string_view startup_context = {}) const;
     std::string encode_initialized() const;
+
+    // The admin AI's shell guards (hook_calls.h): with set_guard_hooks, Claude's initialize registers nexus's
+    // PreToolUse callback. feed_vendor_line takes each hook_callback naming it, whatever was registered, before any
+    // other reading of the line; the session manager takes them to be judged.
+    void set_guard_hooks(bool on) { guard_hooks_ = on; }
+    bool guard_hooks() const { return guard_hooks_; }
+    std::vector<HookCall> take_hook_calls() { return std::exchange(hook_calls_, {}); }
+    // Claude's init message's claude_code_version: nothing before the message, "" when it did not say.
+    const std::optional<std::string>& claude_init_version() const { return claude_init_version_; }
     std::string encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                     std::string_view resume_id, bool include_mcp,
                                     std::string_view model = {}, std::string_view effort = {},
@@ -108,8 +121,16 @@ public:
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
     std::string encode_catalog_query(std::uint64_t req_id) const;
+    // Codex: asks the goal its thread holds. The id carries the goal's revision, so an answer that a later notification
+    // has overtaken is known for old.
+    std::string encode_goal_query() const;
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
+
+    // Row 2.3: whether a notification read while an ACP load is unanswered is the conversation's replay, and so is
+    // dropped: every one is, on Grok and Antigravity, but Grok's _x.ai/models/update (v1 backends.py capture_replay,
+    // 2197-2202). False for every other harness.
+    static bool is_load_replay(Harness h, std::string_view method);
 
     // Decodes one native line from stdout into zero or more DriverMessages.
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
@@ -189,6 +210,8 @@ public:
     void apply_catalog_for_agents(const HarnessCatalog& cat);
     void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
 
+    // Grok: the session a driver loads, whose answer to session/load does not name it (v1 backends.py:2256).
+    void bind_loaded_session(const std::string& id);
     void bind_codex_thread(const std::string& id);
     std::string vendor_session_id() const { return vendor_sid_; }
     std::string effective_parent_model() const;
@@ -237,6 +260,16 @@ private:
     Harness harness_;
     std::string vendor_sid_;
     bool codex_thread_bound_ = false;
+    // Row 2.3: the request that opened this process's session (ACP session/new or session/load, Muse session/start)
+    // until it is answered, and the id it loaded ("" for a new one). encode_session_open records them; its answer
+    // binds the session id (an ACP load answers with none: the id loaded is the session's, as v1 backends.py:2256);
+    // and while an ACP load is unanswered, what the harness sends is the conversation's replay and is dropped (v1
+    // backends.py:2195-2202). Codex's open is answered to the driver manager (advance_codex_boot), so it is not kept.
+    mutable std::uint64_t open_req_id_ = 0;
+    mutable std::string open_loaded_id_;
+    // Set once an open is recorded: from then on only that open's answer binds the session id (v1 binds it from
+    // the open's answer alone), never a later reply that happens to carry a sessionId.
+    mutable bool open_recorded_ = false;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
@@ -316,10 +349,16 @@ private:
     bool unbounded_queue_steers_ = false;
     bool concurrent_steer_sent_ = false;
 
+    bool take_codex_goal_answer(const JsonValue& doc, std::vector<proto::DriverMessage>& events_out);
+    void report_codex_goal(std::vector<proto::DriverMessage>& events_out) const;
     CodexGoalTracker goal_;
     CodexImageScope image_scope_;
     CodexTurnImages codex_images_;
 
+    // The admin AI's shell guards (hook_calls.h).
+    bool guard_hooks_ = false;
+    std::optional<std::string> claude_init_version_;
+    std::vector<HookCall> hook_calls_;
     // Requests from the harness (swap row 2.4).
     std::set<std::string> served_tools_;
     bool claude_permission_bypass_ = false;

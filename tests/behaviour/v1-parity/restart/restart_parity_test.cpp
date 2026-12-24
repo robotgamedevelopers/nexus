@@ -1,10 +1,12 @@
 // v1 parity, behaviour: the person's /restart (card "restart").
 //
-// v1's behaviour, as data: tests/fixtures/v1-parity/restart/cases.jsonl (README beside it cites the v1 source of each
-// case). /restart is the person's stop of the tab's AI, the very same blank slate /stop runs, then a fresh driver; it is
-// never refused and never asks; it answers in the session in one line what it did; the AI is told what of its old
-// driver's background work ended at its next prompt, and nothing else; another AI's message stays held
-// behind the next person prompt (#2074).
+// v1's behaviour, as data: tests/fixtures/v1-parity/restart/cases.jsonl (the generator's record; the README beside it
+// cites the v1 source of each case and why a listed row stays listed). /restart is the person's stop of the tab's AI,
+// the very same blank slate /stop runs, then a fresh driver; it is never refused and never asks; it answers in the
+// session in one line what it did; the AI is told what of its old driver's background work ended at its next prompt,
+// and nothing else. A person's /restart ends that stop, so waiting mail from other AIs goes to the fresh driver.
+// peer-mail-held-in-queue and peer-mail-held-delivery are /restart rows. A person's /restart leaves the AI ready,
+// so held mail goes to the fresh driver. That difference is named in overrides.json.
 //
 // This program drives v2 through its own surfaces, offline: a UnifiedServerEngine on a temporary state directory, a
 // ManualClock (no real time) and a MockProcessHost (no processes, no sockets). The person's command goes in where v2
@@ -12,13 +14,14 @@
 // delivery's reader) and the bus's friend notes. Each driven case's setup is a scenario below, named by the case's
 // "setup"; its expected outputs are the fixture's, compared exactly where the fixture gives an exact string.
 //
-// Cases the fixture marks "driven": false need a v2 seam that does not exist yet (the person's stop mark, ais.json
-// listing at the drivers layer, `nexus-server restart-ai`); they are listed, never counted as passed.
+// overrides.json beside the fixture, applied by the shared loader, records each deliberate difference.
+// A missing file means no overrides. Cases marked driven false are listed and are not failures.
 
+#include "../common/overrides.h"
 #include "../window_prompt.h"
 #include "../common/v1_check.h"
 #include "app/drivers/json.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/drivers/protocol.h"
 
 #include <cstdio>
@@ -28,6 +31,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -56,11 +60,14 @@ struct Actual {
     std::vector<std::string> transcript;      // the tab's session transcript, every item's text
     std::string next_send;                    // the first prompt the fresh driver was given after the person's next one
     bool person_then_peer = false;
+    bool peer_sent_once = false;
     std::string sent_at;
     std::string delivery_later;
     std::string delivery;                     // nexus_bus_status delivery <id>, as the sender reads it
     std::vector<std::string> friend_notes;    // the sender's friend notes, ready after the restart
     std::string message_id;                   // the sender's message id, for {id} in the fixture
+    bool stopped_after = false;               // the AI is still stopped after the command
+    int exit_code = 0;                        // 1 when the restart's start failed (v1 CLI exit)
 };
 
 class World {
@@ -162,6 +169,20 @@ bool is_send(const std::string& line, std::string* prompt = nullptr) {
     return false;
 }
 
+bool is_delivery(const std::string& line, std::string* text = nullptr) {
+    proto::ServerMessage m;
+    if (!proto::decode_server_message(line, m).is_ok()) return false;
+    if (const auto* s = std::get_if<proto::Send>(&m)) {
+        if (text) *text = s->prompt;
+        return true;
+    }
+    if (const auto* st = std::get_if<proto::Steer>(&m)) {
+        if (text) *text = st->text;
+        return true;
+    }
+    return false;
+}
+
 bool is_stop(const std::string& line) {
     proto::ServerMessage m;
     return proto::decode_server_message(line, m).is_ok() && std::holds_alternative<proto::Stop>(m);
@@ -176,6 +197,15 @@ void restart_in(World& w, const std::string& sid, const std::string& input, Actu
     const auto* before = w.eng().drivers().session(sid);
     const auto entries = before ? before->transcript.size() : 0;
     a.status_ok = parity::submit_window_prompt(w.eng(), w.command_seq, sid, input);
+    const auto first = input.find_first_not_of(" \t\r\n");
+    const auto last = input.find_last_not_of(" \t\r\n");
+    if (first != std::string::npos && input.substr(first, last - first + 1) == "/restart") {
+        // The fresh drivers' first line: v2 says "It is ready for your next prompt." only once it has read one.
+        proto::Hello hello;
+        hello.harness = "mock";
+        w.say(proto::encode_driver_message(hello));
+        w.settle();
+    }
     if (const auto* snap = w.eng().drivers().session(sid)) {
         for (std::size_t i = entries; i < snap->transcript.size(); ++i) {
             const auto& item = snap->transcript[i];
@@ -187,7 +217,7 @@ void restart_in(World& w, const std::string& sid, const std::string& input, Actu
     a.spawn_delta = w.host().spawned_specs().size() - spawns;
     for (std::size_t i = writes; i < w.written().size(); ++i) {
         a.stop_written = a.stop_written || is_stop(w.written()[i]);
-        a.send_after = a.send_after || is_send(w.written()[i]);
+        a.send_after = a.send_after || is_delivery(w.written()[i]);
     }
     if (const auto* s = w.eng().drivers().session(sid)) {
         a.queue_after = s->queue.size();
@@ -247,33 +277,8 @@ std::map<std::string, Scenario> scenarios() {
         const std::string sid = working_wren(w);
         if (sid.empty()) return false;
         const std::uint64_t turn = w.eng().drivers().session(sid)->open_turn;
-        // The driver ends the stopped turn as a driver does: its done, outcome stopped.
-        restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        restart_in(w, sid, in, a);
         return turn != 0;
-    };
-    s["working_deadline"] = [](World& w, const std::string& in, Actual& a) {
-        const std::string sid = working_wren(w);
-        if (sid.empty()) return false;
-        // The driver never ends the stopped turn: check both sides of v1's 10-second deadline.
-        const auto old_driver = w.pid(sid);
-        bool ends_at_deadline = false;
-        restart_in(w, sid, in, a, [&] {
-            w.poll();
-            w.clock().advance(9'999);
-            w.poll();
-            const bool still_running = w.pid(sid) == old_driver && w.eng().drivers().session(sid)->open_turn != 0;
-            w.clock().advance(1);
-            w.poll();
-            ends_at_deadline = still_running && w.pid(sid) > 0 && w.pid(sid) != old_driver;
-            w.clock().advance(60'000);
-        });
-        return ends_at_deadline;
-    };
-    s["working_exit"] = [](World& w, const std::string& in, Actual& a) {
-        const std::string sid = working_wren(w);
-        if (sid.empty()) return false;
-        restart_in(w, sid, in, a, [&] { w.host().exit_all(1); });
-        return true;
     };
     s["working_queued"] = [](World& w, const std::string& in, Actual& a) {
         const std::string sid = working_wren(w);
@@ -282,8 +287,7 @@ std::map<std::string, Scenario> scenarios() {
         if (!d.submit_prompt(sid, "queued one", nullptr, false, w.clock().now_ms()).is_ok()) return false;
         if (!d.submit_prompt(sid, "queued two", nullptr, false, w.clock().now_ms()).is_ok()) return false;
         if (d.session(sid)->queue.size() != 2) return false;
-        const std::uint64_t turn = d.session(sid)->open_turn;
-        restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        restart_in(w, sid, in, a);
         return true;
     };
     s["working_queued_peer"] = [](World& w, const std::string& in, Actual& a) {
@@ -294,9 +298,8 @@ std::map<std::string, Scenario> scenarios() {
         const std::string peer = "Nexus message from ivy (id nx-1-00000000000000000000000000000abc)\nSubject: hello\n\nping";
         if (!d.submit_prompt(sid, peer, nullptr, true, w.clock().now_ms()).is_ok()) return false;
         if (d.session(sid)->queue.empty()) return false;
-        const std::uint64_t turn = d.session(sid)->open_turn;
-        restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
-        const auto start = w.writes();
+        const auto before = w.writes();
+        restart_in(w, sid, in, a);
         const std::string person = "resume at the bench";
         std::uint64_t resumed = 0;
         if (!d.submit_prompt(sid, person, &resumed, false, w.clock().now_ms()).is_ok() || !resumed) return false;
@@ -309,9 +312,9 @@ std::map<std::string, Scenario> scenarios() {
             w.settle();
         }
         std::vector<std::string> prompts;
-        for (auto i = start; i < w.writes(); ++i) {
+        for (auto i = before; i < w.writes(); ++i) {
             std::string prompt;
-            if (!is_send(w.written()[i], &prompt)) continue;
+            if (!is_delivery(w.written()[i], &prompt)) continue;
             if (i < boundary && !prompts.empty()) return false;
             if (i >= boundary && prompts.empty()) return false;
             prompts.push_back(prompt);
@@ -371,8 +374,7 @@ std::map<std::string, Scenario> scenarios() {
         if (!w.add_ai("wren") || !w.add_ai("ivy")) return false;
         const std::string sid = w.open("wren", true);
         if (sid.empty() || w.open("ivy", true).empty()) return false;
-        // An open turn alone permits steering. Hold mail off duty until the restart
-        // so the message is still waiting when the stop takes effect.
+        // Hold the mail off duty until after the restart, so the stop is not what keeps it.
         if (!w.eng().drivers().submit_prompt(sid, "long work", nullptr, false, w.clock().now_ms()).is_ok()) return false;
         w.settle();
         if (!w.eng().bus().set_duty("wren", bus::Duty::Off).ok) return false;
@@ -383,23 +385,154 @@ std::map<std::string, Scenario> scenarios() {
         if (!dr::parse_json(sent, doc).is_ok() || !doc.get_str("message_id")) return false;
         a.message_id = *doc.get_str("message_id");
         w.settle();
-        const std::uint64_t turn = w.eng().drivers().session(sid)->open_turn;
-        restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        restart_in(w, sid, in, a);
         if (!w.eng().bus().set_duty("wren", bus::Duty::On).ok) return false;
+        // Deliver at the clock that sent the mail, then move an hour with no second send.
+        w.settle();
         auto receipt = [&]() -> std::string {
-            const auto status = w.eng().handle_rpc("ivy", R"({"op":"bus.status","message_id":")" + a.message_id + R"("})");
-            dr::JsonValue doc;
-            if (!dr::parse_json(status, doc).is_ok()) return {};
-            return doc.get_str("delivery").value_or("");
+            const auto status = w.eng().handle_rpc("ivy", R"({"op":"bus.status","message_id":")" + a.message_id + R"("})" );
+            dr::JsonValue got;
+            if (!dr::parse_json(status, got).is_ok()) return {};
+            return got.get_str("delivery").value_or("");
         };
         a.delivery = receipt();
         const auto start = w.writes();
         w.clock().advance(3'600'000);
         w.settle();
-        for (auto i = start; i < w.writes(); ++i) a.send_after |= is_send(w.written()[i]);
+        for (auto i = start; i < w.writes(); ++i) a.send_after |= is_delivery(w.written()[i]);
         a.delivery_later = receipt();
+        int n = 0;
+        for (const auto& line : w.written()) {
+            std::string prompt;
+            if (is_delivery(line, &prompt) && prompt.find("please look at the bench log") != std::string::npos) ++n;
+        }
+        a.peer_sent_once = n == 1;
+        a.friend_notes = w.eng().bus().take_ready_friend_notes("ivy");
+        std::fprintf(stderr, "peer-mail-held-delivery sends=%d delivery=%s\n", n, a.delivery.c_str());
+        return true;
+    };
+    s["peer_held_in_hub"] = [](World& w, const std::string& in, Actual& a) {
+        if (!w.add_ai("wren") || !w.add_ai("ivy")) return false;
+        const std::string sid = w.open("wren", true);
+        if (sid.empty() || w.open("ivy", true).empty()) return false;
+        auto& d = w.eng().drivers();
+        if (!d.submit_prompt(sid, "long work", nullptr, false, w.clock().now_ms()).is_ok()) return false;
+        w.settle();
+        const std::string queued = "queued-held-mail-body-ALPHA";
+        if (!d.submit_prompt(sid, queued, nullptr, true, w.clock().now_ms()).is_ok()) return false;
+        if (!d.session(sid) || d.session(sid)->queue.size() != 1) return false;
+        Actual stopped;
+        restart_in(w, sid, "/stop", stopped);
+        if (!w.eng().bus().stopped("wren")) return false;
+        if (!d.session(sid) || !d.session(sid)->stopped_by_person || d.session(sid)->queue.size() != 1) return false;
+        const std::string bus_body = "bus-held-mail-body-BETA";
+        const std::string sent = w.eng().handle_rpc(
+            "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"hello","body":")") + bus_body + R"("})" );
+        dr::JsonValue doc;
+        if (!dr::parse_json(sent, doc).is_ok() || !doc.get_str("message_id")) return false;
+        w.settle();
+        if (!d.session(sid) || d.session(sid)->queue.size() != 1) return false;
+        const auto from = w.writes();
+        restart_in(w, sid, in, a);
+        for (int step = 0; step < 2; ++step) {
+            const auto* session = d.session(sid);
+            if (!session || session->open_turn == 0) break;
+            w.done(session->open_turn);
+            w.settle();
+        }
+        int queued_n = 0;
+        int bus_n = 0;
+        for (auto i = from; i < w.writes(); ++i) {
+            const std::string& line = w.written()[i];
+            if (line.find(queued) != std::string::npos) ++queued_n;
+            if (line.find(bus_body) != std::string::npos) ++bus_n;
+        }
+        a.peer_sent_once = queued_n == 1 && bus_n == 1;
+        a.friend_notes = w.eng().bus().take_ready_friend_notes("ivy");
+        std::fprintf(stderr, "friend-note-person queued=%d bus=%d\n", queued_n, bus_n);
+        return true;
+    };
+    s["peer_written_into_stopped_turn"] = [](World& w, const std::string& in, Actual& a) {
+        if (!w.add_ai("wren") || !w.add_ai("ivy")) return false;
+        const std::string sid = w.open("wren", true);
+        if (sid.empty() || w.open("ivy", true).empty()) return false;
+        if (!w.eng().drivers().submit_prompt(sid, "long work", nullptr, false, w.clock().now_ms()).is_ok()) return false;
+        w.settle();
+        a.sent_at = bus::utc_time(w.clock().now_ms());
+        const std::string sent = w.eng().handle_rpc(
+            "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"written while the turn is open"})");
+        dr::JsonValue doc;
+        if (!dr::parse_json(sent, doc).is_ok() || !doc.get_str("message_id")) return false;
+        a.message_id = *doc.get_str("message_id");
+        w.settle();
+        const std::uint64_t turn = w.eng().drivers().session(sid)->open_turn;
+        if (turn == 0) return false;
+        restart_in(w, sid, in, a);
         a.friend_notes = w.eng().bus().take_ready_friend_notes("ivy");
         return true;
+    };
+    s["stopped_peer_queued"] = [](World& w, const std::string& in, Actual& a) {
+        (void)in;
+        if (!w.add_ai("wren") || !w.add_ai("ivy")) return false;
+        const std::string sid = w.open("wren", true);
+        if (sid.empty() || w.open("ivy", true).empty()) return false;
+        w.settle();
+        if (!w.eng().bus().stop_by_person("wren").ok) return false;
+        if (!w.eng().drivers().blank_slate(sid).is_ok()) return false;
+        a.sent_at = bus::utc_time(w.clock().now_ms());
+        const std::string sent = w.eng().handle_rpc(
+            "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"while wren is stopped"})");
+        dr::JsonValue doc;
+        if (!dr::parse_json(sent, doc).is_ok() || !doc.get_str("message_id")) return false;
+        a.message_id = *doc.get_str("message_id");
+        w.settle();
+        const auto status = w.eng().handle_rpc("ivy", R"({"op":"bus.status","message_id":")" + a.message_id + R"("})");
+        dr::JsonValue st;
+        if (!dr::parse_json(status, st).is_ok()) return false;
+        a.delivery = st.get_str("delivery").value_or("");
+        a.status_ok = true;
+        a.stopped_after = w.eng().bus().stopped("wren");
+        return !a.delivery.empty();
+    };
+    s["person_stopped"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = idle_wren(w);
+        if (sid.empty()) return false;
+        if (!w.eng().bus().stop_by_person("wren").ok) return false;
+        if (!w.eng().drivers().blank_slate(sid).is_ok()) return false;
+        restart_in(w, sid, in, a);
+        a.stopped_after = w.eng().bus().stopped("wren");
+        return true;
+    };
+    s["working_deadline"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = working_wren(w);
+        if (sid.empty()) return false;
+        const auto now = w.clock().now_ms();
+        restart_in(w, sid, in, a);
+        if (w.clock().now_ms() != now) return false;
+        bool immediate = false;
+        bool exited = false;
+        for (const auto& line : a.transcript) {
+            if (line.find("was ended with its child agents before the turn's end") != std::string::npos)
+                immediate = true;
+            if (line.find("exited") != std::string::npos) exited = true;
+        }
+        return immediate && !exited;
+    };
+    s["working_exit"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = working_wren(w);
+        if (sid.empty()) return false;
+        const auto* before = w.eng().drivers().session(sid);
+        if (!before || before->open_turn == 0 || !before->driver_alive) return false;
+        w.host().exit_all(1);
+        if (!w.eng().drivers().session(sid)->driver_alive) return false;
+        restart_in(w, sid, in, a);
+        bool exit_cut = false;
+        bool immediate = false;
+        for (const auto& line : a.transcript) {
+            if (line.find("exited before the turn's end") != std::string::npos) exit_cut = true;
+            if (line.find("was ended with its child agents") != std::string::npos) immediate = true;
+        }
+        return exit_cut && !immediate;
     };
     return s;
 }
@@ -471,6 +604,21 @@ int compare(const std::string& id, const dr::JsonValue& expect, const Actual& a)
             if (a.delivery != want) fail(key, want, a.delivery);
         } else if (key == "friend_note_contains") {
             if (!any_contains(a.friend_notes, want)) fail(key, want, a.friend_notes.empty() ? "(no notes)" : a.friend_notes[0]);
+        } else if (key == "answer_suffix") {
+            if (a.answer.size() < want.size() || a.answer.compare(a.answer.size() - want.size(), want.size(), want) != 0)
+                fail(key, want, a.answer);
+        } else if (key == "stopped_after") {
+            if (a.stopped_after != v.as_bool().value_or(false))
+                fail(key, want, a.stopped_after ? "true" : "false");
+        } else if (key == "peer_sent_once") {
+            if (a.peer_sent_once != v.as_bool().value_or(false))
+                fail(key, want, a.peer_sent_once ? "true" : "false");
+        } else if (key == "delivery_prefix") {
+            if (a.delivery.rfind(want, 0) != 0) fail(key, want, a.delivery);
+        } else if (key == "delivery_later_prefix") {
+            if (a.delivery_later.rfind(want, 0) != 0) fail(key, want, a.delivery_later);
+        } else if (key == "exit") {
+            if (std::to_string(a.exit_code) != want) fail(key, want, std::to_string(a.exit_code));
         } else {
             SETUP(false, id + ": fixture key " + key + " unknown to this test (add it here)");
         }
@@ -478,30 +626,46 @@ int compare(const std::string& id, const dr::JsonValue& expect, const Actual& a)
     return bad;
 }
 
+
 }  // namespace
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_restart");
-    const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_RESTART_FIXTURE;
+    const std::filesystem::path path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_RESTART_FIXTURE;
     std::ifstream in(path);
-    SETUP(static_cast<bool>(in), "v1_parity_restart: cannot read the fixture " + path);
-    const auto table = scenarios();
-    int listed = 0, lineno = 0;
+    SETUP(static_cast<bool>(in), "v1_parity_restart: cannot read the fixture " + path.string());
+    namespace br = nexus::app::broker;
+    br::JsonValue cases = br::JsonValue::make_array();
+    int lineno = 0;
     for (std::string line; std::getline(in, line);) {
         ++lineno;
         if (line.empty()) continue;
+        br::JsonValue row;
+        std::string err;
+        SETUP(br::parse_json(line, row, err, true),
+              "v1_parity_restart: " + path.string() + ":" + std::to_string(lineno) + " is not JSON: " + err);
+        cases.array_val.push_back(std::move(row));
+    }
+    std::string ov_err;
+    int differ = 0;
+    SETUP(nexus::v1_parity::apply_case_overrides(cases, path.parent_path() / "overrides.json", "v1_parity_restart",
+                                                 ov_err, differ),
+          ov_err);
+    const auto table = scenarios();
+    int listed = 0;
+    for (const br::JsonValue& row : cases.array_val) {
         dr::JsonValue c;
-        SETUP(dr::parse_json(line, c).is_ok(), "v1_parity_restart: " + path + ":" + std::to_string(lineno) + " is not JSON");
+        SETUP(dr::parse_json(br::dump_json(row), c).is_ok(), "v1_parity_restart: a case did not reparse");
         const std::string id = c.get_str("id").value_or("?");
-        const std::string setup = c.get_str("setup").value_or("");
+        const dr::JsonValue* expect = c.get("expect");
         if (!c.get_bool("driven").value_or(false)) {
             ++listed;
-            std::printf("LISTED %s (fixture only: no v2 seam for %s yet)\n", id.c_str(), setup.c_str());
+            std::printf("LISTED %s (not driven)\n", id.c_str());
             continue;
         }
+        const std::string setup = c.get_str("setup").value_or("");
         const auto it = table.find(setup);
         SETUP(it != table.end(), id + ": no scenario " + setup + " in this test");
-        const dr::JsonValue* expect = c.get("expect");
         SETUP(expect != nullptr, id + ": the fixture has no expect");
         v1p::Case cc(id);
         World w(id);
@@ -517,6 +681,6 @@ int main(int argc, char** argv) {
         if (CHECK_V1(bad == 0, std::to_string(bad) + (bad == 1 ? " mismatch" : " mismatches")))
             std::printf("PASS   %s\n", id.c_str());
     }
-    std::printf("v1_parity_restart: %d listed (fixture only)\n", listed);
+    std::printf("v1_parity_restart: %d by a named difference, %d listed (fixture only)\n", differ, listed);
     return v1p::finish();
 }
