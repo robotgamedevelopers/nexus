@@ -12,7 +12,7 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
           ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, storeOk, storedOpen, storedSeq,
-          storedOut, sentSeq, steerAfterCommit, cursor
+          storedOut, sentSeq, steerAfterCommit, stopped, wakesQueued, openWake, peerSteered, cursor
 
 M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE, CommitFailures <- TRUE
 
@@ -21,17 +21,20 @@ allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, 
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
                   cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
                   steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
-                  storeOk, storedOpen, storedSeq, storedOut, sentSeq, steerAfterCommit>>
+                  storeOk, storedOpen, storedSeq, storedOut, sentSeq, steerAfterCommit,
+                  stopped, wakesQueued, openWake, peerSteered>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
       [] r.op = "fallback"     -> M!SetFallback(r.s, r.val)
       [] r.op = "open"         -> M!OpenHumanTurn(r.s)
       [] r.op = "queue"        -> M!QueuePrompt(r.s, FALSE)
+      [] r.op = "take_queued"  -> M!TakeQueued(r.s)
       [] r.op = "spawn_child"  -> M!SpawnChild(r.s)
       [] r.op = "finish_child" -> M!FinishChild(r.s)
+      [] r.op = "finish_child_quiet" -> M!FinishChildQuiet(r.s)
       [] r.op = "complete_ok"  -> M!CompleteTurnOk(r.s)
-      [] r.op = "quota_limit"  -> M!HitQuotaLimit(r.s)
+      [] r.op = "quota_limit"  -> M!HitQuotaLimit(r.s, ~r.val)
       [] r.op = "meter_quota"  -> M!MeterUpdate(r.s, r.val)
       [] r.op = "wake"         -> M!LiftCreditHoldWake(r.s)
       [] r.op = "credit_reset" -> M!CreditReset(r.s)
@@ -42,6 +45,11 @@ TraceStep(r) ==
       [] r.op = "preempt_mcp"  -> M!PersonSteerPreemptMcp(r.s)
       [] r.op = "kill_child"   -> M!KillChild(r.s)
       [] r.op = "steer_fifo"   -> M!BackToBackSteer(r.s)
+      [] r.op = "person_stop"  -> M!PersonStop(r.s)
+      [] r.op = "driver_wake"  -> M!DriverWake(r.s)
+      [] r.op = "sign_out"     -> M!SignOut(r.s)
+      [] r.op = "sign_in"      -> M!SignIn(r.s)
+      [] r.op = "peer_steer"   -> M!PeerSteer(r.s)
       [] r.op = "fail_stop"    -> M!FailStop(r.s)
       [] OTHER -> FALSE
 
@@ -71,6 +79,11 @@ Matches == LET r == Trace[cursor] IN
         /\ r.cliActive = cliActive
         /\ r.mcpWait = mcpWait["s1"]
         /\ r.inFlightSteers = inFlightSteers["s1"]
+        /\ r.signInHeld = signInHeld["s1"]
+        /\ r.stopped = stopped["s1"]
+        /\ r.wakesQueued = wakesQueued["s1"]
+        /\ r.queueLen = queueLen["s1"]
+        /\ (r.openTurns = 1 => r.openWake = openWake["s1"])
         \* Row 3.8: the store's copy of the record, read back from the store after the step, and the store's state; a
         \* step whose commit failed (fail_stop) wrote no line to the driver.
         /\ r.storeOk = storeOk
@@ -90,6 +103,9 @@ TraceNoChildrenWhenDown == M!NoChildrenWhenDown
 TraceNoQueuedPromptLost == M!NoQueuedPromptLost
 TraceSteerRecordsKept == M!SteerRecordsKept
 TraceNoPhantomSteer == M!NoPhantomSteer
+TraceWakeNeverQueued == M!WakeNeverQueued
+TraceStoppedOpensNothing == M!StoppedOpensNothing
+TraceSignedOutOpensNothing == M!SignedOutOpensNothing
 TraceNothingSentUnlessStored == M!NothingSentUnlessStored
 TraceSteerSentAfterCommit == M!SteerSentAfterCommit
 TraceHoldLiftStored == M!HoldLiftStored

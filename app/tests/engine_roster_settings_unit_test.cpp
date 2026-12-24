@@ -49,6 +49,22 @@ void limited_as_v1() {
     CHECK(engine::roster_ai_settings(reg, 0, "gone").limited);   // an account the files do not name: limited
     CHECK(!engine::roster_ai_settings(reg, 0, "").limited);      // no account: the AI's own "limit"
     CHECK(engine::roster_ai_settings(reg, 7, "sub").limited);    // an AI the registry does not hold: limited
+    // A session on another account than the AI's default is decided by its own.
+    const auto open = engine::roster_ai_settings(reg, 0, "sub");
+    CHECK(!engine::roster_limited(open, {"sub", "spare"}, "spare") && !engine::roster_limited(open, {"sub"}, ""));
+    CHECK(engine::roster_limited(open, {"sub", "spare"}, "api") && engine::roster_limited(open, {"sub"}, "gone"));
+    reg.ais[0].limit = true;
+    CHECK(engine::roster_limited(engine::roster_ai_settings(reg, 0, "sub"), {"sub"}, "sub"));
+}
+
+// v1's instanceOf (drivers.cpp:768-777; hub.cpp:3463-3495): the one named; the default when none is, or it is gone.
+void instances_as_v1() {
+    auto reg = registry();
+    CHECK(engine::instance_of(engine::roster_ai_settings(reg, 0, "sub"), "barn") == nullptr);
+    reg.ais[0].instances = {{"main", "studio", "/w/ivy"}, {"barn", "studio", "/w/barn"}};
+    const auto s = engine::roster_ai_settings(reg, 0, "sub");
+    CHECK(engine::instance_of(s, "barn")->dir == "/w/barn");
+    for (const char* name : {"", "main", "gone"}) CHECK(engine::instance_of(s, name)->dir == "/w/ivy");
 }
 
 // Registry::maxSubagents (registry.cpp:313-317): the AI's, else the file's, else 1024.
@@ -258,6 +274,7 @@ void apply_in_a_directory() {
 
 int main() {
     limited_as_v1();
+    instances_as_v1();
     max_subagents_as_v1();
     memory_as_v1();
     old_homes_granted_as_v1();

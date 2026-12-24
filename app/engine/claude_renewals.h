@@ -67,18 +67,16 @@ public:
     // A sign-in was stored for `account`: what waited goes on; the answer of a run still out is about the login before.
     void signed_in(const std::string& account);
 
-    // Whether nothing may open a turn on `account`'s token now: a run is out, or asked for and about to be.
+    // Whether nothing may start on `account`'s token now: a run is out, or asked for and about to be.
     bool waits(const std::string& account) const;
     // Whether a refusal on `account`, or a start that found the stored token ended, is still owed its answer.
     bool owes_refusal(const std::string& account) const;
     bool owes_start(const std::string& account) const;
 
-    // Whether a session of `account` may open a turn now (the drivers' LoginRenewer::ready). starting: on a driver yet to
-    // start; refused: its own token was refused; person: for the person's prompt, which goes on the stored token when
-    // that has life left. `token_ended` looks at the stored token, and is asked only when all else allows the turn; when it
-    // says so the start is owed an answer.
-    bool may_open(const std::string& account, bool starting, bool refused, bool person,
-                  const std::function<bool()>& token_ended);
+    // Whether a driver may start on `account`'s stored token now (the start gate). refused: a turn of its session was cut by
+    // a refusal and is owed its going on. `token_ended` looks at the stored token, and is asked only when all else allows
+    // the start; when it says so the start is owed an answer.
+    bool may_start(const std::string& account, bool refused, const std::function<bool()>& token_ended);
 
     // The runs to start now, each marked running. `uses`: the accounts a driver runs on.
     std::vector<Run> due(const std::vector<Use>& uses, std::uint64_t now_ms);

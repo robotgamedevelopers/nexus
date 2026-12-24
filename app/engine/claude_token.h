@@ -51,8 +51,10 @@ std::vector<std::string> colliding_accounts(std::string_view account, const std:
 // the other AIs the roster assigns this account to (the migration puts an account's secrets in the seat of the first
 // AI that lists it, else the server's). No other seat is asked: a token another AI's seat holds under this name is
 // never handed to an AI the roster does not give that account. A seat that is not there or does not hold the name is
-// passed over; any other vault failure stops the search with that failure, so a broken seat never reads as "no
-// token". found is false, with a success, when no seat asked holds it. Reads and decrypts seat files.
+// passed over. So is one that cannot be read (its key is missing, its file is damaged): one AI's broken seat does not
+// keep the others from an account they share. When no seat asked gives the token, the first such failure is the
+// answer, so a broken seat never reads as "no token"; found is false, with a success, only when every seat asked was
+// read and none holds it. Reads and decrypts seat files.
 vault::Status find_claude_token(vault::VaultStore& vault, std::string_view ai_name, std::string_view account,
                                 const std::vector<std::string>& holders, vault::SecretBytes& token_out, bool& found);
 

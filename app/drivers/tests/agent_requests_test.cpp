@@ -694,8 +694,15 @@ void test_session_grok_and_antigravity() {
         CHECK(r.mgr->submit_prompt("acp", "hello").is_ok());
         CHECK(r.mgr->poll_session("acp", 0, 1000).is_ok());
         const JsonValue open_id = r.id_of("session/new");
-        const JsonValue prompt_id = r.id_of("session/prompt");
+        // While the session opens no prompt is written, and what the agent asks is answered (row 2.3).
+        enqueue_lines(r.host, kAsk);
+        CHECK(r.mgr->poll_session("acp", 0, 1010).is_ok());
+        check_asks_answered(r);
+        CHECK(r.mgr->session("acp")->open_turn == 0);
         r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + open_id.dump() + R"(,"result":{"sessionId":"root"}})");
+        CHECK(r.mgr->poll_session("acp", 0, 1020).is_ok());
+        const JsonValue prompt_id = r.id_of("session/prompt");
+        r.written.clear();
         r.host.enqueue_stdout_all(acp_chunk("root", "before "));
         enqueue_lines(r.host, kAsk);
         r.host.enqueue_stdout_all(request_line("44", "session/request_permission",
@@ -726,6 +733,9 @@ void test_session_codex() {
     CHECK(r.mgr->submit_prompt("cx", "hello", nullptr, false, 10).is_ok());
     for (int i = 0; i < 2; ++i) CHECK(r.mgr->poll_session("cx", 0, 11).is_ok());
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + r.id_of("initialize").dump() + R"(,"result":{}})");
+    for (int i = 0; i < 2; ++i) CHECK(r.mgr->poll_session("cx", 0, 12).is_ok());
+    r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + r.id_of("account/read").dump() +
+                              R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})");
     for (int i = 0; i < 2; ++i) CHECK(r.mgr->poll_session("cx", 0, 12).is_ok());
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + r.id_of("thread/start").dump() +
                               R"(,"result":{"thread":{"id":"th-1"}}})");
@@ -758,8 +768,9 @@ void test_session_muse() {
     CHECK(r.mgr->submit_prompt("mu", "hello").is_ok());
     CHECK(r.mgr->poll_session("mu", 0, 1000).is_ok());
     const JsonValue start_id = r.id_of("session/start");
-    const JsonValue turn_id = r.id_of("turn/start");
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + start_id.dump() + R"(,"result":{"session":{"id":"root"}}})");
+    CHECK(r.mgr->poll_session("mu", 0, 1010).is_ok());
+    const JsonValue turn_id = r.id_of("turn/start");
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + turn_id.dump() + R"(,"result":{"turnId":"t"}})");
     enqueue_lines(r.host, kAsk);
     r.host.enqueue_stdout_all(request_line("44", "approval/request", muse_request("root", "mcp__nexus__project_shell")));
@@ -807,11 +818,21 @@ void test_session_claude() {
     CHECK(r.mgr->feed_raw_chunk("cl", reader, chunk, 1000).is_ok());
     CHECK(r.mgr->session("cl")->open_turn == 1);
     std::vector<JsonValue> answers;
+    std::vector<std::string> guard_answers;
     for (const auto& w : r.written) {
         JsonValue v;
-        if (parse_json(w, v).is_ok() && v.get_str("type") == std::string("control_response")) answers.push_back(v);
+        if (!parse_json(w, v).is_ok() || v.get_str("type") != std::string("control_response")) continue;
+        if (v.get("response")->get_str("request_id") == std::string("h1")) {
+            guard_answers.push_back(w);
+        } else {
+            answers.push_back(v);
+        }
     }
-    CHECK(answers.size() == 3);  // r1, r2, r3; the hook_callback is the guards' to answer
+    // r1, r2, r3 are this handler's; the hook_callback is the guards' (hook_calls.h), which with no judge here refuse it
+    // at once, fail closed: one answer, theirs, never this handler's.
+    CHECK(answers.size() == 3);
+    CHECK(guard_answers.size() == 1 && guard_answers[0] == claude_hook_answer_line("h1", std::string("unjudged")));
+    if (answers.size() != 3) return;
     CHECK(answers[0].get("response")->get_str("request_id") == std::string("r1"));
     // A walled Claude has its permission bypass (claude_turn_flags engine_wall): v1's allow, with the input as it came.
     CHECK(*answers[0].get("response")->get("response") ==

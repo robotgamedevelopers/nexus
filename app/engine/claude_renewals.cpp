@@ -54,13 +54,9 @@ bool ClaudeRenewals::owes_start(const std::string& account) const {
     return it != accounts_.end() && it->second.start;
 }
 
-bool ClaudeRenewals::may_open(const std::string& account, bool starting, bool refused, bool person,
-                              const std::function<bool()>& token_ended) {
-    if (waits(account)) return false;
+bool ClaudeRenewals::may_start(const std::string& account, bool refused, const std::function<bool()>& token_ended) {
     // An answer still owed holds those it is owed to, not the account.
-    if (refused && !person && owes_refusal(account)) return false;
-    if (!starting) return true;
-    if (owes_start(account)) return false;
+    if (waits(account) || owes_start(account) || (refused && owes_refusal(account))) return false;
     if (!token_ended()) return true;
     ended_token(account);
     return false;

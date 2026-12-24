@@ -2671,7 +2671,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     }
 
     std::vector<SecretFinding> secret_hits;
-    if (!EnvArgvGuard::check(plan.argv, plan.env, detector, secret_hits)) {
+    if (!EnvArgvGuard::check(spec.scan_argv_for_secrets ? plan.argv : std::vector<std::string>{}, plan.env, detector,
+                             secret_hits)) {
         for (const SecretFinding& sf : secret_hits) {
             plan.refusals.push_back({"secret_in_env_or_argv",
                                      "refused to spawn with secret at " + sf.location + " (" + sf.reason + ")"});
@@ -2770,6 +2771,12 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
            << "(allow process-fork)\n"
            << "(allow signal (target self) (target children))\n"
            << "(allow sysctl-read)\n"
+           // macOS has no wall between the processes of one login here: the kernel never asks the sandbox about
+           // KERN_PROCARGS and KERN_PROCARGS2, so a walled program reads the arguments and the environment of any other
+           // process of its login (all but the environment of one signed `restrict`, such as Apple's own), whatever
+           // this profile says, with no sysctl-read at all too (macOS 27.3 26C5035r, 2026-12-24). No rule is written
+           // here for it: it would promise what is not so. The guard is that a secret stands in neither for longer
+           // than it must: EnvArgvGuard, and secrets given by descriptor.
            // v1's mach-lookup set (tools/sandbox/darwin.sb.tmpl at v1.0.80): opendirectoryd.libinfo for getpwuid and
            // getaddrinfo, system.logger for os_log, trustd.agent for TLS trust. com.apple.SecurityServer (securityd,
            // the user's Keychain) is left out on purpose, as v1 has since #1823.
@@ -3072,6 +3079,11 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     } else if (!plan.unwalled && host.os == TargetOS::linux_os) {
         if (!host.landlock_available || host.landlock_abi < 1) {
             plan.refusals.push_back({"no_sandbox", "kernel has no Landlock LSM; cannot enforce wall"});
+        } else if (host.landlock_abi < 6) {
+            // As v1 (tools/sandbox/rules.go planLinux, abi_too_old): below it nothing keeps a seat's signals inside.
+            plan.refusals.push_back({"abi_too_old",
+                                     "the wall needs Landlock ABI 6 (kernel 6.12) to keep a command's signals inside it; "
+                                     "this kernel reports ABI " + std::to_string(host.landlock_abi)});
         }
         if (!plan.deny_write.empty()) {
             // Landlock only adds access, so a read-only hole in a write grant would need the grant split by

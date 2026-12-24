@@ -2,6 +2,7 @@
 // under the real book of renewals (app/engine/claude_renewals.h), with seeded prompts, messages, refusals, restarts,
 // looks and runs' ends. A login lost begins all again.
 //   claude_login_wait_walk SEED STEPS OUT.tla [--faulty-forget-queue]
+#include "app/drivers/hook_calls.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/claude_renewals.h"
 #include "app/outbound/tests/walk.h"
@@ -10,6 +11,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 
 namespace {
@@ -78,6 +80,7 @@ struct World {
     bool token_ended = false;
     std::size_t looks = 0;  // at the stored token: the vault, in the engine
     std::uint64_t now = 1'800'000'000'000ULL;
+    std::set<std::int64_t> spoke;  // the drivers that have said their first line
 
     World() {
         if (!st::Store::open(fs, "login-wait", st::OpenOptions{}, store).is_ok() ||
@@ -89,16 +92,17 @@ struct World {
         mgr->set_driver_log([](std::string_view) {});
         // As the engine wires them (claude_renewals_engine.cpp), with the stored token a flag.
         mgr->set_claude_token_source([this](const SessionConfig&, int&) {
-            return token_ended ? Status::refused(std::string(DriverSessionManager::kLoginRenewing)) : Status::ok();
+            return token_ended ? Status::refused("a start went on an ended token") : Status::ok();
         });
-        mgr->set_login_renewer({[this](const SessionConfig& cfg, const DriverSessionManager::LoginRenewer::Turn& t) {
-                                    return book.may_open(cfg.account, t.starting, t.refused, t.person,
-                                                         [this] {
-                                                             ++looks;
-                                                             return token_ended;
-                                                         });
-                                },
-                                [this](const std::string& account) { return book.refused(account, now); }});
+        mgr->set_login_gate([this](const SessionConfig& cfg, std::string&) {
+            const bool may = book.may_start(cfg.account, mgr->owes_go_on(cfg.session_id), [this] {
+                ++looks;
+                return token_ended;
+            });
+            return may ? DriverSessionManager::StartAnswer::Ready : DriverSessionManager::StartAnswer::Waits;
+        });
+        mgr->set_login_changing([this](const std::string& account) { return book.waits(account); });
+        mgr->set_login_refused([this](const std::string& account) { return book.refused(account, now); });
         for (const char* id : kIds) {
             SessionConfig cfg;
             cfg.session_id = id;
@@ -113,7 +117,22 @@ struct World {
     }
     const SessionSnapshot& snap(const std::string& id) const { return *mgr->session(id); }
     std::int64_t pid(const std::string& id) const { return mgr->driver_pid(id); }
+    // The drivers of restarts whose starts waited speak too.
+    void started() {
+        for (const char* id : kIds) {
+            if (snap(id).stopped_by_person) speaks(id);
+        }
+    }
+    // A restart's fresh driver is seen alive (else it is ended after 45 s: AppRestart.tla's).
+    void speaks(const std::string& id) {
+        if (snap(id).driver_alive) say(id, {});
+    }
+    // A driver's first line is its session's, with a version the guards accept, as the CLI's is.
     void say(const std::string& id, std::vector<std::string> lines) {
+        if (spoke.insert(pid(id)).second) {
+            host.say(pid(id), R"({"type":"system","subtype":"init","claude_code_version":")" +
+                                  std::string(kGuardHookMinClaudeVersion) + R"(","session_id":"v"})");
+        }
         for (auto& l : lines) host.say(pid(id), std::move(l));
         (void)mgr->poll_session(id, 0, now);
     }
@@ -125,7 +144,7 @@ std::string shown(const World& w, const std::string& id) {
     std::string q;
     for (const auto& p : s.queue) q += (q.empty() ? "" : ", ") + std::string(p.is_peer ? "\"m\"" : "\"p\"");
     return std::string("[open |-> \"") + open + "\", q |-> <<" + q + ">>, alive |-> " + walk::boolean(s.driver_alive) + ", stopped |-> " +
-           walk::boolean(s.stopped_by_person) + "]";
+           walk::boolean(s.stopped_by_person || s.await_person) + ", waits |-> " + walk::boolean(w.mgr->start_waits(id)) + "]";
 }
 
 }  // namespace
@@ -199,8 +218,9 @@ int main(int argc, char** argv) {
                 case 7: {
                     if (snap.open_turn != 0 || random.below(3) != 0) break;
                     std::string answer;
-                    if (!w->mgr->restart_driver(s, true, w->now, &answer).is_ok()) throw std::runtime_error("no restart");
-                    emit("restart", on + ", sp1 |-> " + walk::boolean(w->snap(s).stopped_by_person));
+                    if (!w->mgr->restart_driver(s, w->now, &answer).is_ok()) throw std::runtime_error("no restart");
+                    w->speaks(s);
+                    emit("restart", on);
                     break;
                 }
                 case 8: {
@@ -233,12 +253,14 @@ int main(int argc, char** argv) {
                         case ClaudeRenewals::Then::nothing: throw std::runtime_error("a run's end told nothing");
                         case ClaudeRenewals::Then::sign_in: lost(); break;
                         case ClaudeRenewals::Then::go_on:
-                            w->mgr->login_free(kAccount, w->now);
+                            (void)w->mgr->login_answered(kAccount, w->now);
+                            w->started();
                             emit("free", words);
                             break;
                         case ClaudeRenewals::Then::release: {
                             const bool renewed = outcome == RenewalOutcome::renewed;
                             (void)w->mgr->login_renewed(kAccount, renewed, w->now);
+                            w->started();
                             emit(renewed ? "renewed" : "live");
                             break;
                         }

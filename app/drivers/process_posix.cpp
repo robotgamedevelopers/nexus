@@ -1,5 +1,5 @@
 #include <cstdio>
-#include "process.h"
+#include "child_process.h"
 #include "process_group.h"
 #include "stderr_tail.h"
 
@@ -303,17 +303,20 @@ public:
     }
 
     Status terminate(bool force) override {
-        if (pid_ > 0 && !reaped_) {
+        if (pid_ <= 0) return Status::ok();
+        if (!reaped_) {
             const int err = child_wait_error(pid_);
             if (err == ECHILD) {
                 reaped_ = true;
-                return Status::ok();
-            }
-            if (err != 0) {
+            } else if (err != 0) {
                 return Status::failed("waitid before terminating POSIX driver failed: errno " + std::to_string(err));
             }
-            signal_group(force ? SIGKILL : SIGTERM);
         }
+        // The root may already have been reaped: its group is still signaled, so a child it spawned does not survive,
+        // but never its pid alone, which may be another process's by now.
+        const int sig = force ? SIGKILL : SIGTERM;
+        if (reaped_) (void)::kill(-pid_, sig);
+        else signal_group(sig);
         return Status::ok();
     }
 

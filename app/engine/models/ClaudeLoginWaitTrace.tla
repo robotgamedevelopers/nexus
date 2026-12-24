@@ -13,7 +13,7 @@ Step(r) ==
       [] r.op = "refused" -> Refused(r.s)
       [] r.op = "done"    -> Done(r.s)
       [] r.op = "go-on"   -> GoOn(r.s)
-      [] r.op = "restart" -> Restart(r.s, r.sp1)
+      [] r.op = "restart" -> Restart(r.s)
       [] r.op = "look"    -> Look
       [] r.op = "ends"    -> TokenEnds
       [] r.op = "renewed" -> Renewed
@@ -29,7 +29,7 @@ TraceNext ==
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
-Shows(x, y) == x.open = y.open /\ x.q = y.q /\ (x.drv # "none") = y.alive /\ x.sp = y.stopped
+Shows(x, y) == x.open = y.open /\ x.q = y.q /\ (x.drv # "none") = y.alive /\ x.sp = y.stopped /\ x.wait = y.waits
 Matches ==
     LET r == Trace[cursor] IN
     /\ Shows(st.s1, r.s1) /\ Shows(st.s2, r.s2)

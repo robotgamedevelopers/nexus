@@ -194,6 +194,9 @@ struct Error {
     std::string errno_name;
     std::optional<std::uint64_t> signal;
     std::optional<std::uint64_t> status;
+    // NoCredential in words a harness also uses when its provider could not be reached (v1 Failure.ambiguous): believed
+    // only once the provider's sign-in host answers (sign_in.cpp).
+    bool ambiguous = false;
 };
 
 struct AskSecret {
@@ -252,9 +255,16 @@ struct MeterUpdate {
 
 struct Ready {};
 
+// What the harness said of its own goal for the session (v1.0.80 drivers/claude/src/protocol.ts, kind "goal"): "set"
+// with its text, or "cleared" (met, stopped, or none held).
+struct Goal {
+    std::string state;
+    std::string text;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, Usage, Quota, ChildAgents, Done,
                                    Error, AskSecret, Queue, Settled, BusQuery, Wake, Busy, BusSend, MeterUpdate, Ready,
-                                   Unknown>;
+                                   Goal, Unknown>;
 
 std::string encode_server_message(const ServerMessage& msg);
 std::string encode_driver_message(const DriverMessage& msg);

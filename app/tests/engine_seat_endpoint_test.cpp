@@ -70,11 +70,12 @@ void setup_roster_dir(const std::string& dir) {
     fs::create_directories(cfg);
     write_file(cfg / "accounts.json",
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
-               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"})"
+               R"(,{"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},{"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
     write_file(cfg / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"emma","accounts":["fixture"],"admin":false},)"
-               R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+               R"({"name":"emma","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false},)"
+               R"({"name":"rowan","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true}]})");
     nexus::app::test::store_claude_fixture_tokens(cfg);
 }
 
@@ -176,6 +177,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "102";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Codex;
+        sc.account = "fixture-codex";
         sc.binary = "/bin/sh";
         sc.account_home = (acct_root / "codex-rowan").string();
         sc.project_dir = (work_root / "rowan").string();
@@ -213,6 +215,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "103";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Grok;
+        sc.account = "fixture-grok";
         sc.binary = "/bin/sh";
         sc.account_home = (acct_root / "grok-rowan").string();
         sc.project_dir = (work_root / "rowan").string();
@@ -260,6 +263,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "104";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Antigravity;
+        sc.account = "fixture-antigravity";
         sc.binary = "/bin/sh";
         sc.account_home = agy_home.string();
         sc.project_dir = (work_root / "rowan").string();
@@ -317,7 +321,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         // Resume path A (ACP session/load returns {"jsonrpc":"2.0","id":2,"result":{}} WITHOUT sessionId!):
         std::string agy_restart_ans;
-        CHECK(eng.drivers().restart_driver("104", true, 1250, &agy_restart_ans).is_ok());
+        CHECK(eng.drivers().restart_driver("104", 1250, &agy_restart_ans).is_ok());
         // start_driver removed stale mcp_config.json before session/load!
         CHECK(!fs::exists(stale_mcp));
         drivers::JsonValue sload;
@@ -342,11 +346,19 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK((resumed_arr->back().as_string() ? *resumed_arr->back().as_string() : "") ==
               resumed_child_mcp->mcp_command.args.back());
 
-        // Resume path B (turn starts before session/load ack is observed): room mcp_config.json written pre-turn!
-        CHECK(eng.drivers().restart_driver("104", true, 1270, &agy_restart_ans).is_ok());
+        // Resume path B (the person prompts before the load is answered): the prompt waits for the answer (row 2.3), and
+        // the room's mcp_config.json is there before its line is written.
+        CHECK(eng.drivers().restart_driver("104", 1270, &agy_restart_ans).is_ok());
         CHECK(!fs::exists(stale_mcp));
         CHECK(eng.drivers().submit_prompt("104", "turn after resume", nullptr, false, 1280).is_ok());
+        drivers::JsonValue second_load;
+        CHECK(drivers::parse_json(written_stdin.back(), second_load).is_ok());
+        CHECK(second_load.get_str("method").value_or("") == "session/load");
+        host.enqueue_stdout_all("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(second_load.get_u64("id").value_or(0)) +
+                                ",\"result\":{}}");
+        CHECK(eng.drivers().poll_session("104", 0, 1290).is_ok());
         CHECK(fs::is_regular_file(stale_mcp));
+        CHECK(written_stdin.back().find("turn after resume") != std::string::npos);
 
 #if !defined(_WIN32)
         // Follow-up D: O_NOFOLLOW symlink refusal on Antigravity pre-boot mcp_config.json removal!
@@ -375,6 +387,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "105";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Muse;
+        sc.account = "fixture-muse";
         sc.binary = "/bin/sh";
         sc.account_home = muse_home.string();
         sc.project_dir = (work_root / "rowan").string();
@@ -413,7 +426,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         const std::string old_cred = muse_mcp->credential;
         std::string restart_ans;
-        CHECK(eng.drivers().restart_driver("105", true, 1600, &restart_ans).is_ok());
+        CHECK(eng.drivers().restart_driver("105", 1600, &restart_ans).is_ok());
         // Old credential MUST be revoked on restart!
         CHECK(!eng.identity_for_driver_credential(old_cred).has_value());
         CHECK(eng.handle_driver_rpc(old_cred, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})")
@@ -887,12 +900,13 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
     (void)cp::remove_tree(dir);
     write_file(fs::path(dir) / "nexus-config" / "accounts.json",
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
-               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"})"
+               R"(,{"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},{"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
     write_file(fs::path(dir) / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"keep_admin","accounts":["fixture"],"admin":true},)"
-               R"({"name":"former_admin","accounts":["fixture"],"admin":true},)"
-               R"({"name":"removed_ai","accounts":["fixture"],"admin":false}]})");
+               R"({"name":"keep_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+               R"({"name":"former_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+               R"({"name":"removed_ai","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false}]})");
     nexus::app::test::store_claude_fixture_tokens(fs::path(dir) / "nexus-config");
 
     FakeBusClock clock(1000);
@@ -921,8 +935,8 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
     // Boot 2 on the SAME state_dir: remove "removed_ai" and demote "former_admin" -> admin: false!
     write_file(fs::path(dir) / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"keep_admin","accounts":["fixture"],"admin":true},)"
-               R"({"name":"former_admin","accounts":["fixture"],"admin":false}]})");
+               R"({"name":"keep_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+               R"({"name":"former_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false}]})");
 
     {
         engine::EngineConfig cfg;
@@ -1016,6 +1030,7 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
     sc.session_id = "91";
     sc.ai_name = "rowan";
     sc.harness = drivers::Harness::Antigravity;
+    sc.account = "fixture-antigravity";
     sc.binary = "/bin/sh";
     sc.account_home = agy_home.string();
     sc.project_dir = work_rowan.string();

@@ -57,6 +57,16 @@ target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
+# nexus_ssh action login (app/broker/ssh_login.h): v1.0.80's test_ssh_login.py, ported. Files under its own working
+# directory, ssh a recording runner: no clock, socket or network.
+add_executable(app_broker_ssh_login_test broker_ssh_login_test.cpp)
+target_compile_definitions(app_broker_ssh_login_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_ssh_login_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_ssh_login_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_ssh_login_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_ssh_login_test COMMAND app_broker_ssh_login_test)
+set_tests_properties(app_broker_ssh_login_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_ui_tool_test ui_tool_test.cpp)
 target_compile_definitions(app_ui_tool_test PRIVATE ${test_definitions})
 target_link_libraries(app_ui_tool_test PRIVATE nexus_app_broker)
@@ -68,6 +78,78 @@ if(TARGET nexus_app_starlark)
 endif()
 add_test(NAME app_ui_tool_test COMMAND app_ui_tool_test)
 set_tests_properties(app_ui_tool_test PROPERTIES LABELS "unit" TIMEOUT 60)
+# Row 1.19: nexus_ssh's remote job script, its cap and its reading (app/broker/ssh_job.h). The unit test runs nothing;
+# the functional test runs the real script under /bin/sh in its own directory; the walk binds it to
+# app/models/SshJob.tla (app/models/CMakeLists.txt). The script is POSIX sh, run on the fleet's machines: the two
+# that run it are not built for Windows.
+add_executable(app_broker_ssh_job_test ssh_job_test.cpp)
+target_compile_definitions(app_broker_ssh_job_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_ssh_job_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_ssh_job_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_ssh_job_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_ssh_job_test COMMAND app_broker_ssh_job_test)
+set_tests_properties(app_broker_ssh_job_test PROPERTIES LABELS unit TIMEOUT 30)
+if(NOT WIN32)
+    add_executable(app_broker_ssh_job_functional_test ssh_job_functional_test.cpp)
+    target_compile_definitions(app_broker_ssh_job_functional_test PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_functional_test PRIVATE nexus_app_broker)
+    target_include_directories(app_broker_ssh_job_functional_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_options(app_broker_ssh_job_functional_test PRIVATE ${test_warnings})
+    add_test(NAME app_broker_ssh_job_functional_test COMMAND app_broker_ssh_job_functional_test)
+    # Its own directory: the script's homes are made under the working directory.
+    set(ssh_job_functional_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_ssh_job_functional_test")
+    file(MAKE_DIRECTORY "${ssh_job_functional_dir}")
+    set_tests_properties(app_broker_ssh_job_functional_test PROPERTIES LABELS functional TIMEOUT 120
+        WORKING_DIRECTORY "${ssh_job_functional_dir}")
+
+    add_executable(app_broker_ssh_job_walk ssh_job_walk.cpp)
+    target_compile_definitions(app_broker_ssh_job_walk PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_walk PRIVATE nexus_app_broker)
+    target_include_directories(app_broker_ssh_job_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_options(app_broker_ssh_job_walk PRIVATE ${test_warnings})
+endif()
+# Row 1.19, jobs part 2: the sweep of the AI's nexus_ssh declarations (app/broker/ssh_job_sweep.h). The unit test runs
+# nothing (the ledger in memory, the machines' answers its own, time an argument, the coordinator run by hand); the walk
+# binds it to app/models/JobSweep.tla (app/models/CMakeLists.txt). The walled test states what the sweep's wiring to
+# nexus_ssh's runs brings (ssh_job_sweep.h): expected to fail, at its one line.
+if(TARGET nexus_app_ssh_job_sweep)
+    add_executable(app_broker_ssh_job_sweep_test ssh_job_sweep_test.cpp)
+    target_compile_definitions(app_broker_ssh_job_sweep_test PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_sweep_test PRIVATE nexus_app_ssh_job_sweep)
+    target_compile_options(app_broker_ssh_job_sweep_test PRIVATE ${test_warnings})
+    add_test(NAME app_broker_ssh_job_sweep_test COMMAND app_broker_ssh_job_sweep_test)
+    set_tests_properties(app_broker_ssh_job_sweep_test PROPERTIES LABELS unit TIMEOUT 30)
+
+    add_executable(app_broker_ssh_job_sweep_walled_test ssh_job_sweep_walled_test.cpp)
+    target_compile_definitions(app_broker_ssh_job_sweep_walled_test PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_sweep_walled_test PRIVATE nexus_app_ssh_job_sweep)
+    target_compile_options(app_broker_ssh_job_sweep_walled_test PRIVATE ${test_warnings})
+    add_test(NAME app_broker_ssh_job_sweep_walled_test COMMAND app_broker_ssh_job_sweep_walled_test)
+    set_tests_properties(app_broker_ssh_job_sweep_walled_test PROPERTIES LABELS functional TIMEOUT 180
+        PASS_REGULAR_EXPRESSION "SSH_JOB_SWEEP walled_runner V1-NOT-MET"
+        FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
+    add_executable(app_broker_ssh_job_sweep_walk ssh_job_sweep_walk.cpp)
+    target_compile_definitions(app_broker_ssh_job_sweep_walk PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_sweep_walk PRIVATE nexus_app_ssh_job_sweep)
+    target_compile_options(app_broker_ssh_job_sweep_walk PRIVATE ${test_warnings})
+endif()
+
+# The window's keys: the translator from a platform's key to a chord, and the game's rules against v1.0.80's answers
+# (tests/fixtures/v1-parity/window-rules).
+add_executable(app_window_keys_test window_keys_test.cpp ../engine/window_keys.cpp)
+target_include_directories(app_window_keys_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_window_keys_test PRIVATE ${test_warnings})
+add_test(NAME app_window_keys_test COMMAND app_window_keys_test)
+set_tests_properties(app_window_keys_test PROPERTIES LABELS unit TIMEOUT 30)
+if(TARGET nexus_app_starlark)
+    add_executable(app_window_rules_test window_rules_test.cpp)
+    target_include_directories(app_window_rules_test PRIVATE ${PROJECT_SOURCE_DIR}/..)
+    target_link_libraries(app_window_rules_test PRIVATE nexus_app_starlark)
+    target_compile_options(app_window_rules_test PRIVATE ${test_warnings})
+    add_test(NAME app_window_rules_test COMMAND app_window_rules_test ${PROJECT_SOURCE_DIR}/..)
+    set_tests_properties(app_window_rules_test PROPERTIES LABELS unit TIMEOUT 60)
+endif()
 add_executable(app_registry_tool_test registry_tool_test.cpp)
 target_compile_definitions(app_registry_tool_test PRIVATE ${test_definitions})
 target_link_libraries(app_registry_tool_test PRIVATE nexus_app_broker)
@@ -134,10 +216,18 @@ target_compile_options(app_walled_runner_unit_test PRIVATE ${test_warnings})
 add_test(NAME app_walled_runner_unit_test COMMAND app_walled_runner_unit_test)
 set_tests_properties(app_walled_runner_unit_test PROPERTIES LABELS unit TIMEOUT 60)
 
+add_executable(app_walled_runner_broker_test walled_runner_broker_test.cpp)
+target_compile_definitions(app_walled_runner_broker_test PRIVATE ${test_definitions})
+target_link_libraries(app_walled_runner_broker_test PRIVATE nexus_app_walled_runner)
+target_include_directories(app_walled_runner_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_walled_runner_broker_test PRIVATE ${test_warnings})
+add_test(NAME app_walled_runner_broker_test COMMAND app_walled_runner_broker_test)
+set_tests_properties(app_walled_runner_broker_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_custom_target(app_test_suite
     DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test app_broker_fleet_secrets_test
             app_async_jobs_unit_test app_async_jobs_functional_test
-            app_walled_runner_unit_test
+            app_walled_runner_unit_test app_walled_runner_broker_test
             app_runtime_walk app_broker_walk
             nexus_application nexus_app_host nexus_broker_host)
 
