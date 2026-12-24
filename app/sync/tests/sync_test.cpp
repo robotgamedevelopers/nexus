@@ -3910,7 +3910,9 @@ void test_three_hundred_megabytes() {
     constexpr std::size_t kRecord = 1u << 20;
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
-    CHECK(store_ns::Store::open(fs, "three-hundred", store_ns::OpenOptions{}, store).is_ok());
+    store_ns::OpenOptions oo;
+    oo.auto_compact_bytes = 0;  // MemFs keeps every snapshot file ever written, twice: 22 GB of them
+    CHECK(store_ns::Store::open(fs, "three-hundred", oo, store).is_ok());
     const auto text = [](int i, char c) { return bytes_of(std::to_string(i) + std::string(kRecord, c)); };
     const auto fill = [&](char c) {
         for (int i = 0; i < 300; ++i) {
