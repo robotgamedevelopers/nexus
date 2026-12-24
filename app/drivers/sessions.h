@@ -239,6 +239,11 @@ public:
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
+    // Fail-stop (row 3.8, as v1's src/server/server.cpp:3180): a commit the store failed (an I/O error) leaves it
+    // refusing every later commit until it is reopened. The call that met it returns that Failed status having written
+    // nothing to a harness, woken no one and told no one of it, with memory as the store has it; the engine then stops
+    // without acting on anything since, and starts again from the store. True from that commit on.
+    bool store_failed() const { return store_.failed(); }
     const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
     // Next in key order, wrapping to the beginning. Empty when there are no sessions.
@@ -319,7 +324,10 @@ public:
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.
-    std::vector<std::string> clear_account_credits(std::string_view account, std::uint64_t now_ms = 0);
+    // The account's book is released and each held session's release committed before any is woken; a failed commit
+    // (store_failed) ends it there, with no wake, and is reported in status_out.
+    std::vector<std::string> clear_account_credits(std::string_view account, std::uint64_t now_ms = 0,
+                                                   Status* status_out = nullptr);
     // Clears sign_in_held after the person signs in (and resumes queued prompts / pending wakes if not credit-held).
     Status resume_after_sign_in(const std::string& session_id, std::uint64_t now_ms = 0);
     std::vector<std::string> clear_account_sign_in_hold(std::string_view account, std::uint64_t now_ms = 0);
@@ -411,11 +419,20 @@ private:
     // session has not yet stored it (bus_give_); then the evidence is spent.
     Status persist_given(const std::string& session_id, Bytes record);
     Status persist_session_given(const SessionSnapshot& snap);
+    // The bus's give for this session that no record holds yet. Read before a commit that may store it, so a prompt
+    // that then never reaches the driver is taken back with its evidence (take_back_given): the record as it should
+    // now read, and no attempt, in one transaction. A give an earlier commit of the call stored (the queue the
+    // prompt joined) is not in it, and its evidence stays.
+    std::optional<BusGive> unspent_give(const std::string& session_id) const;
+    Status take_back_given(const std::string& session_id, Bytes record, const std::optional<BusGive>& give);
     Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr,
                               std::uint64_t now_ms = 0);
     void configure_adapter_context(Runtime& rt);
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
-    void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
+    // release_account: also lift the account's hold on its siblings now (clear_account_credits); a caller that commits
+    // this session afterwards passes false and releases the account once its own commit succeeded (row 3.8, DRV-3).
+    // Not ok only when that release met a failed commit (fail-stop).
+    Status mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false, bool release_account = true);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);

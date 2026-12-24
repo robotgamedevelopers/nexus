@@ -40,7 +40,7 @@ endfunction()
 find_package(Threads REQUIRED)
 
 after_commit_suite(bus     after_commit_bus_test.cpp     GATE nexus_app_engine)
-after_commit_suite(drivers after_commit_drivers_test.cpp nexus_app_drivers)
+after_commit_suite(drivers after_commit_drivers_test.cpp GATE nexus_app_drivers)
 after_commit_suite(engine  after_commit_engine_test.cpp  GATE nexus_app_engine)
 after_commit_suite(sync    after_commit_sync_test.cpp    GATE nexus_app_sync Threads::Threads)
 after_commit_suite(jobs    after_commit_jobs_test.cpp    nexus_app_jobs nexus_app_migration_cutover_on)

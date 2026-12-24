@@ -96,7 +96,7 @@ struct Server {
     std::unique_ptr<FinishFaultSink> faulty;
     std::unique_ptr<bus::BusEngine> bus;
 
-    bool open(store::MemFs& fs, drivers::MockProcessHost& host, engine::EngineBusWakeSink::Fault fault) {
+    bool open(store::MemFs& fs, drivers::ProcessHost& host, engine::EngineBusWakeSink::Fault fault) {
         if (!store::Store::open(fs, kDir, store::OpenOptions{}, st).is_ok() || st == nullptr) return false;
         if (!drivers::DriverSessionManager::open(*st, host, "srv-bus-deliver", "/nx-bus-deliver/home", mgr).is_ok() ||
             mgr == nullptr) {
@@ -113,6 +113,49 @@ struct Server {
         bus = std::make_unique<bus::BusEngine>(*backend, clock, scanner, *faulty);
         return true;
     }
+};
+
+// A driver whose writes fail while the host says so; the lines it took are kept by the host, and it says what the host
+// queued for it.
+class FailingWritesHost final : public drivers::ProcessHost {
+public:
+    bool fail_writes = false;
+    int failed_writes = 0;
+    std::vector<std::string> writes;
+    std::vector<std::string> says;
+
+    drivers::Status spawn(const drivers::HarnessLaunchSpec&, const std::vector<int>&,
+                          std::unique_ptr<drivers::ProcessHandle>& out) override {
+        out = std::make_unique<Handle>(*this);
+        return drivers::Status::ok();
+    }
+
+private:
+    class Handle final : public drivers::ProcessHandle {
+    public:
+        explicit Handle(FailingWritesHost& host) : host_(host) {}
+        drivers::Status write_line(std::string_view line) override {
+            if (host_.fail_writes) {
+                ++host_.failed_writes;
+                return drivers::Status::failed("made-up EPIPE");
+            }
+            host_.writes.emplace_back(line);
+            return drivers::Status::ok();
+        }
+        drivers::Status close_stdin() override { return drivers::Status::ok(); }
+        drivers::Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
+            lines_out = std::move(host_.says);
+            host_.says.clear();
+            eof_out = false;
+            return drivers::Status::ok();
+        }
+        drivers::ProcessExit poll_exit() override { return {}; }
+        drivers::Status terminate(bool) override { return drivers::Status::ok(); }
+        std::int64_t pid() const override { return 4949; }
+
+    private:
+        FailingWritesHost& host_;
+    };
 };
 
 std::size_t count_in(const std::vector<std::string>& writes, std::string_view needle) {
@@ -306,6 +349,89 @@ void evidence_only_with_a_bus_give() {
     CHECK(s.mgr->bus_attempt_given(h.to) == 41);
 }
 
+// The store takes the prompt's record before its line is written (DRV-1); the write then fails, so the driver never had
+// m1. The record is taken back with its evidence, the bus's finish is refused, the server restarts.
+// Right: m1 is given once. Evidence left behind would read it DELIVERED, and it would never reach anyone.
+void write_failed_then_finish_refused() {
+    store::MemFs fs;
+    CHECK(fs.make_dir(kDir).is_ok());
+    FailingWritesHost host;
+    Home h;
+    std::string m1_id;
+    {
+        Server s;
+        if (!s.open(fs, host, engine::EngineBusWakeSink::Fault::None) || !make_home(s, h)) {
+            CHECK(!"setup: the first server did not open");
+            return;
+        }
+        CHECK(s.mgr->start_driver(std::to_string(h.to)).is_ok());
+        const bus::SendReceipt m1 = s.bus->send(bus::SendRequest{h.from, {}, "wren", "first", "made-up-body-m1-epipe", {}, {}});
+        CHECK(m1.status.ok);
+        m1_id = m1.message_id;
+        host.fail_writes = true;
+        s.faulty->arm = true;
+        CHECK(!s.bus->dispatch_session(h.to).status.ok);
+        CHECK(host.failed_writes == 1);  // both faults fired
+        CHECK(s.faulty->armed == 1 && s.st->failed());
+        CHECK(s.faulty->answers.size() == 1 && s.faulty->answers[0] != bus::WakeDeliveryOutcome::Kind::AcceptedInTurn);
+        CHECK(s.mgr->bus_attempt_given(h.to) == 0);
+    }
+    host.fail_writes = false;
+    fs.clean_reboot();
+
+    Server s;
+    if (!s.open(fs, host, engine::EngineBusWakeSink::Fault::None)) {
+        CHECK(!"setup: the restarted server did not open");
+        return;
+    }
+    CHECK(s.mgr->bus_attempt_given(h.to) == 0);
+    CHECK(s.bus->simulate_restart_recovery().ok);
+    CHECK(s.mgr->start_driver(std::to_string(h.to)).is_ok());
+    (void)s.bus->dispatch_session(h.to);
+    CHECK_D(count_in(host.writes, "made-up-body-m1-epipe") == 1,
+            std::to_string(count_in(host.writes, "made-up-body-m1-epipe")));
+    CHECK_D(delivered(*s.bus, "quill", m1_id), s.bus->delivery_status("quill", m1_id));
+}
+
+// Evidence follows the prompt: a steer whose write failed takes it back; a prompt that joined the driver's queue keeps
+// it when the drain's open of an earlier prompt fails and puts the stored record back.
+void evidence_taken_back_only_with_its_prompt() {
+    store::MemFs fs;
+    CHECK(fs.make_dir(kDir).is_ok());
+    FailingWritesHost host;
+    Server s;
+    Home h;
+    if (!s.open(fs, host, engine::EngineBusWakeSink::Fault::None) || !make_home(s, h)) {
+        CHECK(!"setup: the server did not open");
+        return;
+    }
+    const std::string sid = std::to_string(h.to);
+    CHECK(s.mgr->start_driver(sid).is_ok());
+    std::uint64_t turn = 0;
+    CHECK(s.mgr->submit_prompt(sid, "made-up person prompt", &turn, /*is_peer=*/false).is_ok() && turn != 0);
+    host.fail_writes = true;
+    CHECK(!s.mgr->steer_bus_turn(sid, "made-up peer steer", drivers::BusGive{h.to, 51}).is_ok());
+    CHECK(host.failed_writes == 1);
+    CHECK(!s.st->failed());
+    CHECK(s.mgr->bus_attempt_given(h.to) == 0);
+
+    // An earlier prompt waits; the turn ends, and its open fails to write: the queue holds it with no turn open.
+    std::uint64_t queued = 9;
+    CHECK(s.mgr->submit_prompt(sid, "made-up waiting prompt", &queued, /*is_peer=*/true).is_ok() && queued == 0);
+    drivers::proto::Done done;
+    done.turn = turn;
+    host.says.push_back(drivers::proto::encode_driver_message(done));
+    (void)s.mgr->poll_session(sid, 0);
+    const drivers::SessionSnapshot* snap = s.mgr->session(sid);
+    CHECK(snap != nullptr && snap->open_turn == 0 && snap->queue.size() == 1);
+    const int failed_before = host.failed_writes;
+    CHECK(s.mgr->submit_bus_prompt(sid, "made-up queued peer prompt", drivers::BusGive{h.to, 52}, &queued).is_ok());
+    CHECK(host.failed_writes == failed_before + 1);  // the drain tried the earlier prompt
+    snap = s.mgr->session(sid);
+    CHECK(snap != nullptr && snap->open_turn == 0 && snap->queue.size() == 2);
+    CHECK(s.mgr->bus_attempt_given(h.to) == 52);
+}
+
 }  // namespace
 
 int main() {
@@ -313,6 +439,8 @@ int main() {
     driver_had_it(engine::EngineBusWakeSink::Fault::ProbeByLiveness);
     driver_never_had_it();
     evidence_only_with_a_bus_give();
+    write_failed_then_finish_refused();
+    evidence_taken_back_only_with_its_prompt();
     std::printf("app_engine_bus_deliver_restart_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

@@ -1,6 +1,8 @@
 // Roadmap row 3.8 (after-commit), area drivers: app/drivers DriverSessionManager must not write to a harness, change a
 // session's turn state or wake another AI before the store has recorded it. Sites from
-// the row 3.8 sweep (its pull request lists every site) (DRV-1..DRV-4), all at a172a85b1.
+// the row 3.8 sweep (its pull request lists every site) (DRV-1..DRV-4), all at a172a85b1. Each check's name gives
+// today's line of the commit that now comes first there (row 3.8 part 2, #2325): the open's, the steer's, the
+// account release's, the Done's.
 //
 // Each site injects a failed store commit with st::MemFs::fail_next_write (app/store/fs.h:125), as
 // app/drivers/tests/drivers_test.cpp:5362 does; the store then refuses every later write (store.cpp:212, 291), as a
@@ -99,7 +101,7 @@ void drv1_open_turn_writes_before_commit() {
     after_commit::require(rig.store->failed(), id, "injected write never reached a commit");
 
     const bool ok = !st.is_ok() && rig.writes.empty();
-    after_commit::check("DRV-1 app/drivers/sessions.cpp:1445", ok,
+    after_commit::check("DRV-1 app/drivers/sessions.cpp:1499", ok,
                         "open's commit fails -> the prompt fails and no line was written to the harness",
                         "submit ok=" + yes_no(st.is_ok()) + ", lines written=" + std::to_string(rig.writes.size()) +
                             " (" + st.message() + ")");
@@ -125,7 +127,7 @@ void drv2_steer_writes_before_commit() {
     after_commit::require(rig.store->failed(), id, "injected write never reached a commit");
 
     const bool ok = !st.is_ok() && rig.writes.size() == 1;
-    after_commit::check("DRV-2 app/drivers/sessions.cpp:1745", ok,
+    after_commit::check("DRV-2 app/drivers/sessions.cpp:1916", ok,
                         "steer's commit fails -> steer refused and never written (1 line: the turn)",
                         "steer ok=" + yes_no(st.is_ok()) + ", lines written=" + std::to_string(rig.writes.size()) +
                             " (" + st.message() + ")");
@@ -181,7 +183,7 @@ void drv3_account_credits_wake_siblings_regardless() {
 
     const std::size_t wakes = rig.writes_containing("account credits restored");
     const bool ok = wakes == 0;
-    after_commit::check("DRV-3 app/drivers/sessions.cpp:2064", ok,
+    after_commit::check("DRV-3 app/drivers/sessions.cpp:2205", ok,
                         "hold release not stored -> no wake written to sib2",
                         "wake lines written=" + std::to_string(wakes) + ", sib1 poll ok=" + yes_no(poll.is_ok()));
 }
@@ -222,7 +224,7 @@ void drv4_done_closes_turn_before_commit() {
     const Status third = rig.mgr->submit_prompt("drv4", "made-up later prompt", &third_turn, true, 1200);
 
     const bool ok = rig.writes.size() == 1;
-    after_commit::check("DRV-4 app/drivers/sessions.cpp:2444", ok,
+    after_commit::check("DRV-4 app/drivers/sessions.cpp:2632", ok,
                         "Done's commit fails -> neither the queued prompt nor a later one is written (1 line: the turn)",
                         "poll ok=" + yes_no(poll.is_ok()) + ", second poll ok=" + yes_no(poll2.is_ok()) +
                             ", later submit ok=" + yes_no(third.is_ok()) + ", lines written=" +

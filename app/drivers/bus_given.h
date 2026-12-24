@@ -11,6 +11,9 @@
 // when the driver's record holds the prompt, and after a restart (an uncertain final directory sync included: the
 // batch is durable on reopen or it is not) it is read back by key. The bus's take guard keeps one attempt per bus
 // session between its take and its finish, so the latest attempt per bus session is enough.
+//
+// The record is stored before the prompt's line is written (row 3.8, DRV-1 and DRV-2). When that write then fails,
+// the prompt never reached the driver: the record is taken back and this evidence with it, in one transaction.
 #pragma once
 
 #include "status.h"
@@ -33,6 +36,9 @@ struct BusGive {
 
 // Writes the evidence in the caller's transaction (the one that stores the driver's record holding the prompt).
 Status put_bus_given(store::Transaction& tx, const BusGive& give);
+
+// Takes the evidence back, in the transaction that takes back the record: the prompt never reached the driver.
+Status erase_bus_given(store::Transaction& tx, const BusGive& give);
 
 // The attempt the store records as given for this bus session, or 0 when none is.
 std::uint64_t bus_attempt_given(const store::Store& store, std::uint64_t bus_session);
