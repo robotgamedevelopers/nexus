@@ -58,6 +58,7 @@ std::string layer_of(const std::string& key_json, const std::string& value) {
 
 // Where v2 refuses a value that v1's nexus_ui took. Each is one v1's own window then failed on, or put aside.
 const std::map<std::string, std::string> kStricter = {
+    {"ui_style", "v1 took the ends of 0 to 4096, which Prax cannot draw for a size, a weight, a line or a light (_DRAWN)"},
     {"lock_idle_minutes", "v1 took any value and its window ran with 10 (src/window_app.cpp lockIdleSecondsFrom)"},
     {"overlay_opacity", "v1 read true as 1"},
     {"account_picker_keys", "v1's rules failed once the accounts were open"},
@@ -230,7 +231,8 @@ int run(const std::string& repo, std::size_t first, std::size_t step) {
                           : want == "the rules failed"                       ? got != "ok" && got != "too many steps"
                                                                              : got == want;
         const std::string root = key.substr(1, key.find_first_of(".\"", 1) - 1);
-        const bool any_kind = value.front() != '{' || root == "help" || root == "lock_idle_minutes";
+        const bool any_kind = root == "ui_style" ? value == "0" || value == "4096"
+                                                 : value.front() != '{' || root == "help" || root == "lock_idle_minutes";
         if (!same && want == "ok" && kStricter.count(root) != 0 && (got.rfind(root, 0) == 0 || got == "the rules failed") && any_kind) {
             ++stricter;
             continue;

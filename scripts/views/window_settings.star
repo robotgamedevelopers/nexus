@@ -103,6 +103,22 @@ _UI_STYLE = {
     "cursor_glow_strength": (0, 1), "window_width": (100, 4096), "window_height": (100, 4096), "tablet_edge": (0, 200),
     "sessions_kept_per_tab": (0, 64), "caret_floor": (0, 1), "selection_pulse_amplitude": (0, 1),
 }
+# What Prax can draw of a ui_style, where that is less than 0 to 4096. v1 took the rest and drew something or nothing with
+# it; here the whole frame would be refused and the change never seen, so it is refused with the reason. The factors are
+# what fits at the shipped sizes. app_window_prax_settings_test draws every value that is left.
+_DRAWN = dict({
+    "body_size": (1, 1000), "label_size": (0.01, 1000), "meta_size": (0.01, 1000), "tool_size": (0.01, 1000),
+    "clock_size": (0.01, 1000), "heading_scale": (0.01, 30), "title_scale": (0.01, 30), "line_pitch": (1, 4000),
+    "tool_pitch": (1, 4000), "code_line_height": (0.01, 100), "small_line_height": (0.01, 100),
+    "meta_line_height": (0.01, 100), "display_line_height": (0.01, 100), "normal_weight": (1, 1000),
+    "heading_weight": (1, 1000), "letter_spacing": (0, 100), "list_column_em": (0, 3500), "quote_line_pitch": (0, 3500),
+    "highlight_sdr_pulse": (0, 10), "highlight_sdr_flash": (0, 10), "image_copy_flash_opacity": (0, 1),
+    "scanner_dim_gain": (0, 1), "scroll_page_fraction": (0, 10), "glyph_birth_spacing": (0, 3600),
+}, **{
+    "cursor_" + name + "_" + part: (0, 1)
+    for name in ["busy_dim", "busy_bright", "working", "idle", "down", "lost"]
+    for part in ["lightness", "chroma"]
+})
 # ui_scroll's are above 0 and at most 10000, and these narrower.
 _UI_SCROLL = {
     "coast_decay_per_ms": (0, 0.9999999), "touch_slop": (1, 64), "link_slop": (1, 64), "fling_min_speed": (1, 10000),
@@ -274,7 +290,7 @@ def _ui_problem(answer):
         for field in shipped[name]:
             v = section[field]
             if name == "ui_style":
-                good = _within(v, (0, 4096))
+                good = _within(v, (0, 4096)) and (field not in _DRAWN or _within(v, _DRAWN[field]))
             elif name == "ui_colors":
                 good = _colour(v)
             elif name == "ui_flags":
@@ -542,6 +558,8 @@ def layer_problem(layer):
     for name, kind in _KINDS.items():
         if name in layer and type(layer[name]) != kind:
             return _bad(name)
+    if not all([type(label) == "string" for label in config["tab_labels"].values()]):
+        return _bad("tab_labels")
     if not _number(config["quote_style"]["outline_width"]):
         return _bad("quote_style.outline_width")
     if "help" in layer or "command_help" in layer:
