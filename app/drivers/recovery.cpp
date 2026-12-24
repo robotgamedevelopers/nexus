@@ -12,6 +12,10 @@
 
 namespace nexus::app::drivers {
 
+namespace {
+constexpr std::string_view kErrorTold = "nexus: Your last turn ended in an error its driver reported: ";
+}  // namespace
+
 bool DriverSessionManager::mark_go_on(Runtime& rt, bool work) const {
     if (faults_.recover_forever && rt.recovery.spent()) rt.recovery.run = kMaxRecoveries - 1;
     if (faults_.no_recovery || rt.recovery.spent()) return false;
@@ -78,12 +82,13 @@ Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, boo
     const auto before = std::make_tuple(s.driver_down, s.last_turn_errored, s.last_error_code, s.last_error_message,
                                         s.last_exit_status, s.go_on_owed, s.durable_live, s.return_owed,
                                         s.return_sent_count, s.last_return_notice);
-    // Why it is told to go on (v1 recoveredWhy, supervisor.cpp:2714-2729). A driver that died has said its own already.
-    if (work && s.return_owed == 0) {
+    // Why it is told to go on (v1 recoveredWhy, supervisor.cpp:2714-2729), made afresh at each recovery: one of its own
+    // still owed is replaced. What a driver that died or a restart owes is kept.
+    if (work && (s.return_owed == 0 || s.last_return_notice.starts_with(kErrorTold))) {
         std::string said = s.last_error_message.empty() ? std::string("no cause given") : s.last_error_message;
         while (!said.empty() && said.back() == '.') said.pop_back();
         s.last_return_notice =
-            "nexus: Your last turn ended in an error its driver reported: " + said + ". " +
+            std::string(kErrorTold) + said + ". " +
             (at_work ? "Your harness is still up, and the sub-agents and background work it runs went on: nexus ended "
                        "none of them."
                      : "nexus started your driver again (your harness resumes its saved conversation) and restarted none "

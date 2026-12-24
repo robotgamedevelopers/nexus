@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <stdexcept>
 
 namespace {
 
@@ -115,6 +116,31 @@ void a_driver_with_background_work_is_kept() {
     CHECK(poll(r, 15'100) && r.refusing.tries == 1 && r.count(kGoOn) == 1);
     CHECK(r.snap().child_count == 2 && r.snap().open_turn_is_wake);
     CHECK(r.count("made-up failure. Your harness is still up") == 1);
+    // Said afresh at each recovery: the first ends an idle driver, the second keeps one that runs sub-agents.
+    ServerRig s(Harness::Mock);
+    prompt(s, "work", 10'000);
+    CHECK(s.say(failed(s), 10'100) && poll(s, 15'100) && poll(s, 17'100));
+    CHECK(s.count("nexus started your driver again") == 1 && s.refusing.tries == 2);
+    CHECK(s.say(children(1), 17'200) && s.say(failed(s), 17'300) && poll(s, 47'300));
+    CHECK(s.count(kGoOn) == 2 && s.refusing.tries == 2);
+    CHECK(s.count("Your harness is still up") == 1 && s.count("nexus started your driver again") == 1);
+}
+
+// A write that throws may have reached the driver: that turn is over, and what waits behind it goes at the next poll.
+void a_write_that_throws_does_not_strand_the_queue() {
+    ServerRig r(Harness::Mock);
+    int sends = 0;
+    r.host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        r.written.emplace_back(line);
+        if (++sends == 2) throw std::runtime_error("made-up write failure");
+        return {};
+    });
+    prompt(r, "first", 10'000);
+    prompt(r, "second", 10'001);
+    prompt(r, "third", 10'002);
+    (void)r.say(done(r), 10'100);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.count("third") == 0);
+    CHECK(poll(r, 10'101) && r.count("third") == 1 && r.count("second") == 1);
 }
 
 // v1 turnErrorRecovers_: a limit has its own path, and a rate limit was retried by the harness. A missing login is owed a
@@ -430,6 +456,7 @@ int main() {
     what_waits_goes_at_once();
     a_failed_turn_goes_on_with_a_fresh_driver();
     a_driver_with_background_work_is_kept();
+    a_write_that_throws_does_not_strand_the_queue();
     limits_and_logins_owe_nothing();
     retries_are_spaced_and_bounded();
     crash_after_crash_stops_and_says_so();
