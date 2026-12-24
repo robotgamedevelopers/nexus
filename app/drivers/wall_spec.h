@@ -48,23 +48,14 @@ struct HarnessLaunchSpec {
     std::string cwd;
 };
 
-struct EagerToolDef {
-    std::string name;
-    std::string description;
-};
-
 struct AntigravityRoomConfig {
     std::string home_dir;       // isolated account home (~/.nexus/server/harness/antigravity/<acct>)
     std::string project_dir;    // assigned project directory (passed into instructions, NOT chat room)
     std::string instructions;   // committed standing instructions (HEAD^{commit} + MEMORY.md)
     std::string mcp_socket;     // optional MCP socket
     std::optional<int> dial_fd; // optional Linux --dial-fd
-    std::vector<EagerToolDef> eager_tools; // overrides default nexus_project tools if non-empty
     bool include_project_tools = true;
 };
-
-// Default eager tools for nexus-worker (`re-fc59146b` fix: non-empty explicit tool defs).
-std::vector<EagerToolDef> default_worker_eager_tools();
 
 // Environment sanitization & cache pinning.
 bool is_api_key_var(std::string_view name);
@@ -146,9 +137,9 @@ Status validate_memory_dir(std::string_view memory_dir, std::string_view server_
                            std::string_view core_root = {});
 
 // Writes Antigravity room configuration to real filesystem via atomic O_NOFOLLOW/renameat or Posix dir creation:
-// - <home>/.gemini/antigravity-cli/settings.json (`"useG1Credits": true` + permission denies)
+// - <home>/.gemini/antigravity-cli/settings.json (v1.0.80's: useG1Credits, agy's own tools denied, mcp(*) asked)
 // - <home>/room/.agents/agents/{nexus-dialogue,nexus-project,nexus-worker}/agent.md
-//   (nexus-worker includes full instructions + explicit eager object-typed MCP tool declarations fixing re-fc59146b)
+//   (as v1.0.80 writes them, rooms.h; nexus-worker carries the standing instructions whole)
 // - <home>/room/.agents/mcp_config.json (when `include_project_tools` is true)
 Status write_antigravity_room(const AntigravityRoomConfig& cfg);
 
@@ -159,9 +150,10 @@ std::string render_antigravity_project_agent_md(const AntigravityRoomConfig& cfg
 std::string render_antigravity_dialogue_agent_md();
 std::string render_antigravity_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd);
 
-// Renders Grok profile + worker markdown files.
+// Renders Grok profile + worker markdown files, each v1.0.80's byte for byte (grok_account._AGENT or _BUS_AGENT; the
+// worker type `name` at `effort`, _worker_agent). rooms.h writes them.
 std::string render_grok_agent_md(bool with_tools_and_bus);
-std::string render_grok_worker_md();
+std::string render_grok_worker_md(std::string_view name = "nexus-worker", std::string_view effort = "medium");
 bool grok_version_audited(std::string_view version_output);
 
 // Renders Codex config `-c` arguments (`project_doc_max_bytes=0`, `APPROVED_TOOLS`, `TOOL_TIMEOUT_SECONDS`, etc.).

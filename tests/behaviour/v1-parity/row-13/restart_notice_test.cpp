@@ -21,6 +21,9 @@
 #include <string>
 #include <vector>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #ifndef ROW13_FIXTURE
 #define ROW13_FIXTURE "tests/fixtures/v1-parity/row-13/cases.json"
 #endif
@@ -283,7 +286,17 @@ Result run_scenario(const JsonValue& sc, const std::string& h, const JsonValue& 
     const auto prompts = strs(sc.get("prompts"));
 
     Rig rig;
-    rig.home = "/srv/row13-" + h;
+    // A real directory of the test's own (in its working directory): a Grok, Antigravity or Muse start writes its
+    // profiles or room in the account home (row 1.16, app/drivers/rooms.h), and a path that cannot be made fails it.
+    {
+        char cwd[4096];
+        if (::getcwd(cwd, sizeof cwd) == nullptr) {
+            r.fail("could not read the working directory");
+            return r;
+        }
+        rig.home = std::string(cwd) + "/.row13-home-" + h;
+        (void)::mkdir(rig.home.c_str(), 0700);
+    }
     if (!rig.open().is_ok() || !rig.create(harness_of(h)).is_ok()) {
         r.fail("could not open the manager or create the session");
         return r;

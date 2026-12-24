@@ -10,6 +10,7 @@
 #include "common/structural_scan.h"
 
 #include "json.h"
+#include "rooms.h"
 
 #include <algorithm>
 #include <exception>
@@ -1238,6 +1239,13 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         }
     }
 
+    // Row 1.16: Grok's agent profiles and Antigravity's room, in the account home, as v1 writes them at each start
+    // (rooms.h); the standing instructions are the startup context, once row 1.16 part 2 loads it.
+    if (Status rs = write_start_room(rt.snap.config.harness, rt.snap.config.account_home, rt.snap.config.project_dir,
+                                     rt.snap.config.include_project_tools, rt.startup_context);
+        !rs.is_ok()) {
+        return rs;
+    }
     if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
         Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
         if (!mws.is_ok()) return mws;
