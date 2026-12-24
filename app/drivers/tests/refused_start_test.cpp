@@ -44,6 +44,7 @@ struct Rig {
     std::unique_ptr<st::Store> store;
     Host host;
     std::string wall_refuses;
+    bool admin = false;
     std::string login_refuses;
     std::unique_ptr<DriverSessionManager> mgr;
 
@@ -53,7 +54,7 @@ struct Rig {
     }
     void open() {
         CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
-        mgr->set_admin_authority([](const std::string&) { return false; });
+        mgr->set_admin_authority([this](const std::string&) { return admin; });
         mgr->set_driver_log([](std::string_view) {});
         mgr->set_wall_wrapper([this](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                                      std::vector<int>&) {
@@ -155,6 +156,7 @@ void an_ais_prompt_stays_its_senders() {
 // the hold ends.
 void kept_while_held() {
     Rig r;
+    r.admin = true;  // the Mock driver speaks the drivers' protocol; only an admin seat may start one
     r.add(Harness::Mock);
     CHECK(r.say("first words").is_ok() && r.s().open_turn == 1);
     proto::Error gone;
