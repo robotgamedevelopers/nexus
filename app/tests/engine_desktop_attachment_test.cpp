@@ -165,11 +165,15 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                 }),
                 "alpha's driver got the prompt with the image's path, the quote and the words");
         // And its entry, which names the image by its path, still has it; without it, it would read as it did when sent.
-        const auto* transcript = desktop.transcript(alpha);
-        require(transcript != nullptr && !transcript->committed_entries().empty(), "the message is an entry");
         std::string entry;
-        for (const auto& e : transcript->committed_entries())
-            if (e.text.find(path) != std::string::npos) entry = e.text;
+        require(desktop.pump_until([&] {
+                    const auto* transcript = desktop.transcript(alpha);
+                    if (transcript == nullptr) return false;
+                    for (const auto& e : transcript->committed_entries())
+                        if (e.text.find(path) != std::string::npos) entry = e.text;
+                    return !entry.empty();
+                }),
+                "the message is an entry");
         require(!entry.empty() && desktop.shell().sent_pictures().find(alpha, entry.substr(0, entry.find('\n'))) != nullptr,
                 ("the entry's first line is the image's: " + entry).c_str());
         require(desktop.shell().sent_pictures().shown(alpha, entry) == bubble, "and it reads as its bubble did");

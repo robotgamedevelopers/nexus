@@ -21,7 +21,7 @@ static int failures = 0;
 namespace {
 
 // v1's View::keepSentPicture, forgetSending and checkImage.
-void sent_pictures_are_the_newest_thirty_two() {
+void sent_pictures_are_the_newest() {
     const auto bytes = std::make_shared<const std::string>("bytes");
     SentPictures held;
     // Forty messages of one image each: on its way by its marker, then placed at its path, then settled.
@@ -36,9 +36,10 @@ void sent_pictures_are_the_newest_thirty_two() {
         on_its_way.clear();
         held.settle(sending);
     }
-    CHECK(held.size() == SentPictures::kMost && SentPictures::kMost == 32);
+    // The last message had two of the 32 while its file was placed; its marker's is free again (as v1).
+    CHECK(held.size() == SentPictures::kMost - 1 && SentPictures::kMost == 32);
     CHECK(held.find(7, "[39]") == nullptr && held.find(7, "incoming/39") != nullptr);
-    CHECK(held.find(7, "incoming/8") != nullptr && held.find(7, "incoming/7") == nullptr);
+    CHECK(held.find(7, "incoming/9") != nullptr && held.find(7, "incoming/8") == nullptr);
     CHECK(held.find(8, "incoming/39") == nullptr);
     // One whose send ended without a place leaves nothing.
     held.keep(8, "[lost]", bytes, 4, 3, true);
@@ -179,7 +180,7 @@ void a_bubble_stands_until_the_state_shows_it() {
 }  // namespace
 
 int main() {
-    sent_pictures_are_the_newest_thirty_two();
+    sent_pictures_are_the_newest();
     held_text_is_exactly_what_was_typed();
     quoted_text_goes_ahead_of_the_words();
     a_message_holds_32_kib();
