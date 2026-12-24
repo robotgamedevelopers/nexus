@@ -36,7 +36,7 @@ namespace {
 // Made up. Each lies in this program's own constants and in files, never in a string of the test's own while it watches.
 constexpr char kSecret[] = "fakeRt8vQmTrXw4kGdHbN2pL7cJ9";
 constexpr char kPasted[] = "fakePqZ8wX3cV6bN9mA2sD5fG7hJ";
-constexpr char kToken[] = "sk-ant-oat01-fakeTkZq8wX3cV6bN9mA2sD5fG7hJ1kL4pO0iUqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAA";
+constexpr char kToken[] = "sk-ant-oat01-fakeTkZq8wX3cV6bN9mA2sD5fG7hJ1kL4pO0iUqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAA";
 
 bool watching = false;
 std::size_t left_behind = 0;
