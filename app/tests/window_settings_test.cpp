@@ -164,7 +164,8 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
     };
     std::size_t failures = 0, asked = 0, live = 0;
     for (std::size_t i = first; i < settings.size(); i += step) {
-        const auto& [key, layers] = settings[i];
+        const std::string& key = settings[i].first;
+        const auto& layers = settings[i].second;
         const std::string name_of = key.substr(1, key.size() - 2);
         const auto with = kBeside.find(name_of);
         const std::string other = with != kBeside.end() ? with->second : "{}";
@@ -209,7 +210,7 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
     // window_keys, action by action: one that a press runs can be bound, and one that none does is refused by its name.
     for (const auto& action : list_of(answer(host, "probe.star", "action_names", "[]"))) {
         const bool acts = answer(host, "probe.star", "action_acts", "[" + json_escape(action) + "]") == "true";
-        for (const std::string asked_as : {"[\"window_keys\",{\"Command+J\":" + json_escape(action) + "}]",
+        for (const std::string& asked_as : {std::string("[\"window_keys\",{\"Command+J\":") + json_escape(action) + "}]",
                                            "[\"window_keys.Command+J\"," + json_escape(action) + "]"}) {
             const auto said = answer(host, kSettings, "window_applies", asked_as);
             const bool set = said.find("\"applies\":true") != said.npos;
@@ -243,16 +244,16 @@ int whole_layer(const StarlarkHost& host) {
     detail::JsonValue want, answer;
     if (!detail::parse_json("{" + good + "}", want, why)) throw std::runtime_error("the good layer: " + why);
     int failures = 0;
-    for (const std::string bad : {R"("lock_idle_minutes":241)", R"("limit_choice_keys":[])", R"("help":5)", R"("account_menu":[])"}) {
+    for (const char* bad : {R"("lock_idle_minutes":241)", R"("limit_choice_keys":[])", R"("help":5)", R"("account_menu":[])"}) {
         if (!host.call_into(kSettings, "check_layer", "[{" + good + "," + bad + "}]", out, error, nullptr) ||
             !detail::parse_json(out, answer, why)) {
-            throw std::runtime_error("the whole layer with " + bad + ": " + error + why);
+            throw std::runtime_error("the whole layer with " + std::string(bad) + ": " + error + why);
         }
         const auto& object = *answer.as_object();
         const bool ok = object.at("ok") == detail::JsonValue(true);
         if (ok && detail::json_dump(object.at("layer")) == detail::json_dump(want) && object.at("aside").as_array()->size() == 1) continue;
         ++failures;
-        std::fprintf(stderr, "FAILED: a person's layer with %s in it: %s\n", bad.c_str(), out.substr(0, 900).c_str());
+        std::fprintf(stderr, "FAILED: a person's layer with %s in it: %s\n", bad, out.substr(0, 900).c_str());
     }
     // And another setting is still set over it.
     if (const auto said = taken(host, "{" + good + R"(,"lock_idle_minutes":241})", "ui_colors.clock_ink"); !said.empty()) {
