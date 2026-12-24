@@ -66,7 +66,6 @@ if(APP_DRIVERS_TESTS)
     set_tests_properties(app_drivers_upgrade_drain_test PROPERTIES LABELS unit TIMEOUT 60
                          FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
-||||||| parent of 1276bf225 (Register the independent case through the existing mock-enabled driver test binary)
     add_test(NAME app_drivers_midturn_restart COMMAND app_drivers_test --midturn-restart)
     set_tests_properties(app_drivers_midturn_restart PROPERTIES LABELS unit TIMEOUT 60)
 

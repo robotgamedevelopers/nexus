@@ -102,9 +102,9 @@ Told(q) == q # <<>> /\ Head(q) = "w"
 
 Restart ==
     LET cut == turn # "none" \/ kids
-        seen == turn # "none" \/ (kids /\ Fault # "forgetschildren")
+        marked == turn # "none" \/ (kids /\ Fault # "forgetschildren")
         again == Fault = "toldtwice" /\ Told(queue)
-        q == IF ~stopped /\ ((seen /\ ~Told(queue)) \/ again) THEN <<"w">> \o queue ELSE queue
+        q == IF ~stopped /\ ((marked /\ ~Told(queue)) \/ again) THEN <<"w">> \o queue ELSE queue
     IN /\ queue' = q
        /\ owed' = (q # <<>>)
        /\ alive' = FALSE /\ turn' = "none" /\ kids' = FALSE /\ fails' = 0 /\ held' = FALSE
