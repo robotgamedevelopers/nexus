@@ -1,6 +1,8 @@
-// What nexus writes to a Muse host, against what v1.0.80 writes (muse_host.cpp, muse_boot.h, adapters.cpp). The recorded
-// Muse 1.4.25 sessions (drivers/rpc/fixtures, read here, never compiled) hold every request Muse accepted: nexus's own must
-// be the same ones, in the same order, with the same fields. Mock processes; no real time, sockets or network.
+// What nexus writes to a Muse host, against what v1.0.80 writes (muse_host.cpp, muse_boot.h, adapters.cpp). Where the
+// recorded Muse 1.4.25 sessions (drivers/rpc/fixtures, read here, never compiled) hold a request, nexus's own must have the
+// same fields: initialize, initialized, session/start, view/subscribe, turn/start, turn/steer, turn/interrupt. The others
+// (the account's checks, session/resume, setApprovalMode, setModel, subagent/list and close) are in no recording: their
+// fields here are backends.py's and muse_account.py's. Mock processes; no real time, sockets or network.
 #include "json.h"
 #include "muse_answers.h"
 #include "sessions.h"
@@ -294,6 +296,106 @@ void a_stop_before_the_prompt_goes_ends_the_turn() {
     CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored && r.count("turn/start") == 1);
 }
 
+// Another session on model A, idle, that has chosen model B; Muse answers nothing from now on.
+void idle_with_a_new_model(Rig& r) {
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    r.choose("model-b");
+    r.answers = false;
+}
+
+// v1's 45 s are for session/setModel as well (driver.py Rpc._call): the turn fails, and the next one has a new host.
+void a_model_never_answered_fails_the_turn() {
+    Rig r("model-a");
+    idle_with_a_new_model(r);
+    const std::size_t hosts = r.host.spawned_specs().size();
+    r.prompt("two");
+    r.prompt("three");
+    r.now += 44'960;
+    r.polls(1);
+    CHECK(r.snap().open_turn == 2);
+    r.answers = true;
+    r.now += 40;
+    r.polls(12);
+    CHECK(r.host.spawned_specs().size() == hosts + 1);
+    CHECK(r.snap().open_turn == 3 && r.last("turn/start").get("params")->get_str("displayText") == "three");
+    CHECK(r.count("turn/start") == 2);
+    bool said = false;
+    for (const auto& t : r.snap().transcript)
+        said = said || t.text.find("no answer to session/setModel within 45 s") != std::string::npos;
+    CHECK(said);
+}
+
+// A turn Muse began itself ends while the prompt waits for the model: that end is not the open turn's, nor is an error that
+// answers something else; the prompt still goes, once.
+void another_turns_end_does_not_end_the_waiting_one() {
+    Rig r("model-a");
+    idle_with_a_new_model(r);
+    r.prompt("two");
+    const JsonValue ask = r.written.back();
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"own","terminal":"completed"}})");
+    r.say(R"({"jsonrpc":"2.0","id":9999,"error":{"code":-32030,"message":"missing_run"}})");
+    CHECK(r.snap().open_turn == 2);
+    r.say(muse_answers::result(ask.get("id")->dump(), "{}"));
+    CHECK(r.snap().open_turn == 2 && r.count("turn/start") == 2);
+    CHECK(r.last("turn/start").get("params")->get_str("displayText") == "two");
+}
+
+// Another AI's message that waits there reached nobody: a stop, or the host's end, puts it back in the queue.
+void a_peers_message_that_waits_for_the_model_is_kept() {
+    for (const bool stop : {true, false}) {
+        Rig r("model-a");
+        idle_with_a_new_model(r);
+        CHECK(r.mgr->submit_prompt("s", "MAIL-FROM-BO", nullptr, true, r.now += 10).is_ok());
+        CHECK(r.written.back().get_str("method") == "session/setModel");
+        if (stop) {
+            CHECK(r.mgr->blank_slate("s").is_ok());
+        } else {
+            r.host.exit_all(1);
+            r.polls(3);
+            CHECK(!r.snap().driver_alive);
+        }
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "MAIL-FROM-BO" && r.snap().queue.front().is_peer);
+    }
+}
+
+// The first prompt carries the standing instructions. Refused its model, it never went: the next one has them.
+void instructions_a_refused_model_kept_back_go_with_the_next_prompt() {
+    Rig r("model-a");
+    CHECK(r.mgr->start_driver("s").is_ok());
+    r.polls();
+    r.choose("model-b");
+    r.refuse = "session/setModel";
+    CHECK(r.snap().instructions_owed);
+    r.prompt("one");
+    r.polls(2);
+    CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 0 && r.snap().instructions_owed);
+}
+
+// An answer that is not the step's own goes where it belongs: Muse refuses an approval/decide of nexus's while the host
+// starts, so the approval is decided again when Muse next tells of it (agent_requests.h MuseApprovals).
+void an_approvals_answer_during_the_start_is_read() {
+    Rig r;
+    r.answers = false;
+    r.prompt("hello");
+    while (r.written.back().get_str("method") != "view/subscribe") {
+        for (const auto& l : muse_answers::at_start(r.written.back().dump(), "root")) r.host.enqueue_stdout_all(l);
+        r.polls(1);
+    }
+    const JsonValue view = r.written.back();
+    const char* ask = R"({"jsonrpc":"2.0","id":44,"method":"approval/request","params":{"sessionId":"root","approvalId":"a1","toolName":"mcp__nexus__x","requirementId":{"approvalId":"a1","sourceIndex":0},"choices":[{"id":"allow_once"},{"id":"abort"}]}})";
+    r.say(ask);
+    CHECK(r.count("approval/decide") == 1);
+    r.say(R"({"jsonrpc":"2.0","id":)" + r.last("approval/decide").get("id")->dump() +
+          R"(,"error":{"code":-32000,"message":"stale requirement"}})");
+    r.say(ask);
+    CHECK(r.count("approval/decide") == 2);
+    r.say(muse_answers::result(view.get("id")->dump(), "{}"));
+    CHECK(r.written.back().get_str("method") == "subagent/list");
+}
+
 // A refusal on the way fails the start with v1's words, the prompt is kept, and a refused roster does not matter.
 void a_refused_step_fails_the_start() {
     for (const char* step : {"initialize", "session/start", "view/subscribe"}) {
@@ -342,6 +444,11 @@ int main() {
     RUN(a_model_and_an_effort_chosen_since_reach_muse());
     RUN(a_refused_model_fails_the_turn());
     RUN(a_stop_before_the_prompt_goes_ends_the_turn());
+    RUN(a_model_never_answered_fails_the_turn());
+    RUN(another_turns_end_does_not_end_the_waiting_one());
+    RUN(a_peers_message_that_waits_for_the_model_is_kept());
+    RUN(instructions_a_refused_model_kept_back_go_with_the_next_prompt());
+    RUN(an_approvals_answer_during_the_start_is_read());
     RUN(a_refused_step_fails_the_start());
     RUN(a_step_not_answered_fails_the_start());
     std::printf("PASS muse_host_test\n");

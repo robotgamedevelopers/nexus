@@ -105,7 +105,9 @@ bool DriverSessionManager::login_proved_by(const Runtime& rt, const proto::Done&
 }
 
 void DriverSessionManager::end_refused_driver(Runtime& rt) {
-    if (!rt.refused_login && !(rt.proc && rt.snap.child_count == 0 && driver_older_than_refusal(rt))) return;
+    // Muse still owes the answer to a session/setModel: a turn that opened on this host would be ended by it (muse_host.cpp).
+    const bool unusable = rt.refused_login || (rt.proc && rt.muse_model_req != 0);
+    if (!unusable && !(rt.proc && rt.snap.child_count == 0 && driver_older_than_refusal(rt))) return;
     rt.refused_login = false;
     if (rt.proc) {
         (void)rt.proc->terminate(true);

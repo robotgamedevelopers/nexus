@@ -1321,6 +1321,27 @@ void restart_while_a_check_waits() {
     CHECK(r.s("v1").open_turn == turn);
 }
 
+// supervisor.cpp:961-971 (signedIn clears held_, whatever set it): three starts failed for another reason, and the login
+// that lands tries them again, for a session that was never held for it as well.
+void sign_in_lifts_the_hold_of_failed_starts() {
+    Rig r;
+    bool good = false;
+    rpc_turn(r, Harness::Codex, Answers{{"initialize", [&good](std::uint64_t id) {
+                 return good ? rpc_result(id, "{}") : rpc_error(id, -32603, "no network");
+             }}});
+    (void)r.person("v1", "two", 2000);
+    for (std::uint64_t t = 2001; t < 2006; ++t) r.poll("v1", t);
+    (void)r.person("v1", "three", 3000);
+    for (std::uint64_t t = 3001; t < 3006; ++t) r.poll("v1", t);
+    REQUIRE(!r.s("v1").sign_in_held && !r.s("v1").driver_alive && r.host.wrote("\"turn/start\"") == 0);
+    good = true;
+    const std::size_t spawns = r.host.spawns;
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 4000);
+    for (std::uint64_t t = 4001; t < 4010; ++t) r.poll("v1", t);
+    CHECK(r.host.spawns == spawns + 1);
+    CHECK(r.host.wrote("\"turn/start\"") == 1);
+}
+
 // What a refused driver wrote after its check is nobody's: no child of it is counted on a session with no driver.
 void nothing_is_read_after_a_failed_check() {
     Rig r;
@@ -1563,6 +1584,7 @@ const Case kCases[] = {
     {"failed_check_ends_the_driver", failed_check_ends_the_driver},
     {"account_check_never_answered", account_check_never_answered},
     {"restart_while_a_check_waits", restart_while_a_check_waits},
+    {"sign_in_lifts_the_hold_of_failed_starts", sign_in_lifts_the_hold_of_failed_starts},
     {"nothing_is_read_after_a_failed_check", nothing_is_read_after_a_failed_check},
 };
 

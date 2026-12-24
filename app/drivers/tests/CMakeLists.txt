@@ -370,6 +370,7 @@ if(APP_DRIVERS_TESTS)
         failed_check_ends_the_driver
         account_check_never_answered
         restart_while_a_check_waits
+        sign_in_lifts_the_hold_of_failed_starts
         nothing_is_read_after_a_failed_check)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
