@@ -343,6 +343,25 @@ struct World {
     }
 };
 
+// The roster reads the cache. Windows can be observed at different times, even on the same account.
+void hub_friends_show_age_per_window() {
+    World w;
+    const auto who = [&] { return w.hub.busStatus(2, "who ada"); };
+    CHECK(w.to(1, "agy") && w.hub.takeUsageAsked() == Names{"agy"});
+    CHECK(who().find("credits not known") != std::string::npos);
+    w.hub.usageLooked("agy", readUsage("-1 -1 -1 0 0\nbucket 300 30 alpha\nbucket 300 40 beta"));
+    w.now += 7'500'000;
+    w.hub.reportQuota("agy", 300, 41, "beta");
+    const auto aged = who();
+    CHECK(aged.find("5h alpha 70% left (read 2h 5m ago)") != std::string::npos);
+    CHECK(aged.find("5h beta 59% left (read 0s ago)") != std::string::npos);
+    w.now += 60'000;
+    CHECK(who().find("5h beta 59% left (read 1m ago)") != std::string::npos);
+    w.now = kNow;
+    CHECK(who().find("5h beta 59% left (age unknown)") != std::string::npos);
+    CHECK(w.hub.takeUsageAsked().empty());
+}
+
 void hub_extra_usage_is_not_zero_credit() {
     World w;
     CHECK(w.to(1, "two"));
@@ -350,7 +369,7 @@ void hub_extra_usage_is_not_zero_credit() {
     w.hub.usageLooked("two", readUsage("112 -1 100 1 0\nbucket 300 115"));
     CHECK(w.credits(1) == Credits{});
     const std::string who = w.hub.busStatus(2, "who ada");
-    CHECK(who.find("7d 112% used") != std::string::npos);
+    CHECK(who.find("7d 112% used (read 0s ago)") != std::string::npos);
     CHECK(who.find("5h 115% used") != std::string::npos);
     CHECK(who.find("0% credits left") == std::string::npos);
     CHECK(!w.hub.friends()[0].leastLeft.has_value());
@@ -786,6 +805,7 @@ struct Case {
 };
 
 const Case kCases[] = {
+    {"hub_friends_show_age_per_window", hub_friends_show_age_per_window},
     {"hub_extra_usage_is_not_zero_credit", hub_extra_usage_is_not_zero_credit},
     {"hub_usage_says_why", hub_usage_says_why},
     {"wait_before_lookup", wait_before_lookup},

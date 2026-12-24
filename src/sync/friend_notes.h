@@ -36,7 +36,7 @@ struct FriendStatus {
     std::string account;                   // as the window shows it: its email, else its label, else its name
     bool outOfCredits = false;
     std::uint64_t resetAt = 0;             // with outOfCredits: when they come back (Unix seconds; 0: not said)
-    std::vector<std::string> credits;      // what is left of each usage window read, "5h 63% left"
+    std::vector<std::string> credits;      // each quota reading with its age, "5h 63% left (read 2m ago)"
     std::optional<unsigned> leastLeft;     // the least percent left of any of those windows, where one was read
     std::string tool;                      // while working, the name of the tool its turn shows last (never its arguments)
     std::optional<std::uint64_t> toolMs;   // and how long since it came
