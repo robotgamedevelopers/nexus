@@ -86,7 +86,14 @@ bool UnifiedWindowEngine::sign_in_takes_send() const {
 void UnifiedWindowEngine::sign_in_shown() {
     const auto sid = shown_session();
     const auto info = win_sync_ && secrets_ ? sync::read_replicated_session_info(*win_sync_, sid) : std::nullopt;
-    if (info) secrets_->sign_in(sid, info->account, info->harness);
+    if (!info) return;
+    std::string provider = info->harness;
+    for (const auto& ai : sync::read_replicated_ai_infos(*win_sync_)) {
+        for (const auto& a : ai.accounts) {
+            if (a.name == info->account) provider = a.provider;
+        }
+    }
+    secrets_->sign_in(sid, info->account, provider);
 }
 
 void UnifiedWindowEngine::show_secret_ask() {

@@ -301,12 +301,15 @@ void held(const std::string& repo_root, bool works) {
 
 // The provider refused the login: Enter in the tab signs in, and what is typed stays. A code that was not enough is said,
 // the ready sound comes with the login, and an account beside another that is signed in is asked for by its email.
-void enter_signs_in(const std::string& repo_root) {
+void enter_signs_in(const std::string& repo_root, const std::string& provider) {
+    const bool claude = provider == "claude";
+    const std::string address = claude ? kUrl : "https://accounts.google.com/o/oauth2/auth?client_id=fake-client";
     test::Scratch state("nexus-secrets-enter");
     (void)test::write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-alpha","acct-more"],"default":"acct-alpha","admin":true}]})");
     test::write_fixture(state.path / "nexus-config" / "accounts.json",
-        R"({"version":3,"owner":"pat","accounts":[{"name":"acct-alpha","provider":"claude","billing":"subscription","email":"pat@example.com"},)"
-        R"({"name":"acct-more","provider":"claude","billing":"subscription","email":"ada@example.com"}]})");
+        R"({"version":3,"owner":"pat","accounts":[{"name":"acct-alpha","provider":")" + provider +
+            R"(","billing":"subscription","email":"pat@example.com"},{"name":"acct-more","provider":")" + provider +
+            R"(","billing":"subscription","email":"ada@example.com"}]})");
     test::PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
     bus::ManualClock clock(1'700'000'000'000ULL);
     engine::EngineConfig config;
@@ -334,7 +337,7 @@ void enter_signs_in(const std::string& repo_root) {
     signin::SignInHub::Runner runner;
     runner.start = [&](std::uint64_t id, const std::string& account, bool) {
         started.push_back(id);
-        hub.sign_in_url(account, id, signin::SecretValue(kUrl));
+        hub.sign_in_url(account, id, signin::SecretValue(address));
     };
     server.secrets()->set_runner(std::move(runner), "fixture-host");
 
@@ -357,28 +360,35 @@ void enter_signs_in(const std::string& repo_root) {
     typed(desktop.window(), "carry on");
     key(desktop.window(), 13);
     require(desktop.pump_until([&] { return pages.size() == 1; }), "Enter opens the page");
-    require(pages[0].find("?email=pat%40example.com&selectAccount=true") != std::string::npos, "asked for by its email, beside the other account");
+    if (claude) {
+        require(pages[0].find("?email=pat%40example.com&selectAccount=true") != std::string::npos,
+                "asked for by its email, beside the other account");
+    } else {
+        require(pages[0] == address, "the provider's own page");
+    }
     require(desktop.shell().draft_for_session(alpha.session_id).text == "carry on", "what is typed stays");
     require(server.drivers().session(sid)->next_turn == turns && server.drivers().session(sid)->queue.empty(), "and nothing was sent");
     require(started.size() == 1, "one sign-in");
 
-    // The provider wants a code, and refuses the one it is given: said in the tab, and the next page is asked for plainly.
-    hub.sign_in_code_wanted("acct-alpha", started[0]);
+    // It does not finish: with a code given, that is said in the tab. The next page is opened as it came.
     auto& secrets = *desktop.window().secrets();
-    using AskKind = engine::WindowSecrets::AskKind;
-    require(desktop.pump_until([&] { return secrets.ask() && secrets.ask()->kind == AskKind::Code; }), "the code is asked for");
-    require(secrets.answer(*secrets.ask(), signin::SecretValue("fakeCode-123456#state")), "the code is sent");
-    desktop.pump();
+    if (!claude) {
+        using AskKind = engine::WindowSecrets::AskKind;
+        hub.sign_in_code_wanted("acct-alpha", started[0]);
+        require(desktop.pump_until([&] { return secrets.ask() && secrets.ask()->kind == AskKind::Code; }), "the code is asked for");
+        require(secrets.answer(*secrets.ask(), signin::SecretValue("fakeCode-123456")), "the code is sent");
+        desktop.pump();
+    }
     hub.sign_in_exited("acct-alpha", started[0], "it exited 1");
     require(desktop.pump_until([&] { return secrets.facts_json().find("\"holder\":\"none\"") != std::string::npos; }), "offered anew");
-    require(secrets.facts_json().find("code-not-finished") != std::string::npos, "the code was not enough");
+    require((secrets.facts_json().find("code-not-finished") != std::string::npos) == !claude, "a code that was not enough is said");
     require(heard.empty() || heard.back() != window::sound_event::kAccountSignedIn, "no sound for that");
     key(desktop.window(), 13);
     require(desktop.pump_until([&] { return pages.size() == 2; }), "Enter opens a fresh page");
-    require(pages[1] == kUrl, "as it came");
+    require(pages[1] == address, "as it came");
     require(secrets.facts_json().find("code-not-finished") == std::string::npos, "the press ends the notice");
 
-    hub.sign_in_enrolled("acct-alpha", "claude", started[1]);
+    hub.sign_in_enrolled("acct-alpha", provider, started[1]);
     require(desktop.pump_until([&] { return !heard.empty() && heard.back() == window::sound_event::kAccountSignedIn; }), "the ready sound");
     require(desktop.pump_until([&] { return !desktop.window().sign_in_takes_send(); }), "Enter is the prompt's again");
     server.close();
@@ -391,7 +401,8 @@ int main(int argc, char** argv) {
     try {
         held(argv[1], true);
         held(argv[1], false);
-        enter_signs_in(argv[1]);
+        enter_signs_in(argv[1], "claude");
+        enter_signs_in(argv[1], "antigravity");
         return run(argv[1]);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "engine_desktop_secrets_test: %s\n", e.what());
