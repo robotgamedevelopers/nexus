@@ -60,9 +60,9 @@ public:
     Person(engine::UnifiedServerEngine& server, const engine::EngineConfig& config, std::shared_ptr<wa::Tape> tape,
            const std::vector<wa::sound_fixture::Cue>& v1, const std::vector<std::uint8_t>* handover = nullptr)
         : desk(server, drawn(config), handover), ear(desk.window(), std::move(tape), v1) {}
-    void type(const std::string& text) {
+    void type(const std::string& text, ci::InputKind kind = ci::InputKind::text) {
         ci::Input input;
-        input.kind = ci::InputKind::text;
+        input.kind = kind;
         input.text = text;
         desk.window().route_input(input);
     }
@@ -184,7 +184,7 @@ void run(const char* repo_root) {
             p.press(kUp);
             p.type("X");
             is("abcX\ndef", "Up in a draft of two lines");
-            p.type("> red\n\n");
+            p.type("> red\n\n", ci::InputKind::paste);
             p.press(kBackspace);
             is("", "Backspace after a quote takes it whole");
             p.type("red blue");
