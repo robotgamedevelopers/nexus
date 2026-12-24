@@ -41,7 +41,7 @@ struct ColumnLook {
     PrColor outline_ink{};
     float margin_top = 0;
     float padding_top = 0, padding_right = 0, padding_bottom = 0, padding_left = 0;
-    float kept_->insettop = 0, flush_top = 0;
+    float inset_top = 0, flush_top = 0;
 };
 
 struct ToolLook {
@@ -402,7 +402,7 @@ bool Transcript::read(Reader& r, const JsonValue& node, const std::string& where
         !c.length("outline_width", look.outline_width) || !c.color("outline_ink", look.outline_ink) ||
         !c.length("margin_top", look.margin_top) || !c.length("padding_top", look.padding_top) ||
         !c.length("padding_right", look.padding_right) || !c.length("padding_bottom", look.padding_bottom) ||
-        !c.length("padding_left", look.padding_left) || !c.length("kept_->insettop", look.kept_->insettop) ||
+        !c.length("padding_left", look.padding_left) || !c.length("inset_top", look.inset_top) ||
         !c.length("flush_top", look.flush_top) || !c.length("gap", sizes.entry_gap) ||
         !c.length("reply_gap", sizes.line_pitch) || !c.length("item_gap", sizes.list_item_gap) ||
         !c.length("body_size", sizes.body_size) || !c.length("tool_pitch", sizes.tool_pitch)) {
@@ -775,7 +775,7 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
     c.box.width = prLayoutLengthPercent(look.panel ? 100 : look.width_percent);
     c.box.minHeight = prLayoutLengthPercent(100);
     c.box.margin[PrRectSide_Left] = c.box.margin[PrRectSide_Right] = prLayoutLengthAuto();
-    if (!look.panel) c.box.padding[PrRectSide_Top] = prLayoutLengthPx(look.kept_->insettop);
+    if (!look.panel) c.box.padding[PrRectSide_Top] = prLayoutLengthPx(look.inset_top);
     c.flex.direction = PrLayoutFlexDirection_Column;
     c.flex.justifyContent = PrLayoutAlignment_FlexEnd;
     c.flex.rowGap = prLayoutLengthPx(spec_.sizes.entry_gap);
@@ -810,7 +810,7 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
         inner.flex.grow = 1;
         column = inner.declare(f, column);
     }
-    kept_->inset = look.panel ? (flush ? look.flush_top : 0) : look.kept_->insettop;
+    kept_->inset = look.panel ? (flush ? look.flush_top : 0) : look.inset_top;
 
     // The heights the last round's items took, then the entries that came since.
     auto& items = held_->shown(spec_.hide);
