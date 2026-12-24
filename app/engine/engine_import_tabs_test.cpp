@@ -46,12 +46,12 @@ struct Tab {
 };
 
 const std::vector<Tab> kTabs = {
-    {11, "alder", "claude", "moon", "main", true},     {12, "alder", "claude", "sun", "main", true},
-    {13, "alder", "claude", "moon", "", true},         {14, "birch", "claude", "sun", "main", true},
-    {15, "birch", "claude", "sun", "main", true},      {16, "cedar", "codex", "wind", "main", true},
-    {17, "cedar", "codex", "wind", "main", true},      {18, "cedar", "codex", "rain", "main", false},
-    {19, "dogwood", "claude", "moon", "main", true},   {20, "dogwood", "codex", "rain", "main", true},
-    {21, "elm", "grok", "snow", "main", true},         {22, "elm", "grok", "snow", "main", true},
+    {1, "alder", "claude", "moon", "main", true},     {2, "alder", "claude", "sun", "main", true},
+    {3, "alder", "claude", "moon", "", true},         {4, "birch", "claude", "sun", "main", true},
+    {5, "birch", "claude", "sun", "main", true},      {6, "cedar", "codex", "wind", "main", true},
+    {7, "cedar", "codex", "wind", "main", true},      {8, "cedar", "codex", "rain", "main", false},
+    {9, "dogwood", "claude", "moon", "main", true},   {10, "dogwood", "codex", "rain", "main", true},
+    {11, "elm", "grok", "snow", "main", true},         {12, "elm", "grok", "snow", "main", true},
 };
 
 class Host final : public drivers::ProcessHost {
@@ -97,9 +97,8 @@ int main() {
         s.transcript.push_back(mig::testing::fixture_entry(0, "Hello from " + std::to_string(t.id), mig::testing::kT0));
         s.driver.next_turn = 2;
     }
-    st.next_session = 30;
+    st.next_session = kTabs.size() + 1;
     mig::testing::make_v1_from(v1, st);
-    mig::testing::fixture_put(v1 + "/notes/notes", "");
     std::error_code ec;
     fs::remove_all(v1 + "/notes", ec);
     std::string accounts;
