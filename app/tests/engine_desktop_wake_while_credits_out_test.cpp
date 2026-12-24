@@ -124,8 +124,9 @@ void test_desktop_wake_while_credits_out(const char* repo_root) {
 
         host.enqueue_stdout(
             "alpha",
-            std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"5h usage limit reached","resetsAt":)") +
+            std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","message":"5h usage limit reached","resetsAt":)") +
                 std::to_string(resets_at_sec) + R"(}})");
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"error_during_execution","is_error":true})");
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);

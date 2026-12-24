@@ -12,7 +12,7 @@
 // It stops nothing by a way of its own: the stop is stop_open_turn. The join flag is in memory only, as in v1: a crash
 // leaves the prompts queued, one a turn.
 //
-// What was written into a turn and not taken in is the next turn's when that one ends or fails (give_back_failed_turn),
+// What was written into a turn and not taken in is the next turn's when that one ends or fails (give_back.h, settle_ended_turn),
 // and is cut with it, and said, when the driver goes (say_cut_with_turn): it may have been read, so it is never sent
 // again by itself.
 #include "sessions.h"
@@ -148,14 +148,6 @@ std::vector<std::string> DriverSessionManager::untaken_of_turn(Runtime& rt) cons
     return out;
 }
 
-void DriverSessionManager::give_back_failed_turn(Runtime& rt) {
-    auto texts = untaken_of_turn(rt);
-    for (auto it = texts.rbegin(); it != texts.rend(); ++it) {
-        rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{*it, false, false});
-    }
-    for (auto& text : texts) rt.take.returned.push_back(std::move(text));
-}
-
 void DriverSessionManager::say_cut_with_turn(Runtime& rt) {
     if (rt.snap.open_turn == 0) return;
     const std::size_t lost = untaken_of_turn(rt).size();
@@ -174,7 +166,7 @@ void DriverSessionManager::settle_take(Runtime& rt) {
 }
 
 void DriverSessionManager::settle_ended_turn(Runtime& rt) {
-    // What the harness did not take in is first in the queue again (Done put it there), its entry shown already. What it
+    // What the harness did not take in is first in the queue again (give_back_steers put it there), its entry shown already. What it
     // did is done with: a later turn's failure is not this one's.
     const auto& refused = rt.adapter->refused_steers();
     for (auto& s : rt.take.steered) {

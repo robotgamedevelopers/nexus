@@ -181,6 +181,8 @@ void DriverSessionManager::fail_pending_restart(const std::string& ai_name, cons
             rt.restart.reset();  // a tab closed meanwhile has no part in it
             continue;
         }
+        end_start_wait(rt);  // a tab still waiting to start is stopped with the rest,
+        rt.start_owed = false;  // and one whose old driver has not gone yet
         if (rt.restart && !rt.restart->ready_line.empty()) {
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::Notice, 0,
@@ -232,6 +234,7 @@ bool DriverSessionManager::observe_pending_restart(Runtime& rt, const std::strin
             park_stopped_driver(other, now_ms);
             reset_dead_driver(other);
             other.snap.driver_down = true;
+            count_failed_start(other);
         }
         fail_pending_restart(ai, "the fresh driver said nothing for " +
                                      std::to_string(kCodexBootStepTimeoutMs / 1000) + " s");
@@ -312,8 +315,9 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         rt.snap.stopped_by_person = true;
         rt.snap.await_person = false;
         rt.snap.sign_in_held = false;
-        rt.snap.sign_in_at_open = false;
         rt.snap.driver_down = false;
+        rt.snap.failed_starts = 0;
+        rt.snap.starts_held = false;
         if (!slate.is_ok()) {
             say_failed(sid, slate.message());
             continue;

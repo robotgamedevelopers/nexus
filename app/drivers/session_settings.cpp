@@ -55,14 +55,18 @@ std::string claude_control(const std::string& id, JsonValue::Object request) {
 
 } // namespace
 
+bool DriverSessionManager::setting_needs_new_driver(const Runtime& rt) {
+    const auto& cfg = rt.snap.config;
+    if (cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) return false;  // never given either
+    return (!rt.settings.model.empty() && cfg.model.empty()) || (!rt.settings.effort.empty() && cfg.effort.empty());
+}
+
 Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
     const auto& cfg = rt.snap.config;
     auto& used = rt.settings;
     if (used.model == cfg.model && used.effort == cfg.effort) return Status::ok();
-    const bool never_given = cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity;
-    const bool to_default = (!used.model.empty() && cfg.model.empty()) || (!used.effort.empty() && cfg.effort.empty());
-    if (to_default && !never_given) {
+    if (setting_needs_new_driver(rt)) {
         if (rt.snap.child_count == 0) stop_for_wall_change(rt);     // idle: nothing is cut, and none is owed a notice
         return Status::ok();
     }

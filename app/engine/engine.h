@@ -9,6 +9,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
+#include "app/drivers/upgrade_drain.h"
 #include "app/edges/edges.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/animation_clock.h"
@@ -22,6 +23,7 @@
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/tab_start.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -193,12 +195,14 @@ struct EngineConfig {
     bool seat_endpoints_synthetic_dial_fd = false;
     std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
     const SeatWallBuilder* seat_wall_builder_override = nullptr;
-    // Row 1.16 part 2b: each AI's startup definition (v1's registry row: its startup home, prefix and files, and its
-    // name, harness, model, pronouns and note; policy/ai_identity.py resolve), by AI name. At open every session of an
-    // AI it names has its committed definition read, with git inside that AI's wall (committed_definition.h), and the
-    // text becomes the base of the session's startup text. Unset, or none for an AI: none is read for it.
+    // Row 1.16: an AI's startup definition, asked at each of its driver's starts. In production it is nova-config's row,
+    // through <state_dir>/nexus-config/identities.json as v1's profile has it (committed_definition.h
+    // load_from_registry). This stands in for the registry in tests: the definition by AI name, or none for an AI
+    // that starts without one.
     std::function<std::optional<drivers::CommittedInstructionsRequest>(const std::string& ai)>
         committed_definition_source;
+    // Tests' stand-in for running the registry command; nullptr runs it.
+    broker::ProcessRunner* registry_runner = nullptr;
     // git's absolute path for those reads; empty: found at open (find_git_program).
     std::string git_program;
     // Stands in for the program run that reads the fleet's registry for nexus_ssh (tests).
@@ -224,6 +228,9 @@ struct ConfiguredRoster {
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
     std::vector<std::string> account_providers;
+    std::vector<bool> account_api_billed; // accounts.json "billing": "api" (the usage book keeps no windows for it)
+    std::vector<std::string> registry_accounts; // every account accounts.json names (the usage book keeps no other)
+    std::vector<std::string> registry_logins;   // each one's UsageBook::login_key, beside registry_accounts
     std::string admin_name;
     // Row 1.16: each AI's settings from ais.json and accounts.json (app/engine/roster_settings.h), by index as ais.
     std::vector<RosterAiSettings> settings;
@@ -233,6 +240,8 @@ struct ConfiguredRoster {
     std::vector<std::string> account_names;
     // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
     migration::V1Registry registry;
+    std::map<std::string, std::string> provider_of;  // each account's provider
+    std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -478,7 +487,13 @@ public:
                                        core::platform::native_handle loop_connection = core::platform::invalid_handle);
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
-    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    // save_handover is the drain's one decision (swap row 3.10, as v1.0.80's drain, src/server/drain.h; it asks
+    // drivers::UpgradeDrain). The first call starts the drain; nothing is stopped while any session holds work, and the
+    // call refuses with Code::busy, naming each AI's work. With no work held, every idle driver is stopped quietly
+    // (DriverSessionManager::stop_idle_for_upgrade) and the handover is answered. Work still held at
+    // drivers::kUpgradeDrainMs from the drain's start is not cut: the drain is withdrawn, the refusal begins with
+    // core::interface::kDrainWithdrawn, and this build serves on; a later call starts a new drain.
+    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
     // The drain core asks for (swap row 3.10): the one entry the L6 drain handler ("nexus.runtime.drain") and the tests
     // call. Async jobs in flight refuse it first (async_drain_refusal), then save_handover decides. A refusal is
     // Code::busy and the build serves on; an answer is the handover payload.
@@ -580,6 +595,8 @@ private:
     std::unique_ptr<SeatEndpointManager> seat_endpoints_;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
+    // Swap row 3.10: the upgrade's drain (app/drivers/upgrade_drain.h), asked by save_handover.
+    drivers::UpgradeDrain upgrade_drain_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
     std::unique_ptr<bus::Clock> owned_clock_;
@@ -616,7 +633,10 @@ private:
     // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
     std::unique_ptr<CommittedDefinitionLoader> committed_loader_;
     std::map<std::string, AsyncConnectionTag> committed_conns_;
-    void load_committed_definitions();
+    void read_wanted_definitions();
+    void make_committed_loader();
+    core::platform::Status ask_registry(const std::string& session_id, const std::string& ai, RegistryLanded landed);
+    AsyncConnectionTag committed_conn(const std::string& session_id, const std::string& ai);
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;
@@ -649,6 +669,9 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
+    LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
+    core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
+                                              bool cold_start);
     std::vector<std::string> roster_account_names_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
