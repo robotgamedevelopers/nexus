@@ -117,15 +117,6 @@ void test_key_recorded_only_after_relay() {
     check(rig.stage(key) == OutboxStage::Sending, "marked sending in the store before the transport has it");
     check(rig.bridge->take_due(rig.clock.now_ms()).empty(), "an attempt in flight is not started twice");
 
-    check(rig.bridge->finish(key, RelayOutcome::NotSent, rig.clock.now_ms(), "nova-bus refused").ok, "NotSent");
-    st = rig.state();
-    check(st.entries.at(key).stage == OutboxStage::Pending && st.entries.at(key).failed_attempts == 1 &&
-              st.entries.at(key).detail == "nova-bus refused",
-          "a relay refused before anything was appended is pending again, its refusal counted");
-    check(rig.bridge->take_due(rig.clock.now_ms()).empty(), "not tried again before its backoff");
-    rig.clock.advance(1000);
-    due = rig.bridge->take_due(rig.clock.now_ms());
-    check(due.size() == 1 && due[0].key == key, "tried again after the backoff");
     check(rig.bridge->finish(key, RelayOutcome::Relayed, rig.clock.now_ms()).ok, "finish Relayed");
     st = rig.state();
     check(st.entries.at(key).stage == OutboxStage::Relayed && st.entries.at(key).mail.body.empty(),
@@ -261,35 +252,19 @@ void test_settled_keys_age_out() {
           "three queued");
     check(bridge.take_due(0).size() == 3, "all three sending");
     check(bridge.finish("r", RelayOutcome::Relayed, 10).ok && bridge.finish("u", RelayOutcome::Unknown, 10).ok &&
-              bridge.finish("p", RelayOutcome::NotSent, 10).ok,
-          "relayed, unknown, refused");
+              bridge.enqueue(OutboundMail{"w", "x-code", "emma", "s", "b", {}}, 10).ok,
+          "relayed, unknown, still sending; and one waiting");
     check(bridge.enqueue(OutboundMail{"n1", "x-code", "emma", "s", "b", {}}, 1010).ok, "within the time");
     BridgeState st;
-    check(bridge.load(st).ok && st.entries.size() == 4, "nothing forgotten within its time");
+    check(bridge.load(st).ok && st.entries.size() == 5, "nothing forgotten within its time");
     check(bridge.enqueue(OutboundMail{"n2", "x-code", "emma", "s", "b", {}}, 1011).ok, "past the time");
     check(bridge.load(st).ok && st.entries.count("r") == 0 && st.entries.count("u") == 1,
           "a relayed key past its time is forgotten; an unknown one not yet told is kept");
     check(bridge.tell(1011) == 1, "told");
     check(bridge.enqueue(OutboundMail{"n3", "x-code", "emma", "s", "b", {}}, 2000).ok, "later");
-    check(bridge.load(st).ok && st.entries.count("u") == 0 && st.entries.count("p") == 1,
-          "once told and past its time it goes; a pending one never does");
-}
-
-void test_backoff_schedule() {
-    std::printf("-- backoff_schedule\n");
-    const BridgeOptions o;
-    const std::uint64_t want[] = {1000, 1000, 2000, 4000, 8000, 16000, 30000, 30000};
-    for (std::uint64_t n = 0; n < 8; ++n) {
-        check(OutsideBridge::retry_after(n, o) == want[n], "1 s doubling to 30 s, as v1's refused-inbox retry");
-    }
-    check(OutsideBridge::retry_after(~0ull, o) == 30000, "no overflow at any count");
-    BridgeOptions big;
-    big.first_retry_ms = 1ull << 62;
-    big.retry_cap_ms = ~0ull;
-    check(OutsideBridge::retry_after(5, big) == ~0ull, "doubling stops at the cap without overflowing");
-    BridgeOptions zero;
-    zero.first_retry_ms = 0;
-    check(OutsideBridge::retry_after(~0ull, zero) == 0, "a zero first wait stays zero");
+    check(bridge.load(st).ok && st.entries.count("u") == 0 && st.entries.count("p") == 1 &&
+              st.entries.count("w") == 1,
+          "once told and past its time it goes; one sending or pending never does");
 }
 
 void test_relayed_text_is_scanned_and_sender_resolved() {
@@ -445,9 +420,9 @@ void test_next_due() {
     check(rig.bridge->next_due(at) && at == 100, "the earliest");
     check(rig.bridge->take_due(150).size() == 1, "a starts");
     check(rig.bridge->next_due(at) && at == 200, "one sending is not waited for");
-    check(rig.bridge->finish("a", RelayOutcome::NotSent, 150).ok, "a refused");
-    check(rig.bridge->next_due(at) && at == 200, "b first; a at 1150");
-    check(rig.bridge->take_due(200).size() == 1 && rig.bridge->next_due(at) && at == 1150, "a after its backoff");
+    check(rig.bridge->finish("a", RelayOutcome::NotStarted, 150).ok, "a could not start");
+    check(rig.bridge->next_due(at) && at == 200, "a is not waited for again");
+    check(rig.bridge->take_due(200).size() == 1 && !rig.bridge->next_due(at), "b starts, and nothing is pending");
 }
 
 void test_codec() {
@@ -457,7 +432,6 @@ void test_codec() {
     e.mail = OutboundMail{"k1", "rowan-code", "emma", "subj", std::string("body\0with nul", 13), "re-1"};
     e.stage = OutboxStage::Unknown;
     e.accepted_at_ms = 5;
-    e.failed_attempts = 3;
     e.next_attempt_ms = 9;
     e.settled_at_ms = 11;
     e.told = true;
@@ -472,7 +446,7 @@ void test_codec() {
     BridgeState back;
     check(decode_bridge_state(bytes, back).ok, "round trip decodes");
     const OutboxEntry& b = back.entries.at("k1");
-    check(back.entries.size() == 2 && b.mail == e.mail && b.stage == OutboxStage::Unknown && b.failed_attempts == 3 &&
+    check(back.entries.size() == 2 && b.mail == e.mail && b.stage == OutboxStage::Unknown &&
               b.next_attempt_ms == 9 && b.settled_at_ms == 11 && b.told && b.detail == "it ran past 15 s" &&
               back.entries.at("k0").stage == OutboxStage::Relayed,
           "round trip keeps everything");
@@ -487,8 +461,8 @@ void test_codec() {
     check(decode_bridge_state(bytes + "x", t).code == "corrupt_store", "trailing bytes refused");
     check(decode_bridge_state("garbage", t).code == "corrupt_store", "not a bridge record");
     std::string bad_stage = encode_bridge_state(BridgeState{{{"k", r}}});
-    // The stage field's low byte: after it come five more numbers and the detail's length (encode_bridge_state).
-    bad_stage[bad_stage.size() - 8 * 7] = 9;
+    // The stage field's low byte: after it come four more numbers and the detail's length (encode_bridge_state).
+    bad_stage[bad_stage.size() - 8 * 6] = 9;
     check(!decode_bridge_state(bad_stage, t).ok, "an unknown stage is refused");
 }
 
@@ -499,9 +473,9 @@ void test_faults_do_what_the_witnesses_say() {
         rig.bridge->set_fault_for_test(BridgeFault::RecordBeforeRelay);
         check(rig.bridge->enqueue(OutboundMail{"k", "rowan-code", "emma", "s", "b", {}}, 0).ok, "queued");
         check(rig.bridge->take_due(0).size() == 1, "started");
-        check(rig.bridge->finish("k", RelayOutcome::NotSent, 0).ok, "refused");
+        check(rig.bridge->finish("k", RelayOutcome::Refused, 0).ok, "refused");
         check(rig.stage("k") == OutboxStage::Relayed && rig.bridge->take_due(1000000).empty(),
-              "record-before-relay: a refused relay is never tried again (lost)");
+              "record-before-relay: a refused message is recorded relayed (lost untold)");
     }
     {
         Rig rig;
@@ -567,6 +541,39 @@ void test_refused_is_told_and_never_retried() {
               told->body.find("Not sent to rowan-code: nova-bus: no hook has read rowan-code. Send it again once that "
                               "is put right.") == 0,
           "in v1's words, with nova-bus's cause");
+}
+
+// v1's spawn failure (src/server/bus_relay.cpp BusRelay::ask): one attempt, the sender told once, in v1's words.
+void test_not_started_is_told_once_and_never_retried() {
+    std::printf("-- not_started_is_told_once_and_never_retried\n");
+    Rig rig;
+    check(rig.bus->send(SendRequest{0, "emma", "rowan-code", "stuck", "not started", {}, "u-s"}).status.ok, "accepted");
+    check(rig.bridge->take_due(rig.clock.now_ms()).size() == 1, "sending");
+    check(rig.bridge->finish("u-s", RelayOutcome::NotStarted, rig.clock.now_ms()).ok, "finish NotStarted");
+    check(rig.stage("u-s") == OutboxStage::NotSent, "settled not sent");
+    std::uint64_t at = 0;
+    check(!rig.bridge->next_due(at) && rig.bridge->take_due(rig.clock.now_ms() + 1000000).empty(),
+          "never retried, however long we wait");
+    check(rig.bridge->tell(rig.clock.now_ms()) == 1 && rig.bridge->tell(rig.clock.now_ms()) == 0,
+          "its sender is told, once");
+    const std::optional<BusMessage> told = rig.bus_message("Not sent");
+    check(told && told->to_ai == "emma" &&
+              told->body == "Not sent to rowan-code: the server could not start the send. Send it again shortly.\n"
+                            "Its subject: stuck",
+          "in v1's words");
+}
+
+// A cause that is a whole sentence (v1's words for a bad name) keeps its one full stop.
+void test_refused_words_have_one_full_stop() {
+    std::printf("-- refused_words_have_one_full_stop\n");
+    Rig rig;
+    check(rig.bus->send(SendRequest{0, "emma", "rowan-code", "named", "bad name", {}, "u-n"}).status.ok, "accepted");
+    check(rig.bridge->take_due(rig.clock.now_ms()).size() == 1, "sending");
+    check(rig.bridge->finish("u-n", RelayOutcome::Refused, rig.clock.now_ms(), "a sentence.").ok, "finish Refused");
+    check(rig.bridge->tell(rig.clock.now_ms()) == 1, "told");
+    const std::optional<BusMessage> told = rig.bus_message("Not sent");
+    check(told && told->body.rfind("Not sent to rowan-code: a sentence. Send it again once that is put right.", 0) == 0,
+          "one full stop");
 }
 
 void test_removed_sender_still_ages_out() {
@@ -642,7 +649,6 @@ int main() {
     test_tell_survives_a_failed_notice();
     test_duplicate_enqueue_collapses();
     test_settled_keys_age_out();
-    test_backoff_schedule();
     test_relayed_text_is_scanned_and_sender_resolved();
     test_inbound_applied_once_across_redelivery();
     test_inbound_reply_is_delivered_with_its_outside_id_shown();
@@ -655,6 +661,8 @@ int main() {
     test_codec();
     test_faults_do_what_the_witnesses_say();
     test_refused_is_told_and_never_retried();
+    test_not_started_is_told_once_and_never_retried();
+    test_refused_words_have_one_full_stop();
     test_removed_sender_still_ages_out();
     test_recover_on_tick_after_a_failed_save();
     test_receipt_says_queued();

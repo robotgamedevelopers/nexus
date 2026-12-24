@@ -9,11 +9,13 @@ namespace nexus::app::bus {
 namespace {
 
 constexpr int kMaxCasRetries = 16;
-constexpr std::string_view kMagic = "NXBRIDGE2";
+constexpr std::string_view kMagic = "NXBRIDGE3";
 // How an attempt ended unknown, when its transport did not say (v1's words for each, src/server/bus_relay.cpp).
 constexpr std::string_view kCutHow = "it was cut before its answer";
 constexpr std::string_view kStoppedHow = "the server stopped while it ran";
 constexpr std::string_view kNotSavedHow = "it ended, but the server could not save its answer";
+// What follows "Not sent to <name>: " when the send could not be started (v1 src/server/bus_relay.cpp BusRelay::ask).
+constexpr std::string_view kNotStartedWords = "the server could not start the send. Send it again shortly.";
 
 void put_u64(std::string& out, std::uint64_t v) {
     for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>((v >> (8 * i)) & 0xffu));
@@ -72,6 +74,14 @@ bool to_tell(const OutboxEntry& e) {
     return (e.stage == OutboxStage::Unknown || e.stage == OutboxStage::NotSent) && !e.told;
 }
 
+// What follows "Not sent to <name>: " for a refused send (v1 src/server/bus_relay.cpp BusRelay::outcome). A cause that
+// is a whole sentence already (v1's words for a bad name) gets no second full stop.
+std::string refused_words(std::string cause) {
+    if (cause.empty()) cause = "nova-bus refused it";
+    if (cause.back() != '.') cause += '.';
+    return cause + " Send it again once that is put right.";
+}
+
 // A settled entry keeps its key, not its text.
 void drop_text(OutboxEntry& e) {
     e.mail.subject.clear();
@@ -94,7 +104,6 @@ std::string encode_bridge_state(const BridgeState& st) {
         put_str(out, e.mail.reply_to);
         put_u64(out, static_cast<std::uint64_t>(e.stage));
         put_u64(out, e.accepted_at_ms);
-        put_u64(out, e.failed_attempts);
         put_u64(out, e.next_attempt_ms);
         put_u64(out, e.settled_at_ms);
         put_u64(out, e.told ? 1u : 0u);
@@ -117,7 +126,7 @@ Status decode_bridge_state(std::string_view bytes, BridgeState& out) {
         std::uint64_t stage = 0, told = 0;
         if (!r.str(e.mail.key) || !r.str(e.mail.endpoint) || !r.str(e.mail.from_ai) || !r.str(e.mail.subject) ||
             !r.str(e.mail.body) || !r.str(e.mail.reply_to) || !r.u64(stage) || !r.u64(e.accepted_at_ms) ||
-            !r.u64(e.failed_attempts) || !r.u64(e.next_attempt_ms) || !r.u64(e.settled_at_ms) || !r.u64(told) ||
+            !r.u64(e.next_attempt_ms) || !r.u64(e.settled_at_ms) || !r.u64(told) ||
             !r.str(e.detail)) {
             return bad("truncated entry");
         }
@@ -139,15 +148,6 @@ OutsideBridge::OutsideBridge(StoreBackend& store, Apply apply, Tell tell, Bridge
 void OutsideBridge::set_fault_for_test(BridgeFault fault) {
     std::lock_guard<std::mutex> lock(mu_);
     fault_ = fault;
-}
-
-std::uint64_t OutsideBridge::retry_after(std::uint64_t failed_attempts, const BridgeOptions& opts) {
-    std::uint64_t wait = std::min(opts.first_retry_ms, opts.retry_cap_ms);
-    // Doubles once per failure after the first, and stops at the cap (so never overflows, and never loops long).
-    for (std::uint64_t i = 1; i < failed_attempts && wait != 0 && wait < opts.retry_cap_ms; ++i) {
-        wait = wait > opts.retry_cap_ms / 2 ? opts.retry_cap_ms : wait * 2;
-    }
-    return wait;
 }
 
 std::string OutsideBridge::inbound_key(std::string_view inbox, std::string_view outside_id) {
@@ -172,10 +172,8 @@ std::string OutsideBridge::not_sent_subject(const OutboundMail& mail) {
     return "Not sent: your message to " + mail.endpoint;
 }
 
-std::string OutsideBridge::not_sent_body(const OutboundMail& mail, std::string_view cause) {
-    // v1's answer to a send nova-bus refused (src/server/bus_relay.cpp BusRelay::outcome), word for word.
-    return "Not sent to " + mail.endpoint + ": " + std::string(cause) + ". Send it again once that is put right." +
-           "\nIts subject: " + mail.subject;
+std::string OutsideBridge::not_sent_body(const OutboundMail& mail, std::string_view words) {
+    return "Not sent to " + mail.endpoint + ": " + std::string(words) + "\nIts subject: " + mail.subject;
 }
 
 Status OutsideBridge::load(BridgeState& out) const {
@@ -294,30 +292,25 @@ Status OutsideBridge::finish(const std::string& key, RelayOutcome outcome, std::
                 drop_text(e);
                 break;
             case RelayOutcome::Refused:
+            case RelayOutcome::NotStarted:
                 if (fault_ == BridgeFault::RefusedRequeued) {
-                    // The reversed witness: a refused message made pending, and so sent again.
+                    // The reversed witness: a message that was not sent made pending, and so sent again.
                     e.stage = OutboxStage::Pending;
-                    e.next_attempt_ms = now_ms + retry_after(1, opts_);
+                    e.next_attempt_ms = now_ms;
                     break;
                 }
-                // Refused for good: never tried again, and its sender is told why (tell).
+                // Not sent, by nova-bus's refusal or because the send could not start: never tried again (v1 never
+                // retries a send), and its sender is told why (tell).
                 e.stage = OutboxStage::NotSent;
                 e.settled_at_ms = now_ms;
                 e.told = false;
-                e.detail = how.empty() ? std::string("nova-bus refused it") : how;
-                break;
-            case RelayOutcome::NotSent:
-                // Nothing was appended: it is sent again, after the backoff.
-                e.stage = OutboxStage::Pending;
-                ++e.failed_attempts;
-                e.next_attempt_ms = now_ms + retry_after(e.failed_attempts, opts_);
-                e.detail = how;
+                e.detail = outcome == RelayOutcome::NotStarted ? std::string(kNotStartedWords) : refused_words(how);
                 break;
             case RelayOutcome::Unknown:
                 if (fault_ == BridgeFault::ResendUnknown) {
                     // The reversed witness: a message that may have been appended is sent again.
                     e.stage = OutboxStage::Pending;
-                    e.next_attempt_ms = now_ms + retry_after(1, opts_);
+                    e.next_attempt_ms = now_ms;
                     break;
                 }
                 // It may or may not have been appended: never sent again, and its sender is told (tell).

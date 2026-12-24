@@ -200,7 +200,6 @@ public:
     bool finish(int o, RelayOutcome outcome) {
         const Attempt a = attempt_of(o);
         const bool allowed = (outcome == RelayOutcome::Relayed && a == Attempt::Appended) ||
-                             (outcome == RelayOutcome::NotSent && a == Attempt::Started) ||
                              (outcome == RelayOutcome::Unknown && a != Attempt::Idle);
         if (!allowed) return false;
         if (!bridge_->finish(out_key(o), outcome, clock_.now_ms()).ok) return fail("finish refused");
@@ -209,10 +208,10 @@ public:
         return true;
     }
 
-    // finish(Refused): nova-bus refused it for good.
-    bool refuse(int o) {
+    // finish(Refused), nova-bus refused it, or finish(NotStarted), the send could not be started: not sent.
+    bool refuse(int o, RelayOutcome outcome) {
         if (attempt_of(o) != Attempt::Started) return false;
-        if (!bridge_->finish(out_key(o), RelayOutcome::Refused, clock_.now_ms(), "nova-bus: walk refusal").ok) {
+        if (!bridge_->finish(out_key(o), outcome, clock_.now_ms(), "nova-bus: walk refusal").ok) {
             return fail("refuse refused");
         }
         refused_.insert(o);
@@ -370,7 +369,7 @@ private:
     bool ok_ = false;
 
     std::set<int> accepted_;
-    std::set<int> refused_;  // the model's ghost: messages an attempt of which ended Refused
+    std::set<int> refused_;  // the model's ghost: messages an attempt of which ended Refused or NotStarted
     std::map<int, Attempt> attempt_;
     std::set<int> strays_;
     std::map<int, int> out_applied_;
@@ -408,8 +407,8 @@ int main(int argc, char** argv) {
 
     // An opening every walk takes, so that each hazard the reversed witnesses name is met on every seed: a relay cut
     // after it appended (resend), a crash while one is marked sending (resend), a message applied and then a crash
-    // before its acknowledgement (no dedupe), the same outside id on the second inbox (key without inbox), a relay
-    // refused and sent again (record before relay). Each is a step of the model; the walk then goes on at random.
+    // before its acknowledgement (no dedupe), the same outside id on the second inbox (key without inbox), a send
+    // that could not start (record before relay). Each is a step of the model; the walk then goes on at random.
     // A faulty walk may leave the model inside the opening (its records already show it) and then go on at random.
     auto step = [&](bool took, const char* what) {
         if (!took || w.failed()) {
@@ -437,19 +436,17 @@ int main(int argc, char** argv) {
             return;
         }
         if (!step(w.accept(2), "accept 2") || !step(w.start(), "start 2") ||
-            !step(w.finish(2, RelayOutcome::NotSent), "fail 2")) {
+            !step(w.refuse(2, RelayOutcome::NotStarted), "2 not started")) {
             return;
         }
         w.advance(1000);
-        (void)(step(w.start(), "start 2 again") && step(w.wire(2), "wire 2") &&
-               step(w.finish(2, RelayOutcome::Relayed), "ack 2"));
         // A lost answer recovered on the tick while another attempt still runs (recover in flight), then a
         // refusal (refused requeued).
         (void)(step(w.accept(4), "accept 4") && step(w.accept(6), "accept 6") && step(w.start(), "start 4 and 6") &&
                step(w.wire(4), "wire 4") && step(w.lose_answer(4), "lose 4's answer") &&
                step(w.recover(), "recover 4, not 6") && step(w.wire(6), "wire 6") &&
                step(w.finish(6, RelayOutcome::Relayed), "ack 6") && step(w.accept(5), "accept 5") &&
-               step(w.start(), "start 5") && step(w.refuse(5), "refuse 5"));
+               step(w.start(), "start 5") && step(w.refuse(5, RelayOutcome::Refused), "refuse 5"));
     }();
 
     // Each step picks a kind of action, then an instance of it; a pick that is not enabled now is tried again.
@@ -470,7 +467,7 @@ int main(int argc, char** argv) {
             case 2: took = w.start(); break;
             case 3: took = w.wire(o); break;
             case 4: took = w.finish(o, RelayOutcome::Relayed); break;
-            case 5: took = w.finish(o, RelayOutcome::NotSent); break;
+            case 5: took = w.refuse(o, RelayOutcome::NotStarted); break;
             case 6: took = w.finish(o, RelayOutcome::Unknown); break;
             case 7: took = w.stray_wire(o); break;
             case 8: took = w.stray_end(o); break;
@@ -482,7 +479,7 @@ int main(int argc, char** argv) {
             case 14: took = w.come_up(); break;
             case 15: {
                 switch (rnd.below(3)) {
-                    case 0: took = w.refuse(o); break;
+                    case 0: took = w.refuse(o, RelayOutcome::Refused); break;
                     case 1: took = rnd.below(2) == 0 && w.lose_answer(o); break;
                     default: took = w.recover(); break;
                 }

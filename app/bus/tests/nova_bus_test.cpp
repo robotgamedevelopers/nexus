@@ -64,7 +64,9 @@ void test_names_refused() {
         const Status st = nova_bus_send(m, false, s);
         check(!st.ok && st.code == "bad_name" && s.args.empty(),
               "a recipient that is not a bus name, or reads as a flag, is refused (v1 hub.cpp sendBus)");
-        check(st.message.rfind("Name the recipient as an AI is named", 0) == 0, "in v1's words");
+        check(st.message == "Name the recipient as an AI is named: letters, digits, '.', '_' and '-'. A name never "
+                            "holds '/', but for nexus/<name>, an AI of this nexus.",
+              "in v1's words, word for word");
     }
     OutboundMail m = kMail;
     m.from_ai = "-emma";

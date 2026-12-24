@@ -56,7 +56,7 @@ Status nova_bus_send(const OutboundMail& mail, bool prefixed, NovaBusSend& out) 
         // v1's words for a recipient that is not a name (src/sync/hub.cpp sendBus).
         return Status::Refused("bad_name",
                                "Name the recipient as an AI is named: letters, digits, '.', '_' and '-'. A name never "
-                               "holds '/', but for nexus/<name>, an AI of this nexus",
+                               "holds '/', but for nexus/<name>, an AI of this nexus.",
                                "name an outside AI");
     }
     if (!bus_peer_name(mail.from_ai) || mail.from_ai.front() == '-') {

@@ -12,10 +12,11 @@
 (* outbox (OutsideBridge::enqueue, through BusEngine::send's relay hook). *)
 (* take_due marks it sending in the store before the transport has it    *)
 (* (as v1 notes a nonce before its send); finish ends the attempt:        *)
-(* Relayed records it relayed, only now; NotSent (nothing appended) makes *)
-(* it pending again; Refused (nova-bus refused it for good) settles it    *)
-(* not sent, its sender told why; Unknown (cut, appended or not) settles  *)
-(* it unknown, never sent again, its sender told it may or may not have   *)
+(* Relayed records it relayed, only now; Refused (nova-bus refused it)    *)
+(* and NotStarted (the send could not be started) settle it not sent,     *)
+(* never retried, its sender told why; Unknown (cut, appended or not)    *)
+(* settles it unknown, never sent again, its sender told it may or may    *)
+(* not have                                                               *)
 (* arrived. An answer whose save fails leaves it sending; a message       *)
 (* sending that no attempt runs (after that, or a crash) is unknown too   *)
 (* (recover, at start and on every tick).                                  *)
@@ -74,7 +75,7 @@ AttemptStates == {"idle", "started", "appended"}
 
 VARIABLES
     accepted,    \* SUBSET Out: the sender was given a receipt (the outbox commit made)
-    refused,     \* SUBSET Out: ghost: messages an attempt of which ended Refused
+    refused,     \* SUBSET Out: ghost: messages an attempt of which ended Refused or NotStarted
     outbox,      \* [Out -> OutboxStates]: the bridge's durable record of each key
     attempt,     \* [Out -> AttemptStates]: the attempt v2 is watching (v2 memory: idle when none)
     strays,      \* SUBSET Out: attempts v2 no longer watches that may still append
@@ -174,13 +175,6 @@ Ack(o) ==
     /\ outbox' = Ended(o, "relayed")
     /\ UNCHANGED <<accepted, strays, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars /\ UNCHANGED refused
 
-\* finish(NotSent): refused before anything was appended (the outside bus down, nova-bus refused): pending again.
-Fail(o) ==
-    /\ attempt[o] = "started"
-    /\ attempt' = [attempt EXCEPT ![o] = "idle"]
-    /\ outbox' = Ended(o, "pending")
-    /\ UNCHANGED <<accepted, strays, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars /\ UNCHANGED refused
-
 \* finish(Unknown): cut before its answer, appended or not: unknown, never sent again. An attempt cut before it
 \* appended may still append (a stray).
 Cut(o) ==
@@ -190,7 +184,8 @@ Cut(o) ==
     /\ strays' = IF attempt[o] = "started" THEN strays \cup {o} ELSE strays
     /\ UNCHANGED <<accepted, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars /\ UNCHANGED refused
 
-\* finish(Refused): nova-bus refused it for good (nothing appended): not sent, never retried, its sender told.
+\* finish(Refused) and finish(NotStarted): nothing was appended (nova-bus refused it, the outside bus was down, or the
+\* send could not be started): not sent, never retried, its sender told.
 Refuse(o) ==
     /\ attempt[o] = "started"
     /\ attempt' = [attempt EXCEPT ![o] = "idle"]
@@ -289,7 +284,7 @@ Up ==
     /\ UNCHANGED outVars /\ UNCHANGED inVars /\ UNCHANGED <<crashes, outages>>
 
 Next ==
-    \/ \E o \in Out : Accept(o) \/ AcceptAgain(o) \/ Wire(o) \/ Ack(o) \/ Fail(o) \/ Cut(o) \/ Refuse(o)
+    \/ \E o \in Out : Accept(o) \/ AcceptAgain(o) \/ Wire(o) \/ Ack(o) \/ Cut(o) \/ Refuse(o)
                       \/ LoseAnswer(o) \/ StrayWire(o) \/ StrayEnd(o)
     \/ Recover
     \/ \E S \in SUBSET Out : StartSet(S)
@@ -298,8 +293,8 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* Liveness: the bridge keeps trying (Start, Ack, Deliver, AckIn, the bus coming back); a relay that keeps being
-\* refused is answered, in the end, by one that gets through (strong fairness on Wire and Ack).
+\* Liveness: the bridge keeps going (Start, Ack, Deliver, AckIn, the bus coming back). Strong fairness on Wire: the bus
+\* may go down and come back between a start and its append.
 Fairness ==
     /\ \A o \in Out : WF_vars(Start(o)) /\ SF_vars(Wire(o)) /\ SF_vars(Ack(o)) /\ WF_vars(StrayEnd(o))
     /\ \A m \in InMsgs : SF_vars(Deliver(m)) /\ SF_vars(AckIn(m))
