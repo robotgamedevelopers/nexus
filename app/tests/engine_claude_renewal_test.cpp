@@ -328,6 +328,9 @@ void a_lost_login_outlives_a_restart() {
             {(r.base / "vault").string(), nullptr, {}, "work", engine::claude_sign_in_seats({"emma"})},
             vault::SecretBytes(std::string_view(record_of(5, static_cast<double>(r.clock.now)))), {}, why));
         r.eng->claude_sign_in_stored("work");
+        // A server that starts again leaves a session whose driver had run down until the person's next prompt, whatever its
+        // login (how 2).
+        if (how == 2) CHECK(r.person("again").is_ok());
         CHECK((r.host.tokens == std::vector<std::string>{access_of(5)}));
         CHECK(r.host.sent("first") == 1);
     }
