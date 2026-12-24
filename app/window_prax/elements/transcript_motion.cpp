@@ -591,7 +591,7 @@ private:
         menu_width_ = f.advance(look.text, look.role);
         lay_menu(f);
         const auto& at = menu_layout_.menu;
-        const PrLayoutNode menu = prKitBox(f.kit, prUiOverlay(f.ui), PrKitBox{.key = key_of("image-menu")}, PrKitBoxStyle{});
+        const PrLayoutNode menu = prKitBox(f.kit, prUiOverlay(f.ui), PrKitBox{.key = key_of("image-menu"), .disabled = false}, PrKitBoxStyle{});
         f.restyle_box(menu, [&](PrLayoutBoxStyle& box) {
             box.position = PrLayoutPosition_Fixed;
             box.inset[PrRectSide_Left] = prLayoutLengthPx(at.left);
@@ -612,7 +612,7 @@ private:
         style.align = PrKitAlign_Center;
         style.padding.left = style.padding.right = look.padding;
         style.place.height = prKitPx(at.height());
-        const PrLayoutNode row = prKitBox(f.kit, menu, PrKitBox{.key = key_of("image-menu-row")}, style);
+        const PrLayoutNode row = prKitBox(f.kit, menu, PrKitBox{.key = key_of("image-menu-row"), .disabled = false}, style);
         if (menu_.lit()) fill(row, look.lit);
         PrKitTextStyle text{};
         text.role = look.role;
