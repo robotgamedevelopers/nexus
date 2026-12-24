@@ -6,6 +6,7 @@ load("records.star", "err", "ok_res")
 GUARD_MARKERS = ["co-authored-by:", "generated with"]
 
 # The commit guard's config record: fleet store kind "commit_guard", name "owner", value {"people": [<email>, ...]},
+# written by orchestrator.star api_set_guard_people (capability registry.commit_guard.set, or admin):
 # the owner's own commit addresses. There is no built-in address: with no record, or one naming nobody, the guard
 # refuses with "no_guarded_person" and nothing it guards runs.
 GUARD_CONFIG_KIND = "commit_guard"
@@ -34,11 +35,27 @@ def configured_guard_rules():
     row = host_store_get(GUARD_CONFIG_KIND, GUARD_CONFIG_NAME)
     people = row.get("people", None) if type(row) == "dict" else None
     if type(people) != "list" or len(people) == 0:
-        return None, err("no_guarded_person", "no owner address is configured for the commit guard", "set the commit_guard owner record's people")
+        return None, err("no_guarded_person", "no owner address is configured for the commit guard", "set them with orchestrator.star api_set_guard_people")
     text = guard_rules_text(people)
     if text == None:
         return None, err("bad_rules", "the commit_guard owner record's people must be addresses", "set people to a list of addresses")
     return text, ok_res()
+
+def set_guard_people(actor, people, reason, dry_run):
+    """Writes the commit guard's record: who it guards. Never an empty or malformed list, so the guard is changed, not turned off."""
+    if type(people) != "list" or len(people) == 0:
+        return err("no_guarded_person", "people must be a list of at least one address", "pass the owner's own commit addresses")
+    if guard_rules_text(people) == None:
+        return err("bad_rules", "people must be bare addresses", "set people to a list of addresses")
+    grant = "registry." + GUARD_CONFIG_KIND + ".set"
+    if not host_has_grant(actor, grant):
+        return err("forbidden", actor + " lacks capability '" + grant + "'", "grant " + grant + " or use admin")
+    unique = {_normalize_email(p): True for p in people}
+    after = {"people": sorted(unique.keys())}
+    if host_store_get(GUARD_CONFIG_KIND, GUARD_CONFIG_NAME) == after:
+        return ok_res({"changed": "none", "people": after["people"], "dry_run": dry_run})
+    res = host_store_commit([{"op": "set", "kind": GUARD_CONFIG_KIND, "name": GUARD_CONFIG_NAME, "after": after}], actor, reason, dry_run)
+    return ok_res({"rev": res["rev"], "people": after["people"], "dry_run": dry_run})
 
 def parse_guard_rules(text):
     if type(text) != "string":

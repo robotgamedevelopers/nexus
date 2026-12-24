@@ -1,11 +1,11 @@
 """Game Layer S6: Fleet Orchestration (retiring Go nova-fleet wrapper)."""
 
-__exports__ = ("api_read_verb", "api_apply", "api_status", "api_cancel", "api_teardown")
+__exports__ = ("api_read_verb", "api_apply", "api_status", "api_cancel", "api_teardown", "api_set_guard_people")
 
 load("records.star", "api_list", "api_show", "api_write", "err", "ok_res")
 load("inventory.star", "query_inventory", "targets")
 load("rented.star", "report_rented")
-load("guards.star", "check_commits", "verify_approved_targets", "walk_seed_guard_people")
+load("guards.star", "check_commits", "set_guard_people", "verify_approved_targets")
 
 READ_VERBS = ["plays", "show", "check", "plan", "rented", "targets", "help"]
 WRITE_VERBS = ["apply", "up", "cancel", "teardown", "commit-guard"]
@@ -119,6 +119,19 @@ def api_apply(req):
     run = host_edges_plays_start(run_id, profile, actor)
     return ok_res({"run": run, "reused": False, "dry_run": False})
 
+def api_set_guard_people(req):
+    """{"people": [<address>, ...], "reason": <line>, "dry_run": <bool>}: the addresses the commit guard guards."""
+    rc = _resolve_orch_caller(req)
+    if not rc["ok"]:
+        return rc["err"]
+    reason = req.get("reason", "")
+    if type(reason) != "string" or "\r" in reason or "\n" in reason:
+        return err("bad_reason", "reason must be single-line text", "remove line breaks")
+    dry_run = req.get("dry_run", False)
+    if type(dry_run) != "bool":
+        return err("bad_request", "dry_run must be true or false", "pass a bool")
+    return set_guard_people(rc["actor"], req.get("people", None), reason, dry_run)
+
 def api_status(run_id):
     r = host_edges_plays_status(run_id)
     if r == None:
@@ -223,7 +236,18 @@ def test_orchestrator():
     host_edges_seed_commits("nexus", [])
     unconfigured = api_apply({"actor": "admin", "profile": "up", "run_id": "run-u", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
     _assert(not unconfigured["ok"] and unconfigured["code"] == "no_guarded_person" and not api_status("run-u")["ok"], "no configured owner: apply refused, no run")
-    walk_seed_guard_people(["person@example.com"])
+    # The record is written by the verb: refused without the capability, to a spoofed actor, and for a list that would
+    # turn the guard off; a dry run writes nothing.
+    host_caller_set("worker")
+    _assert(api_set_guard_people({"people": ["person@example.com"]})["code"] == "forbidden", "worker may not set guarded people")
+    _assert(api_set_guard_people({"actor": "admin", "people": ["person@example.com"]})["code"] == "forbidden", "spoofed actor may not set guarded people")
+    host_caller_set("admin")
+    _assert(api_set_guard_people({"people": []})["code"] == "no_guarded_person", "an empty list is refused")
+    _assert(api_set_guard_people({"people": ["Person <person@example.com>"]})["code"] == "bad_rules", "a malformed address is refused")
+    _assert(api_set_guard_people({"people": ["person@example.com"], "dry_run": True})["ok"], "dry run answers")
+    _assert(api_read_verb("plan", {"project": "nexus"})["commit_guard"]["code"] == "no_guarded_person", "refused and dry calls wrote nothing")
+    _assert(api_set_guard_people({"people": ["Person@Example.com"], "reason": "init"})["people"] == ["person@example.com"], "admin sets guarded people")
+    _assert(api_set_guard_people({"people": ["person@example.com"]})["changed"] == "none", "the same people again changes nothing")
     host_edges_seed_commits("nexus", [{"sha": "dead123", "author_mail": "person@example.com", "committer_mail": "person@example.com", "body": "Co-Authored-By: AI"}])
     guarded = api_apply({"actor": "admin", "profile": "up", "run_id": "run-g", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
     _assert(not guarded["ok"] and guarded["code"] == "commit_guard_failed", "commit-guard blocks fleet apply")

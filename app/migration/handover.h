@@ -168,6 +168,9 @@ struct HandoverOptions {
     // The install's owner from config, recorded as the owner of every seat the handover creates in the A3 vault.
     // Empty records no owner: such a seat never holds the mas-bandwidth domain. Never a built-in name.
     std::string owner;
+    // The owner who holds the mas-bandwidth domain from config ("mas_owner"), as the v2 server opens the same vault
+    // with it: without it a re-run over a vault whose registry holds that owner's _MAS key is refused. Empty: nobody.
+    std::string mas_owner;
     // Where the v2 server keeps its vault's seat-key wrapping key (app/vault/include/nexus/vault/wrap.h): the vault
     // is staged with its seat keys wrapped, never in plaintext, and a re-run opens a vault already wrapped. nullptr:
     // the server's own file store for v2_root_dir (NEXUS_VAULT_WRAP_DIR, else <v2_root_dir>-vault-wrap); refused when

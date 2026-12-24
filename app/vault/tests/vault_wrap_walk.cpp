@@ -1,9 +1,11 @@
 // Trace walk for models/VaultWrap.tla: drives the real VaultStore over a fake wrapping-key store (wrap_fake.h), with
 // injected write failures for crashes, and records after every durable step the code's own state read back from
 // disk and the store: the marker file, the key stored under the marker's id, each seat's key file (absent, plaintext,
-// or wrapped under which key), and the open phase. VaultWrapTrace.tla checks each record is one VaultWrap step and
+// or wrapped under which key), a new key staged for a seat with its intent, whether the seat's identity is the one that
+// was once in plaintext, and the open phase. VaultWrapTrace.tla checks each record is one VaultWrap step and
 // that the model's state is the recorded one. --faulty-* mislabel one observation, so the check must fail.
 
+#include "nexus/vault/format.h"
 #include "nexus/vault/fs.h"
 #include "nexus/vault/vault.h"
 #include "nexus/vault/wrap.h"
@@ -14,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +40,7 @@ struct Walk {
     std::shared_ptr<wrapfake::MemoryWrapKeyStore> store = std::make_shared<wrapfake::MemoryWrapKeyStore>();
     std::string phase = "closed";
     std::string first_id;       // "i1": the first marker id seen on disk
+    std::map<std::string, std::string> plain_recipient;  // each seat's recipient while its key was in plaintext
     SecretBytes k1;             // "k1": the first key the code added to the store
     std::vector<std::string> records;
     std::string context;        // "wrap" inside load(), "create" inside create_seat_identity
@@ -74,6 +78,32 @@ struct Walk {
         return "unopenable";
     }
 
+    // The key a new seat key is staged under with its commit intent, while the key file is still the plaintext one.
+    std::string staged_state(const std::string& seat, const std::string& id) const {
+        std::error_code ec;
+        if (!fs_std::exists(root / "intents" / (seat + ".intent"), ec) || file_state(seat, id) != "plain") return "none";
+        const std::string raw = read_all(root / "keys" / (seat + ".nxkey.staged"));
+        const SecretBytes bytes(reinterpret_cast<const std::uint8_t*>(raw.data()), raw.size());
+        SecretBytes plain;
+        if (!k1.empty() && open_seat_key(seat, id, k1, bytes, plain).ok()) return "k1";
+        return "unopenable";
+    }
+
+    // Whether the identity in the seat's key file is the one it had in plaintext before the first wrapped open.
+    bool exposed(const std::string& seat, const std::string& id) const {
+        const auto old = plain_recipient.find(seat);
+        if (old == plain_recipient.end()) return false;
+        const std::string raw = read_all(root / "keys" / (seat + ".nxkey"));
+        SecretBytes bytes(reinterpret_cast<const std::uint8_t*>(raw.data()), raw.size());
+        if (is_wrapped_seat_key(bytes)) {
+            SecretBytes plain;
+            if (k1.empty() || !open_seat_key(seat, id, k1, bytes, plain).ok()) return true;
+            bytes = std::move(plain);
+        }
+        PqIdentity now;
+        return !decode_private_identity(bytes.view_utf8(), now).ok() || now.pub.bech32 == old->second;
+    }
+
     void record(const std::string& op, const std::string& seat = "none", const std::string& lease = "none") {
         WrapMarker m;
         const std::string marker = marker_state(m);
@@ -90,7 +120,13 @@ struct Walk {
         // Seat keys are sealed under the vault's one id (i1). While the environment has taken the marker away the
         // files are still wrapped under it: read them back under first_id, not under the absent marker's empty id.
         const std::string& seal_id = m.id.empty() ? first_id : m.id;
-        for (int i = 0; i < 3; ++i) files[i] = file_state(kSeats[i], seal_id);
+        std::string stages[3];
+        std::string shown[3];
+        for (int i = 0; i < 3; ++i) {
+            files[i] = file_state(kSeats[i], seal_id);
+            stages[i] = staged_state(kSeats[i], seal_id);
+            shown[i] = exposed(kSeats[i], seal_id) ? "TRUE" : "FALSE";
+        }
         if (fault == "regenerate" && !fault_done && op == "refused" && store_key == "none") {
             check = "k2";
             fault_done = true;
@@ -99,15 +135,23 @@ struct Walk {
             files[0] = "plain";
             fault_done = true;
         }
+        if (fault == "sameidentity" && !fault_done && op == "wrap") {
+            for (int i = 0; i < 3; ++i) {
+                if (seat == kSeats[i]) shown[i] = "TRUE";
+            }
+            fault_done = true;
+        }
         records.push_back("[op |-> " + q(op) + ", seat |-> " + q(seat) + ", lease |-> " + q(lease) + ", phase |-> " + q(phase) +
                           ", marker |-> " + q(marker) + ", mid |-> " + q(mid) + ", check |-> " + q(check) +
                           ", storeKey |-> " + q(store_key) + ", files |-> [s1 |-> " + q(files[0]) + ", s2 |-> " +
-                          q(files[1]) + ", s3 |-> " + q(files[2]) + "]]");
+                          q(files[1]) + ", s3 |-> " + q(files[2]) + "], staged |-> [s1 |-> " + q(stages[0]) + ", s2 |-> " +
+                          q(stages[1]) + ", s3 |-> " + q(stages[2]) + "], exposed |-> [s1 |-> " + shown[0] +
+                          ", s2 |-> " + shown[1] + ", s3 |-> " + shown[2] + "]]");
     }
 
-    // A marker or seat key file: the durable writes the model names.
+    // A marker, a seat's commit intent or a seat key file: the durable writes the model names.
     static bool tracked(const std::string& path) {
-        return path.find("wrap.nvmeta") != std::string::npos ||
+        return path.find("wrap.nvmeta") != std::string::npos || path.find("/intents/") != std::string::npos ||
                (path.find("/keys/") != std::string::npos && path.size() > 6 &&
                 path.compare(path.size() - 6, 6, ".nxkey") == 0);
     }
@@ -132,7 +176,7 @@ struct Walk {
                 record(marker_state(m) == "pending" ? "pending" : "active");
             } else {
                 const std::string seat = fs_std::path(path_done).stem().string();
-                record(context, seat);
+                record(path_done.find("/intents/") != std::string::npos ? "stage" : context, seat);
             }
         }
         return Status::success();
@@ -144,7 +188,8 @@ struct Walk {
 int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
-    if (!args.faulty.empty() && args.faulty != "regenerate" && args.faulty != "plainafteropen") {
+    if (!args.faulty.empty() && args.faulty != "regenerate" && args.faulty != "plainafteropen" &&
+        args.faulty != "sameidentity") {
         std::fprintf(stderr, "unknown fault kind: %s\n", args.faulty.c_str());
         return 2;
     }
@@ -164,6 +209,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "walk: setup failed\n");
             return 1;
         }
+        w.plain_recipient = {{"s1", a.pub.bech32}, {"s2", b.pub.bech32}};
     }
     w.store->on_add = [&](const std::string& id) {
         if (w.k1.empty()) w.k1 = w.store->items.at(id);
@@ -186,7 +232,7 @@ int main(int argc, char** argv) {
         w.crashed = false;
         // Crashes are most telling in the first wrapped open (the migration): two in three there, one in three after.
         const bool crash = ever_opened ? rnd.below(3) == 0 : rnd.below(3) != 0;
-        w.crash_countdown = crash ? static_cast<int>(1 + rnd.below(4)) : 0;
+        w.crash_countdown = crash ? static_cast<int>(1 + rnd.below(6)) : 0;
         auto v = std::make_unique<VaultStore>(w.root.string(), w.store);
         const Status s = v->load();
         w.crash_countdown = 0;

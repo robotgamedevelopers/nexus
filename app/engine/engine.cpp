@@ -173,6 +173,7 @@ constexpr StarlarkRpcExport kStarlarkRpcExports[] = {
     {"scripts/fleet/orchestrator.star", "api_status", kNoCallerArg, "", false},
     {"scripts/fleet/orchestrator.star", "api_cancel", kNoCallerArg, "", false},
     {"scripts/fleet/orchestrator.star", "api_teardown", kNoCallerArg, "", false},
+    {"scripts/fleet/orchestrator.star", "api_set_guard_people", kNoCallerArg, "", false},
     {"scripts/policy/credentials.star", "classify_domain", kNoCallerArg, "", false},
     {"scripts/tools/bus_routing.star", "route_bus_message", kNoCallerArg, "", false},
     {"scripts/tools/bus_routing.star", "finish_turn_visibility", kNoCallerArg, "", false},
@@ -7605,10 +7606,11 @@ Status run_ssp_client(
 
 
 core::platform::Status give_handover_owner(migration::HandoverOptions& opts) {
-    if (!opts.owner.empty()) return core::platform::Status{};
+    if (!opts.owner.empty() && !opts.mas_owner.empty()) return core::platform::Status{};
     ConfiguredRoster roster;
     if (core::platform::Status rs = load_configured_roster(opts.v1.v1_server_dir, roster); !rs.ok()) return rs;
-    opts.owner = std::move(roster.owner);
+    if (opts.owner.empty()) opts.owner = std::move(roster.owner);
+    if (opts.mas_owner.empty()) opts.mas_owner = std::move(roster.mas_owner);
     return core::platform::Status{};
 }
 
