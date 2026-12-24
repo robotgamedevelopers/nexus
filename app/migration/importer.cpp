@@ -5,6 +5,7 @@
 #include "v1_parsers.h"
 
 #include "../store/fs.h"
+#include "nexus/vault/types.h"
 #include "../../core/crypto/pq_sign.h"
 
 #include <algorithm>
@@ -614,6 +615,58 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists,
             return Status::Ok();
         },
         exists, kV1WholeFile, growth, bounds);
+}
+
+Status V1Source::read_secret(std::string_view rel, std::size_t max_bytes, vault::SecretBytes& out, bool& exists) {
+    out.clear();
+    exists = false;
+#if defined(_WIN32)
+    (void)rel;
+    (void)max_bytes;
+    return Status::Refused("import: not built for Windows");
+#else
+    if (sealed_) return Status::Refused("import: v1 file " + std::string(rel) + " holds a secret and is read once, in read()");
+    int raw = -1;
+    if (const Status st = open_leaf(rel, raw, exists); !st.ok()) return st;
+    FileSeen seen;
+    seen.rel = std::string(rel);
+    if (!exists) {
+        files_seen_.push_back(std::move(seen));
+        return Status::Ok();
+    }
+    Fd fd(raw);
+    struct stat st{};
+    if (::fstat(fd.get(), &st) != 0) return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
+    const auto size = static_cast<std::uint64_t>(st.st_size);
+    if (size > max_bytes) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " is " + std::to_string(size) +
+                               " bytes, which exceeds the " + std::to_string(max_bytes) + " it is read within");
+    }
+    vault::SecretBytes bytes(static_cast<std::size_t>(size));  // read in place: no other buffer ever holds it
+    for (std::size_t at = 0; at < bytes.size();) {
+        const ssize_t got = ::read(fd.get(), bytes.data() + at, bytes.size() - at);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return Status::IoError("import: read " + std::string(rel) + ": " + errno_text(errno));
+        }
+        if (got == 0) {
+            return Status::ConcurrentV1Mutation("import: v1 file " + std::string(rel) + " was cut while it was read",
+                                                "run the import again");
+        }
+        at += static_cast<std::size_t>(got);
+    }
+    seen.exists = true;
+    seen.dev = static_cast<std::uint64_t>(st.st_dev);
+    seen.ino = static_cast<std::uint64_t>(st.st_ino);
+    seen.size = seen.length = size;
+    seen.mtime_ns = mtime_ns_of(st);
+    seen.ctime_ns = ctime_ns_of(st);
+    seen.pin = fd.release();
+    files_seen_.push_back(std::move(seen));
+    reads_.push_back(V1ReadRecord{std::string(rel), size, "-"});
+    out = std::move(bytes);
+    return Status::Ok();
+#endif
 }
 
 Status V1Source::open_leaf(std::string_view rel, int& fd, bool& exists) const {
@@ -1571,7 +1624,13 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
 
     // The marker, created O_EXCL: of two runs into one empty --to, only one gets here. From here every failure
     // leaves the marker: the directory is in progress until the marker goes, last.
-    ImportSink sink(*rooted, to);
+    ImportSink sink(*rooted, to, [&to, &pinned_st] {
+        struct stat now{};
+        if (::lstat(to.c_str(), &now) == 0 && now.st_dev == pinned_st.st_dev && now.st_ino == pinned_st.st_ino) {
+            return Status::Ok();
+        }
+        return Status::Refused("import: --to " + to + " is no longer the directory this import opened");
+    });
     if (const Status st = sink.write_file(kImportMarkerName, "nexus-import in progress\n"); !st.ok()) {
         if (st.code == StatusCode::Refused) {
             tell(opts.observer, "refuse");

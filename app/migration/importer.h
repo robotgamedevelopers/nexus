@@ -42,6 +42,9 @@ namespace nexus::app::store {
 class AppendFile;
 class Fs;
 }
+namespace nexus::app::vault {
+class SecretBytes;
+}
 
 namespace nexus::app::migration {
 
@@ -73,7 +76,8 @@ struct V1ReadBounds {
     std::uint64_t size = 0;
 };
 
-// One file the importer read from v1, as it was read: the receipt lists these.
+// One file the importer read from v1, as it was read: the receipt lists these. A file that holds a secret (read_secret)
+// has "-" for its SHA-256: nothing of a value, not even its hash, is kept.
 struct V1ReadRecord {
     std::string rel_path;
     std::uint64_t size = 0;
@@ -155,6 +159,10 @@ public:
 
     // read_file, refusing a file over `max_bytes` before a byte of it is read (a vendor login, importer_roster.cpp).
     [[nodiscard]] Status read_file_bounded(std::string_view rel, std::size_t max_bytes, std::string& out, bool& exists);
+
+    // Reads a file that holds a secret (a key, a token, a vault's file) whole, into memory that is wiped, never through a
+    // buffer or a string: refused over `max_bytes`, otherwise as read_file. Read once, in read().
+    [[nodiscard]] Status read_secret(std::string_view rel, std::size_t max_bytes, vault::SecretBytes& out, bool& exists);
 
     // Reads a regular file as a stream, for files of any size: `piece` is called with each piece in order, each at
     // most kV1StreamPiece bytes, so memory stays bounded; a piece's status other than Ok ends the read with it. The
@@ -289,10 +297,15 @@ private:
 // The v2 state directory being written. Paths are relative to it.
 class ImportSink {
 public:
-    ImportSink(store::Fs& rooted, std::string root) : fs_(rooted), root_(std::move(root)) {}
+    ImportSink(store::Fs& rooted, std::string root, std::function<Status()> still_pinned = {})
+        : fs_(rooted), root_(std::move(root)), still_pinned_(std::move(still_pinned)) {}
 
     // The canonical absolute path of --to.
     const std::string& root() const noexcept { return root_; }
+
+    // For the one writer that takes a path and not the pinned file system (the vault, importer_secrets.cpp): whether the
+    // path root() still names the directory this run opened. Asked before and after; refused when it does not.
+    [[nodiscard]] Status still_pinned() const { return still_pinned_ ? still_pinned_() : Status::Ok(); }
 
     // The guarded, pinned file system, for writers that need it whole (an A2 store under <to>/store, row 5.3). Below
     // --to, make_dir refuses a directory that already exists and write_new refuses a file that already exists.
@@ -314,6 +327,7 @@ private:
 
     store::Fs& fs_;
     std::string root_;
+    std::function<Status()> still_pinned_;
     std::vector<std::string> made_;
 };
 
@@ -391,6 +405,12 @@ std::unique_ptr<ImportKind> make_timers_kind();
 // state directory carries. A line those rules refuse is not carried and is a notice. No config, or no dashboard line:
 // count 0 and nothing written. Count: the dashboards carried.
 std::unique_ptr<ImportKind> make_dashboards_kind();
+
+// Secrets and Claude's sign-ins (docs/design/import-decisions.md kinds 1, 2 and 4), at the switch only: the login's
+// nova-secrets store (--home) into the admin's vault seat, each AI's vault into its own, each account's Claude login into
+// the seat of the first AI that has the account. importer_secrets.cpp says what maps to what. Count: the values carried;
+// the checksum is over their seats and names alone.
+std::unique_ptr<ImportKind> make_secrets_kind();
 
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();

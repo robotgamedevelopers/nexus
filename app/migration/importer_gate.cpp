@@ -139,8 +139,10 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
         if (const Status st = v1->stream_file(rel, [](std::string_view) { return Status::Ok(); }, exists); !st.ok()) {
             return st;
         }
+        // A file that holds a secret has no hash in the receipt ("-"): its size is what there is to compare.
         if (exists == then.second.empty() ||
-            (exists && (v1->reads().back().size != then.first || v1->reads().back().sha256 != then.second))) {
+            (exists && (v1->reads().back().size != then.first ||
+                        (then.second != "-" && v1->reads().back().sha256 != then.second)))) {
             return Status::Refused("release: v1's " + rel + " is not what this import read: v1 went on "
                                    "working after the import",
                                    "with v1 stopped, import into a new directory and release that one");

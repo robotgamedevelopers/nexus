@@ -6,6 +6,9 @@
 #include "v1_json.h"
 #include "v1_parsers.h"
 
+#include "../../core/crypto/pq_sign.h"
+#include "nexus/vault/types.h"
+
 #include <algorithm>
 #include <map>
 #include <string>
@@ -51,7 +54,7 @@ struct SeededVendorLogin {
     std::string provider;
     std::string dir_rel;
     std::string file_name;
-    std::string bytes;
+    vault::SecretBytes bytes;
     std::vector<std::string> unseeded_ais;
 };
 
@@ -62,6 +65,7 @@ public:
     Status read(V1Source& v1) override {
         seeded_logins_.clear();
         notes_.clear();
+        logins_wait_ = false;
         bool has_accounts = false;
         bool has_ais = false;
         if (const Status st = v1.read_file(kAccountsRel, accounts_, has_accounts); !st.ok()) return st;
@@ -121,13 +125,18 @@ public:
             std::string provider;
             std::string designated_ai;
             std::vector<std::string> unseeded_ais;
-            std::string bytes;
+            vault::SecretBytes bytes;
         };
         std::map<std::string, AccountCandidate> acct_candidates;
 
         for (const V1Account& acc : reg.accounts) {
             const VendorLoginLayout* lay = vendor_login_layout(acc.provider);
             if (lay == nullptr) continue;
+            if (!v1.stopped()) {
+                // A login both servers renew can stop working in one of them: it moves once, at the switch.
+                logins_wait_ = true;
+                continue;
+            }
 
             // F2: single shared authority over (ai_names, primary_accounts); no winner = no seed.
             const std::string designated =
@@ -152,9 +161,9 @@ public:
             };
 
             for (const std::string& cand_rel : probe_rels) {
-                std::string bytes;
+                vault::SecretBytes bytes;
                 bool exists = false;
-                if (const Status st = v1.read_file_bounded(cand_rel, kMaxVendorLoginBytes, bytes, exists); !st.ok()) {
+                if (const Status st = v1.read_secret(cand_rel, kMaxVendorLoginBytes, bytes, exists); !st.ok()) {
                     return st;
                 }
                 if (!exists) continue;
@@ -185,13 +194,14 @@ public:
     Status write(V1Source&, ImportSink& v2) override {
         tally_ = KindTally{};
         notes_.clear();
-        std::string summed;
+        nexus::core::crypto::Sha256Stream summed;
         if (present_) {
             if (const Status st = v2.make_dirs("nexus-config"); !st.ok()) return st;
             for (const auto& [rel, bytes] :
                  {std::pair{kAccountsRel, &accounts_}, std::pair{kAisRel, &ais_}}) {
                 if (const Status st = v2.write_file(rel, *bytes); !st.ok()) return st;
-                summed += std::string(rel) + "\n" + std::to_string(bytes->size()) + "\n" + *bytes;
+                summed.update(std::string(rel) + "\n" + std::to_string(bytes->size()) + "\n");
+                summed.update(*bytes);
             }
             for (const SeededVendorLogin& sl : seeded_logins_) {
                 const std::string home_rel = "harness/" + sl.provider + "/" + sl.ai_name;
@@ -202,13 +212,13 @@ public:
                 const std::string marker_bytes = sl.ai_name + "\n";
 
                 if (const Status st = v2.make_dirs(login_dir_rel); !st.ok()) return st;
-                if (const Status st = v2.write_file(login_file_rel, sl.bytes); !st.ok()) return st;
-                summed += login_file_rel + "\n" + std::to_string(sl.bytes.size()) + "\n" + sl.bytes;
+                if (const Status st = v2.write_file(login_file_rel, sl.bytes.view_utf8()); !st.ok()) return st;
+                summed.update(login_file_rel + "\n" + std::to_string(sl.bytes.size()) + "\n");  // never the login itself
 
                 // F1 & Nit 2: server-held marker outside every AI's wall, written only when a login was seeded.
                 if (const Status st = v2.make_dirs(marker_dir_rel); !st.ok()) return st;
                 if (const Status st = v2.write_file(marker_rel, marker_bytes); !st.ok()) return st;
-                summed += marker_rel + "\n" + std::to_string(marker_bytes.size()) + "\n" + marker_bytes;
+                summed.update(marker_rel + "\n" + std::to_string(marker_bytes.size()) + "\n" + marker_bytes);
 
                 if (!sl.unseeded_ais.empty()) {
                     std::string joined;
@@ -222,12 +232,16 @@ public:
             }
         }
         tally_.count = present_ ? ais_count_ : 0;
-        tally_.sha256 = sha256_hex_str(summed);
+        tally_.sha256 = summed.finish_hex();
         return Status::Ok();
     }
 
     KindTally tally() const override { return tally_; }
     std::vector<std::string> notes() const override { return notes_; }
+    std::vector<std::string> notices() const override {
+        if (!logins_wait_) return {};
+        return {"v1 is running (or cannot be confirmed stopped), so no vendor sign-in is copied: they move at the switch"};
+    }
 
 private:
     bool present_ = false;
@@ -236,6 +250,7 @@ private:
     std::uint64_t ais_count_ = 0;
     std::vector<SeededVendorLogin> seeded_logins_;
     std::vector<std::string> notes_;
+    bool logins_wait_ = false;
     KindTally tally_;
 };
 

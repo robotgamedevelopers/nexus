@@ -145,4 +145,27 @@ inline constexpr const char* kClassicFile =
     "    unencrypted_suffix: _unencrypted\n"
     "    version: 3.13.3\n";
 
+// Another classic store: the same name with another value, and a name of its own.
+inline constexpr const char* kOtherKeyHex = "1aed1c299eae66372a281c32a375583bd9b35cb61651da80b158d33307315626";
+inline constexpr const char* kOtherBeanToken = "made-up-other-bean-token-0003";
+inline constexpr const char* kPeaToken = "made-up-pea-token-0004";
+inline constexpr const char* kOtherFile =
+    "BEAN_TOKEN: ENC[AES256_GCM,data:5wjnCro3RH5lmsGAzfUgvrzHbbWrMqndUs3/VQM=,iv:z/rmIjrDiW/h4wFE+Tn3sRY+f+iF+q5QRDu5ZnHLHbA=,tag:5kmEgb9rfmVo24Y31U8qyg==,type:str]\n"
+    "PEA_TOKEN: ENC[AES256_GCM,data:A4fGPPwNW5dd4lxeEPhCDO1185Lqow==,iv:AxWcnmNnn7mUVsY8t5JjhUOKeXD5RYWRmVn4YNEOwFA=,tag:IGV1DEjO0WWnw2zHH3awkQ==,type:str]\n"
+    "sops:\n"
+    "    age:\n"
+    "        - enc: |\n"
+    "            -----BEGIN AGE ENCRYPTED FILE-----\n"
+    "            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSA1eU5SamdaTDQyUDRpckFF\n"
+    "            WXJhejIyVTRDb1p5Vjl5dnpNUmljd1RMYWpJCjVkaVFVcWhKQWh6S1NKN3hiMmJR\n"
+    "            dHFpeDZWSXZrNWoxNmh3R0dUREZSZVkKLS0tIGVhN3FkNldhRU5FelhIdVNoRmcr\n"
+    "            Sk5NWjhGZjcwZFR2b1hNNmJyZHkvYjQKfo67ruy3mJvjs1nBBPwGDvsMEimXrJet\n"
+    "            kV6Onr4eoatI9H4943BfEaBMTuKpd84QMcP4ImJiQe/xFmcJsbdoWA==\n"
+    "            -----END AGE ENCRYPTED FILE-----\n"
+    "          recipient: age1zn4z9xjugl9j6uexa3gqjeyw04s5vn23swhtq2nwyzdvpcex4pms50sj3j\n"
+    "    lastmodified: \"2026-12-24T19:23:02Z\"\n"
+    "    mac: ENC[AES256_GCM,data:Nwb+aSENDsIfmoAQC6K0sPloixyhdbPHDA4qPnCOhwLJz2/mRU7NnejnX5B0RJDBP+gwuj5nM1DuOImo6mqqTSRIDCmzP8xd3eCob/CFW7lDpqq89oXBL3/3Vn9DQRI75XgxdDmNsKf/OB36bHuRkSVGqQtOOMRTz9Hk/0TSypI=,iv:O9fUctU4vDRX29WaLrBKVxa2J5Bw1zX8ZX686mi+rxY=,tag:vJKeif4/r0WaP7N6LtUkyw==,type:str]\n"
+    "    unencrypted_suffix: _unencrypted\n"
+    "    version: 3.13.3\n";
+
 }  // namespace nexus::app::vault::testing
