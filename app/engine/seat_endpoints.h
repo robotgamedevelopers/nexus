@@ -6,6 +6,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/seat_closer.h"
 #include "app/engine/seat_streams.h"
 #include "core/platform/platform.h"
 
@@ -66,7 +67,8 @@ public:
     // Descriptors: the server raises its soft open-file limit to the hard one at start, keeps this many free (a
     // connection that would take one of them is closed at once), and after accept fails for want of descriptors
     // stops polling that listener for kAcceptPauseMs of loop time instead of spinning on it.
-    static constexpr std::uint64_t kFdReserve = 64u;
+    // 512 of them for what one message may bring: with no room to install it, macOS drops it inside recvmsg, on the loop.
+    static constexpr std::uint64_t kFdReserve = 64u + 512u;
     static constexpr std::uint64_t kAcceptPauseMs = 100u;
     // Fairness within one pass of the loop (the rest are served on the next), not a limit.
     static constexpr std::size_t kMaxLinesPerClientPump = 64u;
@@ -117,6 +119,8 @@ public:
     [[nodiscard]] std::size_t pending_client_tx_bytes(const std::string& session_id,
                                                       bool is_child,
                                                       std::size_t client_index = 0) const;
+    // Descriptors a seat passed that its lane has not closed yet.
+    [[nodiscard]] std::size_t passed_closing(const std::string& session_id, bool is_child) const;
     // Unread request bytes and unsent answer bytes the endpoint holds across its connections (its budget's measure).
     [[nodiscard]] std::size_t endpoint_held_bytes(const std::string& session_id, bool is_child) const;
     // Tests only: a smaller budget, so a test can reach it with a few connections.
@@ -164,13 +168,25 @@ private:
         AsyncConnectionTag virtual_tag{};
         SeatStreams streams{SeatStreamLimits{}};  // its connections (ids are engine async connection ids)
         std::uint64_t accept_paused_until_ms = 0;  // after accept ran out of descriptors
+#if !defined(_WIN32)
+        std::shared_ptr<SeatCloser> closer;  // the AI's lane: every descriptor it had a hand in is closed there
+#endif
         bool released = false;  // during a pass: no request of it runs any more, and it is closed when the pass ends
     };
 
     class SocketHost;
     friend class SocketHost;
     [[nodiscard]] SeatStreamLimits stream_limits() const noexcept;
-    void close_stream(SeatStream& s);
+    void close_stream(EndpointRecord& ep, SeatStream& s);
+    static void hand_own(EndpointRecord& ep, int fd);
+    static void hand_passed(EndpointRecord& ep, const std::vector<int>& fds);
+#if !defined(_WIN32)
+    // Whether the endpoint takes another connection now: not while one passed is being closed, nor with as many closes
+    // waiting as it may have connections, so what an AI can pile up behind a close that waits is bounded.
+    static bool may_accept(const EndpointRecord& ep) {
+        return ep.closer->passed() == 0 && ep.closer->own() < kMaxClientsPerEndpoint;
+    }
+#endif
 
     void close_endpoint_record(EndpointRecord& ep);
     std::size_t pump_pass();
@@ -190,6 +206,9 @@ private:
     std::uint64_t fd_reserve_ = kFdReserve;
     bool pumped_once_ = false;
     std::map<EndpointKey, EndpointRecord> endpoints_;
+#if !defined(_WIN32)
+    std::map<std::string, std::shared_ptr<SeatCloser>> closers_;  // by AI
+#endif
     // A request can come back to the loop (nexus_game_call ticks the bus, which pumps the endpoints and may stop a
     // driver). While a pass runs, a nested one does nothing, and an endpoint released is set aside here, where the pass
     // can still hold it, and closed when the pass ends.
