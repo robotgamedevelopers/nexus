@@ -72,6 +72,8 @@ struct TempDir {
         mig::ImportOptions o;
         o.from = path + "/v1";
         o.to = path + "/v2";
+        o.home_dir = path + "/home";
+        fs::create_directories(o.home_dir);
         if (client) o.client_dir = path + "/client";
         mig::ImportReport rep;
         const auto st = mig::run_import(o, rep);

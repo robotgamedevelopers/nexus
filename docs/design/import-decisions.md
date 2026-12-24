@@ -37,7 +37,7 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
 | 11. Fleet config | `<S>/fleet-config/`, `<S>/nova-registry.json`. Secrets possible | Reads `<server-dir>/fleet-config`, which is v1's today | **Import** at the switch (shared until then) |
 | 12. Services | `<S>/services.json` | Nothing runs services | **Import** at the switch, never shared |
 | 13. Kept drafts and composers | `<C>/kept-drafts.txt`, `<C>/composers.txt` | Its own composer checkpoint (`l6-composers.bin`) | **Import** |
-| 14. Window preferences | `<C>/tab-order.txt` and five more | Its own roster selection and layout | **Import** order, selection and scale; **drop** the rest. Owner's taste |
+| 14. Window preferences | `<C>/tab-order.txt` and five more | Its own roster selection and layout | **Import** order, selection, scale, `/quiet` and the settings layer; **drop** the rest. Owner's taste |
 | 15. Server settings | `<S>/config`, `<S>/drivers` | Read by the migration, used by nothing | **Import** each setting v2 has |
 | 16. Credential names and friends | `<S>/nexus-config/credentials.json`, `friends.json` | Read by the migration, used by nothing | **Import** |
 | 17. Rough edges and asked rounds | `<S>/house/` | No such tools yet; the importer carries the files into `<V2>/house/` in v1's format | **Import**; read once v2 has the two tools |
@@ -277,11 +277,33 @@ credits book and the settings layer `ui-layer.json`: they are to be imported, an
 ### 14. Window preferences
 
 - **What:** `tab-order.txt`, `tab-layout.json`, `selected-tab.txt`, `text-scale.txt`, `hide-mode.txt` and
-  `terminals.txt` (`src/client_home_keep.cpp:67-72`), and the sound choices in `quiet.txt` and `session-quiet.txt`.
-- **v2 today:** its own roster selection and layout. The migration reads the tab files, and nothing uses them.
-- **Import:** order, selection and text scale. Each has a place in v2.
-- **Drop:** terminals (a shell does not survive the switch), hide mode and sounds. The person sets those once more.
+  `terminals.txt` (`src/client_home_keep.cpp:67-72`), the choices of `/quiet` and `/loud` in `quiet.txt` and
+  `session-quiet.txt` (`src/ui_sounds.cpp:18-20`), and the settings layer (`policy/native/src/ui_layer.rs`).
+- **v2 today:** its window reads `tab-order.txt` (`app/engine/tab_order.h`), its own roster selection, the two quiet files
+  (`app/engine/window_sounds.h`, under a key of its own) and the layer from its store. The text size waits for #2424
+  (`app/engine/text_scale.h`).
+- **Import:** order, selection, text scale, the quiet choices of the server the window is linked to, and the layer with its
+  log. Each has a place in v2. A layer that sets `dashboards`, which no layer may, comes over without that one setting.
+- **Drop:** terminals (a shell does not survive the switch) and hide mode. The person sets those once more.
 - **Recommendation:** as above. **Owner's taste.**
+
+Every file v1.0.80 keeps in the window's directory, `~/.nexus/client`, and what becomes of it:
+
+| File | Written by (v1.0.80) | The import |
+|---|---|---|
+| `composers.txt`, `kept-drafts.txt` | `src/client_home_keep.cpp:40,32` | carried into `l6-composers.bin` |
+| `tab-layout.json`, `tab-order.txt`, `selected-tab.txt` | `src/client_home_keep.cpp:67-69` | carried: `tab-order.txt`, `l6-roster-selection.bin` |
+| `text-scale.txt` | `src/client_home_keep.cpp:71` | carried |
+| `quiet.txt`, `session-quiet.txt` | the person (v1 only reads it); `src/ui_sounds.cpp:20` | carried |
+| `ui-layer.json`, `ui-layer-history.jsonl` | `policy/native/src/ui_layer.rs` | carried into v2's store |
+| `config` | the person | read for the server's name alone; v2's window is told its server by its own set-up |
+| `hide-mode.txt`, `terminals.txt` | `src/client_home_keep.cpp:72,70` | dropped, with a notice |
+| `policy.bundle.json`, `policy.bundle.json.server` | `src/client_bundle.cpp:15-18` | dropped: v1's rules (kind 9), v2's are its scripts |
+| `dashboard-storage/` | `src/main.cpp:845` | dropped: what a dashboard's page kept in v1's web view, sign-ins among it; the person signs in there once more |
+| `restart.txt` | `src/client_restart.h:51` | dropped: read by the next start of v1's window, seconds later |
+| `performance.jsonl` | `src/main.cpp:1881` | dropped: frame times |
+| `client.lock`, `composers.txt.lock`, `kept-drafts.txt.lock`, `toggle.sock` | `src/client_home.cpp:171`, `src/tab_order.cpp`, `src/overlay_toggle.cpp:122` | dropped: of a running window |
+| `server.txt`, `ssh-key`, `known_hosts` | `src/server_choice.cpp:131`, `src/link/inapp_ssh.cpp:749,328` (the phones' apps) | not on this machine: a phone's own (kind 21) |
 
 ### 15. Server settings
 
