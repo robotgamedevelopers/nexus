@@ -744,6 +744,7 @@ PlatformWallEnforcer::PlatformWallEnforcer(std::string state_dir,
       wall_exec_bin_(std::move(wall_exec_bin)),
       real_login_home_(!login_home.empty() ? canonical_clean(login_home) : resolve_os_login_home()),
       core_root_(!core_root.empty() ? canonical_clean(core_root) : std::string{}) {
+    if (!state_dir_.empty()) add_vault_wrap_dir(state_dir_ + "-vault-wrap");
     if (core_root_.empty()) {
         if (const char* app_r = std::getenv("NEXUS_APP_ROOT"); app_r != nullptr && app_r[0] == '/') {
             core_root_ = canonical_clean(app_r);
@@ -1049,6 +1050,15 @@ Status PlatformWallEnforcer::compute_expected_write_roots(const wall::WallPolicy
     return Status{};
 }
 
+void PlatformWallEnforcer::add_vault_wrap_dir(const std::string& dir) {
+    if (dir.empty() || dir[0] != '/') return;
+    const std::string c = canonical_clean(dir);
+    if (c.empty() || c == "/") return;
+    if (std::find(vault_wrap_dirs_.begin(), vault_wrap_dirs_.end(), c) == vault_wrap_dirs_.end()) {
+        vault_wrap_dirs_.push_back(c);
+    }
+}
+
 Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& pspec,
                                                    const std::string& account_home,
                                                    const std::string& own_account) const {
@@ -1098,6 +1108,14 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
             if (is_write && overlaps_forbidden(c, ch, ch_fold)) {
                 return Status{Code::invalid, 0,
                               "wall refused: write path overlaps supervisor core home: " + raw};
+            }
+        }
+        // The seat keys' wrapping key (app/vault/include/nexus/vault/wrap.h): never granted, nor read through a
+        // directory that holds it.
+        for (const std::string& wd : vault_wrap_dirs_) {
+            if (overlaps_forbidden(c, wd, path_fold || detect_path_case_fold(wd))) {
+                return Status{Code::invalid, 0,
+                              "wall refused: path holds or is the vault's wrapping key directory: " + raw};
             }
         }
         if (is_write) {
@@ -1370,6 +1388,7 @@ Status PlatformWallEnforcer::build_job_policy(const jobs::WallSpec& spec,
 #endif
     collect_core_homes(out_pspec.core_root, out_pspec.login_home, canonical_clean(state_dir_), {},
                        out_pspec.caller_env, out_pspec.deny_dirs);
+    for (const std::string& wd : vault_wrap_dirs_) out_pspec.deny_dirs.push_back(wd);
     return validate_policy_paths(out_pspec, {});
 }
 
@@ -1496,6 +1515,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     collect_core_homes(pspec.core_root, real_login_home_, canonical_clean(state_dir_),
                        !scfg.account_home.empty() ? canonical_clean(scfg.account_home) : std::string{},
                        pspec.caller_env, pspec.deny_dirs);
+    for (const std::string& wd : vault_wrap_dirs_) pspec.deny_dirs.push_back(wd);
 
     pspec.net_deny = true;
     for (const std::string& tok : wopts.net_tcp) {

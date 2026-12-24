@@ -94,6 +94,9 @@ struct L6Server {
 bool check_l6_handover(const fs::path& state) {
     ae::EngineConfig cfg;
     cfg.state_dir = state.string();
+    // The servers and the probe open one vault, so they share its seat keys' wrapping key (as the server's own
+    // entry point would make it: beside the state dir, here inside this test's directory).
+    cfg.vault_wrap_store = std::make_shared<nexus::app::vault::FileWrapKeyStore>(state.string() + "-vault-wrap");
     L6Server original, replacement;
     ci::Message reply{};
     if (!original.start(cfg, false) || !original.receive(ci::MessageKind::ready, reply) ||

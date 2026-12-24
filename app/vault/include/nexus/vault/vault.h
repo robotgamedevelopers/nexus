@@ -10,6 +10,7 @@
 
 #include "nexus/vault/format.h"
 #include "nexus/vault/types.h"
+#include "nexus/vault/wrap.h"
 
 namespace nexus::app::vault {
 
@@ -58,6 +59,14 @@ public:
     // mas_owner: the owner who holds the mas-bandwidth domain (config key "mas_owner"). Empty: no owner does, so no
     // ID_<NAME>_MAS key is minted, selected, used or accepted from a registry.
     explicit VaultStore(std::string root_dir, std::string mas_owner = {});
+    // With a wrapping-key store (nexus/vault/wrap.h): load() wraps every seat key under the key that store holds and
+    // refuses to open if that key is missing or wrong; seat keys are written and read only wrapped. Without one (a
+    // null store, or the constructor above: tests and tools), seat keys stay as they are on disk, a wrapped seat key
+    // is refused, and no plaintext seat key is written into a vault whose keys are wrapped.
+    VaultStore(std::string root_dir, std::shared_ptr<WrapKeyStore> wrap_store, std::string mas_owner = {});
+
+    // True once load() opened the vault's wrapping key: seat keys are wrapped on disk.
+    bool wraps_seat_keys() const noexcept { return !wrap_key_.empty(); }
 
     const std::string& root_dir() const noexcept { return root_dir_; }
     const std::string& mas_owner() const noexcept { return mas_owner_; }
@@ -168,6 +177,9 @@ private:
     Status upsert_seat_payload(std::string_view seat, std::string_view name, const SecretBytes& value,
                                bool is_key_seed, const PqIdentity& identity, std::size_t symmetric_bits);
     void record_audit(AuditEvent ev);
+    Status open_wrap();
+    Status to_seat_key_file(std::string_view seat, std::string& encoded) const;
+    Status from_seat_key_file(std::string_view seat, SecretBytes& file_bytes) const;
 
     std::string root_dir_;
     std::string mas_owner_;
@@ -178,6 +190,9 @@ private:
     std::map<std::string, std::string, std::less<>> unusable_seats_;
     std::vector<PendingSecret> pending_;
     std::vector<AuditEvent> audit_;
+    std::shared_ptr<WrapKeyStore> wrap_store_;
+    SecretBytes wrap_key_; // held for the store's life, wiped when it ends
+    std::string wrap_id_;
 };
 
 } // namespace nexus::app::vault

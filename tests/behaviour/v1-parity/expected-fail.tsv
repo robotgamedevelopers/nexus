@@ -49,7 +49,7 @@ v1_parity_row_29	11	Per-session wakes and the notification click are not v1's.	2
 v1_parity_row_36	4	Paste, the nudge and the composer table are not v1's.	4.5 (sp-composer)
 v1_parity_row_38_session_menu_dots	0	Session menu dots are not the cursor colours.	4.7 (sp-keys)
 v1_parity_row_43	0	Commands against uploads are not v1's.	4.4 (sp-window-data)
-v1_parity_row_68	47	A wall root through a link is not empty.	2.2 (sp-account-home)
+v1_parity_row_68	55	A wall root through a link is not empty.	2.2 (sp-account-home)
 v1_parity_row_69	31	The macOS wall profile Mach-lookup floor is not v1's.	2.2 (sp-account-home)
 v1_parity_row70_reload_gate	1	The renderer update library gate is not v1's.	4.18 (sp-signing)
 v1_parity_row70_signing	2	Team signing does not match v1 (hardened runtime and library validation).	4.18 (sp-signing)

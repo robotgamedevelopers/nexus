@@ -539,6 +539,8 @@ void append_login_protected_subpaths(const std::string& raw_login,
 #endif
     static const char* const kCommonSubs[] = {
         "/.ssh", "/.nexus/core", "/.config/nova-secrets", "/.config/nova-bus",
+        "/.nexus-vault-wrap", // the vault's seat-key wrapping key, beside ~/.nexus (app/vault wrap.h)
+        "/Library/Keychains", // macOS keychain files: never a grant root for a walled program
         "/Documents", "/Desktop", "/Downloads", "/Movies", "/Music", "/Pictures", "/Photos",
     };
     auto add_sub = [&](const char* sub, bool parent_is_link) {
@@ -1706,6 +1708,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.ssh");
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.config/nova-secrets");
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.config/nova-bus");
+            all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.nexus-vault-wrap");
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.nexus/server");
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.nexus/core");
         }

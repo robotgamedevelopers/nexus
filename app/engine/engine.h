@@ -87,6 +87,9 @@ struct EngineConfig {
     bool fold_peer_talk = false;
     std::string nova_bin_dir;
     std::string wall_exec_bin;
+    // Where the vault's seat keys are wrapped (app/vault/include/nexus/vault/wrap.h). The server's entry points set
+    // it from its state dir (make_server_wrap_key_store); nullptr leaves seat keys as they are on disk (tests).
+    std::shared_ptr<vault::WrapKeyStore> vault_wrap_store;
     // Row 1.16: the person's login home, v1's server HOME: where each AI's memory lives unless ais.json names one
     // (~/.nexus/server/ais/<AI>/memory) and where its home root is unless ais.json's "home_root" says (~/nexus).
     // Empty: no AI gets nexus's own place for its memory. The production entries set it from HOME; tests name one.
