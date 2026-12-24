@@ -44,7 +44,9 @@ First line: `As of <YYYY-MM-DDTHH:MM:SSZ>`. An unknown name gives a single line 
 
 Online AIs come first, then offline AIs. The order is stable: ais.json order within each group.
 
-- Online: `<name>\t<working|idle|stopped>\tpips <n>[\tfor <s>s][\tblocked on prompt][\t<presence>]`
+- Online: `<name>\t<working|idle|stopped|stalled>\tpips <n>[\tfor <s>s][\tblocked on prompt][\t<presence>]`
+- A working turn that has gone quiet with messages unanswered is stalled. That line then adds
+  `\tquiet since <time>\tunconsumed <n>`, or `\tnot taken in since <time>\tunconsumed <n>` when the harness has taken none.
 - Offline: `<name>\toffline\t<why>\t<last online <time>|not online since this server started <time>>[\tstopped][\tblocked on prompt][\t<presence>]`
 - `<presence>` appears only when the AI is not plainly on duty. Its form is
   `<on duty|available|off duty>[ until <time>| (said until <time>)][ ("<note>")]`.
