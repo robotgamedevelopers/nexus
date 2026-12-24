@@ -13,18 +13,18 @@ bool VaultSecretSource::lease(std::string_view seat, std::string_view name, vaul
         why = s.message;
         return false;
     }
-    const vault::SeatRecord* rec = store.find_seat(seat);
-    if (rec == nullptr) {
+    if (seat.empty() || store.find_seat(seat) == nullptr) {
         why = "no vault seat '" + std::string(seat) + "'";
         return false;
     }
-    const std::string ai = rec->ai_name;
     vault::PqIdentity identity;
     if (const vault::Status s = store.load_local_identity(seat, identity); !s.ok()) {
         why = s.message;
         return false;
     }
-    if (const vault::Status s = store.unwrap_secret(ai, seat, name, identity, out); !s.ok()) {
+    // The caller is the AI the connection names (Credential::seat; the engine gives each AI the seat of its own name),
+    // never the name the registry holds: a seat recorded as another AI's is refused, not opened as that AI.
+    if (const vault::Status s = store.unwrap_secret(/*caller_ai=*/seat, seat, name, identity, out); !s.ok()) {
         out.clear();
         why = s.message;
         return false;

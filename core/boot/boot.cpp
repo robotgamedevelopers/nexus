@@ -39,6 +39,15 @@ public: std::int64_t now_ms() override {
 
 Status refuse(Code code, const std::string& what) { return Status{code, 0, what}; }
 
+// Whether `ms` of the clock have gone since `start_ms` (a clock that went back has not; the difference is unsigned, so
+// a start near the clock's end cannot overflow). The launcher's short waits are measured so, not by counting sleeps:
+// a sleep lasts a whole timer tick on Windows (about 12 to 16 ms), so 50 sleeps of 1 ms took about 0.75 s there and
+// 200 of 10 ms about 3.1 s. Each wait keeps its count of tries as the bound for a clock that does not move.
+bool clock_passed(Clock& clock, std::int64_t start_ms, std::int64_t ms) {
+    const std::int64_t now = clock.now_ms();
+    return now >= start_ms && static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(start_ms) >= static_cast<std::uint64_t>(ms);
+}
+
 std::string build(const std::string& root, const std::string& id) { return root + "/cores/" + id; }
 std::string mark(const std::string& root, const std::string& id, const char* name) { return build(root, id) + "/" + name; }
 std::string executable_of(const std::string& root, const std::string& id) { return build(root, id) + "/" + executable_name; }
@@ -239,7 +248,10 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     };
     auto reap_child = [&](ExitStatus& st_out, bool graceful = false) -> Status {
         lifeline.reset(); if (!process.running()) { return Status{}; }
-        if (graceful) { bool done = false; for (int i = 0; i < 200; ++i) { Status ps = process.poll(done, st_out); if (!ps.ok() || done) { return ps; } clock.sleep_ms(10); } }
+        // A graceful stop: 2 s of the clock for the build to end once its lifeline is closed, then its group is killed.
+        if (graceful) { bool done = false; const std::int64_t stop_start_ms = clock.now_ms();
+            for (int i = 0; i < 200; ++i) { Status ps = process.poll(done, st_out); if (!ps.ok() || done) { return ps; }
+                if (clock_passed(clock, stop_start_ms, 2000)) { break; } clock.sleep_ms(10); } }
         Status ks = process.kill_group(), ws = process.wait(st_out); return !ks.ok() ? ks : ws;
     };
     auto finish = [&](const std::string& id) {
@@ -332,10 +344,12 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     if (g_stop) { Status r = reap_child(ended, true); return !r.ok() ? r : (report(Step::termstop, current) ? stopped(Step::termstop) : Status{}); }
     if (!seen) {
         (void)reap_child(ended);
+        // A held judge.lock is waited on for 50 ms of the clock (clock_passed), at most 50 tries.
         Lock jlock; Status js;
+        const std::int64_t judge_start_ms = clock.now_ms();
         for (int tries = 0; tries < 50; ++tries) {
             js = Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
-            if (js.code != Code::busy) break;
+            if (js.code != Code::busy || clock_passed(clock, judge_start_ms, 50)) break;
             clock.sleep_ms(1);
         }
         if (!js.ok()) return js;

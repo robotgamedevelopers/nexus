@@ -227,8 +227,9 @@ Status Presenter::set_geometry(const WindowGeometry& geom) {
 Status Presenter::write_stream_slot(OwnerStream& stream, const SurfaceDesc& desc, const std::uint8_t* rgba_pixels,
                                     platform::Handle native_handle) {
     if (!is_valid_dim(desc.width_px, desc.height_px)) return Status{Code::invalid, 0, "submit_surface: bad dimensions"};
-    const std::uint32_t stride = desc.stride != 0 ? desc.stride : desc.width_px * 4u;
-    if (stride < desc.width_px * 4u) return Status{Code::invalid, 0, "submit_surface: stride too small"};
+    const std::uint32_t row = desc.width_px * bytes_per_pixel(desc.format);
+    const std::uint32_t stride = desc.stride != 0 ? desc.stride : row;
+    if (stride < row) return Status{Code::invalid, 0, "submit_surface: stride too small"};
     if (!rgba_pixels && !native_handle.valid()) return Status{Code::invalid, 0, "submit_surface: null pixels and handle"};
 
     int chosen = -1;

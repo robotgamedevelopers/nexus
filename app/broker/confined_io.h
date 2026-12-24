@@ -15,6 +15,7 @@
 // itself only ever sees a broker-private staging file; these calls move bytes between it and the workspace.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -22,12 +23,18 @@ namespace nexus::app::broker {
 
 // Copies the regular file at <root>/<rel> into staged_path (created new, 0600). rel is '/'-separated, relative,
 // without '.', '..' or empty components; root is the canonical root the path check matched.
+// At most the size the source had when it was opened is copied (a file that keeps growing ends too). `cancel`, when
+// given, ends the copy (false). With `keep_mode` the staged file gets the source's permission bits (never setuid,
+// setgid or sticky), as v1's copy_out_of_home; else it is 0600. A source over `most` bytes is refused unread, and
+// `too_large` says so.
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
-                            std::string& why);
+                            std::string& why, const std::atomic<bool>* cancel = nullptr, bool keep_mode = false,
+                            std::uint64_t most = UINT64_MAX, bool* too_large = nullptr);
 
 // Writes the bytes of staged_path into <root>/<rel>, creating it (0600) or truncating a regular one-link file.
+// `cancel`, when given and set before the destination is opened, leaves it untouched; later, it ends the copy (false).
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
-                               std::string& why);
+                               std::string& why, const std::atomic<bool>* cancel = nullptr);
 
 // Reads the regular one-link file at <root>/<rel> (reached as above) into out, refusing one over max_bytes. why is a
 // short reason without a path: no such file, a symbolic link on the way, not a regular file, other hard links, or

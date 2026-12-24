@@ -245,7 +245,7 @@ jobs:
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
           models=(NEXUS_CORE_MODELS NEXUS_APP_MODELS NEXUS_ENGINE_MODELS NEXUS_WALL_MODELS APP_DRIVERS_MODELS APP_UI_KIT_MODELS
-                  NEXUS_APP_BUS_MODELS APP_WINDOW_MODELS NEXUS_USERS_MODELS APP_SYNC_MODELS NEXUS_APP_JOBS_MODELS
+                  NEXUS_APP_BUS_MODELS APP_WINDOW_MODELS NEXUS_USERS_MODELS APP_SYNC_MODELS APP_SIGNIN_MODELS NEXUS_APP_JOBS_MODELS
                   NEXUS_STARLARK_MODELS NEXUS_APP_EDGES_MODELS APP_MIGRATION_MODELS NEXUS_VAULT_MODELS APP_STORE_MODELS
                   NEXUS_OUTBOUND_MODELS NEXUS_GAME_MODELS NEXUS_SPRINT_MODELS NEXUS_GAME_FLEET_MODELS NEXUS_VIEWS_MODELS)
           # Every *_MODELS option in the tree is in the list above: one added without it fails here, by name.
@@ -263,7 +263,8 @@ jobs:
           NEXUS_TLC_CORES=2 bash .github/tlc-states.sh run "$RUNNER_TEMP/v2-models.group" \
             bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^model$' \
             -j "$(( JOBS > 2 ? JOBS / 2 : 1 ))" --output-on-failure
-      # Each check removes its own states when TLC ends (its tlc.cmake). One cut by a cancel or a time limit cannot, and
+      # Each check removes its own states when TLC ends (its tlc.cmake). One cut by a cancel cannot (nor one killed with
+      # its job at a deadline, which never gets here: the next run's first steps remove those), and
       # one model's states have filled a runner's disk (57 GB, 2026-12-24): the checks are ended first, then removed.
       - name: Remove the TLC states of a check that was cut
         if: always() && env.NEXUS_BUILD != ''

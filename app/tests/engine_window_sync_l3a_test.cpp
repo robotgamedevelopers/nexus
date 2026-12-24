@@ -109,6 +109,12 @@ sync::SessionProjectionInput build_projection(const drivers::SessionSnapshot& sn
             case drivers::SessionSnapshot::TranscriptItem::Kind::Notice:
                 e.kind = sync::SyncedTranscriptKind::CommandNotice;
                 break;
+            case drivers::SessionSnapshot::TranscriptItem::Kind::Tool:
+                e.kind = sync::SyncedTranscriptKind::Tool;
+                break;
+            case drivers::SessionSnapshot::TranscriptItem::Kind::Bus:
+                e.kind = sync::SyncedTranscriptKind::Bus;
+                break;
         }
         in.transcript_entries.push_back(std::move(e));
     }
@@ -306,23 +312,13 @@ void test_l3a_window_prompt_failure_and_no_replay() {
         CHECK(wst_err->error_message.find("RETURNED:") != std::string::npos);
     }
 
-    // (b3) Restart driver, emit proto::Error{NoCredential} -> sign_in_held=true; submitting while
-    // sign_in_held must fail dispatch once, surface dispatch_failed, and never loop.
-    CHECK(eng.drivers().start_driver(scfg.session_id).is_ok());
-    CHECK(eng.drivers().submit_prompt(scfg.session_id, "auth check", nullptr, false, manual_clock.now_ms()).is_ok());
-    {
-        drivers::proto::Error no_cred;
-        no_cred.turn = eng.drivers().session(scfg.session_id)->open_turn;
-        no_cred.code = drivers::proto::ErrorCode::NoCredential;
-        no_cred.cause = "sign in required";
-        mock_host.enqueue_stdout_all(drivers::proto::encode_driver_message(no_cred));
-        (void)eng.tick_bus();
-    }
-    const auto* held_snap = eng.drivers().session(scfg.session_id);
-    CHECK(held_snap != nullptr && held_snap->sign_in_held && held_snap->driver_down);
+    // (b3) A start that is refused: the person's prompt is kept in the queue, is no failed dispatch, and never loops.
+    // (Neither a hold for a login nor one for credits refuses the person's prompt any more; a driver this server may not
+    // start does: a mock for an AI that is no admin.)
+    eng.drivers().set_admin_authority([](const std::string&) { return false; });
 
     CHECK(win.send_command(sync::kCmdSessionSubmitPrompt,
-                           sync::encode_submit_prompt_payload({scfg.session_id, "while sign_in_held"}))
+                           sync::encode_submit_prompt_payload({scfg.session_id, "to an AI whose driver may not start"}))
               .is_ok());
     pump_all(eng, win, shell);
     auto acks3 = win.take_command_results();
@@ -331,7 +327,10 @@ void test_l3a_window_prompt_failure_and_no_replay() {
     CHECK(drain_and_project(false, "", "") == 0u);  // Never loops!
     pump_all(eng, win, shell);
     const auto* wst_disp = shell.session_status_for(alpha_sid);
-    CHECK(wst_disp != nullptr && wst_disp->has_terminal_error && wst_disp->error_code == "dispatch_failed");
+    CHECK(wst_disp != nullptr && wst_disp->error_code != "dispatch_failed" && wst_disp->open_turn_id == 0u);
+    const auto* kept_snap = eng.drivers().session(scfg.session_id);
+    CHECK(kept_snap != nullptr && kept_snap->open_turn == 0u && kept_snap->queue.size() == 1u &&
+          kept_snap->queue.front().text == "to an AI whose driver may not start");
 }
 
 void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
@@ -459,7 +458,8 @@ void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
     CHECK(shell.tab_strip().active_tab_id() == tab);
     CHECK(shell.tab_strip().active_tab() && shell.tab_strip().active_tab()->session_id == session);
     CHECK(replica->list("roster", "created:").size() == 1u);
-    CHECK((history() == std::vector<std::string>{"first turn", "Synthetic turn failure", "queued"}));
+    // The failure is logged and shows as the errored state, not as an entry (v1 src/server/driver_messages.cpp).
+    CHECK((history() == std::vector<std::string>{"first turn", "queued"}));
     CHECK(shell.prompt_history_position(session) == 3u);
     const auto second_turn = committed_turn();
     CHECK(second_turn > first_turn);
@@ -481,7 +481,7 @@ void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
         render();
     }
     CHECK(committed_turn() == 0u);
-    CHECK((history() == std::vector<std::string>{"first turn", "Synthetic turn failure", "queued", "queued"}));
+    CHECK((history() == std::vector<std::string>{"first turn", "queued", "queued"}));
     CHECK(shell.prompt_history_position(session) == 3u);
     CHECK(!replica->get(sync::kKindSessionPromptQueue, sid));
     CHECK(replica->take_command_results().empty());

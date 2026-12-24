@@ -21,6 +21,8 @@ add_library(nexus_app_outbound STATIC
     mime.cpp
     transport.cpp
     vault_secrets.cpp
+    reach.h
+    reach.cpp
     no_tls_backend.cpp)
 target_include_directories(nexus_app_outbound PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../..

@@ -88,6 +88,12 @@ struct L6Server {
         while (std::chrono::steady_clock::now() < deadline) {
             bool got = false;
             if (!session.poll_recv(core_end, message, got).ok()) return false;
+            // The server's greeting on the channel for secrets and sign-ins comes when it will (app/signin/private_link.h).
+            if (got && message.kind == ci::MessageKind::channel && message.channel.name == "app.pair.sync.private") continue;
+            if (got && message.kind != kind) {
+                std::fprintf(stderr, "engine_bridge_test.cpp: message kind %d (channel '%s') came, not %d\n",
+                             static_cast<int>(message.kind), message.channel.name.c_str(), static_cast<int>(kind));
+            }
             if (got) return message.kind == kind;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -253,10 +259,19 @@ done
     }
     const auto pid = before.drivers().driver_pid(session.session_id);
     CHECK(pid > 0);
+    // Swap row 3.10: the drain waits for an open turn and keeps its driver (an idle one it would stop).
     std::vector<std::uint8_t> cursor{1};
+    CHECK(before.drivers().submit_prompt(session.session_id, "held open", nullptr, false).is_ok());
     const auto refused = before.save_handover(cursor);
     CHECK(refused.code == cp::Code::busy && cursor.empty());
     CHECK(before.is_open() && before.drivers().driver_pid(session.session_id) == pid);
+    {
+        const auto* open = before.drivers().session(session.session_id);
+        for (int i = 0; i < 50 && open && open->open_turn != 0; ++i) {
+            CHECK(before.drivers().poll_session(session.session_id, 50, clock.now_ms()).is_ok());
+        }
+        CHECK(open && open->open_turn == 0);
+    }
     std::map<std::string, drivers::HandoverProcessState> live_drivers;
     if (!before.drivers().detach_session_for_handover(session.session_id, live_drivers[session.session_id]).is_ok()) {
         CHECK(false && "detach the real driver");
@@ -274,7 +289,7 @@ done
     const auto* adopted = after.drivers().session(session.session_id);
     CHECK(adopted && adopted->driver_alive && !adopted->driver_down && adopted->return_owed == 0);
     CHECK(after.drivers().driver_pid(session.session_id) == pid);
-    CHECK(complete_turn(after.drivers(), "after handover", "driver reply 2"));
+    CHECK(complete_turn(after.drivers(), "after handover", "driver reply 3"));
     CHECK(after.drivers().driver_pid(session.session_id) == pid);
 
     after.close();
@@ -292,7 +307,7 @@ done
     CHECK(recovered.save_handover(cursor).ok() && !cursor.empty());
     if (stopped) {
         CHECK(std::count_if(stopped->transcript.begin(), stopped->transcript.end(),
-                           [](const auto& item) { return item.text == "driver reply 2"; }) == 1);
+                           [](const auto& item) { return item.text == "driver reply 3"; }) == 1);
     }
 }
 #endif

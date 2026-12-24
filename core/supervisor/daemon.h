@@ -88,6 +88,9 @@ private:
     // A claimed request stays on disk through probation.
     bool queued_swap_dispatched_ = false;
     std::int64_t queue_retry_ms_ = 0;
+    // When the server first refused the claimed swap's drain as busy (-1: not refused). Swap row 3.10: the claim is
+    // given up once refused past kDrainWaitMs, or at once when the server withdraws its drain.
+    std::int64_t queue_refused_since_ms_ = -1;
 };
 
 // The daemon's control channel (supervisor.h, control_endpoint): `core swap`, `core rollback` and the other verbs
