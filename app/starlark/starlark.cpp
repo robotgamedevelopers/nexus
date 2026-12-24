@@ -33,6 +33,14 @@ NexusA13EvalLimits to_ffi_limits(const EvalLimits& l) {
     return out;
 }
 
+// What a whole tree's compile and its tests may take. A host with no limit of wall time has none here either: its scripts'
+// own tests run as they load, and one that a busy machine makes late has not failed.
+EvalLimits tree_limits(const EvalLimits& of_a_call) {
+    EvalLimits out{2000000, 0, 5000, 32u * 1024u * 1024u, 96};
+    if (of_a_call.max_duration_ms == kNoDeadline) out.max_duration_ms = kNoDeadline;
+    return out;
+}
+
 bool same_compile_limits(const EvalLimits& lhs, const EvalLimits& rhs) {
     return lhs.max_steps == rhs.max_steps && lhs.max_ticks == rhs.max_ticks &&
            lhs.max_duration_ms == rhs.max_duration_ms && lhs.max_heap_bytes == rhs.max_heap_bytes &&
@@ -1278,7 +1286,7 @@ ReloadResult StarlarkHost::load_game_tree(
         rep.error = err;
         return rep;
     }
-    EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    EvalLimits eff = compile_limits.value_or(tree_limits(default_limits_));
     ReloadResult res = load_modules_locked(modules, eff);
     if (res.ok) {
         last_loaded_stat_stamp_ = std::move(stamp);
@@ -1328,7 +1336,7 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
         return unchanged_reload(out_changed);
     }
     const EvalLimits eff =
-        compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+        compile_limits.value_or(tree_limits(default_limits_));
     const bool same_limits = rejected_game_tree_ && same_compile_limits(rejected_game_tree_->limits, eff);
     const auto report_rejection = [&]() {
         if (out_changed) *out_changed = false;
