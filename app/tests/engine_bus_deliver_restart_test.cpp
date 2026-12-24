@@ -328,14 +328,26 @@ void uncertain_give_never_written() {
     CHECK(count_in(writes, kMayHave) == 1);
 }
 
-// The driver never had m1 (it was down: FailedStart), the finish was refused, the server restarted. The driver's
+// A host whose machine starts no process while `refuse` is set.
+class RefusingHost final : public drivers::MockProcessHost {
+public:
+    using drivers::MockProcessHost::MockProcessHost;
+    bool refuse = false;
+    drivers::Status spawn(const drivers::HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                          std::unique_ptr<drivers::ProcessHandle>& out) override {
+        if (refuse) return drivers::Status::failed("made-up: no process can be started");
+        return drivers::MockProcessHost::spawn(spec, preserve_fds, out);
+    }
+};
+
+// The driver never had m1 (it could not be started: FailedStart), the finish was refused, the server restarted. The driver's
 // record names an earlier attempt of the same tab (m0's), which must not count for m1.
 // Right: after the restart m1 is given once and reads DELIVERED; m0 is not given again.
 void driver_never_had_it() {
     store::MemFs fs;
     CHECK(fs.make_dir(kDir).is_ok());
     std::vector<std::string> writes;
-    drivers::MockProcessHost host{[&writes](std::string_view line) {
+    RefusingHost host{[&writes](std::string_view line) {
         writes.emplace_back(line);
         return std::vector<std::string>{};
     }};
@@ -369,6 +381,7 @@ void driver_never_had_it() {
         CHECK(m1.status.ok);
         m1_id = m1.message_id;
         s.faulty->arm = true;
+        host.refuse = true;
         const bus::DispatchReport rep = s.bus->dispatch_session(h.to);
         CHECK(s.faulty->armed == 1);
         CHECK(s.faulty->answers.size() == 1 && s.faulty->answers[0] == bus::WakeDeliveryOutcome::Kind::FailedStart);
@@ -376,6 +389,7 @@ void driver_never_had_it() {
         CHECK(s.st->failed());
         CHECK(count_in(writes, "made-up-body-m1-never") == 0);
         CHECK(s.mgr->bus_given(h.to).attempt == attempt0);  // only m0's attempt is on record
+        host.refuse = false;
     }
     fs.clean_reboot();
 

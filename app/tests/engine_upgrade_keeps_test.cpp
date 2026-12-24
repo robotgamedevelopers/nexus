@@ -717,6 +717,16 @@ void case_background(const char* repo_root) {
         "alpha",
         R"({"type":"system","subtype":"task_notification","task_id":"task_bg_1","run_id":"r1","status":"completed","summary":"done"})");
     require(settle(desktop, server, [&] { return snap(server, alpha_sid).child_count == 0; }), "the agent ended");
+    // Claude has the result queued and begins a turn of its own to hand it over: that is work too (v1 driver.ts syncBusy).
+    const auto handing = drain_once(server, payload);
+    require(!handing.ok() && handing.code == cp::Code::busy && host1.seat_alive("alpha"),
+            "the drain waits for the hand-over");
+    enqueue_completion(host1, "alpha", "done.", "The agent is done.");
+    require(settle(desktop, server, [&] {
+                const auto& s = snap(server, alpha_sid);
+                return s.open_turn == 0 && server.drivers().upgrade_work(alpha_sid).empty();
+            }),
+            "the hand-over's turn ended");
     const auto done = drain_at_quiet_point(desktop, server, clock, payload);
     expect_v1(done.ok() && !payload.empty());
     require(!host1.seat_alive("alpha") && !snap(server, alpha_sid).driver_down, "alpha was stopped quietly");

@@ -38,6 +38,7 @@
 
 #include "../common/v1_check.h"
 #include "app/bus/bus.h"
+#include "app/drivers/json.h"
 #include "app/drivers/process.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
@@ -109,13 +110,7 @@ const std::map<std::string, std::string> kExpectedFail = {
     {"2-written-untaken-receipt", "there is no WRITTEN stage: a steer written and not taken in reads DELIVERED"},
     {"2-stop-written-untaken", "a stopped turn's untaken steer is dropped at its Done, and its receipt says DELIVERED"},
     {"2-stop-unwritten", "a steer unwritten at the stop is given back without going to held; its receipt says DELIVERED"},
-    {"2-turn-ends-untaken", "a steer a turn's end leaves untaken goes back as the person's prompt, not another AI's"},
-    {"3-unknown-reported-without-new-mail", "the bus tells bo of an Unknown message only inside a batch of new mail"},
     {"4-done-other-turn", "a done for a turn not open is ignored; v1 abandons the open turn and ends the driver"},
-    {"4-error-no-turn", "an error naming no turn ends the open turn; v1 makes it a notice"},
-    {"4-acp-steer-refused", "an ACP error answering the steer's own call fails the turn"},
-    {"4-acp-steer-answered", "an ACP result answering the steer's own call ends the turn"},
-    {"4-acp-stray-result", "an ACP result with an id no call used completes the turn; v1 fails it"},
 };
 
 // ---- bo's harness: one process at a time, every line written to it kept, its output given when the case says --------
@@ -186,6 +181,14 @@ private:
             if (host_.server_dead) return dr::Status::failed("the server crashed");
             if (p_.dead) return dr::Status::failed("driver stdin closed");
             host_.written.push_back(Written{p_.pid, host_.boot, std::string(line)});
+            // A session open is answered at once with a session id: no prompt is written before it (row 2.3).
+            if (has(line, "\"method\":\"session/new\"") || has(line, "\"method\":\"session/load\"")) {
+                dr::JsonValue doc;
+                if (dr::parse_json(line, doc).is_ok() && doc.get("id")) {
+                    p_.out.push_back("{\"jsonrpc\":\"2.0\",\"id\":" + doc.get("id")->dump() +
+                                     ",\"result\":{\"sessionId\":\"bo-vendor\"}}");
+                }
+            }
             return dr::Status::ok();
         }
         dr::Status close_stdin() override { return dr::Status::ok(); }
