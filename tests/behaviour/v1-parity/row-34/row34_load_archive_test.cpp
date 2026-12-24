@@ -4,7 +4,8 @@
 //   A9   app/bus BusEngine (the server's sessions: a load brings an archived session back under its own id).
 // Expected values: tests/fixtures/v1-parity/row-34/cases.json, each from v1 main 01058c7a (README.md there cites the
 // lines). This test is written before the port and is EXPECTED TO FAIL on v2 today: it names each missing piece as
-// MISSING and each wrong answer as FAIL, and passes only when every case answers as v1 did.
+// MISSING and each wrong answer as FAIL (each a failed check of its case, common/v1_check.h), and passes only when
+// every case answers as v1 did.
 //
 // The v2 entry points it drives. Two exist (dispatch_key, build_command_palette); the rest are the port's to add, and
 // are named in one place here (kWorkspace and the calls below), so a port that names them otherwise changes only these:
@@ -21,6 +22,7 @@
 
 #include "bus.h"
 #include "views_host.h"
+#include "../common/v1_check.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -45,21 +47,18 @@ namespace bus = nexus::app::bus;
 
 const char* const kWorkspace = "scripts/views/workspace.star";
 
-int g_pass = 0;
-int g_fail = 0;
-int g_missing = 0;
-
+// Each fixture id is a case of its own, one check each.
 void pass(const std::string& id) {
-    ++g_pass;
-    std::printf("PASS    %s\n", id.c_str());
+    v1p::Case c(id);
+    CHECK_V1(true, id);
 }
 void fail(const std::string& id, const std::string& why) {
-    ++g_fail;
-    std::printf("FAIL    %s: %s\n", id.c_str(), why.c_str());
+    v1p::Case c(id);
+    CHECK_V1(false, why);
 }
 void missing(const std::string& id, const std::string& what) {
-    ++g_missing;
-    std::printf("MISSING %s: %s\n", id.c_str(), what.c_str());
+    v1p::Case c(id);
+    CHECK_V1(false, "MISSING: " + what);
 }
 
 const json::JsonValue& member(const json::JsonValue& v, const std::string& key) {
@@ -297,10 +296,8 @@ void loads(const json::JsonValue& cases) {
         bus::BuiltinSecretScanner scanner;
         bus::NullWakeSink sink;
         bus::BusEngine engine(store, clock, scanner, sink);
-        if (!engine.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok || !engine.add_ai("rowan").ok) {
-            fail(id, "setup: init_home or add_ai refused");
-            continue;
-        }
+        SETUP(engine.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && engine.add_ai("rowan").ok,
+              id + ": init_home or add_ai refused");
         std::map<std::string, std::uint64_t> ids;
         bool setup = true;
         for (const auto& label : *member(c, "sessions").as_array()) {
@@ -309,7 +306,7 @@ void loads(const json::JsonValue& cases) {
             ids[str(label)] = sid;
         }
         if (!member(c, "archive").is_null()) setup = setup && engine.archive_session(ids[str(member(c, "archive"))]).ok;
-        if (!setup) { fail(id, "setup: open_session or archive_session refused"); continue; }
+        SETUP(setup, id + ": open_session or archive_session refused");
         const std::string target = str(member(c, "load"));
         const std::uint64_t sid = ids.count(target) ? ids[target] : 9'999'999ull;
         const auto before = engine.snapshot().sessions.size();
@@ -358,31 +355,23 @@ bool readFile(const std::string& path, std::string& out) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row34_load_archive");
     std::string root = NEXUS_ROW34_REPO_ROOT;
     for (int i = 1; i + 1 < argc; ++i)
         if (std::string(argv[i]) == "--root") root = argv[i + 1];
 
     std::string text;
     const std::string fixture = root + "/tests/fixtures/v1-parity/row-34/cases.json";
-    if (!readFile(fixture, text)) {
-        std::fprintf(stderr, "cannot read %s\n", fixture.c_str());
-        return 2;
-    }
+    SETUP(readFile(fixture, text), "cannot read " + fixture);
     json::JsonValue cases;
     std::string err;
-    if (!json::parse_json(text, cases, err)) {
-        std::fprintf(stderr, "%s: %s\n", fixture.c_str(), err.c_str());
-        return 2;
-    }
+    SETUP(json::parse_json(text, cases, err), fixture + ": " + err);
 
+    {  // the views host, torn down before finish()
     views::ViewsHost host;
     const views::CompileReport rep = host.load_from_directory(root, false);
-    if (!rep.ok) {
-        std::fprintf(stderr, "the views host could not load v2's window modules: %s\n", rep.error.c_str());
-        return 2;
-    }
+    SETUP(rep.ok, "the views host could not load v2's window modules: " + rep.error);
 
     keys(host, member(cases, "keys"));
     helpRow(host, member(cases, "help_row"));
@@ -391,8 +380,7 @@ int main(int argc, char** argv) {
     modal(host, member(cases, "modal"));
     modalKeys(host, member(cases, "modal_keys"));
     loads(member(cases, "load_session"));
+    }
 
-    std::printf("row 34: %d passed, %d failed, %d missing in v2\n", g_pass, g_fail, g_missing);
-    parity_line("v1_parity_row34_load_archive", g_pass, g_fail);
-    return g_fail == 0 && g_missing == 0 ? 0 : 1;
+    return v1p::finish();
 }

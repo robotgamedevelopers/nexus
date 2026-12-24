@@ -10,6 +10,7 @@
 // Usage: v1_parity_merge_test [cases.json]   Exit 0 only when every case passes.
 
 #include "tests/behaviour/v1-parity/merge/merge_parity_adapter.h"
+#include "../common/v1_check.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -446,24 +447,22 @@ bool runMcp(Run& r, Fallback& fb, const JsonValue& c, std::string& why) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_merge");
+    {
     const std::string path = argc > 1 ? argv[1] : NEXUS_MERGE_FIXTURE;
     std::ifstream f(path, std::ios::binary);
     std::stringstream ss;
     ss << f.rdbuf();
     JsonValue doc;
     std::string why;
-    if (!f || !parse_json(ss.str(), doc, why, false, 16u << 20) || !doc.find("cases")) {
-        std::fprintf(stderr, "cannot read the fixture %s: %s\n", path.c_str(), why.c_str());
-        return 2;
-    }
+    SETUP(f && parse_json(ss.str(), doc, why, false, 16u << 20) && doc.find("cases"),
+          "cannot read the fixture " + path + ": " + why);
     Run r;
 #if defined(NEXUS_V2_MERGE_PARITY_ADAPTER)
     r.adapter = make_merge_parity_adapter();
 #endif
     Fallback fb;
-    int passed = 0, failed = 0;
     std::map<std::string, std::pair<int, int>> byKind;
     for (const auto& c : doc.find("cases")->array_val) {
         const std::string kind = str(c, "kind"), id = str(c, "id");
@@ -473,20 +472,15 @@ int main(int argc, char** argv) {
         else if (kind == "run") ok = runMachine(r, c, w);
         else if (kind == "hub") ok = runHub(r, c, w);
         else if (kind == "mcp") ok = runMcp(r, fb, c, w);
-        else w = "unknown case kind " + kind;
+        else SETUP(false, "unknown case kind " + kind);
         (ok ? byKind[kind].first : byKind[kind].second)++;
-        if (ok) {
-            ++passed;
-            std::printf("PASS %s/%s\n", kind.c_str(), id.c_str());
-        } else {
-            ++failed;
-            std::printf("FAIL %s/%s: %s\n", kind.c_str(), id.c_str(), w.c_str());
-        }
+        v1p::Case cc(kind + "/" + id);
+        if (CHECK_V1(ok, w)) std::printf("PASS %s/%s\n", kind.c_str(), id.c_str());
     }
     for (const auto& [kind, pf] : byKind)
         std::printf("  %s: %d passed, %d failed\n", kind.c_str(), pf.first, pf.second);
-    std::printf("v1-parity merge: %d passed, %d failed, of %d (%s)\n", passed, failed, passed + failed,
+    std::printf("v1-parity merge: %s\n",
                 fb.runner.specs.empty() ? "no process asked for" : "the fallback broker asked for a process; none ran");
-    parity_line("v1_parity_merge", passed, failed);
-    return failed == 0 && passed > 0 ? 0 : 1;
+    }
+    return v1p::finish();
 }

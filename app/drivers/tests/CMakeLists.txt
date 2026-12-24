@@ -117,6 +117,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Both halves of a POSIX spawn's process-group handshake (process_group.h), with stand-ins for setpgid.
+    add_executable(app_drivers_process_group_test process_group_test.cpp)
+    target_link_libraries(app_drivers_process_group_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_process_group_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_process_group COMMAND app_drivers_process_group_test)
+    set_tests_properties(app_drivers_process_group PROPERTIES LABELS unit TIMEOUT 60)
+
     # Requests from the agent are answered (swap row 2.4): permission and approval by v1.0.80's policy, anything else
     # refused at once, for each of the five harnesses, through the adapter and through the session manager.
     add_executable(app_drivers_agent_requests_test agent_requests_test.cpp)
