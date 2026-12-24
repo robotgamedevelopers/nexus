@@ -1,7 +1,8 @@
 // The deadline of a script on the machine's own clocks (eval_clock_test.cpp holds the rule, on a held clock): the
 // thread's CPU time is really what is read on this system. A wait costs nothing, a loop is stopped.
 //
-// Functional: the host capability waits real time (300 ms), and the loop runs until its CPU time is used.
+// Functional: the host capability waits real time (300 ms), and the loop runs until its CPU time is used. One
+// call only: before a second one the wall clock counts, and a busy machine may sleep longer than it was asked to.
 #include "starlark.h"
 
 #include <chrono>
@@ -25,8 +26,8 @@ void check(bool cond, const char* msg, const std::string& got) {
 }
 
 constexpr const char* kSource = R"(
-def slow_host_twice():
-    return host_clock_now() + host_clock_now()
+def slow_host():
+    return host_clock_now()
 
 def spin(n):
     t = 0
@@ -56,8 +57,8 @@ int main() {
     lim.max_ticks = 1'000'000'000'000;
     lim.max_duration_ms = 200;
 
-    const auto waited = host.call("deadline.star", "slow_host_twice", "[]", lim);
-    check(waited.ok && waited.result_json == "2", "600 ms of waiting is not 200 ms of work", waited.error);
+    const auto waited = host.call("deadline.star", "slow_host", "[]", lim);
+    check(waited.ok && waited.result_json == "1", "300 ms of waiting is not 200 ms of work", waited.error);
 
     const auto spun = host.call("deadline.star", "spin", "[1000000]", lim);
     check(!spun.ok && spun.error.find("CPU deadline exceeded") != std::string::npos, "a loop is stopped by its CPU time",
