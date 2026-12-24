@@ -332,6 +332,8 @@ void test_codex_is_asked_on_its_thread() {
     }
     CHECK(!r.snap().goal_clear_owed);
     // Stopped before Codex has answered: the clear goes all the same.
+    r.say(R"({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"t1","status":"interrupted"}}})");
+    CHECK(r.snap().open_turn == 0);
     r.goal("late");
     CHECK(r.mgr->blank_slate("1").is_ok());
     CHECK(r.count("thread/goal/clear") == 3 && r.snap().goal_clear_owed);

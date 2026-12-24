@@ -12,6 +12,7 @@
 #include "sessions.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 
 namespace nexus::app::drivers {
@@ -148,6 +149,7 @@ void DriverSessionManager::settle_goal_turn(Runtime& rt, std::uint64_t turn, boo
     if (rt.settings.goal_turn != turn) return;
     const bool cut = rt.discard_steers_for_turn == turn || rt.take.stopped_turn == turn;
     if (rt.snap.config.harness == Harness::Claude && !cut && !rt.settings.goal_clears && rt.settings.goal_waits > given_back)
+        std::fprintf(stderr, "DBG turn %llu waits %u back %zu cmd %llu\n", (unsigned long long)turn, rt.settings.goal_waits, given_back, (unsigned long long)rt.settings.command_turn),
         goal_refused(rt, "Claude ended the turn without running its /goal command");
     // A clear whose turn ended is carried out, whatever the harness said of it; one the stop cut may not be.
     if (carried_out && rt.settings.goal_clears && rt.settings.command_turn == turn && !cut)
