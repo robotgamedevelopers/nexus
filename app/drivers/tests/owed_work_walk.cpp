@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
         seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
         return static_cast<std::uint32_t>((seed >> 32) & 0xFFFFFFFFu);
     };
-    constexpr std::size_t kMaxQueue = 2;
+    constexpr std::size_t kMaxQueue = 3;
     test::ServerRig r(Harness::Mock, faults);
     if (!r.ok) return 1;
     std::uint64_t now = 2000;
@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
             if (!r.mgr->submit_prompt("s", "person", nullptr, false, now).is_ok()) return 1;
             record("person");
         } else if (roll < 40) {
-            if (s.queue.size() >= kMaxQueue || (s.open_turn == 0 && !s.stopped_by_person)) continue;
+            if (s.queue.size() + 1 >= kMaxQueue || (s.open_turn == 0 && !s.stopped_by_person)) continue;
             if (!r.mgr->submit_prompt("s", "peer", nullptr, true, now).is_ok()) return 1;
             record("peer");
         } else if (roll < 58) {

@@ -74,7 +74,7 @@ Person ==
 \* Another AI's message given to a session with a turn open, or to a stopped one: it waits.
 Peer ==
     /\ turn # "none" \/ stopped
-    /\ Len(queue) < MaxQueue
+    /\ Len(queue) < MaxQueue - 1     \* the bound leaves room for the person's prompt, which ends a stop
     /\ queue' = Append(queue, "m")
     /\ held' = FALSE /\ fails' = IF held THEN 0 ELSE fails
     /\ UNCHANGED <<alive, turn, kids, stopped, owed, hist>>
