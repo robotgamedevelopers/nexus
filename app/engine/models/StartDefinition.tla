@@ -10,23 +10,25 @@ EXTENDS Naturals
 CONSTANTS MaxPrompts, MaxStarts, Fault
 
 \* stopEnded: a read was refused or ended because its AI was stopped.
-\* The instructions ride the conversation's first prompt (Grok, Muse). told: it has had one. lost: the running driver was
-\* handed over by a swap, so the text its start composed is not in this process. untold: a first prompt went without it.
+\* The instructions ride the conversation's first prompt (Grok, Muse). conv: the harness has a conversation. owed: that
+\* conversation is still to be told them. carried: the open turn's prompt told them; cut before its end, they are owed
+\* again. lost: the running driver was handed over by a swap, so the text its start composed is not in this process.
+\* untold: a prompt that owed them went without them.
 \* restarting: a /restart waits for the open turn to end.
-VARIABLES wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, told, lost, untold, restarting
+VARIABLES wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, conv, owed, carried, lost, untold, restarting
 
-ride == <<told, lost, untold>>
+ride == <<conv, owed, carried, lost, untold>>
 vars == <<wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, ride, restarting>>
 
 Init ==
     /\ wait = "none" /\ alive = FALSE /\ down = FALSE /\ stopped = FALSE /\ turn = FALSE
     /\ q = 0 /\ given = 0 /\ sent = 0 /\ dropped = 0 /\ spawns = 0 /\ oks = 0
-    /\ stopEnded = FALSE /\ told = FALSE /\ lost = FALSE /\ untold = FALSE /\ restarting = FALSE
+    /\ stopEnded = FALSE /\ conv = FALSE /\ owed = FALSE /\ carried = FALSE /\ lost = FALSE /\ untold = FALSE /\ restarting = FALSE
 
 Asked(w) == IF w = "none" THEN "wanted" ELSE w
 
-\* A prompt goes to the driver.
-Say(text) == told' = TRUE /\ untold' = (untold \/ (~told /\ ~text)) /\ UNCHANGED lost
+\* A cut turn's prompt may not have been heard: what it carried is owed again.
+Cut == owed' = (owed \/ carried) /\ carried' = FALSE /\ UNCHANGED <<conv, lost, untold>>
 
 \* The person's prompt. With a turn open it queues; with the driver up it opens a turn; else it queues and asks a start.
 \* A driver handed over before its first prompt is stopped and started again, on a definition of its own. Fault
@@ -37,8 +39,10 @@ Submit ==
     /\ stopped' = FALSE
     /\ IF turn
        THEN q' = q + 1 /\ UNCHANGED <<wait, alive, down, turn, sent, ride>>
-       ELSE IF alive /\ (told \/ ~lost \/ Fault = "handover-forgets")
-       THEN turn' = TRUE /\ sent' = sent + 1 /\ Say(~lost) /\ UNCHANGED <<wait, alive, down, q>>
+       ELSE IF alive /\ (~(owed /\ lost) \/ Fault = "handover-forgets")
+       THEN /\ turn' = TRUE /\ sent' = sent + 1
+            /\ carried' = owed /\ owed' = FALSE /\ untold' = (untold \/ (owed /\ lost))
+            /\ UNCHANGED <<wait, alive, down, q, conv, lost>>
        ELSE q' = q + 1 /\ alive' = FALSE /\ down' = FALSE /\ wait' = Asked(wait) /\ UNCHANGED <<turn, sent, ride>>
     /\ UNCHANGED <<dropped, spawns, oks, stopEnded, restarting>>
 
@@ -55,9 +59,10 @@ Started ==
     /\ spawns' = spawns + 1
     /\ alive' = TRUE /\ down' = FALSE
     /\ IF q > 0 /\ ~stopped
-       THEN q' = q - 1 /\ turn' = TRUE /\ sent' = sent + 1 /\ told' = TRUE
-       ELSE UNCHANGED <<q, turn, sent, told>>
-    /\ lost' = FALSE /\ UNCHANGED untold
+       THEN q' = q - 1 /\ turn' = TRUE /\ sent' = sent + 1
+            /\ carried' = (owed \/ ~conv) /\ owed' = FALSE
+       ELSE owed' = (owed \/ ~conv) /\ UNCHANGED <<q, turn, sent, carried>>
+    /\ conv' = TRUE /\ lost' = FALSE /\ UNCHANGED untold
 
 \* Fault "late-lands": an answer nobody waits on starts a driver anyway.
 LandOk ==
@@ -92,12 +97,14 @@ TurnEnds ==
             /\ IF q > 0 /\ ~stopped
                THEN q' = q - 1 /\ sent' = sent + 1 /\ UNCHANGED turn
                ELSE turn' = FALSE /\ UNCHANGED <<q, sent>>
-    /\ UNCHANGED <<stopped, given, dropped, spawns, oks, stopEnded, ride>>
+    /\ carried' = FALSE
+    /\ UNCHANGED <<stopped, given, dropped, spawns, oks, stopEnded, conv, owed, lost, untold>>
 
 DriverEnds ==
     /\ alive /\ ~restarting
     /\ alive' = FALSE /\ turn' = FALSE /\ down' = TRUE
-    /\ UNCHANGED <<wait, stopped, q, given, sent, dropped, spawns, oks, stopEnded, ride, restarting>>
+    /\ Cut
+    /\ UNCHANGED <<wait, stopped, q, given, sent, dropped, spawns, oks, stopEnded, restarting>>
 
 \* An explicit start (the admin's) of a driver that is not up.
 Start ==
@@ -118,11 +125,12 @@ Restart ==
 Handover ==
     /\ alive /\ ~turn
     /\ lost' = TRUE
-    /\ UNCHANGED <<wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, told, untold, restarting>>
+    /\ UNCHANGED <<wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, conv, owed, carried, untold, restarting>>
 
 \* /clear: a new conversation, which has been told nothing yet. The driver ends; the next prompt starts one.
 Clear ==
-    /\ alive' = FALSE /\ turn' = FALSE /\ down' = FALSE /\ wait' = "none" /\ restarting' = FALSE /\ told' = FALSE
+    /\ alive' = FALSE /\ turn' = FALSE /\ down' = FALSE /\ wait' = "none" /\ restarting' = FALSE 
+    /\ conv' = FALSE /\ owed' = FALSE /\ carried' = FALSE
     /\ dropped' = dropped + q /\ q' = 0
     /\ UNCHANGED <<stopped, given, sent, spawns, oks, stopEnded, lost, untold>>
 
@@ -132,7 +140,8 @@ Reopen ==
     /\ alive' = FALSE /\ turn' = FALSE /\ restarting' = FALSE
     /\ down' = (down \/ alive)
     /\ wait' = IF q > 0 /\ ~stopped /\ ~down' /\ Fault # "reopen-forgets" THEN "wanted" ELSE "none"
-    /\ UNCHANGED <<stopped, q, given, sent, dropped, spawns, oks, stopEnded, ride>>
+    /\ Cut
+    /\ UNCHANGED <<stopped, q, given, sent, dropped, spawns, oks, stopEnded>>
 
 Next == Submit \/ Take \/ LandOk \/ LandRefused \/ Stop \/ TurnEnds \/ DriverEnds \/ Start \/ Restart \/ Handover \/ Clear \/ Reopen
 
@@ -140,7 +149,7 @@ Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ wait \in {"none", "wanted", "loading"}
-    /\ {alive, down, stopped, turn, stopEnded, told, lost, untold, restarting} \subseteq BOOLEAN
+    /\ {alive, down, stopped, turn, stopEnded, conv, owed, carried, lost, untold, restarting} \subseteq BOOLEAN
     /\ {q, given, sent, dropped} \subseteq 0..MaxPrompts
     /\ {spawns, oks} \subseteq 0..MaxStarts
 
@@ -155,7 +164,7 @@ NoPromptLost == given = sent + q + dropped
 \* An idle driver that is up and not stopped holds no prompt back.
 NothingHeldBack == (alive /\ ~turn /\ ~stopped) => q = 0
 \* A prompt that may go and has no driver has a start under way.
-\* Every conversation is told its AI's definition with its first prompt.
+\* No prompt that owes the conversation its AI's definition goes without it.
 ToldFirst == ~untold
 NoneStranded == (q > 0 /\ ~alive /\ ~down /\ ~stopped) => wait # "none"
 \* A stop of the AI never ends the read of a start asked after it (/restart).

@@ -38,8 +38,8 @@ int main(int argc, char** argv) {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     if (!st::Store::open(mem, "start-definition", st::OpenOptions{}, store).is_ok()) return 1;
+    std::unique_ptr<drv::DriverSessionManager> mgr;
     int sent = 0;
-    bool told = false;
     bool untold = false;
     std::uint64_t prompt_id = 0;
     // Grok, whose instructions ride its conversation's first prompt.
@@ -54,11 +54,10 @@ int main(int argc, char** argv) {
         if (method != "session/prompt") return {};
         ++sent;
         prompt_id = doc.get_u64("id").value_or(0);
-        if (!told && line.find("You are a made-up AI.") == std::string_view::npos) untold = true;
-        told = true;
+        if (mgr->session("s1")->instructions_carried && line.find("You are a made-up AI.") == std::string_view::npos)
+            untold = true;
         return {};
     });
-    std::unique_ptr<drv::DriverSessionManager> mgr;
     // The server's next process: over nothing, or handed the running driver by a swap.
     const auto open = [&](const std::map<std::string, drv::HandoverProcessState>& live = {}) {
         mgr.reset();
@@ -104,8 +103,8 @@ int main(int argc, char** argv) {
                           ", stopped |-> " + walk::boolean(s.stopped_by_person) + ", turn |-> " +
                           walk::boolean(s.open_turn != 0) + ", q |-> " + std::to_string(s.queue.size()) + ", sent |-> " +
                           std::to_string(sent) + ", spawns |-> " +
-                          std::to_string(static_cast<int>(host.spawned_specs().size()) + extra) + ", told |-> " +
-                          walk::boolean(told) + ", untold |-> " + walk::boolean(untold) + "]");
+                          std::to_string(static_cast<int>(host.spawned_specs().size()) + extra) + ", owed |-> " +
+                          walk::boolean(s.instructions_owed) + ", carried |-> " + walk::boolean(s.instructions_carried) + ", untold |-> " + walk::boolean(untold) + "]");
     };
     drv::CommittedInstructionsResult good;
     good.prompt_text = "You are a made-up AI.";
@@ -131,9 +130,11 @@ int main(int argc, char** argv) {
             emit("take");
             continue;
         }
-        // The rare path on purpose: a driver up before its conversation's first prompt is often handed over, then prompted.
+        // The rare path on purpose: a driver that owes its conversation the definition is often handed over, then
+        // prompted, and a turn that carries it is often cut.
         unsigned pick = rnd.below(23);
-        if (!told && snap().driver_alive && snap().open_turn == 0 && rnd.below(2) == 0) pick = handed_over ? 0 : 17;
+        if (snap().instructions_owed && snap().driver_alive && snap().open_turn == 0 && rnd.below(2) == 0) pick = handed_over ? 0 : 17;
+        if (snap().instructions_carried && !restarting && rnd.below(3) == 0) pick = 22;
         handed_over = false;
         switch (pick) {
             case 0:
@@ -221,7 +222,6 @@ int main(int argc, char** argv) {
             }
             case 21:
                 if (!mgr->clear_session_context("s1").is_ok()) return 1;
-                told = false;
                 restarting = false;
                 emit("clear");
                 break;

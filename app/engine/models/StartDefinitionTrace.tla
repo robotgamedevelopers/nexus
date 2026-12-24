@@ -34,5 +34,5 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 Matches ==
     LET e == Trace[cursor] IN
     /\ wait = e.wait /\ alive = e.alive /\ down = e.down /\ stopped = e.stopped /\ turn = e.turn
-    /\ q = e.q /\ sent = e.sent /\ spawns = e.spawns /\ told = e.told /\ untold = e.untold
+    /\ q = e.q /\ sent = e.sent /\ spawns = e.spawns /\ owed = e.owed /\ carried = e.carried /\ untold = e.untold
 =============================================================================

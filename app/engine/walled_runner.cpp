@@ -1245,23 +1245,19 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
             if (named.empty() || has_nul(named) || !fs::path(named).is_absolute()) {
                 return Status{Code::invalid, 0, "wall refused: server read root must be absolute"};
             }
-            const std::string canon = canonical_or_weak(named);
-            const bool written = std::any_of(rw_verified.begin(), rw_verified.end(), [&](const VerifiedRoot& r) {
-                return is_same_or_under(canon, r.canonical);
-            });
-            if (!written) {
-                fs::path end;
-                if (!resolve_past(named, writes, end)) {
-                    return Status{Code::invalid, 0,
-                                  "wall refused: " + named + " goes through a link in a directory the AI writes, out of it"};
-                }
-                // The walk's own end, not what the name gave a moment before.
-                std::error_code ec;
-                if (!fs::equivalent(end, fs::path(canon), ec) || ec) {
-                    return Status{Code::invalid, 0, "wall refused: " + named + " is not there or changed while it was read"};
-                }
+            const auto written = [&](const std::string& path) {
+                return std::any_of(rw_verified.begin(), rw_verified.end(),
+                                   [&](const VerifiedRoot& r) { return is_same_or_under(path, r.canonical); });
+            };
+            fs::path end;
+            const bool past = resolve_past(named, writes, end);
+            // The walk's own end is what is granted, never what the name gives a moment later.
+            const std::string canon = past ? normalize_clean_path(end) : canonical_or_weak(named);
+            if (!past && !written(canon)) {
+                return Status{Code::invalid, 0,
+                              "wall refused: " + named + " goes through a link in a directory the AI writes, out of it"};
             }
-            const bool reached = written || std::any_of(seat.ro_roots.begin(), seat.ro_roots.end(), [&](const std::string& r) {
+            const bool reached = written(canon) || std::any_of(seat.ro_roots.begin(), seat.ro_roots.end(), [&](const std::string& r) {
                 return is_same_or_under(canon, canonical_or_weak(r));
             });
             if (!reached) read_roots.push_back(canon);
