@@ -292,7 +292,7 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
             non_admin, "nexus_roadmap", parse_obj(R"({"action":"check","dataPath":"docs/roadmap.sexp","pagePath":"ROADMAP.md"})"),
             policy, dir, env);
         HB_CHECK(!rm.has_immediate && rm.helper_name == "nova-roadmap", "nexus_roadmap prepared");
-        HB_CHECK((rm.argv_after_bin == std::vector<std::string>{"check", "--data", "docs/roadmap.sexp", "--page", "ROADMAP.md"}),
+        HB_CHECK((rm.argv_after_bin == std::vector<std::string>{"check", "--file", "docs/roadmap.sexp", "--out", "ROADMAP.md"}),
                  "nova-roadmap translates dataPath/pagePath without --as");
         HB_CHECK(rm.timeout_seconds == 10800ULL && rm.net_tcp_ports.empty() && rm.secret_env.empty(),
                  "nova-roadmap has 10800 s timeout, 0 TCP ports, 0 secrets");

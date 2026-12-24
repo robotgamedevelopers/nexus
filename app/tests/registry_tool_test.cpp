@@ -311,16 +311,11 @@ void test_config_validation_before_dispatch() {
     }
     CHECK(contains(legacy.call(emma, "nexus_config", R"({"action":"machine remove","name":"alder"})", err),
                    "local config helper is not configured") && err);
-    CHECK(contains(legacy.call(emma, "nexus_config", R"({"args":["-output=file"]})", err), "set by nexus") && err);
-    CHECK(legacy.runner.specs.empty());
-    legacy.runner.next.exit_code = 0;
-    legacy.runner.next.stdout_text = "fixture watch";
-    CHECK(legacy.call(emma, "nexus_config", "{}", err) == "fixture watch" && !err);
-    CHECK(legacy.runner.specs.size() == 1);
-    if (legacy.runner.specs.size() == 1) {
-        CHECK((legacy.runner.specs.front().argv ==
-               std::vector<std::string>{"/opt/nova/bin/nova-config", "friend", "watch", "--as", "emma"}));
+    // friend watch streams for ever: refused, and nothing is started (v1's nexus_registry, errWatchStreams).
+    for (const char* watch : {"{}", R"({"action":"friend watch"})", R"({"args":["-output=file"]})"}) {
+        CHECK(contains(legacy.call(emma, "nexus_config", watch, err), "friend watch streams") && err);
     }
+    CHECK(legacy.runner.specs.empty());
 
 #if !defined(_WIN32)
     {
