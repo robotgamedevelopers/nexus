@@ -228,7 +228,14 @@ void ElementTree::commit() {
     made_.clear();
     live_ = std::move(next_);
     next_.clear();
-    for (auto it = held_.begin(); it != held_.end();) it = seen_.count(it->first) == 0 ? held_.erase(it) : std::next(it);
+    for (auto it = held_.begin(); it != held_.end();) {
+        if (seen_.count(it->first) != 0) {
+            ++it;
+            continue;
+        }
+        left_.push_back(std::move(it->second));
+        it = held_.erase(it);
+    }
     seen_.clear();
     ready_ = false;
     for (Element* element : live_) element->commit();

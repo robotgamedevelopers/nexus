@@ -350,6 +350,7 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
         for (Element* element : w.elements->elements()) element->laid_out(f);
         if (!f.again_) break;
     }
+    w.elements->release();
     w.ran = true;
     w.stale = false;
     return true;

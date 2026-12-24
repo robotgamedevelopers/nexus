@@ -8,7 +8,8 @@
 // The life of a tree:
 //   1. A new tree: every node's element is found by (kind, key), or made, and its read() fills a PENDING spec. If any
 //      node is refused, the whole tree is, with the reason: the elements it made are dropped, and what is drawn stays.
-//   2. The whole tree was good: commit() is called on every element, and those no longer in the tree are destroyed.
+//   2. The whole tree was good: commit() is called on every element. Those no longer in the tree are destroyed once a
+//      frame was laid out without them.
 //   3. Each frame, and each input: declare() is called on the root in every one of Prax's rounds (up to four), and the
 //      containers call it on their children. After the rounds, laid_out() on every element, parents first.
 //   4. Each input, before Prax's kit sees it: event(), the last declared (the topmost) first, until one takes it.
@@ -278,6 +279,9 @@ public:
     void commit();
     // Forgets what read() last accepted.
     void discard();
+    // Destroys the elements the last commits left out. After the rounds that drew without them: until then Prax's last
+    // tree still holds what they gave it (a strip's kit tabs).
+    void release() { left_.clear(); }
 
     Element* root() const noexcept { return live_.empty() ? nullptr : live_.front(); }
     // The tree in force, parents before their children.
@@ -293,6 +297,7 @@ private:
 
     std::map<Id, std::unique_ptr<Element>> held_;     // the tree in force's
     std::map<Id, std::unique_ptr<Element>> made_;     // made for the tree being read
+    std::vector<std::unique_ptr<Element>> left_;      // no longer in the tree, until release()
     std::vector<Element*> live_, next_;
     std::map<Id, bool> seen_;                         // in the tree being read
     bool ready_ = false;
