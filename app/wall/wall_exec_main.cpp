@@ -15,8 +15,12 @@
 #if defined(__linux__)
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 extern char** environ;
@@ -92,9 +96,187 @@ void close_all_fds_above_stderr(const std::vector<int>& keep_fds) {
     }
 }
 
+int relay_stdio_stream(int conn_fd) {
+    struct sigaction sa_ign{};
+    sa_ign.sa_handler = SIG_IGN;
+    sigemptyset(&sa_ign.sa_mask);
+    (void)::sigaction(SIGPIPE, &sa_ign, nullptr);
+
+    auto write_all_fd = [](int fd, const char* data, std::size_t len) -> bool {
+        std::size_t off = 0;
+        while (off < len) {
+            const ssize_t w = ::write(fd, data + off, len - off);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            if (w == 0) return false;
+            off += static_cast<std::size_t>(w);
+        }
+        return true;
+    };
+
+    bool stdin_open = true;
+    char buf[16384];
+    while (true) {
+        struct pollfd pfds[2]{};
+        int nfds = 0;
+        const int conn_idx = nfds++;
+        pfds[conn_idx].fd = conn_fd;
+        pfds[conn_idx].events = POLLIN;
+        int in_idx = -1;
+        if (stdin_open) {
+            in_idx = nfds++;
+            pfds[in_idx].fd = STDIN_FILENO;
+            pfds[in_idx].events = POLLIN;
+        }
+        const int pr = ::poll(pfds, static_cast<nfds_t>(nfds), -1);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            ::close(conn_fd);
+            return 1;
+        }
+        if (in_idx >= 0 && (pfds[in_idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+            const ssize_t n = ::read(STDIN_FILENO, buf, sizeof(buf));
+            if (n < 0) {
+                if (errno != EINTR) {
+                    stdin_open = false;
+                    (void)::shutdown(conn_fd, SHUT_WR);
+                }
+            } else if (n == 0) {
+                stdin_open = false;
+                (void)::shutdown(conn_fd, SHUT_WR);
+            } else if (!write_all_fd(conn_fd, buf, static_cast<std::size_t>(n))) {
+                ::close(conn_fd);
+                return 0;
+            }
+        }
+        if ((pfds[conn_idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+            const ssize_t n = ::read(conn_fd, buf, sizeof(buf));
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                ::close(conn_fd);
+                return 1;
+            }
+            if (n == 0) {
+                ::close(conn_fd);
+                return 0;
+            }
+            if (!write_all_fd(STDOUT_FILENO, buf, static_cast<std::size_t>(n))) {
+                ::close(conn_fd);
+                return 1;
+            }
+        }
+    }
+}
+
+bool check_unix_stream_fd(int fd) {
+    int domain = 0;
+    socklen_t dlen = sizeof(domain);
+    if (::getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &dlen) != 0 || domain != AF_UNIX) return false;
+    int stype = 0;
+    socklen_t tlen = sizeof(stype);
+    if (::getsockopt(fd, SOL_SOCKET, SO_TYPE, &stype, &tlen) != 0 || stype != SOCK_STREAM) return false;
+    int listening = 0;
+    socklen_t llen = sizeof(listening);
+    if (::getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &llen) == 0 && listening != 0) return false;
+    return true;
+}
+
+int run_dial_subcommand(int argc, char** argv) {
+    int dial_fd = -1;
+    const char* sock_path = nullptr;
+    for (int i = 2; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--fd") == 0 && i + 1 < argc) {
+            char* endp = nullptr;
+            const long v = std::strtol(argv[++i], &endp, 10);
+            if (!endp || *endp != '\0' || v < 3 || v > 100000) {
+                std::fprintf(stderr, "nexus-wall-exec dial: invalid --fd\n");
+                return 1;
+            }
+            dial_fd = static_cast<int>(v);
+        } else if (std::strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
+            sock_path = argv[++i];
+        } else {
+            std::fprintf(stderr, "nexus-wall-exec dial: unknown argument '%s'\n", argv[i]);
+            return 1;
+        }
+    }
+    if ((dial_fd >= 0) == (sock_path != nullptr)) {
+        std::fprintf(stderr, "nexus-wall-exec dial: specify exactly one of --fd <N> or --socket <path>\n");
+        return 1;
+    }
+    if (dial_fd >= 0) {
+        if (!check_unix_stream_fd(dial_fd)) {
+            std::fprintf(stderr, "nexus-wall-exec dial: fd %d is not a connected unix stream socket\n", dial_fd);
+            return 1;
+        }
+        int pair[2] = {-1, -1};
+        if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) {
+            std::fprintf(stderr, "nexus-wall-exec dial: socketpair failed: errno %d\n", errno);
+            return 1;
+        }
+        char byte = 'H';
+        struct iovec io{&byte, 1};
+        union {
+            struct cmsghdr align;
+            char bytes[CMSG_SPACE(sizeof(int))];
+        } ctrl{};
+        struct msghdr msg{};
+        msg.msg_iov = &io;
+        msg.msg_iovlen = 1;
+        msg.msg_control = ctrl.bytes;
+        msg.msg_controllen = sizeof(ctrl.bytes);
+        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        std::memcpy(CMSG_DATA(cmsg), &pair[1], sizeof(int));
+        ssize_t sent = -1;
+        do {
+            sent = ::sendmsg(dial_fd, &msg, MSG_NOSIGNAL);
+        } while (sent < 0 && errno == EINTR);
+        ::close(pair[1]);
+        if (sent != 1) {
+            ::close(pair[0]);
+            std::fprintf(stderr, "nexus-wall-exec dial: sendmsg failed: errno %d\n", errno);
+            return 1;
+        }
+        return relay_stdio_stream(pair[0]);
+    }
+
+    struct sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    const std::size_t plen = std::strlen(sock_path);
+    if (plen == 0 || plen >= sizeof(addr.sun_path)) {
+        std::fprintf(stderr, "nexus-wall-exec dial: invalid socket path length\n");
+        return 1;
+    }
+    std::memcpy(addr.sun_path, sock_path, plen + 1);
+    const int sfd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (sfd < 0) {
+        std::fprintf(stderr, "nexus-wall-exec dial: socket failed: errno %d\n", errno);
+        return 1;
+    }
+    int cr = -1;
+    do {
+        cr = ::connect(sfd, reinterpret_cast<const struct sockaddr*>(&addr), sizeof(addr));
+    } while (cr < 0 && errno == EINTR);
+    if (cr != 0) {
+        ::close(sfd);
+        std::fprintf(stderr, "nexus-wall-exec dial: connect failed: errno %d\n", errno);
+        return 1;
+    }
+    return relay_stdio_stream(sfd);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::strcmp(argv[1], "dial") == 0) {
+        std::fflush(nullptr);
+        ::_exit(run_dial_subcommand(argc, argv));
+    }
     std::string plan_text;
     bool have_plan = false;
     int plan_fd = -1;

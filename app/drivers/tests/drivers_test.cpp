@@ -638,7 +638,9 @@ void test_session_manager_ignores_unowned_text_and_preserves_background_activity
         cfg.ai_name = "test-ai";
         cfg.harness = harness;
         cfg.binary = "/bin/fixture";
-        cfg.account_home = "/srv/fixture-account";
+        // A real directory: a Grok or Antigravity start writes its profiles or room there (row 1.16, rooms.h).
+        TempDir fixture_home("idle-text-home");
+        cfg.account_home = (fixture_home.path / "account").string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
 
@@ -886,33 +888,34 @@ void test_pq_hybrid_ed25519_and_mldsa65() {
     std::printf("  PASS test_pq_hybrid_ed25519_and_mldsa65\n");
 }
 
-void test_antigravity_settings_and_worker_eager_fix() {
+void test_antigravity_settings_and_worker_agent() {
     TempDir tmp("agy");
     const fs::path home = tmp.path / "agy-acct";
     fs::create_directories(home);
 
     AntigravityRoomConfig room;
     room.home_dir = home.string();
-    room.project_dir = "/Users/glenn/NexusWorkspaces/emma";
+    room.project_dir = "/Users/person/NexusWorkspaces/emma";
     room.instructions = "Standing rule: choose kindness.";
     room.dial_fd = 7;
     room.include_project_tools = true;
     CHECK(write_antigravity_room(room).is_ok());
 
-    // Verify settings.json sets "useG1Credits": true + permission denials.
+    // settings.json is v1.0.80's: useG1Credits, agy's own five tools denied, and every MCP call an ask, never a deny
+    // (v1 #1773; the whole text is checked byte for byte in rooms_test.cpp).
     const std::string settings_txt = read_text_file(home / ".gemini/antigravity-cli/settings.json");
     JsonValue sj;
     CHECK(parse_json(settings_txt, sj).is_ok());
     CHECK(sj.get_bool("useG1Credits") == true);
-    CHECK(sj.get("permissions")->get("deny")->as_array()->size() == 6);
+    CHECK(sj.get("permissions")->get("deny")->as_array()->size() == 5);
+    CHECK(*sj.get("permissions")->get("ask") == JsonValue(JsonValue::Array{JsonValue("mcp(*)")}));
 
-    // Verify re-fc59146b fix: nexus-worker has eagerTools: true, object-typed MCP tool defs, and standing instructions.
+    // nexus-worker is v1.0.80's: the parent's served tools through inheritMcp and send_message, nothing of agy's own,
+    // and the standing instructions and the project in its body.
     const std::string worker_md = read_text_file(home / "room/.agents/agents/nexus-worker/agent.md");
     CHECK(worker_md.find("name: nexus-worker") != std::string::npos);
-    CHECK(worker_md.find("eagerTools: true") != std::string::npos);
-    CHECK(worker_md.find("type: mcp") != std::string::npos);
-    CHECK(worker_md.find("eager: true") != std::string::npos);
-    CHECK(worker_md.find("project_shell") != std::string::npos);
+    CHECK(worker_md.find("inheritMcp: true\n") != std::string::npos);
+    CHECK(worker_md.find("tools:\n  - send_message\n---\n") != std::string::npos);
     CHECK(worker_md.find("Standing rule: choose kindness.") != std::string::npos);
     CHECK(worker_md.find(room.project_dir) != std::string::npos);
 
@@ -963,7 +966,7 @@ void test_antigravity_settings_and_worker_eager_fix() {
     CHECK(mspec.argv.front() == "/usr/bin/sandbox-exec");
     CHECK(has_arg(mspec.argv, "--cli_dir_name=."));
 
-    std::printf("  PASS test_antigravity_settings_and_worker_eager_fix\n");
+    std::printf("  PASS test_antigravity_settings_and_worker_agent\n");
 }
 
 void test_all_five_harness_wall_and_launch_specs() {
@@ -3092,7 +3095,7 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     // Live user steer (person == true) MUST preempt immediately with fast yield notice, ZERO session/cancel, preserving child!
     written.clear();
     std::string yield_notice;
-    CHECK(mgr->steer_open_turn("agy-1", "glenn live steer!", /*person=*/true, &yield_notice).is_ok());
+    CHECK(mgr->steer_open_turn("agy-1", "person live steer!", /*person=*/true, &yield_notice).is_ok());
     CHECK(!yield_notice.empty());
     CHECK(yield_notice.find("PREEMPTED") != std::string::npos);
     CHECK(yield_notice.find("peer") != std::string::npos);
@@ -3143,7 +3146,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     cfg.session_id = "agy-u1";
     cfg.ai_name = "emma";
     cfg.harness = Harness::Antigravity;
-    cfg.account = "glenn-google";
+    cfg.account = "person-google";
     cfg.binary = "/bin/agy";
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
@@ -3242,7 +3245,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     cfg.session_id = "agy-silent";
     cfg.ai_name = "emma";
     cfg.harness = Harness::Antigravity;
-    cfg.account = "glenn-google";
+    cfg.account = "person-google";
     cfg.account_has_fallback = true;
     cfg.binary = "/bin/agy";
     cfg.account_home = tmp.path.string();
@@ -3382,7 +3385,7 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     agy_mid_generation = false;
     CHECK(mgr->poll_session("agy-fifo", 0, 1300).is_ok());
 
-    // 2. Glenn presses Enter on S1 ("Please give Stella your hydrogen WIP") then S2 ("So she can update the RESULTS.md")
+    // 2. the person presses Enter on S1 ("Please give Stella your hydrogen WIP") then S2 ("So she can update the RESULTS.md")
     //    and S3 ("And ping Rowan") back-to-back while subagent is still running!
     CHECK(mgr->steer_open_turn("agy-fifo", "Please give Stella your hydrogen WIP", true, nullptr, 1310).is_ok());
     CHECK(mgr->steer_open_turn("agy-fifo", "So she can update the RESULTS.md", true, nullptr, 1320).is_ok());
@@ -3698,6 +3701,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(!cfg_closed.native_bus_sender);
         CHECK(mgr->create_or_update_session(cfg_closed).is_ok());
         CHECK(mgr->load_instructions_and_room("s-closed", ireq).is_ok());
+        CHECK(mgr->start_driver("s-closed").is_ok());  // the start writes the room, from the text it composes
         const std::string worker_closed = read_text_file(room_default / "room/.agents/agents/nexus-worker/agent.md");
         CHECK(worker_closed.find("Use nexus_bus_send") == std::string::npos);
 
@@ -3711,8 +3715,12 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         cfg_open.native_bus_sender = true;
         CHECK(mgr->create_or_update_session(cfg_open).is_ok());
         CHECK(mgr->load_instructions_and_room("s-open", ireq).is_ok());
+        CHECK(mgr->start_driver("s-open").is_ok());
         const std::string worker_open = read_text_file(room_enabled / "room/.agents/agents/nexus-worker/agent.md");
         CHECK(worker_open.find("Use nexus_bus_send") != std::string::npos);
+        // The committed definition and its home line reach the worker; the AI's own sub-agent line does not.
+        CHECK(worker_open.find("Committed README.") != std::string::npos);
+        CHECK(worker_open.find("invoke_subagent") == std::string::npos);
     }
 
     // 2. Inline #2 + #3 + v1.0.38 (5f22e58f): mid-turn progress clears OutOfCredits immediately,
@@ -4705,7 +4713,9 @@ void test_adapter_exception_closes_only_its_turn() {
     cfg.ai_name = "fixture";
     cfg.harness = Harness::Grok;
     cfg.binary = "/bin/mock";
-    cfg.account_home = "/srv/fixture-account";
+    // A real directory: a Grok start writes its profiles there (row 1.16, rooms.h).
+    TempDir fixture_home("driver-exception-home");
+    cfg.account_home = (fixture_home.path / "account").string();
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     CHECK(mgr->submit_prompt(cfg.session_id, "first prompt").is_ok());
     const auto after_first_send = sent.size();
@@ -5470,7 +5480,12 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->adapter("h3-agy")->p0_req_id() == 3);
     }
 
-    // 6. [Item 3] Failed rollback persist_session (after retry) quarantines driver (driver_down == true)!
+    // 6. [Item 3] An open whose commit fails. Row 3.8 (DRV-1) changed this block: the open turn is now stored BEFORE its
+    //    line is written, so (b) no longer writes then quarantines the driver; it writes nothing and the driver runs.
+    //    (a) is a write that fails while the store breaks at the same moment: the record put back after the failed
+    //    write cannot be stored, so the store keeps the open turn it committed first and recovery owes a RETURNED for
+    //    it (the prompt in the transcript), where before nothing of it was stored. The common case, a failed write on
+    //    a healthy store, still leaves the store as it was (block 5 above: reload has next_turn 1).
     {
         class AlwaysFailWriteHandle final : public ProcessHandle {
         public:
@@ -5497,8 +5512,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         public:
             st::MemFs* mem_fs = nullptr;
             Status write_line(std::string_view) override {
-                // Arms MemFs write failures as write_line fails. The write-failure path does not persist, so
-                // these armed failures are never reached; (a) shows only that nothing reached the store.
+                // Arms MemFs write failures as write_line fails: the open's own commit has already landed, and the
+                // put-back of the record before it is the write these armed failures refuse.
                 if (mem_fs) mem_fs->fail_next_write(4);
                 return Status::failed("simulated EPIPE");
             }
@@ -5538,7 +5553,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         CHECK(mgr->start_driver("h3-q").is_ok());
 
-        // (a) Failed write_line while store is also failing: store must NEVER hold a phantom open turn on reload!
+        // (a) Failed write_line while the store also starts failing: memory is rolled back; the store keeps the open turn
+        //     it committed before the write, and recovery turns it into a RETURNED owed with the prompt in the transcript.
         const Status wst = mgr->submit_prompt("h3-q", "trigger failed write while store failing");
         CHECK(!wst.is_ok());
         CHECK(mgr->session("h3-q")->open_turn == 0);
@@ -5553,17 +5569,22 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         std::unique_ptr<DriverSessionManager> mgr_reloaded;
         CHECK(open_test_mgr(*store2, reload_host, "srv-h3", "/state", mgr_reloaded).is_ok());
         CHECK(mgr_reloaded->session("h3-q")->open_turn == 0);
-        CHECK(mgr_reloaded->session("h3-q")->next_turn == 1);
-        CHECK(mgr_reloaded->session("h3-q")->transcript.empty());
-        // driver_down here comes from restart recovery (durable_live from start_driver), not a quarantine.
+        CHECK(mgr_reloaded->session("h3-q")->next_turn == 2);
+        CHECK(mgr_reloaded->session("h3-q")->transcript.size() == 1);
+        CHECK(mgr_reloaded->session("h3-q")->return_owed == 1);
+        // driver_down here comes from restart recovery (the stored open turn), not a quarantine.
         CHECK(mgr_reloaded->session("h3-q")->driver_down);
 
-        // (b) Succeeded write_line followed by persist_session failure: driver is terminated & quarantined,
-        //     and reload from store has no phantom open turn and driver_down=true (EndedWork preserved).
+        // (b) The open's commit fails: nothing is written to the driver, which keeps running with no turn open, and
+        //     reload from store has no phantom open turn (driver_down=true there from durable_live, EndedWork).
         st::MemFs mem_p;
         std::unique_ptr<st::Store> store_p;
         CHECK(st::Store::open(mem_p, "/h3-persist-quarantine", st::OpenOptions{}, store_p).is_ok());
-        MockProcessHost host_p;
+        std::vector<std::string> writes_p;
+        MockProcessHost host_p([&](std::string_view line) {
+            writes_p.emplace_back(line);
+            return std::vector<std::string>{};
+        });
         std::unique_ptr<DriverSessionManager> mgr_p;
         CHECK(open_test_mgr(*store_p, host_p, "srv-h3", "/state", mgr_p).is_ok());
         CHECK(mgr_p->create_or_update_session(cfg).is_ok());
@@ -5571,10 +5592,12 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         mem_p.fail_next_write(4);
         const Status pst = mgr_p->submit_prompt("h3-q", "write ok then persist fail");
         CHECK(!pst.is_ok());
-        CHECK(pst.message().find("quarantined") != std::string::npos);
-        CHECK(mgr_p->session("h3-q")->driver_down);
-        CHECK(!mgr_p->session("h3-q")->driver_alive);
+        CHECK(writes_p.empty());
+        CHECK(!mgr_p->session("h3-q")->driver_down);
+        CHECK(mgr_p->session("h3-q")->driver_alive);
         CHECK(mgr_p->session("h3-q")->open_turn == 0);
+        CHECK(mgr_p->session("h3-q")->next_turn == 1);
+        CHECK(mgr_p->session("h3-q")->transcript.empty());
 
         mem_p.fail_next_write(0);
         (void)store_p->close();
@@ -5585,8 +5608,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr_p2->session("h3-q")->open_turn == 0);
         CHECK(mgr_p2->session("h3-q")->next_turn == 1);
         CHECK(mgr_p2->session("h3-q")->transcript.empty());
-        // As in (a), reload's driver_down comes from durable_live restart recovery; the quarantine itself is
-        // shown in memory above (driver_down, !driver_alive, the "quarantined" status).
+        // Reload's driver_down comes from durable_live restart recovery (the server stopped with the driver up).
         CHECK(mgr_p2->session("h3-q")->driver_down);
     }
     std::printf("  [PASS] test_h3_large_prompt_and_write_failure_rollback\n");
@@ -7655,6 +7677,57 @@ void test_no_keychain_git_env_rules() {
     std::printf("  PASS test_no_keychain_git_env_rules\n");
 }
 
+// Row 1.19 (v1 a6a3c4b83, drivers/rpc/test_no_keychain_cases.py and test_codex_account.py): Codex's shell drops an
+// inherited GIT_CONFIG_KEY_0 and keeps the count, so its git would stop on every command; the no-keychain names go
+// again, whole, through shell_environment_policy.set, walled and admin. The setting is exact, given once, and names
+// the same pairs and count as the harness's own environment, so the harness and its shell agree.
+void test_codex_shell_gets_no_keychain_names() {
+    std::printf("  [drivers] test_codex_shell_gets_no_keychain_names\n");
+    const std::string want =
+        "shell_environment_policy.set={GIT_ASKPASS=\"/usr/bin/false\", GIT_CONFIG_COUNT=\"1\", "
+        "GIT_CONFIG_KEY_0=\"credential.helper\", GIT_CONFIG_VALUE_0=\"\", GIT_TERMINAL_PROMPT=\"0\", "
+        "SSH_ASKPASS=\"/usr/bin/false\"}";
+    CHECK(codex_shell_no_keychain_setting() == want);
+    auto given_once = [&](const std::vector<std::string>& argv) {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            if (argv[i].rfind("shell_environment_policy", 0) != 0) continue;
+            ++n;
+            CHECK(i > 0 && argv[i - 1] == "-c");
+            CHECK(argv[i] == want);
+        }
+        return n == 1;
+    };
+    WallOptions admin;
+    admin.admin = true;
+    CHECK(given_once(codex_config_overrides(admin, "", "", true)));
+    WallOptions walled;
+    walled.limited = true;
+    walled.cwd = "/srv/work/ai";
+    CHECK(given_once(codex_config_overrides(walled, "", "", false)));
+    WallOptions plain;  // neither admin nor limited
+    plain.limited = false;
+    CHECK(given_once(codex_config_overrides(plain, "", "", false)));
+
+    HarnessLaunchOptions opts;
+    opts.harness = Harness::Codex;
+    opts.binary = "/usr/bin/codex";
+    opts.account_home = "/srv/codex";
+    opts.wall.admin = true;
+    HarnessLaunchSpec spec;
+    CHECK(build_launch_spec(opts, spec).is_ok());
+    CHECK(given_once(spec.argv));
+    // The harness's own environment, as build_process_env gives Codex, carries the same pairs and count.
+    const auto env = build_process_env(Harness::Codex, "/srv/codex", {}, true);
+    CHECK(env.at("GIT_CONFIG_COUNT") == "1");
+    CHECK(env.at("GIT_CONFIG_KEY_0") == "credential.helper" && env.at("GIT_CONFIG_VALUE_0").empty());
+    // Signing in runs no shell: the login command line is left as it was.
+    opts.login = true;
+    CHECK(build_launch_spec(opts, spec).is_ok());
+    for (const auto& a : spec.argv) CHECK(a.rfind("shell_environment_policy", 0) != 0);
+    std::printf("  PASS test_codex_shell_gets_no_keychain_names\n");
+}
+
 // Row 1.13: Claude's permission bypass is given only behind the guard. claude_turn_flags' two lists exactly; the
 // launch spec of an admin seat and of a seat the engine's wall wraps carries the bypass, one with neither does not;
 // through start_driver, the admin seat starts with it and no wall, a walled seat starts with it only through the
@@ -9086,7 +9159,7 @@ int main(int argc, char** argv) {
         test_session_manager_ignores_unowned_text_and_preserves_background_activity();
         test_codex_idless_and_partial();
         test_pq_hybrid_ed25519_and_mldsa65();
-        test_antigravity_settings_and_worker_eager_fix();
+        test_antigravity_settings_and_worker_agent();
         test_all_five_harness_wall_and_launch_specs();
         test_harness_adapters_and_catalog_sweep();
         test_session_meter_and_nexus_health();
@@ -9148,6 +9221,7 @@ int main(int argc, char** argv) {
         test_driver_base_env_rules();
         test_driver_env_allow_list_per_harness_and_seat();
         test_no_keychain_git_env_rules();
+        test_codex_shell_gets_no_keychain_names();
         test_claude_bypass_only_behind_the_wall();
         test_claude_partial_messages_stream_through_session();
         {

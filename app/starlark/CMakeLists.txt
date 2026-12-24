@@ -31,16 +31,14 @@ endif()
 
 find_program(NEXUS_STARLARK_CARGO NAMES cargo
     HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/sdk/bin" "$ENV{USERPROFILE}/sdk/bin"
-          "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin"
-          /home/glenn/sdk/bin /Users/glenn/sdk/bin)
+          "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
 if(NOT NEXUS_STARLARK_CARGO)
     message(FATAL_ERROR "nexus_app_starlark: cargo not found")
 endif()
 cmake_path(GET NEXUS_STARLARK_CARGO PARENT_PATH a13_cargo_bin)
 find_program(NEXUS_STARLARK_RUSTC NAMES rustc
     HINTS "${a13_cargo_bin}" "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/sdk/bin" "$ENV{USERPROFILE}/sdk/bin"
-          "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin"
-          /home/glenn/sdk/bin /Users/glenn/sdk/bin)
+          "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
 if(NOT NEXUS_STARLARK_RUSTC)
     message(FATAL_ERROR "nexus_app_starlark: rustc not found")
 endif()

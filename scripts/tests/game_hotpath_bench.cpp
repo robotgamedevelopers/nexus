@@ -158,7 +158,7 @@ int main() {
         bridge,
         "policy/credentials.star",
         "resolve_credentials",
-        "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"workspace_org\":\"mas-bandwidth\",\"op\":\"ssh\",\"target\":\"vision\"},{}]",
+        "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"mas_owner\":\"glenn\",\"workspace_org\":\"mas-bandwidth\",\"op\":\"ssh\",\"target\":\"vision\"},{}]",
         "\"outcome\":\"allowed\"",
         kIters);
 

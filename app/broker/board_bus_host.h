@@ -4,8 +4,8 @@
 // new one's are read the same way.
 #pragma once
 
+#include <cstdint>
 #include <functional>
-#include <mutex>
 #include <string>
 
 #include "app/broker/board_tools.h"
@@ -13,6 +13,16 @@
 #include "app/store/store.h"
 
 namespace nexus::app::broker {
+
+// A bus backend that can add records to the same store transaction as a bus commit (engine::A2StoreBusBackend,
+// which keeps the bus in this same A2 store). A board note and its files then commit together or not at all.
+class BusStoreTransaction {
+public:
+    virtual ~BusStoreTransaction() = default;
+    [[nodiscard]] virtual const store::Store& bus_store() const = 0;
+    [[nodiscard]] virtual bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+                                                   const std::function<store::Status(store::Transaction&)>& stage) = 0;
+};
 
 class BusBoardHost final : public BoardHost {
 public:
@@ -36,8 +46,6 @@ private:
     bus::BusEngine& bus_;
     store::Store& store_;
     OwnTempFn own_temp_;
-    std::mutex stage_mu_;
-    std::uint64_t next_stage_ = 0;
 };
 
 }  // namespace nexus::app::broker
