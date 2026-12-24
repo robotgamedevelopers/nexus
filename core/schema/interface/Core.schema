@@ -154,6 +154,7 @@ table FrameTick
     notch_top          float32
     notch_right        float32
     notch_bottom       float32
+    must_draw          bool
 }
 
 table Surface
