@@ -792,7 +792,12 @@ private:
         const std::optional<int> code = status.started() ? status.all(said) : std::nullopt;
         const std::string email = code && *code == 0 ? claude_status_email(said) : std::string();
         wipeBytes(said);
-        if (email.empty()) return exited(login_status::kNotPersonal);
+        if (email.empty()) {
+            log(!status.started() ? "Claude was not asked who signed in"
+                : !code           ? "Claude did not answer who signed in in time"
+                                  : "Claude did not say who signed in: it exited " + std::to_string(*code));
+            return exited(login_status::kNotPersonal);
+        }
         LoginEnd end = exited(login_status::kNotPersonal);
         const int fd = ::open((stage_ + "/.claude/.credentials.json").c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         struct stat st{};
@@ -808,6 +813,7 @@ private:
             wipeBytes(raw);
         }
         if (fd >= 0) ::close(fd);
+        if (end.kind == LoginEnd::Kind::Ended) log("Claude left no whole login");
         return end;
     }
 
