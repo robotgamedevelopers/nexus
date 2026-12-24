@@ -54,13 +54,17 @@ std::string goal_set_text(const std::string& text) {
 }
 
 std::string UnifiedWindowEngine::attachment_words(const char* fn, const std::string& args_json) const {
-    const auto said = call_view("scripts/views/attachments.star", fn, args_json);
+    return view_words("scripts/views/attachments.star", fn, args_json);
+}
+
+std::string UnifiedWindowEngine::view_words(const char* module, const char* fn, const std::string& args_json) const {
+    const auto said = call_view(module, fn, args_json);
     starlark::detail::JsonValue value;
     std::string why;
     if (said.ok && starlark::detail::parse_json(said.result_json, value, why)) {
         if (const auto* text = value.as_string()) return *text;
     }
-    std::fprintf(stderr, "nexus window: missing attachment words %s\n", fn);
+    std::fprintf(stderr, "nexus window: missing words %s\n", fn);
     return {};
 }
 
@@ -74,7 +78,15 @@ bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool i
         shell_.append_session_command_notice(sid, attachment_words("attachment_uploading_text", "[]"));
         return false;
     }
-    if (!win_sync_) return false;
+    auto upload = take_draft_with_images(sid);
+    if (!upload) return false;
+    upload->take_after = interrupt;
+    return start_upload(sid, std::move(*upload));
+}
+
+// The message with images, out of the prompt, its files read. Nothing, and why said, for one that is not loaded.
+std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_with_images(std::uint64_t sid) {
+    if (!win_sync_) return std::nullopt;
     auto& draft = shell_.draft_for_session(sid);
 
     DraftUpload upload;
@@ -88,7 +100,7 @@ bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool i
         if (bytes.empty()) {
             shell_.append_session_command_notice(
                 sid, attachment_words("attachment_not_loaded_text", "[" + jl::json_escape(name) + "]"));
-            return false;
+            return std::nullopt;
         }
         DraftUploadFile file;
         file.name = name;
@@ -110,8 +122,11 @@ bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool i
     upload.text = upload.typed.empty() ? markers.substr(0, markers.size() - 1) : markers + upload.typed;
     if (!goal.empty()) upload.text = "/goal " + markers + goal;
     upload.shown = upload.text;
-    upload.take_after = interrupt;
     upload.images = std::exchange(draft.quoted_images, {});
+    return upload;
+}
+
+bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
     const auto& first = upload.files.front();
     if (!win_sync_->send_upload(std::to_string(sid), first.name, first.bytes, &upload.upload_id).is_ok()) {
         const std::string name = first.name;
@@ -129,8 +144,34 @@ bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool i
 void UnifiedWindowEngine::take_back_upload(std::uint64_t sid, DraftUpload upload) {
     auto& draft = shell_.draft_for_session(sid);
     window::composer::hold_again(draft, std::move(upload.typed));
-    draft.quoted_images.insert(draft.quoted_images.begin(), std::make_move_iterator(upload.images.begin()),
-                               std::make_move_iterator(upload.images.end()));
+    window::composer::quote_again(draft, std::move(upload.images));
+}
+
+// What waited for an upload and was not sent is in the prompt again, when nothing was typed since; a goal, whose words
+// are the person's to the AI, is held if something was.
+void UnifiedWindowEngine::take_back_waiting(window::DraftState& draft, AfterUpload next) {
+    if (next.upload) window::composer::quote_again(draft, std::move(next.upload->images));
+    if (!draft.text.empty() && !goal_set_text(next.text).empty()) window::composer::hold_again(draft, std::move(next.text));
+    else window::composer::type_again(draft, std::move(next.text));
+}
+
+// The commands that waited for a session's files, once none are on their way, whether or not they landed (v1 pollUpload).
+// A goal with files of its own is the next upload, and the rest wait for that.
+void UnifiedWindowEngine::send_after_uploads() {
+    for (auto it = after_uploads_.begin(); it != after_uploads_.end();) {
+        const auto sid = it->first;
+        while (!it->second.empty() && draft_uploads_.count(sid) == 0) {
+            auto next = std::move(it->second.front());
+            it->second.pop_front();
+            if (next.upload) {
+                (void)start_upload(sid, std::move(*next.upload));
+            } else if (!send_prompt(sid, next.text, next.position)) {
+                window::composer::type_again(shell_.draft_for_session(sid), std::move(next.text));
+            }
+            checkpoint_composers();
+        }
+        it = it->second.empty() ? after_uploads_.erase(it) : std::next(it);
+    }
 }
 
 void UnifiedWindowEngine::advance_draft_uploads() {
@@ -188,12 +229,16 @@ void UnifiedWindowEngine::advance_draft_uploads() {
             continue;
         }
         shell_.press_prompt(sid, seq);
-        sent_prompts_.sent({seq, sid, std::move(up.shown), std::nullopt, false});
+        window::SentPrompt sent{seq, sid, std::move(up.shown)};
+        sent.typed = std::move(up.typed);
+        sent.images = std::move(up.images);
+        sent_prompts_.sent(std::move(sent));
         it = draft_uploads_.erase(it);
         // The session it went to, whichever shows now.
         if (take_after) (void)send_session_action(sync::kCmdSessionTakeQueue, sid);
         checkpoint_composers();
     }
+    send_after_uploads();
 }
 
 }  // namespace nexus::app::engine

@@ -13,6 +13,7 @@
 #include "app/sync/session_action.h"
 
 #include <cstdio>
+#include <sstream>
 #include <utility>
 
 namespace nexus::app::engine {
@@ -152,8 +153,9 @@ void UnifiedWindowEngine::submit_active_draft(bool interrupt) {
     checkpoint_composers();
 }
 
-// The draft alone: a command, or a prompt where holding is off. What is held stays.
-void UnifiedWindowEngine::send_draft() {
+// The draft alone: a command, or a prompt where holding is off. What is held stays. `after_files`: a command that goes
+// after a message whose files are still on their way.
+void UnifiedWindowEngine::send_draft(bool after_files) {
     const auto sid = shown_session();
     if (sid == 0) return;
     if (!active_draft_is_slash_command()) {
@@ -162,13 +164,23 @@ void UnifiedWindowEngine::send_draft() {
     }
     auto& draft = shell_.draft_for_session(sid);
     const auto text = draft.text;
-    if (!draft.quoted_images.empty() && !goal_set_text(text).empty()) {     // a goal takes its images with it
+    const bool with_images = !draft.quoted_images.empty() && !goal_set_text(text).empty();   // a goal takes its images with it
+    if (after_files && draft_upload_pending(sid)) {
+        AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt};
+        if (with_images && !(next.upload = take_draft_with_images(sid))) return;
+        composer::clear_text(draft);
+        after_uploads_[sid].push_back(std::move(next));
+        checkpoint_composers();
+        return;
+    }
+    if (with_images) {
         if (begin_draft_send_with_images(sid, false)) checkpoint_composers();
         return;
     }
-    const auto first = text.find_first_not_of(" \t\r\n");
-    if (first != std::string::npos && text.compare(first, 5, "/stop") == 0 &&
-        text.find_first_not_of(" \t\r\n", first + 5) == std::string::npos) cancel_uploads();
+    std::istringstream words(text);
+    std::string command, rest;
+    words >> command;
+    if (command == "/stop" && (!(words >> rest) || rest == "all")) cancel_uploads();
     if (send_prompt(sid, text, shell_.prompt_history_position(sid))) composer::clear_text(shell_.draft_for_session(sid));
     checkpoint_composers();
 }
@@ -179,7 +191,7 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
     std::uint64_t seq = 0;
     const auto result = submit_session_prompt(std::to_string(sid), text, &seq);
     if (!result.is_ok()) {
-        shell_.append_session_command_notice(sid, "Could not send prompt: " + result.message);
+        shell_.append_session_command_notice(sid, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(result.message) + "]"));
         if (!slash_position) composer::hold_again(shell_.draft_for_session(sid), std::move(text));
         return false;
     }
@@ -193,21 +205,14 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
     for (const auto& sent : sent_prompts_.unanswered()) {
         const auto result = win_sync_->take_command_result(sent.id);
         if (!result) continue;
-        (void)sent_prompts_.answered(sent.id, result->accepted);
+        auto back = sent_prompts_.answered(sent.id, result->accepted);
         auto& pressed = shell_.pressed_for_session(sent.session);
         if (!result->accepted) {
             pressed.refused(sent.id);
-            // Never sent: its words are the person's again, a command's in the prompt when nothing was typed since.
-            auto& draft = shell_.draft_for_session(sent.session);
-            if (!sent.slash_position) {
-                composer::hold_again(draft, sent.text);
-            } else if (draft.text.empty()) {
-                draft.text = sent.text;
-                draft.caret = draft.selection_anchor = draft.text.size();
-            }
+            if (back) composer::take_back(shell_.draft_for_session(sent.session), std::move(*back));
             const std::string reason(result->payload.begin(), result->payload.end());
             shell_.append_session_command_notice(
-                sent.session, reason.empty() ? "The server declined the prompt." : "Could not send prompt: " + reason);
+                sent.session, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(reason) + "]"));
             continue;
         }
         sync::SubmitPromptAck ack;
@@ -244,15 +249,27 @@ void UnifiedWindowEngine::settle_sent_prompts() {
 std::vector<std::string> UnifiedWindowEngine::sending_bubbles(std::uint64_t session_id) const {
     auto out = sent_prompts_.bubbles(session_id);
     if (const auto up = draft_uploads_.find(session_id); up != draft_uploads_.end()) out.push_back(up->second.shown);
+    if (const auto waiting = after_uploads_.find(session_id); waiting != after_uploads_.end())
+        for (const auto& next : waiting->second)
+            if (!goal_set_text(next.text).empty()) out.push_back(next.upload ? next.upload->shown : next.text);
     return out;
 }
 
 void UnifiedWindowEngine::cancel_uploads() {
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab == nullptr) return;
-    draft_uploads_.erase(tab->session_id);
+    bool dropped = false;
+    const auto cancel = [&](std::uint64_t sid) {
+        draft_uploads_.erase(sid);
+        const auto waiting = after_uploads_.find(sid);
+        if (waiting == after_uploads_.end()) return;
+        for (const auto& next : waiting->second) dropped = dropped || goal_set_text(next.text).empty();
+        after_uploads_.erase(waiting);
+    };
+    cancel(tab->session_id);
     if (const auto* sessions = shell_.tab_sessions(tab->tab_id))
-        for (const auto sid : *sessions) draft_uploads_.erase(sid);
+        for (const auto sid : *sessions) cancel(sid);
+    if (dropped) prompt_notice(view_words(kPromptModule, "cancelled_text", "[" + jl::json_escape(tab->title) + "]"));
 }
 
 // What is kept of each session's prompt, on disk and in a handover: a message whose files are still going is not sent,
@@ -262,8 +279,10 @@ std::map<std::uint64_t, window::DraftState> UnifiedWindowEngine::kept_drafts() c
     for (const auto& [sid, up] : draft_uploads_) {
         auto& draft = drafts[sid];
         composer::hold_again(draft, up.typed);
-        draft.quoted_images.insert(draft.quoted_images.begin(), up.images.begin(), up.images.end());
+        composer::quote_again(draft, up.images);
     }
+    for (const auto& [sid, waiting] : after_uploads_)
+        for (const auto& next : waiting) take_back_waiting(drafts[sid], next);
     return drafts;
 }
 

@@ -1,6 +1,8 @@
 #include "window_shell.h"
+#include "composer.h"
 #include "draft_edit.h"
 #include "prompt_outbox.h"
+#include "quoted_image_codec.h"
 
 #include <cmath>
 #include <cstring>
@@ -120,19 +122,14 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     for (const auto& kv : st.session_drafts) {
         w.u64(kv.first);
         w.str(kv.second.text);
-        if (has_held) w.str(kv.second.held_text);
+        if (has_held) {
+            w.str(kv.second.held_text);
+            w.u64(kv.second.held_returned);
+        }
         w.u64(kv.second.caret);
         w.u64(kv.second.selection_anchor);
         w.u32(static_cast<std::uint32_t>(kv.second.quoted_images.size()));
-        for (const QuotedImageRef& img : kv.second.quoted_images) {
-            w.str(img.path);
-            w.str(img.blob_id);
-            w.str(img.alt);
-            w.u8(static_cast<std::uint8_t>(img.header.format));
-            w.u32(img.header.width_px);
-            w.u32(img.header.height_px);
-            w.bytes(store::ByteSpan(img.original_bytes));
-        }
+        for (const QuotedImageRef& img : kv.second.quoted_images) write_quoted_image(w, img);
         if (has_text_quotes || has_held) {
             w.u32(static_cast<std::uint32_t>(kv.second.quoted_text_blocks.size()));
             for (const auto& quote : kv.second.quoted_text_blocks) w.str(quote);
@@ -289,23 +286,17 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         const std::uint64_t sid = r.u64();
         DraftState d;
         d.text = r.str();
-        if (version >= 7u) d.held_text = r.str();
+        if (version >= 7u) {
+            d.held_text = r.str();
+            d.held_returned = static_cast<std::size_t>(std::min<std::uint64_t>(r.u64(), d.held_text.size()));
+        }
         d.caret = static_cast<std::size_t>(r.u64());
         d.selection_anchor = static_cast<std::size_t>(r.u64());
         const std::uint32_t qcnt = r.u32();
         if (!r.ok() || qcnt > 128) return Status::refused("window handover invalid quote count");
         for (std::uint32_t q = 0; q < qcnt; ++q) {
             QuotedImageRef img;
-            img.path = r.str();
-            img.blob_id = r.str();
-            img.alt = r.str();
-            const std::uint8_t fmt = r.u8();
-            img.header.format = fmt <= static_cast<std::uint8_t>(ImageFormat::Webp)
-                                    ? static_cast<ImageFormat>(fmt)
-                                    : ImageFormat::Unknown;
-            img.header.width_px = r.u32();
-            img.header.height_px = r.u32();
-            img.original_bytes = r.bytes();
+            (void)read_quoted_image(r, img);
             d.quoted_images.push_back(std::move(img));
         }
         if (version >= 6u) {
@@ -708,7 +699,7 @@ UiAction WindowShell::request_session_archive(const TabState& tab, double now_se
     const auto draft = drafts_.find(target->session_id);
     const bool shown_dirty = tab.session_id == target->session_id &&
                              (tab.dirty || !tab.draft_text.empty());
-    if (!target->dirty && !shown_dirty && (draft == drafts_.end() || (draft->second.text.empty() && draft->second.held_text.empty()))) {
+    if (!target->dirty && !shown_dirty && (draft == drafts_.end() || !composer::unsent(draft->second))) {
         return submit_session_archive(tab.tab_id, target->session_id, CueSlot::Close, now_sec);
     }
 

@@ -11,6 +11,7 @@
 #include "composer.h"
 #include "window_shell.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -43,6 +44,12 @@ std::string numbers(const std::string& text) {
     return out + ">>";
 }
 
+// How many of the held texts were sent and came back.
+long came_back(const DraftState& draft) {
+    const auto part = draft.held_text.substr(0, draft.held_returned);
+    return std::count(part.begin(), part.end(), 't');
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -64,7 +71,7 @@ int main(int argc, char** argv) {
     int records = 0;
     const auto record = [&](const char* op) {
         out << (records++ ? ",\n" : "") << "[op |-> \"" << op << "\", draft |-> "
-            << (draft.text.empty() ? "0" : draft.text.substr(1)) << ", held |-> " << numbers(draft.held_text) << ", sent |-> <<";
+            << (draft.text.empty() ? "0" : draft.text.substr(1)) << ", held |-> " << numbers(draft.held_text) << ", back |-> " << came_back(draft) << ", sent |-> <<";
         bool first = true;
         for (const auto& text : sent.bubbles(kSession)) {
             out << (first ? "" : ", ") << numbers(text);
@@ -109,7 +116,7 @@ int main(int argc, char** argv) {
             if (!back) fail("a refusal of nothing sent");
             pressed.refused(commands.front());
             commands.pop_front();
-            composer::hold_again(draft, std::move(back->text));
+            composer::take_back(draft, std::move(*back));
             record("refuse");
             break;
         }

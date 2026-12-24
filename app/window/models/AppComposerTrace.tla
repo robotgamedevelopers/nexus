@@ -8,7 +8,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC, AppComposerTraceData
 
-VARIABLES n, draft, held, sent, server, applied, shown, cleared, bubbleless, i
+VARIABLES n, draft, held, back, order, sent, server, applied, shown, cleared, bubbleless, i
 
 C == INSTANCE AppComposer WITH MaxText <- TraceMaxText, Fault <- "none"
 
@@ -27,15 +27,16 @@ Step(r) ==
       [] OTHER            -> FALSE
 
 \* The code's own state after the step.
-IsNext(r) == draft' = r.draft /\ held' = r.held /\ C!Texts(sent)' = r.sent
+IsNext(r) == draft' = r.draft /\ held' = r.held /\ back' = r.back /\ C!Texts(sent)' = r.sent
 
-traceVars == <<n, draft, held, sent, server, applied, shown, cleared, bubbleless, i>>
+traceVars == <<n, draft, held, back, order, sent, server, applied, shown, cleared, bubbleless, i>>
 TraceInit == C!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ IsNext(Trace[i]) /\ i' = i + 1
 Done == i = Len(Trace) + 1 /\ UNCHANGED traceVars
 TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 
 InOnePlace == C!InOnePlace
+HeldInOrder == C!HeldInOrder
 NeverOffScreen == C!NeverOffScreen
 NeverTwiceOnScreen == C!NeverTwiceOnScreen
 =============================================================================

@@ -10,8 +10,8 @@ The engine (app/engine/prompt_keys.cpp) calls two functions here, from its key p
                                    "uploading": files of an earlier message are still on their way, and "too_long":
                                    the held text and the draft together pass the limit.
 
-The actions, all in app/engine/window_actions.cpp: sound (cue), nudge, hold, release (interrupt), send_draft, take_queue,
-clear_prompt, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
+The actions, all in app/engine/window_actions.cpp: sound (cue), nudge, hold, release (interrupt), send_draft (after_files:
+once the files on their way are there), take_queue, clear_prompt, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
 """
 
 load("scripts/views/attachments.star", "attachment_uploading_text")
@@ -47,6 +47,17 @@ def _sound(cue):
 
 def _notice(text):
     return {"do": "prompt_notice", "text": text}
+
+def refused_text(reason):
+    """A message or a command that did not go; its words are the person's again."""
+    return "Could not send prompt: " + reason if reason else "The server declined the prompt."
+
+def cancelled_text(ai):
+    """The AI was stopped with commands still waiting for a message's files."""
+    return "Queued commands for " + ai + " were cancelled."
+
+# The commands that do not wait for a message's files: these alone only ask, and a stop ends the files too.
+_NEVER_WAIT = ["/info", "/usage", "/name", "/model", "/effort", "/agents", "/stop", "/stop all"]
 
 def _is_goal(text):
     # `/goal <text>` is a send like any other: its text goes to the AI.
@@ -91,7 +102,8 @@ def prompt_actions(state, layer = {}):
             if state.get("uploading", False) and not command:
                 out.append(_notice(attachment_uploading_text()))
                 continue
-            out += ([_sound(SEND_CUE)] if _is_goal(text) or not command else []) + [{"do": "send_draft"}]
+            waits = state.get("uploading", False) and " ".join(text.split()) not in _NEVER_WAIT
+            out += ([_sound(SEND_CUE)] if _is_goal(text) or not command else []) + [{"do": "send_draft", "after_files": waits}]
     return out
 
 def _press(key, text = "", held = False, busy = False, queued = 0, **more):
@@ -100,7 +112,7 @@ def _press(key, text = "", held = False, busy = False, queued = 0, **more):
     out = []
     for action in prompt_actions(state, {}):
         name = action["do"]
-        out.append(action["cue"] if name == "sound" else name + ("+interrupt" if action.get("interrupt") else ""))
+        out.append(action["cue"] if name == "sound" else name + ("+interrupt" if action.get("interrupt") else "") + ("+after" if action.get("after_files") else ""))
     return out
 
 def test_the_locked_table():
@@ -133,7 +145,10 @@ def test_refusals_and_commands():
         ("while files go", _press("Enter", held = True, uploading = True), ["prompt_notice"]),
         ("a hold while files go", _press("Enter", "hi", uploading = True), [HOLD_CUE, "hold"]),
         ("a command", _press("Command+Shift+Enter", "/info", held = True, busy = True), ["send_draft"]),
-        ("a command while files go", _press("Enter", "/info", uploading = True), ["send_draft"]),
+        ("a question while files go", _press("Enter", "/model", uploading = True), ["send_draft"]),
+        ("a setting while files go", _press("Enter", "/model opus", uploading = True), ["send_draft+after"]),
+        ("a stop while files go", _press("Enter", "/stop", uploading = True), ["send_draft"]),
+        ("a goal while files go", _press("Enter", "/goal win", uploading = True), [SEND_CUE, "send_draft+after"]),
         ("a goal", _press("Enter", "/goal win"), [SEND_CUE, "send_draft"]),
         ("a goal cleared", _press("Enter", "/goal clear"), ["send_draft"]),
         ("a window command not carried out here yet", _press("Enter", "/load"), ["send_draft"]),

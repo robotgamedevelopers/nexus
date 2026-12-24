@@ -148,9 +148,12 @@ bool release(const WindowActionContext& c, const jl::JsonValue& action, std::str
     c.engine->submit_active_draft(found != object.end() && found->second == jl::JsonValue(true));
     return true;
 }
-bool send_draft(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+// {"do": "send_draft", "after_files"}: the draft alone; with `after_files`, after a message whose files are on their way.
+bool send_draft(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     if (!with_engine(c, why)) return false;
-    c.engine->send_draft();
+    const auto& object = *action.as_object();
+    const auto found = object.find("after_files");
+    c.engine->send_draft(found != object.end() && found->second == jl::JsonValue(true));
     return true;
 }
 bool take_queue(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
