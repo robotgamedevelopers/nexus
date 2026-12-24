@@ -783,6 +783,9 @@ TimeoutCan == Can(Cur, "timeout", "a1")
 \* And what a start waits for is answered: the read has its deadline, a login's holder must answer (start_gate.cpp).
 Answered(t) == []<>(tab[t].need = "none") \/ []<>(last.op \in {"arrive", "refuse"} /\ last.tab = t)
 FairSpec == Spec /\ ([]<>(~TimeoutCan) \/ []<>(last.op = "timeout")) /\ Answered("a1") /\ Answered("a2") /\ Answered("b1")
+\* With starts that wait, a person who types /restart for ever puts the first need off for ever (each one takes the
+\* place of the one before); the restart that ends is the last one.
+FairSpecWaits == FairSpec /\ <>[](last.op # "restart")
 
 -----------------------------------------------------------------------------
 (* The invariants, each over a state record, the ghost and the last step.    *)
