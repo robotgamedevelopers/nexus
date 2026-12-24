@@ -147,7 +147,8 @@ struct Pair {
             window->tick();
             if (link.up.sent.empty() && link.down.sent.empty()) return;
         }
-        CHECK(!"the two ends never fell quiet");
+        const bool the_two_ends_fell_quiet = false;
+        CHECK(the_two_ends_fell_quiet);
     }
 };
 
