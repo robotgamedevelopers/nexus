@@ -224,21 +224,26 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
 // Moves `cut`, the point up to which `text` is let go, back until it falls inside no registered secret that is there
 // whole and inside no token, authorization header or URL: what is held back for one secret must not split another.
 std::size_t Redactor::whole_cut_with(const NeedleTable& tbl, std::string_view text, std::size_t cut) const {
-    for (std::size_t before = text.size() + 1; cut > 0 && cut < text.size() && cut != before;) {
+    // Each step back can put the cut inside another one, so again until it stands still. A chain this long is one secret
+    // repeated over itself; the cut then stands where one begins, as when the whole text is scrubbed from there.
+    constexpr int kMaxSteps = 16;
+    std::size_t before = text.size();
+    for (int step = 0; step < kMaxSteps && cut > 0 && cut < text.size() && cut != before; ++step) {
         before = cut;
+        if (cfg_.scrub_structural_keys) {
+            // Asked with the first held character, which says whether the word before it goes on: a word that has ended
+            // is let go at once. A token too long to hold is feed()'s: it drops the rest of one.
+            const std::size_t end = cut + 1;
+            const std::size_t from = end - std::min(end, kMaxTokenHold);
+            const std::size_t back = structural_holdback(text.substr(from, end - from));
+            if (back > 1 && text.size() - end + back <= kMaxTokenHold) cut = end - back;
+        }
         for (const auto& rule : tbl.rules) {
             const std::size_t reach = rule.needle.size() - 1;
             const std::size_t from = cut - std::min(cut, reach);
             const std::size_t at = text.substr(from, cut - from + reach).find(rule.needle);
             if (at != std::string_view::npos) cut = from + at;
         }
-        if (!cfg_.scrub_structural_keys) continue;
-        // Asked with the first held character, which says whether the word before it goes on: a word that has ended is
-        // let go at once. A token too long to hold is feed()'s: it drops the rest of one.
-        const std::size_t end = cut + 1;
-        const std::size_t from = end - std::min(end, kMaxTokenHold);
-        const std::size_t back = structural_holdback(text.substr(from, end - from));
-        if (back > 1 && text.size() - end + back <= kMaxTokenHold) cut = end - back;
     }
     return cut;
 }
@@ -269,7 +274,6 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), window);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
     std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view);
-    emit_len = redactor_.whole_cut_with(*tbl, buffer_, emit_len);
     bool forced = false;
     if (emit_len == 0) {
         if (buffer_.size() < window) return {};
@@ -279,6 +283,10 @@ std::string StreamRedactor::feed(std::string_view chunk) {
                is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
         emit_len = buffer_.size();
         forced = true;
+    } else {
+        // Never forced: what is held here may be the beginning of a secret, and must not go with the rest.
+        emit_len = redactor_.whole_cut_with(*tbl, buffer_, emit_len);
+        if (emit_len == 0) return {};
     }
     const std::string_view slice(buffer_.data(), emit_len);
     const std::size_t pb = slice.rfind("-----BEGIN ");
@@ -298,6 +306,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         std::size_t ts = slice.size();
         while (ts > 0 && is_token_char(static_cast<unsigned char>(slice[ts - 1]))) --ts;
         if (slice.size() - ts >= 16384) {
+            ts = redactor_.whole_cut_with(*tbl, slice, ts);
             mapped = cuts_.prefix(ts);
             redactor_.scrub_into_with(*tbl, slice.substr(0, ts), scratch, out, mapped.empty() ? nullptr : &mapped);
             out.append("[REDACTED:TOKEN]");
