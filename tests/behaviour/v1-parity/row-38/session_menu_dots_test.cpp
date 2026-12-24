@@ -15,6 +15,7 @@
 // Expected to FAIL on v2 today (2542e007f): the session menu is a stub modal ("Menu: session_menu"), no rows, no dots.
 
 #include "views_host.h"
+#include "../common/v1_check.h"
 
 #include <algorithm>
 #include <cmath>
@@ -35,12 +36,8 @@ using detail::JsonObject;
 using detail::JsonValue;
 namespace fs = std::filesystem;
 
-int g_failures = 0;
-
-void fail(const std::string& msg) {
-    std::cerr << "FAIL: " << msg << "\n";
-    ++g_failures;
-}
+// One counted check: msg empty is a pass.
+void verdict(const std::string& msg, const std::string& what) { CHECK_V1(msg.empty(), msg.empty() ? what : msg); }
 
 std::string quote(const std::string& s) {
     std::string out = "\"";
@@ -181,70 +178,59 @@ void runCase(const ViewsHost& host, const JsonValue& fixture, const JsonValue& c
     };
     const JsonValue* layer = field(c, "theme_layer");
     const std::string args = "[" + dump(JsonValue(state)) + ",[],false,\"\"," + (layer ? dump(*layer) : "{}") + "]";
+    v1p::Case kase(name);
     CallOutcome out = host.call("scripts/views/workspace.star", "render_workspace", args);
-    if (!out.ok) {
-        fail(name + ": render_workspace failed: " + out.error);
-        return;
-    }
+    if (!CHECK_V1(out.ok, name + ": render_workspace failed: " + out.error)) return;
     JsonValue tree;
     std::string err;
-    if (!detail::parse_json(out.result_json, tree, err)) {
-        fail(name + ": render_workspace result is not JSON: " + err);
+    if (!CHECK_V1(detail::parse_json(out.result_json, tree, err), name + ": render_workspace result is not JSON: " + err))
         return;
-    }
     for (const auto& [id, want] : *field(c, "expect")->as_object()) {
         const std::string key = "ws.session_menu.dot." + id;
         const std::string what = name + " row " + id + " (" + str(want, "cursor") + ")";
         const JsonValue* dot = findKeyed(tree, key);
         if (!dot) {
-            fail(what + ": no node keyed " + key + " in the open session menu");
+            verdict(what + ": no node keyed " + key + " in the open session menu", what);
             continue;
         }
         Rgb got{};
         const std::string text = dotColour(*dot);
         if (!parseColour(text, got)) {
-            fail(what + ": dot colour unreadable: '" + text + "'");
+            verdict(what + ": dot colour unreadable: '" + text + "'", what);
             continue;
         }
         const std::string kind = str(want, "dot");
-        if (kind == "blue" && !same(got, blue, tol)) fail(what + ": want the scanner blue, got " + text);
-        if (kind == "grey" && !same(got, grey, tol)) fail(what + ": want tab_style.ink grey, got " + text);
+        std::string bad;
+        if (kind == "blue" && !same(got, blue, tol)) bad = what + ": want the scanner blue, got " + text;
+        if (kind == "grey" && !same(got, grey, tol)) bad = what + ": want tab_style.ink grey, got " + text;
         if (kind == "red") {
-            if (!(got.r > got.g + 0.2 && got.r > got.b + 0.2)) fail(what + ": want the cursor's red, got " + text);
-            else if (!same(got, red, 0.02)) fail(what + ": red, but not cursor_down's default " + str(defaults, "red") + ": " + text);
+            if (!(got.r > got.g + 0.2 && got.r > got.b + 0.2)) bad = what + ": want the cursor's red, got " + text;
+            else if (!same(got, red, 0.02)) bad = what + ": red, but not cursor_down's default " + str(defaults, "red") + ": " + text;
         }
+        verdict(bad, what);
     }
 }
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row_38_session_menu_dots");
     std::string root = ".";
     for (int i = 1; i + 1 < argc; ++i)
         if (std::string(argv[i]) == "--root") root = argv[i + 1];
-    const fs::path cases = fs::path(root) / "tests/fixtures/v1-parity/row-38/cases.json";
-    JsonValue fixture;
-    std::string err;
-    if (!detail::parse_json(readFile(cases), fixture, err)) {
-        std::cerr << "FAIL: fixture " << cases << ": " << err << "\n";
-        return 2;
+    std::size_t n = 0;
+    {
+        const fs::path cases = fs::path(root) / "tests/fixtures/v1-parity/row-38/cases.json";
+        JsonValue fixture;
+        std::string err;
+        SETUP(detail::parse_json(readFile(cases), fixture, err), "fixture " + cases.string() + ": " + err);
+        ViewsHost host;
+        CompileReport rep = host.load_from_directory(root, true);
+        SETUP(rep.ok, "load views: " + rep.error);
+        const JsonArray& all = *field(fixture, "cases")->as_array();
+        n = all.size();
+        for (const auto& c : all) runCase(host, fixture, c);
     }
-    ViewsHost host;
-    CompileReport rep = host.load_from_directory(root, true);
-    if (!rep.ok) {
-        std::cerr << "FAIL: load views: " << rep.error << "\n";
-        return 2;
-    }
-    const JsonArray& all = *field(fixture, "cases")->as_array();
-    int case_pass = 0;
-    for (const auto& c : all) {
-        const int before = g_failures;
-        runCase(host, fixture, c);
-        if (g_failures == before) ++case_pass;
-    }
-    std::cout << (g_failures ? "FAIL" : "PASS") << ": v1 parity row 38, " << all.size() << " cases, " << g_failures
-              << " failures\n";
-    parity_line("v1_parity_row_38_session_menu_dots", case_pass, static_cast<long long>(all.size()) - case_pass);
-    return g_failures ? 1 : 0;
+    std::cout << "v1 parity row 38, " << n << " cases\n";
+    return v1p::finish();
 }

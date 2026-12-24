@@ -27,4 +27,5 @@ endif()
 
 add_test(NAME v1_parity_row_53
     COMMAND v1_parity_row_53 ${row53_repo}/tests/fixtures/v1-parity/row-53/cases.tsv)
-set_tests_properties(v1_parity_row_53 PROPERTIES LABELS v1-parity TIMEOUT 60)
+set_tests_properties(v1_parity_row_53 PROPERTIES LABELS v1-parity TIMEOUT 60
+    FAIL_REGULAR_EXPRESSION "Sanitizer;runtime error:")
