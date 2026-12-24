@@ -874,6 +874,87 @@ void run_unit_tests() {
         CHECK(is_v1_name("con"));
     }
     {
+        // Account collisions under case / '.' / '-' / '_' folding (matching canonical_vault_secret_name
+        // and case-insensitive filesystems) are refused, naming both accounts.
+        for (const auto& [first_acc, second_acc] :
+             std::initializer_list<std::pair<const char*, const char*>>{{"Main", "main"},
+                                                                        {"work.1", "work-1"},
+                                                                        {"work-1", "work_1"},
+                                                                        {"work_1", "WORK.1"}}) {
+            V1Registry reg;
+            const std::string acc_json = std::string(R"({"version":2,"accounts":[{"name":")") + first_acc +
+                                         R"(","provider":"claude"},{"name":")" + second_acc +
+                                         R"(","provider":"claude"}]})";
+            const std::string ais_json =
+                std::string(R"({"version":2,"ais":[{"name":"emma","accounts":[")") + first_acc + R"("]}]})";
+            CHECK(parse_v1_accounts_json(acc_json, reg).ok());
+            CHECK(parse_v1_ais_json(ais_json, reg).ok());
+            const Status st = validate_v1_registry(reg, "/Users/test");
+            CHECK(st.code == StatusCode::Refused);
+            CHECK(st.message.find(first_acc) != std::string::npos);
+            CHECK(st.message.find(second_acc) != std::string::npos);
+            CHECK(st.message.find("collides with") != std::string::npos);
+        }
+        V1Registry distinct_reg;
+        CHECK(parse_v1_accounts_json(
+                  R"({"version":2,"accounts":[{"name":"work.1","provider":"claude"},{"name":"work-2","provider":"claude"}]})",
+                  distinct_reg)
+                  .ok());
+        CHECK(parse_v1_ais_json(R"({"version":2,"ais":[{"name":"emma","accounts":["work.1","work-2"]}]})", distinct_reg)
+                  .ok());
+        CHECK(validate_v1_registry(distinct_reg, "/Users/test").ok());
+        CHECK(canonical_vault_secret_name("work.1", "verified-claude.json") ==
+              canonical_vault_secret_name("WORK-1", "verified_claude.json"));
+        const std::string long_acc(90, 'a');
+        const std::string long_what(60, 'b');
+        const std::string trunc_key = canonical_vault_secret_name(long_acc, long_what);
+        CHECK(trunc_key.size() == 120);
+        CHECK(trunc_key == canonical_vault_secret_name(long_acc, long_what + "extra"));
+
+        // Pairwise (account, what) vault key collisions:
+        // - Cross-boundary split ("a", "b-token") vs ("a-b", "token") -> ACCT_A_B_TOKEN
+        // - Same-account file fold ("acct", "oauth-token") vs ("acct", "oauth_token") -> ACCT_ACCT_OAUTH_TOKEN
+        // - 120-char truncation clash -> refused naming both paths without leaking secret values!
+        {
+            const auto make_sec = [](std::string acc, std::string what, std::string path, std::string_view val) {
+                V1SecretFile sf;
+                sf.account = std::move(acc);
+                sf.what = std::move(what);
+                sf.full_path = std::move(path);
+                sf.value.assign(val.begin(), val.end());
+                return sf;
+            };
+
+            std::vector<V1SecretFile> cross_pair;
+            cross_pair.push_back(make_sec("a", "b-token", "/v1/accounts/a/b-token", "SEC1"));
+            cross_pair.push_back(make_sec("a-b", "token", "/v1/accounts/a-b/token", "SEC2"));
+            const Status cs1 = check_vault_secret_names_distinct(cross_pair);
+            CHECK(cs1.code == StatusCode::Refused);
+            CHECK(cs1.message.find("accounts/a/b-token") != std::string::npos);
+            CHECK(cs1.message.find("accounts/a-b/token") != std::string::npos);
+            CHECK(cs1.message.find("SEC1") == std::string::npos && cs1.message.find("SEC2") == std::string::npos);
+
+            std::vector<V1SecretFile> same_acct_pair;
+            same_acct_pair.push_back(make_sec("acct", "oauth-token", "/v1/accounts/acct/oauth-token", "A"));
+            same_acct_pair.push_back(make_sec("acct", "oauth_token", "/v1/accounts/acct/oauth_token", "B"));
+            const Status cs2 = check_vault_secret_names_distinct(same_acct_pair);
+            CHECK(cs2.code == StatusCode::Refused);
+            CHECK(cs2.message.find("accounts/acct/oauth-token") != std::string::npos);
+            CHECK(cs2.message.find("accounts/acct/oauth_token") != std::string::npos);
+
+            std::vector<V1SecretFile> trunc_pair;
+            trunc_pair.push_back(make_sec(long_acc, long_what + "1", "/v1/1", "X"));
+            trunc_pair.push_back(make_sec(long_acc, long_what + "2", "/v1/2", "Y"));
+            const Status cs3 = check_vault_secret_names_distinct(trunc_pair);
+            CHECK(cs3.code == StatusCode::Refused);
+
+            std::vector<V1SecretFile> ok_pair;
+            ok_pair.push_back(make_sec("acct-1", "oauth-token", "/v1/accounts/acct-1/oauth-token", "A"));
+            ok_pair.push_back(make_sec("acct-2", "oauth-token", "/v1/accounts/acct-2/oauth-token", "B"));
+            CHECK(check_vault_secret_names_distinct(ok_pair).ok());
+        }
+    }
+    {
         // Non-40-hex SHA in sprint card -> corrupt
         V1SprintState sp;
         CHECK(parse_v1_sprint_bundle_json(

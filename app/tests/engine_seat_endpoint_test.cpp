@@ -489,7 +489,7 @@ void test_transport_caller_context_child_refusals_and_spoof_resistance() {
     fs::create_directories(work_emma);
     fs::create_directories(work_rowan);
 
-    const fs::path acct_emma = fs::absolute(fs::path(dir) / "acct" / "emma");
+    const fs::path acct_emma = fs::absolute(fs::path(dir) / "harness" / "claude" / "emma");
     fs::create_directories(acct_emma);
     drivers::SessionConfig s_emma;
     s_emma.session_id = "41";
@@ -691,7 +691,7 @@ void test_slash_stop_cancels_only_target_seat_async_jobs() {
 
     for (const auto& [sid, ai] : std::vector<std::pair<std::string, std::string>>{{"41", "emma"}, {"42", "rowan"}}) {
         const fs::path pdir = fs::absolute(fs::path(dir) / "work" / ai);
-        const fs::path adir = fs::absolute(fs::path(dir) / "acct" / ai);
+        const fs::path adir = fs::absolute(fs::path(dir) / "harness" / "claude" / ai);
         fs::create_directories(pdir);
         fs::create_directories(adir);
         drivers::SessionConfig sc;
@@ -801,7 +801,7 @@ void test_deferred_async_reply_never_leaks_other_seat_starlark_error() {
         });
 
     const fs::path work_emma = fs::absolute(fs::path(dir) / "work" / "emma");
-    const fs::path acct_emma = fs::absolute(fs::path(dir) / "acct" / "emma");
+    const fs::path acct_emma = fs::absolute(fs::path(dir) / "harness" / "claude" / "emma");
     const fs::path work_rowan = fs::absolute(fs::path(dir) / "work" / "rowan");
     fs::create_directories(work_emma);
     fs::create_directories(acct_emma);
@@ -938,7 +938,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
         CHECK(!eng2.seat_is_admin("former_admin"));
 
         const fs::path work_fa = fs::absolute(fs::path(dir) / "work" / "former_admin");
-        const fs::path acct_fa = fs::absolute(fs::path(dir) / "acct" / "former_admin");
+        const fs::path acct_fa = fs::absolute(fs::path(dir) / "harness" / "claude" / "former_admin");
         fs::create_directories(work_fa);
         fs::create_directories(acct_fa);
         drivers::SessionConfig s_fa;

@@ -7,7 +7,8 @@ namespace nexus::app::engine {
 
 namespace {
 
-// Drops consumed bytes from the front of a buffer once there are `compact_at` of them (amortized), and gives back
+// Drops consumed bytes from the front of a buffer once there are `compact_at` of them and they are half of it (so a
+// buffer of any size moves each byte once or so, however small the pieces it is taken in), and gives back
 // the memory of one that emptied, so a connection that once held a large answer does not keep its capacity.
 void compact_buffer(std::string& buf, std::size_t& off, std::size_t compact_at) {
     if (off >= buf.size()) {
@@ -19,7 +20,7 @@ void compact_buffer(std::string& buf, std::size_t& off, std::size_t compact_at) 
         off = 0;
         return;
     }
-    if (off >= compact_at) {
+    if (off >= compact_at && off >= buf.size() - off) {
         buf.erase(0, off);
         off = 0;
         if (buf.capacity() > 2u * buf.size() + 64u * 1024u) buf.shrink_to_fit();
@@ -48,6 +49,7 @@ SeatStream& SeatStreams::add(std::uint64_t id, int fd, std::uint64_t generation)
 SeatStream SeatStreams::remove(std::size_t i) {
     SeatStream out = std::move(streams_[i]);
     held_ -= std::min(held_, out.held());
+    unsent_ -= std::min(unsent_, out.pending_tx());
     streams_.erase(streams_.begin() + static_cast<std::ptrdiff_t>(i));
     return out;
 }
@@ -61,25 +63,40 @@ void SeatStreams::compact_rx(SeatStream& s) const {
     if (s.partial_from > s.rx.size()) s.partial_from = s.rx.size();
 }
 
-void SeatStreams::compact_tx(SeatStream& s) const { compact_buffer(s.tx, s.tx_off, limits_.compact_at); }
+void SeatStreams::compact_tx(SeatStream& s) const {
+    const std::size_t old_off = s.tx_off;
+    compact_buffer(s.tx, s.tx_off, limits_.compact_at);
+    if (s.tx.empty()) {
+        s.tx_first_end = 0;
+    } else if (s.tx_off == 0 && old_off != 0) {
+        s.tx_first_end -= old_off;
+    }
+}
+
+// After an answer was appended: when nothing was unsent before it, it is the one now being sent.
+void SeatStreams::appended(SeatStream& s, std::size_t pending_before) noexcept {
+    if (pending_before == 0u) s.tx_first_end = s.tx.size();
+}
 
 void SeatStreams::queue_owed(SeatStream& s, const std::string& line) {
     // An error line nexus owes the peer (a refusal, or the stand-in for an answer that does not fit) is always queued:
     // it is a few hundred bytes, one per request read, and reading stops while the peer is behind.
+    const std::size_t pending = s.pending_tx();
     compact_tx(s);
     s.tx.append(line);
+    appended(s, pending);
 }
 
-void SeatStreams::queue_answer(SeatStreamHost& host, SeatStream& s, std::size_t held_now, std::string_view payload) {
+void SeatStreams::queue_answer(SeatStreamHost& host, SeatStream& s, std::string_view payload) {
     if (payload.empty()) return;
     const std::size_t add_nl = payload.back() != '\n' ? 1u : 0u;
     const std::size_t need = payload.size() + add_nl;
-    const std::size_t conn_room = limits_.conn_tx_cap - std::min(s.pending_tx(), limits_.conn_tx_cap);
-    const std::size_t ep_room = limits_.budget - std::min(held_now, limits_.budget);
-    if (need <= limits_.always_queued_answer || (need <= conn_room && need <= ep_room)) {
+    if (need <= limits_.always_queued_answer || s.backlog() < limits_.conn_tx_cap) {
+        const std::size_t pending = s.pending_tx();
         compact_tx(s);
         s.tx.append(payload.data(), payload.size());
         if (add_nl != 0u) s.tx.push_back('\n');
+        appended(s, pending);
         return;
     }
     queue_owed(s, host.too_large_line(payload));
@@ -132,7 +149,7 @@ void SeatStreams::ingest(SeatStreamHost& host, SeatStream& s, const char* p, std
 std::size_t SeatStreams::flush(SeatStreamHost& host, std::size_t i) {
     SeatStream& s = streams_[i];
     if (s.err != SeatStream::Closed::no) return 0;
-    const std::size_t before = s.held();
+    const Counted before = counted(s);
     std::size_t sent = 0;
     while (s.pending_tx() > 0) {
         const long r = host.send(s, s.tx.data() + s.tx_off, s.pending_tx());
@@ -144,7 +161,14 @@ std::size_t SeatStreams::flush(SeatStreamHost& host, std::size_t i) {
         s.tx_off += static_cast<std::size_t>(r);
         sent += static_cast<std::size_t>(r);
     }
-    if (sent > 0) compact_tx(s);  // a flush that sent nothing changes nothing
+    if (sent > 0) {  // a flush that sent nothing changes nothing
+        // Every answer is one line: the one now being sent ends at the next newline.
+        while (s.pending_tx() > 0 && s.tx_first_end <= s.tx_off) {
+            const std::size_t nl = s.tx.find('\n', s.tx_first_end);
+            s.tx_first_end = nl == std::string::npos ? s.tx.size() : nl + 1u;
+        }
+        compact_tx(s);
+    }
     s.taken += sent;
     recount(before, s);
     return sent;
@@ -167,6 +191,9 @@ bool SeatStreams::wants_read(std::size_t i) const {
 bool SeatStreams::can_dispatch(std::size_t i) const {
     const SeatStream& s = streams_[i];
     if (s.err != SeatStream::Closed::no || s.pending_tx() >= limits_.stop_read_tx || !s.lines_ready()) return false;
+    // With the budget's worth unsent, nothing runs until peers read or are closed for not reading: every answer is
+    // kept whole, so what may add one waits.
+    if (unsent_ >= limits_.budget) return false;
     // At the budget, a connection that is behind runs no more until it reads.
     return !(held_ >= limits_.budget && s.owed() > limits_.at_budget_dispatch_stop);
 }
@@ -183,7 +210,7 @@ SeatStreams::Read SeatStreams::read_once(SeatStreamHost& host, std::size_t i) {
         n = host.recv(s, chunk_.data(), limits_.read_chunk);
     }
     if (n == SeatStreamHost::kWouldBlock) return Read::would_block;
-    const std::size_t before = s.held();
+    const Counted before = counted(s);
     if (n < 0) {
         s.err = SeatStream::Closed::peer;
         return Read::error;
@@ -211,7 +238,7 @@ SeatStreams::Read SeatStreams::read_once(SeatStreamHost& host, std::size_t i) {
 SeatStreams::Line SeatStreams::dispatch_one(SeatStreamHost& host, std::size_t i) {
     if (!can_dispatch(i)) return Line::none;
     SeatStream& s = streams_[i];
-    const std::size_t before = s.held();
+    const Counted before = counted(s);
     const std::size_t start = s.rx_off;
     const std::size_t nl = s.rx.find('\n', start);  // before partial_from, since lines_ready()
     std::size_t end = nl;
@@ -232,27 +259,27 @@ SeatStreams::Line SeatStreams::dispatch_one(SeatStreamHost& host, std::size_t i)
         bool answer_later = false;
         const std::string answer = host.dispatch(s, std::string_view(s.rx).substr(start, len), answer_later);
         if (answer_later) ++s.open_calls;  // its answer's room is held until it comes
-        queue_answer(host, s, held_ - before + s.held(), answer);
+        queue_answer(host, s, answer);
     }
     compact_rx(s);
     recount(before, s);
     return kind;
 }
 
-void SeatStreams::tick(std::size_t i, std::uint64_t gap_ms) {
+void SeatStreams::tick(SeatStreamHost& host, std::size_t i, std::uint64_t gap_ms) {
     SeatStream& s = streams_[i];
     if (s.err != SeatStream::Closed::no) return;
-    const std::uint64_t counted = std::min(gap_ms, limits_.max_gap_ms);
+    const std::uint64_t passed = std::min(gap_ms, limits_.max_gap_ms);
     if (s.pending_tx() > 0u && s.taken == 0u) {
-        s.stall_ms += counted;
+        s.stall_ms += passed;
         if (s.stall_ms >= limits_.stall_ms) s.err = SeatStream::Closed::stalled;
     } else {
         s.stall_ms = 0;
     }
     s.taken = 0;
-    // The stream ended and calls are still open: they are waited for, but not forever.
-    if (s.err == SeatStream::Closed::no && s.eof && s.open_calls > 0u) {
-        s.eof_wait_ms += counted;
+    // The peer has gone and calls are still open: they are waited for, but not forever.
+    if (s.err == SeatStream::Closed::no && s.eof && s.open_calls > 0u && host.gone(s)) {
+        s.eof_wait_ms += passed;
         if (s.eof_wait_ms >= limits_.eof_wait_ms) s.err = SeatStream::Closed::abandoned;
     }
 }
@@ -267,10 +294,10 @@ bool SeatStreams::closable(std::size_t i) const {
 void SeatStreams::answer(SeatStreamHost& host, std::uint64_t id, std::string_view payload, bool closes_call) {
     SeatStream* s = find(id);
     if (s == nullptr) return;
-    const std::size_t before = s->held();
+    const Counted before = counted(*s);
     if (closes_call && s->open_calls > 0u) --s->open_calls;  // its held room is given back to its answer
     if (s->err == SeatStream::Closed::no) {
-        queue_answer(host, *s, held_ - before + s->held(), payload);
+        queue_answer(host, *s, payload);
     }
     recount(before, *s);
 }
@@ -310,7 +337,7 @@ std::size_t SeatStreams::pump(SeatStreamHost& host, std::uint64_t gap_ms, SeatPa
     }
     for (std::size_t i = 0; i < streams_.size();) {
         if (flush(host, i) > 0) ++moved;
-        tick(i, gap_ms);
+        tick(host, i, gap_ms);
         if (closable(i)) {
             closed.push_back(remove(i));
             ++moved;

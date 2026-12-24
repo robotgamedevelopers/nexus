@@ -57,6 +57,23 @@ std::string encode_json_canonical(const JsonValue& v);
 [[nodiscard]] bool is_v1_abs_dir(std::string_view dir) noexcept;
 [[nodiscard]] bool is_valid_utf8(std::string_view s) noexcept;
 
+// The vault name a v1 account secret is imported under (accounts/<account>/<what>): ACCT_, the account, _, the file's
+// name, each folded to upper-case letters, digits and '_', the whole cut at 120 bytes.
+std::string canonical_vault_secret_name(std::string_view account, std::string_view what);
+// Refuses, naming both, two v1 account secrets that canonical_vault_secret_name would import under one vault name
+// (including case, '.', '-' and '_' folds across account or file names, and 120-byte truncation collisions).
+[[nodiscard]] Status check_vault_secret_names_distinct(const std::vector<V1SecretFile>& secrets);
+
+// Single authority choosing at most one designated AI recipient for a shared v1 account's one-time
+// vendor login seed across the configured roster (`primary_accounts[j]` is each AI's primary account:
+// `preferred` when non-empty, else `accounts.front()`). Returns the AI with `primary_accounts[j] == account`
+// whose name matches `account` case-insensitively if any, else the first matching AI in roster order,
+// or "" when no AI has `account` as its primary account (no winner = no seed).
+[[nodiscard]] std::string designated_login_seed_recipient(
+    std::string_view account,
+    const std::vector<std::string>& ai_names,
+    const std::vector<std::string>& primary_accounts);
+
 [[nodiscard]] Status parse_v1_accounts_json(std::string_view text, V1Registry& reg);
 [[nodiscard]] Status parse_v1_ais_json(std::string_view text, V1Registry& reg);
 [[nodiscard]] Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir);

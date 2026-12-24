@@ -3,6 +3,7 @@
 #include "common/json_needle.h"
 #include "prompt_outbox.h"
 #include "session_cursor.h"
+#include "dashboards.h"
 #include "session_info.h"
 
 #include <cstdint>
@@ -183,6 +184,15 @@ std::optional<std::string> credits_facts(const store::Record& r) {
         .done();
 }
 
+std::optional<std::string> dashboards_facts(const store::Record& r) {
+    std::vector<Dashboard> list;
+    if (!decode_dashboards_record(r.value, list)) return std::nullopt;
+    std::vector<std::string> items;
+    items.reserve(list.size());
+    for (const Dashboard& d : list) items.push_back(Obj().str("name", d.name).str("url", d.url).str("id", d.id).done());
+    return Obj().raw("dashboards", array_of(items)).done();
+}
+
 std::string text_of(const store::Record& r) {
     return std::string(r.value.begin(), r.value.end());
 }
@@ -219,7 +229,7 @@ std::optional<std::string> record_facts_json(std::string_view kind, const store:
 bool sync_facts_kind(std::string_view kind) noexcept {
     return kind == "roster" || kind == kKindSessionName || kind == kKindSessionCursor || kind == kKindSessionMeter ||
            kind == kKindSessionAgents || kind == kKindSessionStatus || kind == kKindSessionPromptQueue ||
-           kind == kKindSessionInfo || kind == kKindSessionCredits;
+           kind == kKindSessionInfo || kind == kKindSessionCredits || kind == kKindDashboards;
 }
 
 namespace {
@@ -234,6 +244,7 @@ std::optional<std::string> decoded_facts(std::string_view kind, const store::Rec
     if (kind == kKindSessionPromptQueue) return queue_facts(record);
     if (kind == kKindSessionInfo) return info_facts(record);
     if (kind == kKindSessionCredits) return credits_facts(record);
+    if (kind == kKindDashboards) return dashboards_facts(record);
     return std::nullopt;
 }
 

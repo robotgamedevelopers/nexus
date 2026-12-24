@@ -420,6 +420,9 @@ std::string receipt_text(const ImportReport& rep) {
     for (const auto& r : rep.v1_reads) {
         out += "read\t" + r.rel_path + "\t" + std::to_string(r.size) + "\t" + r.sha256 + "\n";
     }
+    for (const auto& n : rep.notes) {
+        out += "note\t" + n + "\n";
+    }
     return out;
 }
 
@@ -499,10 +502,15 @@ Status V1Source::open_parent(std::string_view rel, int& dir_fd, std::string& lea
 }
 
 Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists) {
+    return read_file_bounded(rel, static_cast<std::size_t>(-1), out, exists);
+}
+
+Status V1Source::read_file_bounded(std::string_view rel, std::size_t max_bytes, std::string& out, bool& exists) {
     out.clear();
     exists = false;
 #if defined(_WIN32)
     (void)rel;
+    (void)max_bytes;
     return Status::Refused("import: not built for Windows");
 #else
     int parent_raw = -1;
@@ -511,8 +519,8 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists)
     if (const Status st = open_parent(rel, parent_raw, leaf, parent_exists); !st.ok()) return st;
     if (!parent_exists) return Status::Ok();
     Fd parent(parent_raw);
-    // What the leaf is, before anything opens it: only a regular file is opened (never a device or a pipe, whose
-    // open alone can act), and it must still be the same file once open.
+    // What the leaf is, before anything opens it: only a regular file within max_bytes is opened (never a device, a
+    // pipe, or an oversized file), and it must still be the same file once open.
     struct stat before{};
     if (::fstatat(parent.get(), leaf.c_str(), &before, AT_SYMLINK_NOFOLLOW) != 0) {
         if (errno == ENOENT) return Status::Ok();
@@ -522,6 +530,10 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists)
         return Status::Refused("import: v1 file " + std::string(rel) + " is a symbolic link; it is not followed");
     }
     if (!S_ISREG(before.st_mode)) return Status::Refused("import: v1 path " + std::string(rel) + " is not a regular file");
+    if (before.st_size < 0 || static_cast<std::uint64_t>(before.st_size) > static_cast<std::uint64_t>(max_bytes)) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " exceeds " + std::to_string(max_bytes) +
+                               " bytes");
+    }
     const int raw = ::openat(parent.get(), leaf.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (raw < 0) return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
     Fd fd(raw);
@@ -529,6 +541,10 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists)
     if (::fstat(fd.get(), &st) != 0) return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
     if (!S_ISREG(st.st_mode) || st.st_dev != before.st_dev || st.st_ino != before.st_ino) {
         return Status::Refused("import: v1 file " + std::string(rel) + " changed while it was opened");
+    }
+    if (st.st_size < 0 || static_cast<std::uint64_t>(st.st_size) > static_cast<std::uint64_t>(max_bytes)) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " exceeds " + std::to_string(max_bytes) +
+                               " bytes");
     }
     char chunk[65536];
     for (;;) {
@@ -538,7 +554,13 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists)
             return Status::IoError("import: read " + std::string(rel) + ": " + errno_text(errno));
         }
         if (got == 0) break;
-        out.append(chunk, static_cast<std::size_t>(got));
+        const std::size_t n = static_cast<std::size_t>(got);
+        if (n > max_bytes - out.size()) {
+            out.clear();
+            return Status::Refused("import: v1 file " + std::string(rel) + " exceeds " + std::to_string(max_bytes) +
+                                   " bytes");
+        }
+        out.append(chunk, n);
     }
     exists = true;
     reads_.push_back(V1ReadRecord{std::string(rel), out.size(), sha256_hex_str(out)});
@@ -860,6 +882,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     for (auto& k : *kinds) {
         if (const Status st = k->write(*v1, sink); !st.ok()) return st;
         report.kinds.emplace_back(std::string(k->name()), k->tally());
+        for (std::string& n : k->notes()) report.notes.push_back(std::move(n));
         tell(opts.observer, "write_kind", k->name());
     }
     report.v1_reads = v1->reads();

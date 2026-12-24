@@ -2775,7 +2775,21 @@ void test_p_health_v1_cases_and_version_reply() {
 
 }  // namespace
 
+// v1.0.80's limit on what one AI declares (32), each AI's own, and room again once one is released.
+static void test_owned_work_ledger_is_bounded_as_v1() {
+    OwnedWorkLedger ledger;
+    std::string id, why;
+    for (int i = 0; i < 32; ++i) CHECK(ledger.declare("ada", "bench " + std::to_string(i), "", "", id, why));
+    CHECK(!ledger.declare("ada", "one more", "", "", id, why));
+    CHECK(why.find("You hold 32 declarations") != std::string::npos);
+    CHECK(ledger.declare("bo", "bo's own", "", "", id, why));
+    CHECK(ledger.release("ada", "own-1", why));
+    CHECK(ledger.declare("ada", "one more", "", "", id, why));
+    CHECK(ledger.list("ada").size() == 32u);
+}
+
 int main() {
+    test_owned_work_ledger_is_bounded_as_v1();
     test_json_and_mcp_stringified_args_re_fc59146b();
     test_caller_spoofing_and_secrets_exec_scope();
     test_ssh_owner_domains_pq_flags_and_auto_ledger();

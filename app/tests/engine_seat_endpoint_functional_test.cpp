@@ -672,30 +672,139 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         }
     }
 
-    // ---- (g) An answer past the connection's 16 MiB is replaced by that request's error; the connection stays up
-    //          and answers the next request ----
+    // ---- (g) Any single answer arrives whole, however large and however slowly it is read (v1 delivers any): one of
+    //          more than kMaxClientTxBufBytes, read a little every 100 s of loop time, and the one behind it ----
     {
-        const int cfd = connect_unix_stream(mcp_a->mcp_socket);
+        const int cfd = connect_small_rcvbuf(mcp_a->mcp_socket);
         CHECK(cfd >= 0);
         if (cfd >= 0) {
             eng.pump_seat_endpoints();
             answer_bytes = SEM::kMaxClientTxBufBytes + 1024u;
-            CHECK(write_line_fd(cfd, batch_call(600)));
+            CHECK(write_line_fd(cfd, batch_call(600) + "\n" + batch_call(601)));
+            for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+            CHECK(seps->pending_client_tx_bytes("51", false, 0) > SEM::kMaxClientTxBufBytes - 1024u * 1024u);
             std::string rx;
             std::vector<std::string> lines;
-            pump_until_lines(eng, cfd, rx, lines, 1, 400);
-            CHECK(lines.size() == 1u && lines[0].find("\"id\":600,") != std::string::npos &&
-                  lines[0].find("-32603") != std::string::npos &&
-                  lines[0].find("so it was not sent") != std::string::npos && lines[0].size() < 4096u);
+            for (int slow = 0; slow < 20; ++slow) {  // 2,000 s, with something taken every 100
+                for (int t = 0; t < 100; ++t) {
+                    clock.advance_ms(1000);
+                    eng.pump_seat_endpoints();
+                }
+                char some[4096];
+                const ssize_t n = ::recv(cfd, some, sizeof(some), MSG_DONTWAIT);
+                CHECK(n > 0);
+                if (n > 0) rx.append(some, static_cast<std::size_t>(n));
+            }
             CHECK(clients_a() == 1u);
-            answer_bytes = 1024u;
-            CHECK(write_line_fd(cfd, batch_call(601)));
-            pump_until_lines(eng, cfd, rx, lines, 2, 400);
-            CHECK(lines.size() == 2u && lines[1].find("\"id\":601,") != std::string::npos &&
-                  lines[1].find("batch:seat_a:51:parent:") != std::string::npos);
+            pump_until_lines(eng, cfd, rx, lines, 2, 8000);
+            CHECK(lines.size() == 2u);
+            for (std::size_t k = 0; k < lines.size(); ++k) {
+                CHECK(lines[k].find("\"id\":" + std::to_string(600 + k) + ",") != std::string::npos);
+                CHECK(lines[k].size() > answer_bytes && lines[k].find("batch:seat_a:51:parent:") != std::string::npos);
+            }
             ::close(cfd);
             for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
         }
+    }
+
+    // ---- (g2) Answers that come later pile up only so far: one is replaced by its error when kMaxClientTxBufBytes
+    //           already wait behind the one being sent, and not before, whatever that one's size ----
+    {
+        const int cfd = connect_small_rcvbuf(mcp_a->mcp_socket);
+        CHECK(cfd >= 0);
+        eng.pump_seat_endpoints();
+        std::vector<std::uint64_t> jobs;
+        for (int id = 610; id < 614; ++id) {
+            wait_job = 0;
+            CHECK(write_line_fd(cfd, R"({"jsonrpc":"2.0","id":)" + std::to_string(id) +
+                                         R"(,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"wait"}}})"));
+            for (int p = 0; p < 8 && wait_job == 0; ++p) eng.pump_seat_endpoints();
+            CHECK(wait_job != 0);
+            jobs.push_back(wait_job);
+        }
+        // The first, far past the bound, is being sent; 9 MiB and then 18 MiB wait behind it; the fourth is replaced.
+        const std::size_t mib = 1024u * 1024u;
+        const std::size_t sizes[4] = {20u * mib, 9u * mib, 9u * mib, 9u * mib};
+        for (std::size_t k = 0; k < jobs.size(); ++k) {
+            broker::BrokerInfraResult done;
+            done.ok = true;
+            done.text = std::string(sizes[k], 'w');
+            done.capability = "nexus_child_batch.wait";
+            CHECK(eng.complete_child_batch_wait(jobs[k], done));
+            for (int i = 0; i < 4; ++i) {
+                (void)eng.drain_async_completions();
+                eng.pump_seat_endpoints();
+            }
+        }
+        std::string rx;
+        std::vector<std::string> lines;
+        pump_until_lines(eng, cfd, rx, lines, 4, 20000);
+        CHECK(lines.size() == 4u);
+        for (std::size_t k = 0; k < lines.size(); ++k) {
+            const bool whole = lines[k].size() > sizes[k];
+            CHECK(whole == (k < 3u));
+            CHECK(lines[k].find("\"id\":" + std::to_string(610 + k)) != std::string::npos);
+        }
+        CHECK(lines.size() == 4u && lines[3].find("so it was not sent") != std::string::npos);
+        CHECK(clients_a() == 1u);
+        ::close(cfd);
+        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+    }
+
+    // ---- (g4) A very large answer read steadily costs time linear in its length (the buffer is not moved down whole
+    //           after every 64 KiB): 192 MiB taken in 64 KiB reads ----
+    {
+        const int cfd = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(cfd >= 0);
+        eng.pump_seat_endpoints();
+        answer_bytes = 192u * 1024u * 1024u;
+        CHECK(write_line_fd(cfd, batch_call(630)));
+        std::size_t got = 0;
+        bool ended = false;
+        std::vector<char> sink(65536);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 200000 && !ended; ++i) {
+            eng.pump_seat_endpoints();
+            const ssize_t n = ::recv(cfd, sink.data(), sink.size(), MSG_DONTWAIT);
+            if (n > 0) {
+                got += static_cast<std::size_t>(n);
+                ended = sink[static_cast<std::size_t>(n) - 1u] == '\n';
+            }
+        }
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(ended && got > answer_bytes);
+        if (ms >= 20000) std::fprintf(stderr, "(g4) %lld ms\n", static_cast<long long>(ms));
+        CHECK(ms < 20000);
+        answer_bytes = 1024u;
+        ::close(cfd);
+        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+    }
+
+    // ---- (g3) With the budget's worth unsent, no request runs on the endpoint: it waits, is not refused, and runs when
+    //           the peer that was behind has read ----
+    {
+        seps->set_endpoint_memory_budget_for_test(1024u * 1024u);
+        const int behind = connect_small_rcvbuf(mcp_a->mcp_socket);
+        const int other = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(behind >= 0 && other >= 0);
+        eng.pump_seat_endpoints();
+        answer_bytes = 3u * 1024u * 1024u;
+        CHECK(write_line_fd(behind, batch_call(620)));
+        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+        const std::size_t calls_before = big_sync_calls;
+        CHECK(write_line_fd(other, batch_call(621)));
+        for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
+        CHECK(big_sync_calls == calls_before);
+        std::string rx1, rx2;
+        std::vector<std::string> l1, l2;
+        pump_until_lines(eng, behind, rx1, l1, 1, 4000);
+        pump_until_lines(eng, other, rx2, l2, 1, 4000);
+        CHECK(l1.size() == 1u && l1[0].size() > answer_bytes);
+        CHECK(l2.size() == 1u && l2[0].size() > answer_bytes && l2[0].find("\"id\":621,") != std::string::npos);
+        ::close(behind);
+        ::close(other);
+        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+        seps->set_endpoint_memory_budget_for_test(SEM::kEndpointMemoryBudgetBytes);
     }
 
     // ---- (h) Only a peer that stops reading altogether is closed: answers waiting and none taken for 120 s of loop
@@ -735,8 +844,8 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     }
 
     // ---- (i) The endpoint's memory budget (made small here): at it, an unfinished request is passed over and
-    //          refused (its id found even when it began short), a large answer that does not fit is replaced by its
-    //          error while a small one is delivered (the call ran), a new request waits in the kernel, and
+    //          refused (its id found even when it began short), an answer is delivered whole all the same (the call
+    //          ran), a new request waits in the kernel, and
     //          everything moves again once the held bytes are taken ----
     {
         constexpr std::size_t kBudget = 2u * 1024u * 1024u;
@@ -822,7 +931,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
 
             // More of P1's unfinished request comes while the endpoint is at its budget: it is passed over (its
             // bytes given back) and refused at its end, and with the room that frees, P4's request is read and run;
-            // its answer (1 MiB) is larger than the room left, so its error stands in for it.
+            // its answer (1 MiB) is larger than the room left, and arrives whole all the same.
             answer_bytes = 1024u * 1024u;
             CHECK(write_raw_nonblocking_all(p1, p1_req.substr(p1_len) + "\n", eng));
             std::string p1_rx;
@@ -832,8 +941,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                   p1_lines[0].find("The request was not run: nexus already holds") != std::string::npos);
             pump_until_lines(eng, p4, p4_rx, p4_lines, 1, 400);
             CHECK(p4_lines.size() == 1u && p4_lines[0].find("\"id\":904,") != std::string::npos &&
-                  p4_lines[0].find("so it was not sent") != std::string::npos);
-            CHECK(seps->endpoint_held_bytes("51", false) < kBudget);
+                  p4_lines[0].size() > answer_bytes);
 
             // S reads at last: its whole first answer, then its small second one.
             std::string s_rx;
@@ -981,7 +1089,8 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
 
     // ---- (m) The open-call count at the end of a stream: a notification leaves none (the connection closes at once,
     //          unanswered); a request answered later holds the connection until its answer is sent; a call with no
-    //          deadline is waited for kEndOfStreamWaitMs of loop time, then the connection closes and it is cancelled ----
+    //          deadline is waited for without end while the peer is there to read, as v1 does; once the peer has gone,
+    //          for kEndOfStreamWaitMs of loop time, then the connection closes and the call is cancelled ----
     {
         // A notification, then the end of the stream: nothing is open, so the connection closes at once.
         const int n_fd = connect_unix_stream(mcp_a->mcp_socket);
@@ -1030,7 +1139,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(clients_a() == 0u);  // answered, then closed
         ::close(w_fd);
 
-        // A call with no deadline, then the end of the stream: waited for, but not forever.
+        // A call with no deadline, then the end of the stream: waited for as long as the peer is there.
         const int e_fd = connect_unix_stream(mcp_a->mcp_socket);
         CHECK(e_fd >= 0);
         eng.pump_seat_endpoints();
@@ -1042,6 +1151,13 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(endless_started.load() == 1);
         (void)::shutdown(e_fd, SHUT_WR);
         eng.pump_seat_endpoints();
+        for (int s = 0; s < 600; ++s) {
+            clock.advance_ms(1000);
+            eng.pump_seat_endpoints();
+        }
+        CHECK(clients_a() == 1u);  // ten minutes, half closed: still waited for
+        CHECK(endless_cancelled.load() == 0);
+        ::close(e_fd);  // now it has gone: waited for, but not forever
         for (int s = 0; s < 118; ++s) {
             clock.advance_ms(1000);
             eng.pump_seat_endpoints();
@@ -1058,7 +1174,6 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         CHECK(endless_cancelled.load() == 1);  // and its call cancelled
-        ::close(e_fd);
     }
 
     // ---- (n) A request that comes back to the loop (nexus_game_call ticks the bus, which pumps the endpoints): the
@@ -1670,7 +1785,7 @@ void test_walled_driver_end_to_end_linux_and_macos() {
     ::chmod(root.c_str(), 0700);
 
     const fs::path state_dir = root / "state";
-    const fs::path acct_dir = root / "acct" / "emma";
+    const fs::path acct_dir = state_dir / "harness" / "claude" / "emma";  // where a walled seat's own home is
     const fs::path proj_dir = root / "proj" / "emma";
     setup_roster_dir(state_dir);
     fs::create_directories(state_dir / "vault", ec);
