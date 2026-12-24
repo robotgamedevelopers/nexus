@@ -306,24 +306,13 @@ void test_l3a_window_prompt_failure_and_no_replay() {
         CHECK(wst_err->error_message.find("RETURNED:") != std::string::npos);
     }
 
-    // (b3) Restart driver, emit proto::Error{UsageLimit} with a reset time ahead -> out of credits; submitting while
-    // held must fail dispatch once, surface dispatch_failed, and never loop.
-    CHECK(eng.drivers().start_driver(scfg.session_id).is_ok());
-    CHECK(eng.drivers().submit_prompt(scfg.session_id, "auth check", nullptr, false, manual_clock.now_ms()).is_ok());
-    {
-        drivers::proto::Error limit;
-        limit.turn = eng.drivers().session(scfg.session_id)->open_turn;
-        limit.code = drivers::proto::ErrorCode::UsageLimit;
-        limit.cause = "usage limit";
-        limit.resets_at = manual_clock.now_ms() / 1000 + 3600;
-        mock_host.enqueue_stdout_all(drivers::proto::encode_driver_message(limit));
-        (void)eng.tick_bus();
-    }
-    const auto* held_snap = eng.drivers().session(scfg.session_id);
-    CHECK(held_snap != nullptr && held_snap->credits.out() && held_snap->driver_down);
+    // (b3) A driver that cannot start (its AI is no admin any more, and a Mock driver is only an admin's): submitting must
+    // fail dispatch once, surface dispatch_failed, and never loop. No hold refuses the person's prompt any more: neither a
+    // missing login nor a usage limit (v1 supervisor.cpp:867, 927-932).
+    eng.drivers().set_admin_authority([](const std::string&) { return false; });
 
     CHECK(win.send_command(sync::kCmdSessionSubmitPrompt,
-                           sync::encode_submit_prompt_payload({scfg.session_id, "while out of credits"}))
+                           sync::encode_submit_prompt_payload({scfg.session_id, "to a driver that cannot start"}))
               .is_ok());
     pump_all(eng, win, shell);
     auto acks3 = win.take_command_results();

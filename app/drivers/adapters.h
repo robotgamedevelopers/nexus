@@ -2,6 +2,7 @@
 
 #include "../store/store.h"
 #include "claude_child_runs.h"
+#include "codex_agents.h"
 #include "agent_requests.h"
 #include "json.h"
 #include "meter.h"
@@ -189,6 +190,11 @@ public:
 
     static constexpr std::uint64_t kClaudeSteerAckTimeoutMs = 15000;
     void advance_clock(std::uint64_t now_ms);
+    // Codex, Grok and Muse (harness_own_turn.cpp): the turn's end waits, unsaid, for the answers to the steers written
+    // into it, as v1's Turn.steered_end does (drivers/rpc/nexus_rpc/driver.py:1098-1141), so that one the harness
+    // refuses because the turn is over is given back with that end and touches no later turn. A harness that answers
+    // none for kClaudeSteerAckTimeoutMs has taken none (check_claude_steer_timeout).
+    bool end_waits() const { return !held_end_.empty(); }
     void check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
                                     std::vector<proto::DriverMessage>& events_out);
     // A steer written into the turn and not taken in by the harness, given back at the turn's end with whose words it
@@ -205,7 +211,16 @@ public:
     // drivers/claude/src/driver.ts:1716-1730, take() :2119-2133). That turn is the wake's: the adapter says Wake at its
     // first line and holds its lines; the manager adopts it (opens the wake turn and writes nothing to Claude) and
     // replays them, or drops it and quells the rest of that turn (v1's `quelled`).
-    bool adopts_own_turn() const { return harness_ == Harness::Claude; }
+    //
+    // Codex begins one to go on with its goal, Muse one to give the AI its sub-agents' results (v1 codex_idle and
+    // muse_idle, backends.py:2042-2064 and 3029-3058): the same rule, through the same fields (claude_own_*), read by
+    // take_own_turn_line. A prompt of nexus's that crosses one waits for its end on Muse, as v1's muse_prompt; on Codex
+    // it goes at once, for turn/start joins the turn that runs. For these two adopts_own_turn is true only while such a
+    // turn waits; a wake with Codex agents' results has none, and its prompt is written.
+    bool adopts_own_turn() const { return harness_ == Harness::Claude || !claude_own_turn_lines_.empty(); }
+    // What such a turn has said is kept for the next turn of nexus's when the wake itself is not taken; only a stop drops
+    // it. Claude's is dropped (v1's quelled).
+    bool keeps_own_turn_untaken() const { return harness_ != Harness::Claude; }
     std::vector<std::string> take_own_turn_lines();
     void quell_own_turn();
     // The lines taken for a turn that then did not open are dropped; running: the last own turn among them goes on.
@@ -295,6 +310,23 @@ public:
     void muse_stuck_sent();
 
 private:
+    Status feed_line(std::string_view line, std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out,
+                     std::uint64_t now_ms);
+    // harness_own_turn.cpp
+    bool take_call_answer(const JsonValue& doc);
+    void take_turn_start_answer(const JsonValue& doc, std::uint64_t active_turn);
+    bool take_own_turn_line(std::string_view method, const JsonValue& params, std::string_view line,
+                            std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    bool take_codex_agent_line(std::string_view method, const JsonValue& params, std::uint64_t active_turn,
+                               std::vector<proto::DriverMessage>& events_out);
+    void note_muse_result(std::uint64_t active_turn, const JsonValue& item);
+    void close_harness_turn(const std::string& id);
+    std::size_t steers_unanswered() const { return steer_texts_.size() + (codex_joining_ ? 1u : 0u); }
+    void settle_turn_end(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out, std::uint64_t now_ms);
+    void wake_at_rest(std::vector<proto::DriverMessage>& events_out) const;
+    std::string with_codex_results(std::string_view prompt) const;
+    void begin_past_own_turns();
+
     VendorLineFault last_line_fault_ = VendorLineFault::None;
     struct AgyManageOp {
         std::string action;
@@ -449,6 +481,21 @@ private:
     // (v1 driver.py:472-503, "it stays, for the next turn").
     std::map<std::uint64_t, UntakenSteer> steer_texts_;
     std::vector<UntakenSteer> refused_untaken_;
+    // Stops written and not yet answered: an answer to one says nothing of the turn.
+    mutable std::set<std::uint64_t> stop_calls_;
+    // The turn's end, kept until the steers written into it are answered (end_waits), and since when.
+    std::vector<proto::DriverMessage> held_end_;
+    std::string held_end_id_;
+    std::uint64_t held_end_since_ms_ = 0;
+    // Codex's and Muse's own turns: the one that runs or was last seen, and those whose lines wait to be read again.
+    std::string own_turn_id_;
+    std::set<std::string> own_turn_ids_;
+    bool own_turn_taken_ = false;  // its lines were taken to adopt it: the turn that opens writes no prompt
+    // Codex: the prompt was written while a turn of Codex's own ran; its answer names the turn that took it.
+    bool codex_joining_ = false;
+    CodexAgents codex_agents_;
+    // Muse: the results of sub-agents that ended with no turn open, by item, for the wake's words.
+    std::vector<std::pair<std::string, std::string>> muse_results_;
     void give_back_refused(std::uint64_t steer_id);
     bool ahead_ = false;
     bool turn_is_wake_or_peer_ = false;
@@ -526,6 +573,12 @@ struct HarnessAdapter::TurnContextSnapshot {
     bool claude_prompt_waits = false;
     std::optional<std::uint64_t> claude_hand_over_ms;
     std::vector<UntakenSteer> refused_untaken;
+    std::string own_turn_id;
+    std::set<std::string> own_turn_ids;
+    std::string codex_turn_id;
+    bool codex_joining = false;
+    CodexAgents codex_agents;
+    std::vector<std::pair<std::string, std::string>> muse_results;
 };
 
 // Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);

@@ -2996,7 +2996,7 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
     const bool adopts = rt.adapter && rt.adapter->adopts_own_turn();
     const bool stopped = !stop_rule::opensByItself(rt.snap.stopped_by_person) || rt.snap.await_person;
     if (stopped || held_for_sign_in(rt) || rt.closing_since_ms || rt.snap.open_turn != 0 || !rt.snap.queue.empty()) {
-        if (adopts) rt.adapter->quell_own_turn();
+        if (adopts && (stopped || !rt.adapter->keeps_own_turn_untaken())) rt.adapter->quell_own_turn();
         // The person stopped the AI: a turn its harness begins itself is stopped too (v1 driver.ts stopOwn).
         if (adopts && stopped && rt.proc && !rt.closing_since_ms && rt.adapter->own_turn_running())
             (void)rt.proc->write_line(rt.adapter->encode_stop(rt.next_req_id++, 0, rt.snap.vendor_session_id));
@@ -3458,8 +3458,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             // notice, never the open turn's end; only an error naming the open turn fails it. A missing login is still
             // the account's: held for sign-in.
             if (er->code == proto::ErrorCode::NoCredential) {
-                rt.snap.sign_in_held = true;
-                rt.snap.driver_down = true;
+                hold_for_sign_in(rt, 0, now_ms);
                 if (!rt.snap.config.account.empty()) (void)usage_book_.forget(rt.snap.config.account);
             } else if (er->code == proto::ErrorCode::UsageLimit && rt.discard_steers_for_turn != rt.snap.open_turn) {
                 // The account is out, whoever's call said so (v1's `current`, :1360, 1416-1424); the open turn goes on.

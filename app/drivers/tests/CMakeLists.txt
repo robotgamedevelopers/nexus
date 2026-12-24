@@ -194,6 +194,15 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_child_agents COMMAND app_drivers_child_agents_test)
     set_tests_properties(app_drivers_child_agents PROPERTIES LABELS unit TIMEOUT 60)
 
+    # A JSON-RPC harness's answers and own turns where they cross nexus's (harness_own_turn.cpp).
+    add_executable(app_drivers_own_turn_test own_turn_test.cpp)
+    target_link_libraries(app_drivers_own_turn_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_own_turn_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_own_turn)
+    add_test(NAME app_drivers_own_turn COMMAND app_drivers_own_turn_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_own_turn)
+    set_tests_properties(app_drivers_own_turn PROPERTIES LABELS unit TIMEOUT 60)
+
     # Where the turns, wakes, limits, steers and the upgrade's drain meet one another (rows 2.7, 2.8, 2.10, 3.10).
     add_executable(app_drivers_crossings_test crossings_test.cpp)
     target_link_libraries(app_drivers_crossings_test PRIVATE nexus_app_drivers)

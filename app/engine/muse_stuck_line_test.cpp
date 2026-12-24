@@ -101,6 +101,9 @@ struct Rig {
             if (doc.get_str("method") == "turn/start" && names_turns) {
                 return std::vector<std::string>{head + R"(,"result":{"status":"accepted","turnId":"turn-)" + id + "\"}}"};
             }
+            if (doc.get_str("method") == "session/start") {
+                return std::vector<std::string>{head + R"(,"result":{"session":{"sessionId":"s"}}})"};
+            }
             if (doc.get_str("method") == "turn/steer") {
                 if (refuses) return std::vector<std::string>{head + R"(,"error":{"code":-32030,"message":"already_terminal"}})"};
                 return std::vector<std::string>{head + R"(,"result":{}})"};
@@ -124,6 +127,7 @@ struct Rig {
         cfg.binary = "/bin/muse";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         CHECK(mgr->start_driver(kSid).is_ok());
+        CHECK(mgr->poll_session(kSid, 0, ++now).is_ok());  // its session is open
     }
 
     void muse_says(const std::vector<std::string>& lines) {
