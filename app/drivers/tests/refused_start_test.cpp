@@ -247,7 +247,10 @@ void a_program_that_ends_at_once() {
         CHECK(r.say("second words").is_ok() && r.host.spawned == 2 && r.s().queue.size() == 2);  // the person tries again
         r.host.ends_at_once = false;
         CHECK(r.say("third words").is_ok());
-        CHECK(r.host.spawned == 3 && r.s().queue.size() == 2 && r.s().open_turn != 0);
+        // Muse opens its session first, so all three still wait for it, in order; Claude has the first of them.
+        const bool boots = DriverSessionManager::boots_before_prompt(h);
+        CHECK(r.host.spawned == 3 && r.s().queue.size() == (boots ? 3u : 2u) && (r.s().open_turn != 0) != boots);
+        CHECK(r.s().queue.back().text == "third words");
     }
 }
 

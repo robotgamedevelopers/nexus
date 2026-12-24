@@ -61,6 +61,7 @@ void exercise(const std::string& scenario, const fs::path& dir) {
     auto& manager = server.drivers();
     drivers::SessionConfig sc;
     sc.ai_name = "fern";
+    sc.account = "fixture";
     sc.binary = "/bin/mock";
     sc.include_project_tools = false;
     sc.account_home = (dir / "mock-home").string();
