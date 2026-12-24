@@ -207,6 +207,14 @@ public:
     bool event(Frame& f, const PrAppEvent& e) override {
         if (held_ == nullptr) return false;
         drawer_.event(f, e, motion_->selected(), spec_.link_slop);
+        // A press on a button of a notice's is the button's: no selection starts there.
+        if (e.kind == PrAppEventKind_PointerDown) {
+            for (const PrLayoutNode node : buttons_) {
+                const PrRect at = f.bounds(node);
+                const PrVec2 p = e.pointer.position;
+                if (p.x >= at.left && p.x < at.right && p.y >= at.top && p.y < at.bottom) return false;
+            }
+        }
         return motion_->event(f, *this, e);
     }
     bool wants_frame(double now_s) const override {
@@ -335,6 +343,7 @@ private:
 
     std::vector<std::pair<std::size_t, PrLayoutNode>> declared_;   // the last round's items
     PrLayoutNode column_ = kPrLayoutNodeNone;                       // and its column
+    std::vector<PrLayoutNode> buttons_;                             // the notices' buttons in it
     std::uint64_t column_session_ = 0;
     bool column_hide_ = false;
     float inset_ = 0;
@@ -704,6 +713,7 @@ std::string Transcript::block_text(const TextBlock& block) const {
 void Transcript::declare(Frame& f, PrLayoutNode parent) {
     refresh(f);
     drawer_.begin(f);
+    buttons_.clear();
     const ColumnLook& look = spec_.column;
 
     BoxStyles s;
@@ -1026,6 +1036,7 @@ void Transcript::declare_notice(Frame& f, PrLayoutNode row, std::size_t i) {
     button.text = view_of(open ? spec_.hide_details : spec_.show_details);
     const auto toggle = prKitButton(f.kit, bubble, button, PrKitButtonStyle{});
     motion_->aside(toggle);
+    buttons_.push_back(toggle);
     if (prKitActivated(f.kit, toggle)) {
         if (open) open_details_.erase(id);
         else open_details_.insert(id);

@@ -225,6 +225,16 @@ bool is(const PrColor& c, const char* hex) {
     return near(c.r, want.r, 0.004f) && near(c.g, want.g, 0.004f) && near(c.b, want.b, 0.004f);
 }
 
+// What was drawn, for a failure's sake.
+void dump(const std::string& when) {
+    std::cerr << when << ": " << drawn.size() << " texts, " << nodes << " nodes\n";
+    for (std::size_t i = 0; i < drawn.size() && i < 40; ++i) {
+        const auto& d = drawn[i];
+        std::cerr << "  [" << d.text.substr(0, 60) << "] " << d.at.left << "," << d.at.top << " " << d.at.right << ","
+                  << d.at.bottom << '\n';
+    }
+}
+
 // ---- Bubbles ----
 
 // The panel is prompt_style.width of the window, centred: 980 of 1000 px.
@@ -451,7 +461,7 @@ void data_cards() {
     Rig r;
     r.add(Kind::CommandNotice, "**Usage**\nUsage 12% used\nFable 7% used");
     r.look();
-    check(!shows("**") && find("Usage") != nullptr && near(need("12%").at.right, need("7%").at.right) &&
+    check(!shows("**") && find("Usage") != nullptr && near(need("12% used").at.right, need("7% used").at.right) &&
               near(need("Usage").at.left, need("Fable").at.left),
           "/usage: names on one edge, balances on the other, and no title over them");
     check(near(need("Usage").at.left - need("Usage").bubble.left, 29.96f), "in the card's box");
@@ -554,27 +564,33 @@ void a_long_conversation_costs_what_is_in_sight() {
     check(nodes <= few + 4, "10,000 entries lay out as many nodes as 40: " + std::to_string(nodes) + " and " + std::to_string(few));
 }
 
+void run(void (*test)(), const char* name) {
+    const int before = failures;
+    test();
+    if (failures != before) dump(name);
+}
+
 }  // namespace
 
 }  // namespace nexus::app::window_prax
 
 int main() {
     using namespace nexus::app::window_prax;
-    each_kind_has_its_bubble();
-    a_switch_and_a_compaction_are_blue();
-    compacting_is_one_bubble();
-    out_of_credits_and_the_foot();
-    hide_mode_hides_chatter();
-    hide_mode_keeps_the_place();
-    entries_that_come_between_move_nothing();
-    tool_lines();
-    details_open_and_close();
-    data_cards();
-    a_sent_message_is_balanced();
-    a_growing_reply_joins_what_it_goes_on_from();
-    each_session_keeps_its_place();
-    a_live_edit_is_on_the_next_frame();
-    a_long_conversation_costs_what_is_in_sight();
+    run(each_kind_has_its_bubble, "each_kind_has_its_bubble");
+    run(a_switch_and_a_compaction_are_blue, "a_switch_and_a_compaction_are_blue");
+    run(compacting_is_one_bubble, "compacting_is_one_bubble");
+    run(out_of_credits_and_the_foot, "out_of_credits_and_the_foot");
+    run(hide_mode_hides_chatter, "hide_mode_hides_chatter");
+    run(hide_mode_keeps_the_place, "hide_mode_keeps_the_place");
+    run(entries_that_come_between_move_nothing, "entries_that_come_between_move_nothing");
+    run(tool_lines, "tool_lines");
+    run(details_open_and_close, "details_open_and_close");
+    run(data_cards, "data_cards");
+    run(a_sent_message_is_balanced, "a_sent_message_is_balanced");
+    run(a_growing_reply_joins_what_it_goes_on_from, "a_growing_reply_joins_what_it_goes_on_from");
+    run(each_session_keeps_its_place, "each_session_keeps_its_place");
+    run(a_live_edit_is_on_the_next_frame, "a_live_edit_is_on_the_next_frame");
+    run(a_long_conversation_costs_what_is_in_sight, "a_long_conversation_costs_what_is_in_sight");
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";
         return 1;
