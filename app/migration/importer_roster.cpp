@@ -10,6 +10,10 @@
 #include "nexus/vault/types.h"
 
 #include <algorithm>
+#if !defined(_WIN32)
+#include <pwd.h>
+#include <sys/stat.h>
+#endif
 #include <map>
 #include <string>
 #include <string_view>
@@ -26,6 +30,8 @@ constexpr const char* kAisRel = "nexus-config/ais.json";
 // directory not started since keeps its AIs there, under the old "friends" key, until v1's next start moves it
 // (config_repo.cpp moveOldAIsFile). Read in its place, and written as ais.json, which is where v2 reads it.
 constexpr const char* kOldAisRel = "nexus-config/friends.json";
+constexpr const char* kCredentialsRel = "nexus-config/credentials.json";
+constexpr std::string_view kMasOrg = "mas-bandwidth";
 constexpr std::size_t kMaxVendorLoginBytes = 1024u * 1024u;
 
 struct VendorLoginLayout {
@@ -48,6 +54,36 @@ const VendorLoginLayout* vendor_login_layout(std::string_view provider) noexcept
     return nullptr;
 }
 
+// Whether any repository or pattern named in `v` ("mas-bandwidth/nexus", "mas-bandwidth/*") is the organisation's.
+bool names_mas(const JsonValue& v) {
+    const auto of_mas = [](const std::string& s) {
+        std::string low = s.substr(0, kMasOrg.size() + 1);
+        for (char& c : low) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        return low == std::string(kMasOrg) + "/";
+    };
+    if (v.is_string()) return of_mas(v.s);
+    for (const JsonValue& x : v.arr) {
+        if (names_mas(x)) return true;
+    }
+    for (const auto& [key, x] : v.obj) {
+        if (of_mas(key) || names_mas(x)) return true;
+    }
+    return false;
+}
+
+// Whether an entry of credentials.json holds "repos" grants.
+bool grants_repos(const JsonValue* entry) {
+    const JsonValue* repos = entry == nullptr ? nullptr : entry->find("repos");
+    return repos != nullptr && (!repos->obj.empty() || !repos->arr.empty());
+}
+
+std::string json_text(const std::string& s) {
+    JsonValue v;
+    v.kind = JsonValue::Kind::String;
+    v.s = s;
+    return encode_json_canonical(v);
+}
+
 struct SeededVendorLogin {
     std::string account_name;
     std::string ai_name;
@@ -66,6 +102,7 @@ public:
         seeded_logins_.clear();
         notes_.clear();
         notices_.clear();
+        added_.clear();
         logins_wait_ = false;
         bool has_accounts = false;
         bool has_ais = false;
@@ -109,6 +146,7 @@ public:
             return Status::Refused("import: roster: " + st.message, st.fix);
         }
         ais_count_ = reg.ais.size();
+        if (const Status st = read_domain(v1); !st.ok()) return st;
 
         std::vector<std::string> roster_ai_names;
         std::vector<std::string> roster_primary_accounts;
@@ -201,8 +239,14 @@ public:
         nexus::core::crypto::Sha256Stream summed;
         if (present_) {
             if (const Status st = v2.make_dirs("nexus-config"); !st.ok()) return st;
+            // v1's bytes, and in accounts.json, before its first key, the two v1 had not (read_domain).
+            std::string accounts = accounts_;
+            if (!added_.empty()) {
+                accounts.insert(accounts.find('{') + 1, added_);
+                notes_.push_back("roster_added\t" + added_);
+            }
             for (const auto& [rel, bytes] :
-                 {std::pair{kAccountsRel, &accounts_}, std::pair{kAisRel, &ais_}}) {
+                 {std::pair{kAccountsRel, &accounts}, std::pair{kAisRel, &ais_}}) {
                 if (const Status st = v2.write_file(rel, *bytes); !st.ok()) return st;
                 summed.update(std::string(rel) + "\n" + std::to_string(bytes->size()) + "\n");
                 summed.update(*bytes);
@@ -244,10 +288,75 @@ public:
     std::vector<std::string> notes() const override { return notes_; }
     std::vector<std::string> notices() const override {
         if (!logins_wait_) return notices_;
-        return {"v1 is running (or cannot be confirmed stopped), so no vendor sign-in is copied: they move at the switch"};
+        std::vector<std::string> all = notices_;
+        all.push_back("v1 is running (or cannot be confirmed stopped), so no vendor sign-in is copied: they move at the switch");
+        return all;
     }
 
 private:
+    // v2 lets a call on a mas-bandwidth repository or machine through only on a server whose accounts.json (or ais.json) names
+    // the domain, "workspace_org", and who holds it, "mas_owner", which must be the server's owner. v1 had no such rule and no
+    // such keys, so a switched server would refuse every AI there. They are what the run was told, else read off v1: an
+    // organisation's repository named in credentials.json (a grant, or a git host's list) says that this server works there,
+    // and its owner is the roster's, else the login whose directory it is, as v2 takes it (engine.cpp directory_owner_name).
+    Status read_domain(V1Source& v1) {
+        const auto top = [](const JsonValue& doc, const char* key) {
+            const JsonValue* v = doc.find(key);
+            return v != nullptr && v->is_string() ? v->s : std::string();
+        };
+        JsonValue accounts, ais, credentials;
+        (void)parse_json(accounts_, accounts);  // both were read above
+        (void)parse_json(ais_, ais);
+        std::string text;
+        bool exists = false;
+        if (const Status st = v1.read_file(kCredentialsRel, text, exists); !st.ok()) return st;
+        const bool readable = exists && parse_json(text, credentials).ok() && credentials.is_object();
+        bool grants = readable && grants_repos(credentials.find("default"));
+        if (const JsonValue* each = readable ? credentials.find("ais") : nullptr) {
+            for (const auto& [ai, entry] : each->obj) grants = grants || grants_repos(&entry);
+        }
+        if (grants) {
+            notices_.push_back("credentials.json has \"repos\" grants: they limit nobody. v2 reads only the GitHub secret's name "
+                               "from that file, as v1's own nexus_github did");
+        }
+        std::string org = top(accounts, "workspace_org"), holder = top(accounts, "mas_owner");
+        if (org.empty()) org = top(ais, "workspace_org");
+        if (holder.empty()) holder = top(ais, "mas_owner");
+        const bool has_org = !org.empty(), has_holder = !holder.empty();
+        if (!v1.workspace_org().empty() && !has_org) org = v1.workspace_org();
+        if (org.empty() && ((readable && names_mas(credentials)) || !v1.mas_owner().empty() || has_holder)) org = std::string(kMasOrg);
+        if (!v1.mas_owner().empty() && !has_holder) holder = v1.mas_owner();
+        if (holder.empty() && org == kMasOrg) {
+            holder = top(accounts, "owner");
+            if (holder.empty()) holder = top(ais, "owner");
+            if (holder.empty()) holder = login_of(v1.root_fd());
+        }
+        if (org != kMasOrg || holder.empty()) {
+            notices_.push_back("NO mas-bandwidth: v2 will refuse every AI on the mas-bandwidth repositories and machines, for nothing "
+                               "in v1 says that this server works there. If it does, import again with --workspace-org "
+                               "mas-bandwidth (and --mas-owner <the server's owner>)");
+        } else if (!has_org || !has_holder) {
+            notices_.push_back("this server works for mas-bandwidth, held by " + holder + ": written into v2's accounts.json, where v2 "
+                               "looks for it (workspace_org, mas_owner). As on v1, every AI of the server may work there");
+        }
+        if (!has_org && !org.empty()) added_ += "\"workspace_org\":" + json_text(org) + ",";
+        if (!has_holder && !holder.empty()) added_ += "\"mas_owner\":" + json_text(holder) + ",";
+        return Status::Ok();
+    }
+
+    // The login a directory belongs to.
+    static std::string login_of(int fd) {
+#if defined(_WIN32)
+        (void)fd;
+        return {};
+#else
+        struct stat st{};
+        const struct passwd* pw = ::fstat(fd, &st) == 0 ? ::getpwuid(st.st_uid) : nullptr;
+        return pw != nullptr && pw->pw_name != nullptr ? std::string(pw->pw_name) : std::string();
+#endif
+    }
+
+    std::string added_;  // what goes into accounts.json that v1's has not
     bool present_ = false;
     std::string accounts_;
     std::string ais_;

@@ -199,8 +199,15 @@ int counts(const std::string& dir) {
         names += list.size();
     }
     std::printf("secrets %zu sha256 %s\n", names, mig::sha256_hex_str(all_names).c_str());
-    std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
-                                                   slurp(dir + "/nexus-config/ais.json")).c_str());
+    // Without what the import wrote into accounts.json that v1's has not, as its receipt has it.
+    std::string accounts = slurp(dir + "/nexus-config/accounts.json"), line;
+    std::ifstream receipt(dir + "/import-receipt", std::ios::binary);
+    while (std::getline(receipt, line)) {
+        const std::string head = "note\troster_added\t";
+        const auto at = line.compare(0, head.size(), head) == 0 ? accounts.find(line.substr(head.size())) : std::string::npos;
+        if (at != std::string::npos) accounts.erase(at, line.size() - head.size());
+    }
+    std::printf("roster %s\n", mig::sha256_hex_str(accounts + "\n" + slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;
 }
 
@@ -308,7 +315,7 @@ int main(int argc, char** argv) {
         mig::testing::fixture_put(login + "nexus-server.key", fx::key_file_text(fx::kOtherKeyHex, false));
         mig::testing::fixture_put(login + "store/nexus-server.yaml", fx::kOtherFile);
         mig::testing::fixture_put(v1 + "/nexus-config/credentials.json",
-                                  "{\"mail\":{\"box\":{\"secret\":\"MOX_BIRCH\"}},\"ais\":{\"birch\":{\"mail\":\"box\"}}}\n");
+                                  "{\"default\":{\"repos\":{\"mas-bandwidth/*\":\"read\"}},\"mail\":{\"box\":{\"secret\":\"MOX_BIRCH\"}},\"ais\":{\"birch\":{\"mail\":\"box\"}}}\n");
         mig::testing::fixture_put(slot + "owner.key", fx::key_file_text(fx::kClassicKeyHex, false));
         mig::testing::fixture_put(slot + "store/owner.yaml", fx::kClassicFile);
         mig::testing::fixture_put(v1 + "/accounts/acct-north/oauth-token", "made-up-claude-token-0009\n");

@@ -1551,6 +1551,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             }
         }
         run.set_run(std::move(client), std::move(home), stopped, to);
+        run.set_domain(opts.mas_owner, opts.workspace_org);
         return Status::Ok();
     };
     // v1's own store lock, tried once and kept to the end of the run (V1Source::stopped). A v1 with no store directory
