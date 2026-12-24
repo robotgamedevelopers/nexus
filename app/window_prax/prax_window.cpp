@@ -18,6 +18,7 @@
 #include "app/engine/window_keys.h"
 
 #include "pr/app_display.h"
+#include "pr/app_user_preferences.h"
 #include "pr/app_window.h"
 #include "pr/compress_select.h"
 #include "pr/draw.h"
@@ -39,6 +40,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#if defined(__APPLE__)
+#include "gpu_frame.h"
+#endif
 
 namespace nexus::app::window_prax {
 
@@ -98,7 +103,12 @@ struct PraxWindow::Impl {
     PrTextureCache* textures = nullptr;
     PrDrawGlyphDecoder* glyphs = nullptr;
     PrDrawRenderer* renderer = nullptr;
+#if defined(__APPLE__)
+    std::unique_ptr<GpuFrame> gpu;                       // the window is drawn by the GPU: `device` is its device
+    bool warmed[2] = {false, false};                     // its pipelines are made, for 8 bits a channel and for half floats
+#endif
     PrAppDisplay display{};
+    PrAppUserPreferences preferences = prAppUserPreferencesDefault();
     PrVec2 extent{0, 0};
     double time_s = 0.0;
     bool themed = false;                                 // a theme has been set: no frame is drawn before one
@@ -119,6 +129,9 @@ struct PraxWindow::Impl {
     ~Impl() {
         elements.reset();   // what they hold of the kit's and the cache's goes first
         frame.reset();
+#if defined(__APPLE__)
+        if (gpu) gpu->stop();
+#endif
         prDrawRendererDestroy(renderer);
         prKitDestroy(kit);
         prUiDestroy(ui);
@@ -126,6 +139,9 @@ struct PraxWindow::Impl {
         prLayoutTreeDestroy(tree);
         prDrawGlyphDecoderDestroy(glyphs);
         prTextureCacheDestroy(textures);
+#if defined(__APPLE__)
+        if (gpu) device = nullptr;   // its own to destroy
+#endif
         prGpuDeviceDestroy(device);
         prImageCodecSetDestroy(images);
         prCompressCodecSetDestroy(compress);
@@ -149,7 +165,7 @@ struct PraxWindow::Impl {
     }
 };
 
-PraxWindow::PraxWindow(float pixel_ratio) : impl_(std::make_unique<Impl>()) {
+PraxWindow::PraxWindow(float pixel_ratio, bool gpu) : impl_(std::make_unique<Impl>()) {
     Impl& w = *impl_;
     w.ratio = pixel_ratio > 0.0f ? pixel_ratio : 1.0f;
     w.system = prFontSystemCreate(PrFontSystemBackend_Default);
@@ -160,7 +176,17 @@ PraxWindow::PraxWindow(float pixel_ratio) : impl_(std::make_unique<Impl>()) {
     tree_desc.shaper = w.shaper;
     tree_desc.targetPixelRatio = w.ratio;
     w.tree = prLayoutTreeCreate(&tree_desc);
-    w.device = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
+#if defined(__APPLE__)
+    if (gpu) {
+        std::string why;
+        w.gpu = GpuFrame::create(why);
+        if (w.gpu) w.device = w.gpu->device();
+        else std::fprintf(stderr, "nexus window: drawn on the CPU: %s\n", why.c_str());
+    }
+#else
+    (void)gpu;
+#endif
+    if (w.device == nullptr) w.device = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
     if (w.device != nullptr) {
         const PrTextureCacheDesc cache = prTextureCacheDescDefault(w.device);
         w.textures = prTextureCacheCreate(&cache);
@@ -171,6 +197,11 @@ PraxWindow::PraxWindow(float pixel_ratio) : impl_(std::make_unique<Impl>()) {
         w.glyphs = w.images != nullptr ? prSvgGlyphDecoderCreate(w.images, w.compress, w.textures) : nullptr;
         PrDrawRendererOptions options = prDrawRendererOptionsDefault();
         options.glyphDecoder = w.glyphs;
+#if defined(__APPLE__)
+        std::string why;
+        if (w.gpu && !w.gpu->start(w.glyphs, why)) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
+        if (!w.gpu)
+#endif
         if (prDrawRendererCreate(PrDrawRendererBackend_Cpu, w.device, &options, &w.renderer) != PrStatus_Ok) {
             w.renderer = nullptr;
         }
@@ -213,8 +244,33 @@ PraxWindow::~PraxWindow() = default;
 bool PraxWindow::ready() const noexcept {
     const Impl& w = *impl_;
     return w.system != nullptr && w.fonts != nullptr && w.shaper != nullptr && w.tree != nullptr && w.ui != nullptr &&
-           w.kit != nullptr && w.renderer != nullptr;
+           w.kit != nullptr && (w.renderer != nullptr || on_gpu());
 }
+
+bool PraxWindow::on_gpu() const noexcept {
+#if defined(__APPLE__)
+    return impl_->gpu != nullptr && impl_->gpu->started();
+#else
+    return false;
+#endif
+}
+
+void PraxWindow::set_display(float headroom, float potential_headroom) {
+    // As Prax's app reports a display: 1 for one that shows nothing brighter than white.
+    impl_->display.headroom = headroom > 1.0f ? headroom : 1.0f;
+    impl_->display.potentialHeadroom = potential_headroom > 1.0f ? potential_headroom : 1.0f;
+}
+
+void PraxWindow::set_system(const engine::WindowSystem& system) {
+    auto& p = impl_->preferences;
+    p.reducedMotion = system.reduced_motion;
+    // As Prax's app reports them for macOS: one setting decides both.
+    p.scrollbarsTakeSpace = !system.overlay_scrollbars;
+    p.scrollbarVisibility = system.overlay_scrollbars ? PrAppScrollbarVisibility_WhileActive : PrAppScrollbarVisibility_Always;
+    impl_->frame->saving_power = system.saving_power;
+}
+
+void PraxWindow::set_last_input(double time_s) { impl_->frame->last_input_s = time_s; }
 
 bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     Impl& w = *impl_;
@@ -309,6 +365,12 @@ bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     if (!w.ui_family.empty()) theme.ui = family(w.ui_family);
     if (!w.mono_family.empty()) theme.mono = family(w.mono_family);
     if (!w.default_family.empty() && w.fonts != nullptr) prFontSetSetDefaultFamily(w.fonts, family(w.default_family));
+    std::optional<double> battery_idle;
+    if (!r.number(spec, "battery_idle_seconds", 0, 1e9, battery_idle, "theme")) {
+        error = r.error;
+        return false;
+    }
+    w.frame->battery_idle_s = battery_idle.value_or(0.0);
     prKitSetTheme(w.kit, &theme);
     w.theme_json.assign(theme_json.data(), theme_json.size());
     w.themed = true;
@@ -385,6 +447,7 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
         desc.delta = 0.0;
         desc.extent = w.extent;
         desc.display = w.display;
+        desc.preferences = w.preferences;
 #if defined(NEXUS_PRAX_UPSTREAM)
         prUiSetRoundLimit(w.ui, 4);
 #else
@@ -577,7 +640,9 @@ bool PraxWindow::wants_frame(double time_s) const {
     for (const Element* element : w.elements->elements()) {
         if (element->wants_frame(time_s)) return true;
     }
-    return prUiOutput(w.ui).wantsFrame;
+    // Prax's own: a frame at once, or one at a time it names, for what changes by itself then.
+    const auto out = prUiOutput(w.ui);
+    return out.wantsFrame || (out.frameTime != 0.0 && time_s >= out.frameTime);
 }
 
 bool PraxWindow::on_legacy(float x, float y) const {
@@ -592,20 +657,48 @@ bool PraxWindow::on_legacy(float x, float y) const {
 
 std::size_t PraxWindow::count(std::string_view kind) const { return impl_->elements->count(kind); }
 
+namespace {
+// The last frame's picture, released by the caller. The last frame committed the tree's scene to the compositor, whose
+// frame records it in the target's pixels (v1: src/offscreen.cpp render).
+PrDrawList* picture_of(PrUi* ui) {
+    PrDrawList* list = prDrawListCreate();
+#if defined(NEXUS_PRAX_UPSTREAM)
+    prLayoutCompositorPlay(prUiCompositor(ui), 0, prAffine2Identity(), list);
+#else
+    prLayoutCompositorPlay(prUiCompositor(ui), 0, list);
+#endif
+    return list;
+}
+}  // namespace
+
+bool PraxWindow::render_to(const engine::FrameSurface& surface, std::string& error) {
+#if defined(__APPLE__)
+    Impl& w = *impl_;
+    if (!on_gpu() || !w.ran) {
+        error = "nothing drawn yet, or no GPU to draw it";
+        return false;
+    }
+    // The pipelines first, once for each depth of surface: before the first frame, not in one a person waits for.
+    if (!std::exchange(w.warmed[surface.half_float ? 1 : 0], true) && !w.gpu->warm(surface.half_float, error)) return false;
+    PrDrawList* list = picture_of(w.ui);
+    const bool drawn = w.gpu->draw(list, GpuTarget{surface.slot, surface.io_surface, surface.generation, surface.half_float}, error);
+    prDrawListRelease(list);
+    prTextureCacheTrim(w.textures);
+    return drawn;
+#else
+    (void)surface;
+    error = "no GPU surfaces here";
+    return false;
+#endif
+}
+
 bool PraxWindow::render(Pixels& out, std::string& error) {
     Impl& w = *impl_;
-    if (!ready() || !w.ran) {
+    if (!ready() || !w.ran || w.renderer == nullptr) {
         error = "nothing drawn yet";
         return false;
     }
-    PrDrawList* list = prDrawListCreate();
-    // The last frame committed the tree's scene to the compositor, whose frame records it in the target's pixels
-    // (v1: src/offscreen.cpp render).
-#if defined(NEXUS_PRAX_UPSTREAM)
-    prLayoutCompositorPlay(prUiCompositor(w.ui), 0, prAffine2Identity(), list);
-#else
-    prLayoutCompositorPlay(prUiCompositor(w.ui), 0, list);
-#endif
+    PrDrawList* list = picture_of(w.ui);
     out.width_px = static_cast<std::uint32_t>(std::lround(w.extent.x * w.ratio));
     out.height_px = static_cast<std::uint32_t>(std::lround(w.extent.y * w.ratio));
     out.rgba.assign(static_cast<std::size_t>(out.width_px) * out.height_px * 4u, 0);

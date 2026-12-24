@@ -225,43 +225,69 @@ KeysOpen WindowHost::keys_open(const Context& c) const {
 }
 
 void WindowHost::order_keys(const Context& c) {
+    const auto* tab = c.shell.tab_strip().active_tab();
+    const std::pair<std::uint64_t, std::uint64_t> typed_tab{tab != nullptr ? tab->tab_id : 0, tab != nullptr ? tab->session_id : 0};
+    bool moved = typed_tab != typed_tab_;
+    typed_tab_ = typed_tab;
     // Twice at most: a field that has the keyboard again claims the keys then.
     for (int pass = 0; pass < 2; ++pass) {
         const auto lost = order_.update(keys_open(c));
         painter_->keys_go_to(order_.holder());
-        if (!lost) return;
+        if (!lost) break;
+        moved = true;
         // What an input method had not finished in the prompt goes with the keys.
         if (*lost == KeyHolder::Prompt) c.shell.clear_composing_text();
+    }
+    if (moved) {
+        ++text_epoch_;
+        touched_ = true;   // core is told with a frame
     }
 }
 
 bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t height_px, float scale,
-                       std::vector<std::uint8_t>& rgba, std::string& error) {
+                       std::vector<std::uint8_t>& rgba, std::string& error, Target* target) {
+    const bool shown = std::exchange(painted_, false);
     painted_locked_ = false;
+    if (target != nullptr) target->drawn = Target::Drawn::Pixels;
     if (rgba.size() < static_cast<std::size_t>(width_px) * height_px * 4u || width_px == 0 || height_px == 0) {
-        painted_ = false;
         error = "the frame is smaller than its size";
         return false;
     }
     const float ratio = scale > 0.0f ? scale : 1.0f;
     width_ = static_cast<float>(width_px) / ratio;
     height_ = static_cast<float>(height_px) / ratio;
-    const bool shown = std::exchange(painted_, false);
     const bool drawable = refresh(c, error);
     painted_ = shown;
     order_keys(c);
     painted_ = false;
     // What the page held (a press, the keyboard) goes when something comes over it; a card of the game's keeps its own.
     const bool covered = hand_drawn_covers(c.shell);
-    if (!drawable || (covered && (!covered_ || !c.shell.painter_cards()))) painter_->cancel(c.time_s, true, true);
+    if (!drawable || (covered && (!covered_ || !c.shell.painter_cards()))) {
+        painter_->cancel(c.time_s, true, true);
+        touched_ = true;
+    }
     covered_ = covered;
     // Under the Disconnected card the tab keeps no press and no keyboard.
     const bool held = c.shell.disconnected_holds();
-    if (held && !held_) painter_->cancel(c.time_s, true, true);
+    if (held && !held_) {
+        painter_->cancel(c.time_s, true, true);
+        touched_ = true;
+    }
     held_ = held;
     if (!drawable) {
         c.shell.set_menus_painted(false);
         return false;
+    }
+    const Drawn now{width_px, height_px, ratio, target != nullptr ? target->headroom : 1.0f,
+                    target != nullptr ? target->potential_headroom : 1.0f, frame_calls_,
+                    c.sync != nullptr ? c.sync->applied_seq() : 0, c.sync != nullptr ? c.sync->blob_answers() : 0,
+                    c.shell.composer_revision(), target != nullptr ? target->system : WindowSystem{}};
+    if (target != nullptr && target->may_skip && shown && !touched_ && now == drawn_ && rgba == drawn_legacy_ &&
+        !drawn_moving_ && !painter_->wants_frame(c.time_s)) {
+        target->drawn = Target::Drawn::Unchanged;
+        painted_ = true;
+        painted_locked_ = !c.shell.client_lock().draws_content();
+        return true;
     }
     WindowPaint paint;
     paint.facts = &facts_;
@@ -272,10 +298,28 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     paint.height_px = height_px;
     paint.scale = ratio;
     paint.rgba = &frame_;
+    paint.headroom = now.headroom;
+    paint.potential_headroom = now.potential_headroom;
+    paint.system = now.system;
+    paint.last_input_s = last_input_s_;
     WindowPainter::Events events;
-    painted_ = painter_->paint(paint, events, error);
+    if (target != nullptr && target->surface != nullptr && painter_->draws_on_gpu()) {
+        paint.surface = target->surface;
+        painted_ = painter_->paint(paint, events, error);
+        if (painted_) {
+            target->drawn = Target::Drawn::Surface;
+        } else if (!painter_->draws_on_gpu()) {
+            std::fprintf(stderr, "nexus window: drawn on the CPU from here on: %s\n", error.c_str());
+            paint.surface = nullptr;
+        }
+    }
+    if (!painted_ && paint.surface == nullptr) painted_ = painter_->paint(paint, events, error);
+    drawn_ = now;
+    drawn_moving_ = painter_->wants_frame(c.time_s);
+    touched_ = target == nullptr || !events.empty();   // a picture drawn for something else is not what is on the screen
+    if (target != nullptr) drawn_legacy_ = rgba;
+    if (painted_ && paint.surface == nullptr) rgba.swap(frame_);
     painted_locked_ = painted_ && !c.shell.client_lock().draws_content();
-    if (painted_) rgba.swap(frame_);
     // Under something hand-drawn that covers it the tree has no menu, and it is the painter's again once that goes.
     if (!painted_ || !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painted_ && painter_->draws_menus());
     // A card that was not drawn has no input: the hand-drawn window has its own again, drawn and answered there.
@@ -317,6 +361,9 @@ bool WindowHost::rescue_key(const Context& c, const core::interface::Input& inpu
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     using core::interface::InputKind;
     using HeaderInput = window::WindowShell::HeaderInput;
+    touched_ = true;
+    // As v1 counted them (src/main.cpp lastInput), on a locked window too.
+    if (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::pointer_down) last_input_s_ = c.time_s;
     // First of all, the lock is asked for its time: a window idle past it locks now, before an element could write what
     // was typed or copy what was selected. Then nothing of the painter's runs with what a locked window could read.
     (void)c.shell.header_input(c.time_s, HeaderInput::Passing);
@@ -344,8 +391,11 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     // Who gets a key is settled here, once: its holder and nobody else, and for one whose press was another's, nobody.
     const bool keyed = input.kind == InputKind::key_down || input.kind == InputKind::key_up ||
                        input.kind == InputKind::text || input.kind == InputKind::paste;
-    if (painted_ && c.shell.client_lock().draws_content()) (void)refresh(c, error);
-    order_keys(c);
+    bool fresh = false;   // the tree is of the state as it is
+    if (keyed) {
+        fresh = painted_ && c.shell.client_lock().draws_content() && refresh(c, error);
+        order_keys(c);
+    }
     const KeyHolder holder = order_.holder();
     KeyOrder::Route route;
     if (keyed) {
@@ -356,7 +406,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (!c.shell.client_lock().draws_content()) return locked_input(c, input);
     // The Disconnected card stands over the hand-drawn window's menus too.
     const bool lost = c.shell.disconnected_holds() && !hand_drawn_covers(c.shell);
-    if (!painted_ || (!lost && !c.shell.tab_header_input_clear()) || !refresh(c, error)) {
+    if (!painted_ || (!lost && !c.shell.tab_header_input_clear()) || !(fresh || refresh(c, error))) {
         painter_->cancel(c.time_s, true, !painted_ || hand_drawn_covers(c.shell));
         return false;
     }

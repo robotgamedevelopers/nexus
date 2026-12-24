@@ -436,6 +436,7 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
     if (!pst.ok()) return pst;
     if (validate_geometry(pg).ok()) {
         geom_.headroom = pg.headroom; geom_.potential_headroom = pg.potential_headroom; geom_.notch = pg.notch;
+        geom_.system = pg.system;
         const bool layout_changed = layout_geometry_changed(pg, geom_);
         const bool focus_changed = pg.focused != geom_.focused;
         if (layout_changed || focus_changed) {
@@ -487,7 +488,8 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
 
     out_tick = {frame_counter_, geom_.width_px, geom_.height_px,
                 static_cast<float>(geom_.width_px) / geom_.scale, static_cast<float>(geom_.height_px) / geom_.scale, geom_.scale,
-                0, geom_.headroom, geom_.potential_headroom, geom_.notch.left, geom_.notch.top, geom_.notch.right, geom_.notch.bottom};
+                0, geom_.headroom, geom_.potential_headroom, geom_.notch.left, geom_.notch.top, geom_.notch.right, geom_.notch.bottom, false,
+                geom_.system.reduced_motion, geom_.system.saving_power, geom_.system.overlay_scrollbars};
     emit(TraceOp::commit_frame, presented_owner_, presented_w_, presented_h_, stretched_);
     return Status{};
 }
@@ -535,7 +537,7 @@ bool Presenter::pop_input(interface::Message& scratch_msg, OwnerId& out_target, 
         --ev_count_;
         // The rescue terminal has no bracketed-paste handling for clipboard text.
         const bool clipboard = ev.kind == interface::InputKind::paste || ev.kind == interface::InputKind::drop;
-        if ((clipboard || !ev.paste_text.empty()) && (rescue_active_ || active_owner_ == kRescueOwner)) continue;
+        if (clipboard && (rescue_active_ || active_owner_ == kRescueOwner)) continue;
         if (is_platform_rescue_chord(ev, opts_.interface_rescue, opts_.intercept_platform_rescue)) {
             if (fault_leak_rescue_) {
                 rescue_leaked_ = true; scratch_msg.kind = interface::MessageKind::input;

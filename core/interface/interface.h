@@ -126,6 +126,9 @@ struct FrameTick {
     float notch_left = 0.0f, notch_top = 0.0f, notch_right = 0.0f, notch_bottom = 0.0f;
     // Core could not take the last surface it was given: this tick is answered with one, never with "unchanged".
     bool must_draw = false;
+    // The person's system settings that a window draws by: less motion; on battery or in low power mode; scroll bars that
+    // lie over the content and show only while it scrolls.
+    bool reduced_motion = false, saving_power = false, overlay_scrollbars = false;
 };
 
 struct Surface {
@@ -140,6 +143,11 @@ struct Surface {
     // The prompt's caret in this surface, in pixels from its top left; no width or height: none.
     std::uint32_t caret_x = 0, caret_y = 0, caret_width = 0, caret_height = 0;
     std::uint32_t cursor = cursor::arrow;
+    // What is typed goes into a secret: the platform's secure keyboard entry, while the window has the keyboard.
+    bool secret_input = false;
+    // Another number whenever what is typed goes somewhere else than before: what an input method has under way was for
+    // the place before, and core has it given up.
+    std::uint32_t text_epoch = 0;
 };
 
 struct Input {

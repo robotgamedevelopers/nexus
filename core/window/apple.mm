@@ -18,6 +18,9 @@
 #import <UIKit/UIKit.h>
 #else
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#include <IOKit/ps/IOPSKeys.h>
+#include <IOKit/ps/IOPowerSources.h>
 
 @interface NexusWindowCloseDelegate : NSObject <NSWindowDelegate>
 @property(nonatomic, readonly) BOOL closeRequested;
@@ -35,6 +38,7 @@
 #include "window/apple_clipboard.h"
 #include "window/apple_cursor.h"
 #include "window/apple_wake.h"
+#include "window/secure_input.h"
 #import "window/apple_text_input.h"
 #endif
 
@@ -278,6 +282,25 @@ WindowGeometry::Notch window_notch(NSWindow* window) noexcept {
     return {};
 }
 
+// On battery, or in low power mode, as v1 asked Prax (src/main.cpp savingPower). Asked of the system every five seconds.
+bool mac_saving_power() noexcept {
+    static CFTimeInterval asked = 0;
+    static bool saving = false;
+    const CFTimeInterval now = CACurrentMediaTime();
+    if (asked != 0 && now - asked < 5) return saving;
+    asked = now;
+    bool low = false;
+    if (@available(macOS 12.0, *)) low = NSProcessInfo.processInfo.lowPowerModeEnabled != NO;
+    bool battery = false;
+    if (CFTypeRef info = IOPSCopyPowerSourcesInfo()) {
+        CFStringRef source = IOPSGetProvidingPowerSourceType(info);   // not ours to release
+        battery = source != nullptr && CFEqual(source, CFSTR(kIOPMBatteryPowerKey));
+        CFRelease(info);
+    }
+    saving = low || battery;
+    return saving;
+}
+
 void read_window_geometry(NSWindow* window, WindowGeometry& geom) noexcept {
     NSView* view = window.contentView;
     const NSRect backing = [view convertRectToBacking:view.bounds];
@@ -291,6 +314,8 @@ void read_window_geometry(NSWindow* window, WindowGeometry& geom) noexcept {
         geom.potential_headroom = static_cast<float>(screen.maximumPotentialExtendedDynamicRangeColorComponentValue);
     }
     geom.notch = window_notch(window);
+    geom.system = {NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion != NO, mac_saving_power(),
+                   NSScroller.preferredScrollerStyle == NSScrollerStyleOverlay};
     if (@available(macOS 12.0, *)) {
         const NSEdgeInsets insets = view.safeAreaInsets;
         geom.safe_area = {static_cast<float>(insets.top), static_cast<float>(insets.left),
@@ -395,6 +420,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             close_delegate_ = nil;
             for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first = 0; }
             buttons_ = {};
+            secret_input_ = false;
+            hold_secure_input();
 #endif
             layer_.contents = nil; layer_ = nil; native_display_ = false; has_presented_ = false; } }
 
@@ -501,6 +528,12 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             auto* input_view = static_cast<NexusSurfaceView*>(window_.contentView);
             [input_view setTextCaretFraction:fraction];
             [input_view setCursorShape:desc.cursor];
+            secret_input_ = desc.secret_input;
+            if (desc.text_epoch != text_epoch_) {
+                text_epoch_ = desc.text_epoch;
+                [input_view cancelComposition];
+            }
+            hold_secure_input();
 #endif
         }
         has_presented_ = true;
@@ -527,6 +560,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 #if !TARGET_OS_IPHONE
             auto* input_view = static_cast<NexusSurfaceView*>(window_.contentView);
             [input_view setTextCaretFraction:NSZeroRect];
+            secret_input_ = false;
+            hold_secure_input();
 #endif
             [CATransaction begin]; [CATransaction setDisableActions:YES]; layer_.contents = nil; [CATransaction commit]; }
     }
@@ -611,6 +646,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 [NSApp sendEvent:ev];
             }
             if (overlay_) overlay_->frame();
+            hold_secure_input();  // the keyboard may have come or gone with these events
             read_window_geometry(window_, in_out_geom);
         }
 #else
@@ -700,6 +736,12 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 private: bool native_display_ = false, has_presented_ = false;
     CALayer* layer_ = nil;
 #if !TARGET_OS_IPHONE
+    // The key window, and not whether the application is active: the overlay's panel has the keyboard without that.
+    void hold_secure_input() { secure_input_.want(secret_input_, window_ != nil && window_.isKeyWindow); }
+    bool secret_input_ = false;  // the surface shown says so
+    std::uint32_t text_epoch_ = 0;
+    SecureInput secure_input_{[] { (void)EnableSecureEventInput(); }, [] { (void)DisableSecureEventInput(); }};
+
     static constexpr int kHiddenTickMs = 100, kTimerTickMs = 16;
 
     bool start_display_link() {

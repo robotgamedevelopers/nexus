@@ -257,7 +257,7 @@ public:
 
 private:
     bool is_still(const Frame& f) const {   // v1: src/view.cpp idleAnimation
-        return spec_.still || prUiUserPreferences(f.ui).reducedMotion;
+        return spec_.still || !f.idle_animation();
     }
 
     bool read_curve(Reader& r, const JsonValue& node, const std::string& where) {

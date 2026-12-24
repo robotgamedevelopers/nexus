@@ -150,6 +150,8 @@ template <typename V, typename H, typename W> void map_tick(V& v, H& h, W& w) {
         v.val(h.present_at_ns, w.present_at_ns); v.val(h.headroom, w.headroom); v.val(h.potential_headroom, w.potential_headroom);
         v.val(h.notch_left, w.notch_left); v.val(h.notch_top, w.notch_top); v.val(h.notch_right, w.notch_right);
         v.val(h.notch_bottom, w.notch_bottom); v.val(h.must_draw, w.must_draw);
+        v.val(h.reduced_motion, w.reduced_motion); v.val(h.saving_power, w.saving_power);
+        v.val(h.overlay_scrollbars, w.overlay_scrollbars);
     }
 }
 template <typename V, typename H, typename W> void map_surface(V& v, H& h, W& w) {
@@ -158,7 +160,7 @@ template <typename V, typename H, typename W> void map_surface(V& v, H& h, W& w)
     if (v.since(1)) {
         v.val(h.unchanged, w.unchanged); v.val(h.color_space, w.color_space); v.val(h.caret_x, w.caret_x);
         v.val(h.caret_y, w.caret_y); v.val(h.caret_width, w.caret_width); v.val(h.caret_height, w.caret_height);
-        v.val(h.cursor, w.cursor);
+        v.val(h.cursor, w.cursor); v.val(h.secret_input, w.secret_input); v.val(h.text_epoch, w.text_epoch);
     }
 }
 template <typename V, typename H, typename W> void map_input(V& v, H& h, W& w) {

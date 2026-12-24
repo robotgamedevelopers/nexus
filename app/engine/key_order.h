@@ -3,7 +3,7 @@
 //
 // What is open claims the keys; the first in the order holds them, and nobody else is told. A press stays its holder's:
 // its repeats, its release and the text it types go to whoever held the keys when it went down, or to nobody once that is
-// no longer the holder. So what is typed for a secret reaches its field and nothing before, under or after it.
+// no longer the holder. So what is typed while a secret's field has the keys reaches that field and nothing else, though its card goes meanwhile.
 //
 // The model: app/engine/models/EngineWindowKeys.tla, bound by window_keys_walk.cpp through the real host.
 #pragma once
@@ -168,7 +168,11 @@ private:
     // Whether a text may follow the press. Return, Escape and the arrows send none.
     static bool types(const core::interface::Input& e) { return !is_modifier(e) && key_may_type(e); }
     static std::uint64_t key_id(const core::interface::Input& e) {
+#if defined(__APPLE__)
+        return e.key_code;   // always there, and 0 is the A key
+#else
         return e.key_code != 0 ? e.key_code : (std::uint64_t{1} << 32) | e.key_sym;
+#endif
     }
     // Shift, Control, Alt, Super and the locks: X11's names, which core uses on a Mac too, and Windows' virtual keys.
     static bool is_modifier(const core::interface::Input& e) {

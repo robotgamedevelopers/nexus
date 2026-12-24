@@ -76,13 +76,26 @@ public:
 
     // Who has the keys, as of the last frame or input (key_order.h).
     KeyHolder key_holder() const noexcept { return order_.holder(); }
+    // Another number whenever what is typed goes somewhere else: another holder, tab or session.
+    std::uint32_t text_epoch() const noexcept { return text_epoch_; }
     // Whose the last key, text or paste was; none when nobody was given it.
     std::optional<KeyHolder> key_given() const noexcept { return given_; }
+
+    // Where the frame goes, when the caller can take more than pixels in memory.
+    struct Target {
+        enum class Drawn : std::uint8_t { Pixels, Surface, Unchanged };
+        const FrameSurface* surface = nullptr;   // for the GPU, if the painter has one (draws_on_gpu); null: pixels
+        float headroom = 1.0f, potential_headroom = 1.0f;
+        WindowSystem system;
+        bool may_skip = false;                   // the last frame is still on the screen: say Unchanged and draw nothing
+        Drawn drawn = Drawn::Pixels;             // out
+    };
 
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node
     // shows it). False, with the reason in `error`, when the window was not drawn: the hand-drawn picture is left.
     bool paint(const Context& context, std::uint32_t width_px, std::uint32_t height_px, float scale,
-               std::vector<std::uint8_t>& rgba, std::string& error);
+               std::vector<std::uint8_t>& rgba, std::string& error, Target* target = nullptr);
+    bool draws_on_gpu() const { return painter_->draws_on_gpu(); }
 
     // Whether the window took the input; what it does not take is the hand-drawn window's.
     bool input(const Context& context, const core::interface::Input& input);
@@ -127,6 +140,8 @@ private:
     std::shared_ptr<WindowPainter> painter_;
     KeyOrder order_;        // who gets a key: the only place that says
     std::optional<KeyHolder> given_;
+    std::uint32_t text_epoch_ = 0;
+    std::pair<std::uint64_t, std::uint64_t> typed_tab_{};   // the tab and session it goes to
     WindowKeyRules keys_;   // which keys the game is asked about
     WindowFactsReader facts_;
     WindowEditsWriter edits_;
@@ -150,6 +165,24 @@ private:
     std::map<std::string, std::string> said_;   // what say() last said of each cause, until it is over
     KeptKey kept_key_;          // the key that pressed a button, until it is let go
     std::vector<std::uint8_t> frame_;
+
+    // What the last frame drawn was drawn from: with all of it the same, and no animation running, the next is the same.
+    struct Drawn {
+        std::uint32_t width_px = 0, height_px = 0;
+        float scale = 0.0f, headroom = 0.0f, potential_headroom = 0.0f;
+        std::uint64_t frame_calls = 0, synced = 0, blobs = 0, drafts = 0;
+        WindowSystem system;
+        bool operator==(const Drawn& o) const noexcept {
+            return width_px == o.width_px && height_px == o.height_px && scale == o.scale && headroom == o.headroom &&
+                   potential_headroom == o.potential_headroom && frame_calls == o.frame_calls && synced == o.synced &&
+                   blobs == o.blobs && drafts == o.drafts && system == o.system;
+        }
+    };
+    Drawn drawn_{};
+    std::vector<std::uint8_t> drawn_legacy_;   // the hand-drawn picture under it
+    bool drawn_moving_ = false;                // an animation was running in it, so its last step may be still to draw
+    double last_input_s_ = 0.0;                // the person's last key, text or press
+    bool touched_ = true;                      // an input, or something that covers the window, came since
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;
     std::uint64_t lines_said_ = 0;

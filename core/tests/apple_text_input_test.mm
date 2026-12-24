@@ -71,7 +71,7 @@ int main() {
 
         const auto next_preview = [&](std::string_view value, std::uint32_t caret, std::uint32_t offset = 0) {
             return [view popInput:output] && output.kind == InputKind::text && output.composing &&
-                std::string_view(output.text, output.text_len) == value &&
+                (output.paste_text.empty() ? std::string_view(output.text, output.text_len) : std::string_view(output.paste_text)) == value &&
                 output.key_code == offset && output.key_sym == caret;
         };
         play(Script::preedit, 45);
@@ -147,15 +147,16 @@ int main() {
         auto* mixed = [NSMutableString stringWithString:[@"" stringByPaddingToLength:63 withString:@"x" startingAtIndex:0]];
         [mixed appendString:@"😊界"];
         [view setMarkedText:mixed selectedRange:NSMakeRange(mixed.length, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
-        CHECK(next_preview(std::string(63, 'x'), 70));
-        CHECK(next_preview("😊界", 70, 63));
+        // Longer than an event's own bytes, and one event all the same: each replaces the composition before it.
+        const std::string whole = std::string(63, 'x') + "😊界";
+        CHECK(next_preview(whole, 70));
+        CHECK(output.selection_start == 70 && output.selection_end == 70 && ![view popInput:output]);
         [view setMarkedText:@"" selectedRange:NSMakeRange(0, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
         CHECK(next_preview("", 0));
         CHECK(!view.hasMarkedText && ![view popInput:output]);
         [view insertText:mixed replacementRange:NSMakeRange(NSNotFound, 0)];
         play(Script::command, 36);
-        CHECK([view popInput:output] && output.kind == InputKind::text && output.text_len == 63);
-        CHECK([view popInput:output] && output.kind == InputKind::text && std::string(output.text, output.text_len) == "😊界");
+        CHECK([view popInput:output] && output.kind == InputKind::text && !output.composing && output.paste_text == whole);
         CHECK([view popInput:output] && output.kind == InputKind::key_down && output.key_code == 36);
         CHECK(![view popInput:output]);
 

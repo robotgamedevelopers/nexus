@@ -249,23 +249,46 @@ void run(const std::string& repo_root) {
         typed_into(a, where);
         if (a.holder == KeyHolder::Page) (void)settle([] { return false; }, 20);
         const int heard = a.holder == KeyHolder::Page ? count() : 0;
-        // A key goes down in A and is held.
-        send(ci::InputKind::key_down, 'p');
-        text("p");
-        draw();
-        if (a.holder == KeyHolder::Page) fine(settle([&] { return count() != heard; }, 2000), "the press is the page's");
+        // A key goes down in A and is held. Over a page in one round alone: a page may be told that a held key was let go,
+        // and in the other round it must hear nothing at all.
+        const bool holds = a.holder != KeyHolder::Page || ends == kEnter;
+        if (holds) {
+            send(ci::InputKind::key_down, 'p');
+            text("p");
+            draw();
+            if (a.holder == KeyHolder::Page) fine(settle([&] { return count() != heard; }, 2000), "the press is the page's");
+        }
+        // An input method is in the middle of a word there.
+        const bool composes = a.holder == KeyHolder::Prompt;
+        const auto compose = [&](const char* marked) {
+            ci::Input in;
+            in.kind = ci::InputKind::text;
+            in.composing = true;
+            in.text = marked;
+            in.key_sym = in.selection_start = in.selection_end = static_cast<std::uint32_t>(in.text.size());
+            window.route_input(in);
+        };
+        if (composes) compose("ni");
+        const auto epoch = window.window_host()->text_epoch();
         // The page takes what it was given; from here on it is given nothing. (A card dims it: its count is read again after.)
         if (a.holder == KeyHolder::Page) (void)settle([] { return false; }, 20);
         const int quiet = a.holder == KeyHolder::Page ? count() : 0;
         b.open();
         fine(settle([&] { return holder() == b.holder; }, 200), std::string("it has the keys, not ") + engine::key_holder_name(holder()));
         draw(2);
+        fine(window.window_host()->text_epoch() != epoch, "core is told that what is typed goes somewhere else");
         const auto before = told();
-        send(ci::InputKind::key_down, 'p', 0, true);
-        text("p");
-        send(ci::InputKind::key_up, 'p');
+        if (holds) {
+            send(ci::InputKind::key_down, 'p', 0, true);
+            text("p");
+            send(ci::InputKind::key_up, 'p');
+        }
+        if (composes) {   // what it came to, already on its way when the card opened
+            compose("");
+            text("\xE4\xBD\xA0");
+        }
         draw(2);
-        fine(told() == before, "a key held from before it is nobody's: " + told() + ", not " + before);
+        fine(told() == before, "what was begun before it is nobody's: " + told() + ", not " + before);
         // B is typed into, and pasted into.
         const auto under = a.has ? a.has() : std::string();
         const auto asked = window.window_host()->event_calls();
@@ -279,7 +302,7 @@ void run(const std::string& repo_root) {
         }
         fine(!a.has || a.has() == under, "none of it is under it");
         fine(holder() == b.holder, "it still has the keys");
-        // Return or Escape: B's, with the text some layouts send with it and its release.
+        // Return or Escape: B's, with its repeat and its release.
         const auto sent = window.window_sync()->command_checkpoint_range().last_sequence;
         send(ci::InputKind::key_down, ends);
         draw(2);
@@ -305,7 +328,7 @@ void run(const std::string& repo_root) {
         if (a.holder == KeyHolder::Page) {
             (void)settle([] { return false; }, 40);
             // But that the key it held was let go, once, if it is told so at all.
-            fine(count() == quiet || count() == quiet + 1, "the page heard nothing of it: " + std::to_string(count()) + ", not " + std::to_string(quiet));
+            fine(count() == quiet || (holds && count() == quiet + 1), "the page heard nothing of it: " + std::to_string(count()) + ", not " + std::to_string(quiet));
         }
         // A session shown again has its find bar again, and its prompt the keyboard (text_field.cpp: only an ask takes it).
         if (b.holder == KeyHolder::SessionMenu && ends == kEnter && a.holder == KeyHolder::FindBar) return;

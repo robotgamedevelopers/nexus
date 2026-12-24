@@ -47,11 +47,22 @@ public:
         shown = view;
         return true;
     }
-    bool paint(const engine::WindowPaint& f, Events& events, std::string&) override {
+    bool draws_on_gpu() override { return gpu; }
+    bool paint(const engine::WindowPaint& f, Events& events, std::string& error) override {
         ++paints;
+        last_input = f.last_input_s;
         facts = f.facts;
         edits = f.edits;
         if (fails) return false;
+        if (f.surface != nullptr) {
+            if (loses_gpu) {
+                gpu = false;
+                error = "the device was lost";
+                return false;
+            }
+            drawn_into = f.surface->slot;
+            return true;
+        }
         f.rgba->assign(static_cast<std::size_t>(f.width_px) * f.height_px * 4u, 7);
         for (auto& e : says) events.push_back(e);
         says.clear();
@@ -83,11 +94,15 @@ public:
         shown.clear();
     }
     engine::WindowOutput output() const override { return {}; }
-    bool wants_frame(double) const override { return false; }
+    bool wants_frame(double) const override { return moves; }
+    bool moves = false;
 
     std::string shown;
     Events says;
     bool takes = false, has_keyboard = false, keeps = false, holds = false, fails = false, writes = false;
+    bool gpu = false, loses_gpu = false;
+    double last_input = 0.0;
+    std::uint32_t drawn_into = 99;
     bool menus = false;
     const engine::WindowFacts* facts = nullptr;
     engine::WindowEdits* edits = nullptr;
@@ -754,6 +769,69 @@ void actions() {
           "what is no list is refused");
 }
 
+// Where a frame goes: into the surface with a GPU, into pixels without one or once it is lost; and a still window's
+// frame is said to be the one on the screen (every way it may change: window_still_walk.cpp).
+void targets() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "one");
+    using Drawn = WindowHost::Target::Drawn;
+    engine::FrameSurface surface;
+    surface.slot = 2;
+    engine::WindowSystem system;
+    const auto paint = [&](bool may_skip) {
+        WindowHost::Target target;
+        target.surface = &surface;
+        target.may_skip = may_skip;
+        target.system = system;
+        rig.rgba.assign(16 * 8 * 4, 0);
+        std::string error;
+        check(rig.host.paint(rig.context(), 16, 8, 1.0f, rig.rgba, error, &target), "a frame is drawn: " + error);
+        return target.drawn;
+    };
+    check(paint(false) == Drawn::Pixels && rig.rgba[0] == 7, "with no GPU the frame is pixels");
+    check(paint(true) == Drawn::Unchanged && rig.painter->paints == 1, "a still window is not drawn again");
+    check(paint(false) == Drawn::Pixels && rig.painter->paints == 2, "unless core cannot be told so");
+    rig.painter->moves = true;
+    check(paint(true) == Drawn::Pixels, "an animation's frame is drawn");
+    rig.painter->moves = false;
+    check(paint(true) == Drawn::Pixels, "and the one after its end, its last step");
+    check(paint(true) == Drawn::Unchanged, "and then no more");
+    system.reduced_motion = true;
+    check(paint(true) == Drawn::Pixels && paint(true) == Drawn::Unchanged, "a system setting that changes is drawn, once");
+    rig.now += 5.0;
+    (void)rig.key('a');
+    const double pressed = rig.now;
+    rig.now += 1.0;
+    (void)paint(false);
+    check(rig.painter->last_input == pressed, "the painter knows when the person last pressed a key");
+    rig.painter->gpu = true;
+    (void)rig.press();
+    check(paint(true) == Drawn::Surface && rig.painter->drawn_into == 2 && rig.rgba[0] == 0,
+          "with a GPU it is drawn into the surface, and the pixels are left alone");
+    check(paint(true) == Drawn::Unchanged, "and is still then");
+    rig.painter->loses_gpu = true;
+    (void)rig.press();
+    check(paint(true) == Drawn::Pixels && rig.rgba[0] == 7, "a lost GPU's frame is drawn as pixels in the same call");
+
+    // Time passing over a still window draws nothing, and is asked about all the same: the frame at which the idle lock
+    // falls due is drawn (as the engine asks for it before each one, engine.cpp render_surface_rgba).
+    auto& lock = rig.shell.client_lock();
+    lock = window::ClientLock(60.0, true);
+    check(lock.answer(lock.prompt(), window::LockAnswer::Granted, rig.now), "unlocked, for a minute");
+    const auto tick = [&](double seconds) {
+        rig.now += seconds;
+        rig.shell.tick_lock(rig.now);
+        return paint(true);
+    };
+    (void)tick(0.0);
+    const int drawn = rig.painter->paints;
+    for (int i = 0; i < 59; ++i) check(tick(1.0) == Drawn::Unchanged, "a second of a still window draws nothing");
+    check(rig.painter->paints == drawn && tick(2.0) != Drawn::Unchanged && !lock.draws_content() && has(rig.painter->shown, "locked"),
+          "the window locks by itself, and shows it in that frame");
+}
+
 }  // namespace
 
 int main() {
@@ -763,6 +841,7 @@ int main() {
     failures_said_once();
     events_and_actions();
     locked();
+    targets();
     clock_and_notch();
     cards();
     lost();

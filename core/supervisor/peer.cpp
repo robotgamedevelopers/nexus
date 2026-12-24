@@ -249,7 +249,8 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                                              m.surface.scale,        m.surface.kind,     m.surface.stride,
                                              fmt,
                                              {m.surface.caret_x, m.surface.caret_y, m.surface.caret_width,
-                                              m.surface.caret_height}, m.surface.cursor, m.surface.color_space};
+                                              m.surface.caret_height}, m.surface.cursor, m.surface.color_space, 0,
+                                             m.surface.secret_input, m.surface.text_epoch};
                 if (presenter_.submit_surface(pair, sd, nullptr, std::move(m.handle)).ok()) {
                     AppEvent ev{};
                     ev.pair = pair;
@@ -389,8 +390,8 @@ void ProcessPeer::send_frame_tick(PairId pair, std::uint64_t frame_seq) {
     tick.kind = interface::MessageKind::frame_tick;
     tick.frame_tick = {frame_seq, g.width_px, g.height_px, static_cast<float>(g.width_px) / g.scale,
                        static_cast<float>(g.height_px) / g.scale, g.scale, 0, g.headroom, g.potential_headroom,
-                       g.notch.left, g.notch.top, g.notch.right, g.notch.bottom};
-    tick.frame_tick.must_draw = side.must_draw;
+                       g.notch.left, g.notch.top, g.notch.right, g.notch.bottom, side.must_draw,
+                       g.system.reduced_motion, g.system.saving_power, g.system.overlay_scrollbars};
     if (Status s = side.session->send(side.conn, tick); !s.ok()) {
         ended(pair, side, 1, s.what);
     } else {

@@ -31,6 +31,7 @@
 #include <string>
 #include <thread>
 #endif
+#include "window/secure_input.h"
 #include "window/window.h"
 
 namespace iface = nexus::core::interface;
@@ -1176,6 +1177,28 @@ void test_linux_external_shm_no_sigbus() {
 #endif
 }
 
+// Never two holds of the system's, none without the keyboard, and none left behind.
+void test_secure_input_is_held_once_and_given_back() {
+    int holds = 0;
+    {
+        win::SecureInput secure([&] { ++holds; }, [&] { --holds; });
+        secure.want(false, true);
+        CHECK(holds == 0);
+        secure.want(true, false);
+        CHECK(holds == 0);
+        secure.want(true, true);
+        secure.want(true, true);
+        CHECK(holds == 1 && secure.held());
+        secure.want(true, false);
+        CHECK(holds == 0);
+        secure.want(true, true);
+        secure.want(false, true);
+        CHECK(holds == 0);
+        secure.want(true, true);
+    }
+    CHECK(holds == 0);
+}
+
 // The presenter tells the overlay which frame may reveal it: one drawn for a tick from the press on, at the window's
 // size, or the rescue view's. Never one that was already on its way, nor one stretched from the size before.
 void test_overlay_is_revealed_by_a_fresh_frame() {
@@ -1267,6 +1290,7 @@ int main() {
     test_zero_alloc_10000_frames_240hz();
     test_slice1_surface_bounds_and_last_frame_preservation();
     test_linux_external_shm_no_sigbus();
+    test_secure_input_is_held_once_and_given_back();
     test_overlay_is_revealed_by_a_fresh_frame();
     test_overlay_is_revealed_by_an_unchanged_frame();
     return check::finish("window");

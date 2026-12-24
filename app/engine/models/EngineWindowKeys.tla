@@ -5,7 +5,9 @@
 \* What is open claims the keys, and the first in Order holds them. The lock, help, a secret's card, another card and the
 \* Disconnected card come when they will, over anything. A menu opens only while the tab has the keys, or the session's
 \* by a key of the tab's; a card that opens closes the drawn ones. A press is its holder's: its repeats, its release and its text go
-\* to that holder or to nobody. One key stands for all: each has an owner of its own, and nothing here is between keys.
+\* to that holder or to nobody. One key stands for all: each has an owner of its own. (The code keeps whose the next text is
+\* once, for the key pressed last: core sends a press's text before any other key.) Core is asked to give a composition up when
+\* the holder changes (core/interface/interface.h Surface text_epoch); here it goes on, as one that was on its way does.
 EXTENDS Naturals, Sequences
 
 CONSTANT Bug    \* "none", or the fault a witness plants

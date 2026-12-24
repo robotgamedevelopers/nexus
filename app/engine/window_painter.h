@@ -25,6 +25,24 @@ struct Input;   // core/interface/interface.h
 
 namespace nexus::app::engine {
 
+// A surface core shows, for the GPU to draw the frame into (app/application/surface_bridge.h GpuSlot; macOS).
+struct FrameSurface {
+    std::uint32_t slot = 0;
+    void* io_surface = nullptr;
+    std::uint64_t generation = 0;
+    bool half_float = false;              // half floats, extended sRGB; else 8 bits a channel
+};
+
+// The person's system settings a window draws by (core/interface/interface.h FrameTick).
+struct WindowSystem {
+    bool reduced_motion = false;       // nothing moves by itself
+    bool saving_power = false;         // on battery, or in low power mode
+    bool overlay_scrollbars = false;   // scroll bars lie over the content and show while it scrolls
+    bool operator==(const WindowSystem& o) const noexcept {
+        return reduced_motion == o.reduced_motion && saving_power == o.saving_power && overlay_scrollbars == o.overlay_scrollbars;
+    }
+};
+
 struct WindowPaint {
     const WindowFacts* facts = nullptr;   // null: no facts. Both outlive the painter's use of them, until the next paint
     WindowEdits* edits = nullptr;         // null: nothing can be written
@@ -34,6 +52,10 @@ struct WindowPaint {
     std::uint32_t height_px = 0;
     float scale = 1.0f;                   // device px per logical px
     std::vector<std::uint8_t>* rgba = nullptr;   // the frame out: RGBA8, width_px * 4 bytes a row, height_px rows
+    const FrameSurface* surface = nullptr;       // the frame out is this instead, and `rgba` is left alone
+    WindowSystem system;
+    double last_input_s = 0.0;            // when the person last pressed a key or a button, or typed, on time_s's clock
+    float headroom = 1.0f, potential_headroom = 1.0f;   // how much brighter than white the display shows now, and could
 };
 
 // What the window asks of the platform after a frame or an input.
@@ -58,6 +80,9 @@ public:
     // Draws the whole window into `frame.rgba`; false with the reason when nothing was drawn (nothing shown yet, or
     // Prax failed), and the frame out is left as it was. What the elements said meanwhile is added to `events`.
     virtual bool paint(const WindowPaint& frame, Events& events, std::string& error) = 0;
+
+    // Whether paint can draw into a surface. One that could and no longer can (its device was lost) is asked for pixels.
+    virtual bool draws_on_gpu() { return false; }
 
     // An input, offered to the elements, the last drawn (the topmost) first, and then, for a pointer or a scroll, to
     // Prax's kit. Whether the window took it. A press over the `legacy` node is not taken unless an element takes it,

@@ -37,7 +37,10 @@ public:
         menu = KeyHolder::SessionMenu;
         return true;
     }
-    bool focused_input(const ci::Input&, double, Events&) override { return true; }
+    bool focused_input(const ci::Input&, double, Events&) override {
+        ++told;
+        return true;
+    }
     bool holds_press() const override { return false; }
     void cancel(double, bool, bool) override {}
     void forget() override {}
