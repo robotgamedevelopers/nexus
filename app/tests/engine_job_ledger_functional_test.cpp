@@ -121,6 +121,7 @@ void run_suite(const char* repo_root) {
     config.clock_override = &clock;
     config.driver_process_host_override = &host;
     config.local_roster_window = true;
+    config.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
     config.nova_bin_dir = "/fake/nova/bin";
     config.ssh_home_override = (state.path / "home").string();
     config.async_jobs_manual_executor = true;
