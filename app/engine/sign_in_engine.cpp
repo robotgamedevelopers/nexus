@@ -35,6 +35,14 @@ std::set<std::string> personal_codex_accounts(const std::string& state_dir) {
     return out;
 }
 
+// The home a finished sign-in's login is written to, and that its vendor's program is checked against. The one place
+// that says it: LoginHome puts the login file in it (login_home.cpp promote, the file by vendor_login.cpp login_file).
+// `session_home` is the home of the session it is for, where one is on the account. Claude's login goes to the vault.
+std::string login_home_path(const std::filesystem::path& harness_root, const std::string& provider, const std::string& ai,
+                            const std::string& /*account*/, const std::string& session_home) {
+    return session_home.empty() ? (harness_root / provider / ai).string() : session_home;
+}
+
 }  // namespace
 
 void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
@@ -62,7 +70,9 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         const auto harness = drivers::parse_harness(account.provider);
         if (!harness || !drivers_ || !secrets_) return std::nullopt;
         const auto known = binaries.find(account.provider);
-        const auto home_of = [&](const std::string& ai) { return (root / account.provider / ai).string(); };
+        const auto home_of = [&](const std::string& ai, const std::string& session_home = {}) {
+            return login_home_path(root, account.provider, ai, account.name, session_home);
+        };
         const drivers::SessionConfig* found = nullptr;
         bool held = false;
         const auto* pressed = drivers_->session(std::to_string(secrets_->hub().pressed_in(account.name)));
@@ -79,7 +89,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         }
         SignInRunner::Target out;
         if (found != nullptr) {
-            out.home = found->account_home.empty() ? home_of(found->ai_name) : found->account_home;
+            out.home = home_of(found->ai_name, found->account_home);
             out.binary = found->binary;
         } else {
             // No session is on it: the first AI it is given to whose home serves no other account.
