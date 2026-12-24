@@ -992,8 +992,9 @@ Status DriverSessionManager::commit_records(std::map<std::string, Bytes> records
     });
     if (all.is_ok() || store_.failed()) return all;
     // One of them is refused (too large): the others are stored all the same, each by itself.
-    for (const auto& [id, record] : records) {
-        const Status ps = store_.transact([&](store::Transaction& tx) { return put(tx, id, record); });
+    for (const auto& one : records) {
+        const std::string& id = one.first;
+        const Status ps = store_.transact([&](store::Transaction& tx) { return put(tx, id, one.second); });
         if (store_.failed()) return ps;
         if (!ps.is_ok()) log_line("nexus drivers[" + id + "]: its record was not stored: " + ps.message());
     }
