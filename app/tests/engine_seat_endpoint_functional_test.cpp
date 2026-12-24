@@ -1756,7 +1756,7 @@ void test_walled_driver_end_to_end_linux_and_macos() {
     ::chmod(root.c_str(), 0700);
 
     const fs::path state_dir = root / "state";
-    const fs::path acct_dir = root / "acct" / "emma";
+    const fs::path acct_dir = state_dir / "harness" / "claude" / "emma";  // where a walled seat's own home is
     const fs::path proj_dir = root / "proj" / "emma";
     setup_roster_dir(state_dir);
     fs::create_directories(state_dir / "vault", ec);
