@@ -186,7 +186,13 @@ int main(int argc, char** argv) {
         const auto in = outside.grants().inspect("ada");
         const int before = runner.answers;
         store_fails = rnd.below(6) == 0;
-        switch (rnd.below(released ? 6 : 17)) {
+        unsigned pick = rnd.below(released ? 6 : 17);
+        // A delivery of a hook asked to go is applied at once only if it needs no roster: the fault's walk brings one about.
+        const bool bring = fault == OutsideFault::TakeAfterRelease && !released && std::string(kind_of(head)) == "sprint" &&
+                           outside.waiting("ada").empty();
+        if (bring && runner.hook == "ending") pick = 0;
+        if (bring && runner.hook == "run" && in.in_flight != 0) pick = 1;
+        switch (pick) {
             case 0: case 6: case 7: case 8: case 9: {  // Offer, OfferLate
                 const auto view = outside.hooks().view("ada");
                 const bool told = view && view->refused;
@@ -216,7 +222,7 @@ int main(int argc, char** argv) {
                 ev.kind = OutsideEvent::Kind::QueryEnded;
                 ev.number = in.in_flight;
                 ev.query.launched = true;
-                ev.query.exit_code = rnd.below(5) == 0 ? 1 : 0;
+                ev.query.exit_code = bring || rnd.below(5) == 0 ? 1 : 0;
                 if (ev.query.exit_code != 0) ++failures;
                 ev.query.out = "nexus-bus-roster-v1\nada\tcodex\t127.0.0.1:6379\npeer\tclaude\t\n";
                 runner.events.push_back(ev);
@@ -250,9 +256,9 @@ int main(int argc, char** argv) {
                 ev.inbox = "ada";
                 ev.generation = runner.generation;
                 ev.number = runner.asked;
-                ev.ok = rnd.below(4) != 0;
+                ev.ok = rnd.below(4) != 0 && !(fault == OutsideFault::AckUnkept && step == "kept");
                 ev.text = ev.ok ? "incoming/made-up" : "no room";
-                if (!ev.ok) ++unkept;
+                if (!ev.ok && (step == "kept" || fault == OutsideFault::None)) ++unkept;
                 if (ev.ok && step == "kept") kept.insert(head);
                 if (ev.ok && step == "refused") filed.insert(head);
                 if (ev.ok && step == "placed") ++placed;

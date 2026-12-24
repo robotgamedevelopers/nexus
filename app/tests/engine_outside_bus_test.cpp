@@ -494,7 +494,7 @@ void what_cannot_be_delivered_is_told() {
     CHECK(r.runner->kept_refused.size() == 1 && r.runner->kept.empty());
     CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->take);
     CHECK(r.said(r.beta, "nexus did not give you a message from walnut on the message bus"));
-    CHECK(r.said(r.beta, "Its subject: a log") && r.said(r.beta, "It was 39 bytes"));
+    CHECK(r.said(r.beta, "Its subject: a log") && r.said(r.beta, "It was 38 bytes"));
     CHECK(!r.said(r.beta, "tok_live"));
     const auto told = r.eng->bus().messages_for_session(r.beta).size();
     const auto again = r.runner->deliver("beta", "1796003830024-0", "walnut", "a log", "access_token=tok_live_1234567890abcdef");

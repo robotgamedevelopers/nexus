@@ -171,7 +171,6 @@ int main(int argc, char** argv) {
                     fs::remove(filtered);
                     if (fs::exists(state_dir / "aside")) fs::rename(state_dir / "aside", filtered);
                 }
-                if (unread && want != "none") ++replaced;
                 bool took = false;
                 if (events.empty() && (want == "yes" || want == "no")) {
                     want = "none";
@@ -185,6 +184,7 @@ int main(int argc, char** argv) {
                         ++(ev.ok ? kept : unkept);
                         continue;
                     }
+                    if (state != "none" && state != "answered") ++replaced;  // the one before had no answer yet
                     number = ev.number;
                     want = "none";
                     state = "given";
@@ -213,5 +213,5 @@ int main(int argc, char** argv) {
                      kept, unkept, dropped.size(), replaced);
         return 1;
     }
-    return walk::write(args.out, "HookHandoverTraceData", records, "TraceMax == 1000000\n") ? 0 : 1;
+    return walk::write(args.out, "HookHandoverTraceData", records, "TraceMax == " + std::to_string(msg + 1) + "\n") ? 0 : 1;
 }

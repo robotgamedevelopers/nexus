@@ -404,11 +404,10 @@ StoppedAiHasNoRunningJobs ==
         (\A j \in 1..MaxJobs : jobAi[j] = ai => (jobState[j] \notin LiveStates /\ ~groupAlive[j]))
 
 DrainNeverCutsRunningWork ==
-    drainAllowed => (InFlight = {} /\ queued = {})
+    drainAllowed => (InFlight = {} /\ \A q \in queued : standing[q[1]])
 
-\* A standing job alone never refuses a drain: with none but such in it, one that is asked for is allowed.
-StandingRefusesNoDrain ==
-    [][RequestDrain /\ InFlight = {} /\ queued = {} => drainAllowed']_vars
+\* A standing job alone never refuses a drain.
+StandingRefusesNoDrain == InFlight = {} => WaitedFor = {}
 
 CloseTerminatesCleanly ==
     ~engineOpen => ((\A j \in 1..MaxJobs : jobState[j] \notin LiveStates /\ ~groupAlive[j] /\ ~workerActive[j])

@@ -204,7 +204,13 @@ void run() {
     // One over what the bus takes: a file in the AI's own directory, whole, named in the message.
     const std::string book(3u << 20, 'y');
     r.mail("beta", "1796003830124-0", "walnut", "a book", book + " its last word");
-    CHECK(r.until([&] { return r.said(r.beta, "Its text is too long to show here: it is in the file incoming/bus-"); }));
+    // beta is in the first message's turn, which the mock never ends: this one waits for its next.
+    CHECK(r.until([&] {
+        for (const auto& m : r.eng->bus().messages_for_session(r.beta)) {
+            if (m.prompt.find("Its text is too long to show here: it is in the file incoming/bus-") != std::string::npos) return true;
+        }
+        return false;
+    }));
     std::error_code ec;
     std::size_t books = 0;
     for (const auto& e : fs::recursive_directory_iterator(r.dir / "incoming", ec)) {

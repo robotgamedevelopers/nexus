@@ -1619,7 +1619,7 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_drain_cuts_work EngineAsyncJobs witnesses/WEngineAsyncDrainCutsWork.cfg
                        invariant PROPERTY DrainNeverCutsRunningWork NODEADLOCK)
             engine_tlc(app_engine_tlc_async_standing_refuses_drain EngineAsyncJobs
-                       witnesses/WEngineAsyncStandingRefusesDrain.cfg action PROPERTY StandingRefusesNoDrain NODEADLOCK)
+                       witnesses/WEngineAsyncStandingRefusesDrain.cfg invariant PROPERTY StandingRefusesNoDrain NODEADLOCK)
             engine_tlc(app_engine_tlc_async_trace_standing_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY standing-refuses)
