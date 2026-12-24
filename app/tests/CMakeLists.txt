@@ -71,7 +71,7 @@ set_tests_properties(app_ui_tool_test PROPERTIES LABELS "unit" TIMEOUT 60)
 # The window's keys: the translator from a platform's key to a chord, and the game's rules against v1.0.80's answers
 # (tests/fixtures/v1-parity/window-rules).
 add_executable(app_window_keys_test window_keys_test.cpp ../engine/window_keys.cpp)
-target_include_directories(app_window_keys_test PRIVATE ${PROJECT_SOURCE_DIR}/..)
+target_include_directories(app_window_keys_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_window_keys_test PRIVATE ${test_warnings})
 add_test(NAME app_window_keys_test COMMAND app_window_keys_test)
 set_tests_properties(app_window_keys_test PROPERTIES LABELS unit TIMEOUT 30)
