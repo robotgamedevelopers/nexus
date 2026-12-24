@@ -1191,9 +1191,8 @@ read("disk-redirect", "/redirect");
 nest("disk-redirect-frame", "object", function (e) { e.type = "text/html"; e.data = "/redirect-frame"; });
 read("own-data", "data:text/plain,own");
 read("own-blob", URL.createObjectURL(new Blob(["own"])));
-nest("own-srcdoc", "iframe", function (e) { e.srcdoc = "<p>made up words</p>"; });
-put("own-blank", "iframe", function (e) { e.src = "about:blank"; },
-  function (e) { return e.contentDocument && e.contentDocument.URL === "about:blank"; });
+nest("own-srcdoc", "iframe", function (e) { e.srcdoc = "<meta charset=utf-8><p>made up words</p>"; });
+read("own-blank", "about:blank");
 </script></body></html>)HTML";
 
 // The page's own files' contents, which its server serves under /files/ and the disk has in the test's directory.
@@ -1204,7 +1203,7 @@ const std::map<std::string, std::string>& askedFiles() {
         {"script.js", "globalThis.ran = true;"},
         {"module.js", "export default 1;"},
         {"style.css", "p { color: red }"},
-        {"frame.html", "<!doctype html><title>made up</title><p>made up words</p>"},
+        {"frame.html", "<!doctype html><meta charset=utf-8><title>made up</title><p>made up words</p>"},
     };
     return files;
 }
@@ -1372,7 +1371,7 @@ void aPageDoesNotGoToTheDisk() {
     const std::string files = filesOnTheDisk();
     LoopbackServer server(files);
     CHECK(server.listening());
-    server.page = "<!doctype html><title>going</title><p>going</p><script>fetch(\"/told?going=yes\").then(function () { "
+    server.page = "<!doctype html><meta charset=utf-8><title>going</title><p>going</p><script>fetch(\"/told?going=yes\").then(function () { "
         "location.href = \"" + files + "frame.html\"; });</script>";
     Harness h(false, {}, false, server.url);
     std::string text;
