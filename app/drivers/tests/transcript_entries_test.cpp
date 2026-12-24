@@ -56,6 +56,8 @@ struct Bench {
             if (lo.harness == Harness::Claude) argv.insert(argv.begin(), {"/usr/bin/env", "--"});
             return Status::ok();
         });
+        // The admin seat's Mock driver starts unwalled in the library as shipped.
+        mgr->set_admin_authority([](const std::string&) { return true; });
         mgr->set_driver_log([this](std::string_view line) { log.emplace_back(line); });
     }
     const SessionSnapshot& snap() const { return *mgr->session("7"); }

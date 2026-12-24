@@ -46,7 +46,7 @@ if(APP_DRIVERS_TESTS)
 
     # The entries of a transcript, as v1.0.80 makes them: tool lines, bus messages, answers, compactions (piece D1).
     add_executable(app_drivers_transcript_entries_test transcript_entries_test.cpp)
-    target_link_libraries(app_drivers_transcript_entries_test PRIVATE nexus_app_drivers_mock_on)
+    target_link_libraries(app_drivers_transcript_entries_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_transcript_entries_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_transcript_entries COMMAND app_drivers_transcript_entries_test)
     set_tests_properties(app_drivers_transcript_entries PROPERTIES LABELS unit TIMEOUT 60)
