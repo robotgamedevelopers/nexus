@@ -5,6 +5,8 @@
 //                   unsent text is in its open conversation's prompt, in v1's order; birch's tab is selected; the order is
 //                   the layout's, not the older file's; what is dropped is named, no text of his is
 //   quiet           v2's own reader of /quiet finds alder's conversation quiet by v2's key, and nothing else of the file
+//   v1s_own         over v1.0.80's own output, whose AIs have named instances (v1_recorded/hub_stopped): each AI's unsent text
+//                   and the selection are in the conversation v1 shows in its tab
 //   dashboards      a layer that sets them comes over without them, its log too, and v2's reader takes it
 //   older_files     with no tab-layout.json: tab-order.txt and selected-tab.txt count
 //   as_v1_reads_them  a layout v1 does not take is not taken, an order v1 reads is; the primary conversation is a notice
@@ -169,6 +171,15 @@ void as_he_left_it() {
 
 void quiet() {
     TempDir t;
+    // alder's account is another by now: v2 has the roster's, and v1's file the conversation's own
+    const auto edit = [&](const std::string& rel, const std::string& from, const std::string& with) {
+        std::string text = slurp(t.path + "/v1/nexus-config/" + rel);
+        const auto at = text.find(from);
+        check(at != std::string::npos, rel + " has " + from);
+        if (at != std::string::npos) mig::testing::fixture_put(t.path + "/v1/nexus-config/" + rel, text.replace(at, from.size(), with));
+    };
+    edit("accounts.json", "\"accounts\":[", "\"accounts\":[{\"name\":\"acct-south\",\"provider\":\"claude\",\"billing\":\"subscription\"},");
+    edit("ais.json", "\"accounts\":[\"acct-north\"],\"admin\":true", "\"accounts\":[\"acct-south\",\"acct-north\"],\"admin\":true");
     (void)t.import();
     const std::string to = t.path + "/v2";
     std::string server, account;
@@ -189,6 +200,7 @@ void quiet() {
                   nexus::app::drivers::decode_session_record(store::ByteSpan(rec.value), snap).is_ok(),
               "alder's session decodes");
         account = snap.config.account;
+        check(account == "acct-south", "alder is on the roster's account: " + account);
     }
     using nexus::app::window_audio::SoundChoices;
     SoundChoices choices;
@@ -206,6 +218,23 @@ void quiet() {
     check(choices.defaultQuiet() && slurp(all.path + "/v2/session-quiet.txt").find(" 1 alder ") != std::string::npos &&
               slurp(all.path + "/v2/session-quiet.txt").find("\" 0\n") != std::string::npos,
           "the default is quiet, and alder's is loud");
+}
+
+void v1s_own(const std::string& recorded) {
+    TempDir t;
+    fs::remove_all(t.path + "/v1");
+    fs::copy(recorded, t.path + "/v1", fs::copy_options::recursive);
+    mig::testing::fixture_put(t.path + "/client/tab-layout.json",
+                              "{\"version\":1,\"selected\":\"ai:birch\",\"tabs\":[[\"ai:birch\",\"ais\",\"\"],[\"ai:alder\",\"ais\",\"\"]]}\n");
+    const auto rep = t.import();
+    ae::ComposerCheckpoint::Snapshot typed;
+    ae::ComposerCheckpoint drafts(t.path + "/v2/l6-composers.bin");
+    check(drafts.load(typed).ok() && typed.drafts.size() == 3 && typed.drafts.count(1) == 1 && typed.drafts.count(4) == 1 &&
+              typed.drafts.count(6) == 1 && typed.drafts[4].text == "Hello bir",
+          "alder's, birch's and cedar's unsent texts are in their first conversations");
+    const std::string chosen = slurp(t.path + "/v2/l6-roster-selection.bin");
+    check(chosen.size() == 21 && chosen[13] == 4, "birch's first conversation is selected");
+    check(notices_of(rep, "window").find("no open conversation") == std::string::npos, "and none is without one: " + notices_of(rep, "window"));
 }
 
 void dashboards() {
@@ -279,6 +308,20 @@ void as_v1_reads_them() {
 
 // The window stayed open after the import: the release says that what was typed since is not in v2.
 void typed_since() {
+    for (const char* rel : {"kept-drafts.txt", "ui-layer.json", "session-quiet.txt", "tab-layout.json", ""}) {
+        TempDir t;
+        (void)t.import();
+        if (*rel != 0) std::ofstream(t.path + "/client/" + rel, std::ios::app) << "\n";
+        else fs::remove_all(t.path + "/client");
+        mig::GateOptions g;
+        g.from = t.path + "/v1";
+        g.to = t.path + "/v2";
+        mig::GateReport rep;
+        check(mig::release_v1_gate(g, rep).ok(), "the release succeeds");
+        std::string said;
+        for (const auto& line : rep.notices) said += line + "\n";
+        check(said.find(*rel != 0 ? rel : "does not open") != std::string::npos, std::string("a change of ") + rel + " is named: " + said);
+    }
     for (const bool typed : {false, true}) {
         TempDir t;
         (void)t.import();
@@ -327,9 +370,11 @@ void not_given() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc != 2) return 2;
     as_he_left_it();
     quiet();
+    v1s_own(argv[1]);
     dashboards();
     older_files();
     as_v1_reads_them();

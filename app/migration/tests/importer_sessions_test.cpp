@@ -101,6 +101,64 @@ const KindTally* tally_of(const ImportReport& rep, const std::string& kind) {
     return nullptr;
 }
 
+// v1 writes an AI's default instance into each of its sessions (src/sync/hub.cpp:3468-3470), so a tab that names it is
+// on this server as one that names none; one that names an instance ais.json no longer has is the default's too
+// (hub.cpp:3486-3488). A tab on another of the AI's instances keeps that instance's directory, and is never the main one.
+void instances() {
+    TempDir d;
+    const std::string v1 = d.path + "/v1", to = d.path + "/v2";
+    V1StoreState st = fixture_store();
+    V1Session first = st.sessions[1];
+    first.driver = V1DriverState{};
+    first.queue.clear();
+    std::uint64_t id = st.next_session;
+    const std::vector<std::string> names = {"barn", "main", "gone", ""};
+    std::vector<std::uint64_t> ids;
+    st.sessions[1].info.closed = true;
+    for (const std::string& name : names) {
+        first.id = id;
+        first.info.instance = name;
+        st.sessions[id] = first;
+        ids.push_back(id++);
+    }
+    st.next_session = id;
+    make_v1_from(v1, st);
+    std::string ais = slurp(v1 + "/nexus-config/ais.json");
+    const std::string alder = "\"name\":\"alder\"";
+    check(ais.find(alder) != std::string::npos, "the fixture names alder");
+    ais.replace(ais.find(alder), alder.size(),
+                alder + R"(,"instances":[{"name":"main","machine":"here","dir":"/made/up/alder"},)"
+                        R"({"name":"barn","machine":"here","dir":"/made/up/barn"}])");
+    fixture_put(v1 + "/nexus-config/ais.json", ais);
+    ImportReport rep;
+    const Status imported = import(v1, to, rep);
+    check(imported.ok(), "a v1 whose AI has instances imports: " + imported.message);
+    if (!imported.ok()) return;
+
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> v2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "v2's store opens");
+    if (!v2) return;
+    const auto meta = v2->get("bus.meta", "state");
+    bus::BusState bs;
+    check(meta && bus::decode_meta(std::string(meta->value.begin(), meta->value.end()), bs).ok, "the registry reads");
+    std::uint64_t uid = 0;
+    for (const auto& s : bs.sessions) {
+        for (const std::uint64_t want : ids) {
+            if (s.id != want) continue;
+            uid = s.ai_uid;
+            check(s.instance == "local", "session " + std::to_string(want) + " is on this server, not on " + s.instance);
+        }
+    }
+    check(uid != 0 && bs.continuing_sessions.count(uid) == 1 && bs.continuing_sessions[uid] == ids[1],
+          "the main session is the lowest open one on the default instance");
+    const auto barn = v2->get(std::string(drivers::DriverSessionManager::kSessionKind), std::to_string(ids[0]));
+    check(barn && std::string(barn->value.begin(), barn->value.end()).find("\"instance\":\"barn\"") != std::string::npos,
+          "the barn's tab is still the barn's");
+}
+
 void entry_time_codec() {
     V1StoreState st;
     st.next_session = 2;
@@ -421,6 +479,7 @@ void bad_store_refuses() {
 
 int main() {
     entry_time_codec();
+    instances();
     sessions_end_to_end();
     server_id();
     no_epoch_mints();

@@ -784,6 +784,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set(import_window_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_window_test")
         file(MAKE_DIRECTORY "${import_window_dir}")
         add_test(NAME app_engine_import_window_test COMMAND app_engine_import_window_test
+                         ${CMAKE_CURRENT_SOURCE_DIR}/migration/tests/v1_recorded/hub_stopped/v1
                  WORKING_DIRECTORY "${import_window_dir}")
         set_tests_properties(app_engine_import_window_test PROPERTIES LABELS unit TIMEOUT 60)
         # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.

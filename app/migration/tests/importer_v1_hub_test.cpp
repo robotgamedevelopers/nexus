@@ -183,6 +183,9 @@ void whole(const std::string& recorded, bool stopped) {
                   bus::decode_meta(std::string(rec.value.begin(), rec.value.end()), meta).ok,
               "the registry decodes");
         check(meta.sessions.size() == 13 && meta.next_session_id == 14, "thirteen sessions");
+        std::set<std::uint64_t> shown;
+        for (const auto& [uid, id] : meta.continuing_sessions) shown.insert(id);
+        check(shown == std::set<std::uint64_t>{1, 4, 6, 9, 11, 13}, "each AI goes on in the first conversation it has open");
         std::size_t archived = 0;
         for (const auto& s : meta.sessions) archived += s.archived ? 1 : 0;
         check(archived == 3, "three are archived");

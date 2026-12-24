@@ -79,7 +79,7 @@ std::uint64_t v1_applied(const V1StoreState& store, const std::string& key);
 // and opened as it is by each after (the sink makes every directory new, so a second make of it would be refused).
 [[nodiscard]] Status open_v2_store(ImportSink& v2, std::string_view kind, std::unique_ptr<store::Store>& out);
 
-// The bus's own name for a v1 instance: v1 writes none for the AI's default instance, v2 says "local".
+// The bus's own name for a v1 instance: v1 writes none for the default instance of an AI that has none named, v2 says "local".
 std::string v2_instance(std::string_view v1_instance);
 
 }  // namespace nexus::app::migration

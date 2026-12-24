@@ -187,7 +187,7 @@ public:
             const bool gone = v1_ai_gone(roster, has_roster, s.info.ai_name);
             const std::map<std::size_t, std::string> off_duty = v1_mail_off_duty(store_, sid, s, gone);
             std::set<std::string> back;  // written into a turn of an AI that is gone: its sender's again
-            if (gone) {
+            if (gone && !s.info.closed && !s.info.archived) {  // v1's next start looks at the open ones
                 for (const auto& [mail, prompt] : v1_cut_mail(store_, sid, s)) back.insert(mail);
             }
             if (!back.empty()) returned_[s.info.ai_name] += back.size();
