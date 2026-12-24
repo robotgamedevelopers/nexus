@@ -71,7 +71,7 @@ Drain(z, s) ==
             THEN LET i == CHOOSE i \in Firsts(q) : \A n \in Firsts(q) : i <= n
                  IN Open(z1, s, "p", SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q)))
             ELSE IF Firsts(q) = {} THEN z1 ELSE Seen(z1, s, TRUE)
-\* A driver that was to start does (start_owed_driver).
+\* A driver that was to start does (start_after_old_driver, at a poll: after every queue was tried).
 Owed(z, s) ==
     IF ~z[s].so \/ z[s].open # "none" THEN z
     ELSE IF z[s].drv # "none" THEN [z EXCEPT ![s].so = FALSE]
@@ -137,8 +137,7 @@ Live == st.w /\ Set(Both(Owed, Both(Drain, Book(st, FALSE, FALSE, FALSE))), FALS
 Free(w1, o1, b1) ==
     /\ st.w /\ (o1 => st.o) /\ (b1 => st.b)
     /\ LET z == Book(st, w1, o1, b1)
-           One(y, s) == Owed(Drain(y, s), s)
-       IN Set(IF Fault = "no-drain" THEN z ELSE Both(One, z), w1)
+       IN Set(IF Fault = "no-drain" THEN z ELSE Both(Owed, Both(Drain, z)), w1)
 Reset == st' = Start0 /\ up' = {} /\ bad' = bad
 
 Next ==

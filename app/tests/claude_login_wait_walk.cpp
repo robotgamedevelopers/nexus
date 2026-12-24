@@ -2,6 +2,7 @@
 // under the real book of renewals (app/engine/claude_renewals.h), with seeded prompts, messages, refusals, restarts,
 // looks and runs' ends. A login lost begins all again.
 //   claude_login_wait_walk SEED STEPS OUT.tla [--faulty-forget-queue]
+#include "app/drivers/hook_calls.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/claude_renewals.h"
 #include "app/outbound/tests/walk.h"
@@ -116,8 +117,16 @@ struct World {
     // A driver whose start waits for the login has it at the poll after the answer (start_after_old_driver).
     void start_owed() {
         for (const char* id : kIds) {
-            if (snap(id).stopped_by_person && !snap(id).driver_alive) (void)mgr->poll_session(id, 0, now);
+            if (!snap(id).stopped_by_person || snap(id).driver_alive) continue;
+            (void)mgr->poll_session(id, 0, now);
+            speaks(id);
         }
+    }
+    // A restart's fresh driver is seen alive (else it is ended after 45 s: AppRestart.tla's).
+    void speaks(const std::string& id) {
+        if (!snap(id).driver_alive) return;
+        say(id, {R"({"type":"system","subtype":"init","claude_code_version":")" + std::string(kGuardHookMinClaudeVersion) +
+                 R"(","session_id":"v"})"});
     }
     void say(const std::string& id, std::vector<std::string> lines) {
         for (auto& l : lines) host.say(pid(id), std::move(l));
@@ -207,6 +216,7 @@ int main(int argc, char** argv) {
                     if (snap.open_turn != 0 || random.below(3) != 0) break;
                     std::string answer;
                     if (!w->mgr->restart_driver(s, w->now, &answer).is_ok()) throw std::runtime_error("no restart");
+                    w->speaks(s);
                     emit("restart", on);
                     break;
                 }
