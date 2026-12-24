@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <set>
 #include <string>
@@ -648,7 +649,11 @@ void enqueue_lines(MockProcessHost& host, std::string_view text) {
 void test_session_grok_and_antigravity() {
     for (const Harness h : {Harness::Grok, Harness::Antigravity}) {
         Rig r;
-        r.add("acp", h, h == Harness::Grok ? "/srv/fixture-grok" : "/srv/fixture-agy");
+        // A directory of its own: a Grok or Antigravity start writes its profiles or room there (row 1.16, rooms.h).
+        const auto home = std::filesystem::absolute(h == Harness::Grok ? "agent-requests-grok" : "agent-requests-agy");
+        std::error_code ec;
+        std::filesystem::remove_all(home, ec);
+        r.add("acp", h, home.string().c_str());
         CHECK(r.mgr->submit_prompt("acp", "hello").is_ok());
         CHECK(r.mgr->poll_session("acp", 0, 1000).is_ok());
         const JsonValue open_id = r.id_of("session/new");

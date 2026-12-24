@@ -2,7 +2,7 @@
 EXTENDS AppJobs, AppJobsTraceData, TLC
 
 VARIABLE cursor, lastAudit
-allVars == <<cursor, lastAudit, vars>>
+allVars == <<cursor, lastAudit, vars, commitVars>>
 
 Step(r) ==
     CASE r.op = "spawn"        -> SpawnJob(TRUE)
@@ -26,11 +26,19 @@ Step(r) ==
       [] r.op = "hk_symlink"   -> HousekeepStep(TRUE)
       [] OTHER                 -> FALSE
 
+\* The walk's refused commits (row 3.8): the job row's terminal write, or the ended-work line's after it.
+FailOps == {"fail_stop_row", "fail_stop_line"}
+\* At "line" the model lets the held exit be kept or retired (with or without an ended-work tracker on the manager); the
+\* walk's record says which the code did.
+FailStep(r) == FailStop(IF r.op = "fail_stop_row" THEN "row" ELSE "line") /\ exitRetired' = r.exitRetired
+
 TraceInit == Init /\ cursor = 1 /\ lastAudit = 0
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ lastAudit' = Trace[cursor].auditLen
-         /\ Step(Trace[cursor'])
+         /\ IF Trace[cursor'].op \in FailOps
+            THEN FailStep(Trace[cursor'])
+            ELSE storeOk /\ Step(Trace[cursor']) /\ Track
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
@@ -38,6 +46,13 @@ Matches == LET r == Trace[cursor] IN
     /\ up = r.up
     /\ jobState = r.jobState
     /\ endedOwed = r.endedOwed
+    /\ endedMem = r.endedMem
+    /\ storeOk = r.storeOk
+    \* The job, read from the code: its row in memory, its row in the store, its held exit.
+    /\ jobState \in {"running", "ended"} =>
+          /\ r.memEnded = (jobState = "ended")
+          /\ r.durEnded = durEnded
+          /\ r.exitRetired = exitRetired
     /\ timerDue = r.timerDue
     /\ resHeld = r.resHeld
     /\ resExcl = r.resExcl

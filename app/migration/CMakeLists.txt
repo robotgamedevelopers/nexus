@@ -57,6 +57,11 @@ if(NOT TARGET nexus_app_vault)
     set(NEXUS_VAULT_FUZZ OFF CACHE BOOL "" FORCE)
     add_subdirectory(../vault vault_build EXCLUDE_FROM_ALL)
 endif()
+if(NOT TARGET nexus_app_drivers)
+    set(APP_DRIVERS_TESTS OFF CACHE BOOL "" FORCE)
+    set(APP_DRIVERS_MODELS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(../drivers drivers_build EXCLUDE_FROM_ALL)
+endif()
 if(NOT TARGET nexus_app_bus)
     set(NEXUS_APP_BUS_TESTS OFF CACHE BOOL "" FORCE)
     set(NEXUS_APP_BUS_MODELS OFF CACHE BOOL "" FORCE)
@@ -144,10 +149,27 @@ add_library(nexus_app_importer STATIC
     importer.cpp
     importer_kinds.cpp
     importer_roster.cpp
+    importer_build.cpp
+    importer_house.cpp
+    importer_v1_state.h
+    importer_v1_state.cpp
+    importer_sessions.cpp
+    importer_v2_bus.h
+    importer_v2_bus.cpp
+    importer_bus_messages.cpp
+    importer_board.cpp
+    importer_timers.cpp
+    importer_dashboards.cpp
+    importer_gate.h
+    importer_gate.cpp
 )
 target_include_directories(nexus_app_importer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# v2's own record writers (row 5.3): the driver session record and the bus's codec. The shipped session manager, never
+# the Mock variant (nexus_app_drivers_mock_on), which nothing linking the importer may link.
 target_link_libraries(nexus_app_importer PUBLIC
     nexus_app_migration_v1
+    nexus_app_drivers
+    nexus_app_bus
     nexus_app_store
     nexus_core_crypto
     nexus_core_platform

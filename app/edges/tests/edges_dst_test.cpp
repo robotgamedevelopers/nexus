@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
 
         CallerIdentity caller;
         caller.principal = "stella";
-        caller.owner = rng.coin(30) ? AiOwner::patrick : AiOwner::glenn;
+        caller.owner = rng.coin(30) ? AiOwner::other : AiOwner::mas_owner;
         RepoRef repo{rng.coin(40) ? "mas-bandwidth" : "robotgamedevelopers", "nexus"};
 
         const bool stale_head = rng.coin(20);
@@ -169,7 +169,7 @@ int main(int argc, char** argv) {
         MergeResult mres;
         const Status ms = forge.merge_pr(caller, mreq, mres);
 
-        const bool cross_owner_denied = (repo.org == "mas-bandwidth" && caller.owner != AiOwner::glenn);
+        const bool cross_owner_denied = (repo.org == "mas-bandwidth" && caller.owner != AiOwner::mas_owner);
         const bool classical_tls = (http.tls.kex_group != "X25519MLKEM768");
         const bool should_fail = cross_owner_denied || classical_tls || http.inject_corrupt_json ||
                                  stale_head || !http.ci_green;

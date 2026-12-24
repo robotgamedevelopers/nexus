@@ -3,7 +3,10 @@
 // nexus-engine: Unified Nexus v2 13-Layer Engine + 9-Layer Game Runtime Executable.
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
+#include "app/migration/importer_gate.h"
 #include "app/runtime/loader.h"
+#include "app/engine/server_wrap_store.h"
+#include "app/engine/no_core_dumps.h"
 
 #include <charconv>
 #include <iostream>
@@ -32,6 +35,10 @@ int main(int argc, char** argv) {
         }
     }
 #endif
+    // No core file holds the vault's keys or any secret this process has (app/engine/no_core_dumps.h).
+    if (!no_core_dumps()) {
+        std::fprintf(stderr, "nexus-engine: core dumps could not be turned off: errno %d\n", errno);
+    }
 
     if (argc < 2) {
         std::fprintf(stderr,
@@ -63,6 +70,7 @@ int main(int argc, char** argv) {
     std::string v2_root_dir;
     std::string import_from;
     std::string import_to;
+    bool release_v1 = false;
     std::string server_unit_path;
     std::string macos_plist_path;
     std::string service_ctl_bin;
@@ -120,6 +128,7 @@ int main(int argc, char** argv) {
         else if (arg == "--v2-root-dir") v2_root_dir = next_val();
         else if (arg == "--from") import_from = next_val();
         else if (arg == "--to") import_to = next_val();
+        else if (arg == "--release-v1") release_v1 = true;
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
         else if (arg == "--service-ctl") service_ctl_bin = next_val();
@@ -137,6 +146,13 @@ int main(int argc, char** argv) {
         }
         std::error_code ec_clean;
         if (ephemeral_state) std::filesystem::remove_all(cfg.state_dir, ec_clean);
+        // A check of a kept state dir opens its vault as the server does, with the seat keys' wrapping key.
+        if (!ephemeral_state) {
+            if (const auto ws = give_server_wrap_store(cfg); !ws.ok()) {
+                std::fprintf(stderr, "nexus-engine self-check failed: %s\n", ws.format().c_str());
+                return 1;
+            }
+        }
         UnifiedServerEngine eng(cfg);
         if (const auto st = eng.open(false); !st.ok()) {
             std::fprintf(stderr, "nexus-engine self-check failed: %s\n", st.what.c_str());
@@ -194,6 +210,11 @@ int main(int argc, char** argv) {
             cfg.allow_window_prompt = [sid = connection.text_session](const auto& id, const auto&) {
                 return sid == id;
             };
+        }
+        // Its vault is the server's: seat keys wrapped under the server's key, never written in plaintext.
+        if (const auto ws = give_server_wrap_store(cfg); !ws.ok()) {
+            std::fprintf(stderr, "nexus-engine ssp-server: %s\n", ws.format().c_str());
+            return 1;
         }
         UnifiedServerEngine eng(cfg);
         if (const auto st = eng.open(false); !st.ok()) {
@@ -280,8 +301,33 @@ int main(int argc, char** argv) {
     // and touches nothing else. One line per kind: its name, how many, and the checksum the receipt keeps.
     if (mode == "import") {
         if (import_from.empty() || import_to.empty()) {
-            std::fprintf(stderr, "nexus-engine import: --from <v1 server dir> and --to <new v2 state dir> required\n");
+            std::fprintf(stderr, "nexus-engine import: --from <v1 server dir> and --to <new v2 state dir> required "
+                                 "(with --release-v1: --to is the imported state dir)\n");
             return 2;
+        }
+        // The swap step (app/migration/importer_gate.h): once v1 is stopped, give v2 what the import held back.
+        if (release_v1) {
+            nexus::app::migration::GateOptions gopts;
+            gopts.from = import_from;
+            gopts.to = import_to;
+            nexus::app::migration::GateReport gate_rep;
+            if (const auto st = nexus::app::migration::release_v1_gate(gopts, gate_rep); !st.ok()) {
+                std::fprintf(stderr, "nexus-engine import --release-v1 %s: %s%s%s\n",
+                             nexus::app::migration::status_code_name(st.code), st.message.c_str(),
+                             st.fix.empty() ? "" : "; ", st.fix.c_str());
+                return 1;
+            }
+            std::printf("nexus-engine import --release-v1 ok: wakes=%llu sessions=%llu open_turns=%llu "
+                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu interrupted=%llu\n",
+                        static_cast<unsigned long long>(gate_rep.wakes),
+                        static_cast<unsigned long long>(gate_rep.sessions),
+                        static_cast<unsigned long long>(gate_rep.open_turns),
+                        static_cast<unsigned long long>(gate_rep.shown_prompts),
+                        static_cast<unsigned long long>(gate_rep.person_prompts),
+                        static_cast<unsigned long long>(gate_rep.held_messages),
+                        static_cast<unsigned long long>(gate_rep.interrupted));
+            for (const auto& line : gate_rep.notices) std::printf("notice release: %s\n", line.c_str());
+            return 0;
         }
         nexus::app::migration::ImportOptions iopts;
         iopts.from = import_from;
@@ -317,6 +363,7 @@ int main(int argc, char** argv) {
             std::printf("kind %s count=%llu sha256=%s\n", name.c_str(),
                         static_cast<unsigned long long>(tally.count), tally.sha256.c_str());
         }
+        for (const auto& [name, line] : irep.notices) std::printf("notice %s: %s\n", name.c_str(), line.c_str());
         return 0;
     }
 

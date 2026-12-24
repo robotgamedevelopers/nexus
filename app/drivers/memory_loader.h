@@ -51,6 +51,12 @@ Status posix_realpath(const std::string& path, std::string& real_out);
 Status read_committed_instructions(const CommittedInstructionsRequest& req, CommittedInstructionsResult& out,
                                    const GitRunner& git = nullptr, const RealpathFn& realpath_fn = nullptr);
 
+// memory.py open_memory_dir, at each start: `memory_dir` checked (validate_memory_dir), made owner only when it is
+// nexus's own place for it (under <server_home>/.nexus, the one place there it may be) and is not there, and refused when
+// it is any other that is not there, is not a directory or belongs to another user.
+Status open_memory_dir(const std::string& memory_dir, const std::string& server_home,
+                       const std::vector<std::string>& keep_out);
+
 // Reads `<memory_dir>/MEMORY.md` safely after validating memory_dir containment and opening non-following (`O_NOFOLLOW`).
 // Absent MEMORY.md returns Status::ok() with empty `content_out`.
 Status read_memory_markdown(std::string_view memory_dir, std::string_view server_home,

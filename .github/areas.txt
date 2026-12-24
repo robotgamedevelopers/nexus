@@ -307,6 +307,7 @@ app/common/**
 area app-drivers
 use github
 .github/workflows/app-drivers.yml
+core/**
 app/store/**
 app/common/**
 app/drivers/**
@@ -352,6 +353,7 @@ app/sync/**
 area app-vault
 use github
 .github/workflows/app-vault.yml
+core/**
 app/common/**
 app/vault/**
 

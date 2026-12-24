@@ -5,7 +5,7 @@
 (* v2-sec-pq-tls, practice/push-guard).                                    *)
 (*                                                                         *)
 (* Mode "ok" is the implementation. Seven reversed witnesses:              *)
-(*   "crossownercache"  Robot/Patrick AI reads Mas repo or Mas cache       *)
+(*   "crossownercache"  An AI of another owner reads Mas repo or cache     *)
 (*   "mergestalehead"   Forge merges PR after head SHA changed or CI red   *)
 (*   "pathsescape"      Bench worker marks card PASS with PATHS escape     *)
 (*   "classicalforge"   Forge TLS, Git SSH, Bench, or Play allows non-PQ   *)
@@ -29,7 +29,8 @@ ASSUME Mode \in {
 }
 ASSUME ReserveCap = 2
 
-Callers == {"patrick", "glenn"}
+\* A caller's owner: the configured mas_owner, or any other owner (edges.h AiOwner, ai_owner_name).
+Callers == {"other", "mas_owner"}
 Domains == {"robot", "mas"}
 RunStates == {"none", "check", "applied", "cancelled"}
 
@@ -56,7 +57,7 @@ vars == <<prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive,
           playState, auditLen, faultCrossOwnerCache, faultMergeStaleHead, faultPathsEscape,
           faultClassicalCrypto, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
-CanReadRepo(c, d) == d = "robot" \/ (c = "glenn" /\ d = "mas")
+CanReadRepo(c, d) == d = "robot" \/ (c = "mas_owner" /\ d = "mas")
 CanUseCache(c, d, m) == m = d /\ CanReadRepo(c, d)
 
 Init ==

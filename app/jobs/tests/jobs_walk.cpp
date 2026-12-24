@@ -89,7 +89,9 @@ public:
         }
         return Status{};
     }
+    bool fail = false;  // row 3.8: the walk's last step refuses the ended-work line's write
     Status upsert(const EndedSessionState& state) override {
+        if (fail) return Status{Code::os, 0, "walk: ended-work write refused"};
         std::vector<EndedSessionState> all;
         (void)load_all(all);
         bool found = false;
@@ -142,12 +144,15 @@ public:
         }
         return Status{};
     }
+    bool fail = false;  // row 3.8: the walk's last step refuses the job row's terminal write
     Status save_next_id(std::uint64_t next_id) override {
+        if (fail) return Status{Code::os, 0, "walk: job row write refused"};
         std::uint64_t old = 1; std::vector<JobRecord> recs;
         (void)load(old, recs);
         return write_all(next_id, recs);
     }
     Status upsert(const JobRecord& record) override {
+        if (fail) return Status{Code::os, 0, "walk: job row write refused"};
         std::uint64_t next_id = 1; std::vector<JobRecord> recs;
         (void)load(next_id, recs);
         bool found = false;
@@ -389,6 +394,7 @@ struct WalkEnv {
     bool arrived = false;
     int restarts = 0;
     int jobs_started = 0;
+    bool store_ok = true;
     int timer_ids[8] = {};
     int timer_count = 0;
     int max_timers = 2;
@@ -549,8 +555,36 @@ int main(int argc, char** argv) {
             const int idx = l.owner == "o1" ? 0 : (l.owner == "o2" ? 1 : -1);
             if (idx >= 0) { rh[idx] = l.exclusive ? 2 : l.slots; rx[idx] = l.exclusive; }
         }
+        // Ended-work lines owed: the store's (read back from disk) and the tracker's memory.
         EndedSessionState est;
-        const std::size_t owed = ds.ended->inspect("s1", est) ? est.pending_lines.size() : 0;
+        const std::size_t owed_mem = ds.ended->inspect("s1", est) ? est.pending_lines.size() : 0;
+        std::size_t owed = 0;
+        {
+            std::vector<EndedSessionState> all;
+            if (ds.ended_store->load_all(all).ok()) {
+                for (const auto& st : all) if (st.session_id == "s1") owed = st.pending_lines.size();
+            }
+        }
+        // The current job as the code holds it: its row in memory, its row in the store, its held exit.
+        auto terminal = [](JobState js) {
+            return js == JobState::exited || js == JobState::cancelled || js == JobState::lost;
+        };
+        bool mem_ended = false, dur_ended = false, exit_retired = false;
+        if (env.cur_job_id != 0) {
+            JobRecord mr;
+            if (ds.jobs->get(env.cur_job_id, mr).ok()) mem_ended = terminal(mr.state);
+            std::uint64_t nid = 0;
+            std::vector<JobRecord> rows;
+            std::uint64_t held_id = 0;
+            if (ds.job_store->load(nid, rows).ok()) {
+                for (const auto& r : rows) {
+                    if (r.id == env.cur_job_id) { dur_ended = terminal(r.state); held_id = r.held_id; }
+                }
+            }
+            nexus::core::held::HeldInfo hi;
+            exit_retired = held_id != 0 && env.held.get(held_id, hi).ok() &&
+                           hi.record.state == nexus::core::held::State::retired;
+        }
         const bool own_now = !ds.ledger->list("walk-owner").empty();
         const int tc = 8;
         std::string td = "<<";
@@ -572,6 +606,11 @@ int main(int argc, char** argv) {
                               ", up |-> " + walk::boolean(env.up) +
                               ", jobState |-> \"" + env.job_state + "\"" +
                               ", endedOwed |-> " + std::to_string(owed) +
+                              ", endedMem |-> " + std::to_string(owed_mem) +
+                              ", storeOk |-> " + walk::boolean(env.store_ok) +
+                              ", memEnded |-> " + walk::boolean(mem_ended) +
+                              ", durEnded |-> " + walk::boolean(dur_ended) +
+                              ", exitRetired |-> " + walk::boolean(exit_retired) +
                               ", timerDue |-> " + td +
                               ", resHeld |-> <<" + std::to_string(rh[0]) + ", " + std::to_string(rh[1]) + ">>" +
                               ", resExcl |-> <<" + walk::boolean(rx[0]) + ", " + walk::boolean(rx[1]) + ">>" +
@@ -588,40 +627,49 @@ int main(int argc, char** argv) {
         return 1;
     };
 
+    // EngineStart: destroy all in-memory stores/managers and reopen fresh instances from disk!
+    auto engine_start = [&]() -> int {
+        if (!env.held.begin_app(held_ep).ok()) return 1;
+        ds.reopen(env.held, env.clock, env.caps);
+        if (!ds.jobs->adopt_swap().ok()) return 1;
+        if (!ds.ended->load().ok() || !ds.ended->restore_after_restart().ok()) return 1;
+        if (!ds.timers->load().ok() || !ds.ledger->load().ok() || !ds.reserve->load().ok()) return 1;
+        env.up = true;
+        env.carried = false;
+        env.arrived = false;
+        emit_clean("start");
+        return 0;
+    };
+    auto spawn_job = [&]() -> int {
+        JobSpec js;
+        js.principal = "ai1";
+        js.name = "worker";
+        js.argv = {env.self, "child", "sleep"};
+        js.wall.profile_id = "sandbox-default";
+        JobRecord jr;
+        Status s = ds.jobs->submit(js, jr);
+        if (!s.ok()) return fail("submit", s);
+        // Negative check: unwalled non-admin job must refuse before spawning.
+        JobSpec bad = js;
+        bad.wall.profile_id.clear();
+        JobRecord bad_out;
+        if (ds.jobs->submit(bad, bad_out).code != Code::invalid) return fail("unwalled not refused", Status{Code::os, 0, "bug"});
+        env.job_state = "running";
+        env.cur_job_id = jr.id;
+        ++env.jobs_started;
+        emit_clean("spawn");
+        return 0;
+    };
+
     while (static_cast<int>(env.records.size()) - 1 < args.steps || (faulty && !faulted)) {
         if (!env.up) {
-            // EngineStart: destroy all in-memory stores/managers and reopen fresh instances from disk!
-            if (!env.held.begin_app(held_ep).ok()) return 1;
-            ds.reopen(env.held, env.clock, env.caps);
-            if (!ds.jobs->adopt_swap().ok()) return 1;
-            if (!ds.ended->load().ok() || !ds.ended->restore_after_restart().ok()) return 1;
-            if (!ds.timers->load().ok() || !ds.ledger->load().ok() || !ds.reserve->load().ok()) return 1;
-            env.up = true;
-            env.carried = false;
-            env.arrived = false;
-            emit_clean("start");
+            if (engine_start() != 0) return 1;
             continue;
         }
 
         unsigned op = rnd.below(13);
         if (op == 0 && env.job_state == "none") {
-            JobSpec js;
-            js.principal = "ai1";
-            js.name = "worker";
-            js.argv = {env.self, "child", "sleep"};
-            js.wall.profile_id = "sandbox-default";
-            JobRecord jr;
-            Status s = ds.jobs->submit(js, jr);
-            if (!s.ok()) return fail("submit", s);
-            // Negative check: unwalled non-admin job must refuse before spawning.
-            JobSpec bad = js;
-            bad.wall.profile_id.clear();
-            JobRecord bad_out;
-            if (ds.jobs->submit(bad, bad_out).code != Code::invalid) return fail("unwalled not refused", Status{Code::os, 0, "bug"});
-            env.job_state = "running";
-            env.cur_job_id = jr.id;
-            ++env.jobs_started;
-            emit_clean("spawn");
+            if (spawn_job() != 0) return 1;
         } else if (op == 1 && env.job_state == "running") {
             JobRecord jr;
             if (!ds.jobs->cancel(env.cur_job_id, jr).ok()) return fail("cancel", Status{Code::os, 0, "cancel"});
@@ -773,6 +821,42 @@ int main(int argc, char** argv) {
             (void)ds.audit->record(AuditKind::housekeep_step, "housekeeper", "/tmp/sym", "kept", "symlink");
             emit_clean("hk_symlink");
         }
+    }
+
+    // Row 3.8: every clean walk ends with one refused commit, which must answer the failure, apply nothing and tell
+    // nothing (FailStop). Odd seeds: the job row's terminal write (cancel, the path poll's exit and adopt_swap share).
+    // Even seeds: the ended-work line's write after the job row committed.
+    if (!faulty) {
+        if (!env.up && engine_start() != 0) return 1;
+        if (env.job_state == "ended") {
+            env.job_state = "none";
+            emit_clean("job_retire");
+        }
+        if (env.job_state == "none" && spawn_job() != 0) return 1;
+        if (args.seed % 2 == 1) {
+            ds.job_store->fail = true;
+            JobRecord jr;
+            const Status cs = ds.jobs->cancel(env.cur_job_id, jr);
+            if (cs.ok()) return fail("refused terminal write answered ok", cs);
+            env.store_ok = false;
+            emit_clean("fail_stop_row");
+        } else {
+            JobRecord jr;
+            if (!ds.jobs->cancel(env.cur_job_id, jr).ok()) return fail("cancel", Status{Code::os, 0, "cancel"});
+            ds.ended_store->fail = true;
+            EndedWorkLine line;
+            line.label = jr.name;
+            line.pid = jr.pid;
+            line.outcome = EndedOutcome::ended;
+            line.at_unix = env.clock.now_seconds();
+            const Status ns = ds.ended->note_session_ended("s1", {line});
+            if (ns.ok()) return fail("refused ended-work write answered ok", ns);
+            env.job_state = "ended";
+            env.store_ok = false;
+            emit_clean("fail_stop_line");
+        }
+        ds.job_store->fail = false;
+        ds.ended_store->fail = false;
     }
 
     if (env.job_state == "running") {
