@@ -440,6 +440,8 @@ void PraxWindow::push(const core::interface::Input& input) {
     prUiPushEvent(impl_->ui, kPrUiViewportMain, &event);
 }
 
+void PraxWindow::set_time(double time_s) { impl_->time_s = impl_->frame->time_s = time_s; }
+
 void PraxWindow::leave() {
     PrAppEvent event{};
     event.kind = PrAppEventKind_PointerLeave;

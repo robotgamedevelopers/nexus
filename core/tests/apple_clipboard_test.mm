@@ -35,6 +35,15 @@ int main() {
         rgba[0] = rgba[3] = rgba[4] = 255;
         rgba[7] = 128;
 
+        // What this machine's pasteboard does with AppKit's own plainest write, none of ours: a login with no pasteboard
+        // server refuses that too, and the failures below are then the machine's.
+        const NSInteger cleared = [board clearContents];
+        const bool plain = [board setString:@"plain" forType:NSPasteboardTypeString];
+        std::fprintf(stderr, "pasteboard %s: clearContents %ld, setString %s, read back \"%s\", general count %ld\n",
+                     board.name.UTF8String, static_cast<long>(cleared), plain ? "taken" : "refused",
+                     read(board, NSPasteboardTypeString).c_str(),
+                     static_cast<long>(NSPasteboard.generalPasteboard.changeCount));
+
         check(write_clipboard_to(board, ClipboardContent{}) == 0, "an empty copy writes nothing");
         const long first = write_clipboard_to(board, ClipboardContent{"words", "<p>words</p>", bytes, "image/jpeg"});
         check(first != 0, "a copy is taken");

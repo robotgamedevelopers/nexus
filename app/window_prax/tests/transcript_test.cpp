@@ -456,6 +456,41 @@ void entries_that_come_between_move_nothing() {
     check(near(need(text).at.top, top, 1.5f), "the view stands on the same reply: " + text);
 }
 
+// A page of history that comes in the frame a scroll leaves the end: only the scroll moves the view, though the page's
+// heights are guesses.
+void history_as_a_scroll_leaves_the_end_moves_nothing() {
+    for (const bool wheel : {false, true}) {
+        const auto top_after = [&](bool with_history) {
+            Rig r;
+            for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
+            for (auto& e : r.facts.sessions[7]) e.entry_seq += 1000;
+            r.look();
+            core::interface::Input up;
+            up.kind = core::interface::InputKind::scroll;
+            up.x = 500;
+            up.y = 300;
+            up.dy = wheel ? 3 * core::interface::kScrollLinePoints : 90;
+            up.scroll_lines = wheel;
+            r.window.push(up);
+            if (with_history) {
+                std::vector<Entry> page(40);
+                for (std::size_t i = 0; i < page.size(); ++i) {
+                    page[i].entry_seq = 900 + i;
+                    page[i].text = "older " + std::to_string(i) + (i % 3 == 0 ? std::string(900, 'w') + " and\n\nmore" : "");
+                }
+                auto& entries = r.facts.sessions[7];
+                entries.insert(entries.begin(), page.begin(), page.end());
+                ++r.facts.revision;
+            }
+            r.frames(60);
+            return need("answer 52").at.top;
+        };
+        const float alone = top_after(false), with = top_after(true);
+        check(near(alone, with, 1.5f), std::string(wheel ? "a wheel" : "a trackpad") + ": the reply stands at " +
+                                           std::to_string(with) + ", without history at " + std::to_string(alone));
+    }
+}
+
 // ---- Tool lines ----
 
 void tool_lines() {
@@ -695,6 +730,7 @@ int main() {
     run(hide_mode_hides_chatter, "hide_mode_hides_chatter");
     run(hide_mode_keeps_the_place, "hide_mode_keeps_the_place");
     run(entries_that_come_between_move_nothing, "entries_that_come_between_move_nothing");
+    run(history_as_a_scroll_leaves_the_end_moves_nothing, "history_as_a_scroll_leaves_the_end_moves_nothing");
     run(tool_lines, "tool_lines");
     run(details_open_and_close, "details_open_and_close");
     run(data_cards, "data_cards");

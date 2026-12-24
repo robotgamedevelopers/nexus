@@ -103,7 +103,7 @@ public:
     virtual void commit() = 0;
 
     // At the start of a round, before anything asks where a session stands: the places kept while no transcript was in the
-    // tree are this one's again.
+    // tree are this one's again, and the shown session stands where the person's scrolling has it by now.
     virtual void take_up(Frame& f) { (void)f; }
     virtual TranscriptPlace place(Frame& f, const TranscriptColumn& column, PrLayoutNode scroller, float viewport) = 0;
     virtual void declared(Frame& f, const TranscriptColumn& column) { (void)f; (void)column; }
@@ -118,6 +118,9 @@ public:
     // reads it for each session, and gives back where the same entry stands in the other mode; the shown session's
     // scroller is moved by the next place().
     virtual std::optional<float> scrolled(std::uint64_t session) const = 0;
+    // The offset the shown session's view had at the last layout, at its end too: what the person scrolls next is measured
+    // from there, so the element keeps the entry at it.
+    virtual std::optional<float> laid_at() const { return std::nullopt; }
     virtual void stand(std::uint64_t session, std::optional<float> offset) = 0;
     // The view goes to the newest item, whatever it showed (v1: View::cutFollow, followEndTab).
     void follow_end(std::uint64_t session) { stand(session, std::nullopt); }
