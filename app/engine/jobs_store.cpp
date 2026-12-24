@@ -344,6 +344,7 @@ Status A2OwnedStore::load(std::uint64_t& next_id, std::vector<jobs::OwnedEntry>&
         e.ssh_host = get_str(o, "ssh_host");
         e.ssh_job = get_str(o, "ssh_job");
         e.past_until = get_bool(o, "past_until");
+        e.origin = get_str(o, "origin");
         entries.push_back(std::move(e));
     }
     return Status{};
@@ -364,6 +365,8 @@ Status A2OwnedStore::upsert(const jobs::OwnedEntry& e) {
     o["ssh_host"] = jl::JsonValue(e.ssh_host);
     o["ssh_job"] = jl::JsonValue(e.ssh_job);
     o["past_until"] = jl::JsonValue(e.past_until);
+    // Written only when set, so the AI's own entries keep the record they always had.
+    if (!e.origin.empty()) o["origin"] = jl::JsonValue(e.origin);
     return store_put(store_, kKindOwned, "e/" + e.owner + "/" + e.id, jl::json_dump(jl::JsonValue(std::move(o))));
 }
 
