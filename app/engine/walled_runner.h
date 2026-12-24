@@ -25,7 +25,9 @@
 //     bound on threads, never a refusal): a run submitted while every worker is busy is queued in
 //     submission order and starts when one frees (row 3.9). A queued run holds no wall plan, no
 //     descriptor and no secret: the plan is built, the secrets fetched and the deadline taken
-//     (`clock_ms() + timeout_ms`) inside its work, when it starts. Submit still checks the request
+//     (`clock_ms() + timeout_ms`) inside its work, when it starts. The seat itself (its roots, denies and
+//     siblings) is read at submit, on the loop, and carried by value: the work reads none of the engine's state.
+//     Submit still checks the request
 //     in full (it builds the plan once and releases it at once), so refusals stay synchronous.
 #pragma once
 
@@ -104,6 +106,8 @@ struct SeatWallRequest {
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
     std::vector<std::string> net_tcp;
+    // Other AIs' directories, as WalledSeatConfig::sibling_homes: the builder keeps them out, and asks no one else.
+    std::vector<std::string> sibling_homes;
 };
 
 // Bridge interface implemented by `PlatformWallEnforcer` so `WalledProcessRunner` reuses the
@@ -116,6 +120,9 @@ public:
                                                                 std::vector<std::string>& argv,
                                                                 std::vector<std::string>& environment,
                                                                 std::vector<int>& preserve_fds) const = 0;
+    // The other AIs' directories the seat is kept out of, read from the engine's live state: engine loop only.
+    // `wrap_seat_argv` may run on a worker and reads none of that state; it is given this list in the request.
+    [[nodiscard]] virtual std::vector<std::string> sibling_homes_of(std::string_view /*seat_name*/) const { return {}; }
 };
 
 struct WalledSeatConfig {
@@ -128,9 +135,12 @@ struct WalledSeatConfig {
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
     std::vector<std::string> net_tcp{"443"};
+    std::vector<std::string> sibling_homes;  // filled by the runner at submit (SeatWallBuilder::sibling_homes_of)
 };
 
-// Resolves the seat and session strictly from the server-side connection tag (never caller arguments).
+// Resolves the seat and session strictly from the server-side connection tag (never caller arguments). It reads the
+// engine's live sessions, vault and roster, which only the engine loop may touch: the runner calls it in `submit`
+// alone and keeps the answer by value for the run's start on a worker.
 using SeatConfigLookup =
     std::function<std::optional<WalledSeatConfig>(std::string_view caller_ai, AsyncConnectionTag conn)>;
 
@@ -301,7 +311,10 @@ private:
 
     [[nodiscard]] std::uint64_t now_ms() const;
     [[nodiscard]] core::platform::Status prepare_request(const WalledRunRequest& req,
+                                                         const WalledSeatConfig& seat,
                                                          WalledPreparedSpawn& out_prepared) const;
+    // Engine loop only: the caller's seat as it is now, by value.
+    [[nodiscard]] core::platform::Status resolve_seat(const WalledRunRequest& req, WalledSeatConfig& out) const;
     std::size_t drain_stream_chunks_internal(std::optional<std::uint64_t> only_job_id);
 
     AsyncJobCoordinator& coordinator_;
