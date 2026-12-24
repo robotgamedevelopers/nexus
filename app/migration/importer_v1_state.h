@@ -40,6 +40,13 @@ std::string v1_server_id(std::string_view epoch);
 // id shared by every such v1, and never the empty epoch's.
 std::string mint_v1_server_id();
 
+// The id of the nexus AI's message a prompt gives, by its own header, its first line (v1.0.80 src/sync/bus_peer.h
+// busHeaderId); empty for any other prompt.
+std::string v1_native_id(std::string_view prompt);
+
+// v1's receipt counter for `key` (src/store/store.h applied): 0 when there is none.
+std::uint64_t v1_applied(const V1StoreState& store, const std::string& key);
+
 // The v2 store under <to>/store, for every kind that writes records (row 5.3): made by the first kind that opens it,
 // and opened as it is by each after (the sink makes every directory new, so a second make of it would be refused).
 [[nodiscard]] Status open_v2_store(ImportSink& v2, std::string_view kind, std::unique_ptr<store::Store>& out);

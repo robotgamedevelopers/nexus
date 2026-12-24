@@ -29,8 +29,8 @@ VARIABLES
     v1,               \* "running" or "stopped"
     lock,             \* who holds v1's store lock
     phase,            \* the gate's: idle, locked (v1's lock held, v2 store not yet open), committed
-    gated,            \* held back: in import.v1_wake, import.v1_pending, or bus.msg held by v1
-    live,             \* released into v2's live records: bus.wake, the driver's queue, bus.msg delivered
+    gated,            \* held back: in import.v1_wake, import.v1_pending, import.v1_mail
+    live,             \* released into v2's live records: bus.wake, the driver's queue, bus.msg
     engineOpen,       \* a v2 engine has the v2 store open (and so its lock)
     moved,            \* v1 wrote its store or notes after the import now in --to read them
     starts,           \* times v1 started (a bound for the model)

@@ -11,9 +11,12 @@
 //   release           v1 stopped: the counts; both wakes are bus.wake records with the bytes they were held with and
 //                     none is left gated; birch's record has v1's open turn and, in its queue, the continuation and
 //                     the waiting prompts (alder's message as peer), shown, then the person's queued prompt, not
-//                     shown; the goal clear is dropped with a notice; the transcripts are as imported; alder's queue
-//                     is the person's queued prompt, not shown, then the held mail, shown and peer; the held message
-//                     is Delivered at now_ms with no hold reason; no import.v1_pending record is left
+//                     shown; the request that turn was continuing is not sent again, the message written in it is; the
+//                     goal clear is dropped with a notice; alder's queue is the person's queued prompt, not shown; the
+//                     held message is Queued in the bus and its v1 entry gone; no import.v1_pending record is left
+//   as_v1_starts      a request still to be continued goes with v1's words; an AI working with no turn open is owed the
+//                     word; an archived session is given nothing, and its held mail stays Held
+//   wrong_directory   a copy of the v1 directory that was imported is refused
 //   second_release    a second release changes nothing and counts 0
 //   refused_stale     v1 ran on after the import (a record more in its log, its notes rewritten, or its log gone): the
 //                     release is refused, nothing changed, v1's lock let go; a new import of the same v1 is released
@@ -64,8 +67,6 @@ void check(bool cond, const std::string& what) {
     }
 }
 
-constexpr std::uint64_t kNow = kT0 + 7 * kHourMs;
-
 struct TempDir {
     std::string path;
     TempDir() {
@@ -111,7 +112,7 @@ std::string tree_hash(const std::string& root) {
 
 // Every record the gate reads or writes, as (kind, key) -> bytes.
 std::map<std::string, std::string> dump(const store::Store& st) {
-    const std::vector<std::string> kinds{kV1GatedWakeKind, kV1PendingKind, "bus.wake", "bus.msg", "bus.meta",
+    const std::vector<std::string> kinds{kV1GatedWakeKind, kV1PendingKind, kV1GatedMailKind, "bus.wake", "bus.msg", "bus.meta",
                                          std::string(drivers::DriverSessionManager::kSessionKind)};
     std::map<std::string, std::string> out;
     for (const std::string& kind : kinds) {
@@ -167,7 +168,6 @@ Status release(const std::string& from, const std::string& to, GateReport& rep) 
     GateOptions g;
     g.from = from;
     g.to = to;
-    g.now_ms = kNow;
     return release_v1_gate(g, rep);
 }
 
@@ -246,9 +246,9 @@ void gate() {
     check(rep.sessions == 2, "two sessions given what v1 owed (" + std::to_string(rep.sessions) + ")");
     check(rep.open_turns == 1, "birch's open turn handed on");
     check(rep.shown_prompts == 3,
-          "the continuation and two waiting prompts (" + std::to_string(rep.shown_prompts) + ")");
+          "the message of the cut turn and two waiting prompts (" + std::to_string(rep.shown_prompts) + ")");
     check(rep.person_prompts == 2, "alder's and birch's queued prompts (" + std::to_string(rep.person_prompts) + ")");
-    check(rep.held_messages == 1, "the held message given");
+    check(rep.held_messages == 1, "the held message put into the bus");
     check(rep.notices.size() == 1 && rep.notices[0].find("goal") != std::string::npos &&
               rep.notices[0].find(kGoalClearText) != std::string::npos,
           "the goal clear is dropped with a notice");
@@ -285,7 +285,7 @@ void gate() {
     check(birch.open_turn == 2 && birch.next_turn >= 3, "birch's record has v1's open turn, for v2's recovery");
     check(birch.transcript.size() == birch_imported.transcript.size(), "birch's transcript is as imported");
     const std::vector<std::pair<std::string, std::pair<bool, bool>>> want{
-        {"Carry on with the fence.", {false, true}},
+        {fixture_turn_mail_entry().bus_prompt + std::string(kV1ReplayNote), {true, true}},
         {fixture_waiting_peer_prompt(), {true, true}},
         {"And the shed roof.", {false, true}},
         {"Then the hedge.", {false, false}},
@@ -300,19 +300,18 @@ void gate() {
                   (want[i].second.first ? "yes" : "no") + ", shown " + (want[i].second.second ? "yes" : "no"));
     }
     check(snap_of("1", alder), "alder's record decodes");
-    check(alder.open_turn == 0 && alder.queue.size() == 2 && alder.queue[0].text == "And the gate?" &&
+    check(alder.open_turn == 0 && alder.queue.size() == 1 && alder.queue[0].text == "And the gate?" &&
               !alder.queue[0].shown && !alder.queue[0].is_peer,
           "alder's queued prompt is first in its queue, not shown");
-    check(alder.queue.size() == 2 && alder.queue[1].text == fixture_held_entry().bus_prompt && alder.queue[1].shown &&
-              alder.queue[1].is_peer && !alder.queue[1].is_wake,
-          "the held mail is behind it, shown, another AI's");
     drivers::SessionSnapshot alder_imported;
     {
         const std::string& raw = imported.at(std::string(drivers::DriverSessionManager::kSessionKind) + "\t1");
         const store::Bytes b(raw.begin(), raw.end());
         check(drivers::decode_session_record(store::ByteSpan(b), alder_imported).is_ok() &&
-                  alder.transcript.size() == alder_imported.transcript.size(),
-              "alder's transcript is as imported");
+                  alder.transcript.size() + 1 == alder_imported.transcript.size() &&
+                  std::none_of(alder.transcript.begin(), alder.transcript.end(),
+                               [](const auto& x) { return x.text == fixture_held_entry().text; }),
+              "alder's transcript is as imported but for the held mail's entry, which the bus writes when it gives it");
     }
 
     bus::BusMessage held;
@@ -320,9 +319,10 @@ void gate() {
     check(st->get_into("bus.msg", kHeldMessageId, mrec) &&
               bus::decode_message(std::string(mrec.value.begin(), mrec.value.end()), held).ok,
           "the held message is there");
-    check(held.stage == bus::MessageStage::Delivered && held.given_at_ms == kNow && held.delivered_at_ms == kNow &&
-              held.hold_reason.empty(),
-          "the held message is Delivered at the release's time, its hold reason cleared");
+    check(held.stage == bus::MessageStage::Queued && held.delivered_at_ms == 0 && held.hold_reason.empty() &&
+              held.to_session == 1 && held.prompt == fixture_held_entry().bus_prompt,
+          "the held message is Queued in the bus, which gives it as any other");
+    check(st->list(kV1GatedMailKind).empty(), "and held back no more");
     bus::BusMessage given;
     check(st->get_into("bus.msg", kBirchMessageId, mrec) &&
               bus::decode_message(std::string(mrec.value.begin(), mrec.value.end()), given).ok &&
@@ -344,6 +344,79 @@ void gate() {
     check(records_of(to) == released, "and changes nothing");
 
     check(tree_hash(v1) == v1_before, "v1 is byte for byte as it began");
+}
+
+void as_v1_starts() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState from = fixture_store_for_gate();
+    from.sessions[2].driver.open_turn = 0;  // birch's request is still to be continued
+    from.sessions[1].driver.working = true;
+    from.sessions[3].queue.push_back("Count them again.");
+    from.sessions[3].driver.waiting.push_back("And the pots.");
+    V1Entry late = fixture_entry(5, "nexus/birch\nSeeds\n\nThe seeds came.", kT0 - 80'000'000ull);
+    const std::string late_id = "nx-2-11111111111111111111111111111111";
+    late.bus_prompt = "Nexus message from birch (id " + late_id + ")\nSent: 2026-09-20T13:47:00Z\n\nSeeds";
+    from.sessions[3].transcript.push_back(late);
+    from.raw_applied["nexus:held:3:" + late_id] = 1;
+    make_v1_from(v1, from);
+    ImportOptions o;
+    o.from = v1;
+    o.to = to;
+    ImportReport irep;
+    check(run_import(o, irep).ok(), "the import succeeds");
+    check(std::any_of(irep.notices.begin(), irep.notices.end(),
+                      [](const auto& n) { return n.second.find("session 3 is archived with 2 prompts") == 0; }),
+          "the archived session's prompts are a notice");
+    GateReport rep;
+    const Status st = release(v1, to, rep);
+    check(st.ok() && rep.interrupted == 1 && rep.open_turns == 0, "the release succeeds: " + st.message);
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> v2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    if (!store::Store::open(*os, to + "/store", opts, v2).is_ok()) {
+        check(false, "the v2 store opens");
+        return;
+    }
+    const auto snap = [&](const std::string& id) {
+        store::Record rec;
+        drivers::SessionSnapshot s;
+        check(v2->get_into(std::string(drivers::DriverSessionManager::kSessionKind), id, rec) &&
+                  drivers::decode_session_record(store::ByteSpan(rec.value), s).is_ok(),
+              "session " + id + " decodes");
+        return s;
+    };
+    const auto birch = snap("2");
+    check(!birch.queue.empty() && birch.queue.front().text == std::string(kV1ContinueNote) + "Carry on with the fence." &&
+              birch.queue.front().shown,
+          "the request to be continued goes first, with v1's words");
+    check(std::none_of(birch.queue.begin(), birch.queue.end(),
+                       [](const auto& q) { return q.text.find(kV1ReplayNote) != std::string::npos; }),
+          "with no turn cut, no message is given again");
+    check(snap("1").return_owed == 1, "alder, working when v1 stopped, is owed the word of it");
+    check(snap("3").queue.empty(), "the archived session is given nothing");
+    store::Record rec;
+    bus::BusMessage m;
+    check(v2->get_into("bus.msg", late_id, rec) &&
+              bus::decode_message(std::string(rec.value.begin(), rec.value.end()), m).ok &&
+              m.stage == bus::MessageStage::Held && m.delivered_at_ms == 0,
+          "and the mail v1 held for it is Held, never said to be delivered");
+}
+
+void wrong_directory() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1_for_gate(v1);
+    check(import(v1, to).ok(), "the import succeeds");
+    fs::copy(v1, t.path + "/copy", fs::copy_options::recursive | fs::copy_options::copy_symlinks);
+    const auto before = records_of(to);
+    GateReport rep;
+    const Status st = release(t.path + "/copy", to, rep);
+    check(st.code == StatusCode::Refused && st.message.find("is not the directory this import was made from") !=
+                                                std::string::npos,
+          "a copy of the imported directory is refused: " + st.message);
+    check(records_of(to) == before, "and nothing changed");
 }
 
 // v1 goes on working after the import, then stops: what the import holds back may have been done by v1 since.
@@ -380,6 +453,11 @@ void refused_stale() {
         fixture_put(v1 + "/notes/notes", encode_v1_notes(notes));
     }
     stale(t.path + "/b", "notes/notes", "a wake v1 sent since");
+    import(t.path + "/r");
+    const std::string roster = slurp(v1 + "/nexus-config/ais.json");
+    fixture_put(v1 + "/nexus-config/ais.json", roster + " ");
+    stale(t.path + "/r", "nexus-config/ais.json", "the roster changed since");
+    fixture_put(v1 + "/nexus-config/ais.json", roster);
     import(t.path + "/c");
     const std::string log = slurp(v1 + "/store/log");
     fs::remove(v1 + "/store/log");
@@ -397,6 +475,8 @@ int main() {
     bus_prompt();
     gate();
     refused_stale();
+    as_v1_starts();
+    wrong_directory();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_gate_test: %d check(s) failed\n", failures);
         return 1;

@@ -23,14 +23,20 @@
 //                           driver (driver.waiting) and the person's queued prompts: never in the v2 driver's queue,
 //                           where they would run while v1, still running beside v2, runs them too. Each session's are
 //                           one record of importer.h kV1PendingKind (schema 1.0.1: u64 open turn, str continuation
-//                           prompt, u64 n and n str waiting prompts, u64 m and m str queued prompts), written only when
-//                           there is one; the importer's gate gives them to the driver once v1 is confirmed stopped.
+//                           prompt, u64 n and n str waiting prompts, u64 m and m str queued prompts, u64 1 when the AI
+//                           was working with no turn open), written only when there is one; the importer's gate gives
+//                           them to the driver once v1 is confirmed stopped. As v1's own next start would have it:
+//                           the other AIs' messages written in an open turn are first among the waiting prompts, to be
+//                           given again and saying so (Hub::cutTurnMail, replayPrompt, putBack); the continuation of a
+//                           goal's turn is not carried, as goals are not. A closed or archived session is owed nothing
+//                           (Hub::loadSession: such prompts are not sent); how many it had is a notice.
 //   the person's stop       an AI v1's store has stopped ("nexus:stopped:<ai>", v1 Hub::stopped: an odd count) is stopped
 //                           in v2 too, on the bus and in each of its sessions: nothing but the person's prompt opens a
 //                           turn of it, whatever the gate later gives it. v1's store does not say since when.
 //   not carried             the harness's own session id (the harness home v2 runs it in is not v1's, row 5.4); goals
 //                           and the driver's tags.
 #include "importer.h"
+#include "importer_gate.h"
 #include "importer_v1_state.h"
 
 #include "../bus/types.h"
@@ -102,6 +108,7 @@ public:
         bs_ = bus::BusState{};
         sessions_ = 0;
         epoch_.clear();
+        read_notices_.clear();
         if (const Status st = read_v1_session_store(v1, kKind, store_); !st.ok()) return st;
         if (!store_.present) return Status::Ok();
         V1NotesState notes;
@@ -136,7 +143,7 @@ public:
         // (the driver session records by id, what v1 still owes by id, then bus.meta). Count: the sessions.
         std::string summed;
         tally_ = KindTally{};
-        notices_.clear();
+        notices_ = read_notices_;
         if (sessions_ == 0) {
             tally_.sha256 = sha256_hex_str(summed);
             return Status::Ok();
@@ -254,23 +261,69 @@ private:
             snap.transcript = transcript_of(s.transcript, turns);
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
             records.emplace_back(snap.config.session_id, drivers::encode_session_record(snap));
-            if (s.driver.open_turn != 0 || !s.driver.waiting.empty() || !s.queue.empty()) {
+            const std::vector<std::string> waiting = waiting_of(id, s);
+            std::string continuation = s.driver.continuation_prompt;
+            if (s.info.closed || s.info.archived) {
+                const std::size_t unsent = s.driver.waiting.size() + s.queue.size() + (continuation.empty() ? 0 : 1);
+                if (unsent != 0) {
+                    read_notices_.push_back("session " + std::to_string(id) + " is archived with " +
+                                            std::to_string(unsent) + " prompt" + (unsent == 1 ? "" : "s") +
+                                            " never sent: not carried, as v1 does not send them either");
+                }
+                continue;
+            }
+            if (!continuation.empty() && s.driver.goal_turn) {
+                read_notices_.push_back("session " + std::to_string(id) + ": the unfinished turn of its goal is not "
+                                        "carried (goals are not)");
+                continuation.clear();
+            }
+            if (s.driver.open_turn != 0 || s.driver.working || !continuation.empty() || !waiting.empty() ||
+                !s.queue.empty()) {
                 store::AdditiveRecordBuilder owed(kPendingSchema);
-                owed.add_u64(s.driver.open_turn).add_str(s.driver.continuation_prompt);
-                owed.add_u64(s.driver.waiting.size());
-                for (const std::string& p : s.driver.waiting) owed.add_str(p);
+                owed.add_u64(s.driver.open_turn).add_str(continuation);
+                owed.add_u64(waiting.size());
+                for (const std::string& p : waiting) owed.add_str(p);
                 owed.add_u64(s.queue.size());
                 for (const std::string& p : s.queue) owed.add_str(p);
+                owed.add_u64(s.driver.working ? 1 : 0);
                 pending.emplace_back(snap.config.session_id, owed.finish());
             }
         }
         bs.next_session_id = std::max(store_.next_session, last_id + 1);
     }
 
+    // The prompts waiting for v1's driver as v1's next start finds them (src/server/drivers.cpp startSession): when a
+    // turn is open, the nexus AIs' messages written in it are put back first, after a prompt of the server's own.
+    std::vector<std::string> waiting_of(std::uint64_t id, const V1Session& s) const {
+        std::vector<std::string> waiting = s.driver.waiting;
+        if (s.driver.open_turn == 0) return waiting;
+        std::vector<std::string> again;
+        for (const std::string& mail : s.driver.turn_mail) {
+            const std::string returned = "nexus:mail-returned:" + mail + ":" + std::to_string(id) + ":";
+            const auto back = store_.raw_applied.lower_bound(returned);
+            if (v1_applied(store_, "nexus:mail:" + std::to_string(id) + ":" + mail) == 0 ||
+                (back != store_.raw_applied.end() && back->first.compare(0, returned.size(), returned) == 0)) {
+                continue;
+            }
+            const auto e = std::find_if(s.transcript.begin(), s.transcript.end(), [&mail](const V1Entry& x) {
+                return x.kind == 5u && v1_native_id(x.bus_prompt) == mail;
+            });
+            if (e == s.transcript.end()) continue;
+            std::string p = e->bus_prompt + std::string(kV1ReplayNote);
+            if (std::find(waiting.begin(), waiting.end(), p) == waiting.end() &&
+                std::find(again.begin(), again.end(), p) == again.end()) {
+                again.push_back(std::move(p));
+            }
+        }
+        const bool server_first = !waiting.empty() && (waiting.front() == kV1InterruptedPrompt ||
+                                                       waiting.front() == kV1SwitchedPrompt);
+        waiting.insert(waiting.begin() + (server_first ? 1 : 0), again.begin(), again.end());
+        return waiting;
+    }
+
     // v1.0.80 src/sync/hub.cpp Hub::stopped.
     bool stopped(const std::string& ai) const {
-        const auto it = store_.raw_applied.find("nexus:stopped:" + ai);
-        return it != store_.raw_applied.end() && it->second % 2 == 1;
+        return v1_applied(store_, "nexus:stopped:" + ai) % 2 == 1;
     }
 
     V1StoreState store_;
@@ -280,7 +333,7 @@ private:
     std::size_t sessions_ = 0;
     std::vector<std::pair<std::string, store::Bytes>> records_, pending_;
     bus::BusState bs_;
-    std::vector<std::string> notices_;
+    std::vector<std::string> read_notices_, notices_;
     KindTally tally_;
 };
 

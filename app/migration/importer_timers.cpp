@@ -22,6 +22,7 @@
 #include "v1_parsers.h"
 
 #include <algorithm>
+#include <set>
 
 namespace nexus::app::migration {
 
@@ -35,7 +36,35 @@ class TimersKind final : public ImportKind {
 public:
     std::string_view name() const noexcept override { return kKind; }
 
-    Status read(V1Source& v1) override { return read_v1_notes(v1, kKind, notes_); }
+    Status read(V1Source& v1) override {
+        if (const Status st = read_v1_notes(v1, kKind, notes_); !st.ok()) return st;
+        if (!notes_.present || notes_.wakes.empty()) return Status::Ok();
+        V1StoreState store;
+        if (const Status st = read_v1_session_store(v1, kKind, store); !st.ok()) return st;
+        // What v1's store says it sent (nexus:mail:<session>:<receipt>, a receipt naming one delivery or several joined
+        // by '+'; src/sync/notes.cpp deliveryId, receiptNames): v1 writes that before its notes file, so a wake can
+        // still be in the notes though it was sent. As v1's next start, a one-time wake sent goes, and a timer moves on.
+        std::set<std::string> sent;
+        const std::string head = "nexus:mail:";
+        for (auto it = store.raw_applied.lower_bound(head);
+             it != store.raw_applied.end() && it->first.compare(0, head.size(), head) == 0; ++it) {
+            const auto colon = it->first.find(':', head.size());
+            if (it->second == 0 || colon == std::string::npos) continue;
+            for (std::size_t at = colon + 1; at <= it->first.size();) {
+                const auto end = std::min(it->first.find('+', at), it->first.size());
+                sent.insert(it->first.substr(at, end - at));
+                at = end + 1;
+            }
+        }
+        std::vector<V1Wake> left;
+        for (V1Wake& w : notes_.wakes) {
+            if (w.every_ms == 0 && sent.count(w.id) != 0) continue;
+            while (w.every_ms != 0 && sent.count(w.id + "@" + std::to_string(w.due_ms)) != 0) w.due_ms += w.every_ms;
+            left.push_back(std::move(w));
+        }
+        notes_.wakes = std::move(left);
+        return Status::Ok();
+    }
 
     Status write(V1Source&, ImportSink& v2) override {
         // Checksum: SHA-256 over "import.v1_wake\n<id>\n<length>\n<bytes>" for each wake written, in v1's order, then

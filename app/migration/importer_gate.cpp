@@ -12,10 +12,13 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <cstdlib>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <utility>
 
 #if !defined(_WIN32)
@@ -40,6 +43,7 @@ struct Owed {
     std::string continuation;
     std::vector<std::string> waiting;
     std::vector<std::string> queued;
+    std::uint64_t working = 0;
 };
 
 Status decode_owed(const std::string& key, const store::Bytes& raw, Owed& out) {
@@ -74,44 +78,67 @@ Status decode_owed(const std::string& key, const store::Bytes& raw, Owed& out) {
     for (auto& p : out.queued) {
         if (!str(p)) return Status::Corrupt(where + " is short of its queued prompts");
     }
+    if (!u64(out.working)) return Status::Corrupt(where + " is short");
     return Status::Ok();
 }
 
 std::string str_of(const store::Bytes& b) { return std::string(b.begin(), b.end()); }
 store::Bytes bytes_of(const std::string& s) { return store::Bytes(s.begin(), s.end()); }
 
-// Whether v1's store and notes are byte for byte what the import read (its receipt's `read` lines; a file with no line
-// was not there). v1 went on working if not: it may have given the held mail, sent a wake or run a prompt since, and
-// what the import holds back would then run twice, and what v1 wrote since would be missing from v2.
+// Whether opts.from is the directory the import was made from (its receipt's `from` line: a copy of a running v1 has a
+// free lock and the same bytes), and what the import read there is byte for byte as it was (the `read` lines; a file with
+// no line was not there). v1 went on working if not: it may have given the held mail, sent a wake or run a prompt since,
+// and what the import holds back would then run twice, and what v1 wrote since would be missing from v2. Not looked at
+// again: a placed build and a note's files, which v1 never changes once written (a note is in notes/notes).
 Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
     const std::string path = opts.to + "/" + kImportReceiptName;
     store::Bytes raw;
     if (const auto rs = os.read_whole(path, raw); !rs.is_ok()) {
         return Status::IoError("release: the import's receipt " + path + " does not read: " + rs.message());
     }
-    std::map<std::string, std::string, std::less<>> read;  // path -> "<size>\t<sha256>"
+    std::string from;
+    std::map<std::string, std::pair<std::uint64_t, std::string>, std::less<>> read;  // path -> size, SHA-256
     const std::string text = str_of(raw);
     for (std::size_t at = 0; at < text.size();) {
         const std::size_t nl = std::min(text.find('\n', at), text.size());
         const std::string line = text.substr(at, nl - at);
         at = nl + 1;
+        if (line.rfind("from\t", 0) == 0) from = line.substr(5);
         if (line.rfind("read\t", 0) != 0) continue;
-        const std::size_t tab = line.find('\t', 5);
-        if (tab == std::string::npos) return Status::Corrupt("release: " + path + " has a read line with no size");
-        read[line.substr(5, tab - 5)] = line.substr(tab + 1);
+        const std::size_t size_at = line.find('\t', 5);
+        const std::size_t sha_at = size_at == std::string::npos ? size_at : line.find('\t', size_at + 1);
+        if (sha_at == std::string::npos) return Status::Corrupt("release: " + path + " has a read line cut short");
+        const std::string rel = line.substr(5, size_at - 5);
+        const std::uint64_t size = std::strtoull(line.c_str() + size_at + 1, nullptr, 10);
+        if (rel.rfind("builds/", 0) == 0 || rel.rfind("notes/files/", 0) == 0) continue;
+        // A file read twice: its longest read is the whole of it (a house file is read again only as far as its last
+        // whole line).
+        auto& seen = read[rel];
+        if (seen.second.empty() || size > seen.first) seen = {size, line.substr(sha_at + 1)};
     }
     std::unique_ptr<V1Source> v1;
     if (const Status st = V1Source::open(opts.from, v1); !st.ok()) return st;
-    for (const char* rel : {"store/snapshot", "store/log", "notes/notes"}) {
+    struct stat root{};
+    if (::fstat(v1->root_fd(), &root) != 0) {
+        return Status::IoError("release: fstat " + v1->root() + ": " + std::strerror(errno));
+    }
+    if (from != std::to_string(static_cast<std::uint64_t>(root.st_ino)) + "\t" + v1->root()) {
+        return Status::Refused("release: " + v1->root() + " is not the directory this import was made from (" +
+                                   from.substr(std::min(from.find('\t') + 1, from.size())) + ")",
+                               "name the v1 directory that was imported");
+    }
+    for (const char* rel : {"store/snapshot", "store/log", "notes/notes", "config", "nexus-config/accounts.json",
+                            "nexus-config/ais.json", "nexus-config/friends.json"}) {
+        read[rel];  // not read: must not be there
+    }
+    for (const auto& [rel, then] : read) {
         bool exists = false;
         if (const Status st = v1->stream_file(rel, [](std::string_view) { return Status::Ok(); }, exists); !st.ok()) {
             return st;
         }
-        const auto then = read.find(rel);
-        const std::string now =
-            exists ? std::to_string(v1->reads().back().size) + "\t" + v1->reads().back().sha256 : std::string();
-        if (now != (then == read.end() ? std::string() : then->second)) {
-            return Status::Refused("release: v1's " + std::string(rel) + " is not what this import read: v1 went on "
+        if (exists == then.second.empty() ||
+            (exists && (v1->reads().back().size != then.first || v1->reads().back().sha256 != then.second))) {
+            return Status::Refused("release: v1's " + rel + " is not what this import read: v1 went on "
                                    "working after the import",
                                    "with v1 stopped, import into a new directory and release that one");
         }
@@ -156,7 +183,7 @@ private:
 
 class Release {
 public:
-    Release(store::Store& st, std::uint64_t now_ms, GateReport& rep) : st_(st), now_(now_ms), rep_(rep) {}
+    Release(store::Store& st, GateReport& rep) : st_(st), rep_(rep) {}
 
     Status build() {
         for (const auto& rec : st_.list(kV1GatedWakeKind)) {
@@ -166,12 +193,21 @@ public:
             }
             wakes_.push_back(rec);
         }
-        for (const auto& rec : st_.list("bus.msg")) {
+        store::Record meta;
+        bus::BusState bs;
+        if (st_.get_into("bus.meta", "state", meta)) {
+            if (const auto ds = bus::decode_meta(str_of(meta.value), bs); !ds.ok) {
+                return Status::Corrupt("release: the bus registry does not decode: " + ds.message);
+            }
+        }
+        for (const auto& s : bs.sessions) {
+            if (s.archived) archived_.insert(std::to_string(s.id));
+        }
+        for (const auto& rec : st_.list(kV1GatedMailKind)) {
             bus::BusMessage m;
             if (const auto ds = bus::decode_message(str_of(rec.value), m); !ds.ok) {
-                return Status::Corrupt("release: the message " + rec.key + " does not decode: " + ds.message);
+                return Status::Corrupt("release: the held message " + rec.key + " does not decode: " + ds.message);
             }
-            if (m.stage != bus::MessageStage::Held || m.hold_reason != bus::kV1HoldReason) continue;
             held_[std::to_string(m.to_session)].push_back(std::move(m));
         }
         for (auto& [session, msgs] : held_) {
@@ -211,12 +247,9 @@ public:
                 if (auto s = tx.erase(kV1PendingKind, id); !s.is_ok()) return s;
             }
             for (const auto& [session, msgs] : held_) {
-                for (bus::BusMessage m : msgs) {
-                    m.stage = bus::MessageStage::Delivered;
-                    m.given_at_ms = now_;
-                    m.delivered_at_ms = now_;
-                    m.hold_reason.clear();
+                for (const bus::BusMessage& m : msgs) {
                     if (auto s = tx.put("bus.msg", m.id, bytes_of(bus::encode_message(m))); !s.is_ok()) return s;
+                    if (auto s = tx.erase(kV1GatedMailKind, m.id); !s.is_ok()) return s;
                 }
             }
             return store::Status::ok();
@@ -239,6 +272,7 @@ private:
             return Status::Corrupt("release: session " + id + "'s record does not decode: " + ds.message());
         }
         std::deque<Queued> front;
+        std::size_t archived_mail = 0;
         if (const auto it = owed_.find(id); it != owed_.end()) {
             const Owed& o = it->second;
             if (o.open_turn != 0) {
@@ -252,9 +286,16 @@ private:
                 }
                 ++rep_.open_turns;
             }
-            if (!o.continuation.empty()) {
-                front.push_back(Queued{o.continuation, v1_bus_prompt(o.continuation), false, true});
+            // As v1's own start (src/server/supervisor.cpp, the constructor): the request a turn that was open had been
+            // continuing is not sent again, for it may have run already; one still to be continued goes, told so; and an
+            // AI that was working with no turn open is owed the word that it was interrupted.
+            if (o.open_turn == 0 && !o.continuation.empty()) {
+                front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
+                                       false, true});
                 ++rep_.shown_prompts;
+            } else if (o.open_turn == 0 && o.working != 0) {
+                ++snap.return_owed;
+                ++rep_.interrupted;
             }
             for (const std::string& p : o.waiting) {
                 if (p.compare(0, kV1PendingGoalClear.size(), kV1PendingGoalClear) == 0) {
@@ -271,7 +312,28 @@ private:
             }
         }
         if (const auto it = held_.find(id); it != held_.end()) {
-            for (const bus::BusMessage& m : it->second) front.push_back(Queued{m.prompt, true, false, true});
+            for (bus::BusMessage& m : it->second) {
+                if (archived_.count(id) != 0) {
+                    // v1 keeps it with the archived session; so does the bus, which gives nothing to one.
+                    m.stage = bus::MessageStage::Held;
+                    m.hold_reason = "the session it was sent to is archived";
+                    ++archived_mail;
+                    continue;
+                }
+                // The bus writes a message's entry when it gives it, and v1 wrote one when it arrived: that one goes, so
+                // that the message is in the transcript once, where the AI got it.
+                const std::string shown = "nexus/" + m.from_ai + "\n" +
+                                          (m.subject.empty() ? m.body : m.subject + "\n\n" + m.body);
+                const auto entry = std::find_if(snap.transcript.rbegin(), snap.transcript.rend(), [&](const auto& x) {
+                    return x.kind == drivers::SessionSnapshot::TranscriptItem::Kind::UserPrompt && x.peer &&
+                           x.text == shown;
+                });
+                if (entry != snap.transcript.rend()) snap.transcript.erase(std::next(entry).base());
+            }
+            if (archived_mail != 0) {
+                rep_.notices.push_back("session " + id + " is archived: " + std::to_string(archived_mail) +
+                                       " message" + (archived_mail == 1 ? "" : "s") + " v1 held for it stay held");
+            }
         }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
         for (auto q = front.rbegin(); q != front.rend(); ++q) snap.queue.push_front(std::move(*q));
@@ -282,9 +344,9 @@ private:
     }
 
     store::Store& st_;
-    std::uint64_t now_;
     GateReport& rep_;
     std::vector<store::Record> wakes_;
+    std::set<std::string> archived_;
     std::map<std::string, std::vector<bus::BusMessage>> held_;
     std::map<std::string, Owed> owed_;
     std::vector<store::Record> records_;
@@ -333,7 +395,7 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
                                s.message());
     }
     GateReport rep;
-    Release r(*st, opts.now_ms, rep);
+    Release r(*st, rep);
     if (const Status s = r.build(); !s.ok()) return s;
     if (const Status s = r.commit(); !s.ok()) return s;
     if (opts.observer) opts.observer->on_step("committed", st.get());

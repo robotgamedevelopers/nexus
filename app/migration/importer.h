@@ -57,9 +57,11 @@ inline constexpr const char* kImportReceiptName = "import-receipt";
 //                        them while it runs.
 //   kV1PendingKind       per session (keyed by its id), what v1's driver had not yet given its harness: the open turn,
 //                        the prompts waiting for a driver, the person's queued prompts (importer_sessions.cpp).
-// And bus mail v1 held is a bus message Held with bus::kV1HoldReason (importer_bus_messages.cpp).
+//   kV1GatedMailKind     the mail v1 holds for an AI and has not given it, each a bus message record (bus codec) as it
+//                        goes into the bus's own (bus.msg), keyed by its id (importer_bus_messages.cpp).
 inline constexpr const char* kV1GatedWakeKind = "import.v1_wake";
 inline constexpr const char* kV1PendingKind = "import.v1_pending";
+inline constexpr const char* kV1GatedMailKind = "import.v1_mail";
 
 // ---- The v1 side: read only ----
 
@@ -403,6 +405,7 @@ struct ImportOptions {
 
 struct ImportReport {
     std::string from;  // canonical
+    std::uint64_t from_inode = 0;  // that directory's, by which the gate knows it again
     std::string to;    // canonical
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;

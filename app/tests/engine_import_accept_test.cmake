@@ -28,8 +28,8 @@ if(NOT v1_counts STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: the counts differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
 endif()
 # The two agree on something: every kind the made-up v1 holds.
-foreach(line "sessions 3 next 4" "entries person 3 bus 2 ai 4 other 2" "messages 2 delivered 1 returned 0 held 1 "
-             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 1 waiting 3 queued 2")
+foreach(line "sessions 3 next 4" "entries person 3 bus 3 ai 4 other 2" "messages 3 delivered 2 returned 0 held 1 "
+             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 1 waiting 4 queued 2 working 0")
     string(FIND "${v1_counts}" "${line}" at)
     if(at EQUAL -1)
         message(FATAL_ERROR "engine_import_accept_test: no line \"${line}\" in:\n${v1_counts}")
@@ -38,7 +38,7 @@ endforeach()
 
 run("the release" ignored "${ENGINE}" import --release-v1 --from "${v1}" --to "${to}")
 run("the replies and the timers" resolved "${ACCEPT}" resolve "${to}")
-if(NOT resolved MATCHES "replies 1 reached 1\n" OR NOT resolved MATCHES "wakes 2 sent 2 to_no_ai 0\n")
+if(NOT resolved MATCHES "replies 2 reached 2\n" OR NOT resolved MATCHES "wakes 2 sent 2 to_no_ai 0\n")
     message(FATAL_ERROR "engine_import_accept_test: not resolved: ${resolved}")
 endif()
 

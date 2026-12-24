@@ -5,7 +5,6 @@
 #include "app/runtime/loader.h"
 
 #include <charconv>
-#include <chrono>
 #include <iostream>
 #include <cstdio>
 #include <filesystem>
@@ -286,15 +285,11 @@ int main(int argc, char** argv) {
                                  "(with --release-v1: --to is the imported state dir)\n");
             return 2;
         }
-        // The swap step (app/migration/importer_gate.h): once v1 is stopped, give v2 what the import held back. The
-        // one real clock of the release is here.
+        // The swap step (app/migration/importer_gate.h): once v1 is stopped, give v2 what the import held back.
         if (release_v1) {
             nexus::app::migration::GateOptions gopts;
             gopts.from = import_from;
             gopts.to = import_to;
-            gopts.now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                          std::chrono::system_clock::now().time_since_epoch())
-                                                          .count());
             nexus::app::migration::GateReport gate_rep;
             if (const auto st = nexus::app::migration::release_v1_gate(gopts, gate_rep); !st.ok()) {
                 std::fprintf(stderr, "nexus-engine import --release-v1 %s: %s%s%s\n",
@@ -303,13 +298,14 @@ int main(int argc, char** argv) {
                 return 1;
             }
             std::printf("nexus-engine import --release-v1 ok: wakes=%llu sessions=%llu open_turns=%llu "
-                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu\n",
+                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu interrupted=%llu\n",
                         static_cast<unsigned long long>(gate_rep.wakes),
                         static_cast<unsigned long long>(gate_rep.sessions),
                         static_cast<unsigned long long>(gate_rep.open_turns),
                         static_cast<unsigned long long>(gate_rep.shown_prompts),
                         static_cast<unsigned long long>(gate_rep.person_prompts),
-                        static_cast<unsigned long long>(gate_rep.held_messages));
+                        static_cast<unsigned long long>(gate_rep.held_messages),
+                        static_cast<unsigned long long>(gate_rep.interrupted));
             for (const auto& line : gate_rep.notices) std::printf("notice release: %s\n", line.c_str());
             return 0;
         }

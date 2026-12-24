@@ -494,6 +494,7 @@ private:
 
 std::string receipt_text(const ImportReport& rep) {
     std::string out = "nexus-import 1\n";
+    out += "from\t" + std::to_string(rep.from_inode) + "\t" + rep.from + "\n";
     for (const auto& [name, tally] : rep.kinds) {
         out += "kind\t" + name + "\t" + std::to_string(tally.count) + "\t" + tally.sha256 + "\n";
     }
@@ -1323,6 +1324,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         tell(opts.observer, "refuse");
         return Status::IoError("import: fstat " + v1->root() + ": " + errno_text(errno));
     }
+    report.from_inode = static_cast<std::uint64_t>(v1_st.st_ino);
     const Status overlap = Status::Refused("import: --to " + to + " and --from " + v1->root() +
                                            " overlap; the v2 state directory must be separate from v1's");
     {

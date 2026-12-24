@@ -345,7 +345,6 @@ void stopped_stays_stopped() {
     GateOptions g;
     g.from = v1;
     g.to = to;
-    g.now_ms = kT0 + kHourMs;
     GateReport gate;
     check(release_v1_gate(g, gate).ok() && gate.open_turns == 1, "and is released");
     auto os = store::make_os_fs();

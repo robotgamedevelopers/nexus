@@ -3,11 +3,11 @@
 //
 // - a made-up v1 (app/migration/tests/importer_v1_fixture.h make_v1_for_gate) imports, and is released at a time
 //   given as an argument; the engine then opens the state directory (the clock is an argument: ManualClock)
-// - the mail v1 held for alder is Delivered and nothing is held by v1 any more; both wakes are in the live bus
+// - the mail v1 held for alder is in the bus, not said to be delivered; both wakes are in the live bus
 // - birch's open v1 turn is cut by the engine's restart recovery (RETURNED owed) and its owed prompts are queued
-// - alder's queue is the person's prompt, then the held mail; with alder's driver started (a made-up driver program
-//   that answers each turn), the person's prompt opens its turn with its one entry, and the held mail's turn opens
-//   with the transcript still holding exactly ONE entry for that message (the one v1 wrote when it arrived)
+// - with alder's driver started (a made-up driver program that answers each turn), the person's queued prompt opens its
+//   turn with its one entry; then the bus gives the held mail, which is Delivered and has exactly one entry
+// - nothing in v2 starts a driver for owed work yet, after a release as after a restart (gate 3's rows): the test does
 // - the released timer does not fire before its time and fires at it (tick_bus), to alder's session 1
 //
 // The driver program is a shell script run as alder's (the admin seat's) driver: a functional test.
@@ -75,7 +75,6 @@ int main() {
         mig::GateOptions g;
         g.from = v1;
         g.to = to;
-        g.now_ms = t0 + 60'000;
         mig::GateReport gate_rep;
         const auto released = mig::release_v1_gate(g, gate_rep);
         check(released.ok(), "the release succeeds: " + released.message);
@@ -111,16 +110,12 @@ done
     check(st.ok(), "the engine opens the release: " + st.what);
     if (st.ok()) {
         const auto bs = eng.bus().snapshot();
-        bool held_delivered = false, any_v1_held = false;
+        bool held_queued = false;
         for (const auto& m : bs.messages) {
-            if (m.id == mig::testing::kHeldMessageId) {
-                held_delivered =
-                    m.stage == nexus::app::bus::MessageStage::Delivered && m.delivered_at_ms == t0 + 60'000;
-            }
-            any_v1_held = any_v1_held || m.hold_reason == nexus::app::bus::kV1HoldReason;
+            held_queued = held_queued || (m.id == mig::testing::kHeldMessageId && m.delivered_at_ms == 0 &&
+                                          m.stage != nexus::app::bus::MessageStage::Delivered);
         }
-        check(held_delivered, "the mail v1 held is Delivered at the release's time");
-        check(!any_v1_held, "nothing is held by v1 any more");
+        check(held_queued, "the mail v1 held is in the bus, not said to be delivered");
         check(bs.wakes.size() == 2, "both wakes are in the live bus (" + std::to_string(bs.wakes.size()) + ")");
 
         const auto* birch = eng.drivers().session("2");
@@ -129,11 +124,10 @@ done
         check(birch != nullptr && birch->queue.size() == 4, "birch's owed prompts are queued");
 
         const auto* alder = eng.drivers().session("1");
-        check(alder != nullptr && alder->queue.size() == 2 && alder->queue[0].text == "And the gate?" &&
-                  alder->queue[1].text == held_prompt && alder->queue[1].shown,
-              "alder's queue is the person's prompt, then the held mail (shown)");
-        check(alder != nullptr && items_with(*alder, held_text) == 1 && items_with(*alder, held_prompt) == 0,
-              "the held message has its one entry, the one v1 wrote");
+        check(alder != nullptr && alder->queue.size() == 1 && alder->queue[0].text == "And the gate?",
+              "alder's queue is the person's prompt");
+        check(alder != nullptr && items_with(*alder, held_text) == 0 && items_with(*alder, held_prompt) == 0,
+              "the held message has no entry until it is given");
 
         // No released timer before its time.
         (void)eng.tick_bus();
@@ -157,10 +151,25 @@ done
             for (int i = 0; i < 100 && alder->open_turn != 0; ++i) {
                 if (!eng.drivers().poll_session("1", 50, clock.now_ms()).is_ok()) break;
             }
-            check(alder->open_turn == 0 && alder->queue.empty(), "both turns ran and ended");
+            check(alder->open_turn == 0 && alder->queue.empty(), "the person's turn ran and ended");
+            // Then the bus gives the held mail, as any other: each pass gives what can go and reads the driver.
+            const auto held_stage = [&]() {
+                for (const auto& m : eng.bus().snapshot().messages) {
+                    if (m.id == mig::testing::kHeldMessageId) return m.stage;
+                }
+                return nexus::app::bus::MessageStage::Refused;
+            };
+            for (int i = 0; i < 100 && (alder->next_turn < first + 2 || alder->open_turn != 0); ++i) {
+                (void)eng.tick_bus();
+                (void)eng.bus().dispatch_all();
+                if (!eng.drivers().poll_session("1", 50, clock.now_ms()).is_ok()) break;
+            }
+            check(held_stage() == nexus::app::bus::MessageStage::Delivered, "the held mail is Delivered once given");
             check(items_with(*alder, "reply " + std::to_string(first + 1)) == 1, "the held mail's turn was answered");
-            check(items_with(*alder, held_text) == 1 && items_with(*alder, held_prompt) == 0,
-                  "and the transcript still holds exactly one entry for the held message");
+            const auto entries = std::count_if(alder->transcript.begin(), alder->transcript.end(), [&](const auto& it) {
+                return it.text.find(mig::testing::kHeldMessageId) != std::string::npos || it.text == held_text;
+            });
+            check(entries == 1, "and the transcript holds exactly one entry for it (" + std::to_string(entries) + ")");
         }
 
         // The released timer fires at its time, to alder's session 1.

@@ -2,7 +2,7 @@
 //
 //   messages             birch's message to alder is one bus.msg record under v1's id: from birch's session 2 under
 //                        v1's server id, to session 1, its subject, body, prompt and times, delivered; a message v1
-//                        holds and has not given is Held (bus::kV1HoldReason), one held and given since Delivered; a
+//                        holds and has not given is held back for the gate, one held and given since Delivered; a
 //                        message v1 gave back is Returned; the registry's next seq follows the messages
 //   header               v1's prompt header is read: native and outside senders, the sent time, the reply id; a
 //                        prompt that is not a message's has none
@@ -158,13 +158,14 @@ void messages() {
         check(import(v1, dir, hrep).ok(), "the import with a held message succeeds");
         V2 h(dir);
         bus::BusMessage hm;
-        check(bus::decode_message(h.value("bus.msg", kBirchMessageId), hm).ok, "the held message is carried");
+        check(bus::decode_message(h.value(given ? "bus.msg" : kV1GatedMailKind, kBirchMessageId), hm).ok,
+              "the held message is carried");
         if (given) {
             check(hm.stage == bus::MessageStage::Delivered, "held, then given by v1: Delivered");
         } else {
-            check(hm.stage == bus::MessageStage::Held && hm.hold_reason == bus::kV1HoldReason &&
-                      hm.delivered_at_ms == 0,
-                  "held by v1 and not yet given: Held until v1 stops");
+            check(hm.stage == bus::MessageStage::Queued && hm.delivered_at_ms == 0 && hm.given_at_ms == 0 &&
+                      h.st->list("bus.msg").empty(),
+                  "held by v1 and not yet given: held back for the gate, not in the bus");
         }
     }
 
@@ -179,6 +180,55 @@ void messages() {
     bus::BusMessage back;
     check(bus::decode_message(r.value("bus.msg", kBirchMessageId), back).ok && back.stage == bus::MessageStage::Returned,
           "a message v1 gave back is Returned");
+}
+
+// A message in more than one session: a merge moved it, or it was sent to several of the AI's tabs.
+void copies() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    const std::string held = "nexus:held:", mail = "nexus:mail:", id = kBirchMessageId;
+    int n = 0;
+    // alder's sessions 1 (open) and 4 (open) both have birch's message, with these receipts.
+    const auto run = [&](const std::vector<std::pair<std::string, std::uint64_t>>& receipts, std::uint64_t to,
+                         bool gated, std::size_t in_bus, std::size_t held_back, const std::string& what) {
+        fs::remove_all(v1);
+        V1StoreState st = fixture_store();
+        st.raw_applied.clear();
+        for (const auto& [key, count] : receipts) st.raw_applied[key] = count;
+        V1Session second = st.sessions[1];
+        second.id = 4;
+        second.queue.clear();
+        second.transcript = {fixture_bus_entry()};
+        st.sessions[4] = second;
+        st.next_session = 5;
+        make_v1_from(v1, st);
+        const std::string to_dir = t.path + "/v2-" + std::to_string(++n);
+        ImportReport rep;
+        const Status got = import(v1, to_dir, rep);
+        check(got.ok(), what + ": imports: " + got.message);
+        V2 v2(to_dir);
+        if (!v2.st) return;
+        bus::BusMessage m;
+        check(bus::decode_message(v2.value(gated ? kV1GatedMailKind : "bus.msg", id), m).ok && m.to_session == to,
+              what + ": the message is session " + std::to_string(to) + "'s");
+        check(v2.st->list("bus.msg").size() == in_bus && v2.st->list(kV1GatedMailKind).size() == held_back,
+              what + ": the copies in the bus and held back");
+        for (const auto& r : v2.st->list(kV1GatedMailKind)) {
+            bus::BusMessage x;
+            check(bus::decode_message(std::string(r.value.begin(), r.value.end()), x).ok &&
+                      (x.id == id || (x.id == "nx-0-" + std::to_string(x.seq) && x.to_session == 4)),
+                  what + ": another tab's held copy has an id of its own");
+        }
+    };
+    run({{held + "1:" + id, 1}, {held + "4:" + id, 1}, {"nexus:merge-moved:1:" + id, 1}}, 4, true, 0, 1,
+        "moved by a merge, still held");
+    run({{held + "1:" + id, 1}, {held + "4:" + id, 1}, {mail + "4:" + id, 1}, {"nexus:merge-moved:1:" + id, 1}}, 4, false, 1,
+        0, "moved by a merge, then given");
+    run({{held + "1:" + id, 1}, {held + "4:" + id, 1}, {"nexus:merge-moved:1:" + id, 2},
+         {"nexus:merge-mail-back:4:" + id, 1}},
+        1, true, 0, 1, "given back by a failed merge");
+    run({{mail + "1:" + id, 1}, {held + "4:" + id, 1}}, 1, false, 1, 1, "sent to two tabs, one still held");
+    run({{held + "1:" + id, 1}, {held + "4:" + id, 1}}, 1, true, 0, 2, "sent to two tabs, both held");
 }
 
 void header() {
@@ -346,6 +396,24 @@ void timers() {
           "birch's wake goes to alder, once");
 }
 
+// v1 stopped between sending a wake and taking it out of its notes: its store says it was sent.
+void timers_sent() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState st = fixture_store();
+    const std::uint64_t due = kT0 + 2 * kHourMs;
+    st.raw_applied[std::string("nexus:mail:1:") + kWakeId + "+" + kTimerId + "@" + std::to_string(due)] = 1;
+    make_v1_from(v1, st);
+    ImportReport rep;
+    check(import(v1, to, rep).ok(), "the import succeeds");
+    V2 v2(to);
+    if (!v2.st) return;
+    bus::ScheduledWake timer;
+    check(v2.st->list(kV1GatedWakeKind).size() == 1 &&
+              bus::decode_wake(v2.value(kV1GatedWakeKind, kTimerId), timer).ok && timer.due_at_ms == due + kHourMs,
+          "the wake v1 sent is not carried, and the timer goes on from its next time");
+}
+
 void notes_without_store() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
@@ -393,7 +461,9 @@ int main() {
     board();
     board_bad_file();
     read_bounds();
+    copies();
     timers();
+    timers_sent();
     notes_without_store();
     counts();
     if (failures != 0) {

@@ -89,29 +89,67 @@ def entry(frame):
     return kind, text, prompt, at
 
 
+class Driver:
+    def __init__(self):
+        self.turn, self.waiting, self.goes_on, self.working, self.goal_turn, self.mail = 0, [], b"", False, False, []
+
+
 def driver(r):
-    """The turn open and the prompts waiting; the tail after it as far as the continuation (the tags 0xA1, 0xA3)."""
+    """The turn open and the prompts waiting; what follows them is tags()'s."""
+    d = Driver()
     r.u64()
-    turn = r.u64()
+    d.turn = r.u64()
     r.str()
-    waiting = r.u32()
-    for _ in range(waiting):
-        r.str()
-    return [turn, waiting, b""]
+    d.waiting = [r.str() for _ in range(r.u32())]
+    return d
 
 
-def continuation(r, drv):
-    if r.peek() == 0xA1:
-        r.u8()
-        r.str()
-    if r.peek() == 0xA3:
-        r.u8()
-        drv[2] = r.str()
+def tags(r, d):
+    """The tagged ends of a driver and of an info, in whatever order the two are written; True when one is 0xA5, closed."""
+    closed = False
+    while not r.done():
+        tag = r.u8()
+        if tag == 0xA1:
+            r.str()
+        elif tag == 0xA3:
+            d.goes_on = r.str()
+            for _ in range(r.u32()):
+                r.str()
+            r.u8()
+        elif tag == 0xA4:
+            r.str(), r.u64()
+        elif tag == 0xA5:
+            closed = True
+        elif tag == 0xA6:
+            d.working = True
+        elif tag == 0xA7:
+            d.goal_turn = r.u8() == 1
+            for _ in range(r.u32()):
+                r.u32()
+        elif tag == 0xA8:
+            for _ in range(r.u32()):
+                r.u32()
+        elif tag == 0xA9:
+            r.str(), r.str(), r.str()
+        elif tag == 0xAA:
+            d.mail = [r.str() for _ in range(r.u32())]
+        elif tag == 0xAC:
+            r.u64()
+        elif tag == 0xAE:
+            r.u8()
+            for _ in range(r.u32()):
+                r.str()
+            r.u64(), r.u64(), r.u8()
+            for _ in range(r.u32()):
+                r.str()
+        elif tag not in (0xA2, 0xAB):
+            raise ValueError("a session has an ending this reader does not know")
+    return closed
 
 
 class Session:
     def __init__(self):
-        self.entries, self.queue, self.driver, self.ai = [], 0, [0, 0, b""], b""
+        self.entries, self.queue, self.driver, self.ai, self.closed = [], 0, Driver(), b"", False
 
 
 def framed(r, what, newest):
@@ -144,7 +182,7 @@ def store(v1):
             f.u8()
             f.str()
             f.str()  # the instance stands between the driver's tail and its tags
-            continuation(f, s.driver)
+            s.closed = tags(f, s.driver)
             sessions[sid] = s
         for _ in range(r.u32()):
             name = r.str()
@@ -175,11 +213,14 @@ def store(v1):
                 if not f.done():
                     f.u8()
                     f.str()
-                    continuation(f, s.driver)
+                    tags(f, s.driver)
             elif kind == 4:
                 s.queue -= 1
             elif kind == 5:
                 s.ai = f.str()
+                for _ in range(5):
+                    f.str()
+                s.closed = tags(f, Driver())
         client = r.str()
         num = r.u64()
         if client:
@@ -270,27 +311,43 @@ def main():
         print("session", sid, "entries", len(sessions[sid].entries), "timed", timed, "sha256", h.hexdigest())
     print("entries person", kinds[b"P"], "bus", kinds[b"B"], "ai", kinds[b"A"], "other", kinds[b"N"])
 
-    seen, lines, stage = set(), [], {"delivered": 0, "returned": 0, "held": 0}
+    # Each session's copy of each message, as v1's next start would find it (src/sync/hub.cpp readHeld, holds).
+    copies, lines, stage = {}, [], {"delivered": 0, "returned": 0, "held": 0}
     for sid in sorted(sessions):
         for kind, _text, prompt, _at in sessions[sid].entries:
             found = message(prompt) if kind == 5 and prompt else None
-            if found is None or (found[1] and found[0] in seen):
+            if found is None:
                 continue
             mid, native = found
-            if native:
-                seen.add(mid)
-            tail = b"%d:%s" % (sid, mid)
+            at = b"%d:%s" % (sid, mid)
+            became = "delivered"
             if any(k.startswith(b"nexus:mail-returned:%s:%d:" % (mid, sid)) for k in applied):
-                stage["returned"] += 1
-            elif b"nexus:held:" + tail in applied and b"nexus:mail:" + tail not in applied:
-                stage["held"] += 1
-            else:
-                stage["delivered"] += 1
-            lines.append(b"%s %d\n" % (mid, sid))
+                became = "returned"
+            elif native and applied.get(b"nexus:held:" + at) and not applied.get(b"nexus:mail:" + at):
+                left = applied.get(b"nexus:merge-moved:" + at, 0) % 2 or applied.get(b"nexus:merge-mail-back:" + at)
+                became = "elsewhere" if left else "held"
+            copies.setdefault(mid if native else (mid, len(copies)), {}).setdefault(sid, (became, mid))
+    for held in copies.values():
+        # One session's is the message's record: one that was given it, else one it came back from, else one it waits for.
+        order = ["delivered", "returned", "held"]
+        ranked = sorted((order.index(became), sid, mid) for sid, (became, mid) in held.items() if became in order)
+        for n, (rank, sid, mid) in enumerate(ranked):
+            if n == 0 or order[rank] == "held":
+                stage[order[rank]] += 1
+                lines.append(b"%s %d%s\n" % (mid, sid, b" held" if order[rank] == "held" else b""))
     print("messages", len(lines), "delivered", stage["delivered"], "returned", stage["returned"], "held",
           stage["held"], "sha256", sha(b"".join(sorted(lines))))
 
     wakes, board = notes(v1)
+    # A wake the store says was sent is not owed again, though v1 had not yet taken it out of its notes.
+    sent = set()
+    for key, count in applied.items():
+        if key.startswith(b"nexus:mail:") and count:
+            sent.update(key.split(b":", 3)[3].split(b"+"))
+    wakes = [w for w in wakes if w[2] or w[0] not in sent]
+    for w in wakes:
+        while w[2] and b"%s@%d" % (w[0], w[1]) in sent:
+            w[1] += w[2]
     lines, files, size = [], 0, 0
     for nid, text, taken, attached in board:
         lines.append(b"%s %d %s\n" % (nid, taken != b"", sha(text).encode()))
@@ -304,9 +361,23 @@ def main():
           sha(b"".join(sorted(lines))))
     print("wakes", len(wakes), "repeating", sum(w[2] != 0 for w in wakes), "sha256",
           sha(b"".join(sorted(b"%s %d %d\n" % tuple(w) for w in wakes))))
-    owing = [s for s in sessions.values() if s.driver[0] or s.driver[1] or s.queue]
-    print("owed sessions", len(owing), "open", sum(s.driver[0] != 0 for s in owing), "waiting",
-          sum(s.driver[1] for s in owing), "queued", sum(s.queue for s in owing))
+    # What v1 would still do for each open session at its next start (src/server/drivers.cpp startSession).
+    owing = {"sessions": 0, "open": 0, "waiting": 0, "queued": 0, "working": 0}
+    for sid, s in sessions.items():
+        d, prompts = s.driver, {message(e[2])[0]: e[2] for e in reversed(s.entries) if e[0] == 5 and message(e[2])}
+        again = [m for m in dict.fromkeys(d.mail) if d.turn and m in prompts
+                 and applied.get(b"nexus:mail:%d:%s" % (sid, m))
+                 and not any(k.startswith(b"nexus:mail-returned:%s:%d:" % (m, sid)) for k in applied)
+                 and not any(w.startswith(prompts[m] + b"\n\n(From nexus: ") for w in d.waiting)]
+        goes_on = d.goes_on and not d.goal_turn
+        if s.closed or not (d.turn or d.working or goes_on or d.waiting or again or s.queue):
+            continue
+        owing["sessions"] += 1
+        owing["open"] += d.turn != 0
+        owing["waiting"] += len(d.waiting) + len(again)
+        owing["queued"] += s.queue
+        owing["working"] += d.working
+    print("owed", *(x for pair in owing.items() for x in pair))
     ais = {s.ai for s in sessions.values()}
     print("stopped", sum(applied.get(b"nexus:stopped:" + ai, 0) % 2 for ai in ais))
     config = os.path.join(v1, "nexus-config")

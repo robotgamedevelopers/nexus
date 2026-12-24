@@ -14,7 +14,8 @@
 //
 // For the gate (row 5.3), make_v1_for_gate adds to it: mail birch sent alder that v1 holds and has not given (its entry
 // in session 1's transcript, nexus:held:1:<id> and no nexus:mail), and, before birch's waiting prompt, a pending goal
-// clear and alder's message v1 had given birch's driver; and one prompt the person queued for birch.
+// clear and alder's message v1 had given birch's driver; one prompt the person queued for birch; and, written in birch's
+// open turn, another message of alder's.
 #pragma once
 
 #include "../v1_parsers.h"
@@ -187,6 +188,17 @@ inline std::string fixture_waiting_peer_prompt() {
            ")\nSent: 2026-09-21T13:46:50Z\n\nThe shed\n\nThe shed door sticks.";
 }
 
+inline constexpr const char* kTurnMailId = "nx-1-aabbccddeeff00112233445566778899";
+
+// alder's message written in the turn birch has open (nexus:mail and the driver's turn mail).
+inline V1Entry fixture_turn_mail_entry() {
+    V1Entry e = fixture_entry(5, "nexus/alder\nThe hinge\n\nThe hinge is loose.", kT0 + 5600);
+    e.bus_prompt = std::string("Nexus message from alder (id ") + kTurnMailId +
+                   ")\nSent: 2026-09-21T13:47:10Z\n\nThe hinge\n\nThe hinge is loose.";
+    e.peer = true;
+    return e;
+}
+
 inline V1StoreState fixture_store_for_gate() {
     V1StoreState st = fixture_store();
     st.sessions[1].transcript.push_back(fixture_held_entry());
@@ -195,6 +207,9 @@ inline V1StoreState fixture_store_for_gate() {
                             {std::string("[nexus: the person's stop ends the goal] ") + kGoalClearText,
                              fixture_waiting_peer_prompt()});
     b.queue.push_back("Then the hedge.");
+    b.transcript.push_back(fixture_turn_mail_entry());
+    b.driver.turn_mail.push_back(kTurnMailId);
+    st.raw_applied[std::string("nexus:mail:2:") + kTurnMailId] = 1;
     st.raw_applied[std::string("nexus:held:1:") + kHeldMessageId] = 1;
     return st;
 }

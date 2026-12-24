@@ -9,9 +9,9 @@
 // the code and the disk: whether v1 wrote since the import in --to (moved), whether v1 runs, who holds v1's store lock (probed with a non-blocking flock of its own),
 // the gate's phase, what the v2 store holds back and what it has live, and whether an engine has the store open.
 //
-//   held back   wake:<id> in import.v1_wake, owed:<session> in import.v1_pending, held:<id> a bus.msg held by v1
+//   held back   wake:<id> in import.v1_wake, owed:<session> in import.v1_pending, held:<id> in import.v1_mail
 //   live        wake:<id> in bus.wake, owed:<session> a driver record with an open turn or a queue, held:<id> one of
-//               the held messages delivered
+//               the held messages in bus.msg
 //
 // v1 starts only while nothing of its is live (the model's rule: after a release v1 is retired).
 //
@@ -92,17 +92,13 @@ public:
             }
             if (s.open_turn != 0 || !s.queue.empty()) h.live.insert("owed:" + rec.key);
         }
+        for (const auto& rec : st.list(kV1GatedMailKind)) h.gated.insert("held:" + rec.key);
         for (const auto& rec : st.list("bus.msg")) {
             bus::BusMessage m;
             if (!bus::decode_message(std::string(rec.value.begin(), rec.value.end()), m).ok) {
                 die("a message does not decode");
             }
-            const std::string item = "held:" + m.id;
-            if (m.stage == bus::MessageStage::Held && m.hold_reason == bus::kV1HoldReason) {
-                h.gated.insert(item);
-            } else if (items.count(item) != 0) {
-                h.live.insert(item);
-            }
+            if (items.count("held:" + m.id) != 0) h.live.insert("held:" + m.id);
         }
         return h;
     }
@@ -221,11 +217,10 @@ public:
         record("engine_close");
     }
 
-    void gate(std::uint64_t now_ms) {
+    void gate() {
         GateOptions g;
         g.from = v1_;
         g.to = to_;
-        g.now_ms = now_ms;
         g.observer = this;
         GateReport rep;
         const Status st = release_v1_gate(g, rep);
@@ -329,7 +324,6 @@ int main(int argc, char** argv) {
     nexus::app::migration::testing::make_v1_for_gate(root + "/v1");
 
     nexus::app::store::Rng rng(seed);
-    std::uint64_t now_ms = nexus::app::migration::testing::kT0 + 6 * nexus::app::migration::testing::kHourMs;
     {
         Walk walk(root + "/v1", root + "/v2");
         if (rng.below(2) == 0) {
@@ -339,7 +333,6 @@ int main(int argc, char** argv) {
         walk.import("init");
         bool forced = false;
         while (walk.records.size() < steps || (faulty && !forced)) {
-            now_ms += 1000;
             const std::uint64_t pick = rng.below(100);
             if (faulty && !forced && walk.records.size() > 3) {
                 walk.release_without_lock();
@@ -354,7 +347,7 @@ int main(int argc, char** argv) {
             } else if (pick < 50) {
                 walk.close_engine();
             } else if (pick < 85) {
-                walk.gate(now_ms);
+                walk.gate();
             } else {
                 walk.close_engine();
                 walk.import("import");

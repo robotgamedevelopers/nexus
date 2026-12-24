@@ -115,6 +115,18 @@ std::string mint_v1_server_id() {
            hex.substr(20, 12);
 }
 
+std::string v1_native_id(std::string_view prompt) {
+    const std::string_view line = prompt.substr(0, prompt.find('\n'));
+    const auto open = line.rfind(" (id nx-");
+    if (line.substr(0, 19) != "Nexus message from " || open == line.npos || open < 19 || line.back() != ')') return {};
+    return std::string(line.substr(open + 5, line.size() - open - 6));
+}
+
+std::uint64_t v1_applied(const V1StoreState& store, const std::string& key) {
+    const auto it = store.raw_applied.find(key);
+    return it == store.raw_applied.end() ? 0 : it->second;
+}
+
 std::string v2_instance(std::string_view v1_instance) {
     return v1_instance.empty() ? std::string("local") : std::string(v1_instance);
 }

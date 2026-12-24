@@ -20,6 +20,7 @@
 #include "app/drivers/sessions.h"
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
+#include "app/migration/importer_v1_state.h"
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/schema.h"
 #include "app/store/store.h"
@@ -104,11 +105,16 @@ int counts(const std::string& dir) {
 
     std::vector<std::string> lines;
     std::size_t delivered = 0, returned = 0, held = 0;
-    for (const auto& r : st->list("bus.msg")) {
-        bus::BusMessage m;
-        if (!bus::decode_message(text_of(r.value), m).ok) return fail("a message does not decode");
-        ++(m.stage == bus::MessageStage::Held ? held : m.stage == bus::MessageStage::Returned ? returned : delivered);
-        lines.push_back((m.upstream_id.empty() ? m.id : m.upstream_id) + " " + std::to_string(m.to_session) + "\n");
+    for (const char* kind : {"bus.msg", mig::kV1GatedMailKind}) {
+        for (const auto& r : st->list(kind)) {
+            bus::BusMessage m;
+            if (!bus::decode_message(text_of(r.value), m).ok) return fail("a message does not decode");
+            const bool gated = kind == std::string(mig::kV1GatedMailKind);
+            ++(gated ? held : m.stage == bus::MessageStage::Returned ? returned : delivered);
+            // Another tab's copy has an id of its own: the message's is in its prompt.
+            const std::string id = !m.upstream_id.empty() ? m.upstream_id : mig::v1_native_id(m.prompt);
+            lines.push_back(id + " " + std::to_string(m.to_session) + (gated ? " held\n" : "\n"));
+        }
     }
     std::printf("messages %zu delivered %zu returned %zu held %zu sha256 %s\n", lines.size(), delivered, returned, held,
                 sorted_sha(lines).c_str());
@@ -147,7 +153,7 @@ int counts(const std::string& dir) {
     }
     std::printf("wakes %zu repeating %zu sha256 %s\n", lines.size(), repeating, sorted_sha(lines).c_str());
 
-    std::uint64_t owing = 0, open = 0, waiting = 0, queued = 0;
+    std::uint64_t owing = 0, open = 0, waiting = 0, queued = 0, working = 0;
     for (const auto& r : st->list(mig::kV1PendingKind)) {
         store::SchemaVersion v;
         store::AdditiveRecordView view;
@@ -156,9 +162,12 @@ int counts(const std::string& dir) {
         ++owing;
         if (view.u64(0).value_or(0) != 0) ++open;
         waiting += n;
-        queued += view.u64(3 + static_cast<std::size_t>(n)).value_or(0);
+        const std::uint64_t q = view.u64(3 + static_cast<std::size_t>(n)).value_or(0);
+        queued += q;
+        working += view.u64(4 + static_cast<std::size_t>(n + q)).value_or(0);
     }
-    std::printf("owed sessions %llu open %llu waiting %llu queued %llu\n", ull(owing), ull(open), ull(waiting), ull(queued));
+    std::printf("owed sessions %llu open %llu waiting %llu queued %llu working %llu\n", ull(owing), ull(open),
+                ull(waiting), ull(queued), ull(working));
     std::printf("stopped %zu\n", meta.stopped.size());
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
@@ -239,11 +248,17 @@ int resolve(const std::string& dir) {
     (void)engine.tick();
     const bus::BusState after = engine.snapshot();
     std::size_t timers = 0;
-    for (const auto& m : after.messages) {
-        if (known.count(m.id) == 0) ++timers;
+    for (const std::string& wake : due) {
+        // The occurrence sent is a message named by its wake's id (a timer's with its time after it).
+        if (std::any_of(after.messages.begin(), after.messages.end(), [&](const bus::BusMessage& m) {
+                return known.count(m.id) == 0 && m.id.compare(0, wake.size(), wake) == 0;
+            })) {
+            ++timers;
+        }
     }
     std::printf("wakes %zu sent %zu to_no_ai %zu\n", due.size(), timers, gone);
-    return reached == asked && timers >= due.size() ? 0 : 1;
+    if (asked == 0) return fail("no imported message could be answered: nothing was checked");
+    return reached == asked && timers == due.size() ? 0 : 1;
 }
 
 }  // namespace
