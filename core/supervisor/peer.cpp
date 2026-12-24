@@ -249,7 +249,8 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                                              m.surface.scale,        m.surface.kind,     m.surface.stride,
                                              fmt,
                                              {m.surface.caret_x, m.surface.caret_y, m.surface.caret_width,
-                                              m.surface.caret_height}, m.surface.cursor, m.surface.color_space};
+                                              m.surface.caret_height}, m.surface.cursor, m.surface.color_space, 0,
+                                             m.surface.secret_input};
                 if (presenter_.submit_surface(pair, sd, nullptr, std::move(m.handle)).ok()) {
                     AppEvent ev{};
                     ev.pair = pair;

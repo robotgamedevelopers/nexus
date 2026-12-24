@@ -140,6 +140,8 @@ struct Surface {
     // The prompt's caret in this surface, in pixels from its top left; no width or height: none.
     std::uint32_t caret_x = 0, caret_y = 0, caret_width = 0, caret_height = 0;
     std::uint32_t cursor = cursor::arrow;
+    // What is typed goes into a secret: the platform's secure keyboard entry, while the window has the keyboard.
+    bool secret_input = false;
 };
 
 struct Input {
