@@ -163,7 +163,10 @@ void agents(const char* root) {
     expect(r.answer("/agents"), "| Model | Agents |\n|:--|:-:|\n| Opus 5.6 | 1 |\n| **Total** | ==**1**== |", "the AI's own turn");
     for (const char* id : {"a", "b"}) {
         r.say(std::string(R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_)") + id +
-              R"(","name":"Agent","input":{"description":"look","run_in_background":true,"model":"haiku"}}]}})");
+              R"(","name":"Agent","input":{"description":"look","run_in_background":true}}]}})");
+        // A child's own message names the model it runs.
+        r.say(std::string(R"({"type":"assistant","parent_tool_use_id":"tu_)") + id +
+              R"(","message":{"model":"claude-haiku-4-5","content":[]}})");
     }
     require(r.snap().child_count == 2, "two child agents run");
     const auto table = r.answer("/agents all");

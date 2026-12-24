@@ -2031,11 +2031,15 @@ fn compile_bundle_impl(
     prev_pins_raw: Option<&str>,
 ) -> Result<(NexusA13Bundle, usize, String, String), String> {
     let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
-    match run_on_eval_stack(stack_size, || {
-        compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw)
-    }) {
-        Ok(r) => r,
-        Err(e) => Err(e.to_string()),
+    // On a thread of its own, which ends with the compile (v1.0.80 policy/native/src/lib.rs compile_alone). Starlark
+    // keeps the unused tails of each thread's frozen-heap chunks for that thread's next frozen heap, and a heap counts
+    // every chunk it takes whole: on a thread that had compiled or evaluated before, the heap limit read what earlier
+    // work left as this bundle's memory, and refused a small module after a large one.
+    match EvalWorker::spawn(stack_size) {
+        Ok(worker) => worker.execute(|| {
+            compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw)
+        }),
+        Err(_) => Err(EVAL_WORKER_UNAVAILABLE_ERR.to_owned()),
     }
 }
 
