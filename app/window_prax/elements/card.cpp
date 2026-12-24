@@ -351,13 +351,17 @@ public:
         }
     }
 
-    // Prax's field joins the lines of what it is given. A value of more than one line is refused whole, as the dialog
-    // refuses it (app/window/secret_dialog.h): never one that is not what was pasted. A line end at its end is dropped.
+    // Prax's field drops line ends, tabs and every other control character from what it is given. A value with one in it
+    // is refused whole, as the dialog refuses it (app/window/secret_dialog.h insert_text): never one that is not what was
+    // pasted. A line end at its end is dropped.
     bool event(Frame& f, const PrAppEvent& e) override {
-        if (e.kind != PrAppEventKind_Text || !f.has_keyboard(node_)) return false;
+        if ((e.kind != PrAppEventKind_Text && e.kind != PrAppEventKind_Paste) || !f.has_keyboard(node_)) return false;
         std::string_view text(e.input.text.data, e.input.text.size);
         while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.remove_suffix(1);
-        return text.find_first_of("\n\r") != std::string_view::npos;
+        return std::any_of(text.begin(), text.end(), [](char c) {
+            const auto u = static_cast<unsigned char>(c);
+            return u < 0x20 || u == 0x7F;
+        });
     }
 
     // Every key and text is the field's while it shows; the game has had its own first (Return, Escape).

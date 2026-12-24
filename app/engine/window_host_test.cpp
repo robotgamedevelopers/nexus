@@ -109,7 +109,7 @@ def frame(state, layer = {}):
     return {"theme": {}, "view": {"kind": kind, "key": "EDIT " + title + " " + state["tabs"]["selected"]}}
 
 def event(state, event, layer = {}):
-    if event["kind"] == "broken":
+    if event["kind"] == "broken" or event.get("chord") == "F6":
         fail("the event cannot be answered")
     if event["kind"] == "pick":
         return [{"do": "no_such_action"}, {"do": "select_tab", "id": event["id"]}, {"do": "select_tab", "id": "77"}]
@@ -415,6 +415,12 @@ void locked() {
     check(rig.paint() && rig.key(0xFFC2u) && rig.shell.client_lock().attempt() == 1, "a rebound unlock key asks");
     rig.layer = "{}";
     check(rig.paint(), "drawn with v1's keys again");
+    // Its card's press is over at once: nothing holds it when the window opens.
+    const int let_go = rig.painter->cancels;
+    check(rig.press() && rig.painter->cancels > let_go, "a press on the lock is let go");
+    check(!rig.key(0xFFC3u) && !rig.paint(), "a lock whose script fails on a key is the hand-drawn one's");
+    rig.compile();
+    check(rig.paint(), "and the game's again once it is mended");
     const engine::WindowActionContext shut{rig.shell, 1.0, nullptr, nullptr, true};
     auto r = engine::run_window_actions(shut, R"([{"do":"select_tab","id":"2"},{"do":"card_accept"},{"do":"hide_mode"}])");
     check(r.done == 0 && r.refused.size() == 3, "every action but the lock's own is refused");
@@ -431,8 +437,9 @@ void locked() {
     rig.write(failing);
     rig.compile();
     std::string why;
+    const int forgot = rig.painter->forgets;
     check(!rig.paint(&why) && has(why, "no lock"), "the hand-drawn lock screen is left: " + why);
-    check(rig.painter->forgets == 1 && rig.painter->shown.empty(), "and the painter keeps nothing of the window");
+    check(rig.painter->forgets > forgot && rig.painter->shown.empty(), "and the painter keeps nothing of the window");
 }
 
 // The game's cards: their keys reach the game, but never what is typed for a secret; and one that was not drawn is the
@@ -480,6 +487,11 @@ void cards() {
     check(!rig.key(13) && rig.host.event_calls() == told + 1, "and so is Return");
     rig.painter->fails = false;
     check(rig.paint() && rig.shell.painter_cards(), "drawn again, it is the game's again");
+    // A script that fails on a card's key would leave it standing for good: the hand-drawn window has it from that key on.
+    check(!rig.key(0xFFC3u) && !rig.shell.painter_cards(), "a key its script fails on");
+    check(!rig.paint() && !rig.key(13), "is the hand-drawn card's, and so is the next");
+    (void)rig.shell.cancel_secret_dialog(false);   // answered there
+    check(rig.paint() && has(rig.painter->shown, " | "), "and the window says why once the card is gone");
 }
 
 void actions() {

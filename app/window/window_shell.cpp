@@ -1053,7 +1053,10 @@ void WindowShell::relock(LockReason why) {
 
 void WindowShell::tick_lock(double now_sec) {
     lock_.tick(now_sec);
-    if (!lock_.draws_content()) pending_archive_.reset();
+    if (lock_.draws_content()) return;
+    pending_archive_.reset();
+    cancel_prompt_selection();
+    cancel_transcript_drag();
 }
 
 bool WindowShell::record_user_input(double now_sec) { return lock_.input(now_sec); }

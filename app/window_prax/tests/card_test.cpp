@@ -199,6 +199,8 @@ void typing() {
     text.text = "first\nsecond";
     check(rig.window.offer(text) && rig.show(state(R"({"open":"secret"})", kAsk)) && rig.dialog.typed == kTyped &&
               rig.dialog.writes == 1, "no part of two lines");
+    text.text = "NAME\tvalue";
+    check(rig.window.offer(text), "nor of one with a tab");
     text.text = "\r\n";
     check(!rig.window.offer(text), "a line end alone is the field's to drop");
     // One the dialog refuses stays as it was.

@@ -35,7 +35,7 @@ std::string key_name(const core::interface::Input& input, KeyPlatform platform =
 std::string key_chord(const core::interface::Input& input, KeyPlatform platform = kHostKeyPlatform);
 
 // Whether the key may type a character, on any layout: a character's key, or Space, unless Command alone is held with it
-// (with Option or Control beside it, a key may type one too: Option on a Mac, AltGr on a PC). A key with no name counts.
+// (with Option or Control beside it, a key may type one too: Option on a Mac, AltGr on a PC), or a keypad's key with Alt on Windows (Alt codes). A key with no name counts.
 // What is typed where a secret goes, or at a locked window, is never given to the game.
 bool key_may_type(const core::interface::Input& input, KeyPlatform platform = kHostKeyPlatform);
 
