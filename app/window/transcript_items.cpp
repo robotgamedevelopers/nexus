@@ -31,6 +31,17 @@ void TranscriptItems::clear() {
     width_ = width;
 }
 
+void TranscriptItems::clear_for(const std::vector<std::uint64_t>& seqs, const ItemSizes& sizes) {
+    std::vector<std::pair<std::uint64_t, float>> kept;
+    for (std::size_t i = 0; i < items_.size(); ++i) {
+        const Item& item = items_[i];
+        if (item.count != 1 || item.piece.count != 1 || !(item.height > 0) || item.first >= seqs.size()) continue;
+        kept.emplace_back(seqs[item.first], std::max(item.height - gap_below(i, sizes), 0.0f));
+    }
+    clear();
+    kept_ = std::move(kept);
+}
+
 void TranscriptItems::forget_heights() {
     for (auto& item : items_) item.height = 0;
 }
@@ -172,6 +183,19 @@ void TranscriptItems::group(const ItemSource& source, const TranscriptItems* oth
         push(item);
     }
     entries_ = grouped;
+    if (!kept_.empty()) {
+        for (std::size_t i = 0; i < items_.size(); ++i) {
+            Item& item = items_[i];
+            if (item.height > 0 || item.count != 1 || item.piece.count != 1) continue;
+            const std::uint64_t seq = entries[item.first].entry_seq;
+            const auto at = std::lower_bound(kept_.begin(), kept_.end(), seq,
+                                             [](const auto& kept, std::uint64_t s) { return kept.first < s; });
+            if (at != kept_.end() && at->first == seq && at->second > 0) {
+                item.height = at->second + gap_below(i, source.sizes);
+            }
+        }
+        kept_.clear();
+    }
     // Heights the other mode has measured since these items were grouped.
     if (other != nullptr && (width_ < 1 || other->width_ < 1 || std::abs(width_ - other->width_) < 1)) {
         for (std::size_t m = 0; m < items_.size(); ++m) {

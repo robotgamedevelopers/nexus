@@ -524,9 +524,13 @@ bool Transcript::take(Held& held, const Entries& now) {
     bool same = signs.size() <= now.whole;
     for (std::size_t i = 0; same && i < signs.size(); ++i) same = signs[i] == sign(i);
     if (!same) {
+        // What still reads as it did keeps the height it had; an entry whose text changed is laid out again.
+        std::vector<std::uint64_t> seqs;
+        seqs.reserve(signs.size());
+        for (const auto& s : signs) seqs.push_back(s.seq);
+        held.all.clear_for(seqs, spec_.sizes);
+        held.hidden.clear_for(seqs, spec_.sizes);
         signs.clear();
-        held.all.clear();
-        held.hidden.clear();
         ++held.generation;
         if (&held == held_) declared_.clear();
     }
@@ -911,9 +915,9 @@ PrLayoutNode Transcript::declare_item(Frame& f, PrLayoutNode column, std::size_t
     const auto& items = this->items();
     const Item& item = items[i];
     const Entry& e = (*entries_)[item.first];
-    // Keyed by its session and place, so it keeps its node and its set text as the items in sight change. A long entry's
+    // Keyed by its session and entry, so it keeps its node and its set text as the items in sight change. A long entry's
     // first piece has the key the whole entry has.
-    PrUiKey key = prHashMixKeys(prHashMixKeys(key_of("entry"), spec_.session), item.first);
+    PrUiKey key = prHashMixKeys(prHashMixKeys(key_of("entry"), spec_.session), e.entry_seq);
     if (item.piece.index != 0) key = prHashMixKeys(key, item.piece.index);
     const bool last = i + 1 == items.size();
     switch (e.kind) {
