@@ -452,7 +452,8 @@ void test_ssh_and_github_output_cut_as_v1() {
     runner.next_output.truncated = true;
     const std::string ssh = extract_text(
         call_tool_json(srv, emma, ++id, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
-    CHECK(is_err && ssh == "Exit 255\nConnection\xef\xbf\xbd closed\n\n[output truncated]");
+    CHECK(is_err && ssh.rfind("Exit 255\nConnection\xef\xbf\xbd closed\n\n[output truncated]\n"
+                                    "The connection ended before the machine said whether the command started on ", 0) == 0);
 }
 
 void test_github_sec02_and_social_pq_tls_enforcement() {
