@@ -11,6 +11,7 @@
 #include "app/window/window_shell.h"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,6 +21,9 @@ namespace nexus::app::engine {
 class UnifiedWindowEngine;
 class WindowEditsWriter;
 
+// Gives a web address to the system's browser; false when it could not.
+using OpenUrl = std::function<bool(const std::string& url)>;
+
 // What an action may act on.
 struct WindowActionContext {
     window::WindowShell& shell;
@@ -27,6 +31,7 @@ struct WindowActionContext {
     sync::WindowSync* sync = nullptr;         // null: no server
     UnifiedWindowEngine* engine = nullptr;    // null in a test without one
     const WindowEditsWriter* clips = nullptr;                    // what the elements handed over with this event
+    const OpenUrl* open_url = nullptr;        // null, or empty: this window opens none
 };
 
 struct WindowActionResult {

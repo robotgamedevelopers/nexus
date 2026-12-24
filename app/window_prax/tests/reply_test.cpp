@@ -171,13 +171,14 @@ struct Screen {
         }
         check(!window.wants_frame(time), "the picture loaded in time");
     }
-    std::vector<std::string> click(float x, float y, float to_x) {
+    std::vector<std::string> click(float x, float y, float to_x, std::uint32_t clicks = 1) {
         nexus::core::interface::Input input{};
         const auto send = [&](nexus::core::interface::InputKind kind, float at) {
             input.kind = kind;
             input.x = at;
             input.y = y;
             input.button = 0;
+            input.clicks = kind == nexus::core::interface::InputKind::pointer_down ? clicks : 0;
             if (!window.offer(input)) window.push(input);
         };
         using nexus::core::interface::InputKind;
@@ -384,6 +385,8 @@ void links(Screen& s) {
     const std::vector<std::string> open{R"({"kind":"link","url":")" + url + "\"}"};
     check(s.click(x, y, x) == open, "a press and a release on it opens it");
     check(s.click(x, y, x + 2) == open, "a hand that shakes too");
+    check(s.click(x, y, x, 2).empty(), "the second press of a double-click quotes, and opens nothing");
+    check(s.click(x, y, x, 3) == open, "a third is a press again");
     check(s.click(x, y, x + 12).empty(), "a drag from it opens nothing");
     check(s.click(link.x - 40, y, link.x - 40).empty(), "nor a press on the words before it");
     check(s.game.host.call("scripts/views/window.star", "event",

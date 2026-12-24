@@ -98,8 +98,10 @@ public:
     }
 
     bool focused_input(const core::interface::Input& e, double time_s, Events& events) override {
-        if (!window_->keyboard(e)) return false;
-        window_->push(e);
+        if (!window_->typed(e)) {
+            if (!window_->keyboard(e)) return false;
+            window_->push(e);
+        }
         return settle(time_s, events);
     }
 
@@ -120,6 +122,7 @@ public:
             std::string error;
             (void)window_->refresh(time_s, error);
         }
+        window_->let_go();
         if (blur) window_->blur();
     }
 
