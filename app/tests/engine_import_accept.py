@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Counts what a v1.0.80 server directory holds, for the import's acceptance (roadmap row 5.8).
 
-Usage: python3 -I engine_import_accept.py <v1 server directory>
+Usage: python3 -I engine_import_accept.py <v1 server directory> [<v1 window directory>]
 
 It shares no code with the importer: it reads v1's files with its own reader, written from v1.0.80's
 src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the lines
@@ -9,6 +9,7 @@ src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the line
 It only reads. It never prints a name, a text or an address: counts and checksums only.
 """
 import hashlib
+import json
 import os
 import re
 import struct
@@ -161,6 +162,7 @@ def tags(r, d):
 class Session:
     def __init__(self):
         self.entries, self.queue, self.driver, self.ai, self.info = [], 0, Driver(), b"", Info()
+        self.instance = b""
 
 
 def framed(r, what, newest):
@@ -192,7 +194,7 @@ def store(v1):
             s.driver = driver(f)
             f.u8()
             f.str()
-            f.str()  # the instance stands between the driver's tail and its tags
+            s.instance = f.str()  # the instance stands between the driver's tail and its tags
             s.info = tags(f, s.driver)
             sessions[sid] = s
         for _ in range(r.u32()):
@@ -232,8 +234,9 @@ def store(v1):
                 s.queue -= 1
             elif kind == 5:
                 s.ai = f.str()
-                for _ in range(5):
+                for _ in range(4):
                     f.str()
+                s.instance = f.str()
                 clean, s.info = s.info.clean, tags(f, Driver())
                 s.info.clean = not s.info.closed and (s.info.clean if made else clean)
         client = r.str()
@@ -340,9 +343,66 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def blocks(text, header, word):
+    """The entries of composers.txt or kept-drafts.txt: (server, AI, texts), each text by its length (src/tab_order.h)."""
+    if text is None or not text.startswith(header):
+        return
+    at = len(header)
+    while at < len(text):
+        end = text.index(b"\n", at)
+        first, server, ai, *sizes = text[at:end].split(b" ")
+        if first != word:
+            raise ValueError("a kept text is not v1's")
+        at, texts = end + 1, []
+        for n in map(int, sizes):
+            texts.append(text[at:at + n])
+            at += n + 1
+        yield server, ai, texts
+
+
+def window(client, sessions):
+    """What of v1's window directory v2's window starts with (src/tab_order.h, policy/native/src/ui_layer.rs)."""
+    get = (lambda name: read(os.path.join(client, name))) if client else (lambda name: None)
+    layer, log = get("ui-layer.json"), get("ui-layer-history.jsonl") or b""
+    log = b"".join(line + b"\n" for line in log[:log.rfind(b"\n") + 1].split(b"\n") if line)
+    print("ui_layer", int(layer is not None), "sha256", sha(layer or b""), "changes", log.count(b"\n"), "sha256", sha(log))
+    tabs = {}
+    for sid, s in sorted(sessions.items()):
+        if not s.info.closed and s.instance in (b"", b"local"):
+            tabs.setdefault(s.ai, sid)
+    order, selected, layout = [], b"", get("tab-layout.json")
+    if layout is not None:
+        layout = json.loads(layout)
+        order = [t[0][3:].encode() for t in layout["tabs"] if t[0].startswith("ai:")]
+        selected = layout["selected"][3:].encode() if layout["selected"].startswith("ai:") else b""
+    else:
+        order = (get("tab-order.txt") or b"").split(b"\n")[1:-1]
+        second = (get("selected-tab.txt") or b"").split(b"\n")[1:2]
+        selected = second[0][3:] if second and second[0].startswith(b"ai ") else b""
+    order = b"nexus tab order 1\n" + b"".join(ai + b"\n" for ai in order) if order else b""
+    if selected in tabs:
+        selected = struct.pack("<II", 1, len(selected)) + selected + struct.pack("<Q", tabs[selected])
+    else:
+        selected = b""
+    told = re.search(rb"(?m)^\s*server\s+(\S+)", get("config") or b"")
+    typed = [*blocks(get("composers.txt"), b"nexus composers 1\n", b"composer"),
+             *blocks(get("kept-drafts.txt"), b"nexus kept drafts 2\n", b"draft")]
+    server, known = told[1] if told else b"localhost", {t[0] for t in typed}
+    if server not in known and len(known) == 1:
+        server = known.pop()
+    drafts = {}
+    for where, ai, texts in typed:
+        for text in texts:
+            if where == server and text and ai in tabs and text not in drafts.setdefault(ai, []):
+                drafts[ai].append(text)
+    lines = [b"%d %s\n" % (tabs[ai], sha(b"\n\n".join(texts)).encode()) for ai, texts in drafts.items() if texts]
+    print("window order", sha(order), "selected", sha(selected), "scale", sha(get("text-scale.txt") or b""), "drafts",
+          len(lines), "sha256", sha(b"".join(sorted(lines))))
+
+
 def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory>")
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory> [<v1 window directory>]")
     v1 = sys.argv[1]
     sessions, following, applied = store(v1)
     letter = {0: b"P", 5: b"B", 1: b"A"}
@@ -462,6 +522,7 @@ def main():
              if key.startswith(b"nexus:notify:") and count % 2]
     print("notes_off ais", len({line.rsplit(b":", 1)[0] for line in lines}), "kinds", len(lines), "sha256",
           sha(b"".join(sorted(lines))))
+    window(sys.argv[2] if len(sys.argv) == 3 else None, sessions)
     config = os.path.join(v1, "nexus-config")
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:

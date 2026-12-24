@@ -325,4 +325,33 @@ inline void make_v1_whole(const std::string& v1) {
     fixture_put(v1 + "/credits", "acct-north\t" + std::to_string(kFixtureCreditsBackS) + "\nnot a line\n");
 }
 
+// v1's window directory (~/.nexus/client): a layer of two settings with its log of two changes; birch's tab before alder's
+// and selected, beside a terminal's; the text two steps up; for alder a held message, a draft and a kept draft, for birch a
+// draft, for one more AI, which has no conversation, a draft, and one typed in a window linked to another server.
+inline constexpr const char* kFixtureLayer =
+    "{\n  \"settings\": {\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffcc00\"\n    },\n    \"ui_style\": {\n"
+    "      \"body_size\": 17\n    }\n  },\n  \"version\": 1\n}\n";
+inline constexpr const char* kFixtureLayerLog =
+    "{\"n\":1,\"time\":\"2026-09-20T10:00:00Z\",\"who\":\"casey\",\"ai\":\"alder\",\"verb\":\"set\",\"key\":\"ui_colors.clock_ink\","
+    "\"before\":null,\"after\":\"#ffcc00\"}\n"
+    "{\"n\":2,\"time\":\"2026-09-21T10:00:00Z\",\"who\":\"casey\",\"ai\":\"alder\",\"verb\":\"set\",\"key\":\"ui_style.body_size\","
+    "\"before\":null,\"after\":17}\n";
+
+inline void make_v1_window(const std::string& client) {
+    fixture_put(client + "/ui-layer.json", kFixtureLayer);
+    fixture_put(client + "/ui-layer-history.jsonl", std::string(kFixtureLayerLog) + "{\"n\":3,\"cut");
+    fixture_put(client + "/tab-layout.json",
+                "{\"version\":1,\"selected\":\"ai:birch\",\"tabs\":[[\"sprint\",\"sprint\",\"\"],[\"ai:birch\",\"ais\",\"\"],"
+                "[\"ai:alder\",\"ais\",\"\"],[\"terminal:1\",\"terminals\",\"/made/up\"]]}\n");
+    fixture_put(client + "/tab-order.txt", "nexus tab order 1\nalder\nbirch\n");  // an older one: the layout is what counts
+    fixture_put(client + "/selected-tab.txt", "nexus selected tab 2\nai alder\n");
+    fixture_put(client + "/text-scale.txt", "nexus text scale 1\n2\n");
+    fixture_put(client + "/hide-mode.txt", "nexus hide mode 1\nshow\n");
+    fixture_put(client + "/composers.txt",
+                "nexus composers 1\ncomposer localhost alder 15 14\nThe other gate?\nand its\nhinge\n\n"
+                "composer localhost birch 0 9\n\nHello bir\ncomposer localhost cedar 0 4\n\nHm. \n");
+    fixture_put(client + "/kept-drafts.txt",
+                "nexus kept drafts 2\ndraft elsewhere alder 5\nThere\ndraft localhost alder 9\nKept one.\n");
+}
+
 }  // namespace nexus::app::migration::testing

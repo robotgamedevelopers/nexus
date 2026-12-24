@@ -421,6 +421,15 @@ std::unique_ptr<ImportKind> make_credits_kind();
 // kV1SessionFactsKind and kV1NotesOffKind above. Count: the records of both.
 std::unique_ptr<ImportKind> make_session_facts_kind();
 
+// The person's own changes to his window (nexus_ui): v1's ui-layer.json and its log, into the records v2's window reads
+// (client.ui_layer, client.ui_history). Needs V1Source::client(). Count: the logged changes, and the layer.
+std::unique_ptr<ImportKind> make_ui_layer_kind();
+
+// What was typed and not sent, the order of the tabs, the selected tab and the text size, into the files v2's window reads
+// (l6-composers.bin, l6-roster-selection.bin, tab-order.txt, text-scale.txt). Needs V1Source::client(). Count: the drafts,
+// and one for each of the other files.
+std::unique_ptr<ImportKind> make_window_kind();
+
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
 

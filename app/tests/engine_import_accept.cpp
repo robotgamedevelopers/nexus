@@ -11,7 +11,7 @@
 //                                                     argument of the bus, never the machine's) goes to the last wake's
 //                                                     time, and every wake due by then must have been sent. No driver
 //                                                     starts, and nothing is given to one.
-//   app_engine_import_accept fixture <dir>            makes the tests' made-up v1 (engine_import_accept_test.cmake)
+//   app_engine_import_accept fixture <dir>            makes the tests' made-up v1 (engine_import_accept_test.cmake), and its window in <dir>-client
 //
 // Counts and checksums only: no name, text or address is printed.
 #include "app/broker/board_bus_host.h"
@@ -19,8 +19,10 @@
 #include "app/bus/traits.h"
 #include "app/drivers/credits.h"
 #include "app/drivers/sessions.h"
+#include "app/engine/composer_checkpoint.h"
 #include "app/engine/engine.h"
 #include "app/engine/jobs_store.h"
+#include "app/engine/ui_layer_store.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_v1_state.h"
 #include "app/migration/tests/importer_v1_fixture.h"
@@ -227,6 +229,20 @@ int counts(const std::string& dir) {
         for (std::size_t i = 1; i <= f.u64(0).value_or(0); ++i) lines.push_back(r.key + ":" + f.str(i).value_or("") + "\n");
     }
     std::printf("notes_off ais %zu kinds %zu sha256 %s\n", ais_off, lines.size(), sorted_sha(lines).c_str());
+
+    std::string layer, log, why;
+    bool has_layer = false, has_log = false;
+    if (!nexus::app::engine::ui_layer_store::load(*st, layer, has_layer, log, has_log, why)) return fail(why);
+    std::printf("ui_layer %d sha256 %s changes %lld sha256 %s\n", has_layer ? 1 : 0, mig::sha256_hex_str(layer).c_str(),
+                static_cast<long long>(std::count(log.begin(), log.end(), '\n')), mig::sha256_hex_str(log).c_str());
+    nexus::app::engine::ComposerCheckpoint::Snapshot typed;
+    if (!nexus::app::engine::ComposerCheckpoint(dir + "/l6-composers.bin").load(typed).ok()) return fail("the drafts do not load");
+    lines.clear();
+    for (const auto& [id, d] : typed.drafts) lines.push_back(std::to_string(id) + " " + mig::sha256_hex_str(d.text) + "\n");
+    std::printf("window order %s selected %s scale %s drafts %zu sha256 %s\n",
+                mig::sha256_hex_str(slurp(dir + "/tab-order.txt")).c_str(),
+                mig::sha256_hex_str(slurp(dir + "/l6-roster-selection.bin")).c_str(),
+                mig::sha256_hex_str(slurp(dir + "/text-scale.txt")).c_str(), lines.size(), sorted_sha(lines).c_str());
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;
@@ -327,6 +343,7 @@ int main(int argc, char** argv) {
     if (mode == "resolve") return resolve(argv[2]);
     if (mode == "fixture") {
         mig::testing::make_v1_whole(argv[2]);
+        mig::testing::make_v1_window(std::string(argv[2]) + "-client");
         return 0;
     }
     std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture <directory>\n");

@@ -907,6 +907,14 @@ Status parse_v1_tab_layout_json(std::string_view text, V1ClientHomeState& out) {
     if (const JsonValue* tabs = doc.find("tabs")) {
         if (!tabs->is_array()) return Status::Corrupt("tab-layout.json: \"tabs\" must be array");
         for (const JsonValue& t : tabs->arr) {
+            if (t.is_array()) {  // [key, group, detail], as v1.0.80 writes one (src/tab_order.cpp formatLayout)
+                if (t.arr.size() != 3 || !t.arr[0].is_string() || t.arr[0].s.empty() || !t.arr[1].is_string() ||
+                    !t.arr[2].is_string()) {
+                    return Status::Corrupt("tab-layout.json: a tab must be its key, group and detail");
+                }
+                out.layout_tabs.push_back(V1LayoutTab{t.arr[0].s, t.arr[1].s, t.arr[2].s});
+                continue;
+            }
             if (!t.is_object()) return Status::Corrupt("tab-layout.json: tab entry must be object");
             const JsonValue* k = t.find("key");
             if (!k || !k->is_string() || k->s.empty()) {
