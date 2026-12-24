@@ -14,7 +14,7 @@ bool LabelSpec::read(Reader& r, const JsonValue& node, const std::string& where)
            r.color(node, "ink", ink, where) && place.read(r, node, where);
 }
 
-PrLayoutNode LabelSpec::declare(Frame& f, PrLayoutNode parent, const std::string& key) const {
+PrLayoutNode LabelSpec::declare(Frame& f, PrLayoutNode parent, PrUiKey key, const std::string& name) const {
     PrKitTextStyle style{};
     if (role) style.role = *role;
     if (tone) style.tone = *tone;
@@ -22,10 +22,10 @@ PrLayoutNode LabelSpec::declare(Frame& f, PrLayoutNode parent, const std::string
     if (align) style.align = *align;
     if (preserve) style.preserve = *preserve;
     const PrLayoutNode node = prKitLabel(
-        f.kit, parent, PrKitLabel{.key = key.empty() ? PrUiKey{0} : key_of(key), .text = view_of(text)}, style);
+        f.kit, parent, PrKitLabel{.key = key, .text = view_of(text)}, style);
     if (ink) f.set_ink(node, *ink);
     if (place.any) prKitPlace(f.kit, node, place.kit);
-    f.remember(key, node, text);
+    f.remember(name, node, text);
     return node;
 }
 
@@ -35,7 +35,7 @@ class Label final : public Element {
 public:
     bool read(Reader& r, const JsonValue& node, const std::string& where) override { return next_.read(r, node, where); }
     void commit() override { spec_ = std::move(next_); }
-    void declare(Frame& f, PrLayoutNode parent) override { (void)spec_.declare(f, parent, given_key()); }
+    void declare(Frame& f, PrLayoutNode parent) override { (void)spec_.declare(f, parent, ui_key(), given_key()); }
 
 private:
     LabelSpec spec_, next_;

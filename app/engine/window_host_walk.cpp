@@ -38,7 +38,10 @@ public:
     }
     bool input(const nexus::core::interface::Input&, double, Events&) override { return false; }
     bool focused_input(const nexus::core::interface::Input&, double, Events&) override { return false; }
-    bool cancel(double, bool) override { return false; }
+    bool holds_press() const override { return false; }
+    void cancel(double, bool) override {}
+    void forget() override { shown.clear(); }
+    engine::WindowOutput output() const override { return {}; }
     bool wants_frame(double) const override { return false; }
     std::string shown;
 };
@@ -47,7 +50,11 @@ std::string script(int live) {
     // The view's key is "<script> <tab> <line>"; script 2 fails while locked. The tab that cannot be drawn is one
     // the view fails on, or one whose tree the engine refuses, by the seed: one state to the model.
     const std::string n = std::to_string(live);
+    // A layer nothing draws with fails the call, or has its tree refused, by the script.
     return "def frame(state, layer = {}):\n"
+           "    if layer.get(\"bad\"):\n" +
+           std::string(live == 2 ? "        fail(\"no such setting\")\n"
+                                 : "        return {\"theme\": {}, \"view\": {\"key\": \"refused\"}}\n") +
            "    if state[\"lock\"][\"locked\"]:\n" +
            std::string(live == 2 ? "        fail(\"no lock\")\n" : "") +
            "        return {\"theme\": {}, \"view\": {\"key\": \"lock\"}}\n"
@@ -96,12 +103,13 @@ int main(int argc, char** argv) {
     std::ofstream out(argv[3], std::ios::binary | std::ios::trunc);
     out << "---- MODULE EngineWindowHostTraceData ----\nEXTENDS Integers, Sequences\nTrace == <<\n";
     int records = 0;
+    std::string layer = "{}";
     for (int i = 0; i < steps; ++i) {
         std::string op;
         std::uint64_t calls = 0;
         bool drawn = false;
         // Every other step on average paints, so that a change is met both alone and with others.
-        switch (rng() % 14u) {
+        switch (rng() % 18u) {
         case 0: op = "lock"; shell.client_lock() = window::ClientLock(60.0, true); break;
         case 1:
         case 2: op = "unlock"; shell.client_lock() = window::ClientLock(600.0, false); break;
@@ -110,12 +118,15 @@ int main(int argc, char** argv) {
         case 5: op = "edit_1"; if (!write(script(1))) return 4; break;
         case 6: op = "edit_2"; if (!write(script(2))) return 4; break;
         case 7: op = "break"; if (write("def broken(:\n")) return 4; break;
+        case 8: op = "setting_good"; layer = "{}"; break;
+        case 9: op = "setting_bad"; layer = "{\"bad\":true}"; break;
         default: {
             op = "paint";
             engine::WindowHost::Context context{shell, game};
             context.scripts = scripts;
             context.script_error = script_error;
             context.time_s = i;
+            context.layer_json = &layer;
             std::vector<std::uint8_t> rgba(4 * 4 * 4);
             std::string error;
             const auto before = host.frame_calls();
@@ -138,7 +149,7 @@ int main(int argc, char** argv) {
             tab = key.substr(2, key.size() - 4);
             line = key.back() == '1';
         }
-        if (faulty && records == 0) calls = 1 - calls;
+        if (faulty && records == 0) calls += 1;
         out << (records++ > 0 ? ",\n" : "") << "    [op |-> \"" << op << "\", calls |-> " << calls << ", drawn |-> "
             << (drawn ? "TRUE" : "FALSE") << ", kind |-> \"" << kind << "\", tab |-> \"" << tab << "\", live |-> " << live
             << ", line |-> " << (line ? "TRUE" : "FALSE") << "]";

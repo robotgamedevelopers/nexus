@@ -36,7 +36,7 @@ namespace {
 namespace fs = std::filesystem;
 namespace jl = nexus::starlark::detail;
 namespace wp = nexus::app::window_prax;
-using nexus::app::engine::ReplyImageFacts;
+using nexus::app::engine::ReplyImageHeld;
 using wp::NodeBox;
 using wp::Pixels;
 using wp::PraxWindow;
@@ -106,12 +106,12 @@ struct Game {
 
 // Images as a server would have sent them.
 struct Images final : nexus::app::engine::WindowFacts {
-    std::map<std::string, ReplyImageFacts, std::less<>> by_path;
+    std::map<std::string, ReplyImageHeld, std::less<>> by_path;
     mutable int asks = 0;
-    ReplyImageFacts reply_image(std::uint64_t session, std::string_view path, std::string_view) const override {
+    ReplyImageHeld reply_image(std::uint64_t session, std::string_view path, std::string_view) const override {
         ++asks;
         const auto found = by_path.find(path);
-        return session == 7 && found != by_path.end() ? found->second : ReplyImageFacts{};
+        return session == 7 && found != by_path.end() ? found->second : ReplyImageHeld{};
     }
 };
 
@@ -331,7 +331,7 @@ void images(Screen& s) {
     check(s.box("r/image").text == "[Image a plot (/w/plot.png): asking the server for it.]", s.box("r/image").text);
     check(s.window.wants_frame(s.time), "its answer is looked for");
     auto& plot = facts.by_path["/w/plot.png"];
-    plot.state = ReplyImageFacts::State::Refused;
+    plot.state = ReplyImageHeld::State::Refused;
     plot.refusal = "image-too-big 9000x10";
     s.show(text);
     check(s.box("r/image").text == "[Image not shown: a plot (/w/plot.png): /w/plot.png is 9000 x 10 pixels, past the 8192 a "
@@ -340,7 +340,7 @@ void images(Screen& s) {
 
     const auto red = png(300, 200, 200, 20, 30);
     const auto set = [&](const std::vector<std::uint8_t>& bytes, std::uint32_t w, std::uint32_t h) {
-        plot.state = ReplyImageFacts::State::Shown;
+        plot.state = ReplyImageHeld::State::Shown;
         plot.data = bytes.data();
         plot.size = bytes.size();
         plot.width_px = w;

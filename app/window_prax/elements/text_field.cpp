@@ -6,6 +6,7 @@
 #include "pr/kit_input.h"
 #include "pr/ui_text_edit.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace nexus::app::window_prax {
@@ -23,9 +24,16 @@ public:
     }
 
     void commit() override {
-        // The game's own echo of an edit is older than what was typed since: only a text it changed is taken.
-        if (next_.text != spec_.text && next_.text != said_) text_ = next_.text;
-        if (next_.text == text_) said_ = text_;
+        // The game's echo of an edit may be older than what was typed since: only a text it was not told is taken.
+        if (next_.text != spec_.text) {
+            const auto echo = std::find(said_.begin(), said_.end(), next_.text);
+            if (echo != said_.end()) {
+                said_.erase(said_.begin(), echo + 1);
+            } else {
+                text_ = next_.text;
+                said_.clear();
+            }
+        }
         if (next_.focus && next_.focus != spec_.focus) focus_ = true;
         spec_ = std::move(next_);
         next_ = {};
@@ -38,7 +46,7 @@ public:
         field.placeholder = view_of(spec_.placeholder);
         PrKitFieldStyle style{};
         if (spec_.size) style.size = *spec_.size;
-        const PrLayoutNode edit = prKitTextField(f.kit, parent, field, style);
+        const PrLayoutNode edit = edit_ = prKitTextField(f.kit, parent, field, style);
         if (spec_.place.any) prKitPlace(f.kit, edit, spec_.place.kit);
         f.remember(given_key(), edit, text_);
         if (std::exchange(focus_, false)) {
@@ -48,10 +56,19 @@ public:
         PrStringView changed{};
         if (prKitTextChanged(f.kit, edit, &changed)) {
             text_.assign(changed.data, changed.size);
-            said_ = text_;
+            said_.push_back(text_);
+            if (said_.size() > 64) said_.erase(said_.begin());   // a game that takes none of them
             f.emit("{\"kind\":\"text_changed\",\"key\":" + jl::json_escape(given_key()) + ",\"text\":" +
                    jl::json_escape(text_) + "}");
         }
+    }
+
+    // One line: Enter, Tab and Escape are never its own, and the game had them first.
+    bool keyboard(const Frame& f, const PrAppEvent& e) const override {
+        if (!f.has_keyboard(edit_)) return false;
+        const bool key = e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp;
+        return !key || (e.keyboard.key != PrAppKey_Enter && e.keyboard.key != PrAppKey_Tab &&
+                        e.keyboard.key != PrAppKey_Escape);
     }
 
 private:
@@ -63,7 +80,8 @@ private:
     };
     Spec spec_, next_;
     std::string text_;   // what the field holds
-    std::string said_;   // the last text the game was told
+    std::vector<std::string> said_;   // the texts the game was told and has not given back yet, oldest first
+    PrLayoutNode edit_ = kPrLayoutNodeNone;
     bool focus_ = false;
 };
 

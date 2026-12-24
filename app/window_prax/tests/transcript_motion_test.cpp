@@ -18,6 +18,8 @@
 
 #include "core/interface/interface.h"
 
+#include "pr/kit_box.h"
+
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -177,13 +179,11 @@ namespace {
 
 struct Facts final : engine::WindowFacts {
     std::map<std::uint64_t, std::vector<sync::SyncedTranscriptEntry>> sessions;
-    mutable std::map<std::string, engine::WindowClip> clips;
     std::optional<engine::TranscriptFacts> transcript(std::uint64_t id) const override {
         const auto found = sessions.find(id);
         if (found == sessions.end()) return std::nullopt;
         return engine::TranscriptFacts{1, 0, &found->second};
     }
-    void hand_over(const std::string& id, engine::WindowClip clip) const override { clips[id] = std::move(clip); }
     void add(std::uint64_t id, std::string text, bool continues = false) {
         sync::SyncedTranscriptEntry e;
         e.entry_seq = sessions[id].size() + 1;
@@ -193,11 +193,20 @@ struct Facts final : engine::WindowFacts {
     }
 };
 
+struct Edits final : engine::WindowEdits {
+    std::map<std::string, engine::WindowClip> clips;
+    bool hand_over(const std::string& id, engine::WindowClip clip) override {
+        clips[id] = std::move(clip);
+        return true;
+    }
+};
+
 struct Rig {
     starlark::CapabilityHost capabilities;
     starlark::StarlarkHost game{capabilities};
     PraxWindow window{1.0f};
     Facts facts;
+    Edits edits;
     std::uint64_t session = 1, serial = 0, focus = 0;
     std::string what, query, layer = "{}";
     bool find = false, transcript = true;
@@ -211,6 +220,7 @@ struct Rig {
         const auto theme = game.call("scripts/views/window_tabs.star", "kit_theme", "[{}]");
         check(theme.ok && window.set_theme(theme.result_json, error), "the theme: " + theme.error + error);
         window.set_facts(&facts);
+        window.set_edits(&edits);
     }
 
     std::string call(const char* fn, const std::string& state) {
@@ -262,7 +272,8 @@ struct Rig {
         core::interface::Input in;
         in.kind = core::interface::InputKind::text;
         in.text = text;
-        if (!window.offer(in)) window.push(in);
+        check(!window.offer(in) && window.keyboard(in), "text goes to the field that has the keyboard");
+        window.push(in);
         frame();
     }
     // Whether an item's box is in sight, and where its top is.
@@ -283,7 +294,7 @@ struct Rig {
     engine::WindowClip clip(const std::string& event) {
         const auto at = event.find("\"clip\":\"");
         if (at == std::string::npos) return {};
-        return facts.clips[event.substr(at + 8, event.find('"', at + 8) - at - 8)];
+        return edits.clips[event.substr(at + 8, event.find('"', at + 8) - at - 8)];
     }
 };
 
