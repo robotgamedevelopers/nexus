@@ -118,5 +118,49 @@ int main() {
         CHECK(r.asked.size() == 1);
         CHECK(r.snap().sign_in_held && r.eng->drivers().account_signed_out("x"));
     }
+    {
+        // Another AI's message meanwhile (the bus asks for a driver at every pass): none is started until the network is
+        // back, and then one is, with nothing queued in the session.
+        Rig r;
+        CHECK(r.eng->drivers().start_for_message("7").is_ok());
+        r.look(100);
+        const std::size_t starts = r.host.spawned_specs().size();
+        for (int i = 0; i < 10; ++i) {
+            CHECK(r.eng->drivers().start_for_message("7").is_ok());
+            CHECK(r.eng->drivers().driver_not_ready("7"));
+            r.look(1000);
+        }
+        CHECK(r.host.spawned_specs().size() == starts && r.snap().failed_starts == 0);
+        r.network.clear();
+        r.login_good = true;
+        r.look(121000);
+        r.look(100);
+        CHECK(r.host.spawned_specs().size() == starts + 1 && r.snap().driver_alive);
+    }
+    {
+        // A /restart during it has not failed: it is ready when its driver could sign in.
+        Rig r;
+        std::string answer;
+        CHECK(r.eng->drivers().restart_driver("7", r.clock.now_ms(), &answer).is_ok());
+        r.look(100);
+        CHECK(r.asked.size() == 1 && r.snap().stopped_by_person);
+        CHECK(r.eng->drivers().start_waits("7"));
+        r.network.clear();
+        r.login_good = true;
+        r.look(6000);
+        r.look(100);
+        CHECK(r.snap().driver_alive && r.snap().await_person && !r.snap().stopped_by_person);
+    }
+    {
+        // And one whose login is really lost fails, and says so.
+        Rig r;
+        r.network.clear();
+        std::string answer;
+        CHECK(r.eng->drivers().restart_driver("7", r.clock.now_ms(), &answer).is_ok());
+        r.look(100);
+        CHECK(r.snap().sign_in_held && r.snap().stopped_by_person && !r.eng->drivers().start_waits("7"));
+        CHECK(!r.snap().transcript.empty() &&
+              r.snap().transcript.back().text.find("Authentication required") != std::string::npos);
+    }
     return check::finish("engine_login_reach_test");
 }
