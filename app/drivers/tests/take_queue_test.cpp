@@ -66,7 +66,11 @@ struct Rig {
     }
 
     const SessionSnapshot& snap() const { return *mgr->session("1"); }
-    void send(const std::string& text) { CHECK(mgr->submit_prompt("1", text, nullptr, false, ++now).is_ok()); }
+    void send(const std::string& text) {
+        const Status sent = mgr->submit_prompt("1", text, nullptr, false, ++now);
+        if (!sent.is_ok()) std::fprintf(stderr, "a prompt of %zu bytes: %s\n", text.size(), sent.message().c_str());
+        CHECK(sent.is_ok());
+    }
     void say(const std::string& line) {
         host.enqueue_stdout_all(line);
         CHECK(mgr->poll_session("1", 0, ++now).is_ok());
