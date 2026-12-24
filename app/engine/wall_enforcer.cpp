@@ -2206,10 +2206,11 @@ Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicy
 }
 
 #if !defined(_WIN32)
-// v1 env.ts claudeTmpOf and makeClaudeTmp: Claude keeps each command's output and working-directory file in
-// $CLAUDE_CODE_TMPDIR/claude-<uid>, and takes the variable only when that is at most 44 bytes; else it uses
-// /tmp/claude-<uid>, one directory every AI of the login shares, which the wall does not write, so every shell command
-// of a walled AI failed. So: short, by /tmp's real path, private to this login, and one an AI, named by its own
+// v1 env.ts claudeTmpOf and makeClaudeTmp: Claude's own temporary directory ($CLAUDE_CODE_TMPDIR), which must be short
+// for its sockets. v1 measured (2.1.322, with Claude's own sandbox on) that past 44 bytes for claude-<uid> in it Claude
+// goes to /tmp/claude-<uid> instead, which every AI of the login shares and the wall does not write. In v2, whose wall is
+// round the whole process, 2.1.311 keeps its files in the long directory too and only makes no socket directory there
+// (mini-m5, 2026-12-24). So, as v1: short, by /tmp's real path, private to this login, and one an AI, named by its own
 // temporary directory (FNV-1a).
 Status claude_short_tmp(const std::string& tmp, std::string& out) {
     std::string of = tmp;
