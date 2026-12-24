@@ -183,10 +183,10 @@ void from_the_imported_record_to_a_turn() {
 
 // Which of the two logins (v1 requiresVerifiedEmail): never the long-lived token of an account with an email.
 void an_account_with_an_email_never_falls_back() {
-    // No driver, the person asked to sign in, the prompt kept, and nothing of a token said.
+    // No driver, the prompt kept, and nothing of a token said.
     const auto refused = [](Rig& r) {
         CHECK(r.person("hello").is_ok());
-        CHECK(r.host.tokens.empty() && r.snap().queue.size() == 1 && r.snap().sign_in_held);
+        CHECK(r.host.tokens.empty() && r.snap().queue.size() == 1);
         CHECK(!r.snap().transcript.empty());
         for (const auto& item : r.snap().transcript) CHECK(item.text.find("made-up") == std::string::npos);
     };
@@ -197,6 +197,7 @@ void an_account_with_an_email_never_falls_back() {
     {
         Rig r(true, record_of(1, kStart), "someone.else@example.test");
         refused(r);
+        CHECK(r.snap().sign_in_held);
     }
     Rig plain(false, record_of(1, kStart));
     CHECK(plain.person("hello").is_ok());
