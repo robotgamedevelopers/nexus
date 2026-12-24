@@ -122,8 +122,9 @@ int main(int argc, char** argv) {
         step[0].kind = v1::Change::Kind::SetInfo;
         step[0].info = info_of(s.info);
         for (const auto& e : s.transcript) {
-            must(e.bus_prompt.empty() || prompt_of(e) == e.bus_prompt,
-                 "the prompt of a message is v1's:\n" + e.bus_prompt + "\n=== v1:\n" + prompt_of(e));
+            if (!e.bus_prompt.empty()) {
+                must(prompt_of(e) == e.bus_prompt, "the prompt of a message is v1's:\n" + e.bus_prompt + "\n=== v1:\n" + prompt_of(e));
+            }
             v1::Change c;
             c.kind = v1::Change::Kind::Append;
             c.entry = entry_of(e);
