@@ -123,6 +123,11 @@ int main(int argc, char** argv) {
     // Linked against the library as shipped: a Mock driver starts only for an admin seat, so every AI is admin.
     mgr->set_admin_authority([](const std::string&) { return true; });
     mgr->set_driver_log([](std::string_view) {});
+    // s1 is the AI's primary chat, whose held prompt is refused; s2's and s3's start a driver again (the model's Again).
+    mgr->set_held_prompt_branch([](const SessionConfig& cfg) {
+        return cfg.session_id == "s1" ? DriverSessionManager::HeldPromptBranch::Refused
+                                      : DriverSessionManager::HeldPromptBranch::StartsAgain;
+    });
     const char* const ais[] = {"ada", "bo", "cy"};
     for (int i = 0; i < 3; ++i) {
         SessionConfig cfg;
@@ -173,6 +178,7 @@ int main(int argc, char** argv) {
 
     record("init");
     bool fault_fired = false;
+    std::size_t proved = 0;
     std::uint64_t n = 0;
     for (std::uint64_t iter = 0; iter < min_steps * 50 && (trace.size() < min_steps || (!faulty.empty() && !fault_fired));
          ++iter) {
@@ -223,7 +229,9 @@ int main(int argc, char** argv) {
                 d.outcome = proto::Outcome::Ok;
                 const bool out_before = mgr->account_signed_out(account_of(s));
                 say(s, d);
-                if (faulty == "outputlifts" && out_before) {
+                const bool out_after = mgr->account_signed_out(account_of(s));
+                if (out_before && !out_after) ++proved;  // a driver started after the refusal answered
+                if (faulty == "outputlifts" && out_after) {
                     (void)mgr->clear_account_sign_in_hold(account_of(s), now());
                     fault_fired = true;
                 }
@@ -283,8 +291,13 @@ int main(int argc, char** argv) {
         if (r.op.find("_refused") != std::string::npos) ++refused;
     }
     std::printf("AppDriversSignInTraceData: %zu records (%zu refusals of a login, %zu sign-ins, %zu go-ons in all, "
-                "%zu of them by the timed check, %zu refused prompts)\n",
-                trace.size(), holds, signins, host.go_ons, goons, refused);
+                "%zu of them by the timed check, %zu refused prompts, %zu logins proved by a fresh driver's turn)\n",
+                trace.size(), holds, signins, host.go_ons, goons, refused, proved);
+    // Every walk the checks run must hold the case, or the model is not bound to it.
+    if (faulty.empty() && proved == 0) {
+        std::fprintf(stderr, "sign_in_walk: no turn of a fresh driver signed an account in\n");
+        return 1;
+    }
     std::printf("records %zu\n", trace.size());
     return 0;
 }

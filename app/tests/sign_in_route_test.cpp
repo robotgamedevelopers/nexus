@@ -433,7 +433,9 @@ void the_held_prompt_takes_v1s_branch() {
     c.session_id = "7";
     c.harness = drv::Harness::Claude;
     c.account = "acct-v";
-    CHECK(r.route->branch(c) == Branch::Refused);  // a Claude account with an email, primary or not
+    // v1 refuses a Claude account with an email. v2 runs no Claude login here yet, so refusing would leave the
+    // session no way out: the prompt starts a driver again (sign_in_route.cpp branch()).
+    CHECK(r.route->branch(c) == Branch::StartsAgain);
     c.account = "acct-c";
     CHECK(r.route->branch(c) == Branch::StartsAgain);
     r.primary.insert("7");

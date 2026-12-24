@@ -11,7 +11,11 @@
 //     supervisor.cpp:2378-2379);
 //   - the person's prompt on a held session takes one of v1's two branches, which the engine names
 //     (set_held_prompt_branch): refused (v1's hub, hub.cpp:2770-2776), or the session's hold lifted and a driver started
-//     again for it (v1's supervisor, supervisor.cpp:927-932), the account still signed out for other AIs' mail;
+//     again for it (v1's supervisor, supervisor.cpp:927-932), the account still signed out for other AIs' mail until
+//     that driver answers a turn, which signs the account in (v1's hub on the fresh driver's own report of its login,
+//     supervisor.cpp:1323 and drivers.cpp:3370; v2's drivers make no such report for Claude, so the turn is the proof);
+//   - no turn opens on the driver that refused: it was started with the old login, so the next turn ends it and
+//     starts a fresh one (end_refused_driver);
 //   - a turn the refusal cut is owed one "go on", due at the refusal plus v1's first recovery backoff (owe,
 //     supervisor.cpp:2654-2663) and sent by the timed check once the session may go on with nothing waiting
 //     (recover, :2679-2702); any turn that opens first settles it (:2451-2452).
@@ -36,6 +40,8 @@ bool DriverSessionManager::held_for_sign_in(const Runtime& rt) const {
 void DriverSessionManager::hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms) {
     rt.snap.sign_in_held = true;
     rt.snap.driver_down = true;
+    rt.refused_login = rt.proc != nullptr;
+    rt.login_on_trial = false;
     if (failed_turn != 0) {
         if (!rt.go_on_owed) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
         rt.go_on_owed = true;
@@ -71,14 +77,21 @@ Status DriverSessionManager::person_prompt_while_signed_out(Runtime& rt) {
     // driver_down stays for the person's start below, which checks the credits as for any down driver.
     rt.snap.sign_in_held = false;
     rt.snap.turn_errored = false;
+    end_refused_driver(rt);
+    rt.login_on_trial = true;
+    (void)persist_session(rt.snap);
+    return Status::ok();
+}
+
+void DriverSessionManager::end_refused_driver(Runtime& rt) {
+    if (!rt.refused_login) return;
+    rt.refused_login = false;
     if (rt.proc) {
         (void)rt.proc->terminate(true);
         rt.proc.reset();
     }
     rt.started_key.clear();
     if (rt.snap.driver_alive) reset_dead_driver(rt);
-    (void)persist_session(rt.snap);
-    return Status::ok();
 }
 
 Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {

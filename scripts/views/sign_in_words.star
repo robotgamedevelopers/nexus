@@ -28,7 +28,7 @@ def login_running(account):
 
 def login_unavailable(account, provider, why):
     if why == "no-login":
-        return "nexus cannot sign in to " + account + " here yet: " + provider + "'s sign-in is not run by this server."
+        return "nexus cannot sign in to " + account + " here yet: " + provider + "'s sign-in is not run by this server. Once its login is renewed, your next prompt tries it."
     if why == "no-runner":
         return "nexus cannot sign in to " + account + " now: this server cannot run a program in the AI's wall."
     return "Could not start the sign-in to " + account + ": " + why

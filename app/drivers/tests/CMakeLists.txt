@@ -193,6 +193,8 @@ if(APP_DRIVERS_TESTS)
         sign_in_while_out_of_credits_is_not_down
         admin_start_never_passes_a_sign_in_hold
         signin_command_does_not_lift_the_hold
+        sign_in_opens_its_turn_on_a_fresh_driver
+        a_fresh_drivers_answered_turn_signs_the_account_in
         unreachable_is_not_a_hold
         claude_authentication_failed
         claude_account_refusals

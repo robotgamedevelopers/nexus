@@ -417,6 +417,11 @@ private:
         // only, as v1's owed recovery is.
         bool go_on_owed = false;
         std::uint64_t go_on_due_ms = 0;
+        // sign_in.cpp. The driver running now refused its login, so it holds the old one: the next turn ends it and
+        // starts a fresh one. And: the person's prompt started a fresh driver while the account is out, so a turn it
+        // answers signs the account in.
+        bool refused_login = false;
+        bool login_on_trial = false;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
         std::unique_ptr<StderrTail> stderr_tail;
@@ -442,6 +447,7 @@ private:
     bool held_for_sign_in(const Runtime& rt) const;
     bool person_first_while_signed_out(Runtime& rt);
     Status person_prompt_while_signed_out(Runtime& rt);
+    void end_refused_driver(Runtime& rt);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);

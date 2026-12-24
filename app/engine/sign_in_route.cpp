@@ -157,6 +157,9 @@ void SignInRoute::tell_refused(const std::string& session_id) {
 }
 
 HeldPromptBranch SignInRoute::branch(const drivers::SessionConfig& cfg) const {
+    // A deliberate difference while this route runs no login for a harness (Claude's): refused, its session would have
+    // no way out but a server restart. The person's prompt tries the login again instead.
+    if (!signs_in(cfg.harness)) return HeldPromptBranch::StartsAgain;
     const auto facts = env_.account ? env_.account(cfg.account) : std::nullopt;
     // needsVerifiedLogin (hub.cpp:3830-3835): a Claude account with an email.
     if (facts && facts->provider == "claude" && !facts->email.empty()) return HeldPromptBranch::Refused;

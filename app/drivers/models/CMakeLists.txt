@@ -71,7 +71,7 @@ app_drivers_tlc(app_drivers_tlc_trace_faulty_steer_fifo AppDriversTrace AppDrive
 app_drivers_tlc(app_drivers_tlc_sign_in MCAppDriversSignIn MCAppDriversSignIn.cfg pass NODEADLOCK)
 foreach(w PersonPastHold:HeldOpensNothing OutputLifts:HeldMeansSignedOut MailWhileOut:NoAutoOpenWhileSignedOut
           GoOnWithWaiting:GoOnOnlyWhenNothingWaits GoOnEarly:GoOnAfterBackoff SignInDrops:NoQueuedPromptLost
-          TwoAtSignIn:NoQueuedPromptLost)
+          TwoAtSignIn:NoQueuedPromptLost ProofLeavesHeld:HeldMeansSignedOut)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 invariant)

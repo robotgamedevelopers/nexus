@@ -10,7 +10,7 @@
 //   - The person's prompt on a session held for its login takes v1's hub branch, refused with v1's words
 //     (hub.cpp:2770-2776; needsVerifiedLogin 3830-3835), for a Claude account with an email and for the AI's primary
 //     chat on an account that signs in through nexus; otherwise v1's supervisor branch, which starts a driver again
-//     (supervisor.cpp:927-932). branch() is the drivers layer's input for it (set_held_prompt_branch).
+//     (supervisor.cpp:927-932), and so does any harness whose login this route does not run yet (Claude). branch() is the drivers layer's input for it (set_held_prompt_branch).
 //   - Other AIs' mail and wakes to a session whose account is signed out are held on the bus with v1's reason
 //     (holdReason, hub.cpp:2091-2095; deliverNote, :1900-1912): sync_bus_holds, each engine tick.
 //
