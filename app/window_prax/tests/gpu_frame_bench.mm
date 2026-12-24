@@ -71,8 +71,8 @@ int main(int argc, char** argv) {
                 std::string error;
                 engine::WindowPainter::Events events;
                 application::GpuSlot slot;
-                core::interface::Surface meta;
-                core::platform::Handle handle;
+                nexus::core::interface::Surface meta;
+                nexus::core::platform::Handle handle;
                 const auto began = std::chrono::steady_clock::now();
                 bool ok = painter->show(R"({"variant":"dark"})", tree, error) &&
                           bridge->resize_to(width, height, depth, error) && bridge->acquire_gpu_slot(slot, error);
