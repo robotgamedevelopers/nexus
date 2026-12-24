@@ -973,6 +973,14 @@ void sha256_stream_matches_one_shot() {
         CHECK(s.finish_hex() == sha256_hex(nullptr, 0));
     }
     {
+        // A length with no data spoils the stream, as sha256(nullptr, n) gives nothing.
+        Sha256Stream s;
+        s.update("ab");
+        s.update(nullptr, 3);
+        s.update("c");
+        CHECK(s.finish_hex().empty());
+    }
+    {
         const std::string million(1000000, 'a');
         Sha256Stream s;
         std::size_t at = 0;
