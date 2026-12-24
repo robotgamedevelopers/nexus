@@ -4,7 +4,7 @@
    server's end put in the place of another (Swap), and a window that says hello twice.
 
    One step is one tick of an end: it reads the first k messages that came, any k, and then says what is due. The version
-   of the screens stands for what a state holds; a state of version v has Size(v) frames. An end that has heard no hello
+   of the screens stands for what a state holds; a state of version v has Size(v) frames, 1 to Most. An end that has heard no hello
    answers whatever else it reads with a greeting, on which the window says hello.
 
    What it keeps: the frames on the way since the last hello are never more than Credit (Bounded); nothing an honest server
@@ -15,13 +15,13 @@
    what it took from the one before, "no_wait" starts the next state before the last is taken. *)
 EXTENDS Integers, Sequences
 
-CONSTANTS Credit, Most, MaxVer, MaxLinks, MaxExtra, Bug
+CONSTANTS Credit, Most, Step, MaxVer, MaxLinks, MaxExtra, Bug
 
 VARIABLES ver, srv, win, s2w, w2s, links, extra
 
 vars == <<ver, srv, win, s2w, w2s, links, extra>>
 
-Size(v) == 1 + ((2 * v) % Most)
+Size(v) == 1 + ((Step * v) % Most)
 Min(a, b) == IF a < b THEN a ELSE b
 Max(a, b) == IF a > b THEN a ELSE b
 From(q, i) == SubSeq(q, i, Len(q))

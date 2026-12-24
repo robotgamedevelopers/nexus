@@ -328,6 +328,11 @@ void test_history() {
     CHECK(!contains(paint_terminal(alt.get(), *alt, 20, 3), "1049"));
     p = paint_terminal(alt.get(), *a, 20, 3);
     CHECK(!contains(p, "old-") && !contains(p, "\x1b[3J") && p.find("\x1b[?1049l") < p.find("one") && contains(p, "three"));
+    // A line that left as the other screen came is written before it, and no more than that.
+    auto both = std::make_shared<TerminalView>(*scrolled(*a, 0, 1));
+    both->alternate = true;
+    p = paint_terminal(a.get(), *both, 20, 3);
+    CHECK(!contains(p, "\x1b[3J") && !contains(p, "old-0") && p.find("old-") < p.find("\x1b[?1049h"));
     // Lines that left while the other screen showed: afresh.
     CHECK(contains(paint_terminal(alt.get(), *scrolled(*a, 0, 1), 20, 3), "\x1b[3J"));
     // The oldest go past the most kept, as the window's emulator drops its own: only what came is written.
