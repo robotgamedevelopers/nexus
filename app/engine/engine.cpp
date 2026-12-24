@@ -6808,8 +6808,9 @@ public:
         while (size != 0) {
             const auto n = std::min(size, kChunkBytes);
             core::interface::Channel ch{core::interface::ChannelOp::data, id, name, {}, {bytes, bytes + n}};
-            if (host_.phase() == runtime::AppPhase::awaiting_hello) {
-                // WindowSync prepares its hello during open(), before AppHost may write channels.
+            if (host_.phase() == runtime::AppPhase::awaiting_hello || host_.phase() == runtime::AppPhase::adopting) {
+                // WindowSync prepares its hello during open(), and a server that takes over greets the window on the channel
+                // for secrets, before AppHost may write channels: said once this side is ready.
                 before_ready_.push_back(std::move(ch));
             } else if (const Status st = host_.send_channel(conn_, ch); !st.ok()) {
                 core_lost_ = st;
@@ -7472,6 +7473,10 @@ int run_unified_l6_side(
             }
         }
         if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-server-ready"); !s.ok()) {
+            write_opt_error(options, s.what);
+            return static_cast<int>(s.code);
+        }
+        if (Status s = transport.flush_startup(); !s.ok()) {
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
