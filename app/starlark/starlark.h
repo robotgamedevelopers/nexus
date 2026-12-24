@@ -24,6 +24,8 @@ struct ModuleSource {
 struct EvalLimits {
     uint64_t max_steps = 100000;
     uint64_t max_ticks = 0;
+    // The evaluation's own CPU time, host calls included. Waiting (for a CPU, for a disk) does not count; a script that
+    // has held its caller for 8 times this on the wall clock is refused its next host call.
     uint64_t max_duration_ms = 500;
     size_t max_heap_bytes = 16u * 1024u * 1024u;
     size_t max_callstack_depth = 64;
@@ -248,7 +250,9 @@ struct UiEvalResult {
 
 class StarlarkHost {
 public:
-    explicit StarlarkHost(CapabilityHost& host, EvalLimits default_limits = EvalLimits{});
+    // `clock` is the machine's but for a test, which passes its own to reach a deadline without waiting.
+    explicit StarlarkHost(
+        CapabilityHost& host, EvalLimits default_limits = EvalLimits{}, NexusA13EvalClock clock = NexusA13EvalClock{});
 
     StarlarkHost(const StarlarkHost&) = delete;
     StarlarkHost& operator=(const StarlarkHost&) = delete;
@@ -334,6 +338,7 @@ private:
 
     CapabilityHost& host_;
     EvalLimits default_limits_;
+    NexusA13EvalClock clock_;
 
     mutable std::mutex reload_mu_;
     mutable std::mutex live_mu_;

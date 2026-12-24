@@ -128,6 +128,7 @@ add_custom_command(
         "${NEXUS_STARLARK_RUST_DIR}/Cargo.toml"
         "${NEXUS_STARLARK_RUST_DIR}/Cargo.lock"
         "${NEXUS_STARLARK_RUST_DIR}/src/lib.rs"
+        "${NEXUS_STARLARK_RUST_DIR}/src/eval_clock.rs"
         "${NEXUS_STARLARK_RUST_DIR}/src/value.rs"
         "${NEXUS_STARLARK_RUST_DIR}/src/ui_arena.rs"
         "${NEXUS_STARLARK_RUST_DIR}/src/game_builtins.rs"
