@@ -35,7 +35,10 @@ void TranscriptItems::clear_for(const std::vector<std::uint64_t>& seqs, const It
     std::vector<std::pair<std::uint64_t, float>> kept;
     for (std::size_t i = 0; i < items_.size(); ++i) {
         const Item& item = items_[i];
-        if (item.count != 1 || item.piece.count != 1 || !(item.height > 0) || item.first >= seqs.size()) continue;
+        if (item.count != 1 || item.piece.count != 1 || !(item.height > 0) || item.first >= seqs.size() ||
+            seqs[item.first] == 0) {
+            continue;
+        }
         kept.emplace_back(seqs[item.first], std::max(item.height - gap_below(i, sizes), 0.0f));
     }
     clear();
@@ -237,14 +240,15 @@ float TranscriptItems::height(std::size_t i, const ItemSource& source) const {
     const EntryKind kind = source.entries[item.first].kind;
     if (kind == EntryKind::Tool) {
         const auto lines = static_cast<float>(std::min(item.count, std::max(s.work_lines, 1u)));
-        return lines * s.tool_pitch + (lines - 1) * s.tool_gap + 2 * s.tool_padding_y + gap;
+        return std::max(lines * s.tool_pitch + (lines - 1) * s.tool_gap + 2 * s.tool_padding_y + gap, 1.0f);
     }
     // Characters of the body face are about half its size wide.
     const float per_char = 0.5f * s.body_size;
     const float percent = kind == EntryKind::Person ? s.person_percent : s.bubble_percent;
     const float width = std::max(width_ * percent / 100 - 2 * s.bubble_padding_x, 1.0f);
     const float rows = static_cast<float>(item.lines) + std::floor(static_cast<float>(item.chars) * per_char / width);
-    return rows * s.line_pitch + 2 * s.bubble_padding_y + gap;
+    // At least a pixel, whatever sizes the game gave: the items in sight are then never the whole conversation.
+    return std::max(rows * s.line_pitch + 2 * s.bubble_padding_y + gap, 1.0f);
 }
 
 ItemsInSight TranscriptItems::in_sight(const ItemSource& source, bool at_end, float offset, float viewport, float inset,

@@ -75,6 +75,7 @@ std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t sessi
                           same_sealed(*held->second.head, head) && read_tail(head, held->second);
         if (!kept) {
             Decoded next;
+            next.sealed_revision = held != transcripts_.end() ? held->second.sealed_revision + 1 : 1;
             if (!sync::read_replicated_session_transcript(*sync_, session_id, next.open_turn_id, next.entries)) {
                 return std::nullopt;
             }
@@ -90,6 +91,7 @@ std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t sessi
     TranscriptFacts out;
     out.revision = held->second.revision;
     out.open_turn_id = held->second.open_turn_id;
+    out.sealed_revision = held->second.sealed_revision;
     out.entries = &held->second.entries;
     return out;
 }

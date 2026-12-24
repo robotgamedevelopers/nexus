@@ -35,6 +35,10 @@ std::string session(const WindowStateInput& in) {
         out += ",\"credits\":{\"account\":" + jl::json_escape(credits->account);
         const std::string resets = local_parts(credits->reset_at);
         out += resets.empty() ? "}" : ",\"resets\":" + resets + "}";
+    } else if (const auto banner = in.shell.session_status_banner_for(tab->session_id); banner && banner->active) {
+        // What the hand-drawn window says over the conversation (a driver that stopped, a turn that failed, a prompt whose
+        // delivery is not known): the picture's top is not shown while the conversation is drawn here.
+        out += ",\"problem\":" + jl::json_escape(banner->summary);
     }
     return out + "}";
 }

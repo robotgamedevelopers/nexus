@@ -107,10 +107,14 @@ public:
     std::size_t entries() const noexcept { return entries_; }
     // The column's width at the last layout, px; 0 until there is one.
     float width() const noexcept { return width_; }
+    // The width to guess heights with until there is a layout (v1: measure(), "if (items.width < 1)"): without one every
+    // guess is of text a character wide, and a place worked out from it is nowhere near.
+    void assume_width(float width) noexcept { if (width_ < 1) width_ = width; }
 
     void clear();
     // As clear(), for entries that are to be grouped again because one of them changed or came between: the heights laid
-    // out are kept by the entries' own numbers (`seqs`, of the entries grouped so far, rising), and the next group() gives
+    // out are kept by the entries' own numbers (`seqs`, of the entries grouped so far, rising; 0 for one whose height is
+    // not to be kept, since it changed), and the next group() gives
     // them back. Without it a view scrolled up would stand on guesses for all that is above it.
     void clear_for(const std::vector<std::uint64_t>& seqs, const ItemSizes& sizes);
     // Groups the entries that arrived since. `other`: the same entries in hide mode's other state, whose heights an item

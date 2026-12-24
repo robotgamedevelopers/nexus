@@ -38,6 +38,7 @@ private:
         std::uint64_t revision = 0;
         std::uint64_t open_turn_id = 0;
         std::vector<sync::SyncedTranscriptEntry> entries;
+        std::uint64_t sealed_revision = 0;           // one more each time they are read whole
         std::size_t sealed = 0;                      // how many of them are sealed, before the head's tail
         std::optional<sync::TranscriptHead> head;    // none for a transcript kept whole in one record
     };

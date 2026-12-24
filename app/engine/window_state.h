@@ -29,7 +29,7 @@ std::string window(const WindowStateInput& in);     // {"width", "height", "plat
 std::string lock(const WindowStateInput& in);       // {"locked"}
 std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}
-std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "credits":
+std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "credits":
                                                     // {"account", "resets"} while it is out of them}, {} for none
 std::string prompt(const WindowStateInput& in);     // {"empty", "focused", "top"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}
