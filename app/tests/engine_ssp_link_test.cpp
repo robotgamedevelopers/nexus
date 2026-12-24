@@ -129,6 +129,25 @@ void slow() {
         until([&] { return window.ready() && window.get("thing", last).has_value(); }, "the window is linked again");
         require(window.list("thing").size() == store->list("thing").size(), "and has all there is");
     }
+    // The window lets go with much of its own on the way: the channels do not end together, and none of the old link's
+    // bytes, which are no frames, are read on the next.
+    for (int round = 1; round <= 3; ++round) {
+        const auto before = window_bridge.connection_id();
+        const std::vector<std::uint8_t> junk(200u * 1024u, 0xA5);
+        const char* channel = round == 1 ? sync::kChannelBlob : round == 2 ? sync::kChannelCmd : sync::kChannelState;
+        require(window_bridge.send(channel, junk.data(), junk.size()).is_ok(), "much to send");
+        window_bridge.let_go();
+        const std::string last = "after" + std::to_string(round);
+        put(last, 10);
+        until([&] { return window.ready() && window.get("thing", last).has_value(); }, "a window that let go is linked again");
+        require(window_bridge.connection_id() != before, "on another connection");
+        for (int i = 0; i < 500; ++i) {
+            server_turn();
+            window_turn();
+        }
+        put(last + "b", 10);
+        until([&] { return window.get("thing", last + "b").has_value(); }, "and stays so");
+    }
     require(dropped == 2 && server.peer_restarts() == 0 && client.peer_restarts() == 0, "over one session");
 }
 

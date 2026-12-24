@@ -6609,6 +6609,7 @@ public:
     }
     void again() {
         incoming_.clear();
+        dropped_.reset();
         up_ = true;
     }
     // Says that the link ended, or that there is one again: its own words to the other child, on sync.state's channel.
@@ -6624,6 +6625,9 @@ public:
     // of this server's waits for a window, or for a core that does.
     void keep_unsent_below(std::size_t bytes) { most_unsent_ = bytes; }
     bool has_room() const { return most_unsent_ == 0 || host_.session().unsent() < most_unsent_; }
+    // The sync gave up on the link, in a step or between two.
+    void drop_link(const std::string& why) override { dropped_ = why; }
+    std::optional<std::string> take_dropped() { return std::exchange(dropped_, std::nullopt); }
     // Core did not take what was sent: it is core that is gone, not the other child, and this one ends.
     const Status& core_lost() const noexcept { return core_lost_; }
 
@@ -6678,6 +6682,7 @@ private:
     std::map<std::string, ReceiveQueue> incoming_;
     bool up_ = true;
     std::size_t most_unsent_ = 0;
+    std::optional<std::string> dropped_;
     Status core_lost_;
 };
 
@@ -6723,6 +6728,7 @@ public:
             if (Status st = transport_.say(core::interface::ChannelOp::open); !st.ok()) return st;
         }
         if (!link_.up() || !eng_.server_sync()) return Status{};
+        if (const auto why = transport_.take_dropped()) return end_link(*why);
         heard_ = false;
         const sync::Status synced = eng_.server_sync()->tick();
         stepped_ms_ = link_now_ms();

@@ -42,6 +42,8 @@ public:
     bool take_dropped() { const bool was = dropped_; dropped_ = false; return was; }
 
     // Once a turn of the loop, outside the sync's own tick. True: the other end has let go, and now this one has too.
+    // Whichever of the channels ends first, all of them are over: their ends need not come together, and a channel of the old
+    // link must not be taken for one of the new. Should both ends let go at once, that is one round more.
     bool relink() {
         bool ended = false;
         each([&](const core::link::ChannelStatus& st) {
@@ -53,11 +55,10 @@ public:
                     if (!session_.read_channel(st.id, gone, sizeof gone, got).ok()) got = 0;
                 } while (got != 0);
             } else if (st.remote_eof) {
-                (void)session_.close_channel(st.id);
                 ended = true;
             }
         });
-        if (ended) reset();
+        if (ended) let_go();
         return ended;
     }
 

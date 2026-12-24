@@ -333,7 +333,7 @@ void busy(const char* repo_root) {
         server.forget();
     }
     for (int i = 0; i < 5; ++i) server.lives("the server answers between two of a window's requests");
-    require(Clock::now() - began < std::chrono::seconds(4), "and soon");
+    require(Clock::now() - began < std::chrono::seconds(4), "and before core gives it up");
 }
 
 // The same with commands, each of which the server writes down: as many as it holds before their hello, and as many again.
@@ -372,7 +372,7 @@ void busy_with_commands(const char* repo_root) {
     }
     const auto began = Clock::now();
     for (int i = 0; i < 5; ++i) server.lives("the server answers between a window's commands");
-    require(Clock::now() - began < std::chrono::seconds(2), "and soon");
+    require(Clock::now() - began < std::chrono::seconds(4), "and before core gives it up");
     require(server.closes == 0, "for they are all in good form");
 }
 

@@ -12,6 +12,9 @@ constexpr int kStartupHandshakeMs = 5000;
 // How long its hello, or any one message to or from it, may take: a side that does not read holds a send this long.
 constexpr int kMessageTimeoutMs = 2000;
 constexpr std::size_t kMostUnsent = std::size_t(64) << 20;  // twice the largest frame of the sync between the two sides
+// With this much on its way to the server unread, the window is not read: what it sends waits in its own connection, and
+// the server is never ended for it, nor core's heartbeat kept behind it.
+constexpr std::size_t kServerUnread = std::size_t(1) << 20;
 // The longest a drain for a handover is waited on.
 constexpr std::int64_t kHandoverWaitMs = 1000;
 constexpr char kDrainChannel[] = "nexus.runtime.drain";
@@ -221,6 +224,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
             // A side may send its first channel frame immediately after ready. Leave
             // it in the socket until its sibling can receive it, preserving wire order.
             if (side.ready && !sibling.ready && !sibling.ended) break;
+            if (r == 1 && sibling.session && sibling.session->unsent() > kServerUnread) break;
             interface::Message m{};
             bool got = false;
             const Status ps = side.session->poll_recv(side.conn, m, got);
@@ -276,7 +280,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                     events_.push_back(std::move(ev));
                 }
             } else if (m.kind == interface::MessageKind::channel &&
-                       m.channel.name.rfind("app.pair.", 0) == 0 && side.ready &&
+                       m.channel.name.rfind("app.pair.sync.", 0) == 0 && side.ready &&
                        sibling.ready && sibling.session && !sibling.handed_over) {
                 post(pair, sibling, 1 - r, std::move(m));
             } else if (m.kind == interface::MessageKind::process_request && r == 0 && held_ != nullptr &&

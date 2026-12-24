@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
 #include <utility>
 
 namespace nexus::app::runtime {
@@ -393,7 +394,12 @@ Status AppHost::recv_once(const Handle& connection, AppHandler& handler, std::ui
     while (session_.unsent() != 0 && (limit.count() < 0 || std::chrono::steady_clock::now() - start < limit)) {
         bool got = false;
         if (Status ps = poll_recv_once(connection, handler, got, now_ms); !ps.ok() || got) return ps;
-        if (session_.unsent() != 0) core::platform::wait_read_or_write(connection, 5);
+        const auto before = session_.unsent();
+        if (before == 0) break;
+        core::platform::wait_read_or_write(connection, 5);
+        if (Status fs = session_.flush(connection); !fs.ok()) return refuse(fs.code, fs.what, fs.code == Code::closed);
+        // Room for a byte may be too little for what is next (a descriptor, on macOS): never a tight loop.
+        if (session_.unsent() == before) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     Message msg;
     Status rs = session_.recv(connection, msg);

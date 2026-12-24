@@ -265,6 +265,16 @@ core_test(core_fuzz_corpus_test fuzz_corpus_test.cpp functional)
 target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/fuzz)
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
 
+# Core between an application's two sides (supervisor/peer.cpp): neither waits for the other. The test is its own application.
+if(NOT WIN32)
+    add_executable(core_peer_test peer_test.cpp)
+    target_link_libraries(core_peer_test PRIVATE nexus_core_boot nexus_core_supervisor nexus_core_interface nexus_core_window)
+    target_include_directories(core_peer_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_peer_test PRIVATE ${core_warnings})
+    add_test(NAME core_peer_test COMMAND core_peer_test)
+    set_tests_properties(core_peer_test PROPERTIES LABELS functional TIMEOUT 120)
+endif()
+
 # The model walks (core/models runs them).
 foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk overlay_walk rescue_walk handoff_walk)
     add_executable(core_${walk} ${walk}.cpp)
