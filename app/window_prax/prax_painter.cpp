@@ -63,8 +63,12 @@ public:
             if (route.to == Owner::Page) window_->blur();
             return carry_out(route, e, time_s, events);
         }
-        case InputKind::pointer_move:
-            return carry_out(press_.move(taken, !taken && window_->on_legacy(e.x, e.y)), e, time_s, events);
+        case InputKind::pointer_move: {
+            const auto route = press_.move(taken, !taken && window_->on_legacy(e.x, e.y));
+            // The element that held the press has given it, and this move, to the kit.
+            if (window_->take_press_to_kit()) press_.give_to_kit();
+            return carry_out(route, e, time_s, events);
+        }
         case InputKind::pointer_up:
             if (e.button != 0) return other_button(e, taken, !taken && window_->on_legacy(e.x, e.y), time_s, events);
             [[fallthrough]];
@@ -77,7 +81,13 @@ public:
             if (!taken) window_->push(e);
             return settle(time_s, events);
         case InputKind::key_down:
-        case InputKind::text: return taken ? settle(time_s, events) : pass(events);
+        case InputKind::text:
+        case InputKind::paste:
+        case InputKind::drop: return taken ? settle(time_s, events) : pass(events);
+        case InputKind::pointer_leave:   // no press is held: the hand-drawn page hears of it too
+            window_->leave();
+            (void)settle(time_s, events);
+            return false;
         case InputKind::focus:
         case InputKind::resize: return false;
         }
@@ -114,6 +124,8 @@ public:
         window_ = std::make_unique<PraxWindow>(1.0f);
         press_ = {};
     }
+
+    bool draws_menus() const override { return window_->count("drop_menu") != 0; }
 
     engine::WindowOutput output() const override { return window_->output(); }
 
