@@ -91,18 +91,21 @@ std::uint64_t next_write() {
 void SessionRecords::look() {
     std::string sid;
     std::uint64_t generation = 0, at = 0;
-    for (const auto& key : store_.keys(kTranscriptEntryKind)) {
-        if (!parse_entry_key(key, sid, generation, at)) continue;
+    const auto seen = [&] {
         auto& highest = highest_[sid];
         highest = std::max(highest, generation);
+    };
+    for (const auto& key : store_.keys(kTranscriptEntryKind)) {
+        if (parse_entry_key(key, sid, generation, at)) seen();
     }
-    // One set aside with no entries shows in no key, and its number is taken all the same.
+    // One with no entries, a session's or one set aside, shows in no key, and its number is taken all the same.
+    for (const auto& rec : store_.list(kTranscriptLogKind)) {
+        sid = rec.key;
+        if (parse_log(rec, generation, at).is_ok()) seen();
+    }
     for (const auto& rec : store_.list(kTranscriptAsideKind)) {
         store::Record log;
-        std::uint64_t count = 0;
-        if (!parse_aside(rec, sid, log) || !parse_log(log, generation, count).is_ok()) continue;
-        auto& highest = highest_[sid];
-        highest = std::max(highest, generation);
+        if (parse_aside(rec, sid, log) && parse_log(log, generation, at).is_ok()) seen();
     }
 }
 

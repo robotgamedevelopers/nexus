@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -128,9 +129,11 @@ int main(int argc, char** argv) {
     std::size_t whole = 0, cut_whole = 0, joined = 0, refused_whole = 0;
     bool aside = false, knows_older = false;    // knows_older: the session's record has an older build's transcript in it
     std::vector<std::string> trace;
+    // The list says how much of it is the store's once the commit is over: in the middle of one, what it said before.
+    std::optional<std::size_t> during;
     const auto record = [&](const std::string& op, std::size_t k = 0, int x = 0) {
         trace.push_back("[op |-> \"" + op + "\", k |-> " + std::to_string(k) + ", x |-> " + std::to_string(x) + ", mem |-> " +
-                        says(w.snap) + ", same |-> " + std::to_string(w.snap.transcript.same()) + ", aside |-> " + now.aside + ", reads |-> " + now.reads + ", gen |-> " + std::to_string(now.generation) + "]");
+                        says(w.snap) + ", same |-> " + std::to_string(during.value_or(w.snap.transcript.same())) + ", aside |-> " + now.aside + ", reads |-> " + now.reads + ", gen |-> " + std::to_string(now.generation) + "]");
     };
     const auto enough = [&] { return faulty || (whole >= 5 && cut_whole != 0 && joined != 0 && refused_whole != 0 && aside); };
     // Longer than asked when it has not yet done what its check is about.
@@ -190,6 +193,7 @@ int main(int argc, char** argv) {
         } else if (pick < 17) {
             // The commit, seen after each of its transactions, and cut after one of them now and then.
             std::vector<Seen> after;
+            const std::size_t same_before = list.same();
             const bool knows_older_before = knows_older;
             const auto watcher = w.store->watch({}, [&](const st::WatchBatch&) { after.push_back(look(w.disk)); });
             ok(w.records->commit(w.snap), "commit");
@@ -199,6 +203,7 @@ int main(int argc, char** argv) {
             most = std::max(most, is);
             const std::size_t stop = rng() % 3 == 0 ? rng() % after.size() : after.size();
             if (was != is) {
+                during = same_before;
                 ++whole;
                 record("begin");
             }
@@ -210,12 +215,14 @@ int main(int argc, char** argv) {
                 } else if (now.generation != is) {
                     record("piece");
                 } else {
+                    during.reset();
                     record(named ? "tidy" : "name");
                     named = true;
                 }
             }
             // An old generation with nothing in it leaves nothing to erase, and no transaction to see.
             if (was != is && was != 0 && stop >= after.size() && trace.back().find("\"tidy\"") == std::string::npos) record("tidy");
+            during.reset();
             if (stop < after.size()) {
                 cut_whole += was != is && !named;
                 w.disk = now.disk;
