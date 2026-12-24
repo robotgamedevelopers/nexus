@@ -290,6 +290,15 @@ void mouseReports() {
     report("\x1b[<0;1;1M");
     CHECK(pointer(PrAppEventKind_PointerCancel, {}));
     report("\x1b[<0;1;1m");
+    CHECK(pointer(PrAppEventKind_PointerDown, at));
+    report("\x1b[<0;1;1M");
+    w.terminals->received(w.link.state.sessions, false, w.model);
+    report("\x1b[<0;1;1m");
+    w.terminals->received(w.link.state.sessions, false, w.model);
+    CHECK(!pointer(PrAppEventKind_PointerDown, at));
+    w.terminals->received(w.link.state.sessions, true, w.model);
+    pointer(PrAppEventKind_PointerUp, at);
+    CHECK(w.link.sent.empty());
     w.serve();
     w.frame();
     w.link.sent.clear();
