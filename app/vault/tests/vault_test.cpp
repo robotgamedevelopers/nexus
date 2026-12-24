@@ -731,6 +731,7 @@ void test_stream_redactor_never_cuts_a_whole_secret() {
         {"a key begins as an AWS key ends", {"E\n" + held}, "id AKIAIOSFODNN7EXAMPLE\nnext\n"},
         {"a key begins as a Google key ends", {"6\n" + held}, "id AIza" + std::string(34, 'b') + "6\nnext\n"},
         {"a key begins between Bearer and its token", {" q" + held}, "Authorization: Bearer qwertyuiop\nnext\n"},
+        {"several spaces after Bearer", {"unused-secret"}, "Authorization: Bearer   qwertyuiop\nnext\n"},
         {"a key begins inside a URL's host", {"h\n" + held}, "get https://user:hunter22@h\nnext\n"},
     };
     for (const Case& c : cases) {
@@ -757,6 +758,17 @@ void test_stream_redactor_never_cuts_a_whole_secret() {
         check(out);
         if (differ != 0) std::fprintf(stderr, "%s: %zu streams differ; the first gave: %s\n", c.name, differ, first.c_str());
         CHECK(differ == 0);
+    }
+
+    // Nor does it keep back more than it must: a word that has ended is shown at once, though a key begins as the piece
+    // ends. Text that streams to a person must not come one piece late.
+    for (const std::string end : {" ", "\n", "!"}) {
+        Redactor red;
+        red.add_secret_view("HELD", end + held);
+        StreamRedactor sr(red);
+        CHECK(sr.feed("hello alpha" + end) == "hello alpha");
+        CHECK(sr.feed("beta ") == end + "beta" + (end == " " ? "" : " "));
+        CHECK(sr.finish() == (end == " " ? " " : ""));
     }
 }
 

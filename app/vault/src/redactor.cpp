@@ -65,11 +65,13 @@ std::size_t structural_holdback(std::string_view tail) {
     // Hold back trailing active structural token characters so split tokens/JWTs/Discord/Bearer aren't sliced
     std::size_t tok_tail = tail.size();
     while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
-    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space
-    if (tok_tail > 0 && tail[tok_tail - 1] == ' ') {
+    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space, or one of several
+    std::size_t scheme_end = tok_tail;
+    while (scheme_end > 0 && tail[scheme_end - 1] == ' ') --scheme_end;
+    if (scheme_end < tok_tail) {
         for (std::string_view scheme : {"bearer", "basic"}) {
-            if (tok_tail >= scheme.size() + 1 && ci_match(tail, tok_tail - 1 - scheme.size(), scheme)) {
-                tok_tail -= (scheme.size() + 1);
+            if (scheme_end >= scheme.size() && ci_match(tail, scheme_end - scheme.size(), scheme)) {
+                tok_tail = scheme_end - scheme.size();
                 break;
             }
         }
@@ -231,9 +233,12 @@ std::size_t Redactor::whole_cut_with(const NeedleTable& tbl, std::string_view te
             if (at != std::string_view::npos) cut = from + at;
         }
         if (!cfg_.scrub_structural_keys) continue;
-        // A token too long to hold is feed()'s: it drops the rest of one.
-        const std::size_t back = structural_holdback(text.substr(cut - std::min(cut, kMaxTokenHold), std::min(cut, kMaxTokenHold)));
-        if (text.size() - cut + back <= kMaxTokenHold) cut -= back;
+        // Asked with the first held character, which says whether the word before it goes on: a word that has ended is
+        // let go at once. A token too long to hold is feed()'s: it drops the rest of one.
+        const std::size_t end = cut + 1;
+        const std::size_t from = end - std::min(end, kMaxTokenHold);
+        const std::size_t back = structural_holdback(text.substr(from, end - from));
+        if (back > 1 && text.size() - end + back <= kMaxTokenHold) cut = end - back;
     }
     return cut;
 }
