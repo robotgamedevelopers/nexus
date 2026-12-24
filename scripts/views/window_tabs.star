@@ -12,6 +12,7 @@ restart (docs/ui-customization.md).
 """
 
 load("scripts/views/theme.star", "resolve_theme")
+load("scripts/views/window_accounts.star", "open_picker")
 load("scripts/views/window_config.star", "TAB_NAVIGATION", "client_config")
 load("scripts/views/window_dashboard.star", "shows_page")
 load("scripts/views/window_rules.star", "clock_text", "tab_groups")
@@ -163,6 +164,9 @@ def kit_theme(layer = {}):
         "palette": palette,
         "types": {
             "body": role(ui["normal_weight"]),
+            # A picker's lit row, and its others (src/view.cpp windowTheme, kAccountRole).
+            "strong": role(card.get("email_weight", 700)),
+            "caption": role(card.get("unselected_weight", 400)),
             "display": dict(role(ui["normal_weight"]), size = card.get("text_size", 34), line_height = ui["display_line_height"] * card.get("text_size", 34)),
             "body_small": dict(role(ui["normal_weight"]), size = ui["label_size"], line_height = ui["small_line_height"] * ui["label_size"]),
             TAB_ROLE: role(tabs["weight"]),
@@ -298,6 +302,14 @@ def _strips(shown, selected, theme, layer, last_grows):
         strips[-1]["grow"] = True   # the row's empty end takes a dropped tab
     return strips
 
+def strip_height(state, layer):
+    """How tall the header is, a camera housing and the line under the tabs with it; 0 for a window that has none."""
+    node = header(state, layer)
+    height = 0
+    for child in node["children"] if node != None else []:
+        height += child["height"]
+    return height
+
 def _notch_lanes(notch, width, row_height, ui):
     """Where a camera housing over the header leaves room: None when it is not over it, else {"lane": the tabs' width
     left of it, "gap": the housing with its margins}, or {} when either side is too narrow to use."""
@@ -429,7 +441,7 @@ def event(state, event, layer = {}):
         # A click on the selected dashboard goes back to its own address (v1: src/view.cpp select).
         return [{"do": "select_tab", "id": event["id"]}]
     if kind == "tab_caption":
-        return [{"do": "account_picker", "what": "open"}]
+        return open_picker("account")
     if kind == "pressed" and event["key"] == "new_terminal":
         return [{"do": "open_terminal"}]
     if kind == "strip_end":
@@ -559,3 +571,7 @@ def test_strip_events():
         fail("an arrow the person bound to nothing steps nowhere")
     if event(state, {"kind": "key", "chord": "A", "repeat": False}) != []:
         fail("another view's event is not the strip's")
+
+def test_the_account_under_the_tab_opens_the_accounts():
+    if event({"tabs": {"tabs": [], "selected": ""}}, {"kind": "tab_caption", "strip": "ai_tabs", "id": "1"}) != open_picker("account"):
+        fail("the control under the selected tab")

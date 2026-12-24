@@ -274,15 +274,29 @@ def resets_line(at, config):
         ampm = clock["am"] if at["hour"] < 12 else clock["pm"],
     )
 
+def grouped(n):
+    """A whole number with a comma between each three digits: 1048576 is 1,048,576."""
+    digits = str(n)
+    out = ""
+    for i in range(len(digits)):
+        out += ("," if i and (len(digits) - i) % 3 == 0 else "") + digits[i]
+    return out
+
 def foot(state, layer = {}, scale = 1):
-    """What stands under the entries and is none, top to bottom: why a prompt was not sent, why a sign-in failed, how
-    much was cut from a paste, and "Out of credits" while it is so."""
+    """What stands under the entries and is none, top to bottom: why a prompt was not sent, that an image was not copied,
+    why a sign-in failed, how much was cut from a paste or a quote, and "Out of credits" while it is so."""
     config = client_config(layer)
     session = state.get("session", {})
     nodes = []
-    for name in ["problem", "sign_in", "cut"]:
-        if session.get(name, ""):
-            nodes.append({"kind": "bubble", "key": name, "look": entry_look("notice", {}, layer, scale), "text": session[name]})
+    image, cut = session.get("image_not_copied", ""), session.get("cut")
+    for name, text in [
+        ("problem", session.get("problem", "")),
+        ("image_not_copied", say(config, "image_copy_failed", image = image) if image else ""),
+        ("sign_in", session.get("sign_in", "")),
+        ("cut", say(config, "cut_prompt", omitted = grouped(cut["omitted"]), given = grouped(cut["given"])) if cut else ""),
+    ]:
+        if text:
+            nodes.append({"kind": "bubble", "key": name, "look": entry_look("notice", {}, layer, scale), "text": text})
     credits = session.get("credits")
     if credits:
         lines = [{"text": say(config, "credits_out")}]
@@ -332,7 +346,7 @@ def goal(state, layer = {}, scale = 1):
     top = ui["footer_padding"] * scale
     return {
         "text": text,
-        "role": "strong",
+        "weight": ui["bold_weight"],
         "ink": style["goal_ink"],
         "fill": style.get("goal_fill", panel_fill),
         "radius": config["prompt_style"]["radius"] * scale,

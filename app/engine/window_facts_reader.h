@@ -36,6 +36,7 @@ public:
     std::string home() const override { return home_; }
     void set_home(std::string home) { home_ = std::move(home); }
     bool draft(std::uint64_t session_id, WindowDraft& out) const override;
+    bool draft_image(std::uint64_t session_id, std::size_t index, const BytesFn& read) const override;
 
 private:
     struct Decoded {

@@ -59,10 +59,13 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/data_cards.h elements/data_cards.cpp
     elements/transcript.h elements/transcript.cpp
     elements/transcript_motion.h elements/transcript_motion.cpp
+    elements/prompt.h elements/prompt.cpp
+    elements/stamp.h elements/stamp.cpp
     elements/clip_pixels.h elements/clip_pixels.cpp
     elements/text_field.h elements/text_field.cpp
     elements/text_selection.h elements/text_selection.cpp
     elements/drop_menu.h elements/drop_menu.cpp
+    elements/selector.h elements/selector.cpp elements/pulse.h
     elements/card.h elements/card.cpp
     elements/help_plan.h elements/help_plan.cpp
     elements/help_sheet.h elements/help_sheet.cpp
@@ -164,6 +167,16 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_transcript_test COMMAND app_window_prax_transcript_test)
     set_tests_properties(app_window_prax_transcript_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
+    # The prompt's box, typed into: v1.0.80's own cases, and a run of its quotes deleted at random (#2378).
+    add_executable(app_window_prax_prompt_test tests/prompt_test.cpp)
+    target_link_libraries(app_window_prax_prompt_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    set_target_properties(app_window_prax_prompt_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(app_window_prax_prompt_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_prompt_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    add_test(NAME app_window_prax_prompt_test COMMAND app_window_prax_prompt_test)
+    set_tests_properties(app_window_prax_prompt_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
     # The transcript's moving part over a made-up column: the test has its own table of kinds in place of
     # elements/registry.cpp's, with one more kind, its column.
     add_executable(app_window_prax_motion_test tests/transcript_motion_test.cpp)
@@ -189,7 +202,6 @@ if(NEXUS_APP_TESTS)
         add_test(NAME ${target} COMMAND ${target} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${target})
         set_tests_properties(${target} PROPERTIES LABELS "unit;functional" TIMEOUT 60)
     endforeach()
-
 
     # The window against v1.0.80's own pictures (tools/window-reference/README.md): on Linux, where they were drawn, and in
     # the same fonts, whose files are checked first.
@@ -226,6 +238,16 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_session_menu_test COMMAND app_window_prax_session_menu_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_session_menu_test)
     set_tests_properties(app_window_prax_session_menu_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # The pickers (elements/selector.cpp, scripts/views/window_pickers.star).
+    add_executable(app_window_prax_picker_test tests/picker_test.cpp)
+    target_link_libraries(app_window_prax_picker_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_compile_options(app_window_prax_picker_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_picker_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_picker_test)
+    add_test(NAME app_window_prax_picker_test COMMAND app_window_prax_picker_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_picker_test)
+    set_tests_properties(app_window_prax_picker_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
     # The cards: the secret's, the question's and the lock's, by the game's own scripts.
     add_executable(app_window_prax_card_test tests/card_test.cpp)

@@ -4,6 +4,7 @@
 #include "app/broker/ui_tool.h"
 #include "app/engine/engine.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_edit_keys.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_keys.h"
 #include "app/engine/window_state.h"
@@ -19,7 +20,7 @@ namespace {
 namespace jl = nexus::starlark::detail;
 
 // The game's frame: its theme and its tree, each as JSON.
-bool read_frame(const std::string& json, std::string& theme_json, std::string& view_json, std::string& error) {
+bool read_frame(const std::string& json, std::string& theme_json, std::string& view_json, bool& mac_mode, std::string& error) {
     jl::JsonValue value;
     if (!jl::parse_json(json, value, error)) return false;
     const auto* object = value.as_object();
@@ -29,6 +30,8 @@ bool read_frame(const std::string& json, std::string& theme_json, std::string& v
     }
     theme_json = jl::json_dump(object->at("theme"));
     view_json = jl::json_dump(object->at("view"));
+    const auto mac = object->find("mac_mode");
+    mac_mode = mac == object->end() || !(mac->second == jl::JsonValue(false));
     return true;
 }
 
@@ -37,11 +40,11 @@ constexpr const char* kLastGoodShown = "the last good window is shown";
 
 bool is_escape(const core::interface::Input& input) { return key_name(input) == "Escape"; }
 
-// Whether a card covers the whole window: the lock, the secret dialog, the archive question. The game draws each
-// (scripts/views/window_cards.star); where it cannot, the hand-drawn one shows.
+// Whether a card covers the window: the lock, the secret dialog, the archive question, help, a picker. The game draws each
+// (scripts/views/window_cards.star, window_pickers.star); where it cannot, the hand-drawn one shows, of those that have one.
 bool hand_drawn_covers(const window::WindowShell& shell) {
     return !shell.client_lock().draws_content() || shell.secret_dialog_covers() || shell.archive_question_open() ||
-           shell.help_open();
+           shell.help_open() || shell.picker() != nullptr;
 }
 
 }  // namespace
@@ -72,7 +75,7 @@ bool WindowHost::draw_with(const Context& c, const std::string& layer, Good& out
         return false;
     }
     out.layer = layer;
-    return read_frame(json, out.theme, out.view, why) && painter_->show(out.theme, out.view, why);
+    return read_frame(json, out.theme, out.view, mac_mode_, why) && painter_->show(out.theme, out.view, why);
 }
 
 void WindowHost::say(const char* cause, const char* what, const std::string& why) {
@@ -87,13 +90,19 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     facts_.set_source(c.sync, c.shell);
     facts_.set_home(c.home);
     edits_.set_target(c.shell);
+    c.shell.settle_picker();
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
     const auto* front = c.shell.tab_strip().active_tab();
     c.shell.transcript_control().follow(front != nullptr ? front->tab_id : 0,
                                         front != nullptr && front->group == window::TabGroup::Ai ? front->session_id : 0);
-    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch,
-                                                           c.engine != nullptr ? c.engine->secrets() : nullptr, c.version});
+    if (const auto& cut = c.shell.prompt_notes().cut()) {
+        const auto session = cut->session;
+        c.shell.prompt_notes().settle(c.shell.draft_for_session(session).text);
+    }
+    std::string state = window_state_json(WindowStateInput{
+        c.shell, c.sync, width_, height_, c.calendar, c.notch, c.engine != nullptr ? c.engine->secrets() : nullptr, c.version,
+        c.engine != nullptr ? c.engine->shown_sending() : std::vector<std::string>{}});
     const std::string* const given = c.layer_json;
     if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
         c.script_error == script_error_ && event_error_ == drawn_event_error_ && state == state_) {
@@ -144,8 +153,9 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     // Whose cards the person sees: the hand-drawn window's where the game has none to show, and the game's once it is
     // drawn (paint).
     if (!ok) {
-        // The help sheet has no hand-drawn one to stand in: it closes, or it would come and go with each frame.
+        // The help sheet and a picker have no hand-drawn one to stand in: they close, or would come and go with each frame.
         if (c.shell.help_open()) c.shell.set_help(false);
+        c.shell.close_picker();
         c.shell.set_painter_cards(false);
     }
     if (ok) {
@@ -249,6 +259,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     if (!painted_ || !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painted_ && painter_->draws_menus());
     // A card that was not drawn has no input: the hand-drawn window has its own again, drawn and answered there.
     c.shell.set_painter_cards(painted_);
+    if (!painted_) c.shell.close_picker();   // nor does it come back over what the person went on to do
     dispatch(c, events);
     return painted_;
 }
@@ -310,7 +321,11 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (!c.shell.client_lock().draws_content()) return locked_input(c, input);
     // The Disconnected card stands over the hand-drawn window's menus too.
     const bool lost = c.shell.disconnected_holds() && !hand_drawn_covers(c.shell);
-    if (!painted_ || (!lost && !c.shell.tab_header_input_clear()) || !refresh(c, error)) {
+    // Whose the session menu is goes by the tree in force, which this input may be the first to meet (a window unlocked,
+    // or a script edited, since the last frame).
+    const bool drawn = painted_ && refresh(c, error);
+    if (drawn && !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painter_->draws_menus());
+    if (!drawn || (!lost && !c.shell.tab_header_input_clear())) {
         painter_->cancel(c.time_s, true, !painted_ || hand_drawn_covers(c.shell));
         return false;
     }
@@ -346,18 +361,23 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
             return true;
         }
         if (card && !event_error_.empty()) {
-            // Its script failed: the hand-drawn window has the card, and this key; the help sheet closes and keeps it.
-            const bool help = c.shell.help_open();
+            // Its script failed: the hand-drawn window has the card, and this key; help or a picker closes and keeps it.
+            const bool closes = c.shell.help_open() || c.shell.picker() != nullptr;
             (void)refresh(c, error);
-            return help;
+            return closes;
         }
         // A key it lets by, with no action of its own here yet, is the hand-drawn window's. While the script fails, those
         // that must always go: a stop, wherever it is bound, and Escape. The strip is still clicked.
         if (held && event_error_.empty()) return false;
         if (held) return !rescue_key(c, input);
     }
-    if (!taken && !held && (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {
-        taken = painter_->focused_input(input, c.time_s, events);
+    if (!taken && !held && c.shell.picker() == nullptr &&
+        (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {
+        // A text field's editing keys are a Mac's by position on every keyboard, unless ui_flags.mac_mode is off.
+        const EditKey edit = input.kind == InputKind::key_down ? edit_key(input, mac_mode_) : EditKey{};
+        auto as = input;
+        if (edit.what == EditKey::Do::Rewrite) as.modifiers = edit.modifiers;
+        if (edit.what != EditKey::Do::Drop) taken = painter_->focused_input(as, c.time_s, events);
         if (taken && input.kind == InputKind::key_down && painter_->keeps_text()) kept_key_.pressed(input.key_sym);
     }
     if (!taken) {

@@ -60,17 +60,22 @@ def _card(config, key, children, wide = False):
     card["dim"] = {"color": "#000000" + _hex2(int(message["backdrop_opacity"] * 255 + 0.5))}
     return card
 
-def rows_card(config, key, width, message, child):
+def rows_card(config, key, window, message, child, strip = 0):
     """A card of rows (src/view.cpp selectorModalCard with its face): `child`, a selector, in it. `message` is the
-    message_card in force, with what the rows add to it."""
+    message_card in force, with what the rows add to it; `window`, the window's size. With `strip`, the height of the tab
+    strip, the strip stays as it is: not dimmed, its tabs pressed as ever, and the card never tall enough to reach it."""
     card = _card(config, key, [child])
     ui = config["ui_style"]
     # The face reaches past the card's own box; both stay in the window.
-    card["width"] = min(message["selector_width_em"] * ui["body_size"], width / (1 + 2 * message["side_extension"] / 100.0))
+    card["width"] = min(message["selector_width_em"] * ui["body_size"], window["width"] / (1 + 2 * message["side_extension"] / 100.0))
     card["margin"] = 0
     card["padding_x"] = ui["selector_padding_lines"] * ui["line_pitch"]
     card["extend_x"] = message["side_extension"]
     card["extend_y"] = message["vertical_extension"]
+    if strip:
+        card["dim"]["top"] = strip
+        card["clear_top"] = strip
+        card["max_height"] = max(0, window["height"] - 2 * strip) / (1 + 2 * message["vertical_extension"] / 100.0)
     return card
 
 def _line(text, role, align = "center"):

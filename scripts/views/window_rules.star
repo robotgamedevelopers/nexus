@@ -18,8 +18,10 @@ binding means) and src/view.cpp (routeSessionMenu, captureShortcuts).
 """
 
 load("scripts/views/commands.star", "NEXUS_COMMANDS", "nexus_command", "prompt_key")
-load("scripts/views/window_accounts.star", "describe_accounts")
+load("scripts/views/window_accounts.star", "describe_accounts", "open_picker")
 load("scripts/views/window_find.star", find_chords = "key_chords")
+load("scripts/views/model_names.star", "catalog_labels")
+load("scripts/views/session_labels.star", "session_unnamed")
 load(
     "scripts/views/window_config.star",
     "ACCOUNT_PICKER_KEYS",
@@ -41,10 +43,12 @@ load(
     "WINDOW_KEYS",
     "client_config",
     "normal_chord",
+    "prompt_style",
     "send_chords",
     "ui_keys",
 )
 load("scripts/views/window_help.star", "chord_label", "help_config", "help_sheet")
+load("scripts/views/window_prompt.star", "prompt_chords")
 load(
     "scripts/views/window_words.star",
     "ARCHIVE_SESSION",
@@ -256,25 +260,6 @@ def clock_text(clock, config):
     for key, value in values.items():
         text = text.replace("{" + key + "}", value)
     return text
-
-def _prompt_style(config):
-    """prompt_style with the caret's curve: [fraction of the cycle, level] points, eased between unless caret_motion is
-    "linear"."""
-    style = dict(config.get("prompt_style", {}))
-    if "caret_curve" not in style:
-        seconds = style.get("caret_seconds", 1.5)
-        top = min(style.get("caret_hold", 0.1) / seconds, 0.45)
-        bottom = min(style.get("caret_bottom_hold", style.get("caret_hold", 0.1)) / seconds, 0.45)
-        rise = (1.0 - top - bottom) / (1.0 + style.get("caret_fall_ratio", 0.5))
-        points = [[0, 0], [rise, 1]]
-        if top > 0:
-            points.append([rise + top, 1])
-        if bottom > 0:
-            points.append([1.0 - bottom, 0])
-        style["caret_curve"] = points + [[1, 0]]
-    if "caret_motion" not in style:
-        style["caret_motion"] = "ease"
-    return style
 
 def _transcript_style(config):
     style = dict(config.get("transcript_style", {}))
@@ -577,7 +562,7 @@ def window_answer(state, config):
         "account_auto_label": config.get("account_auto_label", "auto"),
         "show_tabs": config.get("show_tabs", True),
         "reorder_tabs": config.get("reorder_tabs", True),
-        "prompt_style": _prompt_style(config),
+        "prompt_style": prompt_style(config),
         "tab_style": config.get("tab_style", {}),
         "notification_quiet_ais": config.get("notification_quiet_ais", []),
         "hide_when_apps_open": config.get("hide_when_apps_open", []),
@@ -708,7 +693,7 @@ def key_action(state, key, config):
 
 # The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
-_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard"]
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "account_action", "archived_sessions", "reload_dashboard"]
 
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
@@ -754,6 +739,10 @@ def event(state, event, layer = {}):
         # Nothing is open that it would back out of: it hides the overlay. A terminal has its own Escape.
         return [{"do": "none" if event["repeat"] else "hide_window"}]
     binding = _bound(_tab_bindings(rules, config), chord, rules["platform"]) if chord else None
+    if binding == None and chord and rules["prompt_open"]:
+        # The archived sessions' key is an AI's own (_ai_bindings).
+        own = _bound(window_answer(rules, config)["shortcuts"], chord, rules["platform"])
+        binding = own if own != None and own[1] == "archived_sessions" else None
     if binding != None and rules["tab"] == "ai" and binding[1] in ["step_session", "stop"]:
         return []   # session_key's, which the engine asks next
     if chord in _HAND_DRAWN and (binding == None or binding[1] != _HAND_DRAWN[chord]):
@@ -767,6 +756,11 @@ def event(state, event, layer = {}):
     action = actions[0]
     if action["do"] not in _CARRIED_OUT:
         return []   # a card or a picker has the chord
+    if action["do"] == "archived_sessions":
+        return open_picker("load")
+    if action["do"] == "account_action":
+        what, _, kind = action["what"].partition(":")
+        return open_picker(kind) if what == "picker" and kind != "close" else [{"do": "none"}]
     if action["do"] == "select_tab":
         # A number with no tab does nothing, nor does the number of the tab already in front.
         # But for a dashboard's: chosen again, it goes back to its own address (v1.0.80: src/view.cpp select).
@@ -783,6 +777,32 @@ def event(state, event, layer = {}):
             return [{"do": "none"}]
         return [{"do": "move_tab", "id": front["id"], "to": to, "strip": group}]
     return actions
+
+# ---- The pickers ------------------------------------------------------------------------------------------------------
+
+def _once(values):
+    return [v for v in {v: True for v in values} if v]
+
+def picker_state(state):
+    """The rules' state with the picker that is open: `state["picker"]` is {"kind", "value" (the row lit, "" for the one it
+    opens on), "model", "effort", "catalog", "archived", "archived_end", "archived_failed"}, as v1's ui state has them."""
+    rules = _rules_state(state)
+    picker = state.get("picker", {})
+    ui = dict(rules["ui"])
+    ui.update({"choice_kind": picker.get("kind", ""), "choice_value": picker.get("value", "")})
+    for name in ["model", "effort", "catalog", "archived", "archived_end", "archived_failed"]:
+        if name in picker:
+            ui[name] = picker[name]
+    catalog = ui.get("catalog")
+    if catalog:
+        # A row is known by its value: a harness that names one twice, or one with no name, has it shown once or not at all.
+        ui["catalog"] = dict(catalog, order = _once(catalog.get("order", [])),
+                             labels = dict(catalog_labels(catalog), **catalog.get("labels", {})),
+                             models = {name: _once(efforts) for name, efforts in catalog.get("models", {}).items()})
+    unnamed = session_unnamed()
+    ui["archived"] = [dict(row, label = row["label"] or unnamed) for row in ui.get("archived", [])]
+    rules["ui"] = ui
+    return rules
 
 # ---- The session menu's keys, as its element takes them -----------------------------------------------------------------
 
@@ -847,6 +867,9 @@ def key_chords(layer = {}, platform = "macos"):
     kind of tab, so a layer the rules cannot read fails here, and the engine keeps the last one they could."""
     config = client_config(layer)
     window = list(_HAND_DRAWN)
+    for chord in prompt_chords(layer, platform):   # window_prompt.star event's
+        if chord and chord not in window:
+            window.append(chord)
     session = []
     dismiss = _dismiss_chord(config, platform)
     if dismiss and dismiss not in window:
@@ -995,6 +1018,22 @@ def test_event():
         fail("an open menu's keys are not these")
     if event(dict(state, menu = {"open": "session"}), {"kind": "key", "chord": "Command+3", "repeat": False}, layer) != [{"do": "select_tab", "id": "9"}]:
         fail("a tab key the session menu lets by selects its tab")
+
+def test_the_pickers_keys():
+    state = {"window": {"platform": "linux"}, "tabs": {"tabs": [{"id": "8", "kind": "ai"}, {"id": "9", "kind": "dashboard"}], "selected": "8"},
+             "session": {"id": "31"}, "prompt": {"empty": False}, "find": {"open": False}}
+    layer = dict(_TEST_LAYER, model_effort_keys = {"Command+M": "model", "Command+E": "effort"}, window_keys = {"Command+L": "archived_sessions"})
+    def press(chord, repeat = False, of = state):
+        return event(of, {"kind": "key", "chord": chord, "repeat": repeat}, layer)
+    for chord, kind in [("Command+M", "model"), ("Command+E", "effort"), ("Command+L", "load")]:
+        if press(chord) != [{"do": "picker_open", "kind": kind}, {"do": "sound", "cue": "dialog"}]:
+            fail(chord + ": " + str(press(chord)))
+        if press(chord, True) != [{"do": "none"}]:
+            fail("a held key opens it once")
+        if chord not in key_chords(layer, "linux")["window"]:
+            fail("the engine asks about " + chord)
+        if press(chord, of = dict(state, session = {}, tabs = dict(state["tabs"], selected = "9"))) != []:
+            fail("off an AI's tab " + chord + " is not bound")
 
 def test_session_menu_chords():
     state = {"window": {"platform": "linux"}, "tabs": {"tabs": [{"id": "8", "kind": "ai"}, {"id": "9", "kind": "ai"}, {"id": "10", "kind": "ai"}], "selected": "8"},

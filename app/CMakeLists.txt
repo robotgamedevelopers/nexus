@@ -334,6 +334,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/ai_facts.cpp
         engine/attention_facts.h
         engine/attention_facts.cpp
+        engine/picker_facts.h
+        engine/picker_facts.cpp
         engine/session_actions.cpp
         engine/prompt_keys.cpp
         engine/secret_service.h
@@ -346,6 +348,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_actions.h
         engine/window_actions.cpp
         engine/window_transcript_actions.cpp
+        engine/window_picker_actions.h
+        engine/window_picker_actions.cpp
         engine/window_element_facts.h
         engine/window_facts_reader.h
         engine/window_facts_reader.cpp
@@ -372,6 +376,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/dashboard.cpp
         engine/window_sections/tabs.cpp
         engine/window_sections/terminal.cpp
+        engine/window_sections/picker.cpp
         engine/window_sections/window.cpp
         engine/window_module.h
         engine/window_module.cpp
@@ -909,7 +914,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention dashboards window_keys
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention picker_facts dashboards window_keys
                 session_name reply_image attachment transcript
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog secrets multiline_composer transcript_scroll client_lock
@@ -951,7 +956,15 @@ if(NEXUS_UNIFIED_ENGINE)
         unset(target)
         # The window child's header drawn by the Prax window, and a click on it (row 4.3, part 2).
         if(TARGET nexus_app_window_prax)
-            foreach(scenario prax_window prax_transcript prax_find session_menu cards page_card)
+            # The prompt's test again, every key through the drawn prompt.
+            add_executable(app_engine_desktop_composer_prax_test tests/engine_desktop_composer_test.cpp)
+            target_link_libraries(app_engine_desktop_composer_prax_test PRIVATE nexus_app_engine nexus_app_window_prax)
+            target_compile_options(app_engine_desktop_composer_prax_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_desktop_composer_prax_test PRIVATE NEXUS_TEST_PRAX_WINDOW=1)
+            add_test(NAME app_engine_desktop_composer_prax_test COMMAND app_engine_desktop_composer_prax_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_composer_prax_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+            foreach(scenario prax_window prax_transcript prax_find session_menu cards page_card pickers)
                 set(target app_engine_desktop_${scenario}_test)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)

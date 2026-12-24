@@ -10,10 +10,12 @@
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
 #include "app/engine/window_sounds.h"
+#include "app/engine/window_state.h"
 #include "app/starlark/json_lite.h"
 #include "app/sync/session_action.h"
 
 #include <cstdio>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -36,30 +38,66 @@ std::uint64_t UnifiedWindowEngine::shown_session() const {
     return tab->session_id;
 }
 
+// What the game binds in the prompt, asked again when the layer or the scripts changed, so that typing runs no rule. A
+// layer the rules cannot read leaves the shipped keys standing.
+void UnifiedWindowEngine::read_prompt_chords() {
+    const std::uint64_t layer = win_sync_ ? win_sync_->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
+    const std::pair<std::uint64_t, std::uint64_t> seen{starlark_->live_generation(), layer};
+    if (prompt_chords_seen_ == seen) return;
+    prompt_chords_seen_ = seen;
+    const auto names = [](const jl::JsonValue& value, std::map<std::string, std::string>& out) {
+        out.clear();
+        if (const auto* object = value.as_object())
+            for (const auto& [chord, name] : *object)
+                if (const auto* text = name.as_string()) out[chord] = *text;
+    };
+    const std::string platform = std::string(",\"") + key_platform_name(kHostKeyPlatform) + "\"]";
+    for (const auto& settings : {window_layer_json(win_sync_.get()), std::string("{}")}) {
+        const auto sends = starlark_->call(kPromptModule, "prompt_chords", "[" + settings + platform);
+        const auto edits = starlark_->call(kPromptModule, "edit_chords", "[" + settings + platform);
+        jl::JsonValue sent, edited;
+        std::string why = sends.error + edits.error;
+        if (sends.ok && edits.ok && jl::parse_json(sends.result_json, sent, why) && jl::parse_json(edits.result_json, edited, why) &&
+            sent.as_object() != nullptr && edited.as_object() != nullptr && edited.as_object()->count("chords") != 0 &&
+            edited.as_object()->count("repeats") != 0) {
+            names(sent, prompt_chords_);
+            names(edited.as_object()->at("chords"), prompt_edit_chords_);
+            prompt_repeats_.clear();
+            if (const auto* list = edited.as_object()->at("repeats").as_array())
+                for (const auto& name : *list)
+                    if (const auto* text = name.as_string()) prompt_repeats_.insert(*text);
+            return;
+        }
+        std::fprintf(stderr, "nexus window: the prompt's keys: %s\n", why.c_str());
+    }
+}
+
 // The game's name for `chord` in the prompt, empty for a key that is not the prompt's.
 std::string UnifiedWindowEngine::prompt_key_name(const std::string& chord) {
     if (chord.empty() || !starlark_) return {};
-    const std::uint64_t layer = win_sync_ ? win_sync_->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
-    const std::pair<std::uint64_t, std::uint64_t> seen{starlark_->live_generation(), layer};
-    if (prompt_chords_seen_ != seen) {
-        prompt_chords_seen_ = seen;
-        const std::string platform = std::string(",\"") + key_platform_name(kHostKeyPlatform) + "\"]";
-        // A layer the rules cannot read leaves the shipped keys standing.
-        for (const auto& settings : {window_layer_json(win_sync_.get()), std::string("{}")}) {
-            const auto said = starlark_->call(kPromptModule, "prompt_chords", "[" + settings + platform);
-            jl::JsonValue value;
-            std::string why = said.error;
-            if (said.ok && jl::parse_json(said.result_json, value, why) && value.as_object() != nullptr) {
-                prompt_chords_.clear();
-                for (const auto& [key, name] : *value.as_object())
-                    if (const auto* text = name.as_string()) prompt_chords_[key] = *text;
-                break;
-            }
-            std::fprintf(stderr, "nexus window: the prompt's keys: %s\n", why.c_str());
-        }
-    }
+    read_prompt_chords();
     const auto found = prompt_chords_.find(chord);
     return found == prompt_chords_.end() ? std::string() : found->second;
+}
+
+bool UnifiedWindowEngine::prompt_edit_key(const core::interface::Input& input) {
+    const auto sid = shell_.focused_composer_session();
+    // Where the Prax window is drawn, the prompt has the keyboard only while a caret shows, and the find bar, while it is
+    // open, has a caret of its own.
+    if (sid == 0 || !starlark_ || input.composing || shell_.transcript_find_open() || shell_.transcript_control().find_open ||
+        (window_host_ && window_host_->frame_calls() != 0 && !window_host_->output().has_caret)) return false;
+    read_prompt_chords();
+    const auto found = prompt_edit_chords_.find(key_chord(input));
+    if (found == prompt_edit_chords_.end()) return false;
+    const std::string& name = found->second;
+    if (name == "remove_image") {
+        auto& draft = shell_.draft_for_session(sid);
+        if (draft.quoted_images.empty() || draft.caret != 0 || draft.selection_anchor != 0) return false;
+        if (!input.repeated) composer::remove_newest_image(draft);
+        return true;
+    }
+    if (input.repeated && prompt_repeats_.count(name) == 0) return shell_.browsing_prompts();
+    return shell_.recall_prompt(name == "older");
 }
 
 bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
@@ -91,7 +129,10 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     state += std::string(",\"busy\":") + json_bool(busy) + ",\"queued\":" + std::to_string(queued);
     state += std::string(",\"waits\":") + json_bool(waits);
     state += std::string(",\"uploading\":") + json_bool(uploading) + ",\"not_loaded\":" + jl::json_escape(image_not_loaded(draft));
-    state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft)) + "}";
+    const auto* front = shell_.tab_strip().active_tab();
+    state += ",\"ai\":" + jl::json_escape(front->title) + ",\"accounts\":" + window_sections::linked_accounts_json(win_sync_.get(), front->title);
+    state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft));
+    state += std::string(",\"cards\":") + json_bool(shell_.painter_cards()) + "}";
     const auto said = call_view(kPromptModule, "prompt_actions", "[" + state + "," + window_layer_json(win_sync_.get()) + "]");
     if (!said.ok) {
         // The press does nothing and the person's words stay where they are.
@@ -123,8 +164,51 @@ void UnifiedWindowEngine::clear_prompt() {
     (void)composer::clear(shell_.draft_for_session(sid));
 }
 
+void UnifiedWindowEngine::clear_draft() {
+    if (const auto sid = shown_session(); sid != 0) composer::clear_text(shell_.draft_for_session(sid));
+}
+
 void UnifiedWindowEngine::prompt_notice(const std::string& text) {
     if (const auto sid = shown_session(); sid != 0) shell_.append_session_command_notice(sid, text);
+}
+
+void UnifiedWindowEngine::enter_command(const std::string& text, double now_sec) {
+    const auto sid = shown_session();
+    if (sid == 0) return;
+    shell_.end_prompt_history();
+    auto& draft = shell_.draft_for_session(sid);
+    const auto kept = draft;
+    draft.text = text;
+    draft.quoted_text_blocks.clear();
+    draft.caret = draft.selection_anchor = text.size();
+    // Nobody typed it, so Up does not bring it back (v1.0.80 src/view.cpp submitPromptKey, which a pick does not go through).
+    entering_for_him_ = true;
+    (void)prompt_key("Enter", now_sec);
+    entering_for_him_ = false;
+    // The typed part alone is put back: a command takes nothing of what is held. One that could not go stays typed where
+    // nothing else was, as if the person had entered it.
+    if (kept.text.empty() && kept.quoted_text_blocks.empty()) return;
+    auto& after = shell_.draft_for_session(sid);
+    after.text = kept.text;
+    after.quoted_text_blocks = kept.quoted_text_blocks;
+    after.caret = kept.caret;
+    after.selection_anchor = kept.selection_anchor;
+    checkpoint_composers();
+}
+
+void UnifiedWindowEngine::act_refused(std::uint64_t session_id, const std::string& command, const std::string& why) {
+    shell_.append_session_command_notice(session_id, view_words(kPromptModule, "act_refused_text",
+                             "[" + jl::json_escape(command) + "," + jl::json_escape(why) + "," +
+                                 json_bool(win_sync_ != nullptr && win_sync_->ready()) + "]"));
+}
+
+void UnifiedWindowEngine::command_ran(bool remember) {
+    const auto sid = shown_session();
+    if (sid == 0) return;
+    auto& draft = shell_.draft_for_session(sid);
+    if (remember) shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), draft.text);
+    composer::clear_text(draft);
+    checkpoint_composers();
 }
 
 void UnifiedWindowEngine::take_queue() {
@@ -180,7 +264,7 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
     }
     const bool with_images = !draft.quoted_images.empty() && !goal_set_text(text).empty();   // a goal takes its images with it
     if (after_files && draft_upload_pending(sid)) {
-        AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt};
+        AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt, entering_for_him_};
         if (with_images && !(next.upload = take_draft_with_images(sid))) return;
         composer::clear_text(draft);
         after_uploads_[sid].push_back(std::move(next));
@@ -214,6 +298,7 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
         shell_.press_prompt(sid, seq);
         shell_.own_prompt_sent(sid);
     }
+    if (entering_for_him_) entered_for_him_.insert(seq);
     sent_prompts_.sent({seq, sid, std::move(text), slash_position, false});
     return true;
 }
@@ -224,6 +309,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         const auto result = win_sync_->take_command_result(sent.id);
         if (!result) continue;
         auto back = sent_prompts_.answered(sent.id, result->accepted);
+        if (!result->accepted) entered_for_him_.erase(sent.id);
         shell_.pressed_for_session(sent.session).answered(*result);
         if (!result->accepted) {
             if (!sent.slash_position) shell_.own_prompt_refused(sent.session);
@@ -239,7 +325,8 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
             continue;
         }
         if (!sent.slash_position) continue;
-        shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
+        if (entered_for_him_.erase(sent.id) == 0)
+            shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
         const auto name = sync::decode_session_name_answer(result->payload);
         if (!name) continue;
         std::string unnamed;

@@ -11,7 +11,7 @@
 //   rows                   [{"id", "label", "light" (a colour, none for no light), "shown" (it has the mark)}]
 //   click_rows             a click on the tab opens it with at least this many rows; the keys do with one
 //   blocked                a card is over the window: no menu opens, and an open one goes
-//   believed_open          the window's state has it open: one that is closed says so again
+//   believed_open          the window's state has it open: one that is closed says so again; no longer: one that was open closes
 //   wrap, repeats          the light goes round the ends; a held key keeps stepping
 //   tab_move_threshold (px), tab_move_bias    a press past the first, and that much more sideways than down, is the
 //                          tab's move

@@ -118,6 +118,14 @@ Regroup(k, at, back) ==
           /\ items' = Cut(fresh, {p \in 0..(Len(fresh) - 1) : fresh[p + 1].first \in back})
     /\ held' = {} /\ declared' = {} /\ names' = [held |-> {}, declared |-> {}]
 
+\* The replies at `cuts`, cut in the other mode, are cut the same here (mirror): the places after them move.
+Mirror(cuts) ==
+    /\ cuts # {} /\ cuts \subseteq UncutPlaces
+    /\ items' = Cut(items, cuts)
+    /\ held' = {Moved(p, cuts) : p \in held}
+    /\ declared' = {Moved(p, cuts) : p \in declared}
+    /\ UNCHANGED <<log, names>>
+
 \* A frame: what the last one declared is held, the long replies the view takes in are cut, and the items from `first` up
 \* to `end` are declared. `next`: it is the frame after the one that declared last.
 Look(cuts, first, end, next) ==
@@ -135,6 +143,7 @@ Look(cuts, first, end, next) ==
 Next == \/ \E k \in Kinds : Arrive(k)
         \/ Clear
         \/ \E k \in Kinds, at \in 0..Len(log), back \in SUBSET (0..Len(log)) : Regroup(k, at, back)
+        \/ \E cuts \in SUBSET UncutPlaces : Mirror(cuts)
         \/ \E cuts \in SUBSET UncutPlaces, first \in 0..(2 * Len(items)), end \in 1..(2 * Len(items)), next \in BOOLEAN :
               Look(cuts, first, end, next)
 

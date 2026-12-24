@@ -211,8 +211,30 @@ void notices() {
     check(m.untold() == Notice::Opened, "and again under another tab");
     (void)m.key(Key::Escape);
     check(m.untold() == Notice::Closed && m.untold() == Notice::None, "closed, said once");
-    m.believed_open();
+    m.believed(true);
     check(m.untold() == Notice::Closed && m.untold() == Notice::None, "a window that believed one open is told once");
+}
+
+// The window closed it without the menu: by hand, while the painter's frames failed.
+void closed_elsewhere() {
+    using Notice = DropMenu::Notice;
+    DropMenu m;
+    (void)m.offered(offer("a", {"2", "1"}, 1));
+    m.believed(false);
+    (void)m.command(true);
+    m.believed(false);
+    check(m.open(), "a tree made before the window was told closes nothing");
+    check(m.untold() == Notice::Opened, "it is told");
+    m.believed(true);
+    m.tab_key();
+    (void)m.offered(offer("b", {"9", "8"}, 0));
+    m.believed(false);
+    check(m.open() && m.untold() == Notice::Opened, "carried to a tab the window has none under yet, it stays");
+    m.believed(true);
+    m.believed(false);
+    check(!m.open() && m.untold() == Notice::None, "closed in the window, it closes, and says nothing");
+    (void)m.command(true);
+    check(m.open() && m.untold() == Notice::Opened, "the next one opens and is told");
 }
 
 // A menu held by a press goes with its tab, whatever key took the tab away.
@@ -243,6 +265,7 @@ int main() {
     tab_keys_carry();
     a_card_closes_it();
     notices();
+    closed_elsewhere();
     a_held_menu_is_not_carried();
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

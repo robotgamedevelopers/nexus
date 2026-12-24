@@ -16,6 +16,7 @@
 #include "app/engine/committed_definition.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/engine/attention_facts.h"
+#include "app/engine/picker_facts.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
@@ -601,6 +602,7 @@ private:
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<AiFacts> ai_facts_;
     std::unique_ptr<AttentionFacts> attention_;
+    std::unique_ptr<PickerFacts> picker_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
@@ -697,11 +699,19 @@ public:
     void send_draft(bool after_files = false);
     void take_queue();
     void clear_prompt();
+    void clear_draft();
     void prompt_notice(const std::string& text);
+    // A command entered for the person, the draft as it was once it went; and a typed one that ran here, out of the prompt.
+    void enter_command(const std::string& text, double now_sec);
+    void command_ran(bool remember);
+    // An act on a session that was not done, said in the conversation it was asked in, in the game's words.
+    void act_refused(std::uint64_t session_id, const std::string& command, const std::string& why);
+    std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     // What this window sent and the state heard does not show yet.
     const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
     // The session's sending bubbles, oldest first, the one whose files are still going last.
     [[nodiscard]] std::vector<std::string> sending_bubbles(std::uint64_t session_id) const;
+    [[nodiscard]] std::vector<std::string> shown_sending() const { return sending_bubbles(shown_session()); }
     // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
     WindowSounds& sounds() noexcept { return *sounds_; }
     // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
@@ -768,11 +778,14 @@ private:
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
+    std::set<std::uint64_t> entered_for_him_;   // commands on their way that a pick entered (enter_command)
+    bool entering_for_him_ = false;             // while one is entered
     // session_actions.cpp
     void apply_session_action_results();
     struct SentAction {
         std::uint64_t session_id;
         std::string command;
+        std::uint64_t asked_in = 0;   // where a refusal is said: the session itself, but for a load the one then shown
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
@@ -801,13 +814,16 @@ private:
     bool awaiting_window_handover_ = false;
     window::SentPrompts sent_prompts_;
     // prompt_keys.cpp
-    std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     std::string prompt_key_name(const std::string& chord);
+    void read_prompt_chords();
+    // A key of the prompt's that depends on its draft: its history, and its newest image. Whether it was one here.
+    bool prompt_edit_key(const core::interface::Input& input);
     bool send_prompt(std::uint64_t session_id, std::string text, std::optional<std::size_t> slash_position);
     void settle_sent_prompts();
     void cancel_uploads();                   // the shown session's AI was stopped: what is still going is never sent
     std::map<std::uint64_t, window::DraftState> kept_drafts() const;
-    std::map<std::string, std::string> prompt_chords_;       // chord to the game's name for it
+    std::map<std::string, std::string> prompt_chords_, prompt_edit_chords_;     // chord to the game's name for it
+    std::set<std::string> prompt_repeats_;                   // those of the second a held key goes on with
     std::optional<std::pair<std::uint64_t, std::uint64_t>> prompt_chords_seen_;   // the scripts and layer they are of
     struct DraftUploadFile {
         std::string marker;
@@ -831,6 +847,7 @@ private:
         std::string text;
         std::optional<std::size_t> position;    // where it was typed, for the prompt's history
         std::optional<DraftUpload> upload;      // a goal's own files
+        bool entered_for_him = false;           // a pick's, not typed
     };
     std::map<std::uint64_t, std::deque<AfterUpload>> after_uploads_;
     std::uint64_t next_attachment_number_ = 0;

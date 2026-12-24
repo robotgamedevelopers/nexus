@@ -1,8 +1,8 @@
 # Changing the window while nexus runs
 
 **What is not ported yet is still drawn by hand.** The Prax window draws the whole window (roadmap row 4.3): the AI tabs'
-strip and its line, and an AI tab's conversation, from the Starlark below; and under them the hand-drawn picture of what
-is not ported yet (the composer; the menus, which have the whole page while one is open; the other tabs' pages), which
+strip and its line, and an AI tab's conversation and prompt, from the Starlark below; and under them the hand-drawn
+picture of what is not ported yet (the menus, which have the whole page while one is open; the other tabs' pages), which
 one node, `legacy`, shows. A click there is the hand-drawn window's, as it was. The lock screen, the secret dialog and
 the archive question are hand-drawn over the whole window. Each part that is ported takes its room from `legacy`, until
 nothing is left of it.
@@ -41,7 +41,10 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `reply` | the text of one message: Markdown, code, tables, quotes, links and images | `elements/reply.h`, and its look's in `elements/reply_look.h` |
 | `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |
 | `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
+| `prompt` | the box the person types in: it edits and draws the session's draft itself | `elements/prompt.h` |
+| `stamp` | an image that goes with the next message, small | `elements/stamp.h` |
 | `drop_menu` | the menu that drops from the selected tab, one shape with it | `elements/drop_menu.h` |
+| `selector` | the rows of a picker, one lit; it stands in a `card` | `elements/selector.h` |
 | `html_page` | a dashboard's web page | `elements/html_page.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
@@ -60,13 +63,13 @@ The engine names one module, `scripts/views/window.star`, and calls it only when
 
 `state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
 `clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `dashboard` (how often
-the page was asked to go home and to reload), `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+the page was asked to go home and to reload), `session`, `prompt`, `menu`, `picker`, `modal`, `find`, `terminal`. While the window is locked only the first three are
 there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
 `to`, `strip`, `select`), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `reload_dashboard`, `open_link` (`url`, a web address, in the system's browser), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
-(`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`). One the engine does not know is refused with a line in the log, and the rest go on.
+(`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`); and the pickers': `picker_open` (`kind`), `picker_point` (`value`), `picker_close`, `enter_command` (`text`), `command_ran` (`remember`), `load_session` (`id`), `set_account` (`name`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.
@@ -94,12 +97,14 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | The order of the groups of tabs (dashboards, AIs, terminals), and which kinds stand together | `_BUILTINS` in `scripts/views/window_rules.star` (`tab_groups` is a locked rule of the layer: only a fork's own settings change it); `in_groups` in `scripts/views/window_tabs.star` | the next frame |
 | The header beside a Mac's camera housing | `_notch_lanes` in `scripts/views/window_tabs.star`; `ui_flags.notch_aware`, `ui_style.notch_margin`, `ui_style.notch_min_lane_width` | the next frame |
 | The session menu: its rows, their words, lights and mark, its look and its sounds | `scripts/views/window_menus.star`, and the layer's `account_menu` | the next time it opens; an open one's look at once |
+| The pickers (models, efforts, archived sessions, accounts): their rows, words, keys, look and sounds, and what a pick does | `scripts/views/window_pickers.star`, `window_rules.star` `_choice_picker`, `window_words.star`, and the layer's `message_card`, `model_effort_keys`, `ui_keys` | the next frame, an open one too |
 | The session menu's keys: which open it, step it, pick, close it, carry it to another tab or go past it | `scripts/views/window_rules.star` (`session_menu_chords`), and the layer's `window_keys`, `session_menu_passes` and `ui_flags` | the next key |
 | What nexus adds to a dashboard's page (a sheet, a script, a panel that fills the first screen), and what it is when its server does not answer | `dashboards` in `scripts/views/window_config.star`, by the dashboard's id (locked for the layer: a script runs in the page); the profile shipped for nova-sprint, and all the rest, is `scripts/views/window_dashboard.star` | the next frame; a changed profile loads the page again |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | the next press |
 | The prompt's keys, the sound of each press and its order, and when a send is refused | the layer's `ui_keys` and `clear_draft_keys`; `scripts/views/window_prompt.star` (`prompt_chords`, `prompt_actions`) | the next press |
+| The prompt's box, its caret, selection and faces; the held, sending and unread bubbles above it; the images over it | your layer (`prompt_style`, `ui_style`, `transcript_style.pending_*`); `scripts/views/window_prompt.star` (`prompt_node`, `bubbles`, `tray`) | the next frame |
 | The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
 | `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
 | The overlay: its hotkey, how long it zooms and fades and from what size, which apps opening over it hide it, how long a show may be without the keyboard | `scripts/views/window_overlay.star` (`settings`), and the layer's `ui_style.overlay_*` and `hide_when_apps_open`; the layer cannot change the hotkey, which is locked | the next press; a changed hotkey is taken at once |
@@ -182,7 +187,6 @@ build made.
 Not yet ported, from v1's `windowTheme` and the strip:
 - the text zoom factor `k` (every size is at zoom 1);
 - the overlay's faded `bg0` (`overlay_opacity`);
-- the prompt's selection colour (`textSelection` keeps the palette's);
 - the selected pill's HDR lift (only SDR);
 - the camera housing's place, which the Mac window does not measure yet, and the name of the account for the control
   under the selected tab (`centered_account_menu` false), which the state does not carry yet: the header draws both;

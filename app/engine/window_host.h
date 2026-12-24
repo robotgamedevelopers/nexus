@@ -135,6 +135,7 @@ private:
     std::string failure_;       // why not
     std::map<std::string, std::string> said_;   // what say() last said of each cause, until it is over
     KeptKey kept_key_;          // the key that pressed a button, until it is let go
+    bool mac_mode_ = true;      // the game's: a PC keyboard's text fields edit as a Mac's (window_edit_keys.h)
     std::vector<std::uint8_t> frame_;
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;

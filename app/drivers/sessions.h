@@ -20,7 +20,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::drivers {
@@ -507,6 +509,10 @@ public:
                           std::uint64_t now_ms);
 
     Status apply_catalog(const std::string& session_id, const HarnessCatalog& cat);
+    // The models each harness offers on each account, as last told (model_catalog.cpp); the count moves with them.
+    const std::map<std::pair<Harness, std::string>, HarnessCatalog>& catalogs() const { return catalogs_; }
+    std::uint64_t catalogs_version() const { return catalogs_version_; }
+    const HarnessCatalog* catalog(Harness harness, const std::string& account) const;
     SessionActivity session_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
     SessionActivity shown_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
 
@@ -583,8 +589,17 @@ private:
             std::string effort;
             std::map<std::string, Asked> asked;
             std::optional<Asked> turn_changed;  // the model the open turn changed to
+            std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
+            std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
         };
         Settings settings;
+        // The question for the harness's models that is not answered yet (model_catalog.cpp), and the pages so far.
+        struct CatalogAsk {
+            std::optional<std::uint64_t> id;
+            std::set<std::string> seen;
+            JsonValue::Array rows;
+        };
+        CatalogAsk catalog_ask;
         std::uint64_t driver_number = 0;    // counts the drivers started for the session
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
@@ -635,6 +650,14 @@ private:
     // this session afterwards passes false and releases the account once its own commit succeeded (row 3.8, DRV-3).
     // Not ok only when that release met a failed commit (fail-stop).
     Status mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false, bool release_account = true);
+    // model_catalog.cpp: a driver that has started is asked; each line of its is read for the answer (true: it was only
+    // that); and the name of a session's model as its harness is given it.
+    void ask_catalog(Runtime& rt);
+    bool catalog_answered(Runtime& rt, std::string_view line, std::uint64_t now_ms);
+    void note_catalog(Runtime& rt, HarnessCatalog found);
+    std::string catalog_value(const SessionConfig& cfg) const;
+    std::string first_offered(const HarnessCatalog* known) const;   // the model of a session with none chosen; empty: the harness's
+    std::string model_given(const Runtime& rt) const;
     // session_goal.cpp: what the harness said of its goal, kept with the session.
     Status goal_reported(Runtime& rt, const proto::Goal& said);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
@@ -788,6 +811,8 @@ private:
     DriverLog driver_log_;
     FailureWords failure_words_;
     HarnessUpdaterEngine updater_;
+    std::map<std::pair<Harness, std::string>, HarnessCatalog> catalogs_;
+    std::uint64_t catalogs_version_ = 0;
     std::vector<CorruptSessionRecord> corrupt_sessions_;
 };
 

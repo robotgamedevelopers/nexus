@@ -9,6 +9,8 @@
 //   padding_x, padding_y, gap; fill (#rrggbb[aa]), radius
 //   extend_x, extend_y    its face, the fill and the ring, reaches past its own box by these percents of the box's width
 //             and height, each side (v1's SelectorBackground: a card of rows)
+//   max_height    px, of its own box
+//   clear_top     px: a press above this is not the card's, though it is modal (the tab strip over a picker)
 //   dim       {"color": #rrggbbaa, "top": px}: what is under it, from `top` down
 //   outline   {"width", "ink" (#rrggbb), "still", "curve" [[time, place], ...], "motion" ("ease", "linear"), "seconds",
 //             "floor", "dim" (its light at its dimmest, a part of `ink`'s), "peak" (at its brightest, on a display with

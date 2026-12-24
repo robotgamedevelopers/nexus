@@ -2272,6 +2272,9 @@ Status UnifiedServerEngine::open_components(
             return Status{Code::os, 0, "could not publish the AIs' facts: " + published.message()};
         }
     }
+    picker_facts_ = std::make_unique<PickerFacts>(*store_, *drivers_, [this](const std::string& sid, const std::string& ai) {
+        return cfg_.allow_window_prompt && cfg_.allow_window_prompt(sid, ai);
+    });
     attention_ = std::make_unique<AttentionFacts>(*store_, [this]() -> std::uint64_t {
         if (!starlark_) return 0;
         const auto said = starlark_->call("scripts/policy/attention.star", "long_turn_seconds", "[]");
@@ -3195,6 +3198,7 @@ void UnifiedServerEngine::close() {
     starlark_caps_.reset();
     ai_facts_.reset();
     attention_.reset();
+    picker_facts_.reset();
     cursor_.reset();
     bus_.reset();
     bus_wake_sink_.reset();
@@ -4045,6 +4049,11 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (ai_facts_) {
             if (const auto facts = ai_facts_->tick(steady_ms); !facts.is_ok()) {
                 std::fprintf(stderr, "nexus engine: the AIs' facts were not written: %s\n", facts.message().c_str());
+            }
+        }
+        if (picker_facts_) {
+            if (const auto pickers = picker_facts_->tick(); !pickers.is_ok()) {
+                std::fprintf(stderr, "nexus engine: what the pickers choose from was not written: %s\n", pickers.message().c_str());
             }
         }
         if (attention_) {
@@ -6403,6 +6412,16 @@ Status UnifiedWindowEngine::render_surface_rgba(
             std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
         }
         window_host_error_ = drawn ? std::string() : why;
+        // Where an input method's own window goes: the caret of the field the Prax window edits.
+        const auto asked = drawn ? window_host_->output() : WindowOutput{};
+        if (text_caret && asked.has_caret) {
+            const auto place = [scale](float at, std::uint32_t limit) {
+                return static_cast<std::uint32_t>(std::lround(std::clamp(at * scale, 0.0f, static_cast<float>(limit))));
+            };
+            const std::uint32_t x = place(asked.caret_x, width_px), y = place(asked.caret_y, height_px);
+            *text_caret = {x, y, std::max(1u, place(asked.caret_x + asked.caret_w, width_px) - x),
+                           std::max(1u, place(asked.caret_y + asked.caret_h, height_px) - y)};
+        }
     }
     return Status{};
 }
@@ -6531,7 +6550,12 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     // Before the window host: a drawn lock card takes every key there is. Never one that may be of a password.
     if (input.kind == InputKind::key_down && !key_may_type(input) && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
         !input.repeated && overlay_.lock_key(*starlark_, win_sync_.get(), key_chord(input))) return;
+    if (input.kind == InputKind::key_down && prompt_edit_key(input)) {
+        checkpoint_composers();
+        return;
+    }
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
+        checkpoint_composers();
         checkpoint_roster_selection();
         return;
     }

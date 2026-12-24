@@ -280,7 +280,7 @@ private:
 
 // The camera housing over the window comes with core's frame tick and reaches the game: the header leaves it room, and
 // has it back once the window is off it.
-bool housing_tick(ae::EngineConfig config) {
+[[maybe_unused]] bool housing_tick(ae::EngineConfig config) {
     std::string tree;   // the window thread writes it before it answers a tick; read here after the answer
     config.window_painter = std::make_shared<TreeKeeper>(tree);
     cp::Handle core_end, app_end;

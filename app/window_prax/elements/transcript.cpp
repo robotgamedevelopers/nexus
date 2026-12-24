@@ -216,14 +216,15 @@ public:
     void laid_out(Frame& f) override;
     bool event(Frame& f, const PrAppEvent& e) override {
         if (held_ == nullptr) return false;
-        drawer_.event(f, e, motion_->selected(), spec_.link_slop);
         // A press on a button of a notice's is the button's: no selection starts there.
+        bool button = false;
         if (e.kind == PrAppEventKind_PointerDown) {
-            for (const PrLayoutNode node : buttons_) {
-                if (f.over(node, e.pointer.position)) return false;
-            }
+            for (const PrLayoutNode node : buttons_) button = button || f.over(node, e.pointer.position);
         }
-        return motion_->event(f, *this, e);
+        const bool taken = !button && motion_->event(f, *this, e);
+        // After the selection: a lift that selects opens no link.
+        drawer_.event(f, e, motion_->selected(), spec_.link_slop);
+        return taken;
     }
     bool wants_frame(double now_s) const override {
         return drawer_.wants_frame(now_s) || motion_->wants_frame(now_s) || !trail_.ranges.empty() || goal_.wants_frame();

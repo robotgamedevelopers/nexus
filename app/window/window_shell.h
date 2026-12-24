@@ -8,13 +8,16 @@
 #include "disconnected.h"
 #include "codec.h"
 #include "pressed_prompts.h"
+#include "prompt_history.h"
 #include "secret_dialog.h"
 #include "sound_events.h"
 #include "dashboard_page.h"
 #include "terminal_audio.h"
+#include "prompt_notes.h"
 #include "transcript_control.h"
 #include "transcript.h"
 #include "widget_renderer.h"
+#include "window_picker.h"
 
 #include <cstdint>
 #include <functional>
@@ -150,6 +153,14 @@ public:
     // /help's sheet, over the whole window: only a painter that draws the cards shows it, so it is open under no other.
     void set_help(bool open) noexcept { help_ = open; }
     bool help_open() const noexcept { return help_ && painter_cards_ && lock_.draws_content(); }
+    // The open picker, over the page of the tab in front. As with help, only a painter that draws the cards shows one, so
+    // none opens under another. It goes with its tab, and when a value is asked for (settle_picker, once each round:
+    // v1.0.80 src/view.cpp describeWindow).
+    [[nodiscard]] Status open_picker(std::string kind, std::string rows = {});
+    [[nodiscard]] bool point_picker(std::string value);
+    void close_picker() noexcept;
+    void settle_picker() noexcept;
+    const WindowPicker* picker() const noexcept;
     // The window's painter draws the cards (the secret dialog, the archive question) and has their input: the hand-drawn
     // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
     // sees (app/engine/window_host.h).
@@ -205,8 +216,6 @@ public:
     bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
-    // Where the shown tab's composer begins in the last frame, px from the window's top; none while none shows.
-    std::optional<float> composer_top() const noexcept;
     bool insert_committed_text(std::string_view text, double now_sec);
     bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
@@ -217,6 +226,14 @@ public:
 
     // Composer editing and submission end recall while preserving the visible draft.
     void end_prompt_history() noexcept;
+    // Up (`older`) or Down in the prompt: whether it was the history's, from an empty prompt or while one is browsed.
+    bool recall_prompt(bool older);
+    bool browsing_prompts() const noexcept { return prompt_recall_.browsing(); }
+    const PromptHistory& prompt_recall() const noexcept { return prompt_recall_; }
+    // What was sent in a session, newest first, a run of one text once.
+    std::vector<std::string> prompt_history(std::uint64_t session_id) const;
+    // Ends a browse that no longer stands, after anything but a key of its own changed the prompt.
+    void observe_prompt();
     std::size_t prompt_history_position(std::uint64_t session_id) const;
     void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text);
 
@@ -269,13 +286,23 @@ public:
     // What the Prax transcript was last asked, and its find bar (transcript_control.h).
     TranscriptControl& transcript_control() noexcept { return transcript_control_; }
     const TranscriptControl& transcript_control() const noexcept { return transcript_control_; }
+    PromptNotes& prompt_notes() noexcept { return prompt_notes_; }
+    const PromptNotes& prompt_notes() const noexcept { return prompt_notes_; }
+    // `given` bytes were to go into the session's draft and `kept` did: the conversation says so at its end, and goes there.
+    void prompt_was_cut(std::uint64_t session_id, std::size_t given, std::size_t kept) {
+        prompt_notes_.cut(session_id, given, kept, draft_for_session(session_id).text);
+        if (transcript_control_.session() == session_id) transcript_control_.ask("bottom");
+    }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
     SoundEvents& sounds() noexcept { return sounds_; }
     // This window sent the session a prompt, or the server refused it: one of its own has no sound when it shows.
-    void own_prompt_sent(std::uint64_t session_id) { ++shown_prompts_[session_id].own; }
+    void own_prompt_sent(std::uint64_t session_id) {
+        ++shown_prompts_[session_id].own;
+        prompt_notes_.sent(session_id);
+    }
     void own_prompt_refused(std::uint64_t session_id) {
         auto& own = shown_prompts_[session_id].own;
         if (own != 0) --own;
@@ -400,6 +427,7 @@ private:
     SessionTranscript* active_viewport_transcript() noexcept;
     std::optional<TranscriptFindBar> transcript_find_;
     TranscriptControl transcript_control_;
+    PromptNotes prompt_notes_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;
@@ -431,6 +459,7 @@ private:
     std::optional<PendingArchive> pending_archive_;
     bool painter_cards_ = false;
     bool help_ = false;
+    WindowPicker picker_;
     DisconnectNotice disconnect_;
     std::string link_refusal_;
 
@@ -445,15 +474,9 @@ private:
     };
     std::map<std::uint64_t, PromptQueue> prompt_queues_;
     std::map<std::uint64_t, std::vector<SlashSubmission>> slash_submissions_;
-    std::vector<std::string> prompt_history(std::uint64_t session_id) const;
 
-    struct PromptRecall {
-        std::uint64_t tab_id;
-        std::uint64_t session_id;
-        std::vector<std::string> newest_first;
-        std::size_t index = 0;
-    };
-    std::optional<PromptRecall> prompt_recall_;
+    PromptHistory prompt_recall_;
+    PromptHistory::Place prompt_place() const;
     std::uint64_t composing_session_ = 0;
     std::size_t composing_caret_ = 0;
     std::string composing_text_;

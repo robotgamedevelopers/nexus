@@ -75,6 +75,23 @@ endforeach()
 app_window_tlc(app_window_tlc_pressed_trace_faulty PressedLookTrace PressedLookTrace.cfg deadlock
                WALK app_window_pressed_look_walk DATA PressedLookTraceData SEED 1 STEPS 300 FAULTY ackends)
 
+# The prompt (composer.h): AppComposer.tla, its reversed witnesses, and the traces of the real draft, sent prompts and
+# handover (tests/composer_walk.cpp).
+app_window_tlc(app_window_tlc_composer AppComposer AppComposer.cfg pass)
+app_window_tlc(app_window_tlc_composer_holdover AppComposer witnesses/WComposerHoldOver.cfg invariant PROPERTY InOnePlace)
+app_window_tlc(app_window_tlc_composer_keepheld AppComposer witnesses/WComposerKeepHeld.cfg invariant PROPERTY InOnePlace)
+app_window_tlc(app_window_tlc_composer_droprefused AppComposer witnesses/WComposerDropRefused.cfg invariant PROPERTY InOnePlace)
+app_window_tlc(app_window_tlc_composer_refusedfirst AppComposer witnesses/WComposerRefusedFirst.cfg invariant PROPERTY HeldInOrder)
+app_window_tlc(app_window_tlc_composer_returnedlast AppComposer witnesses/WComposerReturnedLast.cfg invariant PROPERTY HeldInOrder)
+app_window_tlc(app_window_tlc_composer_reopen AppComposer witnesses/WComposerReopenForgets.cfg invariant PROPERTY InOnePlace)
+app_window_tlc(app_window_tlc_composer_answer AppComposer witnesses/WComposerAnswerEnds.cfg invariant PROPERTY NeverOffScreen)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_composer_trace_${seed} AppComposerTrace AppComposerTrace.cfg pass
+                   WALK app_window_composer_walk DATA AppComposerTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_window_tlc(app_window_tlc_composer_trace_faulty AppComposerTrace AppComposerTrace.cfg deadlock
+               WALK app_window_composer_walk DATA AppComposerTraceData SEED 1 STEPS 300 FAULTY answerends)
+
 # The page's scroller (scroll_glide.h; v1.0.80 models/Glide.tla): the spec on its small instance, its reversed witnesses,
 # the code's traces, and two faulty scrollers whose traces no step of the spec reaches.
 app_window_tlc(app_window_tlc_glide MCGlide MCGlide.cfg pass)
@@ -153,22 +170,20 @@ endforeach()
 app_window_tlc(app_window_tlc_reply_images_trace_faulty AppReplyImagesTrace AppReplyImagesTrace.cfg invariant PROPERTY Matches NODEADLOCK
                WALK app_window_reply_images_walk DATA AppReplyImagesTraceData SEED 1 STEPS 300 FAULTY keepsunseen)
 
-# The prompt (composer.h): AppComposer.tla, its reversed witnesses, and the traces of the real draft, sent prompts and
-# handover (tests/composer_walk.cpp).
-app_window_tlc(app_window_tlc_composer AppComposer AppComposer.cfg pass)
-app_window_tlc(app_window_tlc_composer_holdover AppComposer witnesses/WComposerHoldOver.cfg invariant PROPERTY InOnePlace)
-app_window_tlc(app_window_tlc_composer_keepheld AppComposer witnesses/WComposerKeepHeld.cfg invariant PROPERTY InOnePlace)
-app_window_tlc(app_window_tlc_composer_droprefused AppComposer witnesses/WComposerDropRefused.cfg invariant PROPERTY InOnePlace)
-app_window_tlc(app_window_tlc_composer_refusedfirst AppComposer witnesses/WComposerRefusedFirst.cfg invariant PROPERTY HeldInOrder)
-app_window_tlc(app_window_tlc_composer_returnedlast AppComposer witnesses/WComposerReturnedLast.cfg invariant PROPERTY HeldInOrder)
-app_window_tlc(app_window_tlc_composer_reopen AppComposer witnesses/WComposerReopenForgets.cfg invariant PROPERTY InOnePlace)
-app_window_tlc(app_window_tlc_composer_answer AppComposer witnesses/WComposerAnswerEnds.cfg invariant PROPERTY NeverOffScreen)
+# The prompt's history (prompt_history.h; v1.0.80 models/PromptHistory.tla): the traces are the real shell's, its keys, its
+# drafts and its list (tests/prompt_history_walk.cpp).
+app_window_tlc(app_window_tlc_prompt_history PromptHistory PromptHistory.cfg pass)
+app_window_tlc(app_window_tlc_prompt_history_edit PromptHistory witnesses/WPromptHistoryEdit.cfg invariant PROPERTY EditEnds)
+app_window_tlc(app_window_tlc_prompt_history_overwrite PromptHistory witnesses/WPromptHistoryOverwrite.cfg action
+               PROPERTY NeverOverDraft)
+app_window_tlc(app_window_tlc_prompt_history_range PromptHistory witnesses/WPromptHistoryRange.cfg invariant PROPERTY InRange)
+app_window_tlc(app_window_tlc_prompt_history_wrap PromptHistory witnesses/WPromptHistoryWrap.cfg action PROPERTY NoWrap)
 foreach(seed 1 2 3)
-    app_window_tlc(app_window_tlc_composer_trace_${seed} AppComposerTrace AppComposerTrace.cfg pass
-                   WALK app_window_composer_walk DATA AppComposerTraceData SEED ${seed} STEPS 300)
+    app_window_tlc(app_window_tlc_prompt_history_trace_${seed} PromptHistoryTrace PromptHistoryTrace.cfg pass
+                   WALK app_window_prompt_history_walk DATA PromptHistoryTraceData SEED ${seed} STEPS 300)
 endforeach()
-app_window_tlc(app_window_tlc_composer_trace_faulty AppComposerTrace AppComposerTrace.cfg deadlock
-               WALK app_window_composer_walk DATA AppComposerTraceData SEED 1 STEPS 300 FAULTY answerends)
+app_window_tlc(app_window_tlc_prompt_history_trace_faulty PromptHistoryTrace PromptHistoryTrace.cfg deadlock
+               WALK app_window_prompt_history_walk DATA PromptHistoryTraceData SEED 1 STEPS 300 FAULTY overwrite)
 
 # The session menu (session_menu.h, drop_menu.h): the shipped settings, the other ones, its reversed witnesses, each a
 # broken step its property must refuse, and its code's own traces.

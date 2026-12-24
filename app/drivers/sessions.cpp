@@ -534,6 +534,7 @@ struct DriverContinuation {
     std::uint64_t discard_steers_for_turn;
     DriverSessionManager::Runtime::TakeQueue take;
     DriverSessionManager::Runtime::Settings settings;
+    DriverSessionManager::Runtime::CatalogAsk catalog_ask;
     std::unique_ptr<HarnessAdapter> adapter;
     std::unique_ptr<TurnStreamRedactor> redactor;
     std::deque<Runtime::NoticeCut> cuts;
@@ -568,6 +569,7 @@ struct DriverContinuation {
           discard_steers_for_turn(rt.discard_steers_for_turn),
           take(std::move(rt.take)),
           settings(std::move(rt.settings)),
+          catalog_ask(std::move(rt.catalog_ask)),
           adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
           redactor(std::move(rt.turn_redactor)), cuts(std::move(rt.notice_cuts)) {
         if (rt.stderr_tail) stderr_lines = rt.stderr_tail->take_lines();
@@ -600,6 +602,7 @@ struct DriverContinuation {
         rt.discard_steers_for_turn = discard_steers_for_turn;
         rt.take = std::move(take);
         rt.settings = std::move(settings);
+        rt.catalog_ask = std::move(catalog_ask);
         rt.adapter = std::move(adapter);
         rt.turn_redactor = std::move(redactor);
         rt.notice_cuts = std::move(cuts);
@@ -1045,6 +1048,10 @@ Status DriverSessionManager::recover_from_store(
         for (auto& [id, proc] : rejected) restore_handover(id, proc);
         return status;
     };
+    for (auto& known : ModelCatalogStore::load_all(store_)) {
+        auto of = std::make_pair(known.harness, known.account);
+        catalogs_[std::move(of)] = std::move(known);
+    }
     std::uint64_t qseq = 1;
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
@@ -1466,7 +1473,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.binary = rt.snap.config.binary;
     lopts.account_home = rt.snap.config.account_home;
     lopts.resume_session = rt.snap.vendor_session_id;
-    lopts.model = rt.snap.config.model;
+    const std::string first = first_offered(catalog(rt.snap.config.harness, rt.snap.config.account));
+    lopts.model = rt.snap.config.model.empty() ? first : catalog_value(rt.snap.config);
     lopts.effort = rt.snap.config.effort;
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
@@ -1695,6 +1703,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.started_key = decision;
     ++rt.driver_number;
     rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
+    rt.settings.first = first;
+    rt.settings.given = lopts.model;
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
@@ -1729,7 +1739,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         const std::string open_msg = with_session_open_instructions(
             rt.snap.config.harness,
             rt.adapter->encode_session_open(open_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
-                                            rt.snap.config.include_project_tools, rt.snap.config.model,
+                                            rt.snap.config.include_project_tools, model_given(rt),
                                             rt.snap.config.effort, mcp_cmd),
             rt.startup_context);
         rt.snap.instructions_owed = instructions_ride_first_prompt(rt.snap.config.harness) &&
@@ -1746,6 +1756,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
             rt.codex_boot_req_id = open_id;
             rt.codex_boot_started_ms.reset();
         }
+        ask_catalog(rt);
     }
     return Status::ok();
 }
@@ -1829,7 +1840,7 @@ Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_
     const std::string line = with_session_open_instructions(
         rt.snap.config.harness,
         rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir, "",
-                                        rt.snap.config.include_project_tools, rt.snap.config.model,
+                                        rt.snap.config.include_project_tools, model_given(rt),
                                         rt.snap.config.effort, mcp_cmd),
         rt.startup_context);
     if (Status ws = rt.proc->write_line(line); !ws.is_ok())
@@ -1922,7 +1933,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             Harness::Codex,
             rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir,
                                             rt.snap.vendor_session_id, rt.snap.config.include_project_tools,
-                                            rt.snap.config.model, rt.snap.config.effort, mcp_cmd),
+                                            model_given(rt), rt.snap.config.effort, mcp_cmd),
             rt.startup_context));
         if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
         return Status::ok();
@@ -1943,6 +1954,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     rt.codex_boot = Runtime::CodexBoot::Ready;
     // The goal the thread holds already. One that cannot be asked is not worth the driver (v1 backends.py:1789, optional).
     (void)rt.proc->write_line(rt.adapter->encode_goal_query());
+    ask_catalog(rt);
     return Status::ok();
 }
 
@@ -1962,7 +1974,7 @@ std::string DriverSessionManager::turn_line(const Runtime& rt, const std::string
         return proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
     }
     const std::string line = rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id, full_prompt,
-                                                           rt.snap.config.model, rt.snap.config.effort);
+                                                           model_given(rt), rt.snap.config.effort);
     return rt.snap.instructions_owed
                ? with_first_prompt_instructions(rt.snap.config.harness, line, rt.startup_context)
                : line;
@@ -3487,11 +3499,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     for (const auto& ln : lines) {
         if (rt.restart && !says_up) says_up = line_says_up(rt.snap.config.harness, ln);
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
+            // The open's answer holds Grok's and Antigravity's models, and Muse's list may come before it (model_catalog.cpp).
+            if (rt.snap.config.harness != Harness::Codex && catalog_answered(rt, ln, now_ms)) continue;
             Status bs = advance_codex_boot(rt, ln, now_ms);
             if (!bs.is_ok()) return bs;
             continue;
         }
-        if (settings_answered(rt, ln)) continue;
+        if (settings_answered(rt, ln) || catalog_answered(rt, ln, now_ms)) continue;
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
         dispatch_hook_calls(session_id, rt);
@@ -4171,6 +4185,8 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
         if (rt.stopped_for_oversized_line) return Status::ok();
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
+            // The open's answer holds Grok's and Antigravity's models, and Muse's list may come before it (model_catalog.cpp).
+            if (rt.snap.config.harness != Harness::Codex && catalog_answered(rt, line, now_ms)) return Status::ok();
             Status bs = advance_codex_boot(rt, line, now_ms);
             if (bs.is_ok() && rt.codex_boot == Runtime::CodexBoot::Ready)
                 bs = drain_queue_internal(rt, now_ms);
@@ -4178,6 +4194,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             return bs;
         }
         evs.clear();
+        if (catalog_answered(rt, line, now_ms)) return Status::ok();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
         dispatch_hook_calls(session_id, rt);
         write_agent_replies(session_id, *rt.adapter, rt.proc.get());

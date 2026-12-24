@@ -65,12 +65,22 @@ struct Box {
 };
 Box bar, goal;           // the state's lights, and the outline round the goal
 
+// The adapter supplies only mouse events. Exercise both device types at the transcript element boundary.
+Element* transcript_element = nullptr;
+Frame* drawn_frame = nullptr;
+std::unique_ptr<Element> observed_transcript() {
+    auto element = make_transcript();
+    transcript_element = element.get();
+    return element;
+}
+
 class Probe final : public Element {
 public:
     bool read(Reader&, const JsonValue&, const std::string&) override { return true; }
     void commit() override {}
     void declare(Frame&, PrLayoutNode) override {}
     void laid_out(Frame& f) override {
+        drawn_frame = &f;
         drawn.clear();
         nodes = 0;
         walk(f, prLayoutTreeRoot(f.tree));
@@ -121,7 +131,7 @@ MakeElement find_element_kind(std::string_view kind) {
     if (kind == "button") return make_button;
     if (kind == "text_field") return make_text_field;
     if (kind == "bubble") return make_bubble;
-    if (kind == "transcript") return make_transcript;
+    if (kind == "transcript") return observed_transcript;
     if (kind == "scanner") return make_scanner;
     if (kind == "probe") return make_probe;
     return nullptr;
@@ -157,6 +167,8 @@ struct Rig {
     std::string refused;   // why the last tree was
 
     Rig() {
+        transcript_element = nullptr;
+        drawn_frame = nullptr;
         std::string error;
         const auto loaded = game.load_game_tree(NEXUS_REPO_ROOT);
         check(loaded.ok, "the scripts load: " + loaded.error);
@@ -441,6 +453,59 @@ void hide_mode_keeps_the_place_from(bool first) {
               std::to_string(need(before.text).at.top));
 }
 
+// Inside a long reply, whose pieces the other mode never laid out, and in a joined one's: the text at the view's top stays.
+void hide_mode_keeps_the_text_of_a_long_reply() {
+    Rig r;
+    for (int i = 0; i < 20; ++i) {
+        r.add(Kind::Ai, "answer " + std::to_string(i));
+        r.add(Kind::Bus, "emma\nnote " + std::to_string(i));
+    }
+    std::string text;
+    for (int i = 0; i < 60; ++i) {
+        text += (i != 0 ? "\n\n" : "") + std::string("part ") + std::to_string(i) + (i % 2 != 0 ? std::string(300, 'w') : "");
+    }
+    r.add(Kind::Ai, text);
+    r.look();
+    r.scroll(700, 3);   // only as far as this has the reply been laid out
+    const auto at_top = [&] {
+        const Drawn* best = nullptr;
+        for (const auto& d : drawn) {
+            if (d.text.rfind("part ", 0) == 0 && d.at.top <= 0 && (best == nullptr || d.at.top > best->at.top)) best = &d;
+        }
+        return best != nullptr ? *best : Drawn{};
+    };
+    const Drawn before = at_top();
+    check(!before.text.empty(), "inside the reply");
+    r.set_hide(false);
+    check(near(need(before.text).at.top, before.at.top, 1.5f), "the same line in the other mode: " +
+          std::to_string(before.at.top) + " then " + std::to_string(need(before.text).at.top));
+    r.set_hide(true);
+    check(near(need(before.text).at.top, before.at.top, 1.5f), "and back");
+}
+
+// A wheel's turn goes as far over replies never laid out, whose heights were guessed wrong, as over any.
+void a_glide_over_guesses_goes_all_the_way() {
+    Rig r;
+    for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
+    r.look();
+    const float from = need("answer 52").at.top;
+    core::interface::Input up;
+    up.kind = core::interface::InputKind::scroll;
+    up.x = 500;
+    up.y = 300;
+    up.dy = 3 * core::interface::kScrollLinePoints;
+    up.scroll_lines = true;
+    r.window.push(up);
+    float last = from;
+    for (int i = 0; i < 60; ++i) {
+        r.frames(1);
+        const float now = need("answer 52").at.top;
+        check(now > last - 0.5f, "and never back: " + std::to_string(last) + " then " + std::to_string(now));
+        last = now;
+    }
+    check(near(last - from, 120, 1.5f), "it goes its three lines: " + std::to_string(last - from));
+}
+
 void hide_mode_keeps_the_place() {
     hide_mode_keeps_the_place_from(false);
     hide_mode_keeps_the_place_from(true);   // the other mode was never laid out: its heights are guesses
@@ -558,6 +623,19 @@ void a_quoted_code_block_keeps_its_tabs() {
     if (!r.window.offer(press)) r.window.push(press);
     r.frames();
     check(edits.quoted == "all:\n\techo hi", "a double-click quotes it: " + edits.quoted);
+}
+
+// v1.0.80 src/view.cpp: the notice's bubble and ink, in the game's words.
+void what_was_cut_and_not_copied_stands_under_the_entries() {
+    Rig r;
+    r.add(Kind::Ai, "hello");
+    r.extra = R"(,"cut":{"omitted":8232,"given":1048576},"image_not_copied":"/ai/ada/chart.png")";
+    r.look();
+    const auto cut = need("8,232 of 1,048,576 bytes were left out: the prompt holds 32 KB.");
+    const auto image = need("Could not copy the image /ai/ada/chart.png: the system refused the clipboard.");
+    check(need("hello").at.bottom < image.at.top && image.at.bottom < cut.at.top, "under the entries, the cut last");
+    r.set_layer(R"({"ui_text":{"cut_prompt":"{omitted} gone"}})");
+    check(shows("8,232 gone"), "a word, live");
 }
 
 // ---- Tool lines ----
@@ -837,6 +915,39 @@ void a_goal_stands_over_the_conversation() {
     r.frames(10);
     check(near(goal.at.top, top, 1.0f), "it stands where it did over a conversation taller than its page: " +
                                             std::to_string(top) + " then " + std::to_string(goal.at.top));
+    // It takes no pointer: a wheel turned over it scrolls the conversation under it.
+    const auto turned = [&](float x, float y, float dy) {
+        core::interface::Input wheel;
+        wheel.kind = core::interface::InputKind::scroll;
+        wheel.x = x;
+        wheel.y = y;
+        wheel.dy = dy;
+        const float was = need("entry 57").at.top;
+        if (!r.window.offer(wheel)) r.window.push(wheel);
+        r.frames(60);
+        return need("entry 57").at.top - was;
+    };
+    const float middle = (goal.at.top + goal.at.bottom) / 2, beside = turned(200, 400, 60), over = turned(500, middle, 60),
+                edge = turned(goal.at.left + 6, middle, 60);
+    check(beside > 30 && near(over, beside, 1.0f) && near(edge, beside, 1.0f),
+          "a wheel over the goal scrolls the conversation as one beside it: " + std::to_string(beside) + ", on its words " +
+              std::to_string(over) + ", on its edge " + std::to_string(edge));
+    // Its light moves while the AI rests, and stands still where the settings hold it.
+    // Prax's compositor asks for a frame until its last tree has been drawn.
+    const auto asks = [&] {
+        Pixels pixels;
+        std::string error;
+        r.frames(120);
+        check(r.window.render(pixels, error), "drawn: " + error);
+        return r.window.wants_frame(r.time);
+    };
+    check(asks(), "the outline breathes");
+    r.set_layer(R"({"transcript_style":{"idle_animations":false}})");
+    check(!asks(), "and asks for no frame when nothing may move");
+    // As bold as ui_style says, whatever a card's strong words are.
+    r.set_layer(R"({"ui_style":{"bold_weight":500},"message_card":{"email_weight":400}})");
+    check(need("Keep the build green").weight == 500, "its weight is ui_style.bold_weight");
+    r.set_layer("{}");
     // Longer than a third of the area is high: its last line ends with the mark.
     std::string words = "read";
     for (int i = 0; i < 200; ++i) words += " and then read";
@@ -869,6 +980,76 @@ void a_long_conversation_costs_what_is_in_sight() {
     check(nodes <= few + 4, "10,000 entries lay out as many nodes as 40: " + std::to_string(nodes) + " and " + std::to_string(few));
 }
 
+// v1.0.80 src/chat_selection.cpp: a finger drag is for scrolling. Within link_slop (3 px) a finger lift
+// opens the pressed link, while a mouse lift that selects even one character does not.
+struct Gesture {
+    bool selected = false;
+    int opened = 0;
+};
+
+Gesture drag(bool touch, bool link, bool move) {
+    Rig r;
+    r.add(Kind::Ai, link ? "[alpha](https://example.invalid/)" : "alpha");
+    if (!link) r.add(Kind::Person, "bravo");
+    r.look();
+    const auto first = need("alpha").at;
+    const auto last = link ? first : need("bravo").at;
+    Gesture result;
+    check(transcript_element && drawn_frame, "a transcript and its frame");
+    if (!transcript_element || !drawn_frame) return result;
+
+    if (!find("alpha") || (!link && !find("bravo"))) return result;
+    PrVec2 from{first.left + 1, (first.top + first.bottom) / 2};
+    PrVec2 to{last.left + 24, (last.top + last.bottom) / 2};
+    if (link) {
+        // Straddle a caret boundary without assuming a font width.
+        const auto hit = [&](float x) {
+            PrLayoutTextPosition pos{};
+            auto& f = *drawn_frame;
+            const auto parent = prLayoutNodeParent(f.tree, f.topmost({x, from.y}));
+            prLayoutTextPositionFromPoint(f.tree, parent, {prLayoutUnitFromPx(x), prLayoutUnitFromPx(from.y)}, &pos);
+            return pos.offset;
+        };
+        const auto start = hit(from.x);
+        while (from.x + 3 < first.right && hit(from.x + 3) == start) ++from.x;
+        check(from.x + 3 < first.right, "a caret boundary on the link");
+        if (from.x + 3 >= first.right) return result;
+        to = {from.x + 3, from.y};
+    }
+    r.window.take_events();
+    PrAppEvent e{};
+    e.pointer.type = static_cast<PrAppPointerType>(touch ? PrAppPointerType_Touch : PrAppPointerType_Mouse);
+    e.pointer.primary = true;
+    const auto send = [&](PrAppEventKind kind, PrVec2 point) {
+        e.kind = kind;
+        e.pointer.clicks = kind == PrAppEventKind_PointerDown ? 1u : 0u;
+        e.pointer.position = point;
+        check(transcript_element->event(*drawn_frame, e), "gesture reaches the transcript");
+        for (const auto& event : r.window.take_events()) {
+            if (event == R"({"kind":"transcript_selection","selected":true})") result.selected = true;
+            if (event == R"({"kind":"link","url":"https://example.invalid/"})") ++result.opened;
+        }
+    };
+    send(PrAppEventKind_PointerDown, from);
+    if (move) send(PrAppEventKind_PointerMove, to);
+    send(PrAppEventKind_PointerUp, to);
+    return result;
+}
+
+void cross_message_drag() {
+    check(drag(false, false, true).selected, "a mouse drag across messages selects");
+    check(!drag(true, false, true).selected, "a finger drag across messages never selects");
+}
+
+void short_link_drag() {
+    const auto mouse = drag(false, true, false);  // the first changed position arrives with the lift
+    check(mouse.selected, "the mouse release selects a character");
+    check(mouse.opened == 0, "a mouse selection made on release does not open the link");
+    const auto finger = drag(true, true, true);
+    check(!finger.selected, "moving a finger within link slop never selects");
+    check(finger.opened == 1, "lifting a finger within link slop opens the link once");
+}
+
 void run(void (*test)(), const char* name) {
     const int before = failures;
     test();
@@ -881,6 +1062,8 @@ void run(void (*test)(), const char* name) {
 
 int main() {
     using namespace nexus::app::window_prax;
+    run(cross_message_drag, "cross_message_drag");
+    run(short_link_drag, "short_link_drag");
     run(each_kind_has_its_bubble, "each_kind_has_its_bubble");
     run(the_shipped_looks_are_v1s, "the_shipped_looks_are_v1s");
     run(a_switch_and_a_compaction_are_blue, "a_switch_and_a_compaction_are_blue");
@@ -889,6 +1072,9 @@ int main() {
     run(hide_mode_hides_chatter, "hide_mode_hides_chatter");
     run(hide_mode_keeps_the_place, "hide_mode_keeps_the_place");
     run(entries_that_come_between_move_nothing, "entries_that_come_between_move_nothing");
+    run(hide_mode_keeps_the_text_of_a_long_reply, "hide_mode_keeps_the_text_of_a_long_reply");
+    run(a_glide_over_guesses_goes_all_the_way, "a_glide_over_guesses_goes_all_the_way");
+    run(what_was_cut_and_not_copied_stands_under_the_entries, "what_was_cut_and_not_copied_stands_under_the_entries");
     run(a_quoted_code_block_keeps_its_tabs, "a_quoted_code_block_keeps_its_tabs");
     run(history_as_a_scroll_leaves_the_end_moves_nothing, "history_as_a_scroll_leaves_the_end_moves_nothing");
     run(tool_lines, "tool_lines");

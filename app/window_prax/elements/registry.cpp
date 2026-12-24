@@ -9,9 +9,12 @@
 #include "html_page.h"
 #include "label.h"
 #include "legacy.h"
-#include "scanner.h"
-#include "tab_row.h"
+#include "prompt.h"
 #include "reply.h"
+#include "stamp.h"
+#include "scanner.h"
+#include "selector.h"
+#include "tab_row.h"
 #include "tab_strip.h"
 #include "transcript.h"
 #include "text_field.h"
@@ -43,9 +46,12 @@ constexpr Kind kKinds[] = {
     {"drop_menu", make_drop_menu},
     {"html_page", make_html_page},
     {"legacy", make_legacy},
-    {"scanner", make_scanner},
+    {"prompt", make_prompt},
+    {"stamp", make_stamp},
     {"reply", make_reply},
+    {"scanner", make_scanner},
     {"card", make_card},
+    {"selector", make_selector},
     {"secret_field", make_secret_field},
     {"help_sheet", make_help_sheet},
 };

@@ -138,6 +138,23 @@ bool WindowFactsReader::draft(std::uint64_t session_id, WindowDraft& out) const 
     return true;
 }
 
+bool WindowFactsReader::draft_image(std::uint64_t session_id, std::size_t index, const BytesFn& read) const {
+    if (shell_ == nullptr || !read) return false;
+    const auto& drafts = shell_->composer_drafts();
+    const auto held = drafts.find(session_id);
+    if (held == drafts.end() || index >= held->second.quoted_images.size()) return false;
+    const auto& image = held->second.quoted_images[index];
+    if (!image.original_bytes.empty()) {
+        read(image.original_bytes.data(), image.original_bytes.size());
+        return true;
+    }
+    const auto blob = sync_ != nullptr && !image.blob_id.empty() ? sync_->get_blob(image.blob_id) : std::nullopt;
+    if (!blob && sync_ != nullptr && sync_->blob_refusal(image.blob_id)) return false;   // it will not come
+    if (blob) read(blob->data(), blob->size());
+    else read(nullptr, 0);      // still on its way
+    return true;
+}
+
 std::string_view WindowFactsReader::secret_text() const {
     if (shell_ == nullptr || !shell_->secret_dialog_covers()) return {};
     return shell_->secret_dialog().card().pill.secret_bytes;
@@ -154,6 +171,7 @@ bool WindowEditsWriter::set_draft(std::uint64_t session_id, const WindowDraft& d
     held.text = draft.text;
     held.caret = std::min(draft.caret, held.text.size());
     held.selection_anchor = std::min(draft.anchor, held.text.size());
+    shell_->observe_prompt();
     return true;
 }
 
