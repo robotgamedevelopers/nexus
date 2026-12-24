@@ -56,6 +56,9 @@ namespace nexus::app::store { class Reader; }
 
 namespace nexus::app::engine {
 
+class SecretService;
+class WindowSecrets;
+
 // The server GUID every install shipped with before per-install server ids existed (row 3.2).
 // EngineConfig keeps it as its default value for source compatibility, but the engine treats it
 // as "no id configured": a first start mints a fresh random id and persists it, later starts
@@ -137,6 +140,9 @@ struct EngineConfig {
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
+    // Opens an address in the system's browser, for a sign-in's page (app/engine/window_secrets.h); false when it could
+    // not. Unset: no page is opened, and the person is told.
+    std::function<bool(const std::string& url)> open_url;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -351,7 +357,11 @@ public:
     [[nodiscard]] core::platform::Status drain_for_upgrade(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
+    // Secrets and sign-ins (app/engine/secret_service.h); null before open and after close.
+    SecretService* secrets() noexcept { return secrets_.get(); }
+
 private:
+    std::unique_ptr<SecretService> secrets_;
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
@@ -516,6 +526,8 @@ public:
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
+    // Secrets and sign-ins (app/engine/window_secrets.h); null with no sync transport.
+    WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
     sync::Status tick_window_sync();
     void route_input(const core::interface::Input& input);
@@ -566,12 +578,21 @@ private:
     sync::CommandCheckpointRange checkpoint_commands_;
     bool checkpoint_blocked_ = false;
     bool awaiting_window_handover_ = false;
+    // What Enter took from a draft with quotes: its typed text and the quotes it held then. What the person quotes
+    // after Enter is not in it, and stays.
+    struct TakenDraft {
+        std::string typed;
+        std::vector<std::pair<std::string, std::string>> images;  // each image's path and blob id
+        std::vector<std::string> text_blocks;
+        // Takes these out of `draft`: each quote once, and the text if it is still what was typed.
+        void leave(window::DraftState& draft) const;
+    };
     struct DraftSubmission {
         std::uint64_t command_seq;
         std::string text;
         std::optional<std::size_t> slash_position;
-        // A draft with quotes sends other text than it holds: what it held (its typed text) clears it on accept.
-        std::optional<std::string> took_draft;
+        // A draft with quotes sends other text than it holds: what it took from the draft leaves it on accept.
+        std::optional<TakenDraft> took_draft;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
     struct DraftUploadFile {
@@ -580,7 +601,7 @@ private:
         std::vector<std::uint8_t> bytes;
     };
     struct DraftUpload {
-        std::string typed;   // the draft's own text, as it was on Enter
+        TakenDraft taken;    // what the draft held on Enter
         std::string text;    // the prompt to send, its markers made paths as each upload lands
         std::vector<DraftUploadFile> files;
         std::size_t next = 0;
@@ -591,9 +612,14 @@ private:
     // attachment_send.cpp
     bool begin_draft_send_with_quotes(std::uint64_t session_id);
     void advance_draft_uploads();
-    void send_composed_draft(std::uint64_t session_id, const std::string& typed, const std::string& text);
+    void send_composed_draft(std::uint64_t session_id, TakenDraft taken, const std::string& text);
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    std::unique_ptr<WindowSecrets> secrets_;
+    // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
+    void open_window_secrets(sync::ChannelTransport& transport);
+    void show_secret_ask();
+    std::uint64_t shown_secret_ = 0;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;

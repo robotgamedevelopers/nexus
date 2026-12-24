@@ -1,0 +1,150 @@
+// The window's side of secrets and sign-ins (swap row 4.13, piece D5): what the server asked for, what the person does
+// about it, and the browser. v1.0.80's LinkSecrets and LinkSignIn (src/frame_host.h, src/frame_host.cpp :218-600,
+// :960-1108, :1409-1465), over the sealed channel (app/signin/private_link.h) and the pieces v1 had for it
+// (signin::SecretPrompt, SignInOpener, SignInGate, SignInNotices).
+//
+// The card (piece W7) shows ask() and draws nothing of a value: its field holds one, this gives it to the server. What
+// the game reads is facts_json(): codes and names, never a value, a URL or a code to type. The code a vendor's device
+// page asks for is shown to the person, so it is device_code()'s, which the card's element reads itself.
+//
+// One step a tick, and nothing waits. A page opens in the browser only after the person pressed for that account in
+// this window, and only on an address its provider's sign-in may use (signin::parseOfferedSignInUrl).
+//
+// While the client is locked the window has no ask, no facts and no notices, takes no step (no claim, no page, no
+// callback sent up), and what was typed is wiped (v1 LinkSignIn::lock, LinkSecrets::lock).
+#pragma once
+
+#include "app/signin/private_link.h"
+#include "app/signin/sign_in_notices.h"
+#include "app/signin/signin.h"
+#include "app/signin/signin_gate.h"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace nexus::app::engine {
+
+class WindowSecrets {
+public:
+    struct Env {
+        // Opens an address in the system's browser; false when it cannot. Unset: no page is opened, and the person is
+        // told so (notice "no-browser").
+        std::function<bool(const std::string& url)> open_url;
+        // The window's own machine, and whether the server is known to be it (the local pair).
+        std::string host_name;
+        bool same_machine = false;
+        // The session and account of the tab that shows; {0, ""} for a tab with neither.
+        std::function<std::pair<std::uint64_t, std::string>()> active;
+        // The email Claude's page is asked to choose before it authorizes, for a sign-in to `account` beside another
+        // signed in already (v1 FrameHost::chooseAccountFirst); empty: the address is opened as it came.
+        std::function<std::string(const std::string& account)> choose_email;
+        // A test's gate in place of a real one on this machine's loopback.
+        std::function<std::unique_ptr<signin::SignInGate>(const signin::SignInTarget& target)> open_gate;
+    };
+
+    WindowSecrets(sync::ChannelTransport& transport, Env env);
+    WindowSecrets(const WindowSecrets&) = delete;
+    WindowSecrets& operator=(const WindowSecrets&) = delete;
+
+    void tick();
+    // The link to the server ended (sync::WindowSync::on_link_reconnected's moment).
+    void link_lost();
+    void lock();
+    void unlock() { locked_ = false; }
+
+    // ---- The card.
+    enum class AskKind : std::uint8_t { Secret, Code };
+    struct Ask {
+        AskKind kind = AskKind::Secret;
+        std::uint64_t id = 0;       // its own among asks of its kind
+        std::string account;
+        std::string what;           // a secret's name; empty for a code
+        std::string asker;          // the AI that asked; empty for nexus itself and for a code
+        std::string why;            // the asker's words
+        std::string own;            // or nexus's, as a code (signin::own_words)
+        std::string provider;       // a code's
+    };
+    // What the card asks for now: this window's sign-in code first, else the oldest request not answered here.
+    std::optional<Ask> ask() const;
+    // Return and Escape on the card. A value with nothing in it but blanks, or that is no code for a code, is not sent:
+    // false, and the card stays.
+    bool answer(const Ask& ask, signin::SecretValue value);
+    void cancel(const Ask& ask);
+
+    // ---- Sign-ins.
+    // The person pressed Sign in for `account` in the tab of `session` (v1 activateSignIn, startSessionLogin). `ai`
+    // non-empty enrolls one of that AI's accounts and moves no session. Pressed again, it opens the page again.
+    void sign_in(std::uint64_t session, const std::string& account, const std::string& provider,
+                 const std::string& ai = std::string());
+    // The person did something in the tab of `session`: its notice ends (signin::SignInNotices).
+    void person_acted(std::uint64_t session) { notices_.personActed(session); }
+    // The code to type on the vendor's page this window opened for `account`; empty for none.
+    std::string device_code(const std::string& account) const;
+
+    // ---- What the game reads.
+    // {"linked", "ask": {kind, id, account, what, asker, why, own, provider} or null, "sign_ins": [{id, account,
+    //  provider, holder: "none" | "here" | "elsewhere", opened, code_wanted, device}], "notices": {session: {code,
+    //  account, provider, detail}}}; "{}" while locked.
+    std::string facts_json() const;
+    // Changes when facts_json would.
+    std::uint64_t revision() const { return revision_; }
+
+private:
+    struct Notice {
+        std::string code;       // secret_words.star notice_text
+        std::string account;
+        std::string provider;
+        std::string detail;
+    };
+    bool here(const signin::SignInOffer& offer) const;
+    bool can_open_private_page() const { return env_.same_machine; }
+    bool off_machine(const std::string& provider) const;
+    bool mine(const signin::SignInOffer& offer) const { return !token().empty() && offer.opener == token(); }
+    const std::string& token() const { return link_.state().self; }
+    bool owns_active(const std::string& account) const;
+    const signin::SignInOffer* offer_for(const std::string& account) const;
+    const signin::SignInOffer* code_offer() const;
+    void took_state();
+    void poll_gate();
+    void close_gate();
+    void choose(const std::string& account);
+    std::string reopen(const signin::SignInOffer& offer);
+    bool open_page(const signin::SignInOffer& offer, const signin::SecretValue& url);
+    void step();
+    std::uint64_t send(signin::PrivateActionKind kind, std::uint64_t request, signin::SecretValue value = {});
+    void settle_answers();
+    void say(std::uint64_t session, bool progress, const Notice& notice);
+    void say_for(const std::string& account, bool progress, const std::string& code, const std::string& detail = {});
+
+    Env env_;
+    signin::PrivateWindow link_;
+    std::uint64_t seen_ = 0;
+    signin::SecretPrompt prompt_;
+    signin::SignInOpener opener_;
+    std::unique_ptr<signin::SignInGate> gate_;
+    std::uint64_t gate_flow_ = 0;
+    bool locked_ = false;
+    std::optional<std::string> active_account_;
+    std::map<std::string, std::uint64_t> claim_sessions_;           // which tab's session an account's sign-in is for
+    std::map<std::string, std::uint64_t> pending_claims_;           // the claim's action, until it is answered
+    struct SentCode {
+        std::uint64_t action = 0;
+        std::uint64_t flow = 0;
+        std::string account;
+    };
+    std::map<std::uint64_t, SentCode> codes_sent_;                  // by flow
+    std::set<std::uint64_t> codes_put_away_;                        // Escape, until Sign in is pressed again
+    std::set<std::uint64_t> device_wait_said_;
+    signin::SignInNotices notices_;                                 // each text a Notice as JSON
+    std::uint64_t revision_ = 1;
+    std::string last_facts_;
+};
+
+}  // namespace nexus::app::engine
