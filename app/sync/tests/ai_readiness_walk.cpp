@@ -26,7 +26,6 @@
 namespace {
 
 using namespace nexus::app::sync;
-using nexus::AiReadiness;
 
 const std::vector<std::string> kAIs = {"ada", "bo", "cy"};
 const std::vector<std::string> kOrder = {"home", "limit", "session", "old"};    // the model's Order
@@ -61,7 +60,7 @@ AiVerdict found(const Facts& f) {
     return verdict(AiReadiness::NotReady, named);
 }
 
-const char* shownWord(Readiness r) {
+const char* shownWord(AiReadiness r) {
     switch (r) {
         case AiReadiness::Unknown: return "unknown";
         case AiReadiness::Checking: return "checking";
