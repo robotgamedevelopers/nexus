@@ -21,6 +21,7 @@
 #include "app/engine/server_pace.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/store_health.h"
+#include "app/engine/ssp_sync_bridge.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
@@ -6008,6 +6009,8 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     }
     win_sync_ = std::move(pending);
     if (sync_transport != nullptr) open_window_secrets(*sync_transport);
+    sync_transport_ = sync_transport;
+    sync_link_id_ = sync_transport != nullptr ? sync_transport->connection_id() : 0;
     open_ = true;
     return Status{};
 }
@@ -6496,6 +6499,11 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (!win_sync_ || awaiting_window_handover_) return sync::Status::ok();
     if (composer_checkpoint_) {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
+    }
+    if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
+        // The link came back as a new connection: what the old one had not answered is asked again.
+        sync_link_id_ = link;
+        win_sync_->on_link_reconnected();
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
     // Every session a tab shows is held whole, its newest entries first (v1 src/frame_host.cpp:898).
@@ -7541,55 +7549,6 @@ static_assert(sync::kUploadChunkBytes + sync::kMaxUploadNameBytes + sync::kMaxUp
                   core::link::kDefaultTxQueueLimit,
               "an upload chunk must fit the link's send queue");
 
-// Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
-class SspSyncBridge final : public sync::ChannelTransport {
-public:
-    explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
-        : session_(session), conn_id_(conn_id) {}
-
-    std::uint64_t connection_id() const override { return conn_id_; }
-    void set_connection_id(std::uint64_t conn_id) { conn_id_ = conn_id; }
-
-    void reset() { ids_.clear(); ++conn_id_; }
-    void bind_existing_channels() {
-        for (core::link::ChannelId cid : session_.channels()) {
-            core::link::ChannelStatus st;
-            if (session_.channel_status(cid, st) && st.open && !st.name.empty()) {
-                ids_[st.name] = cid;
-            }
-        }
-    }
-
-    sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
-        bind_existing_channels();
-        auto it = ids_.find(channel);
-        if (it == ids_.end()) {
-            core::link::ChannelId cid = 0;
-            const auto os = session_.open_channel(channel, cid);
-            if (!os.ok()) return sync::Status::make(sync::Code::Failed, os.what);
-            it = ids_.emplace(channel, cid).first;
-        }
-        const auto ws = session_.write_channel(it->second, data, size);
-        if (!ws.ok()) return sync::Status::make(sync::Code::Failed, ws.what);
-        return sync::Status::ok();
-    }
-
-    sync::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) override {
-        out_got = 0;
-        bind_existing_channels();
-        auto it = ids_.find(channel);
-        if (it == ids_.end()) return sync::Status::ok();
-        const auto rs = session_.read_channel(it->second, data, capacity, out_got);
-        if (!rs.ok()) return sync::Status::make(sync::Code::Failed, rs.what);
-        return sync::Status::ok();
-    }
-
-private:
-    core::link::Session& session_;
-    std::uint64_t conn_id_ = 1;
-    std::map<std::string, core::link::ChannelId> ids_;
-};
-
 }  // namespace
 
 // The link binds loopback or this host's tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48) and nothing else. This
@@ -8026,7 +7985,7 @@ Status run_ssp_client(
         const std::int64_t dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
         std::string accum;
         while (core::link::system_clock().now_ms() < dl) {
-            (void)session.tick();
+            (void)sync_bridge.tick_link();
             (void)win_eng.tick_window_sync();
             std::string chunk;
             if (session.read_channel_string(mcp_cid, 262144, chunk).ok() && !chunk.empty()) {
@@ -8093,7 +8052,7 @@ Status run_ssp_client(
     // 4. Pump A10 WindowSync until A2 Store records replicate over SSP
     const std::int64_t sync_dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
     while (core::link::system_clock().now_ms() < sync_dl) {
-        (void)session.tick();
+        (void)sync_bridge.tick_link();
         if (win_eng.window_sync()) {
             (void)win_eng.tick_window_sync();
             if (win_eng.window_sync()->ready() &&
