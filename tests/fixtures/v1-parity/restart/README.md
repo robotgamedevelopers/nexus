@@ -36,7 +36,6 @@ The admin's restart of another AI does exist on main (`nexus_bus_status` action 
 
 `overrides.json`, beside `cases.jsonl`, is the shared shape from `tests/behaviour/v1-parity/common/overrides.h`: `about`, then `overrides` of `{case, reason, patch}`. A missing file means no overrides. The test applies each patch, prints `v1_parity_restart: named difference: <case>: <reason>`, and summarizes `v1_parity_restart: N cases, D named differences, F failed`.
 
-- `words-after`: v2 has no `/restart window`. The answer is "Use /restart on its own to restart this AI's driver."
 - `cut-at-stop-deadline`: no stopping window exists in v2; `/restart` never waits. A live driver is cut at once: "This turn was ended by the restart: its driver was ended with its child agents before the turn's end." `cut-on-exit-while-stopping` is not overridden: a driver that has already exited is cut with "its driver exited before the turn's end."
 
 ## Driven
@@ -65,7 +64,7 @@ These come from the unmerged branch `restart-on-1903`, not from main's current `
 
 ### On main, not a v2 /restart target
 
-- `window-own`: on main, `/restart` in an AI's tab restarts the window only. `words-after` shows that extra words do not restart the AI. v2 has no `/restart window`.
+- `window-own`: on main, `/restart` in an AI's tab restarts the window only. `words-after` shows that extra words do not restart the AI. v2 has both: `/restart` for the AI and `/restart window` for the window.
 
 ### Roadmap row 2.10
 
