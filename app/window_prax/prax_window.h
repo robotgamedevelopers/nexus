@@ -124,8 +124,8 @@ public:
     // Whether the topmost thing under a point (logical px) is the hand-drawn window's picture.
     bool on_legacy(float x, float y) const;
 
-    // The text layouts the elements of the tree in force have made, and the labels measured, since they were made: a still
-    // frame adds none.
+    // The texts shaped so far: by Prax as it laid the window out, and by the elements in force to measure and to set
+    // text. A still frame adds none.
     std::uint64_t shapings() const;
 
     // How many elements of a kind the window holds state for: those of the tree in force.

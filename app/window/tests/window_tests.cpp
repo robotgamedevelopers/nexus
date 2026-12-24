@@ -3502,7 +3502,7 @@ void test_composer_pointer_selection() {
     CHECK(shell.select_tab(2, 2.0).is_ok());
     shell.move_prompt_selection(x0, y, 2.1);
     CHECK(draft.caret == 4 && draft.selection_anchor == 4);
-    CHECK(shell.draft_for_session(202).caret == 0);
+    CHECK(shell.draft_for_session(202).caret == shell.draft_for_session(202).text.size());   // at its end, and not moved
 }
 
 void test_composer_visual_wrapping_preserves_draft_offsets() {

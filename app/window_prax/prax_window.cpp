@@ -128,6 +128,14 @@ struct PraxWindow::Impl {
         prFontSystemDestroy(system);
     }
 
+    // The texts Prax shaped in the layout of the round just over: its own counts are of the last layout alone.
+    void count_layout() {
+        if (laid_out) inlines_shaped += prLayoutTreeStats(tree).inlinesShaped;
+        laid_out = false;
+    }
+    std::uint64_t inlines_shaped = 0;
+    bool laid_out = false;
+
     void build() {
         frame->keyed_.clear();
         frame->legacy_nodes.clear();
@@ -376,7 +384,14 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
 #else
         desc.maxRounds = 4;
 #endif
-        prUiFrame(w.ui, &desc, [](void* context, PrUi*, const PrUiRound*) { static_cast<Impl*>(context)->build(); }, &w);
+        w.laid_out = false;
+        prUiFrame(w.ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
+            auto& impl = *static_cast<Impl*>(context);
+            impl.count_layout();
+            impl.build();
+            impl.laid_out = true;   // Prax lays it out once this returns
+        }, &w);
+        w.count_layout();
         for (Element* element : w.elements->elements()) element->laid_out(f);
         if (!f.again_) break;
     }
@@ -524,7 +539,7 @@ bool PraxWindow::on_legacy(float x, float y) const {
 }
 
 std::uint64_t PraxWindow::shapings() const {
-    std::uint64_t made = impl_->frame->advances();
+    std::uint64_t made = impl_->frame->advances() + impl_->inlines_shaped;
     for (const Element* element : impl_->elements->elements()) made += element->shapings();
     return made;
 }
