@@ -12,7 +12,6 @@ constexpr const char* kOutboxSeqKey = "__meta/seq";
 constexpr const char* kOutboxEntryPrefix = "p/";
 
 constexpr std::size_t kSessionNameChars = 48;
-constexpr std::size_t kMaxSessionNameBytes = kSessionNameChars * 4 + 3;
 constexpr std::string_view kNameSpaces = " \t\n\r\f\v";
 
 std::string_view trim_name_text(std::string_view text) {
