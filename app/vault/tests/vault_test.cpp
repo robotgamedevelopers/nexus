@@ -712,6 +712,54 @@ void test_stream_redactor_keeps_text_beside_a_held_prefix() {
     CHECK(contains(out, "<LIVE> ") && contains(out, " after"));
 }
 
+// A stream gives what one scrub of the whole text gives, wherever the text is cut in two and also byte by byte: the point
+// up to which the redactor lets text go never falls inside a secret that is already there whole.
+void test_stream_redactor_never_cuts_a_whole_secret() {
+    phase("stream_redactor_never_cuts_a_whole_secret");
+    struct Case {
+        const char* name;
+        std::vector<std::string> secrets;
+        std::string text;
+    };
+    const std::string held = "\x01held-key-tail";
+    const std::vector<Case> cases = {
+        {"a secret whose end alone looks like a token", {"p@ss!word-one"}, "login p@ss!word-one"},
+        {"the same with text after it", {"p@ss!word-one"}, "login p@ss!word-one then more\n"},
+        {"a secret of several words", {"correct horse battery"}, "say correct horse battery"},
+        {"a key begins as a secret ends", {"mk_live_secret_322", "2\n" + held}, "live mk_live_secret_322\nnext\n"},
+        {"secrets that overlap in turn", {"one two three", "three four five", "five six" + held}, "x one two three four five six"},
+        {"a key begins as an AWS key ends", {"E\n" + held}, "id AKIAIOSFODNN7EXAMPLE\nnext\n"},
+        {"a key begins as a Google key ends", {"6\n" + held}, "id AIza" + std::string(34, 'b') + "6\nnext\n"},
+        {"a key begins between Bearer and its token", {" q" + held}, "Authorization: Bearer qwertyuiop\nnext\n"},
+        {"a key begins inside a URL's host", {"h\n" + held}, "get https://user:hunter22@h\nnext\n"},
+    };
+    for (const Case& c : cases) {
+        Redactor red;
+        for (std::size_t i = 0; i < c.secrets.size(); ++i) red.add_secret_view("S" + std::to_string(i), c.secrets[i]);
+        const std::string want = red.scrub(c.text);
+        CHECK(want != c.text);
+        std::size_t differ = 0;
+        std::string first;
+        auto check = [&](const std::string& got) {
+            if (got != want && ++differ == 1) first = got;
+        };
+        for (std::size_t cut = 0; cut <= c.text.size(); ++cut) {
+            StreamRedactor sr(red);
+            std::string out = sr.feed(std::string_view(c.text).substr(0, cut));
+            out += sr.feed(std::string_view(c.text).substr(cut));
+            out += sr.finish();
+            check(out);
+        }
+        StreamRedactor sr(red);
+        std::string out;
+        for (const char& ch : c.text) out += sr.feed(std::string_view(&ch, 1));
+        out += sr.finish();
+        check(out);
+        if (differ != 0) std::fprintf(stderr, "%s: %zu streams differ; the first gave: %s\n", c.name, differ, first.c_str());
+        CHECK(differ == 0);
+    }
+}
+
 void test_stream_redactor_long_tokens_h14() {
     phase("stream_redactor_long_tokens_h14");
     Redactor red;
@@ -1349,6 +1397,7 @@ int main() {
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
     test_stream_redactor_keeps_text_beside_a_held_prefix();
+    test_stream_redactor_never_cuts_a_whole_secret();
     test_stream_redactor_long_tokens_h14();
     test_stream_redactor_holds_input_inside_key();
     test_concurrent_redactor_and_lock();
