@@ -221,6 +221,47 @@ inline std::size_t end_in_line(Ahead& t, std::size_t from) noexcept {
     return 0;
 }
 
+// The length of `","` at `p`, spaces and line breaks around the comma allowed, the quotes escaped or not; or 0.
+inline std::size_t next_item(Ahead& t, std::size_t p) noexcept {
+    const auto after_quote = [&t](std::size_t q) -> std::size_t {
+        for (const std::size_t most = q + 16; q < most && t.at(q) == '\\';) ++q;
+        return t.at(q) == '"' ? q + 1 : 0;
+    };
+    const auto after_space = [&t](std::size_t q) {
+        for (const std::size_t most = q + 256; q < most; ++q) {
+            const int c = t.at(q);
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r') break;
+        }
+        return q;
+    };
+    const std::size_t closed = after_quote(p);
+    if (closed == 0) return 0;
+    const std::size_t comma = after_space(closed);
+    if (t.at(comma) != ',') return 0;
+    const std::size_t opened = after_quote(after_space(comma + 1));
+    return opened == 0 ? 0 : opened - p;
+}
+
+inline std::size_t end_of_base64(Ahead& t, std::size_t p) noexcept {
+    for (int c = t.at(p); c >= 0; c = t.at(++p)) {
+        if (!(is_alnum(static_cast<unsigned char>(c)) || c == '+' || c == '/' || c == '=')) break;
+    }
+    return p;
+}
+
+// next_item() where a key is held as a JSON list of its lines: what follows is a key's next line, by itself or behind an
+// empty one. Another item of a list that only names a marker is not.
+inline std::size_t break_in_list(Ahead& t, std::size_t p) noexcept {
+    const auto ends_key = [&t](std::size_t q) { return t.starts(q, "-----END ") && end_of_label(t, q + 9) > 0; };
+    const std::size_t n = next_item(t, p);
+    if (n == 0) return 0;
+    const std::size_t line = p + n + next_item(t, p + n);
+    const std::size_t end = end_of_base64(t, line);
+    if (end - line >= 24 || ends_key(line)) return line - p;
+    const std::size_t last = end > line ? next_item(t, end) : 0;
+    return last > 0 && ends_key(end + last) ? line - p : 0;
+}
+
 // What stands at a place inside a private key, up to and with its line break.
 struct KeyLine {
     enum Kind { none, body, header, blank, closed } kind = none;
@@ -242,27 +283,34 @@ inline KeyLine key_line(Ahead& t, bool run) noexcept {
         for (int c = t.at(0); c == ' ' || c == '\t' || c == '>'; c = t.at(from)) ++from;
         if (t.at(from) == '-' && t.at(from + 1) != '-') ++from;  // a line taken out, in a diff
     }
-    if (const std::size_t n = break_at(t, from); n > 0) return {KeyLine::blank, from + n};
-    std::size_t end = from;
-    for (int c = t.at(end); c >= 0; c = t.at(++end)) {
-        if (!(is_alnum(static_cast<unsigned char>(c)) || c == '+' || c == '/' || c == '=')) break;
-    }
+    const auto line_break = [&t](std::size_t p) {
+        const std::size_t n = break_at(t, p);
+        return n > 0 ? n : break_in_list(t, p);
+    };
+    if (const std::size_t n = line_break(from); n > 0) return {KeyLine::blank, from + n};
+    const std::size_t end = end_of_base64(t, from);
     const std::size_t next = after_spaces(end);
     if (t.starts(next, "-----END ")) {
         if (const std::size_t close = end_of_label(t, next + 9); close > 0) return {KeyLine::closed, close};
     }
     if (end > from) {
         // Where a look ahead ends, a break may be only its first half.
-        if (const std::size_t n = break_at(t, next); n > 0) return {KeyLine::body, next + n, false, t.open() == Rest::none};
+        if (const std::size_t n = line_break(next); n > 0) return {KeyLine::body, next + n, false, t.open() == Rest::none};
         if (run || end - from >= 24) return {KeyLine::body, end, end == kMaxHold, false};
     } else if (run) {
         return {KeyLine::body, 0, false, false};
     }
     for (const std::string_view name : {"proc-type:", "dek-info:", "version:", "comment:", "charset:", "messageid:", "hash:"}) {
         if (!t.starts(from, name, true)) continue;
+        bool quoted = false;
         for (std::size_t p = from + name.size(); p < from + 1024; ++p) {
             if (const std::size_t n = break_at(t, p); n > 0) return {KeyLine::header, p + n};
             if (t.at(p) < 0 || ends_string(t, p)) break;
+            if (t.at(p) == '"' && t.at(p - 1) != '\\') {
+                // A quote with none before it, at the line's end, ends the JSON string the header stands in.
+                if (!quoted && (t.at(p + 1) == '\n' || t.at(p + 1) == '\r')) break;
+                quoted = true;
+            }
         }
     }
     return {};

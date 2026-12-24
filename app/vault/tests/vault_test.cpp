@@ -902,17 +902,20 @@ void test_stream_redactor_random_against_the_whole_text() {
                 text += lures[next(lures.size())];
                 keys = true;
             } else if (kind <= 7) {
-                static const std::vector<std::string> brks = {"\n", "\r\n", "\r", "\\n", "\\r\\n", "\\\\n", "\\r", "`n", "<br>", " | "};
+                static const std::vector<std::string> brks = {"\n", "\r\n", "\r", "\\n", "\\r\\n", "\\\\n", "\\r", "`n", "<br>", " | ",
+                                                              "\",\"", "\",\n    \"", "\\\",\\\""};
                 static const std::vector<std::string> names = {"RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK", "PRIVATE KEY", "ML-DSA-65 PRIVATE KEY"};
                 const std::size_t which = next(brks.size());
                 const std::string brk = brks[which];
                 const std::string name = names[next(names.size())];
-                const std::string indent = next(3) == 0 ? "  " : next(3) == 0 ? "> " : "";
+                const bool list = which >= 10;  // a JSON list of the key's lines, each as long as a key's are
+                const std::string line = list ? core + std::string(20, 'y') : core;
+                const std::string indent = list ? "" : next(3) == 0 ? "  " : next(3) == 0 ? "> " : "";
                 text += "-----BEGIN " + name + "-----" + brk;  // with no separator: whatever stands before must not eat it
                 if (next(3) == 0) text += brk;                    // GnuPG's empty line
                 for (std::size_t k = 1 + next(3); k > 0; --k) {
                     if (long_runs && which <= 6 && next(6) == 0) text += std::string(16384 - 6 + next(12), 'M') + brk;
-                    text += indent + core + brk;
+                    text += indent + line + brk;
                 }
                 if (which > 6 || next(4) != 0) text += "-----END " + name + "-----";
                 text += "\n.\n";
@@ -1031,10 +1034,35 @@ void test_stream_redactor_random_against_the_whole_text() {
         const std::string kept = plain.scrub(reply);
         CHECK(contains(kept, "Version: 1\"},{\"b\":\"two\\nlines\"}]}"));
     }
+    // A key as a JSON list of its lines, cut anywhere; a list that only names the marker keeps its other items.
+    for (const std::string sep : {"\",\"", "\", \"", "\",\n  \"", "\\\",\\\""}) {
+        Redactor plain;
+        const std::string body(64, 'M');
+        const std::string key = "-----BEGIN PGP PRIVATE KEY BLOCK-----" + sep + sep + body + sep + body + sep + "QUJD=" + sep + "-----END PGP PRIVATE KEY BLOCK-----";
+        const std::string text = "[\"a" + sep + key + sep + "after\"]";
+        const std::string want = "[\"a" + sep + "[REDACTED:PRIVATE_KEY]" + sep + "after\"]";
+        CHECK(plain.scrub(text) == want);
+        std::size_t differ = 0;
+        for (std::size_t cut = 0; cut <= text.size(); ++cut) {
+            StreamRedactor sr(plain);
+            std::string out = sr.feed(std::string_view(text).substr(0, cut));
+            out += sr.feed(std::string_view(text).substr(cut));
+            out += sr.finish();
+            differ += out != want;
+        }
+        CHECK(differ == 0);
+        const std::string named = "[\"-----BEGIN PRIVATE KEY-----" + sep + "a second note" + sep + "word" + sep + "third\"]";
+        CHECK(plain.scrub(named) == "[\"[REDACTED:PRIVATE_KEY]" + sep + "a second note" + sep + "word" + sep + "third\"]");
+    }
+    {
+        Redactor plain;
+        CHECK(contains(plain.scrub("\"k\": \"-----BEGIN PRIVATE KEY-----\\nVersion: 1\"\n}"), "Version: 1\"\n}"));
+        CHECK(!contains(plain.scrub("-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: \"mine\"\n\nlQOYsecret\n"), "lQOYsecret"));
+    }
     // Texts made to be read again from every place, 4 MB each: a scan that did so would not end within this test's time.
     for (const std::string again : {"Bearer ", "basic Bearer  ", "-----BEGIN ", "-----BEGIN A", "ab://x:", "eyJabcdefgh.", "Mabcdefghijklmnopqrstuvwx.",
                                     "-", "\\u001b[", "sk-ant-/", "> ", "age-secret-key-", "\\", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY----- x",
-                                    "-----END ", "-----BEGIN PRIVATE KEY----- -----END ", "- ", "version:"}) {
+                                    "-----END ", "-----BEGIN PRIVATE KEY----- -----END ", "- ", "version:", "\",\"", "-----BEGIN PRIVATE KEY-----\",\""}) {
         Redactor plain;
         plain.add_secret_view("V", "Bearer Bearer Bearer x");
         std::string text = "-----BEGIN PRIVATE KEY-----\n";
