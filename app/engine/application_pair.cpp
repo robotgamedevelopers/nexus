@@ -459,6 +459,8 @@ cp::Status ApplicationPair::frame(ci::Message& m) {
         // The window is back: the rescue view goes with its first frame.
         recovering_ = false;
         if (auto st = presenter.exit_rescue(owner_); !st.ok()) return st;
+        display_.rescue().app_recovered();
+        if (const auto back = display_.rescue().try_return_to_app(); !back.ok()) return {back.code, back.os_error, back.what};
     }
     return {};
 }

@@ -663,6 +663,11 @@ if(NEXUS_UNIFIED_ENGINE)
                     "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_local_pair_test.cmake")
             set_tests_properties(macos_nexus_app_interactive_startup PROPERTIES LABELS "functional" TIMEOUT 30)
+            add_test(NAME macos_nexus_app_restart
+                COMMAND ${CMAKE_COMMAND}
+                    "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>" -DFAULT=ON
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_local_pair_test.cmake")
+            set_tests_properties(macos_nexus_app_restart PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
     endif()
 

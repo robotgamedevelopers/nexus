@@ -135,7 +135,8 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
 // launchd, and `kill`, ask with this one: nexus quits as from its menu.
 volatile std::sig_atomic_t asked_to_end = 0;
 
-int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once) {
+int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once,
+                    bool fault_once) {
     const auto failure = [](const cp::Status& st) {
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
         return 1;
@@ -191,6 +192,8 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
         return failure(st);
     };
 
+    std::int64_t server_before = 0;
+    bool faulted = false, saw_rescue = false;   // --fault-once: the window was killed, and the rescue view came up for it
     const auto once_deadline = std::chrono::steady_clock::now() + kOnceBudget;
     for (;;) {
         @autoreleasepool {
@@ -208,7 +211,8 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
             if (presenter.native_close_requested()) pair.quit_window();
             if (presenter.take_reopened()) pair.open_window();
             if (once) {
-                if (!pair.last_failure().empty()) return give_up({cp::Code::closed, 0, pair.last_failure()});
+                saw_rescue |= presenter.snapshot().rescue_active;
+                if (!faulted && !pair.last_failure().empty()) return give_up({cp::Code::closed, 0, pair.last_failure()});
                 if (std::chrono::steady_clock::now() >= once_deadline)
                     return give_up({cp::Code::closed, 0, "local application pair did not complete sync and render"});
                 if (pair.exchanged_sync() && presenter.snapshot().presented_owner == pair.window_owner()) {
@@ -219,9 +223,23 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
                         std::none_of(pixels.begin(), pixels.end(), [](std::uint8_t value) { return value != 0; })) {
                         return failure({cp::Code::invalid, 0, "application presented an empty or wrong-sized first frame"});
                     }
-                    pair.quit_and_wait();
-                    std::printf("Nexus.app interactive startup ok: bidirectional local sync and child IOSurface %ux%u\n", w, h);
-                    return 0;
+                    if (fault_once && !faulted) {
+                        auto* window = pair.process_for_test(ae::AppKeeper::Child::window);
+                        server_before = pair.process_for_test(ae::AppKeeper::Child::server)->pid();
+                        if (auto st = window->kill_group(); !st.ok()) return give_up(st);
+                        faulted = true;
+                    } else if (!fault_once || (saw_rescue && !presenter.snapshot().rescue_active && !display.rescue().active())) {
+                        const auto* server = pair.process_for_test(ae::AppKeeper::Child::server);
+                        if (fault_once && (server == nullptr || server->pid() != server_before))
+                            return give_up({cp::Code::invalid, 0, "the server did not outlive its window"});
+                        pair.quit_and_wait();
+                        if (fault_once) {
+                            std::printf("Nexus.app restart ok: Rescue shown, a new window presented %ux%u, the same server\n", w, h);
+                            return 0;
+                        }
+                        std::printf("Nexus.app interactive startup ok: bidirectional local sync and child IOSurface %ux%u\n", w, h);
+                        return 0;
+                    }
                 }
             }
             if (auto st = pair.step(tick); !st.ok()) return give_up(st);
@@ -258,6 +276,7 @@ int main(int argc, char** argv) {
         bool send_shutdown = false;
         bool once = false;
         bool expect_handover = false;
+        bool fault_once = false;
 
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
@@ -280,6 +299,7 @@ int main(int argc, char** argv) {
             else if (arg == "--app-server" && i == 1) mode = "app-server";
             else if (arg == ae::kHandoverArgument) expect_handover = true;
             else if (arg == "--once") once = true;
+            else if (arg == "--fault-once") once = fault_once = true;
             else if (arg == "--gui") headless = false;
             else if (arg == "--headless") headless = true;
             else if (arg == "--no-overlay") overlay = false;
@@ -320,7 +340,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "Nexus.app: --once requires --headless\n");
                 return 2;
             }
-            return run_live_window(cfg, dylib_path, headless, overlay, once);
+            return run_live_window(cfg, dylib_path, headless, overlay, once, fault_once);
         }
 
         if (mode == "ssp-client") {
