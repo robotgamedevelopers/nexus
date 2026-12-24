@@ -64,17 +64,17 @@ public:
         style.overflow = PrKitOverflow_ScrollY;
         style.place.flex = PrKitFlex_Fill;
         style.place.minHeight = prKitPx(0);
-        const PrLayoutNode scroller = prKitBox(f.kit, parent, PrKitBox{.key = key_of("scroller")}, style);
+        const PrLayoutNode scroller = prKitBox(f.kit, parent, PrKitBox{.key = key_of("scroller"), .disabled = false}, style);
         f.remember("scroller", scroller);
         (void)motion_->place(f, *this, scroller, 300.0f);
-        const PrLayoutNode column = prKitBox(f.kit, scroller, PrKitBox{.key = key_of("column")}, PrKitBoxStyle{});
+        const PrLayoutNode column = prKitBox(f.kit, scroller, PrKitBox{.key = key_of("column"), .disabled = false}, PrKitBoxStyle{});
         for (std::size_t i = 0; i < items_.size(); ++i) {
             const std::string name = "item-" + std::to_string(i);
             const std::string& text = items_[i].text;
             if (text.rfind("image:", 0) == 0) {
                 PrKitBoxStyle box{};
                 box.place.width = box.place.height = prKitPx(60);
-                items_[i].node = prKitBox(f.kit, column, PrKitBox{.key = key_of(name)}, box);
+                items_[i].node = prKitBox(f.kit, column, PrKitBox{.key = key_of(name), .disabled = false}, box);
                 motion_->image(items_[i].node, ReplyImageDrawn{text.substr(6), "a chart",
                     std::make_shared<const std::string>(std::string("\x89PNG\r\n\x1a\n", 8) + "bytes"), 60, 60});
             } else {
