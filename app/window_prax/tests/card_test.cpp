@@ -132,7 +132,9 @@ void places() {
     Rig still;
     for (int i = 0; i < 3; ++i) {   // Prax settles what the change itself moved
         still.now += 1.0;
-        check(still.show(bare, R"({"transcript_style":{"idle_animations":false}})"), "held lit");
+        std::string error;
+        check(i == 0 ? still.show(bare, R"({"transcript_style":{"idle_animations":false}})")
+                     : still.window.frame(still.view, still.now, kW, kH, error), "held lit " + error);
     }
     check(!still.window.wants_frame(still.now), "a still outline asks for no frame");
 }
