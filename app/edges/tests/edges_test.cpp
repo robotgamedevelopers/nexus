@@ -616,9 +616,9 @@ void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std:
 
     GitEngine git(jobs, clock, audit, pol);
 
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "s1", "robotgamedevelopers"};
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "s2", "mas-bandwidth"};
-    CallerIdentity emma_robot_ws{"emma", "EMMA", AiOwner::glenn, "s3", "robotgamedevelopers"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::other, "s1", "robotgamedevelopers"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "s2", "mas-bandwidth"};
+    CallerIdentity emma_robot_ws{"emma", "EMMA", AiOwner::mas_owner, "s3", "robotgamedevelopers"};
 
     RepoRef robot_repo{"robotgamedevelopers", "arena"};
     RepoRef mas_repo{"mas-bandwidth", "nexus"};
@@ -646,6 +646,25 @@ void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std:
     CHECK(dec.key_names.size() == 1 && dec.key_names[0] == "ID_EMMA_MAS");
     // Unknown org -> REFUSED until granted
     CHECK_REFUSED(git.authorize_domain(emma, unknown_repo, {}, dec), Code::invalid);
+
+    // The owner role comes from config, never a built-in name. Made-up owners: "quill" is the configured mas_owner;
+    // "harbor" shares the machine; the names the edges once hard-coded hold nothing; an empty mas_owner (config
+    // names none) gives no owner the mas domain, and an empty owner never matches.
+    CHECK(ai_owner_role("quill", "quill") == AiOwner::mas_owner);
+    CHECK(ai_owner_role("harbor", "quill") == AiOwner::other);
+    CHECK(ai_owner_role("glenn", "quill") == AiOwner::other && ai_owner_role("patrick", "quill") == AiOwner::other);
+    CHECK(ai_owner_role("quill", "") == AiOwner::other && ai_owner_role("", "") == AiOwner::other);
+    CHECK(CallerIdentity{}.owner == AiOwner::other);
+    {
+        CallerIdentity lark{"lark", "LARK", ai_owner_role("quill", "quill"), "s4", "mas-bandwidth"};
+        CallerIdentity wren{"wren", "WREN", ai_owner_role("harbor", "quill"), "s5", "mas-bandwidth"};
+        CallerIdentity lark_unset{"lark", "LARK", ai_owner_role("quill", ""), "s6", "mas-bandwidth"};
+        CHECK_OK(git.authorize_domain(lark, mas_repo, "/var/cache/git/mas/nexus.git", dec));
+        CHECK(dec.key_names.size() == 1 && dec.key_names[0] == "ID_LARK_MAS");
+        CHECK_REFUSED(git.authorize_domain(wren, mas_repo, {}, dec), Code::invalid);
+        CHECK_REFUSED(git.authorize_domain(lark_unset, mas_repo, {}, dec), Code::invalid);
+        CHECK(std::string(ai_owner_name(lark.owner)) == "mas_owner" && std::string(ai_owner_name(wren.owner)) == "other");
+    }
 
     // [PR #1285 follow-up] Allowed hosts: a policy that names none allows exactly github.com, in https, ssh:// and
     // scp-style ssh forms. Any other host is refused, including userinfo and suffix tricks.
@@ -752,12 +771,12 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     pol.local_repo_grants.push_back({mas_bare, {"mas-bandwidth", "nexus"}});
     pol.local_repo_grants.push_back({robot_bare, {"robotgamedevelopers", "arena"}});
     pol.push_guard.enabled = true;
-    pol.push_guard.guarded_author_emails = {"glenn@masbandwidth.com"};
+    pol.push_guard.guarded_author_emails = {"person@example.com"};
     pol.push_guard.push_guard_dir = base + "/guard";
 
     GitEngine git(jobs, clock, audit, pol);
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "se", "mas-bandwidth"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::other, "sp", "robotgamedevelopers"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "se", "mas-bandwidth"};
 
     // 1. Patrick refused cloning mas_bare.
     CloneRequest bad_cl{mas_bare, {"mas-bandwidth", "nexus"}, base + "/patrick-mas", "main", "", ""};
@@ -811,7 +830,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             std::ofstream f(emma_ws + "/guarded_bypass.txt");
             f << "bypass attempt\n";
         }
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "person@example.com"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "guarded_bypass.txt"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded commit"}) == 0);
         // Plant fake local remote tracking ref pointing at HEAD to try to fool --not --remotes=origin.
@@ -842,7 +861,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             std::ofstream f(emma_ws + "/cfg_bypass.txt");
             f << "cfg bypass attempt\n";
         }
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "person@example.com"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "cfg_bypass.txt"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded cfg bypass"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", fork_bare, "HEAD:refs/heads/feat/cfg-bypass"}) == 0);
@@ -870,7 +889,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             std::ofstream f(emma_ws + "/insteadof_bypass.txt");
             f << "insteadOf bypass attempt\n";
         }
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "person@example.com"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "insteadof_bypass.txt"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded insteadOf bypass"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", fork_iof, "HEAD:refs/heads/feat/insteadof-bypass"}) == 0);
@@ -904,7 +923,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             std::ofstream f(emma_ws + "/replace_bypass.txt");
             f << "replace bypass attempt\n";
         }
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "person@example.com"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "replace_bypass.txt"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded replace bypass"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "replace", "feat/replace-bypass", "feat/replace-clean"}) == 0);
@@ -1033,7 +1052,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             std::ofstream f(emma_ws + "/race_guarded.txt");
             f << "guarded\n";
         }
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "person@example.com"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race_guarded.txt"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded parent"}) == 0);
         std::string p_sha;
@@ -1092,7 +1111,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             std::ofstream f(emma_ws + "/race2_guarded.txt");
             f << "guarded\n";
         }
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "person@example.com"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race2_guarded.txt"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded parent 2"}) == 0);
         std::string p_sha;
@@ -1148,7 +1167,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     }
 
     // 3m. [PR #1285 review 4, finding 1] A '|' in an ident split %H|%ae|%ce wrongly: author "evil|x" with committer
-    // glenn@masbandwidth.com parsed as ae="evil", ce="x|glenn@...", and passed. The guard now reads
+    // person@example.com parsed as ae="evil", ce="x|person@...", and passed. The guard now reads
     // %H%x00%ae%x00%ce%x00 and refuses any record without exactly that shape.
     {
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/pipe", "feat/a12", true));
@@ -1157,7 +1176,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             f << "pipe\n";
         }
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "pipe.txt"}) == 0);
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=glenn@masbandwidth.com", "commit", "-q",
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=person@example.com", "commit", "-q",
                                      "--author=Evil <evil|x>", "-m", "pipe in author email"}) == 0);
         PushRequest p_pipe{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/pipe", false, false};
         CHECK_REFUSED(git.push(emma, p_pipe, p_res), Code::invalid);
@@ -1177,8 +1196,8 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             f << "glenn wip\n";
         }
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "wip.txt"}) == 0);
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=glenn@masbandwidth.com", "commit", "-q",
-                                     "--author=Glenn <glenn@masbandwidth.com>", "-m", "glenn wip"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=person@example.com", "commit", "-q",
+                                     "--author=Person <person@example.com>", "-m", "glenn wip"}) == 0);
         std::string g_sha;
         CHECK_OK(git.head_sha(emma, emma_ws, g_sha));
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", mas_bare, "HEAD:refs/heads/wip"}) == 0);
@@ -1222,7 +1241,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
 #if !defined(_WIN32)
     // 3o. [PR #1285 review 5, finding 1] git log re-encodes the whole commit from its encoding header before
     // formatting; under IBM037 %ae and %ce came back empty and the record <sha>\0\0\0 passed. On 20da1ee8 this push
-    // landed glenn@masbandwidth.com on the remote. The guard now reads the raw object (edges/commit_identity.h) and
+    // landed person@example.com on the remote. The guard now reads the raw object (edges/commit_identity.h) and
     // refuses any encoding but UTF-8.
     {
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/enc", "feat/a12", true));
@@ -1231,9 +1250,9 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             f << "enc\n";
         }
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "enc.txt"}) == 0);
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=glenn@masbandwidth.com", "-c",
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=person@example.com", "-c",
                                      "i18n.commitEncoding=IBM037", "commit", "-q",
-                                     "--author=Glenn <glenn@masbandwidth.com>", "-m", "looks clean"}) == 0);
+                                     "--author=Person <person@example.com>", "-m", "looks clean"}) == 0);
         PushRequest p_enc{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/enc", false, false};
         CHECK_REFUSED(git.push(emma, p_enc, p_res), Code::invalid);
         CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/enc"}) != 0);
@@ -1260,8 +1279,8 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             f << "tip\n";
         }
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "ring.txt"}) == 0);
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=glenn@masbandwidth.com", "commit", "-q",
-                                     "--author=Glenn <glenn@masbandwidth.com>", "-m", "guarded tip"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=person@example.com", "commit", "-q",
+                                     "--author=Person <person@example.com>", "-m", "guarded tip"}) == 0);
         PushRequest p_ring{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/ring", false, false};
         CHECK_REFUSED(git.push(emma, p_ring, p_res), Code::invalid);
         CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/ring"}) != 0);
@@ -1282,14 +1301,14 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         }
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "coauthor.txt"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "-m",
-                                     "clean work\n\nCo-Authored-By: Glenn <Glenn@MasBandwidth.com>"}) == 0);
+                                     "clean work\n\nCo-Authored-By: Person <Person@Example.com>"}) == 0);
         PushRequest p_co{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/coauthor", false, false};
         CHECK_REFUSED(git.push(emma, p_co, p_res), Code::invalid);
         CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
                                      "refs/heads/feat/coauthor"}) != 0);
         // Malformed (no angle brackets) is refused too.
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m",
-                                     "clean work\n\nco-authored-by:glenn@masbandwidth.com"}) == 0);
+                                     "clean work\n\nco-authored-by:person@example.com"}) == 0);
         CHECK_REFUSED(git.push(emma, p_co, p_res), Code::invalid);
         // Another co-author is fine.
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m",
@@ -1299,15 +1318,15 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     }
 
     // 3t. [PR #1285 review 6] A folded Co-authored-by line, from plain git commit and fsck --strict clean: git's
-    // trailer parser joins the continuation, but at 3f9d66e8 the module kept only the first line ("Glenn", "",
-    // "Glenn <glenn@"), so the guard's match on it missed the address and each of these pushed. The value is now
-    // unfolded as git does and matched with every blank removed ("glenn@ masbandwidth.com" too).
+    // trailer parser joins the continuation, but at 3f9d66e8 the module kept only the first line ("Person", "",
+    // "Person <person@"), so the guard's match on it missed the address and each of these pushed. The value is now
+    // unfolded as git does and matched with every blank removed ("person@ example.com" too).
     {
-        const std::vector<std::string> shapes = {"Co-authored-by:\n\rGlenn <glenn@masbandwidth.com>",
-                                                 "Co-authored-by: Glenn\n <glenn@masbandwidth.com>",
-                                                 "Co-authored-by:\n\tglenn@masbandwidth.com",
-                                                 "Co-authored-by: Glenn <glenn@\n masbandwidth.com>",
-                                                 "co-authored-by: Glenn <Glenn @ MasBandwidth.com>"};
+        const std::vector<std::string> shapes = {"Co-authored-by:\n\rPerson <person@example.com>",
+                                                 "Co-authored-by: Person\n <person@example.com>",
+                                                 "Co-authored-by:\n\tperson@example.com",
+                                                 "Co-authored-by: Person <person@\n example.com>",
+                                                 "co-authored-by: Person <Person @ Example.com>"};
         int n = 0;
         for (const std::string& shape : shapes) {
             const std::string branch = "feat/folded-" + std::to_string(n++);
@@ -1330,7 +1349,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mailmap", "feat/a12", true));
         {
             std::ofstream f(emma_ws + "/.mailmap");
-            f << "Glenn <glenn@masbandwidth.com> <emma@example.com>\n";
+            f << "Person <person@example.com> <emma@example.com>\n";
         }
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", ".mailmap"}) == 0);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "-m",
@@ -1412,7 +1431,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK(g({"merge", "-q", "--no-ff", "--no-edit", "mm-human"}) == 0);
         {
             std::ofstream f(emma_ws + "/.mailmap");
-            f << "Glenn <glenn@masbandwidth.com> <emma@example.com>\n";
+            f << "Person <person@example.com> <emma@example.com>\n";
         }
         CHECK(g({"add", ".mailmap"}) == 0);
         CHECK(g({"commit", "-q", "--amend", "--no-edit"}) == 0);
@@ -1467,7 +1486,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     // commit itself.
     {
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/tagged", "feat/a12", true));
-        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=glenn@masbandwidth.com", "tag", "-a", "-m",
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=person@example.com", "tag", "-a", "-m",
                                      "tagged by glenn", "nexus-tag-head"}) == 0);
         CHECK(run_sync_git("/bin/sh", {"-c", "\"$1\" -C \"$2\" rev-parse nexus-tag-head >\"$2/.git/HEAD.new\" && "
                                              "mv \"$2/.git/HEAD.new\" \"$2/.git/HEAD\"",
@@ -1628,7 +1647,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         std::ofstream f(emma_ws + "/spoof.txt");
         f << "spoof\n";
     }
-    CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "Glenn@MasBandwidth.com"}) == 0);
+    CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "Person@Example.com"}) == 0);
     CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "spoof.txt"}) == 0);
     CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "spoofed"}) == 0);
     PushRequest p_spoof{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/spoof", false, false};
@@ -1682,8 +1701,8 @@ void native_forge_pq_tls_ci_and_merge_gate() {
     StaticCreds creds;
     ForgeClient forge(http, creds, audit);
 
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "s1", "mas-bandwidth"};
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "s2", "robotgamedevelopers"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "s1", "mas-bandwidth"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::other, "s2", "robotgamedevelopers"};
     RepoRef mas_repo{"mas-bandwidth", "nexus"};
 
     // 1. Cross-domain caller refused before making any HTTP call.
@@ -1909,7 +1928,7 @@ void forge_ci_status_reads_every_page() {
     MemoryAuditSink sink;
     AuditLog audit(clock, &sink);
     StaticCreds creds;
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sp", "mas-bandwidth"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "sp", "mas-bandwidth"};
     RepoRef repo{"mas-bandwidth", "nexus"};
 
     const auto green_runs = [](std::size_t n) {
@@ -2066,8 +2085,8 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     bcfg.worker_wall.profile_id = "bench-wall";
     BenchWorker worker(git, jobs, reserve, clock, audit, bcfg);
 
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sb", "mas-bandwidth"};
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "sb", "mas-bandwidth"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::other, "sp", "robotgamedevelopers"};
     RepoRef mas_repo{"mas-bandwidth", "nexus"};
     RepoRef robot_repo{"robotgamedevelopers", "arena"};
     TlsHandshakeInfo pq_tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
@@ -2214,8 +2233,8 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     MemoryPlayRunStore run_store;
     PlaysRunner runner(jobs, git, clock, audit, cfg, &run_store);
 
-    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sp1", "mas-bandwidth"};
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp2", "robotgamedevelopers"};
+    CallerIdentity emma{"emma", "EMMA", AiOwner::mas_owner, "sp1", "mas-bandwidth"};
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::other, "sp2", "robotgamedevelopers"};
     FleetHostRecord h_robot{"vision", "10.0.0.10", "emma", 22, {"linux", "benches"}, AccessDomain::robot, ""};
     FleetHostRecord h_mas{"studio", "10.0.0.11", "emma", 22, {"mac"}, AccessDomain::mas, ""};
 

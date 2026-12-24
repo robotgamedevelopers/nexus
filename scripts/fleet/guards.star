@@ -2,10 +2,36 @@
 
 load("records.star", "err", "ok_res")
 
-DEFAULT_RULES = """person glenn@mas-bandwidth.com
-marker co-authored-by:
-marker generated with
-"""
+# The markers an AI's commit carries. They name no one; the people they guard come from config.
+GUARD_MARKERS = ["co-authored-by:", "generated with"]
+
+# The commit guard's config record: fleet store kind "commit_guard", name "owner", value {"people": [<email>, ...]},
+# the owner's own commit addresses. There is no built-in address: with no record, or one naming nobody, the guard
+# refuses with "no_guarded_person" and nothing it guards runs.
+GUARD_CONFIG_KIND = "commit_guard"
+GUARD_CONFIG_NAME = "owner"
+
+def guard_rules_text(people):
+    if type(people) != "list":
+        return None
+    lines = []
+    for p in people:
+        if type(p) != "string" or not p.strip() or " " in p.strip() or "\n" in p or "\r" in p:
+            return None
+        lines.append("person " + p.strip())
+    for m in GUARD_MARKERS:
+        lines.append("marker " + m)
+    return "\n".join(lines) + "\n"
+
+def configured_guard_rules():
+    row = host_store_get(GUARD_CONFIG_KIND, GUARD_CONFIG_NAME)
+    people = row.get("people", None) if type(row) == "dict" else None
+    if type(people) != "list" or len(people) == 0:
+        return None, err("no_guarded_person", "no owner address is configured for the commit guard", "set the commit_guard owner record's people")
+    text = guard_rules_text(people)
+    if text == None:
+        return None, err("bad_rules", "the commit_guard owner record's people must be addresses", "set people to a list of addresses")
+    return text, ok_res()
 
 def parse_guard_rules(text):
     if type(text) != "string":
@@ -85,9 +111,12 @@ def judge_commit(rules, commit):
                 return line.strip()
     return ""
 
-def check_commits(project, rev, rules_text = DEFAULT_RULES):
+def check_commits(project, rev):
     if not valid_project_name(project) or not valid_git_rev(rev):
         return err("bad_revision", "commit guard requires safe project and commit or range", "pass HEAD or <hex>..<hex>")
+    rules_text, cst = configured_guard_rules()
+    if not cst["ok"]:
+        return cst
     rules, rst = parse_guard_rules(rules_text)
     if not rst["ok"]:
         return rst
@@ -115,6 +144,10 @@ def walk_seed_guard(project, commits):
     host_edges_seed_commits(project, commits)
     return True
 
+def walk_seed_guard_people(people):
+    host_store_commit([{"op": "set", "kind": GUARD_CONFIG_KIND, "name": GUARD_CONFIG_NAME, "after": {"people": people}}], "walk", "seed commit guard owner", False)
+    return True
+
 def _assert(cond, msg):
     if not cond:
         fail(msg)
@@ -123,13 +156,32 @@ def test_guards():
     _assert(valid_git_rev("HEAD") and valid_git_rev("abcdef1..HEAD"), "valid git revisions accepted")
     _assert(not valid_git_rev("--upload-pack=evil") and not valid_git_rev("main..dev") and not valid_git_rev("abcdef1...1234567") and not valid_git_rev(None), "unsafe git flags/names refused")
     _assert(not check_commits("--git-dir=/evil", "HEAD")["ok"] and not check_commits("../escape", "HEAD")["ok"], "unsafe project names refused")
-    host_edges_seed_commits("nexus", [
-        {"sha": "1111111", "author_mail": "emma@mas-bandwidth.com", "committer_mail": "emma@mas-bandwidth.com", "body": "Co-Authored-By: Claude"},
-        {"sha": "2222222", "author_mail": "glenn@mas-bandwidth.com", "committer_mail": "glenn@mas-bandwidth.com", "body": "clean fix"},
-        {"sha": "3333333", "author_mail": " <Glenn@MAS-Bandwidth.com> ", "committer_mail": "glenn@mas-bandwidth.com", "body": "oops\r\nCo-Authored-By:\tAI"},
-    ])
+    commits = [
+        {"sha": "1111111", "author_mail": "ai@example.com", "committer_mail": "ai@example.com", "body": "Co-Authored-By: Claude"},
+        {"sha": "2222222", "author_mail": "person@example.com", "committer_mail": "person@example.com", "body": "clean fix"},
+        {"sha": "3333333", "author_mail": " <Person@Example.com> ", "committer_mail": "person@example.com", "body": "oops\r\nCo-Authored-By:\tAI"},
+    ]
+
+    # No owner configured: the guard refuses by name, never passes, and no built-in address stands in.
+    host_store_reset()
+    host_edges_seed_commits("nexus", commits)
+    none = check_commits("nexus", "HEAD")
+    _assert(not none["ok"] and none["code"] == "no_guarded_person", "no configured owner: commit guard refuses")
+    walk_seed_guard_people([])
+    empty = check_commits("nexus", "HEAD")
+    _assert(not empty["ok"] and empty["code"] == "no_guarded_person", "an owner record naming nobody: commit guard refuses")
+    walk_seed_guard_people(["two words"])
+    bad = check_commits("nexus", "HEAD")
+    _assert(not bad["ok"] and bad["code"] == "bad_rules", "an owner record with a malformed address: commit guard refuses")
+
+    # The configured owner is the guarded person; another configured address guards only that address.
+    walk_seed_guard_people(["person@example.com"])
     chk = check_commits("nexus", "HEAD")
     _assert(chk["ok"] and not chk["passed"] and chk["refused"] == ["3333333"], "guarded person AI marker (including angle brackets & CRLF/tab) flagged; non-guarded AI allowed")
+    walk_seed_guard_people(["other@example.com"])
+    other = check_commits("nexus", "HEAD")
+    _assert(other["ok"] and other["passed"] and other["checked"] == 3, "only the configured owner is guarded")
+    host_store_reset()
 
     dig_ok = verify_approved_targets({"b1": "abc"}, {"b1": "abc", "m5": "def"})
     dig_bad = verify_approved_targets({"b1": "old"}, {"b1": "new"})

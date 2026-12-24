@@ -100,7 +100,7 @@ public:
     // app/tests/engine_bus_delivery_test.cpp registers one. Admin plays no part in the person's /restart.
     bool add_ai(const std::string& name) {
         vault::PqIdentity id;
-        if (!eng_->vault().create_seat_identity(name, name, vault::Owner::glenn, id, true, false).ok()) return false;
+        if (!eng_->vault().create_seat_identity(name, name, vault::Owner{"made-up-owner"}, id, true, false).ok()) return false;
         return eng_->bus().add_ai(name).ok;
     }
     // A session of `ai`, its bus and driver session one id (the engine's mapping).

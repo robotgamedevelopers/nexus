@@ -893,7 +893,7 @@ void test_antigravity_settings_and_worker_eager_fix() {
 
     AntigravityRoomConfig room;
     room.home_dir = home.string();
-    room.project_dir = "/Users/glenn/NexusWorkspaces/emma";
+    room.project_dir = "/Users/person/NexusWorkspaces/emma";
     room.instructions = "Standing rule: choose kindness.";
     room.dial_fd = 7;
     room.include_project_tools = true;
@@ -3039,7 +3039,7 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     // Live user steer (person == true) MUST preempt immediately with fast yield notice, ZERO session/cancel, preserving child!
     written.clear();
     std::string yield_notice;
-    CHECK(mgr->steer_open_turn("agy-1", "glenn live steer!", /*person=*/true, &yield_notice).is_ok());
+    CHECK(mgr->steer_open_turn("agy-1", "person live steer!", /*person=*/true, &yield_notice).is_ok());
     CHECK(!yield_notice.empty());
     CHECK(yield_notice.find("PREEMPTED") != std::string::npos);
     CHECK(yield_notice.find("peer") != std::string::npos);
@@ -3090,7 +3090,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     cfg.session_id = "agy-u1";
     cfg.ai_name = "emma";
     cfg.harness = Harness::Antigravity;
-    cfg.account = "glenn-google";
+    cfg.account = "person-google";
     cfg.binary = "/bin/agy";
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
@@ -3189,7 +3189,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     cfg.session_id = "agy-silent";
     cfg.ai_name = "emma";
     cfg.harness = Harness::Antigravity;
-    cfg.account = "glenn-google";
+    cfg.account = "person-google";
     cfg.account_has_fallback = true;
     cfg.binary = "/bin/agy";
     cfg.account_home = tmp.path.string();
@@ -3329,7 +3329,7 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     agy_mid_generation = false;
     CHECK(mgr->poll_session("agy-fifo", 0, 1300).is_ok());
 
-    // 2. Glenn presses Enter on S1 ("Please give Stella your hydrogen WIP") then S2 ("So she can update the RESULTS.md")
+    // 2. the person presses Enter on S1 ("Please give Stella your hydrogen WIP") then S2 ("So she can update the RESULTS.md")
     //    and S3 ("And ping Rowan") back-to-back while subagent is still running!
     CHECK(mgr->steer_open_turn("agy-fifo", "Please give Stella your hydrogen WIP", true, nullptr, 1310).is_ok());
     CHECK(mgr->steer_open_turn("agy-fifo", "So she can update the RESULTS.md", true, nullptr, 1320).is_ok());

@@ -163,6 +163,9 @@ struct HandoverOptions {
     // Cutover C1: the cutover always refuses pre-cutover if v2_boot_executable or the installed
     // <v2_root_dir>/core/current -> cores/<id>/core binary is missing. The time is v1.clock's (the wall clock unless a
     // test passes its own).
+    // The install's owner from config, recorded as the owner of every seat the handover creates in the A3 vault.
+    // Empty records no owner: such a seat never holds the mas-bandwidth domain. Never a built-in name.
+    std::string owner;
 #if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
     // Test builds only (handover_test_seam.h): the shipped HandoverOptions has no such member.
     HandoverTestFaults test_faults;
