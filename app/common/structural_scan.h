@@ -244,7 +244,15 @@ inline Found match_structural(Ahead& t, bool boundary, std::size_t scheme, const
     for (const std::string_view scheme_name : kAuthSchemes) {
         if (!t.starts(0, scheme_name, true)) continue;
         std::size_t from = scheme_name.size();
-        while (t.at(from, Rest::auth) == ' ') ++from;
+        for (bool again = true; again;) {  // "Bearer Bearer <token>": the second is no token
+            while (t.at(from, Rest::auth) == ' ') ++from;
+            again = false;
+            for (const std::string_view twice : kAuthSchemes) {
+                if (!t.starts(from, twice, true, Rest::auth)) continue;
+                from += twice.size();
+                again = true;
+            }
+        }
         const std::size_t end = t.end_of(from, Rest::token);
         if (end - from >= 6) return {end, from, "[REDACTED:AUTH_TOKEN]", Rest::token, false};
     }
