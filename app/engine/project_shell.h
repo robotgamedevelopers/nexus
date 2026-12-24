@@ -102,7 +102,7 @@ private:
 
     static core::platform::Status start(Shared& shared, Run& run, WalledRunRequest& request, WalledSeatConfig& seat,
                                         const std::atomic<bool>& cancel);
-    static void finish(Shared& shared, Run& run, WalledRunResult& result);
+    static void finish(Run& run, WalledRunResult& result, const std::atomic<bool>& cancel);
 
     WalledProcessRunner& runner_;
     AsyncJobCoordinator& jobs_;

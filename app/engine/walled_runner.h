@@ -317,8 +317,9 @@ struct WalledRunRequest {
     std::vector<std::string> server_read_dirs;  // server-chosen, read only, beside the seat's roots
     std::string stand_in_dir;                   // the ssh stand-ins, first on PATH
     std::vector<std::string> own_harness_reads;  // server-chosen folders of the AI's own harness home, read only
-    // own_command only: the result, on the worker, once every process of the run has ended.
-    std::function<void(struct WalledRunResult& result)> at_end;
+    // own_command only: the result, on the worker, once every process of the run has ended, or none was started after an
+    // at_start that was ok. `cancel` may be set while it works: a stop, or the engine's close, then waits for it.
+    std::function<void(struct WalledRunResult& result, const std::atomic<bool>& cancel)> at_end;
     // How much longer the coordinator waits than the run may take, so that the run's own end answers, with all it had
     // printed (v1's margin over a helper's own deadline).
     std::uint64_t reply_margin_ms = 0;

@@ -196,7 +196,7 @@ void test_protected_paths() {
     cancel = false;
     CHECK(engine::ProtectedProject::hold(held, cancel) != nullptr);
     put(none / ".git" / "config", "the person's");
-    CHECK(engine::ProtectedProject::hold(held, cancel)->leave().empty());
+    CHECK(engine::ProtectedProject::hold(held, cancel)->leave(&cancel).empty());
     CHECK(fs::file_size(none / ".git" / "config") == 12u);
     // Stopped commands together take one short putting back, whatever goes on filling the folder.
     {
@@ -213,11 +213,39 @@ void test_protected_paths() {
             }
         });
         const auto t0 = std::chrono::steady_clock::now();
-        for (auto& h : holds) (void)h->leave(true);
-        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(8));
+        // They had ended by themselves; the stop comes while the first of them puts back.
+        std::atomic<bool> stopped{false};
+        std::vector<std::thread> leaving;
+        for (auto& h : holds) leaving.emplace_back([&h, &stopped]() { (void)h->leave(&stopped); });
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        stopped = true;
+        for (std::thread& t : leaving) t.join();
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(9));
         CHECK(fs::file_size(busy / ".git" / "config") == 7u);
         over = true;
         filler.join();
+    }
+    // A folder too deep to name by one path is not held, and is left as it is.
+    {
+        const fs::path far = base / "far";
+        fs::create_directories(far / ".claude");
+        const std::string step(100, 's');
+        int in = ::open((far / ".claude").c_str(), O_RDONLY | O_DIRECTORY);
+        for (int i = 0; i < 70; ++i) {
+            CHECK(::mkdirat(in, step.c_str(), 0700) == 0);
+            const int next = ::openat(in, step.c_str(), O_RDONLY | O_DIRECTORY);
+            ::close(in);
+            in = next;
+        }
+        ::close(::openat(in, "bottom", O_WRONLY | O_CREAT, 0600));
+        CHECK(engine::ProtectedPaths(far.string()).restore_changed().empty());
+        CHECK(::faccessat(in, "bottom", F_OK, 0) == 0);
+        ::close(in);
+        const engine::ProtectedPaths nothing((base / "none").string());
+        put(base / "none" / ".claude" / "x", "");
+        fs::remove_all(base / "none" / ".claude");
+        fs::rename(far / ".claude", base / "none" / ".claude");
+        CHECK(nothing.restore_changed() == ".claude");  // what no fs call by path could remove
     }
     // Links cost what they say.
     {

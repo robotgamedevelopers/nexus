@@ -1904,6 +1904,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             state->injected_secrets.clear();
             if (state->fd_owner) state->fd_owner->close_all();
             if (state->scratch_owner) state->scratch_owner->remove();
+            if (started.ok() && state->request.at_end) state->request.at_end(res, cancel_requested);
             std::lock_guard<std::mutex> lk(state->out_mu);
             state->worker_result = std::move(res);
             return "work";
@@ -2080,7 +2081,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             res.ok = (res.launched && !res.signaled && res.exit_code == 0);
         }
         res.wall_line = state->prepared.wall_line;
-        if (state->request.at_end) state->request.at_end(res);
+        if (state->request.at_end) state->request.at_end(res, cancel_requested);
 
         {
             std::lock_guard<std::mutex> lk(state->out_mu);

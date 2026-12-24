@@ -135,7 +135,7 @@ Fd open_beneath(int parent, const std::string& name, const std::string& rel) {
     return at;
 }
 
-// The entry `name` in `parent` itself; a folder's own only.
+// The entry `name` in `parent`, which is no folder.
 ProtectedPaths::Entry entry_of(int parent, const std::string& name, const struct stat& st, std::size_t& room) {
     ProtectedPaths::Entry e;
     e.mode = static_cast<std::uint32_t>(st.st_mode & 07777);
@@ -144,10 +144,6 @@ ProtectedPaths::Entry entry_of(int parent, const std::string& name, const struct
         e.data = link_target(parent, name);
         if (e.data.size() > room) return unkept('l', st);
         room -= e.data.size();
-        return e;
-    }
-    if (S_ISDIR(st.st_mode)) {
-        e.kind = 'd';
         return e;
     }
     if (!S_ISREG(st.st_mode)) return unkept('o', st);
@@ -174,7 +170,11 @@ void read_tree(int parent, const std::string& name, std::size_t& room, const Pro
                ProtectedPaths::Tree& out) {
     struct stat st{};
     if (::fstatat(parent, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return;
-    out[""] = entry_of(parent, name, st, room);
+    // A folder is not held until its names have been read and fit.
+    const auto entry = [&room](int dir, const std::string& n, const struct stat& s) {
+        return S_ISDIR(s.st_mode) ? unkept('d', s) : entry_of(dir, n, s, room);
+    };
+    out[""] = entry(parent, name, st);
     std::vector<std::string> level;
     if (S_ISDIR(st.st_mode)) level.push_back("");
     for (int depth = 0; !level.empty(); ++depth) {
@@ -191,22 +191,15 @@ void read_tree(int parent, const std::string& name, std::size_t& room, const Pro
                     return fits = cost <= room && !stop();
                 });
             }
-            if (!fits) {
-                // Its times as they are now that it is known not to be held.
-                struct stat own{};
-                if (dir ? ::fstat(dir.fd, &own) == 0
-                        : ::fstatat(parent, (folder.empty() ? name : name + "/" + folder).c_str(), &own,
-                                    AT_SYMLINK_NOFOLLOW) == 0) {
-                    out[folder] = unkept('d', own);
-                }
-                continue;
-            }
+            if (!fits) continue;
             room -= cost;
+            out[folder].kept = true;
+            out[folder].data.clear();
             for (const std::string& n : names) {
                 struct stat child{};
                 if (::fstatat(dir.fd, n.c_str(), &child, AT_SYMLINK_NOFOLLOW) != 0) continue;
                 const std::string as = folder.empty() ? n : folder + "/" + n;
-                out[as] = entry_of(dir.fd, n, child, room);
+                out[as] = entry(dir.fd, n, child);
                 if (S_ISDIR(child.st_mode)) deeper.push_back(as);
             }
         }
@@ -426,9 +419,9 @@ constexpr std::chrono::seconds kAtMost{10};
 // The same for a command that was stopped: the person, a restart or the engine's close waits for it.
 constexpr std::chrono::seconds kStopped{2};
 
-ProtectedPaths::Stop after(std::chrono::seconds time, const std::atomic<bool>* cancel) {
-    return [end = std::chrono::steady_clock::now() + time, cancel]() {
-        return (cancel != nullptr && cancel->load()) || std::chrono::steady_clock::now() >= end;
+ProtectedPaths::Stop after(std::chrono::seconds time, const std::atomic<bool>& cancel) {
+    return [end = std::chrono::steady_clock::now() + time, &cancel]() {
+        return cancel.load() || std::chrono::steady_clock::now() >= end;
     };
 }
 
@@ -443,7 +436,7 @@ std::unique_ptr<ProtectedProject::Hold> ProtectedProject::hold(std::shared_ptr<P
 bool ProtectedProject::enter(const std::atomic<bool>& cancel) {
     std::lock_guard<std::mutex> lock(mu_);
     if (!before_.has_value()) {
-        const auto stop = after(kAtMost, &cancel);
+        const auto stop = after(kAtMost, cancel);
         before_.emplace(project_, stop);
         if (cancel.load()) {  // read in part: no command is held to it
             before_.reset();
@@ -454,13 +447,23 @@ bool ProtectedProject::enter(const std::atomic<bool>& cancel) {
     return true;
 }
 
-std::string ProtectedProject::leave(bool stopped) {
+std::string ProtectedProject::leave(const std::atomic<bool>* cancel) {
     std::lock_guard<std::mutex> lock(mu_);
-    if (stopped && inside_ > 1) {  // nobody is told what this finds; the last of them puts it right for all
+    const auto stopped = [cancel]() { return cancel == nullptr || cancel->load(); };
+    if (stopped() && inside_ > 1) {  // nobody is told what this finds; the last of them puts it right for all
         --inside_;
         return {};
     }
-    const auto stop = after(stopped ? kStopped : kAtMost, nullptr);
+    auto end = std::chrono::steady_clock::now() + kAtMost;
+    bool seen = false;
+    const ProtectedPaths::Stop stop = [&]() {
+        const auto now = std::chrono::steady_clock::now();
+        if (!seen && stopped()) {
+            seen = true;
+            end = std::min(end, now + kStopped);
+        }
+        return now >= end;
+    };
     const std::string changed = before_->restore_changed(stop);
     // Cut short, what was found is kept: the next command's end goes on with it.
     if (--inside_ == 0 && !stop()) before_.reset();

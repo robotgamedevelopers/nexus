@@ -203,7 +203,7 @@ void ProjectShell::call(const broker::CallerContext& caller, const std::string& 
     req.at_start = [shared = shared_, run](WalledRunRequest& r, WalledSeatConfig& seat, const std::atomic<bool>& cancel) {
         return start(*shared, *run, r, seat, cancel);
     };
-    req.at_end = [shared = shared_, run](WalledRunResult& r) { finish(*shared, *run, r); };
+    req.at_end = [run](WalledRunResult& r, const std::atomic<bool>& cancel) { finish(*run, r, cancel); };
 
     // The call stands in the list until its answer is given, or until the job is dropped without one (its connection
     // closed): both let go of this.
@@ -362,14 +362,13 @@ Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, 
     return {};
 }
 
-void ProjectShell::finish(Shared& shared, Run& run, WalledRunResult& result) {
-    (void)shared;
+void ProjectShell::finish(Run& run, WalledRunResult& result, const std::atomic<bool>& cancel) {
     auto done = [&run](bool ok, std::string text) {
         std::lock_guard<std::mutex> lock(run.mu);
         run.answer.emplace(ok, std::move(text));
     };
     if (run.guarded) {
-        const std::string changed = run.guarded->leave(result.cancelled);
+        const std::string changed = run.guarded->leave(&cancel);
         run.guarded.reset();
         if (!changed.empty()) {
             return done(false, "Refused: protected path " + changed + " cannot be modified inside the sandbox");
