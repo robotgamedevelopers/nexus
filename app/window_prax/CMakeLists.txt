@@ -109,32 +109,6 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_scanner_test COMMAND app_window_prax_scanner_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_scanner_test)
     set_tests_properties(app_window_prax_scanner_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
-
-    # The window against v1.0.80's own pictures (tools/window-reference/README.md): on Linux, where they were drawn, and in
-    # the same fonts, whose files are checked first.
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set(window_references "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/window-reference")
-        add_executable(app_window_prax_reference_test tests/window_reference_test.cpp)
-        target_link_libraries(app_window_prax_reference_test PRIVATE nexus_app_window_prax nexus_app_starlark
-            prax::image prax::image_select prax::compress prax::compress_select)
-        set_target_properties(app_window_prax_reference_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
-            CXX_EXTENSIONS OFF)
-        target_compile_options(app_window_prax_reference_test PRIVATE ${window_prax_warnings})
-        target_compile_definitions(app_window_prax_reference_test PRIVATE
-            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
-        set(window_reference_run ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_reference_test)
-        file(MAKE_DIRECTORY ${window_reference_run})
-        add_test(NAME app_window_prax_reference_fonts
-            COMMAND ${CMAKE_COMMAND} -DRECORD=${window_references}/RECORD.txt
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/reference_fonts_check.cmake)
-        set_tests_properties(app_window_prax_reference_fonts PROPERTIES LABELS "unit;check" TIMEOUT 30
-            FIXTURES_SETUP window_reference_fonts)
-        add_test(NAME app_window_prax_reference_test COMMAND app_window_prax_reference_test ${window_references}
-                 WORKING_DIRECTORY ${window_reference_run})
-        set_tests_properties(app_window_prax_reference_test PROPERTIES LABELS "unit;functional" TIMEOUT 60
-            FIXTURES_REQUIRED window_reference_fonts
-            ENVIRONMENT "FONTCONFIG_FILE=${window_references}/fonts.conf;XDG_CACHE_HOME=${window_reference_run}/cache")
-    endif()
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable

@@ -352,7 +352,7 @@ private:
         LabelSpec label = b.label;
         label.text = b.prefix + std::to_string(over);
         if (!label.role) label.role = PrKitTextRole_Meta;
-        (void)label.declare(f, node, given_key().empty() ? std::string() : given_key() + ":badge");
+        (void)label.declare(f, node, 0, given_key().empty() ? std::string() : given_key() + ":badge");
     }
 
     // The glow round a node, and `rim`, painted inside it over its fill. `level`, when not negative, is its place in the
