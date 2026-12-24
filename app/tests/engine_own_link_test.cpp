@@ -66,8 +66,9 @@ public:
 
     // What core does with it for a moment: a beat now and then, and what it says goes to `heard`.
     void turn() {
-        if (exited) throw std::runtime_error("the child ended: " + error());
-        if (ready && Clock::now() - beaten_ > std::chrono::milliseconds(20)) {
+        if (handed_over) return;
+        const bool over = exited;       // what it said before it ended is still read
+        if (!over && ready && Clock::now() - beaten_ > std::chrono::milliseconds(20)) {
             beaten_ = Clock::now();
             ci::Message beat{};
             beat.kind = ci::MessageKind::heartbeat;
@@ -78,7 +79,10 @@ public:
             ci::Message m{};
             bool got = false;
             if (const auto st = session_.poll_recv(core_, m, got); !st.ok()) throw std::runtime_error("the child is gone: " + error() + " " + st.what);
-            if (!got) break;
+            if (!got) {
+                if (over) throw std::runtime_error("the child ended: " + error());
+                break;
+            }
             if (m.kind == ci::MessageKind::ready) ready = true;
             if (m.kind == ci::MessageKind::handover) {
                 handed_over = true;
