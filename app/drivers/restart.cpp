@@ -108,6 +108,7 @@ void DriverSessionManager::end_driver_by_person(Runtime& rt, std::uint64_t now_m
     rt.started_key.clear();
     reset_dead_driver(rt);
     rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
     if (ended.empty()) return;
     std::string text = "nexus: notice ended-work-" + std::to_string(rt.snap.next_turn) +
                        ", what became of your previous driver's background work. nexus started none of it again "

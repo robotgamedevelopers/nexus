@@ -39,7 +39,7 @@
 #include "../common/v1_check.h"
 #include "app/bus/bus.h"
 #include "app/drivers/json.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/bus_wake_sink.h"
@@ -359,7 +359,7 @@ struct Rig {
         if (drv->session(bo_id) == nullptr) return false;
         // As UnifiedServerEngine::open_components: what was half given is settled, then a cut turn's mail waits again.
         (void)bus->simulate_restart_recovery();
-        (void)bus->give_cut_turn_again(bo, drv->cut_gives(bo_id));
+        (void)bus->give_cut_turn_again(drv->cut_gives(bo_id));
         (void)drv->cut_gives_requeued(bo_id);
         tick();
         if (drv->session(bo_id)->driver_down) (void)drv->admin_start(bo_id, true, clock.now_ms());

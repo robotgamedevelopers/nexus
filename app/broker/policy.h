@@ -23,6 +23,9 @@ inline constexpr const char* kPqSshHostKeys =
     "ssh-mldsa44-ed25519@openssh.com,ssh-mldsa44-ed25519-cert-v01@openssh.com,"
     "ssh-mldsa65-ed25519,ssh-mldsa65-ed25519@openssh.com,"
     "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
+// A broker nexus_ssh run's key file, before the walled runner fills it in (row 1.12 part 5, ssh_github.h). It holds
+// spaces so that shell_quote quotes it wherever a plan puts it in a script.
+inline constexpr const char* kBrokerKeyFileToken = "@NEXUS KEY FILE@";
 inline constexpr const char* kFallbackSshHostKeys = "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
 
 struct SshHostEntry {
@@ -31,6 +34,22 @@ struct SshHostEntry {
     std::string host_key_alias;
     std::string user_override;
     AccessDomain domain = AccessDomain::robotgamedevelopers;
+};
+
+// The entry `host` names (v1 fleet_endpoint, row 1.12): the key itself, else an entry's name, `<name>.<tailnet>.ts.net`
+// or its address, compared without case and a trailing dot dropped. Null: none. Defined in ssh_fleet.cpp.
+const SshHostEntry* find_ssh_host(const std::map<std::string, SshHostEntry>& hosts, std::string_view host);
+// One deploy login (nexus_ssh action login; v1.0.80 docs/policy.md "Deploy logins"): an entry of the server profile's
+// config.json ssh_logins, read by parse_ssh_logins (app/broker/ssh_login.h). The key and known_hosts are never an
+// entry's: both derive from the calling AI's name and the server login's home alone (ssh_login_files).
+struct SshLoginEntry {
+    std::string name;      // what the AI calls the login's host
+    std::string host;      // the machine's ssh name, connected to as it is
+    std::string host_key;  // the name its host key is pinned under in known_hosts
+    std::string user;      // the forced-command deploy login there
+    int port = 22;
+    bool enabled = false;
+    std::vector<std::string> ais;  // the AIs that may use it
 };
 
 struct BskyAccountEntry {
@@ -54,11 +73,27 @@ struct DiscordAccountEntry {
 };
 
 struct BrokerDirectory {
-    std::string owner = "glenn";
+    // The install's owner, from config (the engine's roster). No built-in name: empty until the engine sets it.
+    std::string owner;
+    // The owner who holds the mas-bandwidth domain (config key "mas_owner"). Empty: no owner does, so no
+    // ID_<AI>_MAS key is selected and every mas-bandwidth host and repository is refused.
+    std::string mas_owner;
     std::string known_hosts_path;
+    // The fleet's known_hosts as the ssh-names play keeps it for the server login (v1 policy/ai_login.py
+    // fleet_known_hosts: <home>/.ssh/nova-fleet.known_hosts). Copied to known_hosts_path, off the loop, before each
+    // nexus_ssh call plans (ssh_fleet.h read_fleet_for). Empty: no copy.
+    std::string fleet_known_hosts_source;
     std::string broker_agent_socket;
+    // Where v1's per-AI login keys are (v1 policy/ai_login.py pq_key_path: <home>/.ssh/nexus-ai-login, kept by the
+    // ai-logins play). Set: each broker nexus_ssh run is given the caller's <ai>-pq key as a key file only it
+    // reads (row 1.12 part 5). Empty: no key.
+    std::string ai_login_key_dir;
+    // A nexus_ssh run's job id (v1 new_job: 16 hex digits); unset: 8 random bytes. Tests give a fixed one.
+    std::function<std::string()> ssh_job_id;
     std::string github_config_dir;
     std::string github_secret_name = "GH_TOKEN";
+    // The gh nexus_github runs; empty: resolve_github_program's fixed list (ssh_github.h).
+    std::string github_program;
     std::vector<std::string> known_secret_names;
     std::set<std::string> github_write_ais;
     std::map<std::string, std::set<std::string>> github_write_repos;
@@ -79,6 +114,23 @@ struct BrokerDirectory {
     std::string config_sidecar;
     bool enable_host_nova_bridge = true;
     std::map<std::string, SshHostEntry> ssh_hosts;
+    // Each ssh_hosts entry's registry os, by its name (row 1.12: a non-admin AI has no login on a Darwin machine).
+    std::map<std::string, std::string> ssh_host_os;
+    // Why a non-admin AI has no shell login on a fleet machine (its name and registry os), or "": the server policy's
+    // ai_shell_login_refusal (scripts/policy/ssh_github.star; v1 policy/ai_login.py), its lists and its words. Unset:
+    // no machine is refused for its login.
+    std::function<std::string(const std::string& name, const std::string& os)> ssh_login_refusal;
+    // Deploy logins (nexus_ssh action login): the closed list from configuration, never from a call. A caller uses
+    // only the enabled entries that list it (own_ssh_logins).
+    std::vector<SshLoginEntry> ssh_logins;
+    // Set: read at each login call in place of ssh_logins (the engine: read_ssh_logins on the server's own file), so an
+    // edit holds from the next call.
+    std::function<std::vector<SshLoginEntry>()> ssh_logins_now;
+    // The server login's home, which holds each AI's deploy key (.ssh/nexus-git-mas/<ai>) and the pinned known_hosts.
+    // Empty: the home the kernel names for this process's uid, never HOME.
+    std::string ssh_login_home;
+    // Whether a host is this machine (a deploy login is always another machine's). Empty: ssh_login_reaches_here.
+    std::function<bool(const std::string&)> ssh_login_host_is_here;
     // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).
     std::set<std::string> supported_ssh_key_algorithms;
     std::map<std::string, BskyAccountEntry> bsky_accounts;
@@ -90,7 +142,11 @@ struct BrokerDirectory {
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why);
 std::string select_ssh_key_algorithms(std::string_view preferred, const std::set<std::string>& supported);
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why);
-bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out_keys, std::string& why);
+// True only for a caller whose owner is the configured mas_owner and whose workspace is the mas-bandwidth domain.
+// An empty mas_owner is never held.
+bool holds_mas_domain(const CallerContext& caller, std::string_view mas_owner);
+bool resolve_ssh_keys(const CallerContext& caller, std::string_view mas_owner, std::vector<std::string>& out_keys,
+                      std::string& why);
 
 // SEC-02 hard GitHub safety floor: never bypassed by Starlark policy.
 std::string github_security_floor(const std::vector<std::string>& args, std::string& out_repo, bool& out_writes);
@@ -172,6 +228,8 @@ public:
 
     const BrokerDirectory& directory() const { return dir_; }
     void set_hook(const PolicyEvaluator* starlark_hook) { hook_ = starlark_hook; }
+    // The fleet as the registry last gave it (row 1.12: read off the loop before each nexus_ssh call plans).
+    void set_ssh_hosts(std::map<std::string, SshHostEntry> hosts) { dir_.ssh_hosts = std::move(hosts); }
 
     PolicyDecision evaluate(const PolicyQuery& query) const override;
 
@@ -181,6 +239,15 @@ private:
 };
 
 void strip_control_and_bidi(std::string& text);
+
+// `text` with every occurrence of each value `values[i].first` covered, overlapping occurrences included (of one
+// value, as "aa" twice in "aaa", or of several): each run of overlapping occurrences is merged and replaced by one
+// mark, so no byte of any occurrence survives. The mark is `values[i].second` of the occurrence the run starts with
+// (the longest when several start there) when no other value's occurrence reaches past it, else `spanning_mark`.
+// Built in one pass over the text. Empty values match nothing.
+std::string replace_values_one_pass(std::string_view text,
+                                    const std::vector<std::pair<std::string_view, std::string_view>>& values,
+                                    std::string_view spanning_mark);
 
 class DefaultSecretRedactor final : public SecretRedactor {
 public:

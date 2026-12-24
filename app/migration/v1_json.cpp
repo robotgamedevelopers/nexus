@@ -705,8 +705,41 @@ Status parse_v1_ais_json(std::string_view text, V1Registry& reg) {
     return Status::Ok();
 }
 
+std::string canonical_vault_secret_name(std::string_view account, std::string_view what) {
+    std::string out = "ACCT_";
+    auto append_norm = [&](std::string_view sv) {
+        for (unsigned char c : sv) {
+            if (c >= 'a' && c <= 'z') out.push_back(static_cast<char>(c - 'a' + 'A'));
+            else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out.push_back(static_cast<char>(c));
+            else out.push_back('_');
+        }
+    };
+    append_norm(account);
+    out.push_back('_');
+    append_norm(what);
+    if (out.size() > 120) out.resize(120);
+    return out;
+}
+
+Status check_vault_secret_names_distinct(const std::vector<V1SecretFile>& secrets) {
+    std::map<std::string, std::string> first;
+    for (const V1SecretFile& sec : secrets) {
+        const std::string key = canonical_vault_secret_name(sec.account, sec.what);
+        const std::string here = "accounts/" + sec.account + "/" + sec.what;
+        const auto [it, fresh] = first.emplace(key, here);
+        if (!fresh) {
+            return Status::Refused(
+                "v1 secrets " + it->second + " and " + here + " both map to vault key " + key +
+                    ", and one would be overwritten",
+                "rename one account or secret file in v1 so their folded vault names are distinct");
+        }
+    }
+    return Status::Ok();
+}
+
 Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
     std::map<std::string, const V1Account*> acc_map;
+    std::map<std::string, std::string> acc_folded_to_name;
     for (const V1Account& a : reg.accounts) {
         if (!is_v1_name(a.name)) {
             return Status::Refused("accounts.json: invalid account name \"" + a.name + "\"");
@@ -719,6 +752,12 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
         }
         if (!acc_map.emplace(a.name, &a).second) {
             return Status::Refused("accounts.json: duplicate account \"" + a.name + "\"");
+        }
+        const std::string folded_name = canonical_vault_secret_name(a.name, "verified-claude.json");
+        if (const auto [it, inserted] = acc_folded_to_name.emplace(folded_name, a.name); !inserted) {
+            return Status::Refused("accounts.json: account \"" + a.name +
+                                   "\" collides with \"" + it->second +
+                                   "\" when case, '.', '-' and '_' are folded");
         }
     }
 
@@ -983,6 +1022,31 @@ Status parse_v1_sprint_bundle_json(std::string_view text, V1SprintState& out) {
     if (!(st = read_generic("judges", out.judges)).ok()) return st;
 
     return Status::Ok();
+}
+
+std::string designated_login_seed_recipient(
+    std::string_view account,
+    const std::vector<std::string>& ai_names,
+    const std::vector<std::string>& primary_accounts) {
+    if (account.empty()) return {};
+    auto lower_ascii = [](std::string_view s) {
+        std::string out(s);
+        for (char& c : out) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return out;
+    };
+    const std::string acc_low = lower_ascii(account);
+    std::string winner;
+    const std::size_t n = std::min(ai_names.size(), primary_accounts.size());
+    for (std::size_t j = 0; j < n; ++j) {
+        if (primary_accounts[j] != account || ai_names[j].empty()) continue;
+        if (winner.empty()) winner = ai_names[j];
+        if (lower_ascii(ai_names[j]) == acc_low) {
+            return ai_names[j];
+        }
+    }
+    return winner;
 }
 
 } // namespace nexus::app::migration

@@ -67,6 +67,10 @@ public:
     virtual Status list(const std::string& dir, std::vector<std::string>& names) = 0;
     virtual Status read_whole(const std::string& path, Bytes& out) = 0;
     virtual Status write_new(const std::string& path, ByteSpan data) = 0;
+    // Asked before a commit writes its first byte: Refused when the descriptors the rest of the commit needs cannot be
+    // had, so that running out is a refusal with nothing written and never a store that failed. PosixFs keeps spare
+    // ones open for this; other filesystems have nothing to keep.
+    virtual Status ready_to_commit() { return Status::ok(); }
     // Flush a newly written staging file and the append file before publication.
     // Both must be durable on success. The staging name must remain unpublished.
     virtual Status sync_with_new_file(AppendFile& append, const std::string& path, ByteSpan data) {
@@ -93,6 +97,15 @@ public:
 };
 
 std::unique_ptr<Fs> make_os_fs(PosixFsOptions options = {});
+
+#if !defined(_WIN32)
+// The store's lock (PosixFs::lock) taken on a directory the caller already holds open (`dir_fd`, duplicated: the
+// caller keeps its own), never by opening `dir` again: a link or a rename put in place of `dir` after the caller
+// opened and checked it cannot move the lock, or the gate file it makes, elsewhere. `dir` only names it in messages.
+// The importer's pinned file system locks through the descriptor it walked to (app/migration/importer.cpp, row 5.3).
+Status lock_dir_at(int dir_fd, const std::string& dir, LockMode mode, std::unique_ptr<FileLock>& out,
+                   PosixFsOptions options = {});
+#endif
 
 // Deterministic splitmix64 PRNG for unit tests and trace walks (zero OS/clock dependence).
 class Rng {

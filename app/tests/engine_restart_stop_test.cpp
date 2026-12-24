@@ -115,7 +115,7 @@ struct Box {
     bool open_engine() { return eng && !dir.empty() && eng->open().ok(); }
     bool add_ai(const std::string& name) {
         vault::PqIdentity id;
-        if (!eng->vault().create_seat_identity(name, name, vault::Owner::glenn, id, true, false).ok()) return false;
+        if (!eng->vault().create_seat_identity(name, name, vault::Owner{"made-up-owner"}, id, true, false).ok()) return false;
         return eng->bus().add_ai(name).ok;
     }
     std::string open_session(const std::string& ai, const std::string& slug, const std::string& project) {

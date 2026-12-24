@@ -90,10 +90,10 @@ std::string boot_build_state(const std::string& root, const std::string& id) { i
 
 int cli_err(std::FILE* err, const char* what, const Status& s) { std::fprintf(err, "%s (%s)\n", what, s.what.c_str()); return 1; }
 
+// One update: record::update itself waits for a held record.lock until its own 500 ms steady-clock deadline, so that
+// is the verb's whole wait. (The retries this once had predate that wait; on top of it they made 50 x 500 ms.)
 Status update_record_locked(const std::string& root, const std::function<Status(record::CoreRecord&)>& fn) { platform::EmergencyFdReserve reserve; (void)reserve.reserve(8);
-    record::WriteOptions wopts; wopts.fd_reserve = &reserve; Status s; for (int tries = 0; tries < 50; ++tries) { s = record::update(root, fn, wopts);
-        if (s.code != Code::busy) return s;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2)); } return s; }
+    record::WriteOptions wopts; wopts.fd_reserve = &reserve; return record::update(root, fn, wopts); }
 
 
 Status ensure_parent_dirs(const std::string& path) { for (std::size_t i = 1; i < path.size(); ++i) { if (path[i] != '/' && path[i] != '\\') continue;
@@ -387,7 +387,8 @@ Status sign_with_seeds(const std::string& root, const std::string& spec, AppPack
     // Never trust-on-first-use: root/trusted_keys must be explicitly pinned via `core trust-key` or `core install --trusted-keys`.
     const std::string hash = hash_package(pkg);
     const auto sh = crypto::sha256(pkg.server_bytes);
-    const auto payload = crypto::build_app_signing_payload(hash, pkg.schema.major, pkg.schema.minor, pkg.min_readable_state_epoch, pkg.current_state_epoch, sh, sh);
+    const auto wh = crypto::sha256(pkg.window_bytes);
+    const auto payload = crypto::build_app_signing_payload(hash, pkg.schema.major, pkg.schema.minor, pkg.min_readable_state_epoch, pkg.current_state_epoch, sh, wh);
     return crypto::sign_app_signature(key_id, payload, ed_sk, pq_sk, pkg.signature);
 }
 
@@ -618,15 +619,19 @@ Status check_trusted_keys_file(const std::string& root, const std::string& key_f
     return Status{};
 }
 
+// Waits for a held trusted_keys.lock until a 100 ms steady-clock deadline, busy past it. Measured on the clock, not
+// counted in sleeps: a 2 ms sleep lasts a whole timer tick on Windows (about 12 to 16 ms), so 50 counted sleeps
+// waited about 0.8 s there.
+constexpr int kTrustKeyLockWaitMs = 100;
+
 Status acquire_trust_key_lock(const std::string& root, platform::Lock& out_lock) {
     const std::string lock_path = root + "/trusted_keys.lock";
-    Status s;
-    for (int tries = 0; tries < 50; ++tries) {
-        s = platform::Lock::try_acquire(lock_path, out_lock);
-        if (s.code != Code::busy) return s;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTrustKeyLockWaitMs);
+    for (;;) {
+        Status s = platform::Lock::try_acquire(lock_path, out_lock);
+        if (s.code != Code::busy || std::chrono::steady_clock::now() >= deadline) return s;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    return s;
 }
 
 Status install_trusted_keys_file(const std::string& root, const std::string& key_file, bool allow_replace,
@@ -696,7 +701,20 @@ std::string boot_binary_path(const std::string& root) {
 #endif
 }
 
-Status prepare_and_verify_app_pkg(const std::string& app_lib, const std::string& app_sig, const std::string& sign_seeds,
+// The unified application's package: the library at `app_lib` for both roles and, when `window_module` names one, the
+// window role's own module (row 4.3) as its window payload, signed and placed with it (store.cpp place_application).
+Status read_window_module(const std::string& window_module, AppPackage& pkg) {
+    if (window_module.empty()) { pkg.window_bytes = pkg.server_bytes; return Status{}; }
+    if (Status s = platform::read_file(window_module, std::size_t(256) << 20, pkg.window_bytes); !s.ok()) {
+        return {s.code, s.os_error, "read window module: " + s.what};
+    }
+    if (pkg.window_bytes.empty() || pkg.window_bytes == pkg.server_bytes) {
+        return {Code::invalid, 0, "place package: the window module is empty or is the application library itself"};
+    }
+    return Status{};
+}
+
+Status prepare_and_verify_app_pkg(const std::string& app_lib, const std::string& window_module, const std::string& app_sig, const std::string& sign_seeds,
                                   SchemaVersion schema, std::uint64_t min_epoch, std::uint64_t cur_epoch,
                                   const std::vector<crypto::TrustedKey>& trusted_keys,
                                   AppPackage& out_pkg, std::string& out_hash) {
@@ -715,7 +733,7 @@ Status prepare_and_verify_app_pkg(const std::string& app_lib, const std::string&
     if (out_pkg.server_bytes.empty()) {
         return {Code::invalid, 0, "place package: empty app binary"};
     }
-    out_pkg.window_bytes = out_pkg.server_bytes;
+    if (Status s = read_window_module(window_module, out_pkg); !s.ok()) return s;
     if (!sign_seeds.empty()) {
         if (Status s = sign_with_seeds(std::string(), sign_seeds, out_pkg); !s.ok()) {
             return {s.code, s.os_error, "sign app: " + s.what};
@@ -723,12 +741,13 @@ Status prepare_and_verify_app_pkg(const std::string& app_lib, const std::string&
     }
     out_hash = hash_package(out_pkg);
     const auto sh = crypto::sha256(out_pkg.server_bytes);
+    const auto wh = crypto::sha256(out_pkg.window_bytes);
     const auto payload = crypto::build_app_signing_payload(
-        out_hash, schema.major, schema.minor, min_epoch, cur_epoch, sh, sh);
+        out_hash, schema.major, schema.minor, min_epoch, cur_epoch, sh, wh);
     return crypto::verify_app_signature(trusted_keys, payload, out_pkg.signature);
 }
 
-int place_app_impl(const std::string& root, const std::string& app_lib, const std::string& app_sig, const std::string& sign_seeds,
+int place_app_impl(const std::string& root, const std::string& app_lib, const std::string& window_module, const std::string& app_sig, const std::string& sign_seeds,
                    SchemaVersion schema, std::uint64_t min_epoch, std::uint64_t cur_epoch, bool activate, std::string& out_id, std::FILE* err) {
     // Verify pinned trust root and package signature completely in memory BEFORE touching root, locks, or record slots.
     if (Status s = require_trusted_keys_pinned(root, "refusing unsigned/unpinned builds"); !s.ok()) {
@@ -740,7 +759,7 @@ int place_app_impl(const std::string& root, const std::string& app_lib, const st
     }
     AppPackage pkg;
     std::string pre_hash;
-    if (Status s = prepare_and_verify_app_pkg(app_lib, app_sig, sign_seeds, schema, min_epoch, cur_epoch, keys, pkg, pre_hash); !s.ok()) {
+    if (Status s = prepare_and_verify_app_pkg(app_lib, window_module, app_sig, sign_seeds, schema, min_epoch, cur_epoch, keys, pkg, pre_hash); !s.ok()) {
         return cli_err(err, "nexus core place-app", s);
     }
     if (Status s = platform::durable_make_directory(root); !s.ok()) return cli_err(err, "nexus core place-app: mkdir", s);
@@ -817,17 +836,18 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
         if (Status s = held::install(args[1], args[2], id, &table); !s.ok()) return cli_err(err, "nexus core install", s);
         std::fprintf(out, "installed %s as current; it starts at the launcher's next start\n", id.c_str()); return 0;
     }
-    std::string home = resolve_home_dir(), root, exe, app_lib, app_sig, app_sig_file, sign_seeds, trusted_keys_path, svc_kind, svc_path;
+    std::string home = resolve_home_dir(), root, exe, app_lib, window_module, app_sig, app_sig_file, sign_seeds, trusted_keys_path, svc_kind, svc_path;
     bool force_boot = false, write_svc = false, replace_keys = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
         if (a == "--root" && next(root)) {} else if (a == "--executable" && next(exe)) {} else if (a == "--app" && next(app_lib)) {}
+        else if (a == "--window-module" && next(window_module)) {}
         else if (a == "--signature" && next(app_sig)) {} else if (a == "--signature-file" && next(app_sig_file)) {}
         else if (a == "--sign-seeds" && next(sign_seeds)) {} else if (a == "--trusted-keys" && next(trusted_keys_path)) {}
         else if (a == "--replace") replace_keys = true;
         else if (a == "--install-boot") force_boot = true; else if (a == "--write-service") write_svc = true;
         else if (a == "--service" && i + 2 < args.size()) { svc_kind = args[++i]; svc_path = args[++i]; }
-        else { std::fprintf(err, "usage: core install [--root DIR] [--executable EXE] [--install-boot] [--trusted-keys FILE [--replace]] [--app LIB] [--signature SIG|--signature-file FILE|--sign-seeds ID:ED:PQ] [--service launchd|systemd PATH|--write-service]\n"); return 2; }
+        else { std::fprintf(err, "usage: core install [--root DIR] [--executable EXE] [--install-boot] [--trusted-keys FILE [--replace]] [--app LIB [--window-module FILE]] [--signature SIG|--signature-file FILE|--sign-seeds ID:ED:PQ] [--service launchd|systemd PATH|--write-service]\n"); return 2; }
     }
     if (!svc_kind.empty() && svc_kind != "launchd" && svc_kind != "systemd") {
         std::fprintf(err, "nexus core service-config: kind must be launchd or systemd\n");
@@ -837,6 +857,7 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
         std::fprintf(err, "nexus core service-config: HOME required for --write\n");
         return 1;
     }
+    if (!window_module.empty() && app_lib.empty()) { std::fprintf(err, "nexus core install: --window-module goes with --app\n"); return 2; }
     root = resolve_core_root(root, home);
     if (root.empty()) { std::fprintf(err, "nexus core install: cannot resolve root (set NEXUS_CORE_HOME or --root)\n"); return 1; }
     if (exe.empty()) { if (Status s = platform::self_path(exe); !s.ok()) return cli_err(err, "nexus core install: self_path", s); }
@@ -872,7 +893,7 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
     if (!app_lib.empty()) {
         AppPackage pre_pkg;
         std::string pre_hash;
-        if (Status s = prepare_and_verify_app_pkg(app_lib, app_sig, sign_seeds, {1, 0}, 0, 1, effective_keys, pre_pkg, pre_hash); !s.ok()) {
+        if (Status s = prepare_and_verify_app_pkg(app_lib, window_module, app_sig, sign_seeds, {1, 0}, 0, 1, effective_keys, pre_pkg, pre_hash); !s.ok()) {
             return cli_err(err, "nexus core install", s);
         }
     }
@@ -888,24 +909,25 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
         if (s.code == Code::exists && (!app_lib.empty() || write_svc || !svc_path.empty())) core_id = read_link_id(root, "current");
         else return cli_err(err, "nexus core install", s);
     }
-    if (!app_lib.empty()) { if (int rc = place_app_impl(root, app_lib, app_sig, sign_seeds, {1, 0}, 0, 1, false, app_id, err); rc != 0) return rc; }
+    if (!app_lib.empty()) { if (int rc = place_app_impl(root, app_lib, window_module, app_sig, sign_seeds, {1, 0}, 0, 1, false, app_id, err); rc != 0) return rc; }
     if (write_svc || !svc_path.empty()) { if (int rc = service_config_impl(root, home, svc_kind, svc_path, write_svc, out, err, true); rc != 0) return rc; }
     std::fprintf(out, "installed %s as current; it starts at the launcher's next start\n", core_id.c_str());
     return 0;
 }
 
 int cmd_place_app(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
-    std::string home = resolve_home_dir(), root, app_lib, app_sig, app_sig_file, sign_seeds;
+    std::string home = resolve_home_dir(), root, app_lib, window_module, app_sig, app_sig_file, sign_seeds;
     SchemaVersion schema{1, 0}; std::uint64_t min_ep = 0, cur_ep = 1; bool activate = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
         if (a == "--root" && next(root)) {} else if (a == "--app" && next(app_lib)) {}
+        else if (a == "--window-module" && next(window_module)) {}
         else if (a == "--signature" && next(app_sig)) {} else if (a == "--signature-file" && next(app_sig_file)) {}
         else if (a == "--sign-seeds" && next(sign_seeds)) {}
         else if (a == "--activate") activate = true;
         else if (a == "--state-epoch" && i + 2 < args.size()) {
             if (!parse_u64_cli(args[++i], min_ep) || !parse_u64_cli(args[++i], cur_ep)) { std::fprintf(err, "nexus core place-app: bad --state-epoch\n"); return 2; }
-        } else { std::fprintf(err, "usage: core place-app [--root DIR] --app LIB [--signature SIG|--signature-file FILE|--sign-seeds ID:ED:PQ] [--state-epoch MIN CUR] [--activate]\n"); return 2; }
+        } else { std::fprintf(err, "usage: core place-app [--root DIR] --app LIB [--window-module FILE] [--signature SIG|--signature-file FILE|--sign-seeds ID:ED:PQ] [--state-epoch MIN CUR] [--activate]\n"); return 2; }
     }
     if (!app_sig_file.empty()) {
         std::string sig_text;
@@ -917,7 +939,7 @@ int cmd_place_app(const std::vector<std::string>& args, std::FILE* out, std::FIL
     RecordHeldTable table(root);
     if (Status s = held::check_live_install_origin(root, &table); !s.ok()) { std::fprintf(err, "nexus core place-app: %s\n", s.what.c_str()); return 1; }
     std::string app_id;
-    if (int rc = place_app_impl(root, app_lib, app_sig, sign_seeds, schema, min_ep, cur_ep, activate, app_id, err); rc != 0) return rc;
+    if (int rc = place_app_impl(root, app_lib, window_module, app_sig, sign_seeds, schema, min_ep, cur_ep, activate, app_id, err); rc != 0) return rc;
     std::fprintf(out, "%s\n", app_id.c_str());
     return 0;
 }
@@ -1006,20 +1028,21 @@ int cmd_keygen(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
 }
 
 int cmd_sign_app(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
-    std::string key_path, app_lib, out_sig;
+    std::string key_path, app_lib, window_module, out_sig;
     SchemaVersion schema{1, 0}; std::uint64_t min_ep = 0, cur_ep = 1;
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i];
         auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
         if (a == "--key" && next(key_path)) {}
         else if (a == "--app" && next(app_lib)) {}
+        else if (a == "--window-module" && next(window_module)) {}
         else if (a == "--out" && next(out_sig)) {}
         else if (a == "--state-epoch" && i + 2 < args.size()) {
             if (!parse_u64_cli(args[++i], min_ep) || !parse_u64_cli(args[++i], cur_ep)) { std::fprintf(err, "nexus core sign-app: bad --state-epoch\n"); return 2; }
-        } else { std::fprintf(err, "usage: core sign-app --key PRIV_PATH --app LIB --out SIG_PATH [--state-epoch MIN CUR]\n"); return 2; }
+        } else { std::fprintf(err, "usage: core sign-app --key PRIV_PATH --app LIB [--window-module FILE] --out SIG_PATH [--state-epoch MIN CUR]\n"); return 2; }
     }
     if (key_path.empty() || app_lib.empty() || out_sig.empty()) {
-        std::fprintf(err, "usage: core sign-app --key PRIV_PATH --app LIB --out SIG_PATH [--state-epoch MIN CUR]\n");
+        std::fprintf(err, "usage: core sign-app --key PRIV_PATH --app LIB [--window-module FILE] --out SIG_PATH [--state-epoch MIN CUR]\n");
         return 2;
     }
 #if !defined(_WIN32)
@@ -1053,7 +1076,7 @@ int cmd_sign_app(const std::vector<std::string>& args, std::FILE* out, std::FILE
     spec = trim_ascii_cli(spec_raw);
     AppPackage pkg; pkg.schema = schema; pkg.min_readable_state_epoch = min_ep; pkg.current_state_epoch = cur_ep;
     if (Status s = platform::read_file(app_lib, std::size_t(256) << 20, pkg.server_bytes); !s.ok()) return cli_err(err, "nexus core sign-app: read app", s);
-    pkg.window_bytes = pkg.server_bytes;
+    if (Status s = read_window_module(window_module, pkg); !s.ok()) return cli_err(err, "nexus core sign-app", s);
     if (Status s = sign_with_seeds(std::string(), spec, pkg); !s.ok()) return cli_err(err, "nexus core sign-app: sign", s);
     const std::string sig_text = pkg.signature + "\n";
     if (Status s = ensure_parent_dirs(out_sig); !s.ok()) return cli_err(err, "nexus core sign-app: mkdir out", s);

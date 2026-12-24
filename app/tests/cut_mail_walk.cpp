@@ -99,7 +99,7 @@ struct World {
             fs.clean_reboot();
             clock.advance(1000);
             if (!open() || !bus->simulate_restart_recovery().ok) return false;
-            if (!bus->give_cut_turn_again(to, mgr->cut_gives(sid)).ok) return false;
+            if (!bus->give_cut_turn_again(mgr->cut_gives(sid)).ok) return false;
         }
         return mgr->cut_gives_requeued(sid).is_ok();
     }

@@ -24,6 +24,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -272,8 +273,9 @@ struct Bench {
         cfg.harness = Harness::Grok;
         cfg.binary = "/opt/synthetic/grok";
         cfg.project_dir = "/srv/row09/project";
-        // v2 starts Grok only with an isolated account home (app/drivers/wall_spec.cpp); synthetic, as row-03's.
-        cfg.account_home = "/srv/row09/accounts/grok";
+        // v2 starts Grok only with an isolated account home (app/drivers/wall_spec.cpp) and writes its profiles there
+        // at each start (row 1.16, app/drivers/rooms.h): a directory of the test's own, in its working directory.
+        cfg.account_home = (std::filesystem::current_path() / ".row09-accounts" / "grok").string();
         SETUP(mgr->create_or_update_session(cfg).is_ok(), kase + ": Grok session is created");
         const Status started = mgr->start_driver(kSession);
         SETUP(started.is_ok(), kase + ": Grok driver starts on the mock harness: " + started.message());

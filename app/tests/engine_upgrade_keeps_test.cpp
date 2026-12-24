@@ -120,7 +120,10 @@ struct Script {
 };
 
 std::string init_line(std::string_view vendor_session) {
-    return std::string(R"({"type":"system","subtype":"init","session_id":")") + std::string(vendor_session) + R"("})";
+    // The made-up Claude says its version, as a real one does: an admin Claude that says none is stopped by the shell
+    // guards' version gate (app/drivers/hook_calls.h claude_holds_guard_hooks) before it runs a tool.
+    return std::string(R"({"type":"system","subtype":"init","session_id":")") + std::string(vendor_session) +
+           R"(","claude_code_version":"2.1.322"})";
 }
 
 std::string start_line(std::string_view message_id) {

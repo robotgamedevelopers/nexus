@@ -21,12 +21,34 @@ target_compile_options(app_bus_find_by_id_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_find_by_id_test COMMAND app_bus_find_by_id_test)
 set_tests_properties(app_bus_find_by_id_test PROPERTIES LABELS unit TIMEOUT 120)
 
+# Swap row 3.1: what the bus forgets, case by case (app/bus/prune.h).
+add_executable(app_bus_prune_test prune_test.cpp)
+target_link_libraries(app_bus_prune_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_prune_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_prune_test COMMAND app_bus_prune_test)
+set_tests_properties(app_bus_prune_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# Swap row 3.1: the prune walked for app/bus/models/AppBusPrune.tla (through AppBusPruneTrace.tla).
+add_executable(app_bus_prune_walk prune_walk.cpp walk.h)
+target_link_libraries(app_bus_prune_walk PRIVATE nexus_app_bus)
+target_compile_options(app_bus_prune_walk PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_prune_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 # Swap row 3.1: an idle bus writes nothing (store writes counted across 1,000 idle ticks, time an argument).
 add_executable(app_bus_idle_writes_test idle_writes_test.cpp)
 target_link_libraries(app_bus_idle_writes_test PRIVATE nexus_app_bus)
 target_compile_options(app_bus_idle_writes_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_idle_writes_test COMMAND app_bus_idle_writes_test)
 set_tests_properties(app_bus_idle_writes_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# Swap row 3.1: an operation decodes only what it needs and encodes only what it changes (10,000 notes present).
+add_executable(app_bus_touch_test touch_test.cpp)
+target_link_libraries(app_bus_touch_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_touch_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_touch_test COMMAND app_bus_touch_test)
+set_tests_properties(app_bus_touch_test PROPERTIES LABELS unit TIMEOUT 120)
 
 add_executable(app_bus_walk bus_walk.cpp walk.h)
 target_link_libraries(app_bus_walk PRIVATE nexus_app_bus)
@@ -106,6 +128,16 @@ if(MSVC)
     target_compile_definitions(app_bus_repeat_wakes_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
+# Audit 06 L3: delivery order is the committed sequence, never the wall clock (time an argument).
+add_executable(app_bus_order_test order_test.cpp)
+target_link_libraries(app_bus_order_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_order_test PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_order_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME app_bus_order_test COMMAND app_bus_order_test)
+set_tests_properties(app_bus_order_test PROPERTIES LABELS unit TIMEOUT 60)
+
 # The bridge to the outside message bus (bridge.h, models/BusBridge.tla): its unit tests, and the walk that binds it
 # to its model (models/CMakeLists.txt).
 add_executable(app_bus_bridge_test bridge_test.cpp)
@@ -113,6 +145,13 @@ target_link_libraries(app_bus_bridge_test PRIVATE nexus_app_bus)
 target_compile_options(app_bus_bridge_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_bridge_test COMMAND app_bus_bridge_test)
 set_tests_properties(app_bus_bridge_test PROPERTIES LABELS unit TIMEOUT 30)
+
+# The transport's half that runs nothing (nova_bus.h): v1's nova-bus send command and its sorting of the result.
+add_executable(app_bus_nova_bus_test nova_bus_test.cpp)
+target_link_libraries(app_bus_nova_bus_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_nova_bus_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_nova_bus_test COMMAND app_bus_nova_bus_test)
+set_tests_properties(app_bus_nova_bus_test PROPERTIES LABELS unit TIMEOUT 30)
 
 add_executable(app_bus_bridge_walk bridge_walk.cpp walk.h)
 target_link_libraries(app_bus_bridge_walk PRIVATE nexus_app_bus)

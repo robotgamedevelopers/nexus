@@ -14,7 +14,12 @@
 
 namespace nexus::app::bus {
 
-inline constexpr std::size_t kMaxSubjectBytes = 4096;
+// A message's subject and body. The body is at most 1 MiB of UTF-8 and may be empty, as v1.0.80's
+// (drivers/rpc/nexus_rpc/bus_tool.py:253). The subject is at most 4096 characters: v1's native bus counts
+// 4096 bytes (src/sync/hub.cpp:1662, bus_tool.py:57) and its nova-bus path 4096 characters (bus_tool.py:253);
+// characters is deliberately the looser of the two.
+inline constexpr std::size_t kMaxSubjectChars = 4096;
+inline constexpr std::size_t kMaxBodyBytes = 1024u * 1024u;
 inline constexpr std::size_t kMaxReplyToBytes = 256;
 inline constexpr std::size_t kMaxNoteChars = 4000;
 inline constexpr std::size_t kMaxSlugBytes = 128;
@@ -221,7 +226,9 @@ struct BusMessage {
     bool own_moved = false;
     bool stuck_told = false;
     bool unknown_told_to_ai = false;
-    bool given_again = false;  // a restart of nexus cut the turn it was given in (give_cut_turn_again)
+    // A restart of nexus cut the turn it was given in, and it waits to be given again (give_cut_turn_again). Only while it
+    // waits: a build before this one cannot read a record that says so.
+    bool given_again = false;
     bool operator==(const BusMessage& o) const {
         return seq == o.seq && id == o.id && stage == o.stage && to_session == o.to_session &&
                attempt == o.attempt && turn == o.turn && vendor_turn == o.vendor_turn &&
@@ -385,7 +392,8 @@ struct BusState {
     // the bytes themselves persist under the bus.quarantine store kind.
     std::vector<QuarantinedRecord> quarantined;
     std::vector<std::string> session_notices;                   // human/system audit notices attached to sessions
-    // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms.
+    // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms
+    // (0: not known, as for one imported from v1, whose store does not say).
     // Durable, so a server that starts again finds the AI stopped; only the person's prompt takes it out.
     std::map<std::string, std::uint64_t> stopped;
     /* After a ready restart the stop flag is clear and mail stays held until the person prompts.
@@ -426,9 +434,18 @@ enum class BusFault : std::uint8_t {
     // A commit moves set-aside records into bus.quarantine and reports none of them, so no one is told
     // (AppBus.tla Mode "skipnotice"; the trace walk's --faulty-skipnotice).
     SkipAsideNotice = 10,
+    // A session's next batch is taken while its last batch is still unconfirmed (AppBus.tla Mode "dispatchbehind";
+    // the trace walk's --faulty-dispatchbehind).
+    DispatchBehind = 11,
+    // A prune takes waiting mail of an archived session: the reversed witness of AppBusPrune.tla NeverPruneUndelivered.
+    PruneLive = 12,
+    // A prune drops the fired mark a wake still waits on: the reversed witness of AppBusPrune.tla FiresOnce.
+    PruneCurrent = 13,
+    // A prune drops the fired marks of a wake set aside: the reversed witness of AppBusPrune.tla FiresOnce (pruneaside).
+    PruneAsideMark = 14,
     // A delivery's refused finish is forgotten, as before row 3.8 (AppBus.tla Mode "finishforget"): the tab is
     // held behind a take the driver already answered.
-    FinishForget = 11
+    FinishForget = 15
 };
 
 // Codec & pure string/time helpers (codec.cpp).
@@ -467,5 +484,9 @@ std::string encode_wake(const ScheduledWake& wake);
 Status decode_wake(std::string_view bytes, ScheduledWake& out);
 std::string encode_board_note(const BoardNote& note);
 Status decode_board_note(std::string_view bytes, BoardNote& out);
+// Whether two records encode to the same bytes, without encoding either (codec.cpp, beside the writers).
+bool same_message(const BusMessage& a, const BusMessage& b);
+bool same_wake(const ScheduledWake& a, const ScheduledWake& b);
+bool same_board_note(const BoardNote& a, const BoardNote& b);
 
 } // namespace nexus::app::bus
