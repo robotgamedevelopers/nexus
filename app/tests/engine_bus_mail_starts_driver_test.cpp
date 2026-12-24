@@ -158,8 +158,7 @@ void test_mail_starts_a_driver(const char* repo_root) {
         }
         require(out_sends == 0u, "nothing reached beta while signed out");
         const auto stage = stage_of(server, "mail-while-out");
-        require(stage == bus::MessageStage::Held, "the mail is held for the sign-in: stage " +
-                                                      std::to_string(static_cast<int>(stage)));
+        require(stage == bus::MessageStage::Held, "the mail is held for the sign-in");
         const auto* account = server.drivers().session(beta_sid);
         (void)server.drivers().clear_account_sign_in_hold(std::string(account->config.account), clock.now_ms());
         require(desktop.pump_until([&] {
