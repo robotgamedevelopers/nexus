@@ -176,6 +176,12 @@ store::Bytes encode_frame(const SyncVersion& ver, MsgType type, store::ByteSpan 
     return out_frame;
 }
 
+MsgType frame_type(const store::Bytes& frame) {
+    // Magic and length (4 bytes each), then the version (three of 2 bytes, three of 4).
+    constexpr std::size_t kTypeAt = 8u + 18u;
+    return frame.size() > kTypeAt ? static_cast<MsgType>(frame[kTypeAt]) : MsgType{};
+}
+
 Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got) {
     out_got = false;
     out_body.clear();

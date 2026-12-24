@@ -55,7 +55,11 @@ inline constexpr std::size_t kHistoryPageBytes = 64u * 1024u;
 inline constexpr std::uint8_t kHelloTailBit = 0x80;     // in the hello's view byte
 inline constexpr std::uint16_t kMinReaderMajor = 1;        // a server reads windows of wire 1 and up
 inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a server of wire 2 and up
-inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
+// Every record the store can hold fits in one frame: a frame that could not be sent would drop its window's link for
+// good. The rest is the record's names and the message around it.
+inline constexpr std::size_t kMaxFrameBytes = store::kMaxValueBytes + 1024u * 1024u;
+// What one catch-up step copies out of the store's history, at least one transaction.
+inline constexpr std::size_t kCatchUpBytes = 4u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
 // One upload (an attachment) at most: v1.0.80's bound (tools/nexus-receive MAX_BYTES). It goes in chunks of at most
 // kUploadChunkBytes, one at a time: the window sends the next only when the server has answered the last. A chunk's
@@ -251,11 +255,13 @@ struct ServerOptions {
     // server keep.
     std::size_t max_parked_bytes_per_client = 4u * 1024u * 1024u;
     // Bytes the server may hold for the window in its outbox (frames the link refused), all
-    // channels together. It reads no hello or resync request while sync.state frames wait, so a
-    // slow window holds at most one snapshot (plus acks and blob chunks); a window that stops
-    // reading for good would make it grow without end, so past this the server drops the link
-    // (ChannelTransport::drop_link), forgets what it held for it, and tick returns Closed with the
-    // reason. Keep it above the largest snapshot a window may need. 0 = no cap.
+    // channels together, a snapshot's own frames apart: a window's state may be of any size, and it
+    // is never dropped for having much to show. While sync.state frames wait the server queues no
+    // more of the stream and reads no hello, resync or history request, so a slow window holds at
+    // most one snapshot; while blob chunks wait it reads no blob request. What is left (acks, blobs
+    // the engine pushes) would grow without end for a window that stops reading for good, so past
+    // this the server drops the link (ChannelTransport::drop_link), forgets what it held for it, and
+    // tick returns Closed with the reason. 0 = no cap.
     std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
     SyncObserver* observer = nullptr;
     // If supplied, only these Store kinds are visible to the window. Sync internals
@@ -361,6 +367,7 @@ public:
     // The acks themselves (the model's srvLastCmd - drained), and the links dropped at that bound.
     std::size_t held_acks(const std::string& client_id) const;
     std::uint64_t unreported_ack_drops() const;
+    std::uint64_t history_ask_stalls() const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
     std::uint64_t sends_deferred() const;
     // Bytes waiting in the outbox now; links dropped because it passed max_outbox_bytes.
@@ -418,10 +425,12 @@ private:
     bool visible_kind(std::string_view kind) const;
     bool project_head(const ClientSession& client, store::Bytes& value) const;
     Status send_snapshot(ClientSession& client);
-    Status handle_history_request(store::ByteSpan body);
+    // *stalled: the window is not up to date and the link takes no more now; the ask is to be tried again.
+    Status handle_history_request(store::ByteSpan body, bool& stalled);
     static void leave_out_older_entries(std::map<store::RecordKey, store::Record>& assembled,
                                         std::map<std::uint64_t, std::uint64_t>& first);
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
+    Status send_events(ClientSession& client, std::vector<store::WatchEvent>& events, bool& in_snapshot);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
     Status send_blob_refusal_unlocked(const std::string& blob_id, const std::string& reason, bool reads_refusal);
     Status handle_upload_chunk(store::ByteSpan body);
@@ -461,12 +470,17 @@ private:
     // A Command frame body the server could not hold (its client's bound is reached): sync.cmd is
     // not read past it until it is judged (handle_command), after that client's hello.
     std::optional<store::Bytes> stalled_cmd_;
+    // The HistoryRequest sync.state stopped at: its page must follow the changes it stands on, and the link takes no
+    // more of them now. Nothing behind it is read until it is answered.
+    std::optional<store::Bytes> stalled_ask_;
+    std::uint64_t history_ask_stalls_ = 0;
     // Frames the link refused, per channel, sent in order before anything newer on that channel
     // (send_frame_unlocked). While a channel's are waiting, no command is read (acks would pile
     // up) and no catch-up batch is made for sync.state (tick).
     std::map<std::string, std::deque<store::Bytes>> outbox_;
     std::uint64_t sends_deferred_ = 0;
     std::size_t outbox_bytes_ = 0;
+    std::size_t outbox_snapshot_bytes_ = 0;  // of those, a snapshot's own frames: not counted against the cap
     std::uint64_t links_dropped_ = 0;
     std::uint64_t unreported_ack_drops_ = 0;
     std::uint64_t active_conn_id_ = 0;  // unset: inherit a live handover, otherwise default to 1

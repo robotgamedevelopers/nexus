@@ -640,7 +640,8 @@ void ServerSync::leave_out_older_entries(std::map<store::RecordKey, store::Recor
 }
 
 // The entries just before the window's first, at most a page: v1 Hub::historyPage, from the near end.
-Status ServerSync::handle_history_request(store::ByteSpan body) {
+Status ServerSync::handle_history_request(store::ByteSpan body, bool& stalled) {
+    stalled = false;
     store::Reader r(body);
     const std::string client_id = r.str();
     const std::uint64_t sid = r.u64();
@@ -659,6 +660,10 @@ Status ServerSync::handle_history_request(store::ByteSpan body) {
     if (client.scanned_seq < store_.seq()) {
         Status ds = send_delta_range(client, client.scanned_seq);
         if (!ds.is_ok()) return ds;
+        if (client.scanned_seq < store_.seq()) {
+            stalled = true;
+            return Status::ok();
+        }
     }
     std::vector<store::Record> page;
     std::size_t bytes = 0;
@@ -820,25 +825,39 @@ Status ServerSync::send_snapshot(ClientSession& client) {
 
 Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_seq) {
     if (after_seq != client.scanned_seq) client.last_transcript.reset();
-    std::uint64_t head = store_.seq();
+    const std::uint64_t head = store_.seq();
     if (after_seq > head) {
         return send_snapshot(client);
     }
-    if (after_seq == head) {
-        client.scanned_seq = head;
-        return Status::ok();
-    }
-
+    client.scanned_seq = after_seq;
     std::vector<store::WatchEvent> events;
-    if (!store_.poll_watches(after_seq, events).is_ok()) {
-        return send_snapshot(client);
+    // A window far behind is brought up a step at a time: while the link refuses a frame nothing more is queued, and
+    // tick() goes on from scanned_seq once it has taken what waits. So what the server holds for it is one
+    // transaction, however long it was away.
+    while (client.scanned_seq < head) {
+        if (outbox_holds_unlocked(kChannelState)) return Status::ok();
+        if (!store_.poll_watches(client.scanned_seq, events, {}, kCatchUpBytes).is_ok()) {
+            return send_snapshot(client);
+        }
+        if (events.empty()) break;
+        bool in_snapshot = false;
+        Status s = send_events(client, events, in_snapshot);
+        if (!s.is_ok() || in_snapshot) return s;
     }
+    return Status::ok();
+}
 
+// The transactions of `events`, each a batch, until the link refuses one. in_snapshot: a snapshot was sent in their place.
+Status ServerSync::send_events(ClientSession& client, std::vector<store::WatchEvent>& events, bool& in_snapshot) {
     std::size_t i = 0;
-    std::uint64_t prev_store_seq = after_seq;
+    std::uint64_t prev_store_seq = client.scanned_seq;
     while (i < events.size()) {
+        if (outbox_holds_unlocked(kChannelState)) return Status::ok();
         std::uint64_t tx = events[i].tx_seq;
-        if (tx != prev_store_seq + 1) return send_snapshot(client);
+        if (tx != prev_store_seq + 1) {
+            in_snapshot = true;
+            return send_snapshot(client);
+        }
         std::size_t j = i;
         while (j < events.size() && events[j].tx_seq == tx) ++j;
 
@@ -912,6 +931,11 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
                 w.bytes(ev.value);
             }
         }
+        if (w.out().size() + kFrameHeadBytes > kMaxFrameBytes) {
+            // One transaction of many large records: a batch is one frame, a snapshot is as many as it needs.
+            in_snapshot = true;
+            return send_snapshot(client);
+        }
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::DeltaBatch, w.out());
         Status s = send_frame_unlocked(kChannelState, std::move(frame));
         if (!s.is_ok()) return s;
@@ -960,9 +984,18 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
 
     std::uint64_t head = store_.seq();
     std::uint64_t floor = store_.history_floor_seq();
+    // Whether the history still reaches back to the window, and holds anything it may see: read a step at a time, as
+    // the history of a long absence may be larger than the state.
+    bool history_truncated = false;
+    bool visible_follows = false;
     std::vector<store::WatchEvent> probe_events;
-    const bool history_truncated =
-        (applied_seq < head) && !store_.poll_watches(applied_seq, probe_events).is_ok();
+    for (std::uint64_t at = applied_seq; at < head && !visible_follows; at = probe_events.back().tx_seq) {
+        history_truncated = !store_.poll_watches(at, probe_events, {}, kCatchUpBytes).is_ok();
+        if (history_truncated || probe_events.empty()) break;
+        visible_follows = std::any_of(probe_events.begin(), probe_events.end(), [this](const store::WatchEvent& ev) {
+            return visible_kind(ev.kind) && (opts_.text_session.empty() || ev.key == opts_.text_session);
+        });
+    }
     const bool changed_view = client.view != view;
     client.view = view;
     client.tails = tails;
@@ -974,12 +1007,7 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     // The head a resumed window can reach: transactions with no visible records are never
     // streamed, so when nothing visible follows applied_seq the window is already current.
     std::uint64_t visible_head = head;
-    if (!need_snap && applied_seq < head && client.client_epoch != 0 &&
-        std::all_of(probe_events.begin(), probe_events.end(),
-                    [this](const store::WatchEvent& ev) {
-                        return !visible_kind(ev.kind) ||
-                               (!opts_.text_session.empty() && ev.key != opts_.text_session);
-                    })) {
+    if (!need_snap && applied_seq < head && client.client_epoch != 0 && !visible_follows) {
         visible_head = applied_seq;
     }
     store::Writer ws;
@@ -1024,14 +1052,29 @@ Status ServerSync::replay_parked_unlocked(ClientSession& client) {
 // window, a large snapshot) is kept and sent on a later tick, in order: nothing newer on that
 // channel goes ahead of it. So no reply is ever lost to a full queue. Past max_outbox_bytes the
 // window is not reading, and the link is dropped (drop_link_unlocked).
+namespace {
+bool is_snapshot_frame(const store::Bytes& frame) {
+    switch (wire::frame_type(frame)) {
+        case wire::MsgType::SnapshotBegin:
+        case wire::MsgType::SnapshotChunk:
+        case wire::MsgType::HistoryFloors:
+        case wire::MsgType::SnapshotEnd: return true;
+        default: return false;
+    }
+}
+}  // namespace
+
 Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame) {
     auto& q = outbox_[ch];
     if (q.empty()) {
         if (transport_.send(ch, frame.data(), frame.size()).is_ok()) return Status::ok();
         ++sends_deferred_;
     }
-    if (opts_.max_outbox_bytes != 0 && outbox_bytes_ + frame.size() > opts_.max_outbox_bytes) {
-        return drop_link_unlocked(outbox_bytes_ + frame.size());
+    if (is_snapshot_frame(frame)) {
+        outbox_snapshot_bytes_ += frame.size();
+    } else if (const std::size_t held = outbox_bytes_ - outbox_snapshot_bytes_;
+               opts_.max_outbox_bytes != 0 && held + frame.size() > opts_.max_outbox_bytes) {
+        return drop_link_unlocked(held + frame.size());
     }
     outbox_bytes_ += frame.size();
     q.push_back(std::move(frame));
@@ -1043,6 +1086,8 @@ void ServerSync::flush_outbox_unlocked() {
         while (!q.empty()) {
             if (!transport_.send(ch, q.front().data(), q.front().size()).is_ok()) break;
             outbox_bytes_ -= std::min(outbox_bytes_, q.front().size());
+            if (is_snapshot_frame(q.front()))
+                outbox_snapshot_bytes_ -= std::min(outbox_snapshot_bytes_, q.front().size());
             q.pop_front();
         }
     }
@@ -1084,6 +1129,11 @@ std::size_t ServerSync::held_acks(const std::string& client_id) const {
     std::lock_guard<std::mutex> g(mu_);
     const auto it = clients_.find(client_id);
     return it == clients_.end() ? 0 : it->second.recent_acks.size() + it->second.spillover_acks.size();
+}
+
+std::uint64_t ServerSync::history_ask_stalls() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return history_ask_stalls_;
 }
 
 std::uint64_t ServerSync::unreported_ack_drops() const {
@@ -1354,7 +1404,19 @@ Status ServerSync::pump_channel(const std::string& ch) {
     // while sync.state frames wait, any hello or resync request: each would queue another
     // snapshot behind the one the window has not read.
     if (is_cmd && outbox_holds_unlocked(kChannelCmd)) return Status::ok();
-    if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) return Status::ok();
+    // Blob requests likewise: each would queue another blob.
+    if (!is_cmd && outbox_holds_unlocked(ch)) return Status::ok();
+    if (ch == kChannelState && stalled_ask_.has_value()) {
+        const store::Bytes ask = std::move(*stalled_ask_);
+        stalled_ask_.reset();
+        bool still = false;
+        Status hs = handle_history_request(ask, still);
+        if (still) {
+            stalled_ask_ = ask;
+            return Status::ok();
+        }
+        if (!hs.is_ok()) return hs;
+    }
     if (is_cmd && stalled_cmd_.has_value()) {
         // sync.cmd stopped at a command its client could not hold; try it again (its hello may be in).
         store::Bytes body = std::move(*stalled_cmd_);
@@ -1382,8 +1444,9 @@ Status ServerSync::pump_channel(const std::string& ch) {
     }
 
     for (;;) {
-        // A hello just read may have queued a snapshot: the rest of sync.state waits behind it.
-        if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) break;
+        // A hello just read may have queued a snapshot: the rest of sync.state waits behind it. A blob just asked
+        // for, its chunks: the next request waits.
+        if (!is_cmd && outbox_holds_unlocked(ch)) break;
         wire::FrameHeader hdr;
         store::Bytes body;
         bool got_frame = false;
@@ -1410,7 +1473,16 @@ Status ServerSync::pump_channel(const std::string& ch) {
                 break;
             }
             case wire::MsgType::ResyncRequest: hs = handle_resync(body); break;
-            case wire::MsgType::HistoryRequest: hs = handle_history_request(body); break;
+            case wire::MsgType::HistoryRequest: {
+                bool stall = false;
+                hs = handle_history_request(body, stall);
+                if (stall) {
+                    stalled_ask_ = std::move(body);
+                    ++history_ask_stalls_;
+                    return Status::ok();
+                }
+                break;
+            }
             case wire::MsgType::BlobRequest: hs = handle_blob_request(body, hdr.version); break;
             case wire::MsgType::UploadChunk: hs = handle_upload_chunk(body); break;
             case wire::MsgType::CommandWatermark: hs = handle_watermark(body); break;
@@ -1439,6 +1511,7 @@ void ServerSync::clear_link_buffers_unlocked() {
     // A dropped link may still have references to these queues on the call stack.
     for (auto& [ch, q] : outbox_) q.clear();
     outbox_bytes_ = 0;
+    outbox_snapshot_bytes_ = 0;
     for (auto& [ch, fb] : rx_frames_) fb.buf.clear();
     // The window resends unanswered commands. Never judge an old link's held
     // commands against a later hello, even for the same client and epoch.
@@ -1449,6 +1522,7 @@ void ServerSync::clear_link_buffers_unlocked() {
         client.parked_bytes = 0;
     }
     stalled_cmd_.reset();
+    stalled_ask_.reset();
     // The window's uploads on the old link failed there ("link-lost"): nothing more arrives for them and no
     // answer goes to the new link.
     uploads_arriving_.clear();
@@ -1538,7 +1612,14 @@ Status ServerSync::save_handover(store::Bytes& out) const {
     w.u32(static_cast<std::uint32_t>(rx_frames_.size()));
     for (const auto& [ch, fb] : rx_frames_) {
         w.str(ch);
-        w.bytes(fb.buf);
+        if (ch == kChannelState && stalled_ask_.has_value()) {
+            // The ask it stopped at goes back to the front of what it has read.
+            store::Bytes read = wire::encode_frame(opts_.version, wire::MsgType::HistoryRequest, *stalled_ask_);
+            read.insert(read.end(), fb.buf.begin(), fb.buf.end());
+            w.bytes(read);
+        } else {
+            w.bytes(fb.buf);
+        }
     }
     w.u32(static_cast<std::uint32_t>(outbox_.size()));  // frames the link refused, still to send
     for (const auto& [ch, q] : outbox_) {
@@ -1698,8 +1779,13 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     rx_frames_ = std::move(restored_rx);
     outbox_ = std::move(restored_outbox);
     outbox_bytes_ = 0;
+    outbox_snapshot_bytes_ = 0;
+    stalled_ask_.reset();  // a saved one is the first of the bytes read from sync.state (save_handover)
     for (const auto& [ch, q] : outbox_) {
-        for (const auto& f : q) outbox_bytes_ += f.size();
+        for (const auto& f : q) {
+            outbox_bytes_ += f.size();
+            if (is_snapshot_frame(f)) outbox_snapshot_bytes_ += f.size();
+        }
     }
     return Status::ok();
 }

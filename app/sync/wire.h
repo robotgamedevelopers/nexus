@@ -61,6 +61,8 @@ struct FrameHeader {
 [[nodiscard]] store::Bytes encode_frame(const SyncVersion& ver, MsgType type, store::ByteSpan body);
 void encode_frame_into(store::Bytes& out_frame, store::Bytes& scratch_inner,
                        const SyncVersion& ver, MsgType type, store::ByteSpan body);
+// The type of a whole frame encode_frame made.
+MsgType frame_type(const store::Bytes& frame);
 [[nodiscard]] Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got);
 
 void write_version(store::Writer& w, const SyncVersion& v);

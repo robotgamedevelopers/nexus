@@ -555,7 +555,7 @@ Status Store::get_at(const std::string& kind, const std::string& key, std::uint6
 }
 
 Status Store::poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& out,
-                           const WatchFilter& filter) const {
+                           const WatchFilter& filter, std::size_t max_bytes) const {
     std::lock_guard<std::mutex> g(mu_);
     out.clear();
     // A folded transaction can still be read at the floor, but its events are gone.
@@ -569,10 +569,13 @@ Status Store::poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& 
     // the entire acknowledged group instead of rescanning retained history.
     const auto first = std::upper_bound(history_.begin(), history_.end(), after_tx_seq,
         [](std::uint64_t seq, const HistoryEntry& h) { return seq < h.tx_seq; });
+    std::size_t bytes = 0;
     for (auto it = first; it != history_.end(); ++it) {
         const auto& h = *it;
+        if (max_bytes != 0 && bytes >= max_bytes && !out.empty() && h.tx_seq != out.back().tx_seq) break;
         WatchEvent e{h.tx_seq, h.op, h.kind, h.key, h.record_version, h.schema, h.value};
         if (filter.matches(e)) {
+            bytes += e.value.size();
             out.push_back(std::move(e));
         }
     }
