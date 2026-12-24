@@ -8,9 +8,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <random>
+#include <utility>
 #include <vector>
 #endif
 
@@ -42,6 +44,7 @@ struct Fd {
         if (fd >= 0) ::close(fd);
     }
     explicit operator bool() const { return fd >= 0; }
+    int release() { return std::exchange(fd, -1); }
 };
 
 // A step whose failure the next one meets: what could not be put back is what the caller names.
@@ -120,64 +123,93 @@ Fd open_file(int parent, const std::string& name) {
 // What one entry costs beside its bytes: its key and the map's own.
 constexpr std::size_t kEntryCost = 256;
 
-// `room` is what may still be held of the whole: the files' bytes, the names and the entries. A directory whose names do
-// not fit is told by its own times, as one too deep is. A directory's files come before its folders, so that what is
-// left out is what lies deeper.
-void read_tree(int parent, const std::string& name, const std::string& as, int depth, std::size_t& room,
-               const ProtectedPaths::Stop& stop, ProtectedPaths::Tree& out) {
-    struct stat st{};
-    if (::fstatat(parent, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return;
+// The folder `rel` beneath `name` in `parent`, each step a real folder.
+Fd open_beneath(int parent, const std::string& name, const std::string& rel) {
+    Fd at(::openat(parent, name.c_str(), kDir));
+    for (std::size_t from = 0; at && from < rel.size();) {
+        const std::size_t end = std::min(rel.find('/', from), rel.size());
+        Fd next(::openat(at.fd, rel.substr(from, end - from).c_str(), kDir));
+        std::swap(at.fd, next.fd);
+        from = end + 1;
+    }
+    return at;
+}
+
+// The entry `name` in `parent` itself; a folder's own only.
+ProtectedPaths::Entry entry_of(int parent, const std::string& name, const struct stat& st, std::size_t& room) {
     ProtectedPaths::Entry e;
     e.mode = static_cast<std::uint32_t>(st.st_mode & 07777);
     if (S_ISLNK(st.st_mode)) {
         e.kind = 'l';
         e.data = link_target(parent, name);
-    } else if (S_ISDIR(st.st_mode)) {
-        e.kind = 'd';
-        const Fd dir(depth < kDepth ? ::openat(parent, name.c_str(), kDir) : -1);
-        std::vector<std::string> files, folders;
-        bool fits = static_cast<bool>(dir);
-        if (dir) {
-            std::size_t cost = 0;
-            each_name(dir.fd, [&](const std::string& n) {
-                cost += as.size() + n.size() + kEntryCost;
-                if (cost > room || stop()) return fits = false;
-                struct stat child{};
-                const bool folder = ::fstatat(dir.fd, n.c_str(), &child, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(child.st_mode);
-                (folder ? folders : files).push_back(n);
-                return true;
-            });
-            if (fits) room -= cost;
-        }
-        if (!fits) {
-            out[as] = unkept('d', st);
-            return;
-        }
-        out[as] = e;
-        for (const auto* names : {&files, &folders}) {
-            for (const std::string& n : *names) {
-                read_tree(dir.fd, n, as.empty() ? n : as + "/" + n, depth + 1, room, stop, out);
-            }
-        }
-        return;
-    } else if (S_ISREG(st.st_mode)) {
-        const std::uint64_t size = static_cast<std::uint64_t>(st.st_size);
-        const Fd f = size <= kKeptBytes && size <= room && !stop() ? open_file(parent, name) : Fd();
-        if (f) {
-            char buf[65536];
-            while (e.data.size() <= size) {
-                const ssize_t n = ::read(f.fd, buf, sizeof(buf));
-                if (n < 0 && errno == EINTR) continue;
-                if (n <= 0) break;
-                e.data.append(buf, static_cast<std::size_t>(n));
-            }
-        }
-        if (!f || e.data.size() != size) e = unkept('f', st);
-        else room -= e.data.size();
-    } else {
-        e = unkept('o', st);
+        return e;
     }
-    out[as] = std::move(e);
+    if (S_ISDIR(st.st_mode)) {
+        e.kind = 'd';
+        return e;
+    }
+    if (!S_ISREG(st.st_mode)) return unkept('o', st);
+    const std::uint64_t size = static_cast<std::uint64_t>(st.st_size);
+    const Fd f = size <= kKeptBytes && size <= room ? open_file(parent, name) : Fd();
+    if (f) {
+        char buf[65536];
+        while (e.data.size() <= size) {
+            const ssize_t n = ::read(f.fd, buf, sizeof(buf));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            e.data.append(buf, static_cast<std::size_t>(n));
+        }
+    }
+    if (!f || e.data.size() != size) return unkept('f', st);
+    room -= e.data.size();
+    return e;
+}
+
+// Reads `parent`/`name` level by level: all of one before anything deeper, so that what does not fit in `room` (the
+// files' bytes, the names and the entries together) is what lies deepest. A folder whose names do not fit, or too deep,
+// is told by its own times alone: a file added to it or taken from it, not one rewritten in it.
+void read_tree(int parent, const std::string& name, std::size_t& room, const ProtectedPaths::Stop& stop,
+               ProtectedPaths::Tree& out) {
+    struct stat st{};
+    if (::fstatat(parent, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return;
+    out[""] = entry_of(parent, name, st, room);
+    std::vector<std::string> level;
+    if (S_ISDIR(st.st_mode)) level.push_back("");
+    for (int depth = 0; !level.empty(); ++depth) {
+        std::vector<std::string> deeper;
+        for (const std::string& folder : level) {
+            const Fd dir(depth < kDepth && !stop() ? open_beneath(parent, name, folder).release() : -1);
+            std::vector<std::string> names;
+            std::size_t cost = 0;
+            bool fits = static_cast<bool>(dir);
+            if (dir) {
+                each_name(dir.fd, [&](const std::string& n) {
+                    cost += folder.size() + n.size() + kEntryCost;
+                    names.push_back(n);
+                    return fits = cost <= room && !stop();
+                });
+            }
+            if (!fits) {
+                // Its times as they are now that it is known not to be held.
+                struct stat own{};
+                if (dir ? ::fstat(dir.fd, &own) == 0
+                        : ::fstatat(parent, (folder.empty() ? name : name + "/" + folder).c_str(), &own,
+                                    AT_SYMLINK_NOFOLLOW) == 0) {
+                    out[folder] = unkept('d', own);
+                }
+                continue;
+            }
+            room -= cost;
+            for (const std::string& n : names) {
+                struct stat child{};
+                if (::fstatat(dir.fd, n.c_str(), &child, AT_SYMLINK_NOFOLLOW) != 0) continue;
+                const std::string as = folder.empty() ? n : folder + "/" + n;
+                out[as] = entry_of(dir.fd, n, child, room);
+                if (S_ISDIR(child.st_mode)) deeper.push_back(as);
+            }
+        }
+        level = std::move(deeper);
+    }
 }
 
 // Whether the file `name`, of the size of `was`, still holds its bytes.
@@ -293,13 +325,19 @@ bool put_back(int parent, const std::string& name, const std::string& as, const 
         const Fd dir(::openat(parent, name.c_str(), kDir));
         if (!dir) return true;
         const std::string beneath = as.empty() ? std::string() : as + "/";
-        each_name(dir.fd, [&](const std::string& n) {
-            if (before.find(beneath + n) == before.end()) {
-                remove_tree_at(dir.fd, n, stop);
-                changed = true;
-            }
-            return !stop();
-        });
+        // Again until a reading finds none: some file systems pass over names while others are removed.
+        for (bool more = true; more && !stop();) {
+            more = false;
+            each_name(dir.fd, [&](const std::string& n) {
+                if (before.find(beneath + n) == before.end()) {
+                    remove_tree_at(dir.fd, n, stop);
+                    struct stat left{};
+                    more = more || ::fstatat(dir.fd, n.c_str(), &left, AT_SYMLINK_NOFOLLOW) != 0;
+                    changed = true;
+                }
+                return !stop();
+            });
+        }
         for (auto it = before.upper_bound(beneath); it != before.end() && !stop(); ++it) {
             if (it->first.compare(0, beneath.size(), beneath) != 0) break;
             const std::string n = it->first.substr(beneath.size());
@@ -343,11 +381,11 @@ ProtectedPaths::ProtectedPaths(std::string project, const Stop& stop) : project_
     std::size_t room = kKeptOfAll;
     struct stat git{};
     was_folder_ = ::fstatat(root.fd, ".git", &git, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(git.st_mode);
-    if (!was_folder_) read_tree(root.fd, ".git", "", 0, room, stop, git_);
+    if (!was_folder_) read_tree(root.fd, ".git", room, stop, git_);
     for (std::size_t i = 0; i < kProtectedProjectPaths.size(); ++i) {
         const Place p = place_of(kProtectedProjectPaths[i]);
         const Fd in(::openat(root.fd, p.dir.empty() ? "." : p.dir.c_str(), kDir));
-        if (in) read_tree(in.fd, p.name, "", 0, room, stop, before_[i]);
+        if (in) read_tree(in.fd, p.name, room, stop, before_[i]);
     }
 }
 
@@ -390,6 +428,12 @@ ProtectedPaths::Stop after(std::chrono::seconds time, const std::atomic<bool>* c
 }
 
 }  // namespace
+
+std::unique_ptr<ProtectedProject::Hold> ProtectedProject::hold(std::shared_ptr<ProtectedProject> project,
+                                                                const std::atomic<bool>& cancel) {
+    if (!project->enter(cancel)) return nullptr;
+    return std::unique_ptr<Hold>(new Hold(std::move(project)));
+}
 
 bool ProtectedProject::enter(const std::atomic<bool>& cancel) {
     std::lock_guard<std::mutex> lock(mu_);

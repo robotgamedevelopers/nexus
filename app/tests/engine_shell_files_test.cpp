@@ -18,6 +18,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -188,9 +189,34 @@ void test_protected_paths() {
     CHECK(of_wide.restore_changed() == ".claude" && fs::file_size(wide / ".claude" / "settings.json") == 2u);
     CHECK(fs::exists(wide / ".claude" / "3" / (name + "39999")));
     // One told to stop, stops, and the next goes on.
-    engine::ProtectedProject held(none.string());
+    const auto held = std::make_shared<engine::ProtectedProject>(none.string());
     std::atomic<bool> cancel{true};
-    CHECK(!held.enter(cancel));
+    CHECK(engine::ProtectedProject::hold(held, cancel) == nullptr);
+    // A command refused before it began lets go: what the person changes afterwards is theirs.
+    cancel = false;
+    CHECK(engine::ProtectedProject::hold(held, cancel) != nullptr);
+    put(none / ".git" / "config", "the person's");
+    CHECK(engine::ProtectedProject::hold(held, cancel)->leave().empty());
+    CHECK(fs::file_size(none / ".git" / "config") == 12u);
+    // A folder too large to hold keeps nothing beside or above it from being held, whichever was made first.
+    for (const bool first : {true, false}) {
+        const fs::path p = base / (first ? "large-first" : "large-last");
+        auto large_one = [&]() {
+            for (int i = 0; i < 25; ++i) put(p / ".claude" / "worktrees" / "w" / "deep" / std::to_string(i), std::string(3u << 20, 'w'));
+        };
+        if (first) large_one();
+        for (const char* f : {"hooks/pre.sh", "agents/a.md", "commands/c.md"}) put(p / ".claude" / f, "good");
+        if (!first) large_one();
+        const engine::ProtectedPaths of_large(p.string());
+        for (const char* f : {"hooks/pre.sh", "agents/a.md", "commands/c.md"}) put(p / ".claude" / f, "evil");
+        CHECK(of_large.restore_changed() == ".claude");
+        for (const char* f : {"hooks/pre.sh", "agents/a.md", "commands/c.md"}) {
+            std::string text;
+            std::ifstream(p / ".claude" / f) >> text;
+            CHECK(text == "good");
+        }
+        fs::remove_all(p);
+    }
     fs::remove(tree / ".git");
     fs::create_symlink(outside, tree / ".git");
     CHECK(engine::protected_path_that_is_a_link(tree.string()) == ".git");

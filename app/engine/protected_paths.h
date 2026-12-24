@@ -12,6 +12,9 @@
 // them while no command runs, and what it left is then what the next command finds. Nor does it know a repository of the
 // AI's own beneath the project. So nothing outside a wall may run git in an AI's folder as if it were the person's.
 //
+// What is held is 64 MB at most, the shallowest first; past it a file is told by its times and is not put back, and a
+// folder tells only of names added or gone.
+//
 // It reads and writes files: for a worker thread, never the engine's loop.
 #pragma once
 
@@ -20,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -63,15 +67,33 @@ private:
 };
 
 // One project's protected paths while commands run in it, several at once: all are held to what the first of them found,
-// and a reading and a putting back never cross. So a command is told of a change another of the AI's made meanwhile.
+// and a reading and a putting back never cross. So a command is told of a change another of the AI's made meanwhile, and
+// what the person changes there while commands run is put back too (v1 the same, for one command's time).
 // app/engine/models/EngineProtectedPaths.tla; tests/engine_protected_paths_walk.cpp.
 class ProtectedProject {
 public:
     explicit ProtectedProject(std::string project) : project_(std::move(project)) {}
-    bool enter(const std::atomic<bool>& cancel);  // before a command; false: cancelled, and not entered
-    std::string leave();  // once every process of it has ended: ProtectedPaths::restore_changed
+
+    // One command's part in it. However the command ends, begun or refused, this ends with it, and the paths are looked at.
+    class Hold {
+    public:
+        ~Hold() { (void)leave(); }
+        Hold(const Hold&) = delete;
+        Hold& operator=(const Hold&) = delete;
+        // Once every process of the command has ended: ProtectedPaths::restore_changed.
+        std::string leave() { return project_ ? std::exchange(project_, nullptr)->leave() : std::string(); }
+
+    private:
+        friend class ProtectedProject;
+        explicit Hold(std::shared_ptr<ProtectedProject> project) : project_(std::move(project)) {}
+        std::shared_ptr<ProtectedProject> project_;
+    };
+    // Null: cancelled, and not held.
+    static std::unique_ptr<Hold> hold(std::shared_ptr<ProtectedProject> project, const std::atomic<bool>& cancel);
 
 private:
+    bool enter(const std::atomic<bool>& cancel);
+    std::string leave();
     std::mutex mu_;
     std::string project_;
     int inside_ = 0;

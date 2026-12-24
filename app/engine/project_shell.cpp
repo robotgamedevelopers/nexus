@@ -122,7 +122,7 @@ struct ProjectShell::Run {
     std::shared_ptr<Banner> banner;
     // The worker's alone.
     std::string tmp;
-    std::shared_ptr<ProtectedProject> guarded;
+    std::unique_ptr<ProtectedProject::Hold> guarded;
     // The worker makes it, the loop gives it.
     std::mutex mu;
     std::optional<std::pair<bool, std::string>> answer;
@@ -348,18 +348,16 @@ Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, 
     }
 #if defined(__APPLE__)
     for (const std::string_view rel : kProtectedProjectPaths) seat.deny_write.push_back(root + "/" + std::string(rel));
-#endif
-#if !defined(_WIN32)
+#elif !defined(_WIN32)
+    std::shared_ptr<ProtectedProject> project;
     {
         std::lock_guard<std::mutex> lock(shared.projects_mu);
         std::shared_ptr<ProtectedProject>& p = shared.projects[root];
         if (!p) p = std::make_shared<ProtectedProject>(root);
-        run.guarded = p;
+        project = p;
     }
-    if (!run.guarded->enter(cancel)) {
-        run.guarded.reset();
-        return refused("cancelled");
-    }
+    run.guarded = ProtectedProject::hold(std::move(project), cancel);
+    if (!run.guarded) return refused("cancelled");
 #endif
     return {};
 }
@@ -371,7 +369,8 @@ void ProjectShell::finish(Shared& shared, Run& run, WalledRunResult& result) {
         run.answer.emplace(ok, std::move(text));
     };
     if (run.guarded) {
-        const std::string changed = std::exchange(run.guarded, nullptr)->leave();
+        const std::string changed = run.guarded->leave();
+        run.guarded.reset();
         if (!changed.empty()) {
             return done(false, "Refused: protected path " + changed + " cannot be modified inside the sandbox");
         }

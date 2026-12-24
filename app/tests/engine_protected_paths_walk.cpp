@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -35,7 +36,9 @@ int main(int argc, char** argv) {
         text << std::ifstream(hooks / "pre-commit").rdbuf();
         return text.str();
     };
-    nexus::app::engine::ProtectedProject project(dir.string());
+    using nexus::app::engine::ProtectedProject;
+    const auto project = std::make_shared<ProtectedProject>(dir.string());
+    std::array<std::unique_ptr<ProtectedProject::Hold>, 4> holds;
     const std::atomic<bool> cancel{false};
     std::array<bool, 4> inside{};
     bool said = false, corrupted = false;
@@ -53,7 +56,8 @@ int main(int argc, char** argv) {
     while (static_cast<int>(records.size()) <= args.steps) {
         const unsigned r = 1 + random.below(3);
         if (!inside[r]) {
-            if (!project.enter(cancel)) return 1;
+            holds[r] = ProtectedProject::hold(project, cancel);
+            if (!holds[r]) return 1;
             inside[r] = true;
             emit("enter", r);
         } else if (random.below(2) == 0) {
@@ -61,7 +65,8 @@ int main(int argc, char** argv) {
             make(kValues[random.below(3)]);
             emit("change", r);
         } else {
-            said = !project.leave().empty();
+            said = !holds[r]->leave().empty();
+            holds[r].reset();
             inside[r] = false;
             emit("leave", r);
         }
