@@ -440,7 +440,9 @@ Status secure_read_file(const std::string& path, std::size_t max_bytes, SecretBy
                              FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD e = ::GetLastError();
-        return Status::fail(e == ERROR_FILE_NOT_FOUND ? ErrorCode::missing_key : ErrorCode::io_error,
+        // As ENOENT is on the other systems: the file, or a directory on the way to it, is not there.
+        const bool absent = e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+        return Status::fail(absent ? ErrorCode::missing_key : ErrorCode::io_error,
                             "cannot open " + path, {}, {}, {}, {}, static_cast<int>(e));
     }
     LARGE_INTEGER sz{};
