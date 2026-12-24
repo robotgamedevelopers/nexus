@@ -871,7 +871,8 @@ bool is_shell_runner(const std::string& cmd) {
 
 RefusalStatus check_commands_impl(const std::vector<std::vector<std::string>>& commands, const std::string& cwd,
                                   const std::string& ai_home, const std::string& login_home,
-                                  const std::string& tmp_dir, const std::string& core_root = {}) {
+                                  const std::string& tmp_dir, const std::string& core_root,
+                                  const std::vector<std::string>& own_dirs) {
     static const char* const kRuleText =
         "nexus forbids any command that acts on /, ~, /Users, /Volumes, /Library, /System, protected directories, "
         "or a directory above your own (find, ls, du, stat, tree, cd, globs such as /*, and mdfind anywhere)";
@@ -896,6 +897,11 @@ RefusalStatus check_commands_impl(const std::vector<std::vector<std::string>>& c
 
     auto forbidden = [&](const std::string& at) -> bool {
         if (at.empty()) return false;
+        // A directory of the seat's own that the plan grants inside a protected tree (its memory, under
+        // ~/.nexus/server/ais/<seat>): the wall lets it in, so the preflight does too.
+        for (const std::string& d : own_dirs) {
+            if (!d.empty() && under_path(at, fold_firmlink(d))) return false;
+        }
         for (const std::string& p : protected_dirs) {
             if (under_path(at, p)) return true;
         }
@@ -1251,18 +1257,50 @@ std::vector<std::string> ancestors_sorted(const std::vector<std::string>& paths)
 
 std::vector<std::string> link_literals_for(const std::vector<std::string>& spellings) {
     std::vector<std::string> out;
+    auto expand_first_symlink_hop = [&](const std::string& cur_raw, std::string& next_target) -> bool {
+        next_target.clear();
+#if !defined(_WIN32)
+        const std::string clean = lexically_clean_posix(cur_raw);
+        std::size_t pos = 1;
+        while (pos <= clean.size()) {
+            const std::size_t sl = clean.find('/', pos);
+            const std::string prefix = (sl == std::string::npos) ? clean : clean.substr(0, sl);
+            struct stat st{};
+            if (cached_lstat(prefix.c_str(), st) && S_ISLNK(st.st_mode)) {
+                push_unique(out, prefix);
+                char lbuf[PATH_MAX];
+                const ssize_t n = ::readlink(prefix.c_str(), lbuf, sizeof(lbuf) - 1);
+                if (n > 0) {
+                    lbuf[n] = '\0';
+                    std::string target(lbuf);
+                    if (target[0] != '/') {
+                        const std::size_t psl = prefix.rfind('/');
+                        const std::string parent =
+                            (psl == std::string::npos || psl == 0) ? "/" : prefix.substr(0, psl);
+                        target = (parent == "/") ? ("/" + target) : (parent + "/" + target);
+                    }
+                    const std::string rest = (sl == std::string::npos) ? std::string{} : clean.substr(sl);
+                    next_target = lexically_clean_posix(target + rest);
+                    return true;
+                }
+                return false;
+            }
+            if (sl == std::string::npos) break;
+            pos = sl + 1;
+        }
+#else
+        (void)cur_raw;
+#endif
+        return false;
+    };
     for (const std::string& sp : spellings) {
         std::string cur = lexically_clean_posix(sp);
-        for (;;) {
-            const std::size_t sl = cur.rfind('/');
-            if (sl == std::string::npos || sl == 0) break;
-            cur = cur.substr(0, sl);
-#if !defined(_WIN32)
-            struct stat st{};
-            if (cached_lstat(cur.c_str(), st) && S_ISLNK(st.st_mode)) push_unique(out, cur);
-#endif
+        push_unique(out, cur);
+        for (int hop = 0; hop < 16; ++hop) {
+            std::string next;
+            if (!expand_first_symlink_hop(cur, next) || next.empty() || next == cur) break;
+            cur = std::move(next);
         }
-        push_unique(out, lexically_clean_posix(sp));
     }
     return out;
 }
@@ -1415,12 +1453,37 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
                     const std::string tail = rel.substr(sl + 1);
                     return eq_casefolded(tail, "memory") || under_path_casefolded("/" + tail, "/memory");
                 };
+                auto under_two_seg_harness = [&](const std::string& hroot) -> bool {
+                    if (!under_path_casefolded(cand, hroot) || cand.size() <= hroot.size() + 1) return false;
+                    const std::string rel = cand.substr(hroot.size() + 1);
+                    const std::size_t slash = rel.find('/');
+                    return slash != std::string::npos && slash > 0 && slash + 1 < rel.size();
+                };
+                const bool under_harness_account =
+                    under_two_seg_harness(nexus_dir + "/server/harness") ||
+                    under_two_seg_harness(nexus_dir + "/harness");
+                auto under_releases_drivers = [&](const std::string& rel_root) -> bool {
+                    if (!under_strict_child(rel_root) || cand.size() <= rel_root.size() + 1) return false;
+                    const std::string rel = cand.substr(rel_root.size() + 1);
+                    const std::size_t sl = rel.find('/');
+                    if (sl == std::string::npos || sl == 0) return false;
+                    const std::string drv_root = rel_root + "/" + rel.substr(0, sl) + "/drivers";
+                    return under_strict_child(drv_root);
+                };
+                auto under_ro_bin_tree = [&](const std::string& base_root) -> bool {
+                    return under_strict_child(base_root + "/builds") ||
+                           under_path_casefolded(cand, base_root + "/harness-binaries") ||
+                           under_strict_child(base_root + "/current/drivers") ||
+                           under_strict_child(base_root + "/drivers") ||
+                           under_releases_drivers(base_root + "/releases");
+                };
                 const bool allowed_nx =
-                    under_strict_child(nexus_dir + "/server/builds") ||
-                    under_strict_child(nexus_dir + "/builds") ||
-                    under_path_casefolded(cand, nexus_dir + "/server/harness") ||
+                    under_ro_bin_tree(nexus_dir + "/server") ||
+                    under_ro_bin_tree(nexus_dir) ||
+                    under_harness_account ||
                     under_strict_child(nexus_dir + "/work") ||
                     under_strict_child(nexus_dir + "/tmp") ||
+                    under_strict_child(nexus_dir + "/mcp") ||
                     under_ais_memory(nexus_dir + "/ais") ||
                     under_ais_memory(nexus_dir + "/server/ais");
                 if (!allowed_nx) return true;
@@ -1467,7 +1530,7 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
 
 RefusalStatus check_command_line(const std::string& shell_line, const std::string& cwd, const std::string& ai_home,
                                  const std::string& login_home, const std::string& tmp_dir,
-                                 const std::string& core_root) {
+                                 const std::string& core_root, const std::vector<std::string>& own_dirs) {
     [[maybe_unused]] FsCacheScope fs_cache;
     if (shell_line.find('\0') != std::string::npos || cwd.find('\0') != std::string::npos ||
         ai_home.find('\0') != std::string::npos || login_home.find('\0') != std::string::npos ||
@@ -1475,12 +1538,12 @@ RefusalStatus check_command_line(const std::string& shell_line, const std::strin
         return RefusalStatus{false, "nul_byte_refused", "command or path contains embedded NUL byte"};
     }
     const auto cmds = tokenize_simple_commands(shell_line);
-    return check_commands_impl(cmds, cwd, ai_home, login_home, tmp_dir, core_root);
+    return check_commands_impl(cmds, cwd, ai_home, login_home, tmp_dir, core_root, own_dirs);
 }
 
 RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::string& cwd, const std::string& ai_home,
                               const std::string& login_home, const std::string& tmp_dir,
-                              const std::string& core_root) {
+                              const std::string& core_root, const std::vector<std::string>& own_dirs) {
     [[maybe_unused]] FsCacheScope fs_cache;
     if (cwd.find('\0') != std::string::npos || ai_home.find('\0') != std::string::npos ||
         login_home.find('\0') != std::string::npos || tmp_dir.find('\0') != std::string::npos ||
@@ -1494,9 +1557,9 @@ RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::s
     }
     if (argv.empty()) return RefusalStatus{true, {}, {}};
     if (is_shell_runner(argv[0]) && argv.size() >= 3 && (argv[1] == "-c" || argv[1] == "-lc")) {
-        return check_command_line(argv[2], cwd, ai_home, login_home, tmp_dir, core_root);
+        return check_command_line(argv[2], cwd, ai_home, login_home, tmp_dir, core_root, own_dirs);
     }
-    return check_commands_impl({argv}, cwd, ai_home, login_home, tmp_dir, core_root);
+    return check_commands_impl({argv}, cwd, ai_home, login_home, tmp_dir, core_root, own_dirs);
 }
 
 std::string ssh_stand_in_script(const std::string& program) {
@@ -1728,13 +1791,46 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     std::vector<std::string> floor_protected = spec.sibling_homes;
     for (const std::string& ch : core_homes) push_unique(floor_protected, ch);
     std::vector<std::string> all_denies = spec.deny_dirs;
+    std::vector<std::string> implicit_nexus_server_denies;
+    std::vector<std::string> login_home_forms;
     if (!plan.unwalled) {
         if (!spec.login_home.empty()) {
+            const std::string clean_lh = trim_trailing_slashes(lexically_clean_posix(spec.login_home));
+            const std::string real_lh = real_if_exists(clean_lh);
+            push_unique(login_home_forms, (host.os == TargetOS::macos) ? fold_firmlink(clean_lh) : clean_lh);
+            if (!real_lh.empty()) {
+                push_unique(login_home_forms, (host.os == TargetOS::macos) ? fold_firmlink(real_lh) : real_lh);
+            }
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.ssh");
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.config/nova-secrets");
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.config/nova-bus");
-            all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.nexus/server");
+            const std::string nx_srv_raw = trim_trailing_slashes(spec.login_home) + "/.nexus/server";
+            all_denies.push_back(nx_srv_raw);
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.nexus/core");
+
+            const std::string nx_srv_clean = trim_trailing_slashes(lexically_clean_posix(nx_srv_raw));
+            const std::string nx_srv_real = real_if_exists(nx_srv_clean);
+            bool caller_explicitly_denied = false;
+            for (const std::string& exp_d : spec.deny_dirs) {
+                if (!is_abs(exp_d)) continue;
+                const std::string ec = trim_trailing_slashes(lexically_clean_posix(exp_d));
+                const std::string er = real_if_exists(ec);
+                auto covers = [&](const std::string& target, const std::string& denied) -> bool {
+                    if (target.empty() || denied.empty()) return false;
+                    return (host.os == TargetOS::macos)
+                               ? under_path_casefolded(fold_firmlink(target), fold_firmlink(denied))
+                               : under_path(target, denied);
+                };
+                if (covers(nx_srv_clean, ec) || covers(nx_srv_real, ec) ||
+                    covers(nx_srv_clean, er) || covers(nx_srv_real, er)) {
+                    caller_explicitly_denied = true;
+                    break;
+                }
+            }
+            if (!caller_explicitly_denied) {
+                push_unique(implicit_nexus_server_denies, nx_srv_clean);
+                if (!nx_srv_real.empty()) push_unique(implicit_nexus_server_denies, nx_srv_real);
+            }
         }
         for (const std::string& ch : core_homes) {
             all_denies.push_back(ch);
@@ -1817,6 +1913,315 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         return under_path(p, r);
     };
+    auto is_implicit_nexus_server_deny = [&](const std::string& d) -> bool {
+        for (const std::string& imp : implicit_nexus_server_denies) {
+            if (host.os == TargetOS::macos) {
+                if (eq_casefolded(fold_firmlink(d), fold_firmlink(imp))) return true;
+            } else if (d == imp) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto under_os_path = [&](const std::string& path_a, const std::string& base) -> bool {
+        return (host.os == TargetOS::macos) ? under_path_casefolded(path_a, base) : under_path(path_a, base);
+    };
+    auto eq_os_path = [&](const std::string& a, const std::string& b) -> bool {
+        return (host.os == TargetOS::macos) ? eq_casefolded(a, b) : (a == b);
+    };
+    auto normalize_login_home_dot_nexus_prefix = [&](const std::string& raw_cand) -> std::string {
+        if (raw_cand.empty() || login_home_forms.empty()) return raw_cand;
+        const std::string cand = (host.os == TargetOS::macos)
+                                     ? fold_firmlink(trim_trailing_slashes(raw_cand))
+                                     : trim_trailing_slashes(raw_cand);
+        for (const std::string& lh : login_home_forms) {
+            if (!lh.empty() && under_os_path(cand, lh)) return cand;
+        }
+        // When spec.login_home was canonicalized before build_plan (e.g. macOS /var/folders/... ->
+        // /private/var/folders/...) while a grant path still carries the unresolved prefix above login_home,
+        // rewrite only the prefix before the first "/.nexus" segment iff that prefix resolves to login_home.
+        static constexpr std::string_view kDotNexus = "/.nexus";
+        for (std::size_t pos = 1; pos + kDotNexus.size() <= cand.size(); ++pos) {
+            if (cand[pos] != '/') continue;
+            const std::string_view seg(cand.data() + pos, kDotNexus.size());
+            const bool match_seg = (host.os == TargetOS::macos) ? eq_casefolded(seg, kDotNexus) : (seg == kDotNexus);
+            if (!match_seg) continue;
+            const std::size_t after = pos + kDotNexus.size();
+            if (after < cand.size() && cand[after] != '/') continue;
+            const std::string prefix = cand.substr(0, pos);
+            const std::string real_prefix_raw = real_if_exists(prefix);
+            if (!real_prefix_raw.empty()) {
+                const std::string real_prefix =
+                    (host.os == TargetOS::macos) ? fold_firmlink(real_prefix_raw) : real_prefix_raw;
+                for (const std::string& lh : login_home_forms) {
+                    if (!lh.empty() && eq_os_path(real_prefix, lh)) {
+                        return lh + cand.substr(pos);
+                    }
+                }
+            }
+            break;
+        }
+        return cand;
+    };
+    auto is_valid_server_harness_seat_shape = [&](const std::string& raw_cand) -> bool {
+        const std::string cand = normalize_login_home_dot_nexus_prefix(raw_cand);
+        if (spec.seat_name.empty()) return false;
+        for (const std::string& lh : login_home_forms) {
+            if (lh.empty()) continue;
+            const std::string harness = lh + "/.nexus/server/harness";
+            if (under_os_path(cand, harness) && cand.size() > harness.size() + 1) {
+                const std::string rel = cand.substr(harness.size() + 1);
+                const std::size_t slash = rel.find('/');
+                if (slash != std::string::npos && slash > 0 && slash + 1 < rel.size() &&
+                    rel.find('/', slash + 1) == std::string::npos &&
+                    eq_os_path(rel.substr(slash + 1), spec.seat_name)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    auto is_valid_harness_seat_shape = [&](const std::string& raw_cand) -> bool {
+        if (spec.seat_name.empty()) return false;
+        const std::string cand = normalize_login_home_dot_nexus_prefix(raw_cand);
+        if (is_valid_server_harness_seat_shape(cand)) return true;
+        for (const std::string& lh : login_home_forms) {
+            if (lh.empty()) continue;
+            const std::string harness = lh + "/.nexus/harness";
+            if (under_os_path(cand, harness) && cand.size() > harness.size() + 1) {
+                const std::string rel = cand.substr(harness.size() + 1);
+                const std::size_t slash = rel.find('/');
+                if (slash != std::string::npos && slash > 0 && slash + 1 < rel.size() &&
+                    rel.find('/', slash + 1) == std::string::npos &&
+                    eq_os_path(rel.substr(slash + 1), spec.seat_name)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    auto has_nested_secret_entry_on_disk = [&](const std::string& dir) -> bool {
+#if !defined(_WIN32)
+        if (dir.empty() || dir == "/") return false;
+        struct stat st{};
+        for (const char* sub : {"/.ssh", "/.aws", "/.gnupg", "/.kube", "/.nexus/core", "/.config/nova-secrets", "/.config/nova-bus"}) {
+            if (::lstat((dir + sub).c_str(), &st) == 0) return true;
+        }
+#else
+        (void)dir;
+#endif
+        return false;
+    };
+    std::vector<std::string> own_harness_forms;
+    std::vector<std::string> own_account_forms;
+    std::vector<std::string> raw_own_roots_for_sbpl;
+    if (!plan.unwalled) {
+        if (!spec.own_harness_home.empty() && is_abs(spec.own_harness_home) &&
+            bad_path_chars(host.os, spec.own_harness_home).empty()) {
+            const std::string clean_oh_raw = trim_trailing_slashes(lexically_clean_posix(spec.own_harness_home));
+            const std::string real_oh_raw = real_if_exists(clean_oh_raw);
+            if (has_nested_secret_entry_on_disk(clean_oh_raw) ||
+                (!real_oh_raw.empty() && has_nested_secret_entry_on_disk(real_oh_raw))) {
+                plan.refusals.push_back({"account_home_contains_secrets",
+                                         "own_harness_home contains .ssh, .nexus/core, or nova secrets/bus directory"});
+            } else {
+                const std::string clean_oh = (host.os == TargetOS::macos) ? fold_firmlink(clean_oh_raw) : clean_oh_raw;
+                const std::string real_oh = real_oh_raw.empty()
+                                                ? std::string{}
+                                                : ((host.os == TargetOS::macos) ? fold_firmlink(real_oh_raw) : real_oh_raw);
+                if (is_valid_harness_seat_shape(clean_oh) &&
+                    (real_oh.empty() || is_valid_harness_seat_shape(real_oh))) {
+                    push_unique(own_harness_forms, clean_oh);
+                    if (!real_oh.empty()) push_unique(own_harness_forms, real_oh);
+                    push_unique(raw_own_roots_for_sbpl, real_oh_raw.empty() ? clean_oh_raw : real_oh_raw);
+                }
+            }
+        }
+        if (!spec.own_account_home.empty()) {
+            if (!is_abs(spec.own_account_home) || !bad_path_chars(host.os, spec.own_account_home).empty()) {
+                plan.refusals.push_back({"bad_account_home", "own_account_home is not a valid absolute path"});
+            } else {
+                const std::string clean_oa_raw = trim_trailing_slashes(lexically_clean_posix(spec.own_account_home));
+                const std::string real_oa_raw = real_if_exists(clean_oa_raw);
+                const std::string clean_oa = (host.os == TargetOS::macos) ? fold_firmlink(clean_oa_raw) : clean_oa_raw;
+                const std::string real_oa = real_oa_raw.empty()
+                                                ? std::string{}
+                                                : ((host.os == TargetOS::macos) ? fold_firmlink(real_oa_raw) : real_oa_raw);
+                auto is_forbidden_in_lh = [&](const std::string& cand, const std::string& lh) -> bool {
+                    if (!under_os_path(cand, lh)) return false;
+                    const std::string nx = lh + "/.nexus";
+                    if (under_os_path(cand, nx)) {
+                        return !is_valid_harness_seat_shape(cand);
+                    }
+                    for (const char* sub : {"/Library", "/.ssh", "/.aws", "/.gnupg", "/.kube",
+                                            "/.config/nova-secrets", "/.config/nova-bus",
+                                            "/Documents", "/Desktop", "/Downloads", "/Movies",
+                                            "/Music", "/Pictures", "/Photos"}) {
+                        if (under_os_path(cand, lh + sub) || under_os_path(lh + sub, cand)) return true;
+                    }
+                    return false;
+                };
+                bool overlaps_lh = (clean_oa_raw == "/" || real_oa_raw == "/");
+                bool forbidden_in_lh = false;
+                for (const std::string& lh : login_home_forms) {
+                    if (lh.empty()) continue;
+                    if (under_os_path(lh, clean_oa) || (!real_oa.empty() && under_os_path(lh, real_oa))) {
+                        overlaps_lh = true;
+                        break;
+                    }
+                    if (is_forbidden_in_lh(clean_oa, lh) || (!real_oa.empty() && is_forbidden_in_lh(real_oa, lh))) {
+                        forbidden_in_lh = true;
+                        break;
+                    }
+                }
+                if (overlaps_lh) {
+                    plan.refusals.push_back({"bad_account_home",
+                                             "own_account_home cannot equal or enclose login_home or /"});
+                } else if (forbidden_in_lh) {
+                    plan.refusals.push_back({"bad_account_home",
+                                             "own_account_home targets a forbidden path inside login_home"});
+                } else if (has_nested_secret_entry_on_disk(clean_oa_raw) ||
+                           (!real_oa_raw.empty() && has_nested_secret_entry_on_disk(real_oa_raw))) {
+                    plan.refusals.push_back({"account_home_contains_secrets",
+                                             "own_account_home contains .ssh, .nexus/core, or nova secrets/bus directory"});
+                } else {
+                    push_unique(own_account_forms, clean_oa);
+                    if (!real_oa.empty()) push_unique(own_account_forms, real_oa);
+                    push_unique(raw_own_roots_for_sbpl, real_oa_raw.empty() ? clean_oa_raw : real_oa_raw);
+                }
+            }
+        }
+        // When login_home sits under an OS symlink prefix (e.g. macOS /var/folders/... -> /private/var/folders/...),
+        // login_home_forms carries both spellings while canonicalized own_harness_home / own_account_home may carry
+        // only the resolved spelling. Add the matching login_home_forms alias iff zero components below login_home
+        // are symlinks and its resolved target equals the verified own form.
+        auto expand_login_home_aliases = [&](std::vector<std::string>& forms) {
+            const std::vector<std::string> base_forms = forms;
+            for (const std::string& vf : base_forms) {
+                for (const std::string& lh_base : login_home_forms) {
+                    if (lh_base.empty() || !under_os_path(vf, lh_base) || eq_os_path(vf, lh_base)) continue;
+                    if (vf.size() <= lh_base.size() || vf[lh_base.size()] != '/') continue;
+                    const std::string rel_tail = vf.substr(lh_base.size());
+                    for (const std::string& lh_alt : login_home_forms) {
+                        if (lh_alt.empty() || eq_os_path(lh_alt, lh_base)) continue;
+                        const std::string alias = lh_alt + rel_tail;
+                        bool any_sub_symlink = false;
+#if !defined(_WIN32)
+                        std::size_t pos = lh_alt.size() + 1;
+                        while (pos <= alias.size()) {
+                            const std::size_t sl = alias.find('/', pos);
+                            const std::string sub = (sl == std::string::npos) ? alias : alias.substr(0, sl);
+                            struct stat st{};
+                            if (::lstat(sub.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
+                                any_sub_symlink = true;
+                                break;
+                            }
+                            if (sl == std::string::npos) break;
+                            pos = sl + 1;
+                        }
+#endif
+                        if (any_sub_symlink) continue;
+                        const std::string real_alias_raw = real_if_exists(alias);
+                        const std::string real_alias =
+                            real_alias_raw.empty()
+                                ? std::string{}
+                                : ((host.os == TargetOS::macos) ? fold_firmlink(real_alias_raw) : real_alias_raw);
+                        if (!real_alias.empty() && !eq_os_path(real_alias, vf)) continue;
+                        push_unique(forms, alias);
+                    }
+                }
+            }
+        };
+        expand_login_home_aliases(own_harness_forms);
+        expand_login_home_aliases(own_account_forms);
+    }
+    auto is_nexus_server_carveout = [&](const std::string& path, bool allow_ro_carveouts) -> bool {
+        if (path.empty() || implicit_nexus_server_denies.empty()) return false;
+        const std::string cand = normalize_login_home_dot_nexus_prefix(path);
+        for (const std::string& lh : login_home_forms) {
+            if (lh.empty()) continue;
+            if (allow_ro_carveouts) {
+                const std::string srv = lh + "/.nexus/server";
+                const auto strict_child_os = [&](const std::string& parent) -> bool {
+                    return under_os_path(cand, parent) && !eq_os_path(cand, parent);
+                };
+                const auto under_rel_drivers_os = [&](const std::string& rel_root) -> bool {
+                    if (!strict_child_os(rel_root) || cand.size() <= rel_root.size() + 1) return false;
+                    const std::string rel = cand.substr(rel_root.size() + 1);
+                    const std::size_t sl = rel.find('/');
+                    if (sl == std::string::npos || sl == 0) return false;
+                    return strict_child_os(rel_root + "/" + rel.substr(0, sl) + "/drivers");
+                };
+                if (strict_child_os(srv + "/builds") ||
+                    under_os_path(cand, srv + "/harness-binaries") ||
+                    strict_child_os(srv + "/current/drivers") ||
+                    strict_child_os(srv + "/drivers") ||
+                    under_rel_drivers_os(srv + "/releases")) {
+                    return true;
+                }
+            }
+            if (!spec.seat_name.empty() &&
+                under_os_path(cand, lh + "/.nexus/server/ais/" + spec.seat_name + "/memory")) {
+                return true;
+            }
+        }
+        for (const std::string& oh : own_harness_forms) {
+            if (under_os_path(cand, oh)) return true;
+        }
+        for (const std::string& oa : own_account_forms) {
+            if (is_valid_server_harness_seat_shape(oa) && under_os_path(cand, oa)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto is_builds_carveout = [&](const std::string& path) -> bool {
+        if (path.empty()) return false;
+        const std::string cand = normalize_login_home_dot_nexus_prefix(path);
+        for (const std::string& lh : login_home_forms) {
+            if (lh.empty()) continue;
+            for (const std::string& br : {lh + "/.nexus/server/builds", lh + "/.nexus/builds"}) {
+                if (under_os_path(cand, br)) return true;
+            }
+        }
+        return false;
+    };
+    auto violates_account_or_harness_isolation = [&](const std::string& path) -> bool {
+        if (path.empty()) return false;
+        const std::string cand = normalize_login_home_dot_nexus_prefix(path);
+        for (const std::string& lh : login_home_forms) {
+            if (lh.empty()) continue;
+            if (under_os_path(cand, lh + "/.nexus/server/accounts") ||
+                under_os_path(cand, lh + "/.nexus/accounts")) {
+                return true;
+            }
+            for (const std::string& seat_scoped_root :
+                 {lh + "/.nexus/work", lh + "/.nexus/tmp", lh + "/.nexus/mcp"}) {
+                if (under_os_path(cand, seat_scoped_root)) {
+                    if (spec.seat_name.empty()) return true;
+                    if (!under_os_path(cand, seat_scoped_root + "/" + spec.seat_name)) return true;
+                }
+            }
+            for (const std::string& ais_root : {lh + "/.nexus/server/ais", lh + "/.nexus/ais"}) {
+                if (under_os_path(cand, ais_root)) {
+                    if (spec.seat_name.empty()) return true;
+                    if (!under_os_path(cand, ais_root + "/" + spec.seat_name + "/memory")) return true;
+                }
+            }
+            for (const std::string& root_harn : {lh + "/.nexus/server/harness", lh + "/.nexus/harness"}) {
+                if (under_os_path(cand, root_harn)) {
+                    for (const std::string& oh : own_harness_forms) {
+                        if (under_os_path(cand, oh)) return false;
+                    }
+                    for (const std::string& oa : own_account_forms) {
+                        if (is_valid_harness_seat_shape(oa) && under_os_path(cand, oa)) return false;
+                    }
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
 
     // 5. Resolve & wallFloor check AI home, TMPDIR, and extra grants (unless unwalled admin).
     auto add_dir_checked = [&](const std::string& kind, const std::string& raw, std::vector<std::string>& dst,
@@ -1846,8 +2251,18 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                                          kind + " grant " + real + " cannot cover /proc"});
                 return;
             }
+            if (violates_account_or_harness_isolation(clean) || violates_account_or_harness_isolation(real)) {
+                plan.refusals.push_back({"grant_inside_deny",
+                                         kind + " grant " + real + " is outside this seat's own account/harness home"});
+                return;
+            }
             // Re-run deny check AFTER real_if_exists symlink canonicalization AND APFS case/firmlink folding!
             for (const std::string& d : plan.deny_dirs) {
+                const bool allow_builds = (kind != "write");
+                if (is_implicit_nexus_server_deny(d) &&
+                    is_nexus_server_carveout(clean, allow_builds) && is_nexus_server_carveout(real, allow_builds)) {
+                    continue;
+                }
                 if (match_os_under(clean, d) || match_os_under(real, d)) {
                     plan.refusals.push_back({"grant_inside_deny",
                                              kind + " grant " + real + " resolves inside denied path " + d});
@@ -1860,6 +2275,19 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                         plan.refusals.push_back({"wall_floor_write",
                                                  "write grant " + real + " overlaps supervisor core home " + ch});
                         return;
+                    }
+                }
+                const std::string norm_clean = normalize_login_home_dot_nexus_prefix(clean);
+                const std::string norm_real = normalize_login_home_dot_nexus_prefix(real);
+                for (const std::string& lh : login_home_forms) {
+                    if (lh.empty()) continue;
+                    const std::string nx = lh + "/.nexus";
+                    for (const char* ro_sub : {"/builds", "/harness-binaries", "/current", "/drivers", "/releases"}) {
+                        if (match_os_under(norm_clean, nx + ro_sub) || match_os_under(norm_real, nx + ro_sub)) {
+                            plan.refusals.push_back({"grant_inside_deny",
+                                                     "write grant " + real + " targets read-only binary/build root"});
+                            return;
+                        }
                     }
                 }
             }
@@ -1989,6 +2417,98 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             const std::string real = real_if_exists(clean);
             push_unique(plan.helper_exec_files, real.empty() ? clean : real);
         }
+        if (!spec.extra_exec_files.empty()) {
+            std::vector<std::string> dropped;
+            const std::string ai_ref = spec.ai_home.empty() ? "/" : real_if_exists(spec.ai_home);
+            auto kept = wall_floor(spec.extra_exec_files, ai_ref, spec.login_home, floor_protected, &dropped);
+            for (const std::string& d : dropped) {
+                plan.refusals.push_back({"wall_floor_exec_file", "extra exec file rejected by wallFloor: " + d});
+            }
+            const std::vector<std::string>* outer_ro =
+                (spec.role == SeatRole::child && !spec.outer_read_dirs.empty()) ? &spec.outer_read_dirs : nullptr;
+            for (const std::string& raw : kept) {
+                if (raw.empty()) continue;
+                if (!is_abs(raw)) {
+                    plan.refusals.push_back({"bad_exec_file", "exec file must be absolute: " + raw});
+                    continue;
+                }
+#if !defined(_WIN32)
+                struct stat ef_st{};
+                if (!cached_stat(raw.c_str(), ef_st) || !S_ISREG(ef_st.st_mode)) {
+                    plan.refusals.push_back({"bad_exec_file", "exec file is not an existing regular file: " + raw});
+                    continue;
+                }
+#endif
+                const std::string clean = trim_trailing_slashes(lexically_clean_posix(raw));
+                const std::string real = real_if_exists(raw);
+                if (clean.empty() || clean == "/" || real.empty() || real == "/") {
+                    plan.refusals.push_back({"bad_exec_file", "exec file cannot be root: " + raw});
+                    continue;
+                }
+                bool bad_chars = false;
+                for (const std::string& form : {clean, real}) {
+                    const std::string bp = bad_path_chars(host.os, form);
+                    if (!bp.empty()) {
+                        plan.refusals.push_back({"bad_exec_file", "exec file " + form + " " + bp});
+                        bad_chars = true;
+                        break;
+                    }
+                }
+                if (bad_chars) continue;
+                if (match_os_under(clean, "/proc") || match_os_under(real, "/proc")) {
+                    plan.refusals.push_back({"wall_floor_exec_file", "exec file grant " + real + " cannot cover /proc"});
+                    continue;
+                }
+                if (violates_account_or_harness_isolation(clean) || violates_account_or_harness_isolation(real)) {
+                    plan.refusals.push_back({"grant_inside_deny",
+                                             "exec file grant " + real + " is outside this seat's own account/harness home"});
+                    continue;
+                }
+                if (is_builds_carveout(clean) || is_builds_carveout(real)) {
+                    plan.refusals.push_back({"grant_inside_deny",
+                                             "exec file grant " + real + " cannot target static builds/ tree"});
+                    continue;
+                }
+                bool hit_deny = false;
+                for (const std::string& d : plan.deny_dirs) {
+                    if (is_implicit_nexus_server_deny(d) &&
+                        is_nexus_server_carveout(clean, true) && is_nexus_server_carveout(real, true)) {
+                        continue;
+                    }
+                    if (match_os_under(clean, d) || match_os_under(real, d)) {
+                        plan.refusals.push_back({"grant_inside_deny",
+                                                 "exec file grant " + real + " resolves inside denied path " + d});
+                        hit_deny = true;
+                        break;
+                    }
+                }
+                if (hit_deny) continue;
+                std::vector<std::string> post_dropped;
+                (void)wall_floor({real}, ai_ref, spec.login_home, floor_protected, &post_dropped);
+                if (!post_dropped.empty()) {
+                    plan.refusals.push_back({"wall_floor_exec_file",
+                                             "canonicalized exec file rejected by wallFloor: " + real});
+                    continue;
+                }
+                if (outer_ro != nullptr) {
+                    bool contained = false;
+                    for (const std::string& og : *outer_ro) {
+                        const std::string rog = real_if_exists(og);
+                        if (under_path(real, rog) || (clean == real && under_path(clean, trim_trailing_slashes(og)))) {
+                            contained = true;
+                            break;
+                        }
+                    }
+                    if (!contained) {
+                        plan.refusals.push_back({"outside_outer_wall",
+                                                 "exec file " + real + " escapes parent AI outer wall"});
+                        continue;
+                    }
+                }
+                push_unique(plan.exec_files, real);
+                if (clean != real) push_unique(plan.link_spellings, clean);
+            }
+        }
     }
 
     // 6. Build sanitized allow-listed environment.
@@ -2080,23 +2600,30 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     plan.env = std::move(built_env);
     plan.argv = spec.argv;
 
-    // 8. Check deny vs grant overlaps cleanly (grant-inside-deny everywhere; deny-inside-grant on Linux Landlock).
+    // 8. Check deny vs grant overlaps cleanly (grant-inside-deny and deny-inside-grant on both macOS and Linux).
     if (!plan.unwalled) {
-        for (const std::string& d : plan.deny_dirs) {
-            for (const std::string& r : plan.read_dirs) {
-                if (match_os_under(r, d)) {
-                    plan.refusals.push_back(
-                        {"grant_inside_deny", "granted path " + r + " lies inside denied dir " + d});
-                    break;
-                }
-                if (host.os == TargetOS::linux_os && under_path(d, r)) {
-                    plan.refusals.push_back(
-                        {"deny_inside", "deny path " + d + " lies inside granted dir " + r +
-                                            "; grant sibling directories instead on Linux"});
-                    break;
+        auto check_grant_list = [&](const std::vector<std::string>& grants, bool allow_builds) {
+            for (const std::string& d : plan.deny_dirs) {
+                for (const std::string& g : grants) {
+                    if (is_implicit_nexus_server_deny(d) && is_nexus_server_carveout(g, allow_builds)) {
+                        continue;
+                    }
+                    if (match_os_under(g, d)) {
+                        plan.refusals.push_back(
+                            {"grant_inside_deny", "granted path " + g + " lies inside denied dir " + d});
+                        break;
+                    }
+                    if (!is_implicit_nexus_server_deny(d) && match_os_under(d, g)) {
+                        plan.refusals.push_back(
+                            {"deny_inside", "deny path " + d + " lies inside granted dir " + g +
+                                                "; narrow the grant instead of nesting a deny"});
+                        break;
+                    }
                 }
             }
-        }
+        };
+        check_grant_list(plan.read_dirs, true);
+        check_grant_list(plan.write_dirs, false);
     }
 
     if (observer != nullptr) observer->on_step(WallStep::plan_wall, &plan);
@@ -2105,13 +2632,19 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     const std::string eff_cwd = spec.cwd.empty() ? (spec.ai_home.empty() ? real_if_exists(".") : spec.ai_home) : spec.cwd;
     plan.resolved_cwd = real_if_exists(eff_cwd);
     if (!plan.unwalled && spec.preflight_command) {
+        std::vector<std::string> own_dirs;
+        for (const auto* granted : {&plan.write_dirs, &plan.read_dirs}) {
+            for (const std::string& g : *granted) {
+                if (is_nexus_server_carveout(g, false)) own_dirs.push_back(g);
+            }
+        }
         if (!spec.shell_line_to_check.empty()) {
             RefusalStatus cs = check_command_line(spec.shell_line_to_check, plan.resolved_cwd, spec.ai_home,
-                                                  spec.login_home, spec.tmp_dir, spec.core_root);
+                                                  spec.login_home, spec.tmp_dir, spec.core_root, own_dirs);
             if (!cs.ok) plan.refusals.push_back({cs.code, cs.message});
         }
         RefusalStatus as = check_exec_argv(spec.argv, plan.resolved_cwd, spec.ai_home, spec.login_home, spec.tmp_dir,
-                                           spec.core_root);
+                                           spec.core_root, own_dirs);
         if (!as.ok) plan.refusals.push_back({as.code, as.message});
     }
 
@@ -2147,7 +2680,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 reach.insert(reach.end(), host.darwin_opt_roots.begin(), host.darwin_opt_roots.end());
                 reach.insert(reach.end(), plan.read_dirs.begin(), plan.read_dirs.end());
                 reach.insert(reach.end(), plan.write_dirs.begin(), plan.write_dirs.end());
-                if (!under_any(target, reach)) {
+                const bool in_exec_files =
+                    std::find(plan.exec_files.begin(), plan.exec_files.end(), target) != plan.exec_files.end();
+                if (!under_any(target, reach) && !in_exec_files) {
                     plan.refusals.push_back({"bad_read", target + " is outside system roots and granted read/write dirs"});
                 }
                 if (!under_any(plan.resolved_cwd, reach)) {
@@ -2160,15 +2695,64 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     if (observer != nullptr) observer->on_step(WallStep::preflight, &plan);
 
     // 11. Build OS-specific kernel plan even for pure cross-OS unit verification.
+    // On both macOS Seatbelt and Linux Landlock, a driver's own_account_home / own_harness_home root
+    // and its .config directory stay read-only while only verified non-symlink vendor subdirectories
+    // receive write access (preventing folder swaps, .SSH case-fold creation, and self-DoS).
+    const std::string r_ai_home_split = spec.ai_home.empty() ? std::string{} : real_if_exists(spec.ai_home);
+    auto is_protected_driver_home = [&](const std::string& wd) -> bool {
+        if (wd.empty() || eq_os_path(wd, r_ai_home_split)) return false;
+        const std::string wd_cmp = (host.os == TargetOS::macos) ? fold_firmlink(wd) : wd;
+        for (const std::string& oa : own_account_forms) {
+            if (eq_os_path(wd_cmp, oa)) return true;
+        }
+        for (const std::string& oh : own_harness_forms) {
+            if (eq_os_path(wd_cmp, oh)) return true;
+        }
+        return false;
+    };
+    auto collect_driver_home_writable_subdirs = [](const std::string& wd) -> std::vector<std::string> {
+        auto is_real_non_symlink_dir = [](const std::string& dir_path) -> bool {
+#if !defined(_WIN32)
+            struct stat st{};
+            return ::lstat(dir_path.c_str(), &st) == 0 && !S_ISLNK(st.st_mode) && S_ISDIR(st.st_mode);
+#else
+            return exists_dir(dir_path);
+#endif
+        };
+        std::vector<std::string> out;
+        for (const char* sub : {"/tmp", "/.cache", "/.local", "/room",
+                                "/.claude", "/.codex", "/.gemini", "/.grok"}) {
+            const std::string sp = wd + sub;
+            if (is_real_non_symlink_dir(sp)) out.push_back(sp);
+        }
+        const std::string cfg_root = wd + "/.config";
+        if (is_real_non_symlink_dir(cfg_root)) {
+            for (const char* csub : {"/claude", "/codex", "/antigravity", "/gemini", "/grok", "/muse"}) {
+                const std::string csp = cfg_root + csub;
+                if (is_real_non_symlink_dir(csp)) out.push_back(csp);
+            }
+        }
+        const std::string lib_root = wd + "/Library";
+        if (is_real_non_symlink_dir(lib_root)) {
+            for (const char* lsub : {"/Caches", "/Application Support", "/Preferences", "/Logs"}) {
+                const std::string lsp = lib_root + lsub;
+                if (is_real_non_symlink_dir(lsp)) out.push_back(lsp);
+            }
+        }
+        return out;
+    };
+
     if (!plan.unwalled && host.os == TargetOS::macos) {
         std::ostringstream sb;
         sb << "(version 1)\n(deny default (with no-report))\n"
-           << "(allow process-exec* process-fork)\n"
+           << "(allow process-fork)\n"
            << "(allow signal (target self) (target children))\n"
            << "(allow sysctl-read)\n"
+           // v1's mach-lookup set (tools/sandbox/darwin.sb.tmpl at v1.0.80): opendirectoryd.libinfo for getpwuid and
+           // getaddrinfo, system.logger for os_log, trustd.agent for TLS trust. com.apple.SecurityServer (securityd,
+           // the user's Keychain) is left out on purpose, as v1 has since #1823.
            << "(allow mach-lookup\n"
            << "  (global-name \"com.apple.system.opendirectoryd.libinfo\")\n"
-           << "  (global-name \"com.apple.SecurityServer\")\n"
            << "  (global-name \"com.apple.system.logger\")\n"
            << "  (global-name \"com.apple.trustd.agent\"))\n"
            << "(allow file-read* (literal \"/\") (literal \"/etc\") (literal \"/tmp\") (literal \"/var\"))\n"
@@ -2184,7 +2768,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         };
         for (const std::string& sr : darwin_system_roots()) {
             if (sbpl_path_ok(sr, "darwin system root")) {
-                sb << "(allow file-read* (subpath \"" << sr << "\"))\n";
+                sb << "(allow file-read* process-exec* (subpath \"" << sr << "\"))\n";
             }
         }
         sb << "(allow file-read-metadata (literal \"/System\") (literal \"/System/Volumes\") "
@@ -2192,13 +2776,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
               "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\"))\n";
         for (const std::string& opt : host.darwin_opt_roots) {
             if (sbpl_path_ok(opt, "darwin opt root")) {
-                sb << "(allow file-read* (subpath \"" << opt << "\"))\n";
+                sb << "(allow file-read* process-exec* (subpath \"" << opt << "\"))\n";
             }
         }
+        const std::vector<std::string> link_lits = link_literals_for(plan.link_spellings);
         std::vector<std::string> all_granted = host.darwin_opt_roots;
         all_granted.insert(all_granted.end(), plan.read_dirs.begin(), plan.read_dirs.end());
+        all_granted.insert(all_granted.end(), plan.exec_files.begin(), plan.exec_files.end());
         all_granted.insert(all_granted.end(), plan.write_dirs.begin(), plan.write_dirs.end());
         all_granted.insert(all_granted.end(), plan.allow_unix_sockets.begin(), plan.allow_unix_sockets.end());
+        all_granted.insert(all_granted.end(), link_lits.begin(), link_lits.end());
         for (const std::string& anc : ancestors_sorted(all_granted)) {
             if (sbpl_path_ok(anc, "ancestor path")) {
                 sb << "(allow file-read-metadata (literal \"" << anc << "\"))\n";
@@ -2206,22 +2793,51 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
             if (sbpl_path_ok(plan.read_dirs[i], "read dir")) {
-                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n";
+                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
                 plan.darwin.params.push_back("READ" + std::to_string(i) + "=" + plan.read_dirs[i]);
             }
         }
-        for (const std::string& lk : link_literals_for(plan.link_spellings)) {
+        for (std::size_t i = 0; i < plan.exec_files.size(); ++i) {
+            if (sbpl_path_ok(plan.exec_files[i], "exec file")) {
+                sb << "(allow file-read* process-exec* (literal (param \"EXECFILE" << i << "\")))\n";
+                plan.darwin.params.push_back("EXECFILE" + std::to_string(i) + "=" + plan.exec_files[i]);
+            }
+        }
+        for (const std::string& lk : link_lits) {
             if (sbpl_path_ok(lk, "link spelling")) {
                 sb << "(allow file-read* (literal \"" << lk << "\"))\n";
             }
         }
+        struct DarwinHomeSub {
+            std::size_t idx = 0;
+            std::size_t parent_write_idx = 0;
+            std::string path;
+        };
+        std::vector<DarwinHomeSub> darwin_home_subs;
         for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
-            if (sbpl_path_ok(plan.write_dirs[i], "write dir")) {
-                sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n";
+            if (!sbpl_path_ok(plan.write_dirs[i], "write dir")) continue;
+            plan.darwin.params.push_back("WRITE" + std::to_string(i) + "=" + plan.write_dirs[i]);
+            if (is_protected_driver_home(plan.write_dirs[i])) {
+                sb << "(allow file-read* (subpath (param \"WRITE" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
+                for (const std::string& sub : collect_driver_home_writable_subdirs(plan.write_dirs[i])) {
+                    if (!sbpl_path_ok(sub, "driver home write subdir")) continue;
+                    const std::size_t k = darwin_home_subs.size();
+                    darwin_home_subs.push_back({k, i, sub});
+                    plan.darwin.params.push_back("HOMESUB" + std::to_string(k) + "=" + sub);
+                    sb << "(allow file-read* file-write* (subpath (param \"HOMESUB" << k << "\")))\n"
+                       << "(allow process-exec* (subpath (param \"HOMESUB" << k << "\")))\n";
+                    if (!plan.no_unix_in_writes) {
+                        sb << "(allow network-outbound (subpath (param \"HOMESUB" << k << "\")))\n";
+                    }
+                }
+            } else {
+                sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
                 if (!plan.no_unix_in_writes) {
                     sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
                 }
-                plan.darwin.params.push_back("WRITE" + std::to_string(i) + "=" + plan.write_dirs[i]);
             }
         }
         sb << "(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))\n";
@@ -2242,6 +2858,100 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 sb << "(allow network-outbound (remote tcp \"*:" << port << "\"))\n";
             }
         }
+        // Seatbelt is last-match-wins:
+        // 1) Emit implicit ~/.nexus/server denies first.
+        for (std::size_t i = 0; i < plan.deny_dirs.size(); ++i) {
+            if (!is_implicit_nexus_server_deny(plan.deny_dirs[i])) continue;
+            if (sbpl_path_ok(plan.deny_dirs[i], "deny dir")) {
+                sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
+                plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
+            }
+        }
+        // 2) Re-allow verified ~/.nexus/server carve-outs (including metadata on ancestor literals and
+        //    process-exec* on carved-out binary/home subtrees) before non-implicit denies.
+        auto under_non_implicit_deny = [&](const std::string& path) -> bool {
+            for (const std::string& d : plan.deny_dirs) {
+                if (is_implicit_nexus_server_deny(d)) continue;
+                if (match_os_under(path, d)) return true;
+            }
+            return false;
+        };
+        auto is_allowed_server_link_literal = [&](const std::string& lk) -> bool {
+            if (is_nexus_server_carveout(lk, true)) return true;
+            const std::string cand = normalize_login_home_dot_nexus_prefix(lk);
+            for (const std::string& lh : login_home_forms) {
+                if (!lh.empty() && eq_os_path(cand, lh + "/.nexus/server/current")) return true;
+            }
+            return false;
+        };
+        std::vector<std::string> carved_for_ancestors;
+        for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
+            if (is_nexus_server_carveout(plan.read_dirs[i], true) && !under_non_implicit_deny(plan.read_dirs[i])) {
+                carved_for_ancestors.push_back(plan.read_dirs[i]);
+            }
+        }
+        for (std::size_t i = 0; i < plan.exec_files.size(); ++i) {
+            if (is_nexus_server_carveout(plan.exec_files[i], true) && !is_builds_carveout(plan.exec_files[i]) &&
+                !under_non_implicit_deny(plan.exec_files[i])) {
+                carved_for_ancestors.push_back(plan.exec_files[i]);
+            }
+        }
+        for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
+            if (is_nexus_server_carveout(plan.write_dirs[i], false) && !under_non_implicit_deny(plan.write_dirs[i])) {
+                carved_for_ancestors.push_back(plan.write_dirs[i]);
+            }
+        }
+        for (const std::string& lk : link_lits) {
+            if (is_allowed_server_link_literal(lk) && !under_non_implicit_deny(lk)) {
+                carved_for_ancestors.push_back(lk);
+            }
+        }
+        for (const std::string& anc : ancestors_sorted(carved_for_ancestors)) {
+            if (!under_non_implicit_deny(anc) && sbpl_path_ok(anc, "carveout ancestor path")) {
+                sb << "(allow file-read-metadata (literal \"" << anc << "\"))\n";
+            }
+        }
+        for (const std::string& lk : link_lits) {
+            if (is_allowed_server_link_literal(lk) && !under_non_implicit_deny(lk) &&
+                sbpl_path_ok(lk, "carveout link spelling")) {
+                sb << "(allow file-read* (literal \"" << lk << "\"))\n";
+            }
+        }
+        for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
+            if (is_nexus_server_carveout(plan.read_dirs[i], true) && !under_non_implicit_deny(plan.read_dirs[i])) {
+                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
+            }
+        }
+        for (std::size_t i = 0; i < plan.exec_files.size(); ++i) {
+            if (is_nexus_server_carveout(plan.exec_files[i], true) && !is_builds_carveout(plan.exec_files[i]) &&
+                !under_non_implicit_deny(plan.exec_files[i])) {
+                sb << "(allow file-read* process-exec* (literal (param \"EXECFILE" << i << "\")))\n";
+            }
+        }
+        for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
+            if (is_nexus_server_carveout(plan.write_dirs[i], false) && !under_non_implicit_deny(plan.write_dirs[i])) {
+                if (is_protected_driver_home(plan.write_dirs[i])) {
+                    sb << "(allow file-read* (subpath (param \"WRITE" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
+                    for (const DarwinHomeSub& hs : darwin_home_subs) {
+                        if (hs.parent_write_idx != i || under_non_implicit_deny(hs.path)) continue;
+                        sb << "(allow file-read* file-write* (subpath (param \"HOMESUB" << hs.idx << "\")))\n"
+                           << "(allow process-exec* (subpath (param \"HOMESUB" << hs.idx << "\")))\n";
+                        if (!plan.no_unix_in_writes) {
+                            sb << "(allow network-outbound (subpath (param \"HOMESUB" << hs.idx << "\")))\n";
+                        }
+                    }
+                } else {
+                    sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
+                    if (!plan.no_unix_in_writes) {
+                        sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
+                    }
+                }
+            }
+        }
+        // 3) Deny unlink/rename on every write grant root and every driver home writable subdir root.
         for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
             if (sbpl_path_ok(plan.write_dirs[i], "write dir")) {
                 sb << "(deny file-write-unlink (literal (param \"WRITE" << i << "\")))\n";
@@ -2251,7 +2961,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 }
             }
         }
+        for (const DarwinHomeSub& hs : darwin_home_subs) {
+            sb << "(deny file-write-unlink (literal (param \"HOMESUB" << hs.idx << "\")))\n";
+            const std::string folded = fold_firmlink(hs.path);
+            if (folded != hs.path && sbpl_path_ok(folded, "driver home write subdir")) {
+                sb << "(deny file-write-unlink (literal \"" << folded << "\"))\n";
+            }
+        }
+        // 4) Emit all non-implicit denies and defense-in-depth account-home secret subpaths LAST.
         for (std::size_t i = 0; i < plan.deny_dirs.size(); ++i) {
+            if (is_implicit_nexus_server_deny(plan.deny_dirs[i])) continue;
             if (sbpl_path_ok(plan.deny_dirs[i], "deny dir")) {
                 sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
                 plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
@@ -2263,6 +2982,18 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 if (sbpl_path_ok(plan.allow_unix_sockets[i], "allow unix socket")) {
                     sb << "(allow file-read-metadata network-outbound (literal (param \"SOCK" << i << "\")))\n";
                     plan.darwin.params.push_back("SOCK" + std::to_string(i) + "=" + plan.allow_unix_sockets[i]);
+                }
+            }
+        }
+        std::size_t acct_deny_idx = 0;
+        for (const std::string& ar : raw_own_roots_for_sbpl) {
+            for (const char* sub : {"/.ssh", "/.aws", "/.gnupg", "/.kube", "/.nexus/core", "/.config/nova-secrets", "/.config/nova-bus"}) {
+                const std::string dpath = ar + sub;
+                if (sbpl_path_ok(dpath, "account secret deny")) {
+                    sb << "(deny file-read* file-write* process-exec* network-outbound "
+                       << "(subpath (param \"ACCTDENY" << acct_deny_idx << "\")))\n";
+                    plan.darwin.params.push_back("ACCTDENY" + std::to_string(acct_deny_idx) + "=" + dpath);
+                    ++acct_deny_idx;
                 }
             }
         }
@@ -2367,8 +3098,20 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 plan.linux_plan.rules.push_back({rd, read_mask, true});
             }
         }
+        for (const std::string& ef : plan.exec_files) {
+            if (!under_any(ef, plan.read_dirs) && !under_any(ef, plan.write_dirs)) {
+                plan.linux_plan.rules.push_back({ef, kFsExecute | kFsReadFile, true});
+            }
+        }
         for (const std::string& wd : plan.write_dirs) {
-            plan.linux_plan.rules.push_back({wd, plan.linux_plan.handled_fs, true});
+            if (is_protected_driver_home(wd)) {
+                plan.linux_plan.rules.push_back({wd, read_mask, true});
+                for (const std::string& sp : collect_driver_home_writable_subdirs(wd)) {
+                    plan.linux_plan.rules.push_back({sp, plan.linux_plan.handled_fs, true});
+                }
+            } else {
+                plan.linux_plan.rules.push_back({wd, plan.linux_plan.handled_fs, true});
+            }
         }
         for (const std::string& hf : plan.helper_exec_files) {
             plan.linux_plan.rules.push_back({hf, kFsExecute | kFsReadFile, true});

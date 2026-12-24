@@ -556,7 +556,8 @@ void add_no_keychain_git_env(std::map<std::string, std::string>& env) {
 
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
-                                                     bool admin, std::optional<int> claude_token_fd) {
+                                                     bool admin, std::optional<int> claude_token_fd,
+                                                     std::string_view wall_tmp_dir) {
     std::map<std::string, std::string> env = scrub_api_key_vars(base_env);
     if (!admin) {
         env = strip_credential_vars(env);
@@ -572,36 +573,43 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
     env["LANG"] = "en_US.UTF-8";
     env["BROWSER"] = "/usr/bin/false";
 
+    const std::string empty_home_tmp =
+        !wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : (admin ? std::string("/tmp") : std::string{});
     std::string tmp_dir;
     switch (harness) {
         case Harness::Claude:
             if (!home.empty()) env["CLAUDE_CONFIG_DIR"] = home + "/.claude";
-            tmp_dir = home.empty() ? std::string("/tmp") : (home + "/tmp");
+            tmp_dir = home.empty() ? empty_home_tmp : (home + "/tmp");
+            if (!tmp_dir.empty() && env.find("CLAUDE_CODE_TMPDIR") == env.end()) {
+                env["CLAUDE_CODE_TMPDIR"] = tmp_dir;
+            }
             if (claude_token_fd.has_value()) {
                 env["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = std::to_string(*claude_token_fd);
             }
             break;
         case Harness::Codex:
             if (!home.empty()) env["CODEX_HOME"] = home + "/.codex";
-            tmp_dir = home.empty() ? std::string("/tmp") : (home + "/tmp");
+            tmp_dir = home.empty() ? empty_home_tmp : (home + "/tmp");
             break;
         case Harness::Antigravity:
             env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1";
-            if (!home.empty()) tmp_dir = home + "/tmp";
+            tmp_dir = !home.empty() ? (home + "/tmp") : (!wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : std::string{});
             break;
         case Harness::Grok:
             if (!home.empty()) {
                 env["GROK_HOME"] = home + "/.grok";
                 tmp_dir = home + "/.grok/tmp";
+            } else if (!wall_tmp_dir.empty()) {
+                tmp_dir = std::string(wall_tmp_dir);
             }
             env["GROK_MAX_MCP_OUTPUT_BYTES"] = std::to_string(kGrokMcpOutputBytes);
             break;
         case Harness::Muse:
             env["TBH_CREDENTIAL_BACKEND"] = "file";
-            if (!home.empty()) tmp_dir = home + "/tmp";
+            tmp_dir = !home.empty() ? (home + "/tmp") : (!wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : std::string{});
             break;
         case Harness::Mock:
-            if (!home.empty()) tmp_dir = home + "/tmp";
+            tmp_dir = !home.empty() ? (home + "/tmp") : (!wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : std::string{});
             break;
     }
 
@@ -613,9 +621,18 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
         env["TMPDIR"] = tmp_dir;
         env["TMPPREFIX"] = tmp_dir + "/zsh";
         env["PYTHONPYCACHEPREFIX"] = tmp_dir + "/pycache";
-        if (env.find("GOCACHE") == env.end()) env["GOCACHE"] = tmp_dir + "/go-build";
+    }
+    const std::string cache_dir =
+        !home.empty() ? (home + "/.cache") : (!tmp_dir.empty() ? (tmp_dir + "/cache") : std::string{});
+    if (!cache_dir.empty()) {
+        if (env.find("GOCACHE") == env.end()) env["GOCACHE"] = cache_dir + "/go-build";
+        if (env.find("GOPATH") == env.end()) env["GOPATH"] = cache_dir + "/go";
+        if (env.find("GOMODCACHE") == env.end()) env["GOMODCACHE"] = cache_dir + "/go/pkg/mod";
+        if (env.find("GOENV") == env.end()) env["GOENV"] = cache_dir + "/go/env";
+        if (env.find("CARGO_HOME") == env.end()) env["CARGO_HOME"] = cache_dir + "/cargo";
+        if (env.find("PIP_CACHE_DIR") == env.end()) env["PIP_CACHE_DIR"] = cache_dir + "/pip";
         if (env.find("npm_config_cache") == env.end() && env.find("NPM_CONFIG_CACHE") == env.end()) {
-            env["npm_config_cache"] = tmp_dir + "/npm";
+            env["npm_config_cache"] = cache_dir + "/npm";
         }
     }
     return env;
@@ -1290,6 +1307,47 @@ std::string muse_subagent_instructions() {
            std::string(kMuseChildToolsNote);
 }
 
+Status write_grok_room(std::string_view account_home, bool include_project_tools) {
+    if (account_home.empty()) return Status::refused("Grok account_home must not be empty");
+#if !defined(_WIN32)
+    int home_fd = -1;
+    Status st = open_or_mkdir_chain(std::string(account_home), {}, home_fd);
+    if (!st.is_ok()) return st;
+    struct stat hst{};
+    if (::fstat(home_fd, &hst) != 0 || (hst.st_mode & 0022u) != 0) {
+        ::close(home_fd);
+        return Status::refused("Grok account_home has unsafe group/world write bits");
+    }
+    const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
+    st = write_private_file_at(home_fd, profile_name, render_grok_agent_md(include_project_tools));
+    ::close(home_fd);
+    if (!st.is_ok()) return st;
+
+    for (const auto& chain : std::vector<std::vector<std::string>>{{"room"}, {".grok", "tmp"}}) {
+        int dfd = -1;
+        st = open_or_mkdir_chain(std::string(account_home), chain, dfd);
+        if (!st.is_ok()) return st;
+        ::close(dfd);
+    }
+    int ag_fd = -1;
+    st = open_or_mkdir_chain(std::string(account_home), {".grok", "agents"}, ag_fd);
+    if (!st.is_ok()) return st;
+    st = write_private_file_at(ag_fd, "nexus-worker.md", render_grok_worker_md());
+    ::close(ag_fd);
+    return st;
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path home(std::string(account_home));
+    fs::create_directories(home / "room", ec);
+    fs::create_directories(home / ".grok" / "tmp", ec);
+    const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
+    Status st = write_win32_file(home, profile_name, render_grok_agent_md(include_project_tools));
+    if (!st.is_ok()) return st;
+    return write_win32_file(home / ".grok" / "agents", "nexus-worker.md", render_grok_worker_md());
+#endif
+}
+
 Status write_muse_room(std::string_view account_home, bool include_project_tools) {
     if (account_home.empty()) return Status::refused("Muse account_home must not be empty");
     struct Def { const char* name; const char* model; const char* effort; const char* desc; };
@@ -1374,8 +1432,14 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
 }
 
 
-std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id) {
+std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id,
+                                                       const std::function<bool()>& give_up) {
     std::vector<std::string> closed_ids;
+    bool gave_up = false;
+    auto stop = [&]() -> bool {
+        if (!gave_up && give_up && give_up()) gave_up = true;
+        return gave_up;
+    };
     auto is_uuid_lower = [](std::string_view s) -> bool {
         if (s.size() != 36) return false;
         for (std::size_t i = 0; i < s.size(); ++i) {
@@ -1411,6 +1475,8 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
                                                   ? std::string_view(content).substr(pos)
                                                   : std::string_view(content).substr(pos, nl - pos);
             pos = (nl == std::string::npos) ? content.size() : (nl + 1);
+            // A line is parsed in one go, so its length is bounded too (4 MiB); past it nothing is settled.
+            if (stop() || raw_line.size() > (4u << 20)) return {};
             const std::string trimmed = trim_copy(raw_line);
             if (trimmed.empty()) continue;
             JsonValue obj;
@@ -1451,6 +1517,10 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         std::uint64_t now_us = std::max(now_sys_us, last_ts);
         std::string append_buf;
         for (std::size_t idx = 0; idx < closed_ids.size(); ++idx) {
+            if (stop()) {
+                closed_ids.clear();
+                return {};
+            }
             ++last_seq;
             ++now_us;
             char id_hex[37]{};
@@ -1516,6 +1586,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         DIR* dp = ::fdopendir(dup_fd);
         if (!dp) { ::close(dup_fd); return out; }
         while (struct dirent* de = ::readdir(dp)) {
+            if (stop()) break;
             const std::string nm(de->d_name);
             if (is_ndigits(nm, digits)) out.push_back(nm);
         }
@@ -1526,12 +1597,15 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 
     int session_fd = -1;
     for (const auto& yr : list_matching(cur_fd, 4)) {
+        if (stop()) break;
         const int yfd = open_owned_sub(cur_fd, yr.c_str());
         if (yfd < 0) continue;
         for (const auto& mo : list_matching(yfd, 2)) {
+            if (stop()) break;
             const int mfd = open_owned_sub(yfd, mo.c_str());
             if (mfd < 0) continue;
             for (const auto& dy : list_matching(mfd, 2)) {
+                if (stop()) break;
                 const int dfd = open_owned_sub(mfd, dy.c_str());
                 if (dfd < 0) continue;
                 session_fd = open_owned_sub(dfd, sid_str.c_str());
@@ -1546,6 +1620,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
     }
     ::close(cur_fd);
     if (session_fd < 0) return closed_ids;
+    if (stop()) { ::close(session_fd); return closed_ids; }
 
     const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
     if (lock_fd < 0) { ::close(session_fd); return closed_ids; }
@@ -1570,7 +1645,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 
     std::string content(static_cast<std::size_t>(lgst.st_size), '\0');
     std::size_t rd_off = 0;
-    while (rd_off < content.size()) {
+    while (rd_off < content.size() && !stop()) {
         const ssize_t nr = ::pread(log_fd, content.data() + rd_off, content.size() - rd_off,
                                    static_cast<off_t>(rd_off));
         if (nr <= 0) break;
@@ -1729,7 +1804,7 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
     out.harness = opts.harness;
     out.cwd = opts.wall.cwd.empty() ? opts.account_home : opts.wall.cwd;
     out.env = build_process_env(opts.harness, opts.account_home, opts.base_env, opts.wall.admin,
-                                opts.claude_token_fd);
+                                opts.claude_token_fd, opts.wall.tmp_dir);
 
     std::vector<std::string> inner;
     switch (opts.harness) {

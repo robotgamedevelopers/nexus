@@ -201,7 +201,17 @@ public:
 
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
-    void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
+    using WallEnvWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
+                                                std::vector<std::string>&, std::vector<int>&,
+                                                std::map<std::string, std::string>&)>;
+    void set_wall_wrapper(WallWrapper fn) {
+        wall_wrapper_ = std::move(fn);
+        wall_env_wrapper_ = nullptr;
+    }
+    void set_wall_env_wrapper(WallEnvWrapper fn) {
+        wall_env_wrapper_ = std::move(fn);
+        wall_wrapper_ = nullptr;
+    }
     void set_seat_mcp_provider(SeatMcpProvider provider) { seat_mcp_provider_ = std::move(provider); }
     const SeatMcpBinding* active_seat_mcp(const std::string& session_id) const;
     const SeatMcpBinding* active_child_seat_mcp(const std::string& session_id) const;
@@ -498,6 +508,7 @@ private:
     bool closed_ = false;
     WallWrapper wall_wrapper_;
     SeatMcpProvider seat_mcp_provider_;
+    WallEnvWrapper wall_env_wrapper_;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;

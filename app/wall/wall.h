@@ -74,10 +74,10 @@ public:
 // Deterministic command & argv pre-flight floor blocking root, login home, parent walks, and mdfind before spawn.
 [[nodiscard]] RefusalStatus check_command_line(const std::string& shell_line, const std::string& cwd, const std::string& ai_home,
                                  const std::string& login_home, const std::string& tmp_dir = {},
-                                 const std::string& core_root = {});
+                                 const std::string& core_root = {}, const std::vector<std::string>& own_dirs = {});
 [[nodiscard]] RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::string& cwd, const std::string& ai_home,
                               const std::string& login_home, const std::string& tmp_dir = {},
-                              const std::string& core_root = {});
+                              const std::string& core_root = {}, const std::vector<std::string>& own_dirs = {});
 
 // Writes 0700 executable stand-in scripts (ssh, scp, sftp, slogin, ssh-add, ssh-keygen, ssh-agent, ssh-keyscan)
 // that guide the AI to use nexus_ssh and exit 255.
@@ -113,8 +113,11 @@ struct WallPolicySpec {
     std::string ai_home;
     std::string tmp_dir;
     std::string cwd;
+    std::string own_harness_home;
+    std::string own_account_home;
     std::vector<std::string> sibling_homes;
     std::vector<std::string> extra_read_dirs;
+    std::vector<std::string> extra_exec_files;
     std::vector<std::string> extra_write_dirs;
     std::vector<std::string> deny_dirs;
     std::vector<std::string> deny_sockets;
@@ -188,6 +191,7 @@ struct [[nodiscard]] WallPlan {
     bool unwalled = false;
     TargetOS os = TargetOS::linux_os;
     std::vector<std::string> read_dirs;
+    std::vector<std::string> exec_files;
     std::vector<std::string> write_dirs;
     std::vector<std::string> link_spellings;
     std::vector<std::string> deny_dirs;
