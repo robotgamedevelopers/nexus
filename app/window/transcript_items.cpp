@@ -45,17 +45,57 @@ void TranscriptItems::clear() {
 }
 
 void TranscriptItems::clear_for(const std::vector<std::uint64_t>& seqs, const ItemSizes& sizes) {
-    std::vector<std::pair<std::uint64_t, float>> kept;
-    for (std::size_t i = 0; i < items_.size(); ++i) {
-        const Item& item = items_[i];
-        if (item.count != 1 || item.piece.count != 1 || !(item.height > 0) || item.first >= seqs.size() ||
-            seqs[item.first] == 0) {
-            continue;
+    std::vector<Kept> kept;
+    std::vector<Item> parts;
+    for (std::size_t i = 0, next = 0; i < items_.size(); i = next) {
+        // A cut entry's pieces are kept together; any other item stands alone.
+        next = i + 1;
+        while (items_[i].piece.count > 1 && next < items_.size() && items_[next].first == items_[i].first) ++next;
+        const std::size_t first = items_[i].first, last = first + items_[i].count - 1;
+        bool same = last < seqs.size();
+        for (std::size_t e = first; same && e <= last; ++e) same = seqs[e] != 0;
+        bool measured = false;
+        for (std::size_t j = i; j < next; ++j) measured = measured || items_[j].height > 0;
+        if (!same || !measured) continue;
+        kept.push_back({seqs[first], seqs[last], parts.size(), next - i});
+        for (std::size_t j = i; j < next; ++j) {
+            parts.push_back(items_[j]);
+            if (parts.back().height > 0) parts.back().height = std::max(parts.back().height - gap_below(j, sizes), 0.0f);
         }
-        kept.emplace_back(seqs[item.first], std::max(item.height - gap_below(i, sizes), 0.0f));
     }
     clear();
     kept_ = std::move(kept);
+    kept_parts_ = std::move(parts);
+}
+
+// Gives the items just grouped the heights clear_for kept, and a long entry the pieces it was cut into.
+void TranscriptItems::take_back(const ItemSource& source) {
+    std::vector<Item> items;
+    items.reserve(items_.size() + kept_parts_.size());
+    std::vector<std::size_t> measured;   // the ones whose height still lacks the gap below it
+    auto at = kept_.begin();
+    for (const Item& item : items_) {
+        const std::uint64_t first = source.entries[item.first].entry_seq;
+        const std::uint64_t last = source.entries[item.first + item.count - 1].entry_seq;
+        while (at != kept_.end() && at->first < first) ++at;
+        items.push_back(item);
+        if (item.height > 0 || at == kept_.end() || at->first != first || at->last != last) continue;
+        const Item* part = &kept_parts_[at->part];
+        if (at->parts == 1 ? part->chars != item.chars : item.piece.count != 0) continue;   // it joins others than it did
+        items.pop_back();
+        for (std::size_t p = 0; p < at->parts; ++p) {
+            Item back = part[p];
+            back.first = item.first;
+            back.count = item.count;
+            if (p == 0) back.gap = item.gap;
+            if (back.height > 0) measured.push_back(items.size());
+            items.push_back(back);
+        }
+    }
+    items_ = std::move(items);
+    for (const std::size_t i : measured) items_[i].height += gap_below(i, source.sizes);
+    kept_.clear();
+    kept_parts_.clear();
 }
 
 void TranscriptItems::forget_heights() {
@@ -199,19 +239,7 @@ void TranscriptItems::group(const ItemSource& source, const TranscriptItems* oth
         push(item);
     }
     entries_ = grouped;
-    if (!kept_.empty()) {
-        for (std::size_t i = 0; i < items_.size(); ++i) {
-            Item& item = items_[i];
-            if (item.height > 0 || item.count != 1 || item.piece.count != 1) continue;
-            const std::uint64_t seq = entries[item.first].entry_seq;
-            const auto at = std::lower_bound(kept_.begin(), kept_.end(), seq,
-                                             [](const auto& kept, std::uint64_t s) { return kept.first < s; });
-            if (at != kept_.end() && at->first == seq && at->second > 0) {
-                item.height = at->second + gap_below(i, source.sizes);
-            }
-        }
-        kept_.clear();
-    }
+    if (!kept_.empty()) take_back(source);
     // Heights the other mode has measured since these items were grouped.
     if (other != nullptr && (width_ < 1 || other->width_ < 1 || std::abs(width_ - other->width_) < 1)) {
         for (std::size_t m = 0; m < items_.size(); ++m) {
@@ -351,6 +379,12 @@ std::optional<TranscriptItems::Anchor> TranscriptItems::anchor(const ItemSource&
     return std::nullopt;
 }
 
+float TranscriptItems::end(const ItemSource& source, float inset) const {
+    float y = inset;
+    for (std::size_t i = 0; i < items_.size(); ++i) y += height(i, source);
+    return y;
+}
+
 std::optional<float> TranscriptItems::offset_of(const ItemSource& source, const Anchor& at, float inset) const {
     float y = inset;
     std::size_t i = 0;
@@ -359,7 +393,8 @@ std::optional<float> TranscriptItems::offset_of(const ItemSource& source, const 
     if (items_[i].first <= at.entry) {
         float tall = 0;
         for (std::size_t j = i; j < items_.size() && items_[j].first == items_[i].first; ++j) tall += height(j, source);
-        y += std::min(std::max(at.into, 0.0f), std::max(tall - 1, 0.0f));
+        // The view at its very top stands above the first item, in the room there: as far above it still.
+        y += std::min(std::max(at.into, -inset), std::max(tall - 1, 0.0f));
     }
     return y;
 }

@@ -38,17 +38,38 @@ NSPasteboardType type_of(const std::string& mime) {
 
 }  // namespace
 
+NSPasteboardItem* clipboard_item(const ClipboardContent& content) {
+    NSPasteboardItem* item = [[NSPasteboardItem alloc] init];
+    NSString* text = text_of(content.text);
+    if (text.length > 0) [item setString:text forType:NSPasteboardTypeString];
+    NSString* html = text_of(content.html);
+    if (html.length > 0) [item setString:html forType:NSPasteboardTypeHTML];
+    NSPasteboardType type = content.image != nullptr ? type_of(content.image_type) : nil;
+    if (type != nil) {
+        [item setData:[NSData dataWithBytes:content.image->data() length:content.image->size()] forType:type];
+    }
+    return item;
+}
+
+NSBitmapImageRep* clipboard_pixels(const std::uint8_t* rgba, std::uint32_t width, std::uint32_t height) {
+    unsigned char* planes[] = {const_cast<unsigned char*>(rgba)};   // read alone
+    NSBitmapImageRep* pixels = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:planes
+                                                                       pixelsWide:static_cast<NSInteger>(width)
+                                                                       pixelsHigh:static_cast<NSInteger>(height)
+                                                                    bitsPerSample:8
+                                                                  samplesPerPixel:4
+                                                                         hasAlpha:YES
+                                                                         isPlanar:NO
+                                                                   colorSpaceName:NSCalibratedRGBColorSpace
+                                                                     bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
+                                                                      bytesPerRow:static_cast<NSInteger>(width) * 4
+                                                                     bitsPerPixel:32];
+    return [pixels bitmapImageRepByRetaggingWithColorSpace:NSColorSpace.sRGBColorSpace];
+}
+
 long write_clipboard_to(NSPasteboard* board, const ClipboardContent& content) {
     @autoreleasepool {
-        NSPasteboardItem* item = [[NSPasteboardItem alloc] init];
-        NSString* text = text_of(content.text);
-        if (text.length > 0) [item setString:text forType:NSPasteboardTypeString];
-        NSString* html = text_of(content.html);
-        if (html.length > 0) [item setString:html forType:NSPasteboardTypeHTML];
-        NSPasteboardType type = content.image != nullptr ? type_of(content.image_type) : nil;
-        if (type != nil) {
-            [item setData:[NSData dataWithBytes:content.image->data() length:content.image->size()] forType:type];
-        }
+        NSPasteboardItem* item = clipboard_item(content);
         if (item.types.count == 0) {
             if (!content.text.empty() || !content.html.empty() || content.image != nullptr) {
                 NSLog(@"nexus: nothing of the copy can be put on the clipboard. Try copying it again.");
@@ -67,19 +88,7 @@ long write_clipboard_to(NSPasteboard* board, const ClipboardContent& content) {
 bool add_pixels_to(NSPasteboard* board, long count, const std::uint8_t* rgba, std::uint32_t width, std::uint32_t height) {
     if (count == 0 || rgba == nullptr || width == 0 || height == 0) return false;
     @autoreleasepool {
-        unsigned char* planes[] = {const_cast<unsigned char*>(rgba)};   // read alone
-        NSBitmapImageRep* pixels = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:planes
-                                                                           pixelsWide:static_cast<NSInteger>(width)
-                                                                           pixelsHigh:static_cast<NSInteger>(height)
-                                                                        bitsPerSample:8
-                                                                      samplesPerPixel:4
-                                                                             hasAlpha:YES
-                                                                             isPlanar:NO
-                                                                       colorSpaceName:NSCalibratedRGBColorSpace
-                                                                         bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
-                                                                          bytesPerRow:static_cast<NSInteger>(width) * 4
-                                                                         bitsPerPixel:32];
-        pixels = [pixels bitmapImageRepByRetaggingWithColorSpace:NSColorSpace.sRGBColorSpace];
+        NSBitmapImageRep* pixels = clipboard_pixels(rgba, width, height);
         NSData* tiff = pixels.TIFFRepresentation;
         if (tiff == nil) {
             NSLog(@"nexus: a copied image's pixels could not be written; its own bytes, HTML and words are on the clipboard.");
