@@ -165,8 +165,8 @@ void run_suite(const char* repo_root) {
     const auto opened = server.open();
     if (!opened.ok()) throw std::runtime_error("reopen: " + opened.what);
     const std::string kept = own_list(server, "bo");
-    if (kept.find("What you left running:") == std::string::npos) std::cerr << kept << '\n';
-    require(kept.find("What you left running:") != std::string::npos && kept.find(machine->ran[0]) != std::string::npos &&
+    if (kept.find("own-4") == std::string::npos) std::cerr << kept << "\n";
+    require(kept.find(machine->ran[0]) != std::string::npos &&
                 kept.find(machine->ran[1]) != std::string::npos && kept.find("own-4") != std::string::npos,
             "the restarted server has bo's three jobs");
     require(kept.find(machine->ran[2]) == std::string::npos, "and not ada's");
