@@ -167,9 +167,16 @@ void the_map(Desktop& desktop, Ear& ear) {
     auto ran = engine::run_window_actions(context, R"([{"do": "sound", "cue": "ready"}])");
     require(ran.done == 1, "the sound action");
     ear.hears("ready", "the sound action");
-    ran = engine::run_window_actions(context, R"([{"do": "sound"}, {"do": "sound", "cue": "no_such_cue"}])");
-    require(ran.done == 1 && ran.refused.size() == 1, "a sound with no cue is refused; one with no entry is silent");
+    ran = engine::run_window_actions(context, R"([{"do": "sound"}])");
+    require(ran.done == 0 && ran.refused.size() == 1, "a sound with no cue is refused");
+    ran = engine::run_window_actions(context, R"([{"do": "sound", "cue": "no_such_cue"}])");
+    require(ran.done == 1, "one with no entry is silent");
     ear.hears("", "no cue");
+    std::string many = "[";
+    for (int i = 0; i < 10000; ++i) many += R"({"do": "sound", "cue": "step"},)";
+    ran = engine::run_window_actions(context, many + R"({"do": "sound", "cue": "ready"}])");
+    require(ran.done == 10001, "ten thousand sounds at once");
+    ear.hears("ready", "the last of them is the one asked for");
     // The script has these rows and no others.
     const auto map = desktop.window().call_view(engine::kWindowSoundsModule, "event", "[\"no_such_event\",{}]");
     require(map.ok && map.result_json == "[]", "an event the map does not name plays nothing");
