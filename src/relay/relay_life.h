@@ -4,8 +4,8 @@
 // model; tests/relay/relay_walk.cpp binds this code to it by trace. relay/relay_port.h does the processes, the pipes
 // and the threads around it, and asks it everything; there is no OS and no clock here (time is an argument, in ms).
 //
-// One relay at a time: started is refused while a relay is live (started and not yet ended), and the port reports
-// ended only once the relay's process has exited. The first starts at once; after one ends, the next waits a backoff:
+// One wsl.exe child per port at a time. The port permits retries only after a failed launch or confirmed child
+// exit. The Linux relay can outlive that child. The first starts at once. Subsequent launches wait a backoff.
 // 1 s, doubling to at most 10 s, and 1 s again after a relay that ran 10 s or more.
 //
 // The window's numbers: send numbers the window's actions 1, 2, 3, ... across every relay, never reusing one. Each
@@ -84,7 +84,7 @@ public:
     bool take(std::string* bytes);
     // Bytes the live relay wrote. False, with why, once they are not the relay protocol: the port ends that relay.
     bool feed(const char* data, std::size_t size, std::string* why);
-    // The live relay's process exited, for `why`. The actions written to it and not acknowledged are cut.
+    // The current attempt ended for `why`. The actions written to it and not acknowledged are cut.
     void ended(const std::string& why, LifeMs now);
 
     // Read by the walk and the tests.

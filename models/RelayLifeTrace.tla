@@ -11,7 +11,7 @@
 (*     gen, left, backoff, sent, written, base, ackHigh and cut read from   *)
 (*     the code (RelayLife's), told the poll results in order, age the    *)
 (*     simulated seconds since launch (saturated at ten),                 *)
-(*     and procs, wr and ap from the walk's world: the relay processes, and *)
+(*     and procs, wr and ap from the walk's world: the wsl.exe children, and *)
 (*     each action's relays and the server's applications of it, found by  *)
 (*     the action's own text (the window's number), not by the code's      *)
 (*     bookkeeping. The relays are real RelayServer ends, reading the bytes *)

@@ -8,7 +8,7 @@
 // made up, never the system's. It plays the port and everything around RelayLife, as the port does: the window's
 // actions (send, numbered by RelayLife, each with its number as its text, so that the world knows an action by its
 // bytes and not by the code's bookkeeping) and polls; relays started when mayStart says so, and only once the last
-// one's process exited; the bytes RelayLife hands over (take) read by a real RelayServer per relay; each relay's Hello
+// wsl.exe child exited; the bytes RelayLife hands over (take) read by a real RelayServer per relay; each relay's Hello
 // back, and its link's state as real StateWriter frames carrying the server's first unapplied action of that relay's
 // link; the server applying what each relay's link delivered, per link in order, a relay that ended included (what
 // was in flight); relays that end, by a crash or by bytes that are not the protocol (refused by RelayLife, then ended
@@ -17,7 +17,7 @@
 // seconds while RelayLife waits; and at the end, sometimes, the window's exit.
 //
 // --faulty-resend writes again to the next relay the actions a relay that ended cut (a port that "loses nothing");
-// --faulty-early-end tells RelayLife a relay ended when its output closes, before its process exits; and
+// --faulty-early-end tells RelayLife a relay ended when its output closes, before wsl.exe exits; and
 // --faulty-ack-delivered has the relays report as applied what they delivered. The other two
 // faults start the relay on a stale clock, or deliver a poll batch twice. TLC must reject all five.
 
@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "relay/relay_ends.h"
+#include "relay/wsl_child.h"
 #include "relay/relay_life.h"
 #include "relay/relay_wire.h"
 
@@ -61,7 +62,7 @@ constexpr std::uint64_t kMaxActions = 48;
 // applied.
 struct Relay {
     std::uint64_t gen = 0;
-    bool process = true;        // its process runs
+    bool process = true;        // the simulated wsl.exe process runs
     bool hello = false;         // it wrote its Hello to the window
     RelayServer end;
     std::vector<std::uint64_t> delivered;   // the window's numbers, in its link's order
@@ -205,8 +206,17 @@ int main(int argc, char** argv) {
     std::vector<std::string> trace{record(w, life)};
     int crashes = 0, refused = 0, mismatched = 0, starts = 0, applied = 0, acks = 0, polls = 0;
     bool stopped = false;
-    // The relay whose output closed while its process runs on (--faulty-early-end).
-    Relay* lingering = nullptr;
+    // Only the simulated OS wait changes the process count. It is observed in the trace, never a start guard here.
+    auto finish = [&](Relay* r, const std::string& why) {
+        WslChild child(true);
+        child.waitForExit(r, [&](Relay* handle, std::uint32_t timeout) {
+            if (timeout != WslChild::forever) return 258u;  // WAIT_TIMEOUT
+            if (!faultyEarlyEnd) handle->process = false;
+            return WslChild::signaled;
+        });
+        child.finish(life, why, w.now);
+        w.live = nullptr;
+    };
     for (long k = 0; k < steps; ++k) {
         // Near the end, sometimes, the window exits.
         if (!stopped && k > steps - steps / 10 && rng.below(steps / 10 + 1) == 0) {
@@ -227,9 +237,8 @@ int main(int argc, char** argv) {
                 }
                 break;
             }
-            case 1: {   // the port starts a relay: RelayLife says when, and none while one's process runs
+            case 1: {   // the port starts a relay when RelayLife says so
                 if (stopped || !life.mayStart(w.now) || life.relays() >= kMaxRelays) break;
-                if (w.procs() > 0 && !faultyEarlyEnd) break;
                 if (!life.started(w.now)) {
                     std::fprintf(stderr, "relay_walk: started refused although mayStart\n");
                     return 1;
@@ -321,14 +330,8 @@ int main(int argc, char** argv) {
                 } else {
                     ++crashes;
                 }
-                if (faultyEarlyEnd) {
-                    lingering = r;      // its output closed; its process exits later
-                } else {
-                    r->process = false;
-                }
-                w.live = nullptr;
                 const std::vector<std::uint64_t> before = life.cut();
-                life.ended(why, w.now);
+                finish(r, why);
                 if (faultyResend) {
                     // Each handed over again as a new action, one step each: the next relay is written the old
                     // action under a new number.
@@ -351,10 +354,6 @@ int main(int argc, char** argv) {
                 break;
             }
             default: {  // the clock: by whole seconds while RelayLife waits, by anything else otherwise
-                if (lingering != nullptr && rng.below(2) == 0) {
-                    lingering->process = false;
-                    lingering = nullptr;
-                }
                 if (life.phase() == RelayLife::Phase::Waiting) {
                     w.now += 1000;
                 } else {
@@ -367,9 +366,7 @@ int main(int argc, char** argv) {
         trace.push_back(record(w, life));
         // After the window's exit, its relay ends by itself (its input closed).
         if (stopped && w.live != nullptr && rng.below(4) == 0) {
-            w.live->process = false;
-            w.live = nullptr;
-            life.ended("stopped", w.now);
+            finish(w.live, "stopped");
             trace.push_back(record(w, life));
         }
     }

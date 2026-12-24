@@ -1,4 +1,5 @@
 #include "relay/relay_port.h"
+#include "relay/wsl_child.h"
 
 #include "launch_paths.h"
 
@@ -51,7 +52,9 @@ LifeMs nowMs() {
 
 } // namespace
 
-// One relay process and its pipes' ends on this side.
+static_assert(WslChild::forever == INFINITE && WslChild::signaled == WAIT_OBJECT_0);
+
+// One wsl.exe process and its pipes' ends on this side.
 struct RelayPort::Process {
     PROCESS_INFORMATION info{};
     HANDLE input = nullptr;     // the relay's standard input, written here
@@ -172,6 +175,7 @@ void RelayPort::run() {
         Process process;
         std::string why;
         const bool running = process.start(options_.wsl, words, &why);
+        WslChild child(running);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             life_.started(nowMs());
@@ -259,10 +263,11 @@ void RelayPort::run() {
                 volatile char* p = buf;
                 for (std::size_t i = 0; i < sizeof buf; ++i) p[i] = 0;
             }
-            // The relay has ended only once its process has: RelayLife hears of it after, never before.
-            WaitForSingleObject(process.info.hProcess, INFINITE);
+            // EOF can precede wsl.exe's exit. Waiting on its handle cannot establish when the Linux relay exits.
+            const bool exited = child.waitForExit(process.info.hProcess, WaitForSingleObject);
+            if (!exited) why = lastError("cannot confirm wsl.exe exited") + ". Restart this window to reconnect";
             DWORD code = 0;
-            GetExitCodeProcess(process.info.hProcess, &code);
+            if (exited) GetExitCodeProcess(process.info.hProcess, &code);
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 writerDone = true;
@@ -274,15 +279,17 @@ void RelayPort::run() {
             std::lock_guard<std::mutex> lock(mutex_);
             // Every reason there is, none hiding another: the protocol's refusal, the exit code, the last line of its
             // standard error, and what it wrote before its Hello.
-            why = relayEnded(broken, code, lastLine, beforeHello, helloRead);
+            if (exited) why = relayEnded(broken, code, lastLine, beforeHello, helloRead);
         }
+        bool retry;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            life_.ended(why, nowMs());
+            retry = child.finish(life_, why, nowMs());
             if (stopping_) return;
             std::fprintf(stderr, "nexus: %s\n", why.c_str());
         }
         wake();
+        if (!retry) return;
     }
 }
 
