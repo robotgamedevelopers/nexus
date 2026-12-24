@@ -200,10 +200,17 @@ void run_suite(const char* repo_root) {
     // A turn's end asks again; an upgrade in the middle of that does not wait for it.
     enqueue_completion(host, "bo", "", "Looking");
     require(desktop.pump_until([&] { return !server.async_drain_refusal().empty(); }), "the turn's end asks again");
+    // The ask under way is cut (its ssh is stopping), and the drain that comes next finds nothing in flight.
     std::vector<std::uint8_t> payload;
+    const cp::Status cut = server.drain_for_upgrade(payload);
+    require(cut.ok() || cut.what.find("(stopping)") != std::string::npos, "an upgrade cuts a sweep's ask");
+    const std::size_t looked = machine->looked.size();
+    (void)server.async_jobs().run_next_manual_work();
+    (void)server.drain_async_completions();
     const cp::Status drained = server.drain_for_upgrade(payload);
     if (!drained.ok()) std::cerr << "drain: " << drained.what << '\n';
-    require(drained.what.find("async jobs in flight") == std::string::npos, "an upgrade does not wait for a sweep");
+    require(drained.what.find("async jobs in flight") == std::string::npos && machine->looked.size() == looked,
+            "an upgrade does not wait for a sweep");
     require(own_list(server, "bo").find(machine->ran[1]) != std::string::npos, "and the job stays on the ledger");
 }
 
