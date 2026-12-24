@@ -16,7 +16,7 @@ namespace nexus::app::engine {
 
 inline constexpr const char* kDriverLinesModule = "scripts/tools/driver_lines.star";
 
-// Returns whether the line was said. Its words not to be had (no Starlark, or a call that failed) says nothing: the
+// Returns whether the line was written; Muse's answer says whether it was said. Its words not to be had (no Starlark, or a call that failed) says nothing: the
 // line stays owed, and the cause goes to the server's log.
 bool say_muse_stuck_line(drivers::DriverSessionManager& drivers, const starlark::StarlarkHost* starlark,
                          const std::string& session_id, std::uint64_t now_ms);

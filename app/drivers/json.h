@@ -78,4 +78,11 @@ struct JsonValue {
 Status parse_json(std::string_view text, JsonValue& out, std::size_t max_bytes = kDefaultMaxJsonBytes,
                   std::size_t max_depth = kDefaultMaxJsonDepth, std::size_t max_values = kUnlimitedJsonValues);
 
+// A vendor CLI's line, read as v1 read it (Python's json.loads in Rpc.read, JSON.parse in the Agent SDK), so that a line
+// v1 took is never a line that ends the turn: a lone surrogate escape reads as U+FFFD (a tool result cut inside an
+// emoji), a field given twice takes its last value, a number past a double's range reads as infinity, NaN, Infinity and
+// -Infinity read as such, and nesting goes to 1,000 levels (Python's limit).
+inline constexpr std::size_t kMaxVendorJsonDepth = 1000;
+Status parse_vendor_json(std::string_view text, JsonValue& out, std::size_t max_bytes, std::size_t max_values);
+
 } // namespace nexus::app::drivers

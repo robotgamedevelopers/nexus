@@ -112,6 +112,12 @@ struct Session {
         fail(name);
     }
 
+    // The session manager steers the owed line into the turn, and Muse takes it.
+    void told() {
+        (void)adapter.encode_steer(900, 1, 1, "s", "the line");
+        adapter.muse_stuck_sent();
+        feed(R"({"jsonrpc":"2.0","id":900,"result":{}})");
+    }
     const MuseSpawns& spawns() const { return adapter.muse_spawns(); }
     std::set<std::string> stalled() const { return spawns().stalled(); }
 };
@@ -470,14 +476,30 @@ void test_only_a_failed_spawn_carries_the_conflict() {
     CHECK(!muse_spawn_conflicted("item/completed", JsonValue()));
 }
 
+void test_a_stalled_child_holds_back_no_wake() {
+    // The last running child ends between turns: it is the last, whatever a failed spawn left behind.
+    std::vector<proto::DriverMessage> events;
+    Session s;
+    s.spawn_failed("a");
+    CHECK(s.stalled().size() == 1);
+    s.child("live", "running", "item/started");
+    s.turn = 0;
+    CHECK(s.adapter.feed_vendor_line(
+              notify("item/completed", R"({"itemId":"item-live","kind":"subagent","controlStatus":"closed"})"), 0, events)
+              .is_ok());
+    CHECK(events.size() == 1);
+    const auto* left = std::get_if<proto::ChildAgents>(&events.front());
+    CHECK(left && left->count == 0 && left->wake_required);
+}
+
 void test_the_conflict_owes_the_line_once_a_host() {
     Session s;
     s.spawn_failed("a");
-    CHECK(s.spawns().stuck() == MuseSpawns::Stuck::Owed && s.adapter.muse_stuck_owed());
+    CHECK(s.spawns().stuck() == MuseSpawns::Stuck::Owed);
     s.spawn_failed("b");  // a later failure owes nothing more: the line is owed already
     CHECK(s.spawns().stuck() == MuseSpawns::Stuck::Owed);
-    s.adapter.muse_stuck_said();
-    CHECK(s.spawns().stuck() == MuseSpawns::Stuck::Said && !s.adapter.muse_stuck_owed());
+    s.told();
+    CHECK(s.spawns().stuck() == MuseSpawns::Stuck::Said);
     s.spawn_failed("c");
     s.fail("d");  // a failure of a call never seen open still says the session is stuck: still said, once
     CHECK(s.spawns().stuck() == MuseSpawns::Stuck::Said);
@@ -496,7 +518,7 @@ void test_a_new_host_owes_it_again_only_when_a_spawn_fails_on_it() {
     // line still owed is lost with its host; the next host's first such failure owes it again.
     Session s;
     s.spawn_failed("a");
-    CHECK(s.adapter.muse_stuck_owed());
+    CHECK(s.spawns().stuck() == MuseSpawns::Stuck::Owed);
     Session next;
     CHECK(next.spawns().stuck() == MuseSpawns::Stuck::No);
     next.child("z", "running", "item/started");
@@ -524,9 +546,9 @@ void test_the_faults_the_walk_plants() {
     Session s;
     s.adapter.set_muse_spawn_faults(twice);
     s.spawn_failed("a");
-    s.adapter.muse_stuck_said();
+    s.told();
     s.spawn_failed("b");
-    CHECK(s.adapter.muse_stuck_owed());  // owed again: what WMuseSpawnsTwice rejects
+    CHECK(s.spawns().stuck() == MuseSpawns::Stuck::Owed);  // owed again: what WMuseSpawnsTwice rejects
     MuseSpawns::Faults unseen;
     unseen.owed_at_start = true;
     CHECK(MuseSpawns(unseen).stuck() == MuseSpawns::Stuck::Owed);  // what WMuseSpawnsUnseen rejects
@@ -557,6 +579,7 @@ int main() {
     test_only_a_failed_call_ends_and_only_the_item_it_plainly_made();
     test_a_stalled_child_that_ends_leaves_nothing();
     test_only_a_failed_spawn_carries_the_conflict();
+    test_a_stalled_child_holds_back_no_wake();
     test_the_conflict_owes_the_line_once_a_host();
     test_a_conflict_needs_no_item_id();
     test_a_new_host_owes_it_again_only_when_a_spawn_fails_on_it();

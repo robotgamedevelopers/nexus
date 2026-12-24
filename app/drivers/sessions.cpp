@@ -1414,7 +1414,7 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
 Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms) {
     if (rt.closing_since_ms) return Status::ok();
     JsonValue doc;
-    if (!parse_json(line, doc, proto::kMaxVendorLineBytes, kDefaultMaxJsonDepth, proto::kMaxVendorLineValues).is_ok() ||
+    if (!parse_vendor_json(line, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues).is_ok() ||
         doc.get("method") ||
         doc.get_u64("id") != rt.codex_boot_req_id) {
         return Status::ok();

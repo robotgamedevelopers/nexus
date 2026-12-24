@@ -87,10 +87,24 @@ struct Rig {
     nexus::starlark::CapabilityHost caps;
     nexus::starlark::StarlarkHost star{caps};
     std::uint64_t now = 1000;
+    bool names_turns = true;
+    bool refuses = false;
 
     explicit Rig(bool words = true) {
         host.set_reply_handler([this](std::string_view line) {
             written.emplace_back(line);
+            // Muse's answers: a turn/start gives the turn's id; a turn/steer is taken, or refused as an ended turn's.
+            JsonValue doc;
+            CHECK(parse_json(line, doc).is_ok());
+            const std::string id = std::to_string(doc.get_u64("id").value_or(0));
+            const std::string head = R"({"jsonrpc":"2.0","id":)" + id;
+            if (doc.get_str("method") == "turn/start" && names_turns) {
+                return std::vector<std::string>{head + R"(,"result":{"status":"accepted","turnId":"turn-)" + id + "\"}}"};
+            }
+            if (doc.get_str("method") == "turn/steer") {
+                if (refuses) return std::vector<std::string>{head + R"(,"error":{"code":-32030,"message":"already_terminal"}})"};
+                return std::vector<std::string>{head + R"(,"result":{}})"};
+            }
             return std::vector<std::string>{};
         });
         CHECK(st::Store::open(mem, "muse-stuck", st::OpenOptions{}, store).is_ok());
@@ -120,12 +134,18 @@ struct Rig {
         std::uint64_t t = 0;
         CHECK(mgr->submit_prompt(kSid, "go on", &t, false, ++now).is_ok());
         CHECK(t != 0 && mgr->session(kSid)->open_turn == t);
+        muse_says({});  // its answer is read
     }
     void turn_ends() {
         muse_says({R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"s","terminal":"completed"}})"});
         CHECK(mgr->session(kSid)->open_turn == 0);
     }
-    bool say() { return eng::say_muse_stuck_line(*mgr, &star, kSid, ++now); }
+    // Whether the line was written; Muse's answer to it is read too.
+    bool say() {
+        const bool wrote = eng::say_muse_stuck_line(*mgr, &star, kSid, ++now);
+        muse_says({});
+        return wrote;
+    }
     MuseSpawns::Stuck stuck() const { return mgr->adapter(kSid)->muse_spawns().stuck(); }
 
     // The texts of the turn/steer lines written to Muse.
@@ -201,6 +221,47 @@ void test_a_new_host_owes_it_only_when_a_spawn_fails_on_it() {
     CHECK((r.steers() == std::vector<std::string>{r.words()}));
 }
 
+void test_a_refused_line_stays_owed_and_fails_no_turn() {
+    // v1's muse_say: Muse refuses a steer to a turn that has ended; that is logged, the line stays owed, and the next
+    // turn is asked (recorded: drivers/rpc/fixtures/muse-1.4.25-steer-late.json, -32030 already_terminal).
+    Rig r;
+    r.turn();
+    r.muse_says(conflicted_spawn("a"));
+    r.refuses = true;
+    const std::uint64_t t = r.mgr->session(kSid)->open_turn;
+    CHECK(r.say());
+    CHECK(r.mgr->session(kSid)->open_turn == t && !r.mgr->session(kSid)->last_turn_errored);
+    CHECK(r.stuck() == MuseSpawns::Stuck::Owed);
+    CHECK(!r.say());  // once a turn
+    CHECK(r.steers().size() == 1);
+    r.turn_ends();
+    r.refuses = false;
+    r.turn();
+    CHECK(r.say());
+    CHECK(r.stuck() == MuseSpawns::Stuck::Said && r.steers().size() == 2);
+}
+
+void test_waits_for_the_turns_id_and_names_it() {
+    Rig r;
+    r.names_turns = false;
+    r.turn();
+    r.muse_says(conflicted_spawn("a"));
+    CHECK(!r.say() && r.steers().empty());
+    r.turn_ends();
+    r.names_turns = true;
+    r.turn();
+    CHECK(r.say());
+    JsonValue doc;
+    std::string started;
+    for (const auto& l : r.written) {
+        CHECK(parse_json(l, doc).is_ok());
+        if (doc.get_str("method") == "turn/start") started = "turn-" + std::to_string(doc.get_u64("id").value_or(0));
+    }
+    CHECK(doc.get_str("method") == "turn/steer");
+    CHECK(doc.get("params")->get_str("expectedTurnId") == started);
+    CHECK(doc.get("params")->get_str("commandId").value_or("").size() == 36);
+}
+
 void test_no_words_says_nothing_and_keeps_it_owed() {
     // A Starlark tree without the module (or a call that fails) gives no words: nothing is steered, and the line stays
     // owed for when the words can be had.
@@ -229,6 +290,8 @@ int main() {
     test_said_in_the_running_turn_once_a_host();
     test_with_no_turn_open_it_is_owed_to_the_next_turn_on_the_host();
     test_a_new_host_owes_it_only_when_a_spawn_fails_on_it();
+    test_a_refused_line_stays_owed_and_fails_no_turn();
+    test_waits_for_the_turns_id_and_names_it();
     test_no_words_says_nothing_and_keeps_it_owed();
     test_only_a_muse_session_that_owes_it();
     std::printf("app_engine_muse_stuck_line: %d checks passed\n", g_checks);

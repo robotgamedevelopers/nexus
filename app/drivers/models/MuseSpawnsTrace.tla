@@ -14,7 +14,8 @@
 (*   items, turn/completed), as JSON lines the walk writes and feeds to    *)
 (*   HarnessAdapter::feed_vendor_line in order (op "read");                *)
 (* - the session manager: the turn it opens (op "send") and the stuck line *)
-(*   it says into it (op "tell": muse_stuck_said);                         *)
+(*   it writes into it (op "tell": muse_stuck_sent), and Muse's answer to   *)
+(*   that steer, a line fed as the others (ops "took" and "refused");      *)
 (* - the host's end: the walk drops the adapter and makes a new one, as    *)
 (*   the session manager does when a driver exits (op "restart").         *)
 (* reported is the count of the last ChildAgents line the adapter wrote.   *)
@@ -22,11 +23,12 @@
 EXTENDS Integers, Sequences, TLC, MuseSpawnsTraceData
 
 VARIABLES turns, inTurn, hosts, steps, calls, maker, life, hq, open, known, waiting, stalled, spawns, tied, owing,
-          named, reported, stuck, blamed, seen, lines, i
+          named, reported, stuck, tried, blamed, seen, lines, i
 
 M == INSTANCE MuseSpawns WITH Agents <- TraceAgents, Calls <- TraceCalls, Tasks <- TraceTasks,
                               MaxTurn <- TraceMaxTurn, MaxHosts <- TraceMaxHosts, MaxSteps <- TraceMaxSteps,
-                              Ties <- "count", Once <- TRUE, Seen <- TRUE
+                              Ties <- "count", Once <- TRUE, Seen <- TRUE,
+                              Taken <- TRUE
 
 ASSUME Len(Trace) >= 1
 
@@ -41,6 +43,8 @@ Step(r) ==
       [] r.op = "done"    -> M!ParentDone
       [] r.op = "read"    -> M!Read
       [] r.op = "tell"    -> M!Tell
+      [] r.op = "took"    -> M!Took
+      [] r.op = "refused" -> M!Refused
       [] r.op = "restart" -> M!Restart
       [] OTHER            -> FALSE
 
@@ -50,10 +54,10 @@ TraceMatches ==
              /\ open = r.open /\ known = r.known /\ waiting = r.waiting /\ stalled = r.stalled
              /\ spawns = r.spawns /\ tied = r.tied /\ named = r.named
              /\ {[task |-> t, n |-> owing[t]] : t \in {x \in TraceTasks : owing[x] # 0}} = r.owing
-             /\ reported = r.reported /\ stuck = r.stuck
+             /\ reported = r.reported /\ stuck = r.stuck /\ tried = r.tried
 
 traceVars == <<turns, inTurn, hosts, steps, calls, maker, life, hq, open, known, waiting, stalled, spawns, tied,
-               owing, named, reported, stuck, blamed, seen, lines, i>>
+               owing, named, reported, stuck, tried, blamed, seen, lines, i>>
 
 TraceInit == M!Init /\ i = 1
 

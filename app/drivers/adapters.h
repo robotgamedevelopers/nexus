@@ -215,8 +215,15 @@ public:
     // running child; the stuck line this host owes the AI, which the session manager says into a turn it has open.
     const MuseSpawns& muse_spawns() const { return muse_spawns_; }
     void set_muse_spawn_faults(MuseSpawns::Faults faults) { muse_spawns_ = MuseSpawns(faults); }
-    bool muse_stuck_owed() const { return muse_spawns_.stuck() == MuseSpawns::Stuck::Owed; }
-    void muse_stuck_said() { muse_spawns_.stuck_said(); }
+    // It may go now: owed, Muse has answered the open turn with its id, and this turn was not asked already (v1 tries
+    // once a turn: muse_slots, muse_owed).
+    bool muse_stuck_ready() const {
+        return muse_spawns_.stuck() == MuseSpawns::Stuck::Owed && !muse_stuck_tried_ && !muse_reply_turn_id_.empty();
+    }
+    bool muse_stuck_tried() const { return muse_stuck_tried_; }
+    // The steer just encoded and written carried the line: Muse's answer to it says whether the turn took it
+    // (feed_vendor_line). A refusal is no failure of any turn.
+    void muse_stuck_sent();
 
 private:
     VendorLineFault last_line_fault_ = VendorLineFault::None;
@@ -234,6 +241,8 @@ private:
     bool answer_agent_request(const JsonValue& doc, std::uint64_t now_ms);
     agent_requests::Context agent_request_context(std::uint64_t now_ms);
     void keep_agent_answer(agent_requests::Answer& ans);
+    bool muse_stuck_answer(const JsonValue& doc);
+    std::size_t live_children() const;
     proto::ChildAgents make_child_agents_msg(bool wake_required = false) const;
     void record_child_start(const std::string& id, std::string_view label,
                             std::string_view model = {}, std::string_view effort = {});
@@ -303,6 +312,12 @@ private:
     // The turn id the turn/start answer gave (v1 backends.py muse_prompt: tid = result["turnId"]): only that turn's
     // completed agentMessage is reply text. Empty until the answer, and again from turn/completed.
     std::string muse_reply_turn_id_;
+    // Completed agentMessages (turn id, text) read before the turn/start answer named the turn.
+    std::vector<std::pair<std::string, std::string>> muse_early_replies_;
+    std::uint64_t muse_clock_ms_ = 0;                 // the open turn's start, for a steer's commandId
+    std::uint64_t muse_last_steer_req_ = 0;           // the last turn/steer encoded
+    std::optional<std::uint64_t> muse_stuck_req_;     // the stuck line's turn/steer, until it is answered
+    bool muse_stuck_tried_ = false;                   // the open turn was asked to take the stuck line
     std::optional<std::uint64_t> muse_retry_status_;
     std::set<std::string> muse_open_items_;
     MuseSpawns muse_spawns_;

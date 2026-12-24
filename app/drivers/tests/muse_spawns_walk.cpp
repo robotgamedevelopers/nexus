@@ -8,9 +8,10 @@
 //
 // The walk plays Muse (its spawn calls' items, started and answered: succeeded, failed, failed with the admission
 // conflict; its children's items: admitted, running, sent again unchanged, ended; a child's item late, after its call's
-// answer or in a later turn; a sub-agent's own child; turn/completed), as JSON lines fed to
-// HarnessAdapter::feed_vendor_line in order; the session manager (the turn it opens, and the stuck line it says into
-// it: muse_stuck_said); and the host's end (the adapter dropped and a new one made, as the session manager does when a
+// answer or in a later turn; a sub-agent's own child; its answers to turn/start and turn/steer; turn/completed), as JSON
+// lines fed to
+// HarnessAdapter::feed_vendor_line in order; the session manager (the turn it opens, and the stuck line it steers
+// into it: muse_stuck_sent); and the host's end (the adapter dropped and a new one made, as the session manager does when a
 // driver exits). Three task names, so calls of one name meet often. Muse's recorded order (a call's item before its
 // answer: drivers/rpc/fixtures/muse-1.4.25-subagent-wait.json) is the likelier; an answer before its item, an item
 // after its call's turn ended, and a refused call that made none are rarer.
@@ -19,7 +20,7 @@
 //
 // Faults, each of which TLC must reject (models/witnesses/WMuseSpawns*.cfg are the same drivers in the model):
 // untied (no call is tied), forgot (only calls open at once are tied), crossed (calls of one turn are tied: v1 as
-// merged), twice (every spawn that fails with the conflict owes the line again), unseen (a new host owes the line at
+// merged), untaken (the stuck line is said once written, whatever Muse answers), twice (every spawn that fails with the conflict owes the line again), unseen (a new host owes the line at
 // its start). --reach exits 1 unless the walk reached each case the passing trace must hold (a tied call's failure, a
 // failure that stalls its child, an unchanged report of a stalled child, a child's item late in a later turn, a call
 // tied by its name's count alone, the stuck line said, a conflict after it was said, a host ended after it was stuck).
@@ -96,6 +97,7 @@ struct Record {
     std::map<std::string, MuseSpawns::Call> spawns;
     std::uint32_t reported = 0;
     std::string stuck;
+    bool tried = false;
 };
 
 std::string stuck_name(MuseSpawns::Stuck s) {
@@ -104,6 +106,8 @@ std::string stuck_name(MuseSpawns::Stuck s) {
             return "no";
         case MuseSpawns::Stuck::Owed:
             return "owed";
+        case MuseSpawns::Stuck::Sent:
+            return "sent";
         case MuseSpawns::Stuck::Said:
             return "said";
     }
@@ -141,7 +145,8 @@ private:
     // the conflict (a conflict after the line was said: twice owes the line again); a call answered with no item,
     // and a second of its name (tied by the count: forgot, which ties only open calls, does not); the turn's end with
     // that call open; a call of that name in the next turn (tied by the count alone), the late item in it, and that
-    // call's failure (tied); the host's end while stuck. unseen fails at the first step. Calls are c1 to c7 and
+    // call's failure (tied); the host's end while stuck. unseen fails at the first step,
+    // untaken at the first line written. Calls are c1 to c8 and
     // children a1 to a4 here.
     void prelude() {
         const std::vector<Forced> script = {
@@ -161,6 +166,7 @@ private:
             {"same", "", "", "a2", true, false},
             {"read", "", "", "", true, false},
             {"tell", "", "", "", true, false},
+            {"took", "", "", "", true, false},
             {"call", "", "t2", "", true, false},
             {"read", "", "", "", true, false},
             {"call", "", "t2", "", true, false},
@@ -187,6 +193,20 @@ private:
             {"callend", "bare", "", "c7", false, false},
             {"read", "", "", "", true, false},
             {"restart", "", "", "", true, false},
+            // On the next host: a conflict, and the turn refuses the line, having ended; the next turn takes it.
+            {"send", "", "", "", true, false},
+            {"call", "", "t1", "", true, false},
+            {"read", "", "", "", true, false},
+            {"callend", "bare", "", "c8", false, true},
+            {"read", "", "", "", true, false},
+            {"tell", "", "", "", true, false},
+            {"done", "", "", "", true, false},
+            {"read", "", "", "", true, false},
+            {"send", "", "", "", true, false},
+            {"refused", "", "", "", true, false},
+            {"tell", "", "", "", true, false},
+            {"took", "", "", "", true, false},
+            {"restart", "", "", "", true, false},
         };
         for (const auto& f : script) step(&f);
     }
@@ -196,6 +216,7 @@ private:
         if (faulty_ == "untied") f.ties = MuseSpawns::Ties::None;
         if (faulty_ == "forgot") f.ties = MuseSpawns::Ties::Open;
         if (faulty_ == "crossed") f.ties = MuseSpawns::Ties::Turn;
+        f.said_when_written = faulty_ == "untaken";
         f.every_conflict = faulty_ == "twice";
         f.owed_at_start = faulty_ == "unseen";
         return f;
@@ -280,7 +301,11 @@ private:
         // A turn completes once its tool calls are answered, as a rule: one that ends with a call open is rare.
         if (in_turn_) choices.push_back({"done", "", open_made.empty() && open_bare.empty() ? 1.2 : 0.1});
         if (!hq_.empty()) choices.push_back({"read", "", 6});
-        if (open_ && adapter_->muse_stuck_owed()) choices.push_back({"tell", "", 2});
+        if (open_ && adapter_->muse_stuck_ready()) choices.push_back({"tell", "", 2});
+        if (adapter_->muse_spawns().stuck() == MuseSpawns::Stuck::Sent) {
+            choices.push_back({"took", "", 2});
+            choices.push_back({"refused", "", 1});
+        }
         choices.push_back({"restart", "", 0.25});
         double total = 0;
         for (const auto& c : choices) total += c.weight;
@@ -297,6 +322,10 @@ private:
         if (op == "send") {
             ++turns_;
             in_turn_ = open_ = true;
+            // The session manager opens the turn, and Muse answers turn/start with the turn's id.
+            const std::uint64_t id = ++next_req_;
+            adapter_->begin_turn_context(id, "go on", false, false, 1000);
+            answer(id, R"("result":{"status":"accepted","turnId":"turn-)" + std::to_string(turns_) + R"("})");
         } else if (op == "call") {
             const std::string c = "c" + std::to_string(++next_call_);
             const std::string t = forced ? forced->task : pick(kTasks);
@@ -377,8 +406,19 @@ private:
         } else if (op == "read") {
             read();
         } else if (op == "tell") {
-            adapter_->muse_stuck_said();
+            if (faulty_.empty() && !adapter_->muse_stuck_ready()) {
+                std::fprintf(stderr, "muse_spawns_walk: the line was told when the code would not\n");
+                std::exit(1);
+            }
+            told_ = ++next_req_;
+            (void)adapter_->encode_steer(told_, turns_, told_, "walk", "the stuck line");
+            adapter_->muse_stuck_sent();
+        } else if (op == "took") {
+            answer(told_, R"("result":{})");
             ++reached_["said"];
+        } else if (op == "refused") {
+            answer(told_, R"("error":{"code":-32030,"message":"already_terminal"})");
+            ++reached_["refused"];
         } else if (op == "restart") {
             if (adapter_->muse_spawns().stuck() != MuseSpawns::Stuck::No) ++reached_["restart-after-stuck"];
             ++hosts_;
@@ -386,6 +426,17 @@ private:
         }
         snapshot(r);
         records_.push_back(std::move(r));
+    }
+
+    // Muse's answer to a request of the session manager's: no answer here may fail a turn.
+    void answer(std::uint64_t id, const std::string& body) {
+        std::vector<proto::DriverMessage> events;
+        const Status st = adapter_->feed_vendor_line(R"({"jsonrpc":"2.0","id":)" + std::to_string(id) + "," + body + "}",
+                                                     open_ ? turns_ : 0, events);
+        if (!st.is_ok() || !events.empty()) {
+            std::fprintf(stderr, "muse_spawns_walk: an answer made %zu events\n", events.size());
+            std::exit(1);
+        }
     }
 
     void read() {
@@ -430,6 +481,7 @@ private:
         r.spawns = s.calls();
         r.reported = reported_;
         r.stuck = stuck_name(s.stuck());
+        r.tried = adapter_->muse_stuck_tried();
     }
 
     std::mt19937_64 rng_;
@@ -442,6 +494,7 @@ private:
     std::map<std::string, std::string> maker_, life_, paths_;
     std::deque<Msg> hq_;
     std::uint32_t reported_ = 0;
+    std::uint64_t next_req_ = 0, told_ = 0;
     std::vector<Record> records_;
     std::map<std::string, int> reached_;
 };
@@ -458,7 +511,7 @@ int main(int argc, char** argv) {
     const std::string out = argv[3];
     std::string faulty;
     bool reach = false;
-    static const std::set<std::string> kFaults = {"untied", "forgot", "crossed", "twice", "unseen"};
+    static const std::set<std::string> kFaults = {"untied", "forgot", "crossed", "twice", "unseen", "untaken"};
     for (int i = 4; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg.rfind("--faulty-", 0) == 0 && kFaults.count(arg.substr(9))) {
@@ -508,7 +561,7 @@ int main(int argc, char** argv) {
           << ", open |-> " << b(r.open) << ", known |-> " << set_of(r.known) << ", waiting |-> " << set_of(r.waiting)
           << ", stalled |-> " << set_of(r.stalled) << ", spawns |-> " << spawns << ", tied |-> " << set_of(r.tied)
           << ", owing |-> " << owing << ", named |-> " << set_of(r.named)
-          << ", reported |-> " << r.reported << ", stuck |-> " << q(r.stuck) << "]"
+          << ", reported |-> " << r.reported << ", stuck |-> " << q(r.stuck) << ", tried |-> " << b(r.tried) << "]"
           << (i + 1 < recs.size() ? ",\n" : "\n");
         ++kinds[r.op];
     }
@@ -529,7 +582,7 @@ int main(int argc, char** argv) {
     std::printf("}}\nrecords %zu\n", recs.size());
     if (reach) {
         int missing = 0;
-        for (const char* want : {"tied-fail", "stall", "same-stalled", "late-next-turn", "owing-tie", "said",
+        for (const char* want : {"tied-fail", "stall", "same-stalled", "late-next-turn", "owing-tie", "said", "refused",
                                  "conflict-after-said", "restart-after-stuck"}) {
             if (walk.reached().count(want) == 0) {
                 std::fprintf(stderr, "muse_spawns_walk: seed %llu did not reach %s\n",
