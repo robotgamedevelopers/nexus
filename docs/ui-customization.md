@@ -83,6 +83,9 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
 | `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
 | The knight rider bar and the state cursor: its colours, sizes, motion, timings, how wide it grows, the badge's word | the layer's `transcript_style.scanner_*`, `ui_style.scanner_*` and `cursor_*`, `prompt_style.caret_*`; their defaults and what they do in `scripts/views/window_scanner.star` | the next frame |
+| Which sound plays when: every event of the window and the cue it plays, or none | `scripts/views/window_sounds.star` (`EVENT_CUES`) | the next press |
+| What each sound is: its pitches, length, level, notes and shape | the layer's `sounds` (`nexus_ui set sounds.tab.gain 0.03`), over the shipped ones in `scripts/views/theme.star` (`V1_LAYER_DEFAULTS`, `V1_COPY_CUE`) | the next press |
+| What `/quiet` and `/loud` answer to words after them | `scripts/views/window_sounds.star` (`QUIET_USAGE`) | the next press |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,

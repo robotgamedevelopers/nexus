@@ -951,7 +951,7 @@ void test_r239_knight_rider_cursor_and_a10_sync() {
     CHECK(bar.on_nudge(true));
 }
 
-void test_terminal_kinetic_scroll_and_audio_cues() {
+void test_terminal_kinetic_scroll_and_sound_events() {
     TerminalTabView term(99, 40, 6);
     term.feed_output("\x1b]2;build-shell\x07line0\nline1\n\x1b[32mgreen line\x1b[0m\nline3\nline4\nline5\nline6\nline7\n");
     CHECK(term.title() == "build-shell");
@@ -965,22 +965,17 @@ void test_terminal_kinetic_scroll_and_audio_cues() {
     for (int i = 0; i < 60; ++i) term.scroll().tick(0.016, false);
     CHECK(term.scroll().offset() <= term.scroll().max_offset());
 
-    UiAudioEngine audio;
-    std::vector<CueSlot> heard;
-    audio.set_sink([&](CueSlot slot, const SynthesizedCue& pcm) {
-        heard.push_back(slot);
-        CHECK(!pcm.samples.empty());
-        CHECK(pcm.peak_abs > 0.0f && pcm.peak_abs <= 0.25f);
-    });
-    // Locked window NEVER plays audio!
-    CHECK(!audio.play(CueSlot::Send, false, 1.0));
+    SoundEvents sounds;
+    std::vector<std::string> heard;
+    sounds.set_sink([&](const char* event) { heard.emplace_back(event); });
+    // A locked window raises no sound, nor one that puts back a selection it kept.
+    CHECK(!sounds.raise(sound_event::kPromptSent, false));
+    sounds.set_held(true);
+    CHECK(!sounds.raise(sound_event::kTabSelected, true));
+    sounds.set_held(false);
     CHECK(heard.empty());
-    CHECK(audio.suppressed_count() == 1);
-    // Unlocked window plays synthesized cues!
-    CHECK(audio.play(CueSlot::Send, true, 1.1));
-    CHECK(heard.size() == 1);
-    // Zero-gain silent slot emits nothing!
-    CHECK(synthesize_cue(CueSpec{440, 440, 50, 0.0f, 1, false, 0}).samples.empty());
+    CHECK(sounds.raise(sound_event::kPromptSent, true));
+    CHECK(heard == std::vector<std::string>{"prompt_sent"});
 }
 
 void test_client_lock_platforms_blanking_and_starlark_refusal() {
@@ -2806,6 +2801,32 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
     CHECK(shell.out_of_credits_for_session(101).has_value());
     CHECK(shell.out_of_credits_for_session(102).has_value());
 
+    {
+        // The server's answer: a place to wait for, a refusal, or an answer with no place (another version's, or a
+        // command that was no prompt), which nothing would ever end.
+        sync_ns::SubmitPromptAck ack;
+        ack.request_id = "r";
+        ack.enqueue_seq = 5;
+        PressedPrompts p;
+        for (std::uint64_t id = 1; id <= 3; ++id) p.press(id);
+        p.answered({1, true, 0, sync_ns::encode_submit_prompt_ack(ack)});
+        p.answered({2, false, 0, {}});
+        p.answered({3, true, 0, {}});
+        CHECK(p.outgoing() == std::vector<std::uint64_t>{1});
+        p.hear(4);
+        CHECK(!p.empty());
+        p.hear(5);
+        CHECK(p.empty());
+        // Files on their way: no state ends it, only their arrival, as a command's, or their failure.
+        CHECK(!p.sent(6));
+        p.press(PressedPrompts::kUnsent);
+        p.hear(100);
+        CHECK(p.shown(sync_ns::CursorState::Idle) == sync_ns::CursorState::Busy);
+        CHECK(p.sent(6) && p.outgoing() == std::vector<std::uint64_t>{6});
+        p.drop(6);
+        CHECK(p.empty());
+    }
+
     // On the press of a prompt: at work at once, the bubble hidden (the raw credits kept), over any idle heard since.
     auto& pressed = shell.pressed_for_session(101);
     pressed.press(1);
@@ -3067,7 +3088,7 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
     s1.open_turn = true;
     CHECK(cur.set_session_state(s1).is_ok());
     pump();
-    shell.pressed_for_session(501).refused(1);     // no server took it in this test: the turn is its own
+    shell.pressed_for_session(501).drop(1);     // no server took it in this test: the turn is its own
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
     CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
     CHECK(!shell.out_of_credits_for_session(501).has_value());
@@ -3687,7 +3708,7 @@ int main() {
     test_ordered_list_viewport();
     test_transcript_slot_rich_display_and_search_offsets();
     test_r239_knight_rider_cursor_and_a10_sync();
-    test_terminal_kinetic_scroll_and_audio_cues();
+    test_terminal_kinetic_scroll_and_sound_events();
     test_client_lock_platforms_blanking_and_starlark_refusal();
     test_all_32_widgets_virtual_scroll_modal_and_diagnostic_banner();
     test_window_handover_roundtrip_and_crc_corruption();

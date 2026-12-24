@@ -42,6 +42,7 @@ add_library(nexus_app_window STATIC
     transcript.cpp
     secret_dialog.h
     secret_dialog.cpp
+    sound_events.h
     terminal_audio.h
     terminal_audio.cpp
     prompt_lines.h

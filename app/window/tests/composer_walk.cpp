@@ -102,7 +102,11 @@ int main(int argc, char** argv) {
         case 4:
             if (commands.empty()) break;
             if (!sent.answered(commands.front(), true)) fail("the server's answer to nothing sent");
-            pressed.accepted(commands.front(), ++taken);
+            {
+                sync::SubmitPromptAck ack;
+                ack.enqueue_seq = ++taken;
+                pressed.answered({commands.front(), true, 0, sync::encode_submit_prompt_ack(ack)});
+            }
             commands.pop_front();
             if (faulty) {
                 sent.settle(kSession, {});
@@ -114,7 +118,7 @@ int main(int argc, char** argv) {
             if (commands.empty()) break;
             auto back = sent.answered(commands.front(), false);
             if (!back) fail("a refusal of nothing sent");
-            pressed.refused(commands.front());
+            pressed.answered({commands.front(), false, 0, {}});
             commands.pop_front();
             composer::take_back(draft, std::move(*back));
             record("refuse");

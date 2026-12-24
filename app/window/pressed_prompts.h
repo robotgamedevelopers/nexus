@@ -3,7 +3,8 @@
 // nothing a press does ever shows idle, because grey means "this AI is stopped and waiting for input". One session's.
 //
 // A press ends when the state heard says the server has applied it (sync::read_prompts_applied, v1's nextAction): what
-// came of it, taken, queued or failed, is in that state. Or when the server refused the command.
+// came of it, taken, queued or failed, is in that state. Or when the server refused the command, or answered it with no
+// place to wait for (a server of another version, or a command that was no prompt); or when a file of it did not arrive.
 #pragma once
 
 #include "session_cursor.h"
@@ -16,14 +17,30 @@ namespace nexus::app::window {
 
 class PressedPrompts {
 public:
-    // The person sent a prompt, as the command `id`, on the press.
+    // The id of a prompt pressed whose files are still on their way to the server: no command carries it yet (v1's
+    // action 0, FrameHost::deliver and completeUpload). A session has one at most.
+    static constexpr std::uint64_t kUnsent = 0;
+
+    // The person sent a prompt, as the command `id`, or kUnsent, on the press.
     void press(std::uint64_t id) { presses_.push_back({id, 0}); }
-    // The server took the command, at `place` in its outbox (SubmitPromptAck::enqueue_seq).
-    void accepted(std::uint64_t id, std::uint64_t place) {
-        for (auto& p : presses_)
-            if (p.id == id) p.place = place;
+    // The files arrived, and the command `id` carries it. False when no press waited for its files.
+    bool sent(std::uint64_t id) {
+        for (auto& p : presses_) {
+            if (p.id != kUnsent) continue;
+            p.id = id;
+            return true;
+        }
+        return false;
     }
-    void refused(std::uint64_t id) {
+    // The server's answer to a command: its place in the outbox (SubmitPromptAck::enqueue_seq), or the end of the press.
+    void answered(const sync::CommandResult& result) {
+        sync::SubmitPromptAck ack;
+        if (!result.accepted || !sync::decode_submit_prompt_ack(result.payload, ack)) return drop(result.cmd_seq);
+        for (auto& p : presses_)
+            if (p.id == result.cmd_seq) p.place = ack.enqueue_seq;
+    }
+    // The press came to nothing.
+    void drop(std::uint64_t id) {
         end([id](const Press& p) { return p.id == id; });
     }
     // A state heard, which has applied the session's prompts up to `applied`.

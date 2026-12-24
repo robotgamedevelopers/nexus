@@ -5,6 +5,7 @@
 #include "client_lock.h"
 #include "composer.h"
 #include "secret_dialog.h"
+#include "sound_events.h"
 #include "terminal_audio.h"
 #include "transcript.h"
 #include "widget_renderer.h"
