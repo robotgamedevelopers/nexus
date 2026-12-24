@@ -110,9 +110,17 @@ void WindowTerminals::bind(window::WindowShell& shell, std::uint64_t tab, Tab& t
     bring(t, view);
 }
 
-void WindowTerminals::restore(std::vector<Kept> kept) {
+void WindowTerminals::restore(std::vector<Kept> kept, bool select) {
     restored_ = std::move(kept);
-    for (const Kept& k : restored_) next_tab_ = std::max(next_tab_, k.tab + 1);
+    for (Kept& k : restored_) {
+        k.selected = k.selected && select;
+        number_past(k.tab);
+    }
+}
+
+void WindowTerminals::forget_restored(std::uint64_t tab) {
+    restored_.erase(std::remove_if(restored_.begin(), restored_.end(), [&](const Kept& k) { return k.tab == tab; }),
+                    restored_.end());
 }
 
 void WindowTerminals::take_up(window::WindowShell& shell, double now_s) {
@@ -121,6 +129,11 @@ void WindowTerminals::take_up(window::WindowShell& shell, double now_s) {
     for (const Kept& k : std::exchange(restored_, {})) {
         const auto had = tabs_.find(k.tab);     // over from an engine before, or none
         if (had != tabs_.end() && had->second.terminal != k.terminal) continue;
+        // One that has a tab already, of another number, since the list was written: closed and brought back.
+        const bool shown = std::any_of(tabs_.begin(), tabs_.end(), [&](const auto& t) {
+            return k.terminal != 0 && t.first != k.tab && t.second.terminal == k.terminal;
+        });
+        if (shown) continue;
         if (tm::epoch_of(k.terminal) == link_.epoch()) {
             // The same run: its own tab again where it is still there. One closed since stays closed.
             const auto& views = link_.terminals();
@@ -249,6 +262,7 @@ bool WindowTerminals::close(window::WindowShell& shell, std::uint64_t tab, std::
     }
     tm::wipe(t.held);
     tabs_.erase(it);
+    forget_restored(tab);
     remove(shell, tab, now_s);
     return true;
 }
@@ -316,6 +330,7 @@ void WindowTerminals::follow(window::WindowShell& shell, double now_s) {
             orphans_.insert(t.opener);
         }
         tm::wipe(t.held);
+        forget_restored(it->first);
         shell.tab_strip().forget_closed_tab(it->first);
         it = tabs_.erase(it);
     }

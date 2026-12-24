@@ -340,6 +340,7 @@ void test_the_next_launch() {
         kept[0].directory = "/a \"b\"";
         CHECK(file.save(kept, 10.5).ok());
         CHECK(engine::TerminalsFile(path).load(read).ok() && read[0].directory == "/a");     // not again within a second
+        CHECK(file.flush(kept).ok() && engine::TerminalsFile(path).load(read).ok() && read == kept);     // but at the end
         CHECK(file.save(kept, 11.5).ok() && engine::TerminalsFile(path).load(read).ok() && read == kept);
         for (const char* bad : {"", "{}", "{\"version\":2,\"terminals\":[]}", "{\"version\":1,\"terminals\":[[\"7\",\"0\",\"\"]]}",
                                 "{\"version\":1,\"terminals\":[[\"1099511627776\",\"-1\",\"\"]]}"}) {
@@ -400,6 +401,40 @@ void test_the_next_launch() {
     CHECK(over.tabs->input(a, "for the old one"));
     over.pump();
     CHECK(over.tabs->find(a)->problem.empty() && over.tabs->find(a)->view && over.shells.told.empty());
+
+    // Replaced alone, with a list older than the strip: a terminal closed and brought back has one tab, its new one; and a
+    // tab closed before the server has spoken is not opened again, in this run or the next.
+    Rig alone;
+    const auto was = alone.open();
+    const TerminalId terminal = alone.tabs->find(was)->terminal;
+    CHECK(alone.tabs->close(alone.shell, was, 600, 16, 0));
+    alone.tabs->reopen();
+    alone.pump();
+    const auto now = alone.active();
+    CHECK(now != was);
+    alone.window("w6");
+    alone.tabs->restore({{was, terminal, "/", true}}, false);
+    alone.pump();
+    CHECK(alone.strip() == std::vector<TerminalId>{1} && alone.active() == now);
+    for (const std::uint32_t epoch : {3u, 9u}) {
+        Rig early(epoch);
+        strip_without(early);
+        window::TabState over_tab;
+        over_tab.tab_id = a;
+        over_tab.session_id = (TerminalId{3} << 32) | 1;
+        over_tab.group = window::TabGroup::Terminal;
+        CHECK(early.shell.open_tab(over_tab).is_ok());
+        early.window("w7");
+        early.tabs->restore({{a, over_tab.session_id, "/", true}}, false);
+        early.tabs->follow(early.shell, 0);
+        CHECK(early.tabs->close(early.shell, a, 0, 0, 0));
+        early.pump();
+        CHECK(early.strip().empty() && early.shells.views.empty());
+    }
+    // A number whose place is remembered is not a new terminal's.
+    Rig past;
+    past.tabs->number_past(WindowTerminals::kFirstTab + 5);
+    CHECK(past.open() == WindowTerminals::kFirstTab + 6);
 
     // At most as many as v1.
     Rig many(6);

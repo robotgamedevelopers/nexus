@@ -357,6 +357,12 @@ void test_next_launch(const char* repo_root) {
             require(w.shows(tab, "there-42"), "it goes to a directory");
             require(w.until([&] { return read_file(kept.path / "terminals.json").find("a place") != std::string::npos; }),
                     "which the window keeps");
+            // The last thing done before the window ends counts too: a terminal closed is not one to open again.
+            w.key('t', kCommand);
+            require(w.until([&] { return w.tabs().size() == 2 && w.screen(w.active()) != nullptr; }), "another");
+            for (int i = 0; i < 3; ++i) w.step();
+            w.key('w', kCommand);
+            require(w.tabs().size() == 1 && w.active() == tab, "closed at once");
         } else {
             require(w.until([&] { return w.tabs().size() == 1 && w.screen(w.tabs()[0].tab_id) != nullptr; }),
                     "the next launch has the terminal again");

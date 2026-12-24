@@ -5539,7 +5539,29 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
         static_cast<float>(cfg_.viewport_h) / cfg_.scale);
 }
 
-UnifiedWindowEngine::~UnifiedWindowEngine() = default;
+UnifiedWindowEngine::~UnifiedWindowEngine() {
+    if (!terminals_handed_over_) save_terminals();      // else it is the next engine's, which may have written it since
+}
+
+// The terminals as they are now, at once.
+void UnifiedWindowEngine::save_terminals() {
+    if (!terminal_tabs_ || !terminals_file_) return;
+    const auto kept = terminal_tabs_->kept(shell_);
+    if (!kept) return;
+    if (const auto status = terminals_file_->flush(*kept); !status.ok()) {
+        std::fprintf(stderr, "nexus window: could not save the terminals: %s\n", status.what.c_str());
+    }
+}
+
+// What a launch, or an engine before this one, left of them. `select`: the one that was selected is again.
+void UnifiedWindowEngine::load_terminals(bool select) {
+    if (!terminal_tabs_ || !terminals_file_) return;
+    std::vector<WindowTerminals::Kept> kept;
+    if (const auto status = terminals_file_->load(kept); !status.ok()) {
+        std::fprintf(stderr, "nexus window: the terminals of the last launch: %s\n", status.what.c_str());
+    }
+    terminal_tabs_->restore(std::move(kept), select);
+}
 
 WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {
     // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
@@ -5631,11 +5653,13 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
         if (terminal_tabs_) {
             terminals_file_ = std::make_unique<TerminalsFile>((home / "terminals.json").string());
-            std::vector<WindowTerminals::Kept> kept;
-            if (const auto status = terminals_file_->load(kept); !status.ok()) {
-                std::fprintf(stderr, "nexus window: the terminals of the last launch: %s\n", status.what.c_str());
+            load_terminals(true);
+            for (const auto& place : shell_.tab_places()) {
+                std::uint64_t tab = 0;
+                if (place.key.compare(0, 9, "terminal:") != 0) continue;
+                (void)std::from_chars(place.key.data() + 9, place.key.data() + place.key.size(), tab);
+                terminal_tabs_->number_past(tab);
             }
-            terminal_tabs_->restore(std::move(kept));
         }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
         if (const auto status = roster_selection_->load(); !status.ok()) {
@@ -6107,6 +6131,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (terminal_tabs_) {
         const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_) : AnimationClock::Clock::now();
         const double now_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+        terminals_handed_over_ = false;
         terminal_tabs_->follow(shell_, now_s);
         if (const auto kept = terminal_tabs_->kept(shell_); terminals_file_ && kept) {
             if (const auto status = terminals_file_->save(*kept, now_s); !status.ok()) {
@@ -6267,6 +6292,8 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
 
 Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     checkpoint_roster_selection();
+    save_terminals();
+    terminals_handed_over_ = true;      // until this engine goes on after all
     apply_draft_submission_results();
     if (const auto status = flush_composer_checkpoint(); !status.ok()) return status;
 
@@ -6316,6 +6343,7 @@ Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& da
         draft_submissions_.clear();
     }
     shell_.restore_handover_state(std::move(shell_state));
+    load_terminals(false);      // as the engine before left them, after this one opened
     roster_revision_.reset();
     restore_roster_selection_ = false;
     roster_selection_ready_ = false;

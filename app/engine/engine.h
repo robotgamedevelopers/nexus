@@ -756,6 +756,9 @@ private:
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
     std::unique_ptr<TerminalsFile> terminals_file_;
+    bool terminals_handed_over_ = false;
+    void save_terminals();
+    void load_terminals(bool select);
     std::unique_ptr<TabLayoutFile> tab_layout_;            // beside the selection
     std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
     bool reported_tab_order_write_error_ = false;

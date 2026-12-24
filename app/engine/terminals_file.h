@@ -39,8 +39,14 @@ public:
     // Writes what changed, at most once a second: a directory changes with every cd. A disk that refuses it is not asked
     // again until the next change.
     [[nodiscard]] core::platform::Status save(const std::vector<Kept>& kept, double now_s) {
-        if (kept == saved_ || (now_s >= at_ && now_s < at_ + 1.0)) return {};
-        at_ = now_s;
+        if (now_s >= at_ && now_s < at_ + 1.0) return {};
+        if (kept != saved_) at_ = now_s;
+        return flush(kept);
+    }
+
+    // The same at once: the window ends, or another engine is to read it.
+    [[nodiscard]] core::platform::Status flush(const std::vector<Kept>& kept) {
+        if (kept == saved_) return {};
         saved_ = kept;
         namespace jl = starlark::detail;
         std::string rows, selected;

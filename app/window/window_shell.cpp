@@ -1910,6 +1910,8 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (tab != nullptr && tab->group == TabGroup::Ai) {
             return request_session_archive(*tab, now_sec);
         }
+        // A terminal closes by the window's own rules alone (scripts/views/window_rules.star), which may have the key unbound.
+        if (tab != nullptr && tab->group == TabGroup::Terminal) return {};
         (void)close_tab(tabs_.active_tab_id(), now_sec);
     } else if (act.kind == UiActionKind::ShortcutToggleHideMode) {
         toggle_hide_mode();

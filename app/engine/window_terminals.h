@@ -16,6 +16,7 @@
 #include "app/terminals/terminal_link.h"
 #include "app/window/window_shell.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -58,8 +59,11 @@ public:
     static constexpr std::uint64_t kFirstTab = std::uint64_t{1} << 40;
     static constexpr std::size_t kMostRestored = 32;    // new shells at a launch, v1.0.80's
     // Before the first follow(): at the server's first state, those of its run still there have their own tabs, and those
-    // of an earlier run a new shell each, in the directory it was in.
-    void restore(std::vector<Kept> kept);
+    // of an earlier run a new shell each, in the directory it was in. `select`: the one that was selected is again, unless
+    // the tabs came from an engine before, with their selection.
+    void restore(std::vector<Kept> kept, bool select = true);
+    // New tabs are numbered past `tab`, whose place is remembered still.
+    void number_past(std::uint64_t tab) { next_tab_ = tab < UINT64_MAX ? std::max(next_tab_, tab + 1) : next_tab_; }
     // Once more after the AIs' tabs came and one of them was selected: the restored tab that was selected.
     void show_restored(window::WindowShell& shell, double now_s);
     // The terminals now, in the strip's order; nothing before restore's were taken up.
@@ -89,6 +93,7 @@ public:
 private:
     std::uint64_t add_tab(window::WindowShell& shell, const std::string& title, std::uint64_t id = 0);
     void take_up(window::WindowShell& shell, double now_s);
+    void forget_restored(std::uint64_t tab);
     std::string next_opener();
     void adopt(window::WindowShell& shell);
     void bind(window::WindowShell& shell, std::uint64_t tab, Tab& t, const terminals::TerminalRef& view);
