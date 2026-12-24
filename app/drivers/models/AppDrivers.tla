@@ -987,8 +987,7 @@ AdminStartRespectsZeroQuota ==
     [][\A s \in Sessions: (NoCredits(s) /\ ~driverDown[s])' =>
           \/ NoCredits(s) /\ ~driverDown[s]
           \/ creditsOut[s] /\ (~creditsOut'[s] \/ (resetAt[s] > 0 /\ resetAt[s] <= clock))
-          \/ signInHeld[s] /\ ~signInHeld'[s]
-          \/ hasFallback[s] /\ ~hasFallback'[s]]_vars
+          \/ signInHeld[s] /\ ~signInHeld'[s]]_vars
 VerifiedCliOnly == cliVerified[cliActive] /\ cliCanaryOk[cliActive]
 SteersSerializedFifo == \A s \in Sessions: inFlightSteers[s] <= 1
 ReturnCarriedRequiresOwed == \A s \in Sessions: returnCarried[s] => returnOwed[s] > 0

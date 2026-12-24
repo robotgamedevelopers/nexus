@@ -4768,7 +4768,7 @@ void test_throwing_queued_write_consumes_the_turn() {
     std::puts("  PASS test_throwing_queued_write_consumes_the_turn");
 }
 
-void test_clear_retires_busy_driver_and_keeps_queued_peer_work() {
+void test_clear_retires_busy_driver_and_leaves_nothing_waiting() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(mem, "clear-context", st::OpenOptions{}, store).is_ok());
@@ -4787,6 +4787,7 @@ void test_clear_retires_busy_driver_and_keeps_queued_peer_work() {
     CHECK(mgr->submit_prompt(cfg.session_id, "Waiting peer prompt", nullptr, true).is_ok());
     CHECK(mgr->session(cfg.session_id)->open_turn == 1);
     CHECK(mgr->session(cfg.session_id)->queue.size() == 2);
+    CHECK(mgr->steer_open_turn(cfg.session_id, "Another AI's steer", false).is_ok());
     CHECK(mgr->driver_pid(cfg.session_id) > 0);
 
     CHECK(mgr->clear_session_context(cfg.session_id).is_ok());
@@ -4799,13 +4800,12 @@ void test_clear_retires_busy_driver_and_keeps_queued_peer_work() {
     CHECK(fresh->transcript.empty() && fresh->vendor_session_id.empty());
     CHECK(fresh->open_turn == 0 && fresh->next_turn == 2 && fresh->return_owed == 0);
     CHECK(!fresh->driver_alive && !fresh->durable_live);
-    CHECK(fresh->queue.size() == 1 && fresh->queue.front().is_peer);
-    CHECK(fresh->queue.front().text == "Waiting peer prompt");
+    CHECK(fresh->queue.empty());  // neither the person's nor another AI's (v1 supervisor.cpp:597-611)
     CHECK(mgr->blank_slate(cfg.session_id).is_ok());
     CHECK(mgr->clear_session_context(cfg.session_id).is_ok());
     CHECK(mgr->session(cfg.session_id)->stopped_by_person);
-    CHECK(mgr->session(cfg.session_id)->queue.size() == 1);
-    std::printf("  PASS test_clear_retires_busy_driver_and_keeps_queued_peer_work\n");
+    CHECK(mgr->session(cfg.session_id)->queue.empty());
+    std::printf("  PASS test_clear_retires_busy_driver_and_leaves_nothing_waiting\n");
 }
 
 void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
@@ -9220,7 +9220,7 @@ int main(int argc, char** argv) {
         test_terminal_notice_order_and_no_prompt_replay();
         test_adapter_exception_closes_only_its_turn();
         test_throwing_queued_write_consumes_the_turn();
-        test_clear_retires_busy_driver_and_keeps_queued_peer_work();
+        test_clear_retires_busy_driver_and_leaves_nothing_waiting();
         test_h10_queue_drains_on_error_and_fifo_no_overtake();
         test_legacy_session_open_line_decodes_as_unknown();
         test_stop_blank_slate_and_stay_stopped();

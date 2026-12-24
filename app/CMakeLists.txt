@@ -449,6 +449,17 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_starlark_reload_test COMMAND app_engine_starlark_reload_test)
         set_tests_properties(app_engine_starlark_reload_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        add_executable(app_engine_slash_scope_test tests/engine_slash_scope_test.cpp)
+        target_link_libraries(app_engine_slash_scope_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_slash_scope_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        foreach(scenario stop stop-all clear-peer clear-steer)
+            set(case_name app_engine_slash_scope_${scenario})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${case_name})
+            add_test(NAME ${case_name} COMMAND app_engine_slash_scope_test ${scenario}
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${case_name})
+            set_tests_properties(${case_name} PROPERTIES LABELS unit TIMEOUT 60)
+        endforeach()
         add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
         target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_bus_delivery_test PRIVATE
