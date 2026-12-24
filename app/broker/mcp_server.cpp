@@ -171,6 +171,28 @@ BrokerInfraResult handle_peer_bus(const CallerContext& caller, const std::string
                          : host.peer_status(caller, action, target), decision.capability);
 }
 
+// The credentials one helper is given, and no other: the registry's for nova-config and the plays that read it, the
+// sprint's own store and bus for nova-sprint (v1: NOVA_PG_CONFIG_PASSWORD handed over as NOVA_PG_PASSWORD).
+void add_service_secrets(const std::string& tool, const std::function<std::string(std::string_view)>& secret,
+                         std::vector<std::string>& env) {
+    if (!secret) return;
+    const auto add = [&](const char* as, const char* name) {
+        std::string value = secret(name);
+        const bool found = !value.empty();
+        if (found) env.push_back(std::string(as) + "=" + value);
+        for (volatile char& ch : value) ch = '\0';
+        return found;
+    };
+    if (tool == "nexus_registry" || tool == "nexus_config" || tool == "nexus_fleet") {
+        (void)add("NOVA_PG_DSN", "NOVA_PG_DSN");
+        if (!add("NOVA_PG_PASSWORD", "NOVA_PG_CONFIG_PASSWORD")) (void)add("NOVA_PG_PASSWORD", "NOVA_PG_PASSWORD");
+    } else if (tool == "nexus_sprint") {
+        (void)add("NOVA_PG_DSN", "NOVA_PG_DSN");
+        (void)add("NOVA_PG_PASSWORD", "NOVA_PG_PASSWORD");
+        (void)add("NOVA_BUS_PASSWORD", "NOVA_BUS_PASSWORD");
+    }
+}
+
 bool has_caller_spoof_key(const JsonValue& params) {
     if (!params.is_object()) return false;
     static const std::set<std::string_view> kSpoof = {
@@ -204,24 +226,24 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
     tools.push_back(make_tool("nexus_discord", "Use this AI's own server-held Discord bot over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["guilds","channels","read","send","reply","react"]},"guild_id":{"type":"string"},"channel_id":{"type":"string"},"message_id":{"type":"string"},"text":{"type":"string"},"emoji":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_ui", "Change how the person's nexus window looks and behaves, live, only when they asked in this session in their own words. Edits their own layer of the window on the server's machine, checked by the window's validator (a refusal says why; locked rules are refused): show [key], set key value who, unset key who, undo who, history. key is a dotted path (ui_colors.clock_ink); value is JSON or a bare word. Use unset to restore a setting to its default, or undo to revert the last change.", R"({"type":"object","properties":{"action":{"type":"string","enum":["show","set","unset","undo","history"]},"key":{"type":"string","maxLength":256},"value":{"type":"string","maxLength":16384},"who":{"type":"string","maxLength":256}},"required":["action"],"additionalProperties":false})"));
     if (include_nova_bridge) {
-        static constexpr const char* kBridgeSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
-        static constexpr const char* kFleetSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"secrets":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
-        tools.push_back(make_tool("nexus_tools", "Inspect Day-1 bridged nova-tools and nova-sprint verbs.", R"({"type":"object","properties":{"action":{"type":"string"},"tool":{"type":"string"},"name":{"type":"string"},"full":{"type":"boolean"}},"additionalProperties":false})"));
+        tools.push_back(make_tool("nexus_tools", R"J(Find every nexus tool: help with no tool lists every nova-tools and nova-sprint verb by family with the nexus_* tool that runs it; help with a tool (a family) gives its manual, with name one verb's. Compare upstream verbs with nexus operations (catalog: a per-family summary, or rows for a tool; full for every row), read manuals, inspect fleet plays and the configuration schema, preview a named fleet play with plan, or check the packaged controller or host sandbox.)J", R"J({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["catalog","help","plays","show","schema","plan","check","probe"]},"tool":{"type":"string","enum":["bus","cairn","config","fleet","go-cache-clean","reserve","roadmap","sandbox","secrets","sprint"],"description":"A family (a nova-* command); left out with help, the whole catalog"},"name":{"type":"string","description":"Exact verb, help topic or bundled fleet play name"},"full":{"type":"boolean","description":"catalog with no tool: every row, not the per-family summary; show or schema: the whole file, not its first 16 KB"}}})J"));
+        tools.push_back(make_tool("nexus_cairn", R"J(Keep and search private notes for this nexus session. Append with a stable entry ID, read its exact text with receipt, list recent IDs with index, or search by keywords. When your home keeps its own cairns, notes go there (session nexus-<id>), search covers every session you kept, and import copies in this session's notes nexus held before.)J", R"J({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["append","receipt","index","search","open","stats","check","verify","document-search","self-talk","version","import"]},"files":{"type":"object","additionalProperties":{"type":"string"},"description":"Relative Markdown filenames mapped to document text for inspection"},"links":{"type":"string","enum":["gate","info"]},"coverage":{"type":"array","items":{"type":"string"}},"frontmatter":{"type":"array","items":{"type":"string"}},"exclude":{"type":"array","items":{"type":"string"}},"exempt":{"type":"array","items":{"type":"string"}},"entry":{"type":"string","description":"Note ID for append or receipt"},"text":{"type":"string","description":"Exact note or draft text for append, check or self-talk"},"query":{"type":"string","description":"Keywords for search"},"limit":{"type":"integer","minimum":1,"maximum":100,"description":"Maximum index or search results (default 20)"}}})J"));
+        tools.push_back(make_tool("nexus_config", kNexusConfigDescription, kNexusConfigSchema));
+        tools.push_back(make_tool("nexus_registry", "nova-config: the fleet's registry of machines, services, friends, harnesses, providers, models and rented machines, and its history. Give nova-config's arguments in args, e.g. [\"machine\", \"list\", \"--json\"], [\"rented\", \"set\", \"box\", \"--return_by\", \"2026-12-01T00:00:00Z\"] or [\"history\", \"--max\", \"20\"]; [\"help\"] lists every verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show (friend watch streams, so it is refused: list again instead). inventory alone answers a small summary (each group and its hosts); [\"inventory\", \"--group\", <group>] or [\"inventory\", \"--hosts\", \"a,b\"] answers with just those hosts' variables, [\"inventory\", \"--host\", <name>] is one host's, and [\"inventory\", \"--list\"] is the whole inventory (over 100 KB). A write (add, set, remove) needs the admin mark or the registry.<kind>.<op> capability, and is recorded under your name; --pg, --actor and --output are set by nexus. The output and exit status are nova-config's own.", R"J({"type":"object","required":["args"],"properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long nova-config may run before it is stopped (default 120; no upper limit)"}},"additionalProperties":false})J"));
+        tools.push_back(make_tool("nexus_sprint", R"J(Run a nova-sprint verb as yourself: action is the verb (any verb `nova-sprint help` lists, e.g. take, finish, next, land, "stream add"; run, worker and dash are the server's services), args the rest of its command line without --as (nexus adds your name). It runs on the host with the sprint's own bus and store access, and returns nova-sprint's output and exit status unchanged. It runs only the verb you ask for and never hooks you in, takes a seat or picks a role for you, and keeps a hook you made, in its role, when nexus starts your bus hook again (a server restart): when a verb needs your sprint hook and yours is not current (you unhooked), it is refused with the hook call to make yourself if you mean to act; show, queue, check and next need no hook. A file argument (a brief, a policy, a backup directory) is a path inside your own directory; a relative one is taken from it. identity with no flags reads the sprint's identity for any AI.)J", R"J({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string","pattern":"^[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$"},"args":{"type":"array","maxItems":256,"items":{"type":"string"},"description":"The verb's arguments and flags, as nova-sprint help <verb> shows them, without --as"},"stdin":{"type":"string","description":"The bus message for wake"},"full":{"type":"boolean","description":"show (no record) and queue: return nova-sprint's whole output; without it they return a summary of at most 16 KB"}}})J"));
+        tools.push_back(make_tool("nexus_fleet", R"J(Run nova-fleet, the fleet's Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its command line, e.g. action health, args ["--check", "--", "-l", "hetzner2"]. The play's output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI's; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability. The call is ended after timeoutSeconds (any length you want, there is no upper limit); the result then says it timed out, with the limit it had.)J", R"J({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string","description":"plays, show, check, rented, up, help, or a play name"},"args":{"type":"array","items":{"type":"string"},"description":"nova-fleet's arguments after the verb"},"secrets":{"type":"array","items":{"type":"string"},"description":"secret names put in its environment, as nexus_secrets exec only"},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long the call may run before it is ended (default 10800; no upper limit)"}}})J"));
+        tools.push_back(make_tool("nexus_reserve", R"J(Coordinate cooperating builds and profiling on this nexus host, in the nexus server's own pool (nova-reserve in a shell keeps a separate one; they do not exclude each other). Acquire before starting work; status answers capacity and available, the slots free now. If busy, wait and try again. Renew before expiry or release, with lease set to your_lease.lease. Run an argv in the bound project with run (reserved) or sandbox (unreserved), without network. Every AI may run; the packaged wall is the gate. A run's result is the command's own exit; no slot within waitSeconds is a distinct error (helper exit 75, a no-slot line).)J", R"J({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["status","acquire","renew","release","set","run","sandbox"]},"argv":{"type":"array","minItems":1,"items":{"type":"string"}},"seconds":{"type":"integer","minimum":1,"maximum":7200},"waitSeconds":{"type":"integer","minimum":0,"maximum":3600},"slots":{"type":"integer","minimum":1,"maximum":1024,"description":"Slots to take on acquire or run (default 1, up to the host capacity); the host capacity itself for set (requires reserve.set grant)"},"minutes":{"type":"integer","minimum":1,"maximum":120,"description":"Lease duration on acquire or renew (default 15 minutes)"},"exclusive":{"type":"boolean","description":"Acquire the whole host pool for a profiling run"},"lease":{"type":"string","description":"your_lease.lease from acquire, for renew or release"}}})J"));
+        tools.push_back(make_tool("nexus_sandbox", R"J(Run nova-sandbox (this server's packaged build): run one command inside a kernel-enforced wall (only the read and write directories named are reachable; netDeny closes the network), or check the backend, probe the wall, or read help. A run that names no read or write runs in your work directory, read only: uname, ls or a one-line python need nothing else. The result is nova-sandbox's exit (the command's own, 2 malformed, 125 the wall refused, 126 not executable, 127 not found) and its output. The call is ended after timeoutSeconds (any length you want, there is no upper limit); the result then says it timed out, with the limit it had.)J", R"J({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["run","check","probe","help"]},"topic":{"type":"string","description":"help: a verb"},"read":{"type":"array","items":{"type":"string"},"description":"absolute directories, readable"},"write":{"type":"array","items":{"type":"string"},"description":"absolute directories, writable"},"netDeny":{"type":"boolean"},"netAllow":{"type":"array","items":{"type":"string"},"description":"with netDeny: a loopback host:port to reopen; on Linux that port opens on every address"},"gpu":{"type":"boolean"},"env":{"type":"array","items":{"type":"string"},"description":"environment names to pass"},"argv":{"type":"array","items":{"type":"string"},"description":"run: the command and its arguments"},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long the call may run before it is ended (default 10800; no upper limit)"}}})J"));
+        tools.push_back(make_tool("nexus_roadmap", R"J(Generate an example roadmap, render Markdown, or check a page for drift. Without pagePath, render returns the Markdown: save it with your project file tools.)J", R"J({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"enum":["example","render","check","help","version"],"type":"string"},"topic":{"type":"string","enum":["example","render","check","form"]},"data":{"type":"string","description":"Contents of roadmap.sexp for render or check"},"page":{"type":"string","description":"Existing Markdown, including hand-written prose"},"dataPath":{"type":"string","description":"The roadmap data's path in your project, e.g. docs/roadmap.sexp, in place of data"},"pagePath":{"type":"string","description":"The page's path in your project, e.g. ROADMAP.md, in place of page; render writes it"},"source":{"type":"string","description":"Relative link from the page to the source data"},"evidence":{"type":"object","additionalProperties":{"type":"string"},"description":"Evidence filenames mapped to contents, applied in filename order"}}})J"));
+        tools.push_back(make_tool("nexus_go_cache_clean", R"J(Run nova-go-cache-clean (macOS): trim a login's Go build cache of files unchanged for the age (DISK_CLEAN_AGE_MIN, default 2880 minutes; DISK_CLEAN_PRESSED_MIN, default 360, on a volume over DISK_WARN_PCT used). action dry-run removes nothing and says WOULD. The call is ended after timeoutSeconds (any length you want, there is no upper limit); the result then says it timed out, with the limit it had.)J", R"J({"type":"object","required":["action","cache"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["clean","dry-run"]},"cache":{"type":"string","description":"the cache `go env GOCACHE` names"},"ageMinutes":{"type":"integer","minimum":0},"pressedMinutes":{"type":"integer","minimum":0},"warnPercent":{"type":"integer","minimum":0,"maximum":100},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long the call may run before it is ended (default 10800; no upper limit)"}}})J"));
+    }
+    if (include_nova_bridge && !include_peer_bus) {
         if (include_timers) {
             tools.push_back(make_tool("nexus_bus_send", kTimedSendDesc, kTimedSendSchemaBridge));
         } else {
             tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
         }
         tools.push_back(bus_status_tool(true, include_timers, include_board));
-        tools.push_back(make_tool("nexus_cairn", "Run nova-cairn session cairn and memory index operations.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_config", kNexusConfigDescription, kNexusConfigSchema));
-        tools.push_back(make_tool("nexus_registry", "nova-config: the fleet's registry of machines, services, friends, harnesses, providers, models and rented machines, and its history. Give nova-config's arguments in args, e.g. [\"machine\", \"list\", \"--json\"], [\"rented\", \"set\", \"box\", \"--return_by\", \"2026-12-01T00:00:00Z\"] or [\"history\", \"--max\", \"20\"]; [\"help\"] lists every verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show (friend watch streams, so it is refused: list again instead). inventory alone answers a small summary (each group and its hosts); [\"inventory\", \"--group\", <group>] or [\"inventory\", \"--hosts\", \"a,b\"] answers with just those hosts' variables, [\"inventory\", \"--host\", <name>] is one host's, and [\"inventory\", \"--list\"] is the whole inventory (over 100 KB). A write (add, set, remove) needs the admin mark or the registry.<kind>.<op> capability, and is recorded under your name; --pg, --actor and --output are set by nexus. The output and exit status are nova-config's own.", R"J({"type":"object","required":["args"],"properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long nova-config may run before it is stopped (default 120; no upper limit)"}},"additionalProperties":false})J"));
-        tools.push_back(make_tool("nexus_sprint", "Run nova-sprint v2 coordinator and worker verbs with server-pinned --as identity.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_fleet", "Run nova-fleet inventory, health, and play operations. secrets are secret names put in the play's environment, as nexus_secrets exec only.", kFleetSchema));
-        tools.push_back(make_tool("nexus_reserve", "Manage fleet machine reservations via nova-reserve.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_sandbox", "Check, probe, or run nova-sandbox confinement.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_roadmap", "Check or render ROADMAP.md tables via nova-roadmap.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_go_cache_clean", "Clean or dry-run Go build caches via nova-go-cache-clean.", kBridgeSchema));
     } else if (include_timers || include_board || include_peer_bus) {
         if (include_timers || include_peer_bus) {
             ToolSpec send = make_tool("nexus_bus_send", include_timers ? kTimedSendDesc : "", include_timers
@@ -558,8 +580,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_version(caller, tool_args);
     } else if (tool_name == "nexus_own") {
         result = handle_own(caller, tool_args, ledger_);
-        if (result.ok && result.action == "list" && config_.peer_bus_host != nullptr &&
-            !config_.directory.enable_host_nova_bridge && !caller.is_child) {
+        if (result.ok && result.action == "list" && config_.peer_bus_host != nullptr && !caller.is_child) {
             const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, "list", "", false, tool_args});
             if (!decision.allowed) {
                 result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", "list",
@@ -608,7 +629,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     } else if (tool_name == "nexus_bus_status" && (config_.timer_port != nullptr || config_.directory.enable_host_nova_bridge) &&
                is_timer_status(tool_args)) {
         result = handle_timer_status(caller, tool_args, policy, config_.timer_port);
-    } else if (config_.peer_bus_host != nullptr && !config_.directory.enable_host_nova_bridge &&
+    } else if (config_.peer_bus_host != nullptr &&
                (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
         result = handle_peer_bus(caller, tool_name, tool_args, policy, *config_.peer_bus_host);
     } else if (config_.timer_port != nullptr && !config_.directory.enable_host_nova_bridge &&
@@ -620,6 +641,37 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                                        : "Unknown bus action. For timers, use scheduled or cancel.",
                                    "bus.timer", "bus.timers", "", caller.access_domain(), {}};
     } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {
+        if (config_.async_nova_bridge) {
+            std::vector<std::string> call_env = config_.inherited_env;
+            add_service_secrets(tool_name, config_.service_secret, call_env);
+            NovaBridgePreparedCall prep = prepare_nova_bridge_call(
+                caller, tool_name, tool_args, policy, config_.directory, call_env);
+            for (std::string& kv : call_env) {
+                for (volatile char& ch : kv) ch = '\0';
+            }
+            if (prep.has_immediate) {
+                return make_tool_response(id, tool_name, prep.immediate, caller, start_ms);
+            }
+            if (!reply) {
+                for (auto& [k, v] : prep.secret_env) {
+                    for (volatile char& ch : v) ch = '\0';
+                    v.clear();
+                }
+                result = BrokerInfraResult{false, true, "REFUSED: helper bridge requires async transport",
+                                           prep.capability, prep.target, prep.action, prep.domain, prep.key_names};
+                return make_tool_response(id, tool_name, result, caller, start_ms);
+            }
+            auto shared_reply = std::make_shared<Reply>(std::move(reply));
+            auto answer = [this, caller, tool_name, request_id = *id, start_ms, shared_reply](const BrokerInfraResult& res) {
+                if (*shared_reply) {
+                    auto fn = std::move(*shared_reply);
+                    *shared_reply = {};
+                    fn(make_tool_response(&request_id, tool_name, res, caller, start_ms));
+                }
+            };
+            if (config_.async_nova_bridge(caller, tool_name, std::move(prep), std::move(answer))) return {};
+            reply = std::move(*shared_reply);
+        }
         result = handle_nova_bridge(caller, tool_name, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else {
         audit_raw(tool_name, "call", "mcp.tool.unknown", "error", "unknown tool " + tool_name);

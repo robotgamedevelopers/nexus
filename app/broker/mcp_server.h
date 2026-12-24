@@ -40,6 +40,9 @@ struct BrokerConfig {
     AuditSink* audit_sink = nullptr;
     PqTlsTransport* tls_transport = nullptr;
     ProcessRunner* process_runner = nullptr;
+    // One of the server's own credentials (a helper's database or bus password), read when a call needs it; "" when
+    // the server has none. What it returns is wiped as soon as the call is prepared.
+    std::function<std::string(std::string_view name)> service_secret;
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
     // Timed messages (nexus_bus_send at/in/every/key; nexus_bus_status scheduled/cancel), answered by the server's
@@ -65,6 +68,9 @@ struct BrokerConfig {
     // Optional off-loop tool dispatcher. Returns true when accepted for deferred completion on the broker's owner
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
+    // Off-loop helper-bridge dispatcher (`WalledProcessRunner` `PinnedHelper`), invoked after native board/timer/bus
+    // branches and synchronous validation/grant checks (`prepare_nova_bridge_call`).
+    std::function<bool(const CallerContext&, const std::string&, NovaBridgePreparedCall, AsyncToolAnswer)> async_nova_bridge;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;

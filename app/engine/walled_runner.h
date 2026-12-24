@@ -18,7 +18,9 @@
 //  4. Bounded Head+Tail Capture: Stdout and stderr are truncated incrementally in O(head + tail) RAM
 //     matching v1's per-tool byte limits (`project_shell` 12288+4096, `nexus_fleet`/`nexus_sandbox`/
 //     `nexus_go_cache_clean` 0+131072, default/helper tools 131072+0).
-//  5. Worker Thread Bound (Rowan #2163 note): `WalledProcessRunner` spawns zero threads of its own.
+//     A helper runs only while its file has the SHA-256 it had when the server started (engine/helper_pins.h).
+//  5. Worker Thread Bound (Rowan #2163 note): `WalledProcessRunner` starts one short-lived thread, which takes the
+//     helpers' pins at start, and no other.
 //     Every job executes inside `AsyncJobCoordinator`'s shared worker pool, gated by two hard 1,024
 //     ceilings (`running_count_locked() < 1024` and `workers_.size() < 1024`): idle threads park on
 //     `worker_cv_` and are reused by subsequent jobs (`idle_workers_ > 0` spawns no thread), so live
@@ -27,6 +29,7 @@
 #pragma once
 
 #include "app/engine/async_jobs.h"
+#include "app/engine/helper_pins.h"
 #include "app/wall/wall.h"
 #include "core/platform/platform.h"
 #include "nexus/vault/redactor.h"
@@ -139,6 +142,10 @@ struct WalledPreparedSpawn {
     std::vector<std::string> base_environment;
     std::string working_directory;
     std::vector<int> preserve_fds;
+    // A pinned helper's own path: checked against its pin (engine/helper_pins.h) on the worker, just before the spawn.
+    std::string pinned_helper_path;
+    std::string stdin_data;
+    std::vector<std::string> net_tcp;
 };
 
 struct WalledBackendCallbacks {
@@ -204,6 +211,12 @@ struct WalledRunRequest {
     // Default false denies all outbound TCP (`net_tcp = {}`); true inherits at most the session's
     // configured `net_tcp` egress ports and never opens unrestricted network access.
     bool inherit_session_net_tcp = false;
+    // Server-derived TCP egress ports (`"5432"`, `"6379"`, `"443"`) for non-admin walled PinnedHelper runs ONLY;
+    // refused if non-empty on SeatWorkspace or AdminUnwalled.
+    std::vector<std::string> pinned_helper_net_tcp;
+
+    // Optional stdin bytes fed non-blockingly to the child's stdin pipe (empty binds stdin to /dev/null).
+    std::string stdin_data;
 
     // Untrusted/caller environment (`NAME=VALUE`), scanned by `wall::EnvArgvGuard` before plan build.
     std::vector<std::string> untrusted_env;
@@ -298,6 +311,7 @@ private:
     WalledRunnerConfig cfg_;
     std::string resolved_helper_dir_;
     core::platform::Status helper_dir_status_;
+    std::shared_ptr<const HelperPins> helper_pins_;
     std::shared_ptr<WalledProcessBackend> backend_;
     std::shared_ptr<StreamHub> stream_hub_;
 };
