@@ -2056,7 +2056,11 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
                                            rt.snap.config.account_has_fallback)) {
             return Status::ok();
         }
-        if (waits_for_login(rt, !front.is_peer && !front.is_wake)) return Status::ok();  // the queue goes on, in its order, with the login's answer
+        if (waits_for_login(rt, !front.is_peer && !front.is_wake)) {
+            // The queue goes on, in its order, with the login's answer. Only the person's prompt may be free to go before
+            // it: theirs then goes ahead of what waits.
+            if (waits_for_login(rt, true) || !person_first_while_signed_out(rt)) return Status::ok();
+        }
         if (rt.snap.config.harness == Harness::Codex) {
             end_refused_driver(rt);
             Status ss = start_driver(rt.snap.config.session_id);
@@ -2108,13 +2112,12 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     // account signs in (holdReason, hub.cpp:2091-2095). sign_in.cpp.
     if (is_peer && held_for_sign_in(rt)) return Status::refused(std::string(kHeldForSignIn));
     // The person's: it lifts the session's own hold, and a fresh driver starts for it (sign_in.cpp).
-    const bool was_held = rt.snap.sign_in_held;
     if (!is_peer) lift_hold_for_person(rt);
-    // No driver could start on the login (there is none to use yet): held again, so that its landing finds the session.
-    const auto hold_again = [&] {
-        if (!was_held || is_peer || rt.snap.open_turn != 0 || !account_signed_out(rt.snap.config.account)) return;
-        rt.snap.sign_in_held = true;
-        rt.snap.driver_down = true;
+    // No driver could start, for there is no login to start it on: held as a refused login is, so that its landing finds
+    // the session, whatever it was before (a server restart forgets the hold, not the missing login).
+    const auto hold_without_login = [&](const Status& why) {
+        if (is_peer || rt.snap.open_turn != 0 || why.message().rfind("no-credential: ", 0) != 0) return;
+        hold_for_sign_in(rt, 0, effective_now);
         (void)persist_session(rt.snap);
     };
 
@@ -2220,7 +2223,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         if (!ds.is_ok() && cleared_down) {
             rt.snap.driver_down = true;
         }
-        if (!ds.is_ok()) hold_again();
+        if (!ds.is_ok()) hold_without_login(ds);
         return Status::ok();
     }
     const auto previous_turn = rt.snap.next_turn;
@@ -2235,7 +2238,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     if (!os.is_ok() && cleared_down) {
         rt.snap.driver_down = true;
     }
-    if (!os.is_ok()) hold_again();
+    if (!os.is_ok()) hold_without_login(os);
     return os;
 }
 

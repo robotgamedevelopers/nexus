@@ -209,6 +209,14 @@ bool VaultClaudeSignInStore::write(const SecretBytes& record, std::string& why) 
     return false;
 }
 
+bool VaultClaudeSignInStore::holds(const SecretBytes& record) {
+    // Another store: this run's own answers with what it could not write.
+    vault::VaultStore disk(where_.root, where_.wrap_store, where_.mas_owner);
+    SecretBytes there;
+    return !seat_.empty() && disk.load(/*recover=*/false).ok() &&
+           disk.unwrap_secret({}, seat_, name_, identity_, there).ok() && there.view_utf8() == record.view_utf8();
+}
+
 bool store_claude_sign_in(VaultClaudeSignInStore::Where where, const SecretBytes& record, std::function<void()> pause,
                           std::string& why, int lock_tries) {
     ClaudeSignIn made;
@@ -346,7 +354,9 @@ RenewalResult renew_claude_sign_in(RenewalPorts ports, const RenewalAsk& ask, co
             if (granted.empty() || !read_claude_sign_in(granted, now, why)) {
                 return end(unknown, "the token endpoint's grant cannot be used");
             }
-            if (!ports.store.write(granted, why)) {
+            // A write that failed and is on the disk all the same (its directory not synced) is the stored grant: taken
+            // for lost, the next run would ask for a sign-in beside a good one.
+            if (!ports.store.write(granted, why) && !ports.store.holds(granted)) {
                 return end(unknown, "the renewed sign-in could not be stored: " + why);
             }
             step("save");

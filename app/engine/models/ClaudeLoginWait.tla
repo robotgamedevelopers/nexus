@@ -25,6 +25,7 @@
 (*   hold-all        an answer owed to one session holds the others        *)
 (*   no-drain        a run nobody was owed an answer of leaves what came   *)
 (*   forget-start    a restart during a run starts no driver, ever         *)
+(*   in-order        the person's prompt waits behind another AI's         *)
 (***************************************************************************)
 EXTENDS Integers, Sequences
 
@@ -56,12 +57,19 @@ Seen(z, s, person) == IF Finds(z, s, person) THEN [z EXCEPT !.b = TRUE, !.w = TR
 
 Open(z, s, k, q) ==
     [z EXCEPT ![s] = [open |-> k, q |-> q, drv |-> "fresh", ref |-> FALSE, go |-> FALSE, so |-> FALSE, sp |-> @.sp]]
-\* The queue's oldest goes, if it may (drain_queue_internal).
+\* The queue's oldest goes, if it may; where it must wait and the person's prompt need not, theirs goes ahead of it
+\* (drain_queue_internal).
+Firsts(q) == {i \in 1 .. Len(q) : q[i] = "p"}
 Drain(z, s) ==
     IF z[s].open # "none" \/ z[s].q = <<>> \/ z[s].sp THEN z
-    ELSE LET k == Head(z[s].q)
-             person == k = "p"
-         IN IF May(z, s, person) THEN Open(z, s, k, Tail(z[s].q)) ELSE Seen(z, s, person)
+    ELSE LET q == z[s].q
+             k == Head(q)
+             z1 == Seen(z, s, k = "p")
+         IN IF May(z, s, k = "p") THEN Open(z, s, k, Tail(q))
+            ELSE IF Firsts(q) # {} /\ May(z1, s, TRUE) /\ Fault # "in-order"
+            THEN LET i == CHOOSE i \in Firsts(q) : \A n \in Firsts(q) : i <= n
+                 IN Open(z1, s, "p", SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q)))
+            ELSE Seen(z1, s, TRUE)
 \* A driver that was to start does (start_owed_driver).
 Owed(z, s) ==
     IF ~z[s].so \/ z[s].open # "none" THEN z
@@ -106,9 +114,10 @@ GoOn(s) ==
 Mail(q) == SelectSeq(q, LAMBDA k : k = "m")
 Restart(s, sp1) ==
     /\ st[s].open = "none"
-    /\ LET z == [st EXCEPT ![s].q = Mail(@), ![s].drv = "none", ![s].ref = FALSE, ![s].sp = sp1]
-       IN Set(IF May(z, s, FALSE) THEN Drain([z EXCEPT ![s].drv = "fresh"], s)
-              ELSE [Seen(z, s, FALSE) EXCEPT ![s].so = (Fault # "forget-start")], st.w)
+    /\ LET z == [st EXCEPT ![s].q = Mail(@), ![s].drv = "none", ![s].ref = FALSE, ![s].go = FALSE,
+                         ![s].sp = sp1]
+       IN Set(IF May(z, s, TRUE) THEN Drain([z EXCEPT ![s].drv = "fresh"], s)
+              ELSE [Seen(z, s, TRUE) EXCEPT ![s].so = (Fault # "forget-start")], st.w)
 
 \* The minute's look, or a run that was asked for, starts.
 Look == st' = [st EXCEPT !.w = TRUE] /\ UNCHANGED <<up, bad>>
@@ -151,4 +160,7 @@ NothingLeft == \A s \in Sessions : Quiet /\ st[s].open = "none" => (st[s].q = <<
 OthersGoOn ==
     \A s \in Sessions : ~st.w /\ st[s].open = "none" /\ st[s].drv = "fresh" /\ ~st[s].ref /\ ~st[s].go /\ ~st[s].sp
                       => st[s].q = <<>>
+\* The person's prompt never waits but for a run that is out, or a token that has ended.
+PersonGoes ==
+    \A s \in Sessions : ~st.w /\ ~st.b /\ st.tok = "live" /\ st[s].open = "none" /\ ~st[s].sp => Firsts(st[s].q) = {}
 =============================================================================
