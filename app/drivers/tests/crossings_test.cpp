@@ -284,6 +284,82 @@ void a_stop_forgets_a_finished_own_turn() {
     std::printf("  PASS a_stop_forgets_a_finished_own_turn\n");
 }
 
+constexpr const char* kRequesting = R"({"type":"system","subtype":"status","status":"requesting"})";
+
+// v1 supervisor.cpp:1860-1876: the driver an upgrade ends takes the wake it held with it, but the "go on" the limit owes
+// for the turn it cut stays owed, and goes at the reset.
+void an_upgrade_keeps_the_limits_go_on() {
+    Rig r(Harness::Claude);
+    CHECK(r.mgr->submit_prompt("s", "start a background agent", nullptr, false, 1000).is_ok());
+    r.out(kBgStart, 1100);
+    r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000}})",
+          1200);
+    r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"You've hit your limit"})", 1210);
+    CHECK(r.snap().open_turn == 0 && r.snap().credits.out() && r.snap().wake_pending);
+    r.out(kBgEnd, 1300);
+    r.out(says("own", "OWN"), 1400);
+    r.out(kResult, 1410);
+    CHECK(!r.snap().held_wake.empty());
+    CHECK(r.mgr->upgrade_work("s").empty());
+    CHECK(r.mgr->stop_idle_for_upgrade("s", 1500).is_ok());
+    r.host.exit_all(0);
+    (void)r.mgr->poll_session("s", 0, 1501);
+    (void)r.mgr->poll_session("s", 0, 1900);
+    CHECK(!r.snap().driver_alive && r.snap().held_wake.empty() && r.snap().wake_pending);
+    bool woke = false;
+    CHECK(r.mgr->check_session_credit_reset("s", 4000 * 1000ULL, woke).is_ok());
+    CHECK(woke && r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
+    std::printf("  PASS an_upgrade_keeps_the_limits_go_on\n");
+}
+
+// Another AI's message opened behind a turn of Claude's own is not lost while its line waits: a stop, a /clear and the
+// driver's end put it back, and it is written once.
+void another_ais_unsent_prompt_goes_back() {
+    for (const int how : {0, 1, 2}) {
+        // Its throttle ends before the poll that would adopt the own turn.
+        Rig q(Harness::Claude);
+        claude_with_a_held_own_turn(q);
+        CHECK(q.mgr->submit_prompt("s", "ANOTHER-AIS-MAIL", nullptr, true, 4000 * 1000ULL).is_ok());
+        CHECK(q.snap().open_turn_is_peer && q.count("ANOTHER-AIS-MAIL") == 0);
+        if (how == 0) CHECK(q.mgr->blank_slate("s").is_ok());
+        if (how == 1) CHECK(q.mgr->clear_session_context("s").is_ok());
+        if (how == 2) CHECK(q.mgr->handle_driver_crash("s", "it went").is_ok());
+        CHECK(q.snap().queue.size() == 1 && q.snap().queue.front().is_peer &&
+              q.snap().queue.front().text == "ANOTHER-AIS-MAIL");
+        CHECK(q.count("ANOTHER-AIS-MAIL") == 0);
+    }
+    std::printf("  PASS another_ais_unsent_prompt_goes_back\n");
+}
+
+// v1 driver.ts take() and syncBusy: a result queued during Claude's own turn is work after it, and one that a request
+// took in is none.
+void an_upgrade_waits_only_for_results_no_request_took() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    r.out(R"({"type":"system","subtype":"task_started","task_id":"bg2","run_id":"r2","task_type":"local_agent","is_backgrounded":true,"description":"b"})",
+          1405);
+    r.out(kRequesting, 1406);
+    r.out(R"({"type":"system","subtype":"task_notification","task_id":"bg2","run_id":"r2","status":"completed","summary":"x"})",
+          1407);
+    r.out(says("own", "MORE"), 1408);
+    r.out(kResult, 1410);
+    CHECK(!r.mgr->upgrade_work("s").empty());  // Claude begins another turn for it
+    r.out(kRequesting, 1411);
+    r.out(says("own2", "SECOND"), 1412);
+    r.out(kResult, 1413);
+    CHECK(r.mgr->upgrade_work("s").empty());
+
+    Rig q(Harness::Claude);
+    CHECK(q.mgr->submit_prompt("s", "start a background agent", nullptr, false, 1000).is_ok());
+    q.out(kBgStart, 1100);
+    q.out(kBgEnd, 1200);
+    q.out(kRequesting, 1210);  // the turn's next request takes the result in
+    q.out(says("mine", "DONE"), 1220);
+    q.out(kResult, 1300);
+    CHECK(q.snap().open_turn == 0 && q.mgr->upgrade_work("s").empty());
+    std::printf("  PASS an_upgrade_waits_only_for_results_no_request_took\n");
+}
+
 // v1 drivers/rpc/nexus_rpc/driver.py:472-503: a steer the harness refuses stays, for the next turn, as whose words it was.
 void a_refused_steer_goes_back() {
     Rig r(Harness::Codex);
@@ -396,6 +472,9 @@ int main() {
     a_stop_before_the_prompt_is_written_ends_the_turn();
     two_held_own_turns_end_no_other_turn();
     a_stop_forgets_a_finished_own_turn();
+    an_upgrade_keeps_the_limits_go_on();
+    another_ais_unsent_prompt_goes_back();
+    an_upgrade_waits_only_for_results_no_request_took();
     a_refused_steer_goes_back();
     a_held_wake_hides_no_exit();
     a_stopped_turns_limit_owes_nothing();

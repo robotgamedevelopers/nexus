@@ -314,7 +314,10 @@ private:
     bool claude_prompt_waits_ = false;                       // one of them runs: the open turn's prompt is not written
     std::uint64_t claude_fed_ms_ = 0;                        // when Claude last said something
     std::vector<std::string> claude_crossed_lines_;          // what it said before that turn opened
-    std::optional<std::uint64_t> claude_hand_over_ms_;       // a background result ended at rest, its own turn to come
+    // A background result Claude has queued and not yet taken in with a request, since when (v1 driver.ts `queued`): at
+    // rest, a turn of its own is to come for it. Counted from the end of the turn it ended in.
+    std::optional<std::uint64_t> claude_hand_over_ms_;
+    bool claude_requested_ = false;                          // Claude has begun a request since its last result
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
     ClaudeChildRuns claude_runs_;                            // each Claude child's model, effort and label
