@@ -1986,7 +1986,10 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
                                            rt.snap.config.account_has_fallback)) {
             return Status::ok();
         }
-        if (rt.snap.config.harness == Harness::Codex) {
+        // The driver starts before the prompt leaves the queue: a start stores the session, and what it stores must
+        // still have the prompt, so that neither a refused start nor a server that dies here can lose it.
+        if (rt.snap.config.harness == Harness::Codex || !rt.snap.driver_alive || rt.proc == nullptr ||
+            launch_key(rt.snap.config) != rt.started_key) {
             Status ss = start_for_turn(rt);
             if (!ss.is_ok()) return ss;
             if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
@@ -2124,7 +2127,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     // checks as admin_start (sign_in_held, credits.out() without fallback even when
     // reset_at == 0, and zero_quota_window without fallback all refuse).
     // Refused (a sign-in that is needed, credits that are out), the prompt is kept all the same and goes when the hold
-    // is over: behind the person's earlier ones, and ahead of what a stop held.
+    // is over, in the queue's order; the one that ends a stop goes in front.
     bool cleared_down = false;
     rt.start_refused = false;
     if (!is_peer && (rt.snap.driver_down || rt.snap.sign_in_held)) {
@@ -2199,6 +2202,8 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         if (cleared_down) rt.snap.driver_down = true;
         rt.snap.stopped_by_person = person_first;
         Status ks = keep_refused_prompt(rt, kept, true, os);
+        // Refused after all (too large): the start may have stored the session with the stop lifted.
+        if (!ks.is_ok() && !store_.failed()) (void)persist_session(rt.snap);
         if (turn_out) *turn_out = 0;
         return ks;
     }
@@ -2556,7 +2561,9 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
         return ps;
     }
     // What was held goes now, in order: the queue, then a held wake.
+    rt.start_refused = false;
     Status ds = drain_queue_internal(rt, now_ms);
+    if (!ds.is_ok() && rt.start_refused) return Status::ok();  // the stop has ended; what waited waits for a driver
     if (!ds.is_ok()) return ds;
     if (rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held) {
         return send_automated_wake(session_id, "Automated wake: the person prompted; resuming held work.", now_ms);
@@ -2753,20 +2760,7 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
     if (!ps.is_ok()) return ps;
 
     if (!rt.snap.driver_down && rt.snap.open_turn == 0 && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
-        if (!rt.snap.queue.empty()) {
-            SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
-            rt.snap.queue.pop_front();
-            Status os =
-                open_turn_internal(rt, next_p.text, next_p.is_wake, now_ms, nullptr, next_p.is_peer, next_p.shown);
-            if (!os.is_ok()) {
-                // As in drain_queue_internal: back at the front, and stored so unless the store has failed.
-                rt.snap.queue.push_front(std::move(next_p));
-                if (store_.failed()) return os;
-                if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
-                return os;
-            }
-            return Status::ok();
-        }
+        if (!rt.snap.queue.empty()) return drain_queue_internal(rt, now_ms);
         if (rt.snap.wake_pending) {
             return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);
         }
@@ -3508,7 +3502,8 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
         return open_turn_internal(rt, "Credits have reset; resuming queued/pending work.",
                                   true, now_ms, nullptr);
     }
-    return persist_session(rt.snap);
+    if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+    return drain_queue_internal(rt, now_ms);  // the prompts kept while the credits were out
 }
 
 std::vector<std::string> DriverSessionManager::check_reset_auto_wakes(std::uint64_t now_ms) {

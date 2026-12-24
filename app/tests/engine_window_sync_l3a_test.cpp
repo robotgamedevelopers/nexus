@@ -307,7 +307,7 @@ void test_l3a_window_prompt_failure_and_no_replay() {
     }
 
     // (b3) Restart driver, emit proto::Error{NoCredential} -> sign_in_held=true; submitting while
-    // sign_in_held must fail dispatch once, surface dispatch_failed, and never loop.
+    // sign_in_held keeps the prompt in the queue, starts and sends nothing, reports no failed dispatch, and never loops.
     CHECK(eng.drivers().start_driver(scfg.session_id).is_ok());
     CHECK(eng.drivers().submit_prompt(scfg.session_id, "auth check", nullptr, false, manual_clock.now_ms()).is_ok());
     {
@@ -331,7 +331,10 @@ void test_l3a_window_prompt_failure_and_no_replay() {
     CHECK(drain_and_project(false, "", "") == 0u);  // Never loops!
     pump_all(eng, win, shell);
     const auto* wst_disp = shell.session_status_for(alpha_sid);
-    CHECK(wst_disp != nullptr && wst_disp->has_terminal_error && wst_disp->error_code == "dispatch_failed");
+    CHECK(wst_disp != nullptr && wst_disp->error_code != "dispatch_failed" && wst_disp->open_turn_id == 0u);
+    const auto* kept_snap = eng.drivers().session(scfg.session_id);
+    CHECK(kept_snap != nullptr && kept_snap->sign_in_held && !kept_snap->driver_alive && kept_snap->queue.size() == 1u &&
+          kept_snap->queue.front().text == "while sign_in_held");
 }
 
 void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {

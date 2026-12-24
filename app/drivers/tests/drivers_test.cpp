@@ -7997,8 +7997,11 @@ void test_mock_harness_gate(bool expect_allowed) {
         CHECK(host.spawned_specs().empty());
         CHECK(!mgr->session("mock-seat")->driver_alive);
         CHECK(!mgr->session("mock-seat")->durable_live);
-        // Every way to a start goes through the same gate: a prompt is refused too, and still nothing is spawned.
-        CHECK(!mgr->submit_prompt("mock-seat", "hello", nullptr, false).is_ok());
+        // Every way to a start goes through the same gate: another AI's prompt is refused too, the
+        // person's is kept in the queue, and still nothing is spawned.
+        CHECK(!mgr->submit_prompt("mock-seat", "hello", nullptr, true).is_ok());
+        CHECK(mgr->submit_prompt("mock-seat", "hello", nullptr, false).is_ok());
+        CHECK(mgr->session("mock-seat")->queue.size() == 1 && mgr->session("mock-seat")->open_turn == 0);
         CHECK(host.spawned_specs().empty());
         CHECK(!mgr->session("mock-seat")->durable_live);
     }
@@ -8041,8 +8044,10 @@ void test_fail_closed_without_a_wall() {
     CHECK(host.spawned_specs().empty());
     CHECK(!mgr->session("walled-seat")->driver_alive);
     CHECK(!mgr->session("walled-seat")->durable_live);
-    // The prompt path reaches the same gate.
-    CHECK(!mgr->submit_prompt("walled-seat", "hello", nullptr, false).is_ok());
+    // The prompt path reaches the same gate: another AI's is refused, the person's is kept, and neither starts one.
+    CHECK(!mgr->submit_prompt("walled-seat", "hello", nullptr, true).is_ok());
+    CHECK(mgr->submit_prompt("walled-seat", "hello", nullptr, false).is_ok());
+    CHECK(mgr->session("walled-seat")->queue.size() == 1 && mgr->session("walled-seat")->open_turn == 0);
     CHECK(host.spawned_specs().empty());
     CHECK(!mgr->session("walled-seat")->durable_live);
 

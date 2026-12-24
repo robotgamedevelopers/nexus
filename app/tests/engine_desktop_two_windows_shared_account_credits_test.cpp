@@ -32,6 +32,8 @@ constexpr char kAlphaTurn2Suffix[] = "cleanly.";
 constexpr char kAlphaTurn2Full[] = "Alpha Turn 2 recovered cleanly.";
 
 constexpr char kAlphaWakeReply[] = "Alpha auto-wake settled after acct-shared reset.";
+constexpr char kBetaKeptPrompt[] = "Kept while the credits were out.";
+constexpr char kBetaKeptReply[] = "Beta answered the kept prompt.";
 constexpr char kBetaWakeReply[] = "Beta auto-wake settled after acct-shared reset.";
 
 sync::ServerOptions make_server_options() {
@@ -182,6 +184,7 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
     unsigned beta_t1_sends = 0;
     unsigned beta_wake_sends = 0;
     unsigned beta_queued_sends = 0;
+    unsigned beta_kept_sends = 0;
 
     test::PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
         if (seat == "alpha") {
@@ -228,6 +231,17 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})",
                     std::string(R"({"type":"result","subtype":"success","is_error":false,"result":")") +
                         kBetaWakeReply + R"("})",
+                };
+            }
+            if (line.find(kBetaKeptPrompt) != std::string_view::npos) {
+                ++beta_kept_sends;
+                return {
+                    R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wsc-bk"}}})",
+                    test::make_text_delta(kBetaKeptReply),
+                    R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})",
+                    R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})",
+                    std::string(R"({"type":"result","subtype":"success","is_error":false,"result":")") +
+                        kBetaKeptReply + R"("})",
                 };
             }
             if (line.find(kBetaQueuedPrompt) != std::string_view::npos) {
@@ -422,11 +436,14 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Direct submit_prompt on beta while held must be refused cleanly without spawning.
+        // A direct submit_prompt on beta while held is kept behind what waits, without spawning or sending.
         {
-            const auto refused = server.drivers().submit_prompt(beta_sid, "Should be refused while credits out");
-            test::require(!refused.is_ok() && host.spawned_specs().size() == 2u,
-                          "Phase 2: direct prompt submission on held beta is refused without spawning");
+            const auto kept = server.drivers().submit_prompt(beta_sid, kBetaKeptPrompt);
+            const auto* bdrv = server.drivers().session(beta_sid);
+            test::require(kept.is_ok() && host.spawned_specs().size() == 2u && beta_kept_sends == 0u && bdrv &&
+                              bdrv->open_turn == 0 && bdrv->driver_down && bdrv->queue.size() == 2u &&
+                              bdrv->queue.back().text == kBetaKeptPrompt,
+                          "Phase 2: a direct prompt on held beta is kept in the queue without spawning");
         }
 
         // Just before resetsAt: both alpha and beta remain held with beta's prompt queued.
@@ -436,8 +453,8 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
             const auto* adrv = server.drivers().session(alpha_sid);
             const auto* bdrv = server.drivers().session(beta_sid);
             test::require(adrv && adrv->credits.out() && bdrv && bdrv->credits.out() &&
-                              bdrv->queue.size() == 1u && bdrv->queue.front().text == kBetaQueuedPrompt &&
-                              alpha_wake_sends == 0u && beta_wake_sends == 0u && beta_queued_sends == 0u &&
+                              bdrv->queue.size() == 2u && bdrv->queue.front().text == kBetaQueuedPrompt &&
+                              beta_kept_sends == 0u && alpha_wake_sends == 0u && beta_wake_sends == 0u && beta_queued_sends == 0u &&
                               host.spawned_specs().size() == 2u,
                           "Phase 2: both alpha and beta stayed held right up to resetsAt");
         }
@@ -457,7 +474,8 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
                                  adrv && adrv->open_turn == 0 && !adrv->credits.out() && !adrv->driver_down &&
                                  sa_a && !sa_a->credits_out && !sa_a->driver_down && !sa_a->has_terminal_error &&
                                  sa_b && !sa_b->credits_out && !sa_b->driver_down && !sa_b->has_terminal_error &&
-                                 bdrv && bdrv->open_turn > 0 && bdrv->queue.empty() &&
+                                 bdrv && bdrv->open_turn > 0 && bdrv->queue.size() == 1u &&
+                                 bdrv->queue.front().text == kBetaKeptPrompt && beta_kept_sends == 0u &&
                                  !bdrv->credits.out() && !bdrv->driver_down &&
                                  tb_b && test::is_visible_stream_prefix(tb_b->streaming_text(), kBetaQueuedPartial);
                       }, 64),
@@ -485,7 +503,8 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
                                  tb_b && tb_b->streaming_text().empty() &&
                                  tb_a->committed_entries().size() == tb_b->committed_entries().size() &&
                                  !tb_b->committed_entries().empty() &&
-                                 tb_b->committed_entries().back().text == kBetaQueuedFull;
+                                 beta_kept_sends == 1u &&
+                                 tb_b->committed_entries().back().text == kBetaKeptReply;
                       }),
                       "Phase 3: beta settled cleanly across both windows");
         win_a.verify_render_clean();

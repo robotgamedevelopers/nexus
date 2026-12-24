@@ -29,9 +29,11 @@ class Host final : public ProcessHost {
 public:
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds, std::unique_ptr<ProcessHandle>& out) override {
         if (!refuses.empty()) return Status::failed(refuses);
+        if (at_spawn) at_spawn();
         return inner.spawn(spec, fds, out);
     }
     std::string refuses;
+    std::function<void()> at_spawn;
     std::vector<std::string> written;
     MockProcessHost inner{[this](std::string_view line) {
         written.emplace_back(line);
@@ -175,6 +177,37 @@ void kept_while_held() {
     CHECK(r.sent() == "first,secon" && r.s().queue.size() == 1);
 }
 
+// A start stores the session before the driver runs: what it stores still has the kept prompt, so a server that dies
+// there has not lost it.
+void stored_through_the_start() {
+    Rig r;
+    r.add();
+    r.wall_refuses = "wall refused: x";
+    CHECK(r.say("first words").is_ok());
+    r.wall_refuses.clear();
+    std::size_t stored = 0;
+    r.host.at_spawn = [&] {
+        nexus::app::Bytes raw;
+        SessionSnapshot snap;
+        CHECK(r.store->try_get_bytes(std::string(DriverSessionManager::kSessionKind), "1", raw));
+        CHECK(decode_session_record(raw, snap).is_ok());
+        stored = snap.queue.size();
+    };
+    CHECK(r.say("second words").is_ok());
+    CHECK(stored == 2 && r.sent() == "first" && r.s().queue.size() == 1);
+}
+
+// Another tab's prompt ends this one's stop: its driver will not start either, which is no failure of that prompt.
+void the_end_of_a_stop_is_no_failure() {
+    Rig r;
+    r.add();
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    CHECK(r.say("another AI's", true).is_ok());
+    r.login_refuses = "no-credential: none";
+    CHECK(r.mgr->end_stop_by_person("1", ++r.now).is_ok());
+    CHECK(!r.s().stopped_by_person && r.s().queue.size() == 1);
+}
+
 void the_words_are_the_engines() {
     Rig r;
     r.add();
@@ -190,6 +223,13 @@ void too_large_is_still_refused() {
     const std::string huge(64u << 20, 'x');
     CHECK(!r.mgr->submit_prompt("1", huge, &r.turn, false, ++r.now).is_ok());
     CHECK(r.s().queue.empty() && r.s().transcript.empty());
+    // It was no prompt, so it ends no stop, here or in the store.
+    r.wall_refuses.clear();
+    r.host.refuses = "no such program";
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    CHECK(!r.mgr->submit_prompt("1", huge, &r.turn, false, ++r.now).is_ok() && r.s().stopped_by_person);
+    r.reopen();
+    CHECK(r.s().stopped_by_person);
 }
 
 void codex_is_no_exception() {
@@ -207,6 +247,8 @@ int main() {
     a_stop_keeps_its_rules();
     an_ais_prompt_stays_its_senders();
     kept_while_held();
+    stored_through_the_start();
+    the_end_of_a_stop_is_no_failure();
     the_words_are_the_engines();
     too_large_is_still_refused();
     codex_is_no_exception();
