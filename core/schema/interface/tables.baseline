@@ -29,6 +29,9 @@ table FrameTick
     field notch_right id=0x42b5fef087035bf0 kind=10
     field notch_bottom id=0x7a9c719f37c02041 kind=10
     field must_draw id=0xf1e1f66a41ef2823 kind=1
+    field reduced_motion id=0xf39315c52c416bb8 kind=1
+    field saving_power id=0x92a67b386abbb8dd kind=1
+    field overlay_scrollbars id=0x5d0a289ff27de583 kind=1
 
 table Handover
     field side id=0x4e0c8a18e635803e kind=7 enum=Side
@@ -214,4 +217,7 @@ union Body
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-12-24 (UTC) — interface minor 1: Surface secret_input
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-12-24 (UTC) — interface minor 1: Surface secret_input; FrameTick reduced_motion, saving_power, overlay_scrollbars
 - no compatibility-affecting edits; the wire absorbs the rest
