@@ -203,7 +203,7 @@ void typing_edits_the_draft() {
     r.session = "8";
     r.look();
     r.type("!");
-    check(r.drafts.held[8].text == "other!", "the shown session's draft, its caret at the end");
+    check(r.drafts.held[8].text == "other!", "the shown session's draft, its caret at the end: " + r.drafts.held[8].text);
     r.session = "7";
     r.look();
     r.type("b");
@@ -254,7 +254,7 @@ void a_paste_is_cut_and_not_the_draft() {
     const std::string& text = r.draft().text;
     check(text.size() == 32768 && text.substr(32763) == "hello", "the paste gives way to what was typed: " + std::to_string(text.size()));
     // A selection makes room for what replaces it.
-    r.key('a', kCommand);
+    r.key('a', ci::mod::super);     // the host has turned a PC's Alt into it (window_edit_keys.h)
     paste.text = "short";
     r.push(paste);
     r.frames(2);
@@ -275,7 +275,7 @@ void the_selection_and_the_caret() {
         r.frames(3);
     };
     r.type("abc");
-    r.key('a', kCommand);
+    r.key('a', ci::mod::super);     // the host has turned a PC's Alt into it (window_edit_keys.h)
     check(r.draft().anchor != r.draft().caret, "all selected");
     click();
     r.type("x");
@@ -295,7 +295,7 @@ void the_selection_and_the_caret() {
     r.drafts.held[8] = {"xyz", 0, 0};
     r.session = "8";
     r.look();
-    check(r.drafts.held[8].caret == 3 && r.drafts.held[8].anchor == 3, "the window has the caret that is drawn");
+    check(r.drafts.held[8].caret == 3 && r.drafts.held[8].anchor == 3, "the window has the caret that is drawn: " + std::to_string(r.drafts.held[8].caret));
 }
 
 void a_quote_is_one_unit() {
