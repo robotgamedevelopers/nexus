@@ -12,6 +12,7 @@
 //   damaged         files v1 would not read are left, each with a notice, and the import goes on
 //   not_given       with no --client: nothing written, one notice a kind
 #include "app/bus/types.h"
+#include "app/drivers/sessions.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_order.h"
