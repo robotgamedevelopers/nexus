@@ -1008,13 +1008,13 @@ void claude_paste_opener() {
     remote.received({o});
     signin::SignInOpener::Step s = remote.next(sameNever, nullptr, &account);
     CHECK(s.kind == signin::SignInOpener::Step::Kind::Open && !s.gate && s.paste && s.url.bytes() == kClaudePaste &&
-          remote.gate() == 0 && remote.pasting().contains(1));
+          remote.gate() == 0 && remote.pasting().count(1) != 0);
     // On the server's machine: the URL, whose redirect its listener takes; nothing to paste.
     signin::SignInOpener local("w1");
     local.received({o});
     s = local.next(sameAlways, nullptr, &account);
     CHECK(s.kind == signin::SignInOpener::Step::Kind::Open && !s.gate && !s.paste && s.url.bytes() == kUrl &&
-          !local.pasting().contains(1));
+          local.pasting().count(1) == 0);
     // A server from before the page (no pasteUrl): a remote window binds its gate, as before.
     o.pasteUrl.clear();
     o.codeWanted = false;
@@ -1172,7 +1172,7 @@ void device_opener() {
     remote.received({o});
     s = remote.next(sameNever, nullptr, &account);
     CHECK(s.kind == signin::SignInOpener::Step::Kind::Open && !s.gate && s.paste && s.devicePage &&
-          s.url.bytes() == kGrokPage && !s.privatePage && !remote.pasting().contains(1));
+          s.url.bytes() == kGrokPage && !s.privatePage && remote.pasting().count(1) == 0);
     // On the server's machine: its private page, as before.
     signin::SignInOpener local("w1");
     local.received({o});
