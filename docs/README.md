@@ -90,7 +90,13 @@ The window writes its errors to stderr. On macOS a window started by the login i
 `~/.nexus/client/nexus.log`. A terminal or an explicit file or pipe redirection stays in effect. On Windows it has no
 terminal, so unless stderr was redirected they go to
 `%USERPROFILE%\.nexus\client\nexus.log`, appended to on each launch; if the hotkey does not register, a message box says
-so and names that file. On Windows only the window is native: `nexus-server` and the link run as the Linux build inside WSL2
+so and names that file. On both platforms the window checks its own log after claiming its home and once a minute
+while running. If the file moved or disappeared, the window reopens `nexus.log`. At 4 MiB it keeps the previous
+generation as `nexus.log.1` and starts a fresh `nexus.log`. Output between checks can take the file over that
+threshold. A reader blocking rotation on Windows gets one diagnostic in the log and the window retries on the
+next check. Redirected files are left alone.
+
+On Windows only the window is native: `nexus-server` and the link run as the Linux build inside WSL2
 (below, "The server").
 
 ## Where nexus keeps things
@@ -111,7 +117,7 @@ the Keychain, the environment or another tool's directory (`~/.claude` included)
     composers.txt, composers.lock
                                 every AI tab's held message and draft, by server and name, given back at the
                                 next launch, and the lock every window's change of them takes
-    nexus.log                   macOS and Windows: its errors
+    nexus.log, nexus.log.1      macOS and Windows: its errors
 ~/.nexus/server/                nexus-server (`--dir` gives another directory)
     config                      its settings (it takes none yet)
     drivers                     which program drives which AI
