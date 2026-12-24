@@ -48,6 +48,8 @@ using nexus::core::window::WindowEvent;
 
 - (void)queueInput:(const WindowEvent&)event { input_.push_back(event); }
 
+- (bool)holding { return !input_.empty() && input_.front().pending != 0; }
+
 - (std::uint64_t)holdPlace {
     WindowEvent place{};
     place.pending = ++lastPlace_;

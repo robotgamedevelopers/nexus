@@ -557,7 +557,9 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                     if (key.length > 0) we.key_sym = [key characterAtIndex:0];
                     if (is_platform_rescue_chord(we, rescue_chord_, intercept_rescue_)) {
                         [input_view cancelComposition];
-                        [input_view queueInput:we];
+                        // The way out waits for nothing, a picture still being made included.
+                        if (input_view.holding) out[out_count++] = we;
+                        else [input_view queueInput:we];
                     } else if (overlay_ && overlay_->take_quit_key(ev)) {
                     } else if (!input_view.hasMarkedText && is_plain_paste_shortcut(we.modifiers, we.key_sym)) {
                         if (t == NSEventTypeKeyDown && !we.repeated) {
@@ -566,13 +568,11 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                                                     as:interface::InputKind::paste atX:0.0f y:0.0f];
                         }
                     } else if (!input_view.hasMarkedText && clipboard_command(we.modifiers, we.key_sym) != ClipboardCommand::none) {
-                        if (t == NSEventTypeKeyDown && !we.repeated) {
-                            out[out_count++] = we;
-                        }
+                        if (t == NSEventTypeKeyDown && !we.repeated) [input_view queueInput:we];
                     } else if (t == NSEventTypeKeyDown) {
                         if ([input_view interpretNexusEvent:ev key:we]) [NSApp sendEvent:ev];
                     } else {
-                        if (!input_view.hasMarkedText) out[out_count++] = we;
+                        if (!input_view.hasMarkedText) [input_view queueInput:we];
                         [NSApp sendEvent:ev];
                     }
                     continue;
@@ -592,7 +592,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                                              ev.scrollingDeltaY, ev.hasPreciseScrollingDeltas,
                                              mac_scroll_phase(ev.phase, ev.momentumPhase), we)) {
                         we.modifiers = map_ns_modifiers(ev.modifierFlags);
-                        out[out_count++] = we;
+                        [input_view queueInput:we];
                     }
                 }
                 [NSApp sendEvent:ev];
