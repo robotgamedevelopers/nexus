@@ -112,7 +112,7 @@ struct EngineConfig {
     std::string login_home;
     // Row 1.16: this server's machine name (v1's server config `machine`), matched without case, as is the whole host
     // name, against the machine of each AI's default instance; an AI whose instance is here works in its "dir". Empty:
-    // the host name up to its first dot (v1's serverMachine), which run_unified_l6_side sets and the engine falls back to.
+    // the `machine` line of <state_dir>/config, else the host name up to its first dot (v1's serverMachine).
     std::string machine_name;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;

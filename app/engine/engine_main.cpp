@@ -70,6 +70,8 @@ int main(int argc, char** argv) {
     std::string v2_root_dir;
     std::string import_from;
     std::string import_to;
+    std::string import_client;
+    std::string import_home;
     bool release_v1 = false;
     std::string server_unit_path;
     std::string macos_plist_path;
@@ -128,6 +130,8 @@ int main(int argc, char** argv) {
         else if (arg == "--v2-root-dir") v2_root_dir = next_val();
         else if (arg == "--from") import_from = next_val();
         else if (arg == "--to") import_to = next_val();
+        else if (arg == "--client") import_client = next_val();
+        else if (arg == "--home") import_home = next_val();
         else if (arg == "--release-v1") release_v1 = true;
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
@@ -302,7 +306,9 @@ int main(int argc, char** argv) {
     if (mode == "import") {
         if (import_from.empty() || import_to.empty()) {
             std::fprintf(stderr, "nexus-engine import: --from <v1 server dir> and --to <new v2 state dir> required "
-                                 "(with --release-v1: --to is the imported state dir)\n");
+                                 "(with --release-v1: --to is the imported state dir); at the switch also --home <the home "
+                                 "of v1's login>, whose secret store an import needs to be released, and --client <v1's "
+                                 "window dir, ~/.nexus/client>\n");
             return 2;
         }
         // The swap step (app/migration/importer_gate.h): once v1 is stopped, give v2 what the import held back.
@@ -318,20 +324,23 @@ int main(int argc, char** argv) {
                 return 1;
             }
             std::printf("nexus-engine import --release-v1 ok: wakes=%llu sessions=%llu open_turns=%llu "
-                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu interrupted=%llu\n",
+                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu interrupted=%llu ended_work=%llu\n",
                         static_cast<unsigned long long>(gate_rep.wakes),
                         static_cast<unsigned long long>(gate_rep.sessions),
                         static_cast<unsigned long long>(gate_rep.open_turns),
                         static_cast<unsigned long long>(gate_rep.shown_prompts),
                         static_cast<unsigned long long>(gate_rep.person_prompts),
                         static_cast<unsigned long long>(gate_rep.held_messages),
-                        static_cast<unsigned long long>(gate_rep.interrupted));
+                        static_cast<unsigned long long>(gate_rep.interrupted),
+                        static_cast<unsigned long long>(gate_rep.ended_work));
             for (const auto& line : gate_rep.notices) std::printf("notice release: %s\n", line.c_str());
             return 0;
         }
         nexus::app::migration::ImportOptions iopts;
         iopts.from = import_from;
         iopts.to = import_to;
+        iopts.client_dir = import_client;
+        iopts.home_dir = import_home;
         nexus::app::migration::ImportReport irep;
         if (const auto st = nexus::app::migration::run_import(iopts, irep); !st.ok()) {
             std::string fix_words = st.fix;

@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/server_guid.h"
 #include "app/engine/outbound_tools.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
@@ -1501,24 +1502,6 @@ private:
 
 namespace {
 
-// Mints a random UUID (version 4) for a first start. Randomness comes from the platform
-// CSPRNG, the same source as the install link key.
-Status generate_server_guid(std::string& out) {
-    std::uint8_t bytes[16];
-    if (const Status gs = core::platform::random_bytes(bytes, sizeof(bytes)); !gs.ok()) return gs;
-    bytes[6] = static_cast<std::uint8_t>((bytes[6] & 0x0f) | 0x40);
-    bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3f) | 0x80);
-    static constexpr char kHex[] = "0123456789abcdef";
-    out.clear();
-    out.reserve(36);
-    for (int i = 0; i < 16; ++i) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) out.push_back('-');
-        out.push_back(kHex[bytes[i] >> 4]);
-        out.push_back(kHex[bytes[i] & 0x0f]);
-    }
-    return Status{};
-}
-
 std::string scan_global_id(const store::Bytes& raw) {
     // Session records are JSON objects whose keys dump in sorted order, so the id is
     // read with the same parser the driver manager uses, never by text position.
@@ -1704,6 +1687,11 @@ Status UnifiedServerEngine::open_components(
     // An import that did not finish (app/migration/importer.h) is never opened: it is not a whole state directory.
     if (const migration::Status gate = migration::check_state_dir_openable(cfg_.state_dir); !gate.ok()) {
         return Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)};
+    }
+    // Row 1.16, as v1's serverMachine (src/server/server.cpp:746-748): the config's machine, else the host name up to its
+    // first dot (server_machine, in provision_primary_drivers), so an instance on "studio" runs on the host "studio.local".
+    if (cfg_.machine_name.empty()) {
+        if (const std::string machine = configured_machine(cfg_.state_dir); is_machine_name(machine)) cfg_.machine_name = machine;
     }
     ConfiguredRoster loaded;
     if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return rs;
@@ -2382,6 +2370,9 @@ Status UnifiedServerEngine::open_components(
     }
     bcfg.directory.protected_trees.push_back(cfg_.state_dir);
     if (!cfg_.state_dir.empty()) {
+        // Once v1 is stopped and imported, the grants and the fleet's configuration are this directory's own; until then
+        // v1's are read where they are (broker::default_tool_grants_path).
+        if (migration::state_dir_owns_grants(cfg_.state_dir)) bcfg.directory.server_dir = cfg_.state_dir;
         const std::string broker_dir = cfg_.state_dir + "/broker";
         const std::string gh_empty = broker_dir + "/gh-empty";
         {
@@ -7230,12 +7221,6 @@ int run_unified_l6_side(
         const char* env_home = std::getenv("HOME");
         if (env_home && env_home[0] == '/') cfg.login_home = env_home;
     }
-    if (cfg.machine_name.empty()) {
-        // Row 1.16: v1's serverMachine with no machine configured (src/server/server.cpp:746-748): the host name up
-        // to its first dot, so an instance on "studio" runs on the host "studio.local".
-        cfg.machine_name = server_machine("", local_host_name());
-    }
-
     runtime::HostConfig hcfg;
     hcfg.side = side;
     if (Status ms = runtime::manifest_from_c(unified_engine_manifest(), hcfg.manifest); !ms.ok()) {

@@ -152,6 +152,24 @@ add_test(NAME app_migration_importer_dashboards_test COMMAND app_migration_impor
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_dashboards_test)
 set_tests_properties(app_migration_importer_dashboards_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# What an AI was beside its sessions: duty, ended work, own work, credits, and what v2 has nothing to read yet.
+add_executable(app_migration_importer_ai_state_test importer_ai_state_test.cpp)
+target_link_libraries(app_migration_importer_ai_state_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_ai_state_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_ai_state_test)
+add_test(NAME app_migration_importer_ai_state_test COMMAND app_migration_importer_ai_state_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_ai_state_test)
+set_tests_properties(app_migration_importer_ai_state_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# What the server was given: cairns, credential names, build slots, grants, fleet configuration, services.
+add_executable(app_migration_importer_given_test importer_given_test.cpp)
+target_link_libraries(app_migration_importer_given_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_given_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_given_test)
+add_test(NAME app_migration_importer_given_test COMMAND app_migration_importer_given_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_given_test)
+set_tests_properties(app_migration_importer_given_test PROPERTIES LABELS unit TIMEOUT 60)
+
 # The registry kind: v1's nova-registry.json, byte for byte, where v2 reads it.
 add_executable(app_migration_importer_registry_test importer_registry_test.cpp)
 target_link_libraries(app_migration_importer_registry_test PRIVATE nexus_app_importer)
@@ -160,6 +178,46 @@ file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_registry_test)
 add_test(NAME app_migration_importer_registry_test COMMAND app_migration_importer_registry_test
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_registry_test)
 set_tests_properties(app_migration_importer_registry_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# What the import leaves behind, by name. The rules v1.0.80 packages are this tree's own policy/rules, which v2 does not change;
+# whoever takes v1's sources out of the tree keeps a copy of them for this test.
+add_executable(app_migration_importer_left_behind_test importer_left_behind_test.cpp)
+target_link_libraries(app_migration_importer_left_behind_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_left_behind_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_left_behind_test)
+add_test(NAME app_migration_importer_left_behind_test
+         COMMAND app_migration_importer_left_behind_test ${CMAKE_CURRENT_SOURCE_DIR}/../../../policy/rules
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_left_behind_test)
+set_tests_properties(app_migration_importer_left_behind_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# The secrets kind: v1's own stores into the vault; no value or key anywhere else, freed memory included.
+add_executable(app_migration_importer_secrets_test importer_secrets_test.cpp)
+target_link_libraries(app_migration_importer_secrets_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_secrets_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_secrets_test)
+add_test(NAME app_migration_importer_secrets_test COMMAND app_migration_importer_secrets_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_secrets_test)
+set_tests_properties(app_migration_importer_secrets_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# The fixtures are what v1.0.80's own code writes: its recorded output (v1_recorded/).
+add_executable(app_migration_importer_recorded_test importer_recorded_test.cpp)
+target_link_libraries(app_migration_importer_recorded_test PRIVATE nexus_app_migration_v1)
+target_compile_options(app_migration_importer_recorded_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_recorded_test)
+add_test(NAME app_migration_importer_recorded_test
+         COMMAND app_migration_importer_recorded_test ${CMAKE_CURRENT_SOURCE_DIR}/v1_recorded
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_recorded_test)
+set_tests_properties(app_migration_importer_recorded_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# A server directory v1.0.80's own code wrote (v1_recorded/hub), with every message held to what was sent.
+add_executable(app_migration_importer_v1_hub_test importer_v1_hub_test.cpp)
+target_link_libraries(app_migration_importer_v1_hub_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_v1_hub_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_v1_hub_test)
+add_test(NAME app_migration_importer_v1_hub_test
+         COMMAND app_migration_importer_v1_hub_test ${CMAKE_CURRENT_SOURCE_DIR}/v1_recorded
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_v1_hub_test)
+set_tests_properties(app_migration_importer_v1_hub_test PROPERTIES LABELS unit TIMEOUT 60)
 
 add_executable(app_migration_importer_walk importer_walk.cpp)
 target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)
@@ -206,7 +264,20 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_board.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_timers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_dashboards.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_duty.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_ended_work.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_own_work.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_credits.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_session_facts.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_ui_layer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_window.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_server_files.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_driver_launch.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_tool_grants.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_reserve.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_registry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_left_behind.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_secrets.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.cpp
     # and the v1 readers it links (nexus_app_migration_v1)
@@ -251,3 +322,9 @@ add_test(NAME app_migration_shipped_seam_planted
                  "-DEXPECT=the shipped migration library is built with the test fault seam" -P ${mig_expect_script})
 set_tests_properties(app_migration_test_seam_planted app_migration_shipped_seam_planted PROPERTIES
                      LABELS check TIMEOUT 120 RESOURCE_LOCK nexus_build_dir)
+
+add_executable(app_migration_tab_layout_test tab_layout_test.cpp)
+target_link_libraries(app_migration_tab_layout_test PRIVATE nexus_app_migration_v1)
+target_compile_options(app_migration_tab_layout_test PRIVATE ${app_migration_warnings})
+add_test(NAME app_migration_tab_layout_test COMMAND app_migration_tab_layout_test)
+set_tests_properties(app_migration_tab_layout_test PROPERTIES LABELS unit TIMEOUT 10)

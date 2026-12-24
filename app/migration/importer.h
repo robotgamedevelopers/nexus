@@ -7,7 +7,8 @@
 //       is O_RDONLY | O_NOFOLLOW, relative to a directory descriptor, never through a symbolic link; a file is
 //       lstat'ed and must be regular before it is opened (no open of a device or a pipe), and its identity (device,
 //       inode) must be the same after.
-//   (b) Nothing outside --to is written. --to must not be v1's directory, inside it, or hold it, compared by
+//   (b) Nothing outside --to is written, but one thing: a run that carries secrets makes the vault's wrapping key in
+//       <to>-vault-wrap, beside --to because it must never be inside (importer_secrets.cpp). --to must not be v1's directory, inside it, or hold it, compared by
 //       (device, inode) up the parent chain, so another spelling of the same directory (a macOS firmlink such as
 //       /System/Volumes/Data/Users, a bind mount, a link) is caught. --to is made and opened O_DIRECTORY | O_NOFOLLOW
 //       once, through the descriptor of its parent, and every write is made relative to that descriptor (PinnedFs):
@@ -42,6 +43,9 @@ namespace nexus::app::store {
 class AppendFile;
 class Fs;
 }
+namespace nexus::app::vault {
+class SecretBytes;
+}
 
 namespace nexus::app::migration {
 
@@ -62,6 +66,19 @@ inline constexpr const char* kImportReceiptName = "import-receipt";
 inline constexpr const char* kV1GatedWakeKind = "import.v1_wake";
 inline constexpr const char* kV1PendingKind = "import.v1_pending";
 inline constexpr const char* kV1GatedMailKind = "import.v1_mail";
+//   kV1GatedEndedWorkKind  per session (keyed by its id), str the notice of its last driver's ended work v1 has not given yet
+//                        (importer_ended_work.cpp).
+inline constexpr const char* kV1GatedEndedWorkKind = "import.v1_ended";
+
+// What v1 kept of an AI that v2 has nothing to read yet (importer_session_facts.cpp): kept in the v2 store so that it is
+// not lost with v1's directory. Schema 1.0.1.
+//   kV1SessionFactsKind  per session (keyed by its id): str goal, u64 when its next reminder was due (ms), u64 1 when the
+//                        turn to be continued is the goal's, str that turn's prompt, str the harness's name for the
+//                        session, str its name from the first prompt, u64 when it was archived (ms), u64 1 when nexus picks
+//                        its account, u64 1 when it is clean (made new, nothing typed in it).
+//   kV1NotesOffKind      per AI (keyed by its name): u64 n and n str, v1's names of the friend notes it turned off.
+inline constexpr const char* kV1SessionFactsKind = "import.v1_session";
+inline constexpr const char* kV1NotesOffKind = "import.v1_notes_off";
 
 // ---- The v1 side: read only ----
 
@@ -76,11 +93,17 @@ struct V1ReadBounds {
     bool own_only = false;
 };
 
-// One file the importer read from v1, as it was read: the receipt lists these.
+// One file the importer read from v1, as it was read: the receipt lists these. A file that holds a secret (read_secret)
+// has "-" for its SHA-256: nothing of a value, not even its hash, is kept. What says later whether it is still the file
+// that was read is its stamp: inode, modification and change time. One that was looked for and not there has kV1Absent, and
+// one line for a directory of secrets has its path with a "/" at the end, how many entries it had, and a SHA-256 of their
+// names (V1Source::list_secrets_dir): so that a secret made after the import is seen too.
+inline constexpr std::string_view kV1Absent = "absent";
 struct V1ReadRecord {
     std::string rel_path;
     std::uint64_t size = 0;
     std::string sha256;
+    std::string stamp;  // of a secret file only
 };
 
 // One symbolic link the importer followed in v1 (resolve()), as it read it: the receipt lists these.
@@ -91,6 +114,9 @@ struct V1LinkRecord {
 
 // A stream's pieces are at most this many bytes: what a read of any size holds in memory at once.
 inline constexpr std::size_t kV1StreamPiece = 64 * 1024;
+// Raises the soft limit of open files to the hard one: a run holds what it reads of v1 open, and so does the release.
+void raise_open_file_limit();
+
 // stream_file's limit when the whole file is wanted.
 inline constexpr std::uint64_t kV1WholeFile = ~std::uint64_t{0};
 // The most symbolic links one resolve() follows: the same as Linux's own lookup (MAXSYMLINKS), so a loop ends.
@@ -104,6 +130,10 @@ inline constexpr int kV1MaxLinkHops = 40;
 enum class V1Growth : std::uint8_t {
     Replaced = 0,  // any change after the read is a change: the same file (device and inode), size and times
     Appends = 1,   // bytes appended after the read are not a change: the same file, and the bytes read still its start
+    // Written only while v1 runs (a vendor CLI's home, of many thousands of files), so read only by a run that holds v1's
+    // store lock (V1Source::stopped); any other is refused. Not held open: read again, it is opened again and must be the
+    // same file, with its size and times, or ConcurrentV1Mutation.
+    Still = 2,
 };
 
 // One entry of a v1 directory, by lstat: a symbolic link is reported as one and never followed.
@@ -127,6 +157,24 @@ public:
 
     // The canonical absolute path of the v1 directory.
     const std::string& root() const noexcept { return root_; }
+
+    // The other two directories of a run (ImportOptions::client_dir, home_dir), read by the same rules and in the same
+    // snapshot: v1's window directory and the person's home. Null when the run was not given one: a kind that needs it
+    // then carries nothing and says so in a notice. Their reads are in the receipt as "client:<path>", "home:<path>".
+    V1Source* client() const noexcept { return client_.get(); }
+    V1Source* home() const noexcept { return home_.get(); }
+
+    // Whether this run holds v1's own store lock, from before its first read to its end, so that v1 is not running (as the
+    // gate confirms it, importer_gate.h). A kind that is to be carried at the switch only (a sign-in both servers would
+    // renew, a grant, a service) carries nothing when it is false, and says so in a notice.
+    bool stopped() const noexcept { return stopped_; }
+
+    // The canonical path of the run's --to, which a kind may have to judge in read() (importer_secrets.cpp: where the
+    // vault's wrapping key would go). It may not exist yet. Empty outside a run.
+    const std::string& to() const noexcept { return to_; }
+
+    // A run's to call, before any read (importer.cpp run_import).
+    void set_run(std::unique_ptr<V1Source> client, std::unique_ptr<V1Source> home, bool stopped, std::string to);
     // The v1 directory's descriptor (read only), for comparing it with --to by (device, inode).
     int root_fd() const noexcept { return root_fd_; }
 
@@ -140,6 +188,14 @@ public:
 
     // read_file, refusing a file over `max_bytes` before a byte of it is read (a vendor login, importer_roster.cpp).
     [[nodiscard]] Status read_file_bounded(std::string_view rel, std::size_t max_bytes, std::string& out, bool& exists);
+
+    // Reads a file that holds a secret (a key, a token, a vault's file) whole, into memory that is wiped, never through a
+    // buffer or a string: refused over `max_bytes`, otherwise as read_file. Read once, in read().
+    [[nodiscard]] Status read_secret(std::string_view rel, std::size_t max_bytes, vault::SecretBytes& out, bool& exists);
+
+    // The size and stamp (V1ReadRecord) of a file as it is now, none of it read: for the gate, which compares a secret
+    // file with what the import read. Missing and refused as read_file.
+    [[nodiscard]] Status stamp_file(std::string_view rel, std::uint64_t& size, std::string& stamp, bool& exists) const;
 
     // Reads a regular file as a stream, for files of any size: `piece` is called with each piece in order, each at
     // most kV1StreamPiece bytes, so memory stays bounded; a piece's status other than Ok ends the read with it. The
@@ -166,8 +222,12 @@ public:
     // Lists a directory ("" is the v1 directory itself). Missing: exists = false and Ok.
     [[nodiscard]] Status list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
 
-    // Every file read so far, in the order read.
+    // list_dir, and a line of the receipt with what was in it (V1ReadRecord), which the gate compares.
+    [[nodiscard]] Status list_secrets_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
+
+    // Every file read so far of this directory, in the order read; all_reads() adds the other two directories'.
     const std::vector<V1ReadRecord>& reads() const noexcept { return reads_; }
+    std::vector<V1ReadRecord> all_reads() const;
     // Every symbolic link resolve() read so far, in the order read.
     const std::vector<V1LinkRecord>& links() const noexcept { return links_; }
 
@@ -186,7 +246,7 @@ public:
     // read() read: it is read from the file held open since (so a file v1 replaced since is read as it was), no
     // further than it was then, and read as far, the same bytes (ConcurrentV1Mutation if not: v1 changed it in place);
     // a file not read before, a listing or a link is refused.
-    void seal() noexcept { sealed_ = true; }
+    void seal() noexcept;
 
     // The SHA-256 of the first `length` bytes of a file this source has read at least that far, from the file held
     // open since: for a kind that wants a prefix's checksum (the complete lines of an append-only file) without
@@ -236,6 +296,9 @@ private:
     std::vector<FileSeen> files_seen_;
     std::vector<DirSeen> dirs_seen_;
     bool sealed_ = false;
+    bool stopped_ = false;
+    std::string to_;
+    std::unique_ptr<V1Source> client_, home_;
 };
 
 // ---- The v2 side: everything written goes through here ----
@@ -271,10 +334,15 @@ private:
 // The v2 state directory being written. Paths are relative to it.
 class ImportSink {
 public:
-    ImportSink(store::Fs& rooted, std::string root) : fs_(rooted), root_(std::move(root)) {}
+    ImportSink(store::Fs& rooted, std::string root, std::function<Status()> still_pinned = {})
+        : fs_(rooted), root_(std::move(root)), still_pinned_(std::move(still_pinned)) {}
 
     // The canonical absolute path of --to.
     const std::string& root() const noexcept { return root_; }
+
+    // For the one writer that takes a path and not the pinned files (the vault, importer_secrets.cpp): whether the
+    // path root() still names the directory this run opened. Asked before and after; refused when it does not.
+    [[nodiscard]] Status still_pinned() const { return still_pinned_ ? still_pinned_() : Status::Ok(); }
 
     // The guarded, pinned file system, for writers that need it whole (an A2 store under <to>/store, row 5.3). Below
     // --to, make_dir refuses a directory that already exists and write_new refuses a file that already exists.
@@ -296,13 +364,16 @@ private:
 
     store::Fs& fs_;
     std::string root_;
+    std::function<Status()> still_pinned_;
     std::vector<std::string> made_;
 };
 
 // ---- One kind of data ----
 
 // What one kind carried: how many items (the kind says what an item is) and a SHA-256 the kind defines over what it
-// wrote, so two imports of the same v1 data agree and a reader of the receipt can check it.
+// wrote, so two imports of the same v1 data agree and a reader of the receipt can check it. v2's own server id, which each
+// import draws afresh, is not in it: a session's record is summed with the zero id importer_sessions.cpp gives it first
+// (kNoServer), the bus's registry (bus.meta) with none. Import twice to have two servers; two copies of one import are one.
 struct KindTally {
     std::uint64_t count = 0;
     std::string sha256;
@@ -370,13 +441,72 @@ std::unique_ptr<ImportKind> make_timers_kind();
 
 // Dashboards (row 5.3): the dashboard lines of v1's server config (<v1>/config, `dashboard [id=<id>] <url> <name>`),
 // each read and checked with v1.0.80's rules, into <to>/config in the same form, the one file of v1's config the v2
-// state directory carries. A line those rules refuse is not carried and is a notice. No config, or no dashboard line:
+// state directory carries; and with them its `machine` line, the name this machine has in the roster,
+// and `asked-every`. A line those rules refuse is not carried and is a notice. No config, or no dashboard line:
 // count 0 and nothing written. Count: the dashboards carried.
 std::unique_ptr<ImportKind> make_dashboards_kind();
+
+// Who is on duty, available or off duty, since when, until when and with what note (v1's nexus_duty), into the bus's
+// registry, so that the bus holds an off-duty AI's mail in v2 too. Count: the AIs that ever set it.
+std::unique_ptr<ImportKind> make_duty_kind();
+
+// Notices of ended work v1 still owes an AI (its driver's 0xAE), held back (kV1GatedEndedWorkKind) until v1 is confirmed
+// stopped; then what its session is owed ahead of its next prompt. Count: the sessions owed one.
+std::unique_ptr<ImportKind> make_ended_work_kind();
+
+// The own-work ledger (nexus_own): what each AI declared and has not released, into v2's (jobs_owned), each under its own
+// id, and v2's next id past every id v1 gave. Count: the declarations held.
+std::unique_ptr<ImportKind> make_own_work_kind();
+
+// The credits book (<v1>/credits): each account out of credits and when they come back, into v2's (credits_book). Count:
+// the accounts.
+std::unique_ptr<ImportKind> make_credits_kind();
+
+// kV1SessionFactsKind and kV1NotesOffKind above. Count: the records of both.
+std::unique_ptr<ImportKind> make_session_facts_kind();
+
+// The person's own changes to his window (nexus_ui): v1's ui-layer.json and its log, into the records v2's window reads
+// (client.ui_layer, client.ui_history). Needs V1Source::client(). Count: the logged changes, and the layer.
+std::unique_ptr<ImportKind> make_ui_layer_kind();
+
+// What was typed and not sent, the order of the tabs, the selected tab and the text size, into the files v2's window reads
+// (l6-composers.bin, l6-roster-selection.bin, tab-order.txt, text-scale.txt). Needs V1Source::client(). Count: the drafts,
+// and one for each of the other files.
+std::unique_ptr<ImportKind> make_window_kind();
+
+// Files of v1's server directory carried as they are, to the same place (importer_server_files.cpp says which and why).
+// Count: the files. fleet_config and services at the switch only (V1Source::stopped()).
+std::unique_ptr<ImportKind> make_cairns_kind();
+std::unique_ptr<ImportKind> make_credential_names_kind();
+std::unique_ptr<ImportKind> make_fleet_config_kind();
+std::unique_ptr<ImportKind> make_services_kind();
+
+// v1's tool-grants, at the switch only; written, empty if need be, whenever v1 is stopped, and from then on the one file v2
+// reads. Count: the grants.
+std::unique_ptr<ImportKind> make_tool_grants_kind();
+// Whether v2 reads the grants (and the fleet's configuration beside them) of its own state directory and not v1's: a
+// tool-grants is there, or an import made with v1 stopped was.
+bool state_dir_owns_grants(const std::string& state_dir);
+
+// The host's build slots (reserve/capacity). Count: 1 when v1 has set it.
+std::unique_ptr<ImportKind> make_reserve_kind();
+
+// The vendor program of each harness, from v1's drivers (and its config's `claude`), into nexus-config/driver-launch.json,
+// by which v2 starts them. A harness an AI runs that has none is a notice. Count: the harnesses with a program.
+std::unique_ptr<ImportKind> make_driver_launch_kind();
 
 // The fleet registry's address (v1's nova-registry.json) into <to>/nexus-config/nova-registry.json, byte for byte. None in
 // v1: nothing written, and v2 uses the same default as v1. Count: 1 or 0.
 std::unique_ptr<ImportKind> make_registry_kind();
+
+// What of v1's settings, vault jobs, rules and installed files no kind takes, by name and never by value
+// (importer_left_behind.cpp): notices, and one "note left <group> <name>" line each. Writes nothing. Count: the names.
+std::unique_ptr<ImportKind> make_left_behind_kind();
+// Secrets and Claude's sign-ins (docs/design/import-decisions.md kinds 1, 2 and 4), at the switch only: the login's
+// nova-secrets store (--home) into the admin's vault seat and the server's, each AI's vault into its own, each account's
+// Claude login into the server's. importer_secrets.cpp says what maps to what. Count: the values carried;
+// the checksum is over their seats and names alone.
+std::unique_ptr<ImportKind> make_secrets_kind();
 
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
@@ -402,6 +532,8 @@ inline constexpr int kImportSnapshotAttempts = 3;
 struct ImportOptions {
     std::string from;  // the v1 server directory
     std::string to;    // the new v2 state directory: absent (its parent must exist) or an empty directory
+    std::string client_dir;  // v1's window directory (~/.nexus/client); empty: not given
+    std::string home_dir;    // the home of the login v1 runs as; --to may be inside it; empty: not given
     // Test seam: called once --to is pinned, with the pinned file system; returns a file system that wraps it (a
     // recorder, a fault), owned by the caller and alive for the run. Whatever it returns is still under the guard.
     std::function<store::Fs*(store::Fs& pinned)> wrap_v2_fs;
@@ -419,6 +551,9 @@ struct ImportReport {
     std::string from;  // canonical
     std::uint64_t from_inode = 0;  // that directory's, by which the gate knows it again
     std::string to;    // canonical
+    bool stopped = false;  // V1Source::stopped: only then is everything carried, and only such an import is released
+    std::string home;      // the home's canonical path, when the run was given one: only then can it be released
+    std::string client;    // the window directory's
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;
     std::vector<V1LinkRecord> v1_links;
