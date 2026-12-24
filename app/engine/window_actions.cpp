@@ -192,6 +192,18 @@ bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, st
     return true;
 }
 
+// {"do": "prompt_cut", "text"}: a line under the conversation, until the draft changes.
+bool prompt_cut(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    const auto* text = text_field(action, "text");
+    if (text == nullptr || text->empty()) {
+        why = "it needs a text";
+        return false;
+    }
+    c.engine->prompt_cut(*text);
+    return true;
+}
+
 // {"do": "sound", "cue"}: a cue of the layer's `sounds` (app/engine/window_sounds.h).
 bool sound(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto* cue = text_field(action, "cue");
@@ -230,6 +242,7 @@ constexpr Action kActions[] = {
     {"take_queue", take_queue},
     {"clear_prompt", clear_prompt},
     {"prompt_notice", prompt_notice},
+    {"prompt_cut", prompt_cut},
 };
 
 const Action* find_action(std::string_view name) {

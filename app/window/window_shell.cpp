@@ -763,6 +763,11 @@ Status WindowShell::select_tab(std::uint64_t tab_id, double /*now_sec*/) {
     end_prompt_history();
     if (pending_archive_ && pending_archive_->tab_id != tab_id) pending_archive_.reset();
     if (previous != tab_id && tab_menu_for(previous) == TabMenuKind::SessionMenu) close_tab_menu(previous);
+    if (const TabState* tab = tabs_.find_tab(tab_id); previous != tab_id && tab != nullptr) {
+        // Coming back to a session puts the caret at its draft's end.
+        if (const auto draft = drafts_.find(tab->session_id); draft != drafts_.end())
+            draft->second.caret = draft->second.selection_anchor = draft->second.text.size();
+    }
     if (previous != tab_id && renderer_.prompt_widget_id() != kInvalidNode) {
         renderer_.set_focused_widget_id(kInvalidNode);
     }
@@ -1663,8 +1668,8 @@ bool WindowShell::route_prompt_history(const KeyEvent& ev) {
     const bool older = ev.key == KeyCode::Up;
     if ((!older && ev.key != KeyCode::Down) || ev.ctrl || ev.alt || ev.shift || ev.super_or_cmd) return false;
     const auto draft = drafts_.find(tab->session_id);
-    // An image or a quote waiting is a draft too, though it has no words.
-    if (draft != drafts_.end() && (!draft->second.quoted_images.empty() || !draft->second.quoted_text_blocks.empty())) {
+    // A quote waiting is a draft too, though it has no words of its own. An image is not: it stands beside the prompt.
+    if (draft != drafts_.end() && !draft->second.quoted_text_blocks.empty()) {
         end_prompt_history();
         return false;
     }

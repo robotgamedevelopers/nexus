@@ -22,6 +22,7 @@ struct WindowStateInput {
     const sync::WindowSync* sync = nullptr;   // null: no server yet
     float width = 0.0f;                       // the window's size, logical px
     float height = 0.0f;
+    std::string cut = {};                     // how much was cut from the shown draft, in the game's words
     std::vector<std::string> sending = {};    // the shown session's messages on their way, oldest first
 };
 

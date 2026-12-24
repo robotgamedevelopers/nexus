@@ -240,6 +240,7 @@ private:
     PrTextEditBuffer* buffer_ = nullptr;   // the text with its style runs, while something in it takes a style
     std::uint64_t buffer_made_ = 0;        // the frame that made it (Frame::serial)
     std::string styled_;                   // the text and runs the style boxes last took their faces for
+    std::optional<std::uint32_t> anchor_next_;      // and the selection's other end, where it is not the caret
     std::optional<std::uint32_t> caret_next_;       // where an edit of ours leaves the caret, in what shows
     std::optional<std::uint32_t> settled_;          // the caret just after typing: the span it closed hides its markers
     std::uint32_t anchor_before_ = 0, caret_before_ = 0;
@@ -360,13 +361,17 @@ void Prompt::take_draft(Frame& f) {
     engine::WindowDraft held;
     (void)f.facts().draft(spec_.session, held);
     if (of_ == spec_.session && entered_ && held.text == draft_) return;
-    const bool another = of_ != spec_.session || !entered_;
+    const bool another = of_ != spec_.session && entered_;
     of_ = spec_.session;
     entered_ = true;
     set_draft(std::move(held.text));
     settled_.reset();
-    // Coming back to a session puts the caret at its draft's end.
-    caret_next_ = static_cast<std::uint32_t>(another ? shown_.text.size() : shown_.toShown(std::min(held.caret, draft_.size())));
+    // Another session puts the caret at its draft's end. A prompt that a menu or a card had taken away has the caret and
+    // the selection it had.
+    const auto shown = [&](std::size_t at) { return static_cast<std::uint32_t>(shown_.toShown(std::min(at, draft_.size()))); };
+    caret_next_ = another ? static_cast<std::uint32_t>(shown_.text.size()) : shown(held.caret);
+    if (!another && held.anchor != held.caret) anchor_next_ = shown(held.anchor);
+    given_ = PrUiTextSelection{UINT32_MAX, UINT32_MAX};     // the window has yet to be told where they stand
 }
 
 // The draft, and the selection in its bytes: a quote selected whole is its own Markdown, not the blank line before it.
@@ -1039,9 +1044,12 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
     // A caret left for this round, once the area shows the new text.
     if (caret_next_) {
         const auto at = std::min(*caret_next_, static_cast<std::uint32_t>(shown_.text.size()));
-        prUiTextEditSetSelection(f.ui, edit, PrUiTextSelection{at, at});
+        const auto anchor = std::min(anchor_next_.value_or(at), static_cast<std::uint32_t>(shown_.text.size()));
+        prUiTextEditSetSelection(f.ui, edit, PrUiTextSelection{anchor, at});
         caret_next_.reset();
-        anchor_before_ = caret_before_ = at;
+        anchor_next_.reset();
+        anchor_before_ = anchor;
+        caret_before_ = at;
         another_round(f, box);
     }
     PrStringView changed{};
@@ -1129,6 +1137,30 @@ bool Prompt::event(Frame& f, const PrAppEvent& e) {
             give_draft(f, caret, caret);
         }
         return true;
+    }
+    // Text past the room left, the selection it replaces counted, is cut to fit before the area has it: what the person
+    // had stays.
+    if ((e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste) && f.has_keyboard(edit_)) {
+        const auto at = prUiTextEditSelection(f.ui, edit_);
+        const std::size_t from = std::min(shown_.toDraft(std::min(at.anchor, at.caret)), draft_.size());
+        const std::size_t to = std::min(shown_.toDraft(std::max(at.anchor, at.caret)), draft_.size());
+        const std::size_t used = draft_.size() - (to - from);
+        const std::size_t room = used < spec_.limit ? spec_.limit - used : 0;
+        const std::string_view text(e.input.text.data, e.input.text.size);
+        if (text.size() <= room) return false;
+        const std::size_t kept = cut_to(text, room);
+        f.emit("{\"kind\":\"prompt_cut\",\"given\":" + std::to_string(text.size()) + ",\"kept\":" + std::to_string(kept) + "}");
+        if (kept != 0) {
+            PrAppEvent cut = e;
+            cut.input.text = PrStringView{text.data(), kept};
+            prUiPushEvent(f.ui, kPrUiViewportMain, &cut);
+        }
+        return true;
+    }
+    // A press anywhere leaves the caret alone of a selection, unless it goes on with it.
+    if (e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0 && (e.modifiers & PrAppModifierFlag_Shift) == 0) {
+        if (const auto at = prUiTextEditSelection(f.ui, edit_); at.anchor != at.caret)
+            prUiTextEditSetSelection(f.ui, edit_, PrUiTextSelection{at.caret, at.caret});
     }
     const bool pressed = e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp;
     if (pressed && !dragging_ && !f.over(box_, e.pointer.position)) yield_ = f.serial + 1;

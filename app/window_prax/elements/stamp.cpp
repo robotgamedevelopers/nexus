@@ -45,12 +45,12 @@ public:
         const bool have = f.facts().draft_image(spec_.session, spec_.index, [&](const std::uint8_t* d, std::size_t n) {
             data = d;
             size = n;
-            if (d != data_ || n != size_) bytes_ = std::make_shared<const std::string>(reinterpret_cast<const char*>(d), n);
+            if (n != 0 && (d != data_ || n != size_)) bytes_ = std::make_shared<const std::string>(reinterpret_cast<const char*>(d), n);
         });
         if (data != data_ || size != size_) picture_.reset();
         data_ = data;
         size_ = size;
-        if (have && !picture_ && f.images != nullptr && f.textures != nullptr) picture_ = loads_.want(bytes_, f.images, f.textures);
+        if (have && size != 0 && !picture_ && f.images != nullptr && f.textures != nullptr) picture_ = loads_.want(bytes_, f.images, f.textures);
 
         PrKitBoxStyle box{};
         box.direction = PrKitDirection_Column;

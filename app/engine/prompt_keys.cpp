@@ -161,6 +161,16 @@ void UnifiedWindowEngine::prompt_notice(const std::string& text) {
     if (const auto sid = shown_session(); sid != 0) shell_.append_session_command_notice(sid, text);
 }
 
+void UnifiedWindowEngine::prompt_cut(const std::string& text) {
+    if (const auto sid = shown_session(); sid != 0) prompt_cut_ = {sid, shell_.draft_for_session(sid).text, text};
+}
+
+std::string UnifiedWindowEngine::shown_cut() const {
+    if (prompt_cut_.session == 0 || prompt_cut_.session != shown_session()) return {};
+    const auto draft = shell_.composer_drafts().find(prompt_cut_.session);
+    return draft != shell_.composer_drafts().end() && draft->second.text == prompt_cut_.draft ? prompt_cut_.text : std::string();
+}
+
 void UnifiedWindowEngine::take_queue() {
     const auto sid = shown_session();
     if (sid == 0) return;

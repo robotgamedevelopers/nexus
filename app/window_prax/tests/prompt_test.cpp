@@ -164,7 +164,7 @@ void it_is_the_box_v1_drew() {
     const auto caret = r.box("prompt.caret");
     check(r.near(caret.x, one.x + 23.4f) && r.near(caret.h, 28) && r.near(caret.w, 28 * 0.618034f), "a lamp on the left edge");
     // The test's face is not v1's: its line box may put the lamp a pixel off.
-    check(std::abs(one.y + one.h - (caret.y + caret.h) - 24.6f) < 1.5f,
+    check(std::abs(one.y + one.h - (caret.y + caret.h) - 24.6f) < 1.0f,
           "the caret's room below: " + std::to_string(one.y + one.h - (caret.y + caret.h)));
     // It grows a line at a time from its foot, up to eight, and comes back when the draft goes.
     float before = one.h;
@@ -242,6 +242,62 @@ void a_long_paste_is_cut() {
     check(r.draft().text == text + "y", "one byte fits, the next does not");
 }
 
+void a_paste_is_cut_and_not_the_draft() {
+    Rig r;
+    r.type("hello");
+    r.key(kHome);
+    ci::Input paste;
+    paste.kind = InputKind::paste;
+    paste.text = std::string(40000, 'x');
+    r.push(paste);
+    r.frames(2);
+    const std::string& text = r.draft().text;
+    check(text.size() == 32768 && text.substr(32763) == "hello", "the paste gives way to what was typed: " + std::to_string(text.size()));
+    // A selection makes room for what replaces it.
+    r.key('a', kCommand);
+    paste.text = "short";
+    r.push(paste);
+    r.frames(2);
+    check(r.draft().text == "short", "a paste over a selection");
+}
+
+void the_selection_and_the_caret() {
+    Rig r;
+    ci::Input press;
+    press.kind = InputKind::pointer_down;
+    press.x = 500;
+    press.y = 300;
+    const auto click = [&] {
+        press.kind = InputKind::pointer_down;
+        r.push(press);
+        press.kind = InputKind::pointer_up;
+        r.push(press);
+        r.frames(3);
+    };
+    r.type("abc");
+    r.key('a', kCommand);
+    check(r.draft().anchor != r.draft().caret, "all selected");
+    click();
+    r.type("x");
+    check(r.draft().text == "abcx" || r.draft().text == "xabc", "a press elsewhere lets the selection go: " + r.draft().text);
+    // A menu takes the prompt away, and gives it back with its caret where it was.
+    r.put("one two");
+    r.key(kHome);
+    r.key(kRight);
+    r.extra = ",\"menu\":{\"open\":\"session\"}";
+    r.look();
+    check(!r.window.box("prompt").has_value(), "the menu has the page");
+    r.extra.clear();
+    r.look();
+    r.type("!");
+    check(r.draft().text == "o!ne two", "the caret is where it was: " + r.draft().text);
+    // Another session's caret is at its draft's end, and the window is told so.
+    r.drafts.held[8] = {"xyz", 0, 0};
+    r.session = "8";
+    r.look();
+    check(r.drafts.held[8].caret == 3 && r.drafts.held[8].anchor == 3, "the window has the caret that is drawn");
+}
+
 void a_quote_is_one_unit() {
     Rig r;
     r.quote("First paragraph of words.");
@@ -276,8 +332,12 @@ void markdown_takes_its_faces() {
     check(hidden > plain.box("prompt.caret").x - 2 && hidden < plain.box("prompt.caret").x + 20,
           "its markers take no room: " + std::to_string(hidden) + " " + std::to_string(plain.box("prompt.caret").x));
     check(r.draft().text == "a **bold** b", "and stay in the draft");
-    // Into the span: its markers are in sight, and the text after them moves right.
+    // Into the span: its markers are in sight, and the box draws them.
     for (int i = 0; i < 4; ++i) r.key(kLeft);
+    const float inside = r.box("prompt.caret").x;
+    for (int i = 0; i < 4; ++i) plain.key(kLeft);
+    check(inside > plain.box("prompt.caret").x + 10, "in the span its markers are in sight, and push the caret right: " +
+          std::to_string(inside) + " " + std::to_string(plain.box("prompt.caret").x));
     r.key(kEnd);
     check(r.near(r.box("prompt.caret").x, hidden), "out again, hidden again");
 }
@@ -398,6 +458,8 @@ int main(int argc, char** argv) {
         typing_edits_the_draft();
         an_input_method_composes();
         a_long_paste_is_cut();
+        a_paste_is_cut_and_not_the_draft();
+        the_selection_and_the_caret();
         a_quote_is_one_unit();
         markdown_takes_its_faces();
         the_margins_place_the_caret();

@@ -202,7 +202,7 @@ def prompt_node(state, layer = {}, scale = 1):
             "gap": prompt["caret_gap"] * scale,
             "thin": ui["insertion_caret_width"] * scale,
             "thin_min": ui["insertion_caret_min_width"],
-            # Its light is the scanner's one lamp's, half a cycle from it.
+            # Its light is the scanner's one lamp's, in its colours and its time.
             "dim": ui["scanner_dim_gain"],
             "core": ui["scanner_core"],
             "peak": style.get("scanner_peak", SCANNER_PEAK),
@@ -287,7 +287,8 @@ def bubbles(state, layer = {}, scale = 1):
             "breath_seconds": style.get("pending_text_seconds", PENDING_TEXT_SECONDS),
             "still": style["idle_animations"] != True,
         }
-        out.append({"kind": "bubble", "key": "held", "look": dict(look, pending = pending), "text": held})
+        # Its outline is the dashes: it has none of a sent message's (transcript_style.sent_outline_width).
+        out.append({"kind": "bubble", "key": "held", "look": dict(look, pending = pending, outline_width = 0), "text": held})
     return out
 
 # ---- Its events -------------------------------------------------------------------------------------------------------
@@ -307,7 +308,7 @@ def event(state, event, layer = {}):
     kind = event["kind"]
     if kind == "prompt_cut":
         said = say(client_config(layer), "cut_prompt", omitted = _grouped(event["given"] - event["kept"]), given = _grouped(event["given"]))
-        return [_notice(said)]
+        return [{"do": "prompt_cut", "text": said}]
     if kind == "prompt_copied":
         return _sound("copied")
     if kind != "key" or state.get("find", {}).get("open", False):
