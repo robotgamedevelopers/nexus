@@ -26,6 +26,27 @@ add_executable(app_drivers_hook_calls_walk hook_calls_walk.cpp)
 target_link_libraries(app_drivers_hook_calls_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_hook_calls_walk PRIVATE ${app_drivers_test_warnings})
 
+# What a driver started and what became of it (ended_work.h, driver_jobs.cpp): its trace walk over the real manager
+# (models/AppEndedWorkTrace.tla).
+add_executable(app_drivers_ended_work_walk ended_work_walk.cpp)
+target_link_libraries(app_drivers_ended_work_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_ended_work_walk PRIVATE ${app_drivers_test_warnings})
+
+if(APP_DRIVERS_TESTS)
+    # The same, in units and on real processes: background jobs in groups of their own end with their driver.
+    add_executable(app_drivers_ended_work_test ended_work_test.cpp)
+    target_link_libraries(app_drivers_ended_work_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_ended_work_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_ended_work COMMAND app_drivers_ended_work_test --unit)
+    set_tests_properties(app_drivers_ended_work PROPERTIES LABELS unit TIMEOUT 60)
+    if(NOT WIN32)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_ended_work)
+        add_test(NAME app_drivers_ended_work_functional COMMAND app_drivers_ended_work_test --functional
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_ended_work)
+        set_tests_properties(app_drivers_ended_work_functional PROPERTIES LABELS functional TIMEOUT 60)
+    endif()
+endif()
+
 if(APP_DRIVERS_TESTS)
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)

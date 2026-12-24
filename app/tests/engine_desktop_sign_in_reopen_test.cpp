@@ -207,9 +207,11 @@ void test_sign_in_held_queued_prompt_survives_reopen(const char* repo_root) {
         const auto held_banner = desktop.shell().session_status_banner_for(alpha_id);
         require(reopened_host.spawned_specs().empty() &&
                     turn1_replays == 0u && turn2_sends == 0u && turn3_sends == 0u &&
-                    held_drv && held_drv->open_turn == 0 && held_drv->sign_in_held && held_drv->driver_down &&
+                    held_drv && held_drv->open_turn == 0 && held_drv->sign_in_held &&
+                    // Down by the hold: the driver the harness change above started was seen to end by the stop.
+                    server.drivers().session_activity(alpha_sid) == drivers::SessionActivity::Down &&
                     held_drv->queue.size() == 1u &&
-                    held_status && held_status->sign_in_held && held_status->driver_down &&
+                    held_status && held_status->sign_in_held &&
                     held_status->has_terminal_error && held_status->error_code == "no_credential" &&
                     held_banner.has_value() && held_banner->active && !held_banner->summary.empty() &&
                     count_pending_outbox_rows(server.store()) == 0u,

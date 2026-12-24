@@ -102,6 +102,9 @@ struct SessionSnapshot {
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
     std::string last_return_notice;
+    // What became of the background work of the driver before this one (ended_work.h, v1's notice ended-work-<n>), owed
+    // to the AI at the front of its next prompt. Apart from RETURNED above, which speaks of a cut turn.
+    EndedWorkNotice ended;
     std::string instructions_commit_sha;
     std::string instructions_sha256;
     // Grok and Muse: the standing instructions ride the first prompt of a conversation the driver began (row 1.16).
@@ -457,6 +460,21 @@ public:
     SessionActivity session_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
     SessionActivity shown_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
 
+    // The notices of ended work the AI's sessions still owe it, as nexus_own list shows them, and its release of one by
+    // the id shown there (v1 Drivers::releaseEndedWork): the answer carries every line it takes off. False with why when
+    // no such notice waits, or the store did not take it.
+    std::vector<std::string> ended_work_list(const std::string& ai_name) const;
+    bool release_ended_work(const std::string& ai_name, const std::string& number, std::string& answer,
+                            std::string& why);
+
+    // What a session's manager knows of its drivers' processes, by pid, for the tests and the trace walk: those the
+    // running driver's looks follow, jobs seen to finish on their own, and jobs asked to stop or killed whose end is
+    // still to be looked for.
+    struct JobsView {
+        std::vector<std::int64_t> tracked, finished, asked, killed;
+    };
+    JobsView jobs_view(const std::string& session_id) const;
+
     // Quiet check across all sessions sharing `harness` (for safe-moment CLI updates).
     bool all_turns_quiet(Harness harness) const;
 
@@ -528,6 +546,10 @@ private:
         // a handover waits for the hold to end, at most kStderrHoldHandoverMs (detach_session_for_handover).
         std::optional<std::uint64_t> stderr_holding_since_ms;
         std::uint64_t stderr_seen_ms = 0;
+        // What the running driver started, as far as the looks have seen (driver_jobs.cpp).
+        DriverJobs jobs;
+        // nexus killed this driver and its exit is still to be seen (an over-limit line, the version gate).
+        bool ended_by_nexus = false;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -565,7 +587,7 @@ private:
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
-    std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool with_ended_work) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;
@@ -624,6 +646,23 @@ private:
     // restart.cpp. Ends the session's driver at the person's word, with its children: cut_line, when not empty, goes in
     // the transcript, and the AI is told at its next prompt what of its background work ended.
     void end_driver_by_person(Runtime& rt, std::uint64_t now_ms, const std::string& cut_line);
+    // driver_jobs.cpp (v1 Drivers::lookAtTrees, endJobs, sweep). A look at the process table, for one driver or for every
+    // one once kJobRefreshMs has passed.
+    void look_at_jobs(Runtime& rt);
+    void look_at_all_jobs(std::uint64_t now_ms);
+    // A driver ends, by nexus or by itself: called once for each, while rt still has its handle. Its background jobs get
+    // SIGTERM, the sweep that kills what stays is set, and what became of each is noted for the AI (rt.snap.ended, which
+    // the caller stores). A notice this driver was given and had not confirmed goes again.
+    void driver_ends(Runtime& rt, std::uint64_t now_ms, bool by_nexus);
+    std::vector<std::string> end_jobs(const std::string& session_id, ProcessHandle& proc, DriverJobs& jobs,
+                                      std::uint64_t now_ms);
+    // The same for what a driver told to end starts, or lets leave its group, in its grace.
+    struct ReapingDriver;
+    void end_late_jobs(ReapingDriver& row, const std::vector<JobRow>& table, std::uint64_t now_ms);
+    // Kills what is left of the jobs whose grace is over, by pid and start time, and keeps for the AI what a read shows
+    // gone. With `all`, now and for good: the manager goes.
+    void sweep_jobs(std::uint64_t now_ms, bool all = false);
+    void settle_jobs_at_close();
     bool session_is_live(const std::string& session_id) const;
     void park_stopped_driver(Runtime& rt, std::uint64_t now_ms);
     void poll_reaps(std::uint64_t now_ms);
@@ -648,6 +687,17 @@ private:
         std::string session_id;
         std::unique_ptr<ProcessHandle> proc;
         std::uint64_t term_ms = 0;
+        DriverJobs jobs;        // what it started, looked at until it is gone
+        Tracked known;          // those its end already dealt with
+        std::uint64_t looked_ms = 0;
+    };
+
+    struct JobSweep {
+        std::string session_id;
+        EndPlan plan;
+        std::uint64_t deadline_ms = 0;
+        std::string asked;  // when they were asked to stop
+        bool killed = false;
     };
 
     store::Store& store_;
@@ -674,6 +724,8 @@ private:
     std::vector<std::string> walled_system_reach_;
     LiveSession live_session_;
     std::vector<ReapingDriver> reaping_;
+    std::vector<JobSweep> job_sweeps_;
+    std::uint64_t jobs_looked_ms_ = 0;
     TurnRedactorFactory redactor_factory_;
     DriverLog driver_log_;
     HarnessUpdaterEngine updater_;

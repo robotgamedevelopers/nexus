@@ -22,29 +22,11 @@
 #include "json.h"
 
 #include <algorithm>
-#include <ctime>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace nexus::app::drivers {
-
-namespace {
-
-std::string utc_of(std::uint64_t now_ms) {
-    const std::time_t secs = static_cast<std::time_t>(now_ms / 1000);
-    std::tm tm{};
-#if defined(_WIN32)
-    gmtime_s(&tm, &secs);
-#else
-    gmtime_r(&secs, &tm);
-#endif
-    char buf[64];
-    const std::size_t n = std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
-    return std::string(buf, n);
-}
-
-} // namespace
 
 bool DriverSessionManager::session_is_live(const std::string& session_id) const {
     if (!live_session_) return true;
@@ -53,11 +35,15 @@ bool DriverSessionManager::session_is_live(const std::string& session_id) const 
 
 void DriverSessionManager::park_stopped_driver(Runtime& rt, std::uint64_t now_ms) {
     if (!rt.proc) return;
+    driver_ends(rt, now_ms, rt.proc->holds_pid());  // one whose exit was collected already ended by itself
+    DriverJobs jobs = std::exchange(rt.jobs, DriverJobs{});
+    Tracked known = plan_end(jobs.tracked, rt.proc->pid()).targets;  // what driver_ends just asked to stop
     std::vector<std::string> discard;
     bool eof = false;
     (void)rt.proc->read_lines(0, discard, eof);
     (void)rt.proc->terminate(false);
-    reaping_.push_back(ReapingDriver{rt.snap.config.session_id, std::move(rt.proc), now_ms});
+    reaping_.push_back(ReapingDriver{rt.snap.config.session_id, std::move(rt.proc), now_ms, std::move(jobs),
+                                      std::move(known), now_ms});
 }
 
 bool DriverSessionManager::old_driver_ending(const std::string& session_id) const {
@@ -76,7 +62,15 @@ void DriverSessionManager::kill_old_drivers(const std::string& session_id) {
 void DriverSessionManager::poll_reaps(std::uint64_t now_ms) {
     std::vector<ReapingDriver> keep;
     keep.reserve(reaping_.size());
+    // A look at each tick of a grace, one for all of them, before any exit is collected: what a driver started is found
+    // by its pid until then.
+    std::vector<JobRow> table;
+    if (std::any_of(reaping_.begin(), reaping_.end(), [&](const auto& row) { return row.looked_ms != now_ms; })) {
+        table = host_.processes();
+    }
     for (auto& row : reaping_) {
+        if (row.looked_ms != now_ms) end_late_jobs(row, table, now_ms);
+        row.looked_ms = now_ms;
         const bool exited = row.proc->poll_exit().exited;
         row.term_ms = std::min(row.term_ms, now_ms);  // a clock that stepped back keeps no driver alive longer
         // The root has gone, or its time is up: the group is KILLed, so a child that ignored the TERM ends too.
@@ -92,32 +86,11 @@ void DriverSessionManager::end_driver_by_person(Runtime& rt, std::uint64_t now_m
         rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
             SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, scrub_text(cut_line)});
     }
-    std::vector<std::string> ended;
-    if (rt.proc != nullptr && rt.snap.child_count != 0) {
-        const std::string fate = "nexus ended its driver at " + utc_of(now_ms) + "; outcome unknown";
-        for (const auto& label : rt.snap.child_labels)
-            ended.push_back("sub-agent or task \"" + label + "\" of your harness: " + fate);
-        if (rt.snap.child_count > rt.snap.child_labels.size()) {
-            const std::size_t unnamed = rt.snap.child_count - rt.snap.child_labels.size();
-            ended.push_back(std::to_string(unnamed) +
-                            (unnamed == 1 ? " unnamed sub-agent or task" : " unnamed sub-agents or tasks") +
-                            " of your harness: " + fate);
-        }
-    }
     park_stopped_driver(rt, now_ms);
     rt.started_key.clear();
     reset_dead_driver(rt);
     rt.snap.return_carried = false;
     rt.snap.owe_cut_instructions();
-    if (ended.empty()) return;
-    std::string text = "nexus: notice ended-work-" + std::to_string(rt.snap.next_turn) +
-                       ", what became of your previous driver's background work. nexus started none of it again "
-                       "for you, and reading this starts nothing; start again only what you still need, after "
-                       "checking that it is not still running:";
-    for (const auto& l : ended) text += "\n- " + l;
-    rt.snap.last_return_notice = scrub_text(text);
-    rt.snap.return_owed = 1;
-    rt.snap.return_sent_count = 0;
 }
 
 Status DriverSessionManager::start_fresh_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {

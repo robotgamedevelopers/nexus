@@ -507,7 +507,7 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
 
 bool OwnedWorkLedger::release(const std::string& ai_name, const std::string& id, std::string& why) {
     why.clear();
-    if (id.rfind("own-", 0) != 0) { why = "id must match own-<n>"; return false; }
+    if (id.rfind("own-", 0) != 0) { why = "Name what to release by the id nexus_own list shows: own-<n>, or ended-work-<n>."; return false; }
     std::lock_guard<std::mutex> lock(mu_);
     for (auto it = items_.begin(); it != items_.end(); ++it) {
         if (it->id == id) {

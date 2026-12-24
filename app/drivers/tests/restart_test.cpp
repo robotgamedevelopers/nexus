@@ -411,10 +411,10 @@ void test_restart_reaches_every_session_of_the_ai() {
                     "files as they are now, resuming this conversation. As /stop does, everything else goes: what was queued, the wakes "
                     "and timers it set, its declarations. It is ready for your next prompt.");
     CHECK(r.mgr->session("a1")->child_count == 0);
-    CHECK(r.mgr->session("a1")->return_owed == 1);
-    CHECK(r.mgr->session("a1")->last_return_notice.rfind("nexus: notice ended-work-", 0) == 0);
-    CHECK(r.mgr->session("a1")->last_return_notice.find("- sub-agent or task \"bench\" of your harness: nexus ended its driver at ") != std::string::npos);
-    CHECK(r.mgr->session("a2")->return_owed == 0);
+    CHECK(r.mgr->session("a1")->return_owed == 0);
+    CHECK(r.mgr->session("a1")->ended.block().rfind("[nexus: notice ended-work-", 0) == 0);
+    CHECK(r.mgr->session("a1")->ended.block().find("- sub-agent or task \"bench\" of your harness: nexus ended its driver at ") != std::string::npos);
+    CHECK(r.mgr->session("a2")->return_owed == 0 && r.mgr->session("a2")->ended.empty());
     CHECK(r.stops_written() == 1);
     CHECK(r.stop_written_while(3));
     for (const auto& write : r.written) {
@@ -424,7 +424,7 @@ void test_restart_reaches_every_session_of_the_ai() {
         const auto* stop = std::get_if<proto::Stop>(&msg);
         CHECK(stop && stop->turn == previous_turn);
     }
-    CHECK(r.mgr->session("a1")->last_return_notice.find("2 unnamed sub-agents or tasks") != std::string::npos);
+    CHECK(r.mgr->session("a1")->ended.block().find("2 unnamed sub-agents or tasks") != std::string::npos);
 
     std::uint64_t turn = 0;
     CHECK(r.mgr->submit_prompt("a1", "first replacement prompt", &turn).is_ok());
@@ -432,19 +432,13 @@ void test_restart_reaches_every_session_of_the_ai() {
     CHECK(r.written.back().line.find("notice ended-work-") != std::string::npos);
     CHECK(r.written.back().line.find("first replacement prompt") != std::string::npos);
     proto::Done done;
+    CHECK(r.mgr->session("a1")->ended.turn == turn);
     done.turn = turn;
     done.outcome = proto::Outcome::Stopped;
     r.host.enqueue_stdout_all(proto::encode_driver_message(done));
     CHECK(r.mgr->poll_session("a1", 0, 2000).is_ok());
-    CHECK(r.mgr->session("a1")->return_owed == 1);
-
-    CHECK(r.mgr->submit_prompt("a1", "second replacement prompt", &turn).is_ok());
-    CHECK(r.written.back().line.find("possibly repeated") != std::string::npos);
-    done.turn = turn;
-    done.outcome = proto::Outcome::Ok;
-    r.host.enqueue_stdout_all(proto::encode_driver_message(done));
-    CHECK(r.mgr->poll_session("a1", 0, 3000).is_ok());
-    CHECK(r.mgr->session("a1")->return_owed == 0);
+    // The driver spoke of the turn that carried it: the AI has it, however the turn ended (v1).
+    CHECK(r.mgr->session("a1")->ended.empty());
     CHECK(r.mgr->submit_prompt("a1", "third replacement prompt").is_ok());
     CHECK(r.written.back().line.find("notice ended-work-") == std::string::npos);
     CHECK(r.mgr->submit_prompt("a2", "sibling replacement prompt").is_ok());

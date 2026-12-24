@@ -55,6 +55,14 @@ struct BrokerConfig {
     DutyHost* duty_host = nullptr;
     // Native immediate peer mail. Used only when the host nova bridge is disabled.
     PeerBusHost* peer_bus_host = nullptr;
+    // What became of the caller's previous drivers' background work, not yet confirmed received, a line each, for
+    // nexus_own list (the engine's DriverSessionManager::ended_work_list).
+    std::function<std::vector<std::string>(const CallerContext&)> ended_work_list;
+    // nexus_own release ended-work-<number>: takes a notice of ended work off the caller's own ledger (the engine's
+    // DriverSessionManager::release_ended_work). True with the answer, which carries every line it took off; false with
+    // why. Unset: this server keeps no such notices.
+    std::function<bool(const CallerContext&, const std::string& number, std::string& answer, std::string& why)>
+        release_ended_work;
     // The board (nexus_bus_status board verbs); null: the server keeps no board and says so.
     BoardHost* board_host = nullptr;
     // The host must bind the caller to its own live Grok parent session. An absent result means the binding is unavailable.
