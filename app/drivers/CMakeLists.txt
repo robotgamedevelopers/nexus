@@ -85,6 +85,8 @@ add_library(nexus_app_drivers_base STATIC
     claude_renewal.cpp
     grok_batch.h
     grok_batch.cpp
+    png_scale.h
+    png_scale.cpp
     child_process.h
     process_group.h
     process_mock.cpp
