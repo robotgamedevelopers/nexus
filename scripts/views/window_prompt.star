@@ -181,6 +181,7 @@ def prompt_node(state, layer = {}, scale = 1):
         # Typing anywhere in an AI's tab types here, but while the find bar or a selected message has the keys.
         "focus": not state.get("find", {}).get("open", False) and not state.get("transcript", {}).get("selected", False),
         "animate": style["idle_animations"] == True,
+        "battery_idle_seconds": style["battery_animation_idle_seconds"],
         "limit": TEXT_LIMIT,
         "paste": {
             "file_bytes": PASTE_FILE_BYTES,

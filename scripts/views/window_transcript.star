@@ -361,6 +361,7 @@ def goal(state, layer = {}, scale = 1):
         "lamp": {
             "ink": config["prompt_style"]["caret_ink"],
             "still": not style["idle_animations"],
+            "battery_idle_seconds": style["battery_animation_idle_seconds"],
             "curve": style["scanner_curve"],
             "motion": style["scanner_motion"],
             "seconds": style["scanner_seconds"],
