@@ -205,6 +205,33 @@ void a_press_during_the_fade_brings_it_back_unbroken() {
     CHECK(w.port.alpha == 1 && w.port.on);
 }
 
+// What the application is told, and so what is heard: once as nexus's frame shows, once at the press that hides, and a
+// fade turned back is a show again (v1.0.80 src/main.cpp carryOut and trace play the two cues there).
+void it_tells_of_each_show_and_hide_once() {
+    using Notice = win::OverlayNotice;
+    using Notices = std::vector<Notice>;
+    World w;
+    w.overlay.begin_tick(++w.tick);
+    w.overlay.hotkey(w.now);
+    CHECK(w.port.notices.empty());  // not seen yet
+    w.settle();
+    CHECK((w.port.notices == Notices{Notice::shown}));
+    w.overlay.hotkey(w.now);
+    CHECK((w.port.notices == Notices{Notice::shown, Notice::hidden}));
+    w.frame(0.03);
+    w.overlay.hotkey(w.now);
+    w.settle();
+    CHECK((w.port.notices == Notices{Notice::shown, Notice::hidden, Notice::shown}));
+    w.port.notices.clear();
+    w.port.keyboard = Port::Keyboard::other;
+    w.overlay.hotkey(w.now);  // shown already: it only takes the keyboard
+    CHECK(w.port.notices.empty());
+    w.overlay.dismiss(w.now);
+    w.overlay.dismiss(w.now);
+    w.settle();
+    CHECK((w.port.notices == Notices{Notice::hidden}));
+}
+
 void the_motion_is_v1s() {
     const win::ToggleTiming t;
     CHECK(win::toggle_ease(0) == 0 && win::toggle_ease(1) == 1 && near(win::toggle_ease(0.5), 0.875));
@@ -256,6 +283,7 @@ int main() {
     with_no_hotkey_a_refused_show_stays();
     only_the_hotkey_moves();
     a_press_during_the_fade_brings_it_back_unbroken();
+    it_tells_of_each_show_and_hide_once();
     the_motion_is_v1s();
     a_launcher_opening_is_told_once();
     a_held_key_presses_once();

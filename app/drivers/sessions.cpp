@@ -1152,8 +1152,8 @@ Status DriverSessionManager::recover_from_store(
         }
         Runtime rt;
         if (adopted_proc) rt.started_key = live_handovers->at(s.config.session_id).launch_key;
-        if (adopted_proc) rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}};
         rt.snap = std::move(s);
+        if (adopted_proc) rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
         rt.proc = std::move(adopted_proc);
         rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
@@ -1284,7 +1284,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     }
     rt.snap = std::move(next);
     rt.started_key = state.launch_key;
-    rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}};
+    rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
     rt.proc = std::move(adopted);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     begin_hook_launch(rt);
@@ -1693,7 +1693,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (rt.restart) rt.restart->seen = false;
     rt.start_owed = false;
     rt.started_key = decision;
-    rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}};
+    ++rt.driver_number;
+    rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
@@ -3480,11 +3481,15 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if ((eof || ex.exited) && !rt.closing_since_ms) rt.closing_since_ms = now_ms;
 
     bool says_up = false;
+    // A line can end the turn, and the next one start a fresh driver (session_settings.cpp): what the old one wrote after
+    // is not the new one's.
+    const std::uint64_t reading = rt.driver_number;
     for (const auto& ln : lines) {
         if (rt.restart && !says_up) says_up = line_says_up(rt.snap.config.harness, ln);
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, ln, now_ms);
             if (!bs.is_ok()) return bs;
+            if (rt.driver_number != reading) return Status::ok();
             continue;
         }
         if (settings_answered(rt, ln)) continue;
@@ -3500,6 +3505,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         for (const auto& ev : evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
+            if (rt.driver_number != reading) return Status::ok();
         }
         if (rt.snap.open_turn != 0) {
             Status ps = push_pending_steers(rt, now_ms);

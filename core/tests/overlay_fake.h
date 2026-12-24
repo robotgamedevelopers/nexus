@@ -51,6 +51,8 @@ struct Port final : win::OverlayPort {
     }
     void yield_focus() override { yielded = true; }
     void transition(bool) override { ++transitions; }
+    std::vector<win::OverlayNotice> notices;
+    void noticed(win::OverlayNotice n) override { notices.push_back(n); }
     void stepped(const win::OverlayStep& s) override { if (on_step) on_step(s); }
 };
 

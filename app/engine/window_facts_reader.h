@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::engine {
@@ -32,11 +33,14 @@ public:
     std::string blob_refusal(std::string_view blob_id) const override;
     ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
     std::string_view secret_text() const override;
+    std::string home() const override { return home_; }
+    void set_home(std::string home) { home_ = std::move(home); }
     bool draft(std::uint64_t session_id, WindowDraft& out) const override;
 
 private:
     struct Decoded {
-        std::uint64_t revision = 0;
+        std::uint64_t revision = 0;                  // another each time it is read
+        std::uint64_t version = 0, first = 0;        // the record's version, and the oldest entry the window held
         std::uint64_t open_turn_id = 0;
         std::vector<sync::SyncedTranscriptEntry> entries;
         std::uint64_t sealed_revision = 0;           // another each time they are read whole
@@ -44,9 +48,10 @@ private:
         std::optional<sync::TranscriptHead> head;    // none for a transcript kept whole in one record
     };
     bool read_tail(const sync::TranscriptHead& head, Decoded& held) const;
-    mutable std::uint64_t whole_reads_ = 0;             // never starts again: who reads outlives a lock, and compares
+    mutable std::uint64_t reads_ = 0, whole_reads_ = 0;   // never start again: who reads outlives a lock, and compares
     const sync::WindowSync* sync_ = nullptr;            // null while locked
     window::WindowShell* shell_ = nullptr;              // null while locked
+    std::string home_;
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
 };
 

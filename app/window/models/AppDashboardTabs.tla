@@ -1,0 +1,83 @@
+-------------------------- MODULE AppDashboardTabs --------------------------
+(***************************************************************************)
+(* The dashboards' tabs of the window's strip as the server's list changes *)
+(* (app/window/chrome.h TabStrip::reconcile_dashboard_tabs; v1.0.80's      *)
+(* models/Window.tla, its board part). The dashboards stand first, then    *)
+(* the AIs. A list with no dashboard in it leaves the window's own tab     *)
+(* (Own). The person chooses tabs and moves dashboards among themselves;   *)
+(* AIs come and go.                                                        *)
+(*                                                                         *)
+(* A tab is its name. `active` is the tab that shows. `asked` is a ghost:  *)
+(* the dashboards the last list asked for. `before` is another: the strip  *)
+(* and the active tab before the last list.                                *)
+(***************************************************************************)
+EXTENDS Integers, Sequences, FiniteSets
+
+CONSTANTS Boards, Ais, Own, Bug
+
+VARIABLES strip, active, asked, before
+vars == <<strip, active, asked, before>>
+
+Range(s) == {s[i] : i \in DOMAIN s}
+Place(s, t) == CHOOSE i \in DOMAIN s : s[i] = t
+IsBoard(t) == t \notin Ais
+BoardsOf(s) == SelectSeq(s, IsBoard)
+AisOf(s) == SelectSeq(s, LAMBDA t : t \in Ais)
+Lists == UNION {{s \in [1..n -> Boards] : Cardinality(Range(s)) = n} : n \in 0..Cardinality(Boards)}
+
+Min(a, b) == IF a < b THEN a ELSE b
+
+\* The strip and the active tab once the list `l` is taken.
+Taken(s, a, l) ==
+    LET want == IF l = <<>> THEN <<Own>> ELSE l
+        kept == SelectSeq(BoardsOf(s), LAMBDA t : t \in Range(want))
+        new == SelectSeq(want, LAMBDA t : t \notin Range(s))
+        out == (IF Bug = "reorder" THEN SelectSeq(want, LAMBDA t : t \in Range(kept)) ELSE kept) \o new \o AisOf(s)
+        \* those that stay, before the new ones come; and how many of them stand before the active tab
+        stay == kept \o AisOf(s)
+        left == Cardinality({i \in 1..(Place(s, a) - 1) : s[i] \in Range(out)})
+    IN [strip |-> out,
+        active |-> IF a \in Range(out) \/ Bug = "stale" THEN a
+                   ELSE IF Bug = "first" \/ stay = <<>> THEN out[1] ELSE stay[Min(left + 1, Len(stay))]]
+
+Init == /\ strip = <<Own>>
+        /\ active = Own
+        /\ asked = <<Own>>
+        /\ before = [strip |-> <<Own>>, active |-> Own]
+
+List(l) == LET t == Taken(strip, active, l)
+           IN /\ strip' = t.strip
+              /\ active' = t.active
+              /\ asked' = IF l = <<>> THEN <<Own>> ELSE l
+              /\ before' = [strip |-> strip, active |-> active]
+
+Still == asked' = asked /\ before' = [strip |-> strip', active |-> active']
+Choose(t) == t \in Range(strip) /\ active' = t /\ UNCHANGED strip /\ Still
+\* The dashboard at place i goes to place j, both among the dashboards.
+Move(i, j) == /\ i \in 1..Len(BoardsOf(strip)) /\ j \in 1..Len(BoardsOf(strip))
+              /\ LET rest == [k \in 1..(Len(strip) - 1) |-> IF k < i THEN strip[k] ELSE strip[k + 1]]
+                 IN strip' = SubSeq(rest, 1, j - 1) \o <<strip[i]>> \o SubSeq(rest, j, Len(rest))
+              /\ UNCHANGED active /\ Still
+Arrive(t) == t \in Ais \ Range(strip) /\ strip' = Append(strip, t) /\ UNCHANGED active /\ Still
+
+Next == \/ \E l \in Lists : List(l)
+        \/ \E t \in Range(strip) : Choose(t)
+        \/ \E i, j \in 1..Cardinality(Boards) : Move(i, j)
+        \/ \E t \in Ais : Arrive(t)
+Spec == Init /\ [][Next]_vars
+
+OneOfEach == Cardinality(Range(strip)) = Len(strip)
+ShowsOne == active \in Range(strip)
+AsAsked == Range(BoardsOf(strip)) = Range(asked)
+BoardsFirst == strip = BoardsOf(strip) \o AisOf(strip)
+AisStay == AisOf(strip) = AisOf(before.strip)
+\* The person's order of the dashboards that stay is kept, and what shows changes only when its tab goes: to the
+\* one that stood after it, or the last before; to the first of the list when no tab stayed.
+Both(s, o) == SelectSeq(BoardsOf(s), LAMBDA t : t \in Range(o))
+OrderKept == Both(strip, before.strip) = Both(before.strip, strip)
+ChoiceKept == before.active \in Range(strip) => active = before.active
+Neighbour == before.active \notin Range(strip) =>
+    LET stay == SelectSeq(before.strip, LAMBDA t : t \in Range(strip))
+        left == Cardinality({i \in 1..(Place(before.strip, before.active) - 1) : before.strip[i] \in Range(strip)})
+    IN IF stay = <<>> THEN active = strip[1] ELSE active = stay[Min(left + 1, Len(stay))]
+=============================================================================
