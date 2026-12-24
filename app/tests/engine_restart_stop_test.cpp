@@ -383,6 +383,8 @@ void test_own_wake_during_a_boot_goes_with_the_stop() {
     CHECK(box.eng->handle_rpc("ivy", std::string(R"({"op":"bus.status","message_id":")") + mid_of(mail) + R"("})")
               .find("STOPPED") != std::string::npos);
     CHECK(box.count_from(0, "IVY-MAIL-BODY") == 0);
+    CHECK(box.eng->handle_rpc("wren", std::string(R"({"op":"bus.status","message_id":")") + mid_of(own) + R"("})")
+              .find("blank slate") != std::string::npos);
 }
 }  // namespace
 

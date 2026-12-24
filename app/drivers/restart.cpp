@@ -210,9 +210,16 @@ bool DriverSessionManager::observe_pending_restart(Runtime& rt, const std::strin
     if (!rt.restart->seen) {
         // A boot has its own budgets (poll_session, fail_codex_boot); any other harness has one for its first line.
         if (boots || now_ms < *rt.restart->since_ms || now_ms - *rt.restart->since_ms < kCodexBootStepTimeoutMs) return true;
-        park_stopped_driver(rt, now_ms);
-        reset_dead_driver(rt);
-        rt.snap.driver_down = true;
+        // Every tab's silent driver ends with it, whichever is polled first.
+        for (auto& [sid, other] : sessions_) {
+            if (other.snap.config.ai_name != ai || !other.restart || other.restart->seen || !other.proc ||
+                boots_before_prompt(other.snap.config.harness)) {
+                continue;
+            }
+            park_stopped_driver(other, now_ms);
+            reset_dead_driver(other);
+            other.snap.driver_down = true;
+        }
         fail_pending_restart(ai, "the fresh driver said nothing for " +
                                      std::to_string(kCodexBootStepTimeoutMs / 1000) + " s");
         return true;

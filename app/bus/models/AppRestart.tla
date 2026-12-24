@@ -516,8 +516,10 @@ DoExit(C, t) ==
 \* running has failed, and by the rule so has every fresh driver of a restart that has not been seen alive; a
 \* restart that waits for its stopped turn ends the old driver now.
 Unseen(C, t) == C.s[t].proc = "live" /\ (C.s[t].boot # "ready" \/ (C.s[t].pending /\ ~C.s[t].seen))
-TimeoutTab(C, t) == IF C.s[t].wait THEN EndStart(C, t) ELSE IF Unseen(C, t) THEN BootFail(C, t) ELSE C
-DoTimeout(C) == OverAll(TimeoutTab, C)
+\* (Which tabs is asked of the state before: the one polled first fails the restart, and every other silent one ends too.)
+DoTimeout(C) ==
+    LET Tab(D, t) == IF D.s[t].wait THEN EndStart(D, t) ELSE IF Unseen(C, t) THEN BootFail(D, t) ELSE D
+    IN OverAll(Tab, C)
 
 DoWr(C, t, w) == [C EXCEPT !.s[t].wr = w]
 
