@@ -514,6 +514,16 @@ void test_landing_reader_cases() {
     CHECK(judge("pkill '(a?){120}{150}'").kind == Kind::unchecked);
     CHECK(judge("pkill -f '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'").kind == Kind::allow);
     CHECK(judge("pkill -f '(codex|claude)+ .*[^]x]{2,}'").kind != Kind::unchecked);
+    CHECK(judge("pkill '[[:alpha:][](a{255}){255}{255}x]'").kind == Kind::unchecked);
+    CHECK(judge("pkill '[[.a.][](a{255}){255}{255}x]'").kind == Kind::unchecked);
+    CHECK(judge("pkill '[[=a=][](a{255}){255}{255}x]'").kind == Kind::unchecked);
+    CHECK(judge("pkill '[[:alpha:]](a{100}){100}'").kind == Kind::unchecked);
+    CHECK(judge("pkill -f '[[:alpha:]]+'").kind != Kind::unchecked);
+    CHECK(judge("pkill -f '[[:alpha:][:digit:]_]{2,8}x'").kind != Kind::unchecked);
+    CHECK(judge("sudo -nu root pkill -f codex").kind == Kind::kill);
+    CHECK(judge("sudo -nuroot pkill -f codex").kind == Kind::kill);
+    CHECK(judge("sudo -R / pkill -f codex").kind == Kind::kill);
+    CHECK(judge("sudo -n --chroot / pkill -f codex").kind == Kind::kill);
     CHECK(judge("sudo A=1 -n pkill -f codex").kind == Kind::kill);
     CHECK(judge("sudo A=1 -u root b.c=2 ssh root@h").kind == Kind::ssh_identity);
     CHECK(judge("pkill '(a*)*\\1'").kind == Kind::unchecked);

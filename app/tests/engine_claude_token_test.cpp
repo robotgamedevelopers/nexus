@@ -597,6 +597,16 @@ void test_unreadable_seat_does_not_end_the_search() {
         if (zed_holds_it) continue;
         CHECK(fs_st.code == vault::ErrorCode::missing_key);
         CHECK(fs_st.message.find("'noor'") != std::string::npos);
+        // A key damaged since the vault was read is named by its seat too.
+        const fs::path zed_key = base.path / "vault" / "keys" / "zed.nxkey";
+        if (FILE* f = std::fopen(zed_key.c_str(), "w")) {
+            std::fputs("damaged\n", f);
+            std::fclose(f);
+        }
+        const vault::Status damaged = engine::find_claude_token(store, "zed", "acct-shared", {}, token, found);
+        CHECK(!damaged.ok());
+        CHECK(!found);
+        CHECK(damaged.message.find("'zed'") != std::string::npos);
 
         const auto source = engine::make_claude_token_source(
             store,
