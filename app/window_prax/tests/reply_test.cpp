@@ -323,6 +323,10 @@ void widths(Screen& s) {
     const Look tagged{.kind = "person", .layer = R"({"transcript_style":{"message_inks":{"Ship it":"#ff00ff"}}})"};
     s.show("Ship it", tagged);
     check(count(s.pixels(), s.part(0), 255, 0, 255) > 20, "a message with an ink of its own");
+    s.show("Ship `it`", {.kind = "person", .layer = R"({"transcript_style":{"message_inks":{"Ship `it`":"#ff00ff"},"code_fill":"#000000"}})"});
+    const auto pixels = s.pixels();
+    const auto line = s.part(0);
+    check(count(pixels, NodeBox{"", line.x + 66, line.y, 40, line.h, ""}, 255, 0, 255) > 5, "its code too");
     s.show("Ship it now", tagged);
     check(count(s.pixels(), s.part(0), 255, 0, 255) == 0, "and not one that only starts so");
     s.show("Kept\nlines", {.kind = "person"});
@@ -560,8 +564,13 @@ void drawn_in_pieces(Screen& s) {
           "images are counted across the pieces");
     const std::string before = s.box("r/shapings").text;
     std::string error;
-    check(s.window.refresh(s.time += 0.016, error) && s.box("r/shapings").text == before && before != "0",
-          "drawn again, nothing is shaped: " + before + " then " + s.box("r/shapings").text);
+    check(s.window.refresh(s.time += 0.016, error) && s.box("r/shapings").text == before && before.rfind("0 ", 0) != 0,
+          "drawn again, nothing is shaped or parsed: " + before + " then " + s.box("r/shapings").text);
+    // Nor for a text that holds a quote's own bar, which is parsed a second time to tell the two apart.
+    s.show("a \xE2\x94\x82 b\n\n> quoted \xE2\x94\x82 c");
+    const std::string bars = s.box("r/shapings").text;
+    check(s.window.refresh(s.time += 0.016, error) && s.box("r/shapings").text == bars, "literal bars: " + bars + " then " + s.box("r/shapings").text);
+    check(s.part(0).text == "a \xE2\x94\x82 b" && s.part(1).text == "quoted \xE2\x94\x82 c" && s.part(1).x > s.part(0).x, "and stay in the text");
     s.show("gone");
     s.window.set_facts(nullptr);
 }
