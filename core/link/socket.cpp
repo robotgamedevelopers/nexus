@@ -173,6 +173,22 @@ bool udp_address_usable(const std::string& addr) {
     return fill_sockaddr(addr, 1, ss, len, v6);
 }
 
+bool udp_address_unspecified(const std::string& addr) {
+    sockaddr_storage ss = {};
+    sock_len_t len = 0;
+    bool v6 = false;
+    if (!fill_sockaddr(addr, 1, ss, len, v6)) return false;
+    if (!v6) return reinterpret_cast<const sockaddr_in*>(&ss)->sin_addr.s_addr == htonl(INADDR_ANY);
+    const unsigned char* b = reinterpret_cast<const sockaddr_in6*>(&ss)->sin6_addr.s6_addr;
+    for (int i = 0; i < 10; ++i) {
+        if (b[i] != 0) return false;
+    }
+    // Bytes 10..15: all zero is :: (and ::0.0.0.0); ff ff then zeros is the v4-mapped any, ::ffff:0.0.0.0.
+    const bool mapped = b[10] == 0xff && b[11] == 0xff;
+    if (!mapped && (b[10] != 0 || b[11] != 0)) return false;
+    return b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0;
+}
+
 Status resolve_host_address(const std::string& host, std::string& out_ip) {
     out_ip.clear(); if (host.empty() || host.find('\0') != std::string::npos) return Status{Code::invalid, 0, "empty host"};
     if (udp_address_usable(host)) { out_ip = host; return Status{}; }

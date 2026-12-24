@@ -113,6 +113,15 @@ void test_bind_address() {
     for (const char* wild : {"0.0.0.0", "::", "[::]", "", "*", "0"}) CHECK(!engine::check_link_bind_address(wild).ok());
     for (const char* ok : {"127.0.0.1", "::1", "100.101.102.103", "fd7a:115c:a1e0::1"}) CHECK(engine::check_link_bind_address(ok).ok());
     CHECK(!engine::check_link_bind_address("example.com").ok());
+    // Audit r2 (identity, MED): every spelling of the unspecified address is a wildcard too, not just the literal
+    // strings: inet_pton reads these as INADDR_ANY or in6addr_any (or the v4-mapped any), and the link would listen
+    // on every network.
+    for (const char* wild : {"::0", "0::0", "0:0:0:0:0:0:0:0", "0000::", "::0.0.0.0", "::ffff:0.0.0.0",
+                             "::FFFF:0.0.0.0", "0:0:0:0:0:ffff:0.0.0.0", "0000:0000:0000:0000:0000:0000:0000:0000"}) {
+        const auto st = engine::check_link_bind_address(wild);
+        CHECK(!st.ok() && st.what.find("never a wildcard") != std::string::npos);
+    }
+    for (const char* ok : {"::ffff:127.0.0.1", "0.0.0.1", "::2"}) CHECK(engine::check_link_bind_address(ok).ok());
 }
 
 }  // namespace
