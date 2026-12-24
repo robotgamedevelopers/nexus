@@ -1182,6 +1182,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     if (!was.empty() && was != cfg.project_dir && std::find(former.begin(), former.end(), was) == former.end()) {
         former.push_back(was);
     }
+    // A conversation whose directory is not recorded was held where the session worked until now.
+    if (!was.empty() && was != cfg.project_dir && !it->second.snap.vendor_session_id.empty() &&
+        it->second.snap.vendor_session_dir.empty()) {
+        it->second.snap.vendor_session_dir = was;
+    }
     it->second.snap.config = cfg;
     configure_adapter_context(it->second);
     if (!cfg.binary.empty()) {

@@ -1,0 +1,63 @@
+------------------------- MODULE VendorConversation -------------------------
+\* Which conversation of its harness a session goes on in, by v1's rules (v1.0.80 src/server/supervisor.cpp:2183-2212):
+\* app/drivers/sessions.cpp start_driver, drop_session_of_other_dir, turn_prompt, create_or_update_session.
+\*
+\* A harness keeps a conversation by the directory it was held in and resumes it only there. When the session works
+\* somewhere else at a start, its id is dropped and the next prompt carries a summary. One session, one account (another
+\* account's conversation is dropped by the import: importer_homes.cpp).
+CONSTANTS Dirs, Mode   \* Mode "right", or a planted defect: "resume" (never dropped), "silent" (no summary), "unrecorded"
+
+VARIABLES
+    dir,     \* where the session works
+    id,      \* it has a harness conversation's id
+    held,    \* the directory recorded for it, "-" when not known
+    made,    \* where the harness has it, "-" for none
+    hist,    \* the session has been prompted: there is something to know
+    owed,    \* the next prompt carries a summary
+    alive,   \* a driver runs
+    knows,   \* the harness's conversation has what was said so far
+    lost     \* a prompt went to a harness that knew nothing of what was said before
+vars == <<dir, id, held, made, hist, owed, alive, knows, lost>>
+
+\* A driver starts in d, the conversation recorded as held in h; the harness reports its conversation at once.
+Begin(d, h) ==
+    LET drop == id /\ h # "-" /\ h # d /\ Mode # "resume"
+        resumed == id /\ ~drop IN
+    /\ dir' = d /\ alive' = TRUE /\ id' = TRUE /\ held' = d /\ UNCHANGED <<hist, lost>>
+    /\ owed' = (owed \/ (drop /\ hist /\ Mode # "silent"))
+    /\ knows' = IF resumed THEN knows /\ made = d ELSE ~hist
+    /\ made' = d
+
+Start == ~alive /\ Begin(dir, held)
+\* ais.json names another directory. A driver that runs is started again there.
+SetDir(d) ==
+    /\ d # dir
+    /\ LET h == IF id /\ held = "-" /\ Mode # "unrecorded" THEN dir ELSE held IN
+       IF alive THEN Begin(d, h)
+       ELSE dir' = d /\ held' = h /\ UNCHANGED <<id, made, hist, owed, alive, knows, lost>>
+Send ==
+    /\ alive /\ lost' = (lost \/ (hist /\ ~knows /\ ~owed))
+    /\ knows' = (knows \/ owed \/ ~hist) /\ hist' = TRUE /\ owed' = FALSE
+    /\ UNCHANGED <<dir, id, held, made, alive>>
+\* The driver ends, or the server does.
+Stop == alive /\ alive' = FALSE /\ UNCHANGED <<dir, id, held, made, hist, owed, knows, lost>>
+\* The person's /new: a session with nothing said.
+Clear == /\ id' = FALSE /\ held' = "-" /\ made' = "-" /\ hist' = FALSE /\ owed' = FALSE /\ alive' = FALSE /\ knows' = TRUE
+         /\ UNCHANGED <<dir, lost>>
+
+New(d) == dir = d /\ ~id /\ held = "-" /\ made = "-" /\ ~hist /\ ~owed /\ knows
+\* As an import leaves them: v1's conversation, its directory recorded or not, or one that begins afresh.
+Imported(d, h) == dir = d /\ id /\ held = h /\ made = d /\ hist /\ ~owed /\ knows
+Afresh(d) == dir = d /\ ~id /\ held = "-" /\ made = "-" /\ hist /\ owed /\ ~knows
+Init == /\ ~alive /\ ~lost
+        /\ \E d \in Dirs : New(d) \/ Imported(d, d) \/ Imported(d, "-") \/ Afresh(d)
+Next == Start \/ (\E d \in Dirs : SetDir(d)) \/ Send \/ Stop \/ Clear
+Spec == Init /\ [][Next]_vars
+
+TypeOK == /\ dir \in Dirs /\ held \in Dirs \cup {"-"} /\ made \in Dirs \cup {"-"}
+          /\ {id, hist, owed, alive, knows, lost} \subseteq BOOLEAN
+\* A running driver is in a conversation its harness has there.
+InPlace == alive => id /\ held = dir /\ made = dir
+\* No prompt goes to a harness that knows nothing of what was said before and is not told.
+NothingLost == ~lost
+=============================================================================

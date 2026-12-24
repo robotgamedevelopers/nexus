@@ -75,7 +75,8 @@ const ProviderLayout* layout_of(std::string_view provider) {
 }
 
 std::string joined(std::string_view a, std::string_view b) {
-    return a.empty() ? std::string(b) : std::string(a) + "/" + std::string(b);
+    if (a.empty() || b.empty()) return std::string(a.empty() ? b : a);
+    return std::string(a) + "/" + std::string(b);
 }
 
 // The vendors' ids are of these characters; anything else (or a very short one, which would match by chance) names no file.
@@ -319,6 +320,9 @@ public:
         }
         tally_.count = plan_.files.size();
         tally_.sha256 = sha256_hex_str(summed);
+        const bool any = std::any_of(plan_.sessions.begin(), plan_.sessions.end(),
+                                     [](const auto& s) { return s.second.resume != HomeResume::None; });
+        if (!any && plan_.files.empty() && plan_.sign_ins + plan_.links + plan_.others == 0) return Status::Ok();
         if (!stopped_) {
             notices_.push_back("v1 is running, so nothing of its harnesses' homes is carried: each session starts afresh, "
                                "given a summary; the import at the switch, with v1 stopped, brings their conversations");

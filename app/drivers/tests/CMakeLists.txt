@@ -12,6 +12,11 @@ add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 
+add_executable(app_drivers_conversation_walk vendor_conversation_walk.cpp)
+target_link_libraries(app_drivers_conversation_walk PRIVATE nexus_app_drivers)
+target_include_directories(app_drivers_conversation_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/tests)
+target_compile_options(app_drivers_conversation_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
@@ -134,6 +139,13 @@ if(APP_DRIVERS_TESTS)
 
     # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
     # Row 5.3: a queued prompt whose transcript entry is written already opens its turn with no second entry.
+    # v1's summary of a conversation begun afresh, word for word, and when a prompt carries it.
+    add_executable(app_drivers_fresh_summary_test fresh_summary_test.cpp)
+    target_link_libraries(app_drivers_fresh_summary_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_fresh_summary_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_fresh_summary COMMAND app_drivers_fresh_summary_test)
+    set_tests_properties(app_drivers_fresh_summary PROPERTIES LABELS unit TIMEOUT 60)
+
     add_executable(app_drivers_queued_shown_test queued_shown_test.cpp)
     target_link_libraries(app_drivers_queued_shown_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_queued_shown_test PRIVATE ${app_drivers_test_warnings})

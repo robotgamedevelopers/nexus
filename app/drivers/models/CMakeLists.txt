@@ -45,6 +45,21 @@ app_drivers_tlc(app_drivers_tlc_no_encoded_check AppDrivers witnesses/WAppDriver
 app_drivers_tlc(app_drivers_tlc_retry_too_large AppDrivers witnesses/WAppDriversRetryTooLarge.cfg invariant PROPERTY TooLargeNeverKept)
 app_drivers_tlc(app_drivers_tlc_submit_skips AppDrivers witnesses/WAppDriversSubmitSkips.cfg invariant PROPERTY OldestFirst)
 
+# Which conversation of its harness a session goes on in, and when a prompt carries a summary (v1's rules).
+app_drivers_tlc(app_drivers_tlc_conversation VendorConversation VendorConversation.cfg pass NODEADLOCK)
+foreach(defect Resume Silent Unrecorded)
+    string(TOLOWER ${defect} defect_name)
+    app_drivers_tlc(app_drivers_tlc_conversation_${defect_name} VendorConversation
+                    witnesses/WVendorConversation${defect}.cfg invariant PROPERTY NothingLost NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    app_drivers_tlc(app_drivers_tlc_conversation_trace_${seed} VendorConversationTrace VendorConversationTrace.cfg pass
+                    WALK app_drivers_conversation_walk DATA VendorConversationTraceData SEED ${seed} STEPS 60)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_conversation_trace_bad VendorConversationTrace VendorConversationTrace.cfg
+                invariant PROPERTY Matches
+                WALK app_drivers_conversation_walk DATA VendorConversationTraceData SEED 3 STEPS 60 FAULTY forgotten)
+
 # Row 3.8 (after-commit): commit first, and a failed commit is a fail-stop. Each reversed witness sends, wakes or tells
 # after the failure, as the code did before; the walks below end at a failed commit (MemFs fail_next_write).
 app_drivers_tlc(app_drivers_tlc_commit_failures AppDrivers AppDriversCommitFailures.cfg pass NODEADLOCK)
