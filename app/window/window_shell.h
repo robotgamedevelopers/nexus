@@ -211,9 +211,11 @@ public:
     // question, tab menu or popup is open.
     bool tab_header_input_clear() const noexcept;
     // An input of the window's painter goes through the lock as a click does: false when the window is locked or the
-    // lock refuses it (idle too long); otherwise it is the window's activity, and the idle time starts again. A
-    // refused press asks to unlock, as a click does (click); a refused move or release does not.
-    bool header_input(double now_sec, bool press);
+    // lock refuses it (idle too long). A press and a key are the person's act, and the idle time starts again; a
+    // move over the header or a release (Passing) is not, so a pointer resting there never keeps the window unlocked
+    // (v1.0.80 src/frame_host.cpp resetsIdle). A refused press asks to unlock, as a click does (click).
+    enum class HeaderInput : std::uint8_t { Passing, Key, Press };
+    bool header_input(double now_sec, HeaderInput what);
     // A click on the active tab, as the hand-drawn strip takes one (click_native_tab): on the desktop, an AI tab with
     // two or more sessions opens its session menu (v1.0.80 src/view.cpp routeSessionMenu, anchored on the active tab).
     UiAction click_active_tab(double now_sec);

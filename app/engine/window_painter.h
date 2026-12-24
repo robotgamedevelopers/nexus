@@ -56,7 +56,7 @@ struct WindowPointerResult {
 };
 
 // A key pressed while the window has the keyboard: one of the keys a strip's tabs move with, unmodified, or any other
-// key or text (Other), which goes to the hand-drawn window and takes the keyboard from the strip.
+// key or text (Other), which goes to the hand-drawn window. The strip keeps the keyboard through it, as v1's does.
 struct WindowKey {
     enum class Kind : std::uint8_t { Left, Right, Other };
     Kind kind = Kind::Other;
@@ -67,7 +67,8 @@ class WindowPainter {
 public:
     virtual ~WindowPainter() = default;
 
-    // Draws its band (the box of the game's band node) over the frame; false with the reason when nothing was drawn (the frame is left as
+    // Draws its band (the box of the game's band node) over the frame. True with a reason in `error` when the game's
+    // script failed and the last good band was drawn in its place; false with the reason when nothing was drawn (the frame is left as
     // it was, and the painter takes no input until it draws again).
     virtual bool paint(const WindowPaint& frame, std::string& error) = 0;
 
@@ -86,9 +87,11 @@ public:
 
     // Whether the painter takes this key: a strip's own key while one of its tabs has the keyboard (a click gave it).
     // A held key's repeats are taken and do nothing (v1: a tab changes on the press only). Left on the first tab and
-    // Right on the last step round as the game says (window.star strip_key). Any other key takes the keyboard from the
-    // strip and is not taken.
+    // Right on the last step round as the game says (window.star strip_key). Any other key is not taken.
     virtual bool key(const WindowKey& event, double time_s, WindowPointerResult& result) = 0;
+
+    // Takes the keyboard from the strip, if one of its tabs has it: something else in the window holds it now.
+    virtual void blur() = 0;
 };
 
 }  // namespace nexus::app::engine

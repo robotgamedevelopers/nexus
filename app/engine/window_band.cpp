@@ -182,11 +182,14 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     if (!painter.pointer(event, now_sec, result)) return false;
     // The painter's input is the window's activity, through the lock as a click's is (window_shell.cpp click): a lock
     // that refuses it (idle too long) takes nothing the painter chose, and a press asks to unlock.
-    if (!shell.header_input(now_sec, event.kind == WindowPointer::Kind::Down)) {
+    if (!shell.header_input(now_sec, event.kind == WindowPointer::Kind::Down
+                                         ? window::WindowShell::HeaderInput::Press
+                                         : window::WindowShell::HeaderInput::Passing)) {
         (void)painter.cancel(now_sec);
         return true;
     }
-    if (result.moved_tab) (void)apply_move(shell, result);
+    // The kit selects the tab it dropped with the move, in one event: a move refused selects nothing either.
+    if (result.moved_tab && !apply_move(shell, result)) return true;
     if (result.chosen_tab) {
         const std::uint64_t id = tab_id_of(*result.chosen_tab);
         if (id != 0) (void)shell.select_tab(id, now_sec);
@@ -203,6 +206,14 @@ bool route_window_band_key(WindowPainter& painter, window::WindowShell& shell, c
     if (input.kind != InputKind::key_down && input.kind != InputKind::text) return false;
     // As the pointer: read live, a menu, popup, question or dialog open takes the strip's keys.
     if (!shell.tab_header_input_clear()) return false;
+    // An AI's tab has a prompt and a terminal's a shell, which hold the keyboard whatever was clicked (v1.0.80
+    // src/view.cpp: the prompt takes the focus back every round): Left and Right are the caret's there. Only a
+    // dashboard's tab, with neither, leaves it to the strip.
+    if (const auto* active = shell.tab_strip().active_tab();
+        active == nullptr || active->group != window::TabGroup::Dashboard) {
+        painter.blur();
+        return false;
+    }
     WindowKey key;
     key.repeated = input.repeated;
     // The keys a strip's tabs move with, unmodified (caps lock aside): X11 keysyms on Linux, AppKit's function-key
@@ -227,7 +238,7 @@ bool route_window_band_key(WindowPainter& painter, window::WindowShell& shell, c
     WindowPointerResult result;
     if (!painter.key(key, now_sec, result)) return false;
     // A key the strip takes is the window's activity, through the lock as the pointer's is.
-    if (!shell.header_input(now_sec, false)) return true;
+    if (!shell.header_input(now_sec, window::WindowShell::HeaderInput::Key)) return true;
     if (result.chosen_tab) {
         std::uint64_t id = 0;
         const auto* end = result.chosen_tab->data() + result.chosen_tab->size();
