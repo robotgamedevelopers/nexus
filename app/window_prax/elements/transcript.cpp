@@ -256,6 +256,7 @@ private:
         std::vector<window::EntrySign> signs;    // the entries as they were grouped
         struct At { std::uint64_t seq; float into; };
         std::optional<At> at;                    // where a view scrolled up stands: the entry at its top, and how far in
+        bool flush = false;                      // it was taller than its page at the last layout
         bool stood_again = false;                // it was moved there since the last round
         TranscriptItems& shown(bool hide) { return hide ? hidden : all; }
     };
@@ -787,9 +788,11 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
     bool flush = false;
     if (look.panel) {
         PrVec2 content{}, viewport{};
-        prUiExtent(f.ui, column, PrUiAxisFlag_Y, &content);
-        prUiExtent(f.ui, scroller, PrUiAxisFlag_Y, &viewport);
-        flush = content.y > viewport.y;
+        const bool laid = prUiExtent(f.ui, column, PrUiAxisFlag_Y, &content) &&
+                          prUiExtent(f.ui, scroller, PrUiAxisFlag_Y, &viewport);
+        // Before there is a layout, as it was when the session last showed: a view is stood on its entry in this round.
+        flush = laid ? content.y > viewport.y : held_->flush;
+        held_->flush = flush;
         if (flush) {
             f.restyle_box(scroller, [&](PrLayoutBoxStyle& box) {
                 box.margin[PrRectSide_Top] = prLayoutLengthPx(-look.outline_width);
