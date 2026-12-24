@@ -3,6 +3,7 @@
 #include "../common/peer_question.h"
 
 #include <algorithm>
+#include <charconv>
 
 namespace nexus::app::sync {
 namespace {
@@ -120,6 +121,27 @@ std::string transcript_entry_key(std::uint64_t session_id, std::uint64_t entry_s
         key.push_back(kHex[(entry_seq >> static_cast<unsigned>(shift)) & 0xFu]);
     }
     return key;
+}
+
+bool parse_transcript_entry_key(std::string_view key, std::uint64_t& out_session_id,
+                                std::uint64_t& out_entry_seq) noexcept {
+    const auto slash = key.find('/');
+    if (slash == std::string_view::npos || slash == 0 || slash > 20 || key.size() != slash + 17) return false;
+    std::uint64_t sid = 0, seq = 0;
+    const auto a = std::from_chars(key.data(), key.data() + slash, sid);
+    const auto b = std::from_chars(key.data() + slash + 1, key.data() + key.size(), seq, 16);
+    if (a.ec != std::errc{} || a.ptr != key.data() + slash || b.ec != std::errc{} || b.ptr != key.data() + key.size())
+        return false;
+    out_session_id = sid;
+    out_entry_seq = seq;
+    return true;
+}
+
+std::optional<std::uint64_t> transcript_head_sealed_count(store::ByteSpan data) noexcept {
+    // format(1) session(8) open turn(8) sealed count(8)
+    if (data.size() < 25 || data[0] != kTranscriptHeadFormat) return std::nullopt;
+    return static_cast<std::uint64_t>(store::get_u32(data.data() + 17)) |
+           (static_cast<std::uint64_t>(store::get_u32(data.data() + 21)) << 32);
 }
 
 bool TranscriptHead::operator==(const TranscriptHead& o) const noexcept {
