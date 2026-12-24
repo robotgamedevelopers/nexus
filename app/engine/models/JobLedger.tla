@@ -113,7 +113,8 @@ JobEnds(d) == remote[d] = "running" /\ remote' = Set(remote, d, "ended")
 
 (* ---- The sweep ---- *)
 
-Askable(d) == up /\ row[d] /\ ask[d] = "none" /\ (call[d] = "closed" \/ (Fault = "asksOpen" /\ call[d] = "open"))
+\* An ask that has taken too long is dropped, and asked again.
+Askable(d) == up /\ row[d] /\ (call[d] = "closed" \/ (Fault = "asksOpen" /\ call[d] = "open"))
 
 Believed(d) ==
     CASE Fault = "believes" -> TRUE
@@ -124,7 +125,14 @@ Believed(d) ==
 Ask(S) ==
     /\ S # {} /\ \A d \in S : Askable(d)
     /\ ask' = [d \in Decls |-> IF d \in S THEN (IF Believed(d) THEN "believed" ELSE "doubted") ELSE ask[d]]
-    /\ UNCHANGED <<up, row, call, remote, age, said, let, crashes>>
+    /\ said' = [d \in Decls |-> IF d \in S THEN "none" ELSE said[d]]
+    /\ UNCHANGED <<up, row, call, remote, age, let, crashes>>
+
+\* An upgrade was tried: the asks are dropped (they start again by themselves).
+Pause ==
+    /\ up
+    /\ ask' = [d \in Decls |-> "none"] /\ said' = [d \in Decls |-> "none"]
+    /\ UNCHANGED <<up, row, call, remote, age, let, crashes>>
 
 Looks(d) ==
     /\ ask[d] # "none" /\ said[d] = "none"
@@ -179,7 +187,7 @@ Next ==
         \/ Reuse(d) \/ Begins(d) \/ NeverBegins(d) \/ JobEnds(d)
         \/ Looks(d) \/ Answer(d) \/ Unreached(d) \/ OwnRelease(d)
     \/ \E S \in SUBSET Decls : Ask(S)
-    \/ Crash \/ Start \/ Tick
+    \/ Pause \/ Crash \/ Start \/ Tick
 
 Spec == Init /\ [][Next]_vars
 

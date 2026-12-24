@@ -78,7 +78,7 @@ public:
         // Every kind of step was taken: a walk that never cut a connection says nothing about cuts.
         for (const char* op : {"declare", "sshstarts", "running", "ended", "notreached", "cut", "none", "reuse", "begins",
                                "never", "jobends", "ask", "looks", "answer", "unreached", "ownrelease", "crash", "start",
-                               "tick", "nothing"}) {
+                               "tick", "nothing", "pause"}) {
             if (kinds_[op] == 0 && steps_ >= 400) return fail(std::string("the walk took no step ") + op);
         }
         return true;
@@ -97,7 +97,8 @@ private:
             [this](const std::string& ai, const std::string& host, const std::string& job, engine::JobSweeps::Answer answer) {
                 for (auto& [d, s] : slots_) {
                     if (s.ai != ai) continue;
-                    if (s.host != host || s.job != job || s.answer) return false;
+                    if (s.host != host || s.job != job) return false;
+                    asks_ += (asks_.empty() ? "" : ", ") + std::to_string(d);
                     s.answer = std::move(answer);
                     s.said = "none";
                     return true;
@@ -213,9 +214,10 @@ private:
                 if (rng_.below(4) == 0) can.emplace_back("unreached", d);
             }
             if (rowed(s) && rng_.below(8) == 0) can.emplace_back("ownrelease", d);
-            if (rowed(s) && !s.answer && s.call == "closed") can.emplace_back("ask", d);
+            if (rowed(s) && s.call == "closed") can.emplace_back("ask", d);  // an edge while an ask is out waits for it
         }
         if (server_ && rng_.below(12) == 0) can.emplace_back("crash", 1);
+        if (server_ && rng_.below(12) == 0) can.emplace_back("pause", 1);
         bool ticks = false, may = server_ != nullptr;
         for (const auto& [d, s] : slots_) {
             if (s.call == "closed" && s.age < 2) ticks = true;
@@ -239,6 +241,14 @@ private:
                 x.age = 0;
             }
             if (faulty_ == "memory") store_ = RefusingStore{};
+        } else if (op == "pause") {
+            server_->sweeps.pause(kStep);
+            for (auto& [k, x] : slots_) {
+                // Answers still on their way find nobody.
+                if (x.answer && rng_.below(2) == 0) x.answer(MachineAnswer{MachineSays::exited, "0"});
+                x.answer = {};
+                x.said = "none";
+            }
         } else if (op == "tick") {
             clock_.advance(kStep);
             for (auto& [k, x] : slots_) {
@@ -314,15 +324,11 @@ private:
             }
         } else if (op == "ask" || op == "nothing") {
             // A turn's edge: this AI's sweep now, and the other's if its wait is over. A job whose call is open is not asked.
-            std::map<int, bool> before;
-            for (auto& [k, x] : slots_) before[k] = static_cast<bool>(x.answer);
             if (op == "nothing" && s.answer) return fail("an ask under way beside an open call");
+            asks_.clear();
             server_->sweeps.turn_edge(s.ai);
             server_->sweeps.tick();
-            std::string asks;
-            for (auto& [k, x] : slots_) {
-                if (x.answer && !before[k]) asks += (asks.empty() ? "" : ", ") + std::to_string(k);
-            }
+            const std::string asks = asks_;
             return rec(asks.empty() ? "nothing" : "ask", d, true, asks);
         }
         return rec(op, d);
@@ -337,6 +343,7 @@ private:
     std::unique_ptr<Server> server_;
     unsigned jobs_made_ = 0;
     bool torn_ = false;
+    std::string asks_;  // of the edge under way
     std::vector<std::string> record_;
     std::map<std::string, int> kinds_;
 };

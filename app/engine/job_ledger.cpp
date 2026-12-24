@@ -103,35 +103,57 @@ std::vector<std::string> JobSweeps::lines(const std::string& ai) const {
     return out;
 }
 
+void JobSweeps::told(const std::string& ai, const std::vector<std::string>& lines) {
+    const auto it = said_.find(ai);
+    if (it == said_.end()) return;
+    std::vector<std::string>& ended = it->second.ended;
+    ended.erase(std::remove_if(ended.begin(), ended.end(),
+                               [&lines](const std::string& e) { return std::find(lines.begin(), lines.end(), e) != lines.end(); }),
+                ended.end());
+}
+
+bool JobSweeps::held(const std::string& ai, const std::string& own_id) const {
+    for (const jobs::OwnedEntry& e : ledger_.list(ai)) {
+        if (e.id == own_id) return true;
+    }
+    return false;
+}
+
+// After an answer the sweep took, for a job that was on the ledger until then.
 void JobSweeps::note(const std::string& ai, const jobs::OwnedEntry& job, const broker::ssh_job::MachineAnswer& said) {
     using broker::ssh_job::MachineSays;
     Said& mine = said_[ai];
     const std::string& host = job.ssh_host;
     const std::string how = "nexus_ssh action wait, host " + host + ", job " + job.ssh_job;
-    const std::string when = "Its state when nexus last asked " + host + ": ";
-    bool held = false;
-    for (const jobs::OwnedEntry& e : ledger_.list(ai)) held = held || e.id == job.id;
-    if (held) {
-        if (said.says == MachineSays::running) {
-            mine.states[job.id] = when + "still running there. Wait for it with " + how + "; do not start it again";
-        } else if (said.says == MachineSays::unreached) {
-            mine.states[job.id] = "Its state now: unknown to nexus, which cannot see it; check it before starting it again (" +
-                                  host + " did not answer when nexus last asked)";
-        }
+    const bool on = held(ai, job.id);
+    std::string state = "Its state when nexus last asked " + host + ": ";
+    switch (said.says) {
+        case MachineSays::running:
+            state += "still running there. Wait for it with " + how + "; do not start it again";
+            break;
+        case MachineSays::unreached:
+            state = "Its state now: unknown to nexus, which cannot see it; check it before starting it again (" + host +
+                    " did not answer when nexus last asked)";
+            break;
+        case MachineSays::exited:
+            state += (said.exit == "killed" ? "ended with no exit code (its process was killed)"
+                      : said.exit.empty()   ? std::string("exited")
+                                            : "exited with status " + said.exit) +
+                     (on ? "" : "; nexus released " + job.id) + ". " + how + " gives its output; do not start it again";
+            break;
+        case MachineSays::unknown:
+            state += host + " has no record of it (it was collected more than a day ago, it never began, or it ran as another "
+                     "login than you reach the machine as now)" + (on ? "" : "; nexus released " + job.id) +
+                     "; check before starting it again";
+            break;
+    }
+    for (auto it = mine.states.begin(); it != mine.states.end();) it = held(ai, it->first) ? std::next(it) : mine.states.erase(it);
+    if (on) {
+        mine.states[job.id] = std::move(state);
         return;
     }
-    mine.states.erase(job.id);
-    if (said.says == MachineSays::exited) {
-        mine.ended.push_back(line_of(job, when + (said.exit == "killed" ? "ended with no exit code (its process was killed)"
-                                                  : said.exit.empty() ? std::string("exited")
-                                                                      : "exited with status " + said.exit) +
-                                              "; nexus released " + job.id + ". " + how +
-                                              " gives its output; do not start it again"));
-    } else if (said.says == MachineSays::unknown) {
-        mine.ended.push_back(line_of(job, when + host + " has no record of it (it was collected more than a day ago, it never "
-                                              "began, or it ran as another login than you reach the machine as now); nexus "
-                                              "released " + job.id + "; check before starting it again"));
-    }
+    mine.ended.push_back(line_of(job, state));
+    if (mine.ended.size() > kEndedKept) mine.ended.erase(mine.ended.begin());
 }
 
 std::shared_ptr<void> EngineOwnedLedger::ssh_job_call(const std::string& ai_name, const std::string& host,
@@ -166,8 +188,11 @@ bool JobSweeps::ask(const std::string& ai, const broker::ssh_job::SweepAsk& ask)
     using broker::ssh_job::MachineAnswer;
     using broker::ssh_job::MachineSays;
     const std::weak_ptr<broker::ssh_job::JobSweeper> mine = sweepers_[ai];
+    asked_at_[ai] = now_();
+    // Whether the sweep took it: an answer that comes too late, or after a pause, is nobody's.
     const auto give = [mine, ticket = ask.ticket, now = now_](const MachineAnswer& said) {
-        if (const auto s = mine.lock()) (void)s->answer(ticket, said, now());
+        const auto s = mine.lock();
+        return s && s->answer(ticket, said, now());
     };
     const std::optional<std::int64_t> ended = call_ended_ ? call_ended_(ai, ask.host, ask.job) : std::int64_t{0};
     if (!ended.has_value()) {
@@ -183,9 +208,9 @@ bool JobSweeps::ask(const std::string& ai, const broker::ssh_job::SweepAsk& ask)
     }
     return ask_ && ask_(ai, ask.host, ask.job, [this, mine, ai, job, give, believed](const MachineAnswer& said) {
         const bool doubted = said.says == MachineSays::unknown && !believed;
-        const bool live = !mine.expired();  // else these sweeps may be gone
-        give(doubted ? MachineAnswer{MachineSays::running, {}} : said);
-        if (live && !doubted && !job.id.empty()) note(ai, job, said);
+        // Not when the AI took it off itself meanwhile. (With no sweeper left, neither may these sweeps be.)
+        const bool had = !mine.expired() && !job.id.empty() && held(ai, job.id);
+        if (give(doubted ? MachineAnswer{MachineSays::running, {}} : said) && had && !doubted) note(ai, job, said);
     });
 }
 
@@ -203,8 +228,8 @@ void JobSweeps::tick() {
     const std::int64_t now = now_();
     if (now < paused_until_) return;
     for (auto it = kicked_.begin(); it != kicked_.end();) {
-        broker::ssh_job::JobSweeper& sweeper = for_ai(it->first);
-        if (sweeper.phase() == SweepPhase::asking && now - it->second < kAskMost) {
+        broker::ssh_job::JobSweeper& sweeper = for_ai(*it);
+        if (sweeper.phase() == SweepPhase::asking && now - asked_at_[*it] < kAskMost) {
             ++it;
             continue;
         }
@@ -215,10 +240,9 @@ void JobSweeps::tick() {
 }
 
 void JobSweeps::pause(std::int64_t seconds) {
-    const std::int64_t now = now_();
-    paused_until_ = now + seconds;
+    paused_until_ = now_() + seconds;
     for (const auto& [ai, sweeper] : sweepers_) {
-        if (sweeper->phase() != broker::ssh_job::SweepPhase::idle) (void)kicked_.try_emplace(ai, now);
+        if (sweeper->phase() != broker::ssh_job::SweepPhase::idle) kicked_.insert(ai);
     }
     sweepers_.clear();
 }

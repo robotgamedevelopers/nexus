@@ -98,22 +98,24 @@ public:
           believed_after_(believed_after) {}
 
     // A turn of `ai` began or ended: its sweep starts at the next tick (never inside the caller), or once the ask under
-    // way is answered, so that no ssh is left behind and no job loses its place; an ask that takes over kAskMost is
+    // way is answered, so that no ssh is left behind and no job loses its place; an ask that has taken kAskMost is
     // dropped.
-    void turn_edge(const std::string& ai) { (void)kicked_.try_emplace(ai, now_()); }
+    void turn_edge(const std::string& ai) { kicked_.insert(ai); }
     // Where a session of `ai`'s stands, at each poll: a turn_edge when it is not where it was, whatever moved it (a
     // prompt or a message opens a turn outside the poll). A session first seen is one only with a turn open.
     void turn_seen(const std::string& ai, const std::string& session, std::uint64_t open_turn, std::uint64_t next_turn) {
         const std::pair<std::uint64_t, std::uint64_t> now{open_turn, next_turn};
         const auto [it, first] = turns_.try_emplace(session, now);
         if (first ? open_turn != 0 : it->second != now) turn_edge(ai);
-        if (open_turn != 0 && (first || it->second.first != open_turn)) said_[ai].ended.clear();  // its summary had them
         it->second = now;
     }
     void tick();
     // left_running_lines with what the machines said (v1 reconcile_summary's words), and a line for each job the sweeps
-    // found ended since the AI's last turn began.
+    // found ended that no summary has named yet (the newest kEndedKept).
     [[nodiscard]] std::vector<std::string> lines(const std::string& ai) const;
+    // The AI was given a summary with these lines: the ended ones among them are done with.
+    void told(const std::string& ai, const std::vector<std::string>& lines);
+    static constexpr std::size_t kEndedKept = 32;
     // No sweep for `seconds`, then again for every AI whose jobs were being asked about; answers still on their way are
     // dropped (an upgrade that finds other work, and may be tried again soon).
     void pause(std::int64_t seconds);
@@ -125,6 +127,7 @@ private:
         std::vector<std::string> ended;             // whole lines
     };
     broker::ssh_job::JobSweeper& for_ai(const std::string& ai);
+    [[nodiscard]] bool held(const std::string& ai, const std::string& own_id) const;
     void note(const std::string& ai, const jobs::OwnedEntry& job, const broker::ssh_job::MachineAnswer& said);
     bool ask(const std::string& ai, const broker::ssh_job::SweepAsk& ask);
 
@@ -135,7 +138,8 @@ private:
     std::int64_t started_;
     std::int64_t believed_after_;
     static constexpr std::int64_t kAskMost = 120;
-    std::map<std::string, std::int64_t> kicked_;  // when
+    std::set<std::string> kicked_;
+    std::map<std::string, std::int64_t> asked_at_;  // by AI, its last ask
     std::int64_t paused_until_ = 0;
     std::map<std::string, Said> said_;
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> turns_;  // per session: its open turn, its next

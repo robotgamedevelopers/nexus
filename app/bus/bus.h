@@ -119,7 +119,9 @@ public:
     void set_relies_on_fn(ReliesOnFn fn);
     // What an AI declared it owns, one line each, for its return summary (the engine's ledger).
     using LeftRunningFn = std::function<std::vector<std::string>(const std::string& ai)>;
-    void set_left_running_fn(LeftRunningFn fn);
+    // `told`: the lines of it a summary named, once the AI was given that summary.
+    using LeftRunningToldFn = std::function<void(const std::string& ai, const std::vector<std::string>& lines)>;
+    void set_left_running_fn(LeftRunningFn fn, LeftRunningToldFn told = {});
     void set_outside_relay_fn(OutsideRelayFn fn);
     void set_redactor(RedactorFn fn);
     void update_friends(const std::vector<FriendStatus>& friends,
@@ -206,7 +208,9 @@ private:
     // The return summary, with what the AI left running: each line whole in the first summary of the session that names
     // it, counted in later ones while it does not change (kept in memory: a restarted server names each once more).
     std::string return_summary_locked(const BusState& st, std::uint64_t session_id, const ReliesOnFn& relies,
-                                      bool woke_from_off_duty, std::uint64_t now_ms);
+                                      bool woke_from_off_duty, std::uint64_t now_ms, std::vector<std::string>& lines) const;
+    // The AI was given a summary with these lines.
+    void told_running_locked(std::uint64_t session_id, const std::string& ai, const std::vector<std::string>& lines);
     std::map<std::uint64_t, std::set<std::string>> told_running_;
     mutable std::map<std::uint64_t, PipState> pips_;
     std::set<std::uint64_t> woke_from_off_;
@@ -214,6 +218,7 @@ private:
     FriendNotes friend_notes_;
     ReliesOnFn relies_on_fn_;
     LeftRunningFn left_running_fn_;
+    LeftRunningToldFn left_running_told_fn_;
     OutsideRelayFn outside_relay_fn_;
     RedactorFn redactor_;
     BusFault fault_ = BusFault::None;

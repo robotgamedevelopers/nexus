@@ -2207,7 +2207,9 @@ Status UnifiedServerEngine::open_components(
                : owned_ledger_ ? left_running_lines(*owned_ledger_, ai)
                                : std::vector<std::string>{};
     };
-    bus_->set_left_running_fn(left_running);
+    bus_->set_left_running_fn(left_running, [this](const std::string& ai, const std::vector<std::string>& lines) {
+        if (job_sweeps_) job_sweeps_->told(ai, lines);
+    });
     duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, left_running);
     broker_ledger_ = std::make_unique<EngineOwnedLedger>(*owned_ledger_, [this] { return jobs_clock_->now_seconds(); });
     bcfg.owned_ledger = broker_ledger_.get();

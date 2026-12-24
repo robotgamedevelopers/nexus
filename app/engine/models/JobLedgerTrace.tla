@@ -35,6 +35,7 @@ Step(r) ==
       [] r.op = "answer"     -> M!Answer(r.d)
       [] r.op = "unreached"  -> M!Unreached(r.d)
       [] r.op = "ownrelease" -> M!OwnRelease(r.d)
+      [] r.op = "pause"      -> M!Pause
       [] r.op = "crash"      -> M!Crash
       [] r.op = "start"      -> M!Start
       [] r.op = "tick"       -> M!Tick

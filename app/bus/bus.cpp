@@ -1494,7 +1494,8 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
     }
 
     std::lock_guard<std::mutex> lock(mu_);
-    return mutate_writable([&](BusState& st) {
+    std::vector<std::string> named;
+    const Status done = mutate_writable([&](BusState& st) {
         const auto* ai = find_ai(st, ai_name);
         if (!ai || ai->removed) {
             return Status::Refused("unknown_ai", "AI '" + std::string(ai_name) + "' not found", "use active AI");
@@ -1525,7 +1526,7 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
                     const auto relies = [&](const std::string& r, const std::string& c) {
                         return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
                     };
-                    *return_summary_out = return_summary_locked(st, caller_session, relies, true, now_ms);
+                    *return_summary_out = return_summary_locked(st, caller_session, relies, true, now_ms, named);
                 } else {
                     woke_from_off_.insert(caller_session);
                 }
@@ -1533,6 +1534,8 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
         }
         return Status::Ok();
     });
+    if (done.ok) told_running_locked(caller_session, std::string(ai_name), named);
+    return done;
 }
 
 Presence BusEngine::presence(std::string_view ai_name) const {
@@ -1658,26 +1661,32 @@ void BusEngine::set_relies_on_fn(ReliesOnFn fn) {
     relies_on_fn_ = std::move(fn);
 }
 
-void BusEngine::set_left_running_fn(LeftRunningFn fn) {
+void BusEngine::set_left_running_fn(LeftRunningFn fn, LeftRunningToldFn told) {
     std::lock_guard<std::mutex> lock(mu_);
     left_running_fn_ = std::move(fn);
+    left_running_told_fn_ = std::move(told);
 }
 
 std::string BusEngine::return_summary_locked(const BusState& st, std::uint64_t session_id, const ReliesOnFn& relies,
-                                             bool woke_from_off_duty, std::uint64_t now_ms) {
+                                             bool woke_from_off_duty, std::uint64_t now_ms,
+                                             std::vector<std::string>& lines) const {
     const auto* sess = find_session(st, session_id);
-    const std::vector<std::string> all =
-        left_running_fn_ && sess != nullptr ? left_running_fn_(sess->ai_name) : std::vector<std::string>{};
-    std::set<std::string>& told = told_running_[session_id];
+    lines = left_running_fn_ && sess != nullptr ? left_running_fn_(sess->ai_name) : std::vector<std::string>{};
+    const auto told = told_running_.find(session_id);
     std::vector<std::string> fresh;
-    for (const std::string& line : all) {
-        if (told.count(line) == 0) fresh.push_back(line);
+    for (const std::string& line : lines) {
+        if (told == told_running_.end() || told->second.count(line) == 0) fresh.push_back(line);
     }
     std::string text = build_return_summary(st, session_id, friend_notes_.last(), avail_, drivers_, relies,
-                                            woke_from_off_duty, now_ms, fresh, all.size() - fresh.size());
-    if (!text.empty()) told = std::set<std::string>(all.begin(), all.end());
-    if (told.empty()) told_running_.erase(session_id);
+                                            woke_from_off_duty, now_ms, fresh, lines.size() - fresh.size());
+    if (text.empty()) lines.clear();
     return text;
+}
+
+void BusEngine::told_running_locked(std::uint64_t session_id, const std::string& ai, const std::vector<std::string>& lines) {
+    if (lines.empty()) return;
+    told_running_[session_id] = std::set<std::string>(lines.begin(), lines.end());
+    if (left_running_told_fn_) left_running_told_fn_(ai, lines);
 }
 
 void BusEngine::set_outside_relay_fn(OutsideRelayFn fn) {
@@ -1762,6 +1771,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     std::uint64_t attempt_id = 0;
     // MSVC allocates a sentinel even for an empty set. Keep idle dispatch allocation-free.
     std::optional<std::set<std::uint64_t>> included_unknown;
+    std::vector<std::string> named;  // what the AI left running, as this prompt's summary names it
+    bool owed_restarted = false, owed_woke = false;
 
     // Claim through the unlocked call and the completion transaction.
     struct ActiveDelivery {
@@ -1956,14 +1967,18 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
 
             attempt_id = st.next_attempt++;
             const std::uint64_t turn_no = ++st.session_turns[session_id];
-            const bool woke_off = woke_from_off_.erase(session_id) > 0;
+            const bool woke_off = woke_from_off_.erase(session_id) > 0 || owed_woke;  // a rerun of this take
             const auto relies = [&](const std::string& r, const std::string& c) {
                 return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
             };
 
             scratch.combined.clear();
             if (!drv.turn_open) {
-                const std::string rs = return_summary_locked(st, session_id, relies, woke_off, now_ms);
+                const auto was = drivers_.find(session_id);
+                owed_restarted = (was != drivers_.end() && was->second.restarted_since_last_turn) ||
+                                 st.interrupted_turns.count(session_id) > 0;
+                owed_woke = woke_off;
+                const std::string rs = return_summary_locked(st, session_id, relies, woke_off, now_ms, named);
                 if (!rs.empty()) {
                     scratch.combined += rs;
                     scratch.combined += "\n\n";
@@ -2069,6 +2084,13 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     }
 
     std::lock_guard<std::mutex> lock(mu_);
+    if (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater || outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
+        // Nobody saw the summary: what it was for is owed again.
+        if (owed_restarted) drivers_[session_id].restarted_since_last_turn = true;
+        if (owed_woke) woke_from_off_.insert(session_id);
+    } else {
+        told_running_locked(session_id, scratch.req.recipient_ai, named);
+    }
     const std::uint64_t finish_ms = clock_.now_ms();
     const Status finish_st = mutate([&](BusState& st) {
         // A conflict reruns this callback. Report only the committed pass.

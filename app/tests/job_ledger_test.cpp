@@ -20,7 +20,10 @@ const std::string kJob = "00000000000000a1";
 
 class Store : public jobs::MemoryOwnedStore {
 public:
-    bool refuse = false;
+    bool refuse = false, keep = false;
+    jobs::Status remove(const std::string& owner, const std::string& id) override {
+        return keep ? jobs::Status{jobs::Code::os, 0, "the disk is full"} : MemoryOwnedStore::remove(owner, id);
+    }
     jobs::Status upsert(const jobs::OwnedEntry& e) override {
         return refuse ? jobs::Status{jobs::Code::os, 0, "the disk is full"} : MemoryOwnedStore::upsert(e);
     }
@@ -302,8 +305,26 @@ void test_the_summary_says_what_the_machine_said() {
     CHECK(line().find("exited with status 0; nexus released own-1. ") != std::string::npos);
     CHECK(line().find("do not start it again") != std::string::npos);
     CHECK(r.sweeps.lines("ada").empty());
-    r.sweeps.turn_seen("bo", "7", 1, 1);  // the turn that had it begins
+    r.sweeps.turn_seen("bo", "7", 1, 1);  // a turn that was told nothing (the person's own) takes nothing away
+    const std::string ended = line();
+    r.sweeps.told("ada", {ended});
+    r.sweeps.told("bo", {"another line"});
+    CHECK(line() == ended);
+    r.sweeps.told("bo", {ended});
     CHECK(r.sweeps.lines("bo").empty());
+    // One the AI took off itself while the machine was asked is not told as nexus's release.
+    CHECK(r.declare());
+    r.sweep();
+    r.mine.ssh_job_finished("bo", "bench1", kJob);
+    r.say(MachineSays::exited);
+    CHECK(r.sweeps.lines("bo").empty());
+    // One the store does not let go is still there, and told as it is.
+    CHECK(r.declare());
+    r.sweep();
+    store.keep = true;
+    r.say(MachineSays::exited);
+    store.keep = false;
+    CHECK(r.held() == 1 && line().find("exited with status 0. ") != std::string::npos);
 }
 
 void test_a_pause_drops_answers_and_ends_by_itself() {
@@ -339,8 +360,11 @@ void test_an_edge_waits_for_the_ask_under_way() {
     CHECK(r.asked.empty());
     r.sweeps.tick();
     CHECK(r.asked.size() == 1);  // the edge's own
+    clock.advance(119);
     r.sweeps.turn_edge("bo");
-    clock.advance(120);
+    r.sweeps.tick();
+    CHECK(r.asked.size() == 1);
+    clock.advance(1);
     r.sweeps.tick();
     CHECK(r.asked.size() == 2);  // one never answered holds up no other for ever
 }
