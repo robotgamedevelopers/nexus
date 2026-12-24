@@ -200,7 +200,7 @@ int main(int argc, char** argv) {
                 break;
             case 15:
                 if (snap().open_turn != 0) restarting = true;
-                if (!mgr->restart_driver("s1", true, now).is_ok()) return 1;
+                if (!mgr->restart_driver("s1", now).is_ok()) return 1;
                 jobs.on_ai_stopped(cfg.ai_name);  // after the start, as the engine's loop does it
                 emit("restart");
                 break;
