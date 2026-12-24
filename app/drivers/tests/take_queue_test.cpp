@@ -167,17 +167,29 @@ void test_joined_next_turn() {
     CHECK(!g.mgr->joins_next_take("1"));
 }
 
-// A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once.
+// A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once. With a reset
+// ahead it waits for that; a limit that names none holds nothing (v1 supervisor.cpp:527-554), so it is the next turn's
+// prompt at once, sent once more and never twice.
 void test_a_failed_turn_gives_it_back() {
-    Rig r;
-    r.send("one");
-    r.send("two");
-    r.send("three");
-    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
-    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
-    CHECK(r.snap().open_turn == 0);
-    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
-    CHECK(r.shown() == "P:one|P:two\n\nthree|");
+    for (const bool reset_ahead : {true, false}) {
+        Rig r;
+        r.send("one");
+        r.send("two");
+        r.send("three");
+        CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+        CHECK(r.count(R"(two\n\nthree)") == 1);
+        r.say(std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out")") +
+              (reset_ahead ? R"(,"resetsAt":)" + std::to_string(r.now / 1000 + 4000) : std::string()) + "}}");
+        if (reset_ahead) {
+            CHECK(r.snap().open_turn == 0);
+            CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
+            CHECK(r.count(R"(two\n\nthree)") == 1);
+        } else {
+            CHECK(r.snap().open_turn == 2 && r.snap().queue.empty());
+            CHECK(r.count(R"(two\n\nthree)") == 2);
+        }
+        CHECK(r.shown() == "P:one|P:two\n\nthree|");
+    }
 }
 
 // The driver goes with the turn: what may not have been read is said, in v1's words, and not sent again.
