@@ -1621,8 +1621,10 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         if (legacy_watch) {
             // v1 (tools/secrets/registry.go errWatchStreams): the stream never ends, so a call would run to its timeout.
             return immediate(make_refusal("friend watch", "nova-config", "bridge.nexus_config", caller.access_domain(), {},
-                                          "nexus_config: friend watch streams until its deadline and is not served here; "
-                                          "list the friends again instead (nexus_registry [\"friend\", \"list\"])"));
+                                          std::string("nexus_config: friend watch streams until its deadline and is not served here") +
+                                              (caller.is_admin && !caller.is_child
+                                                   ? "; list the friends again instead (nexus_registry [\"friend\", \"list\"])"
+                                                   : "")));
         }
     }
     if (tool_name == "nexus_registry") {
@@ -1897,9 +1899,34 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
                 }
             }
         }
+        if (is_effective_admin && !ai_project_dir.empty()) {
+            // The admin's paths go as given (v1's confine); a relative one is its own directory's, which is not where
+            // nova-sprint runs.
+            const auto from_project = [&](std::string value) {
+                if (value.empty() || value.front() == '-' || value.front() == '~' || value.rfind("file:", 0) == 0) return value;
+                return (std::filesystem::path(ai_project_dir) / value).lexically_normal().generic_string();
+            };
+            bool takes_paths = false;  // every plain argument after a path flag is one too (--brief-file a b)
+            for (std::string& a : extra_args) {
+                const std::size_t d = a.find_first_not_of('-');
+                if (d == 0 || d == std::string::npos) {
+                    if (takes_paths && d == 0) a = from_project(a);
+                    continue;
+                }
+                const std::size_t eq = a.find('=');
+                const std::string flag = a.substr(d, eq == std::string::npos ? eq : eq - d);
+                const bool path_flag = flag == "brief-file" || flag == "out" || flag == "file";
+                takes_paths = path_flag && eq == std::string::npos;
+                if (path_flag && eq != std::string::npos) a = a.substr(0, eq + 1) + from_project(a.substr(eq + 1));
+            }
+            if ((action == "policy set" || action == "restore") && !extra_args.empty() && extra_args[0].rfind('-', 0) != 0) {
+                extra_args[0] = from_project(extra_args[0]);
+            }
+        }
+        const bool cold = action == "help" || action == "version";  // these open nothing
         cli_argv = action_words;
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        if (action != "help" && action != "version") {
+        if (!cold) {
             cli_argv.emplace_back("--as");
             cli_argv.push_back(caller.ai_name);
         }
@@ -1912,9 +1939,11 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         push_unique_port(net_tcp_ports, pg_port_from_env(inherited_env));
         push_unique_port(net_tcp_ports, redis_port_from_env(inherited_env));
         // nova-sprint takes the store's address from NOVA_PG_DSN, puts its own user in it, and its own password.
-        push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_DSN");
-        push_redactable_env_secret(secret_env, inherited_env, "NOVA_SPRINT_PG_PASSWORD");
-        push_redactable_env_secret(secret_env, inherited_env, "NOVA_BUS_PASSWORD");
+        if (!cold) {
+            push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_DSN");
+            push_redactable_env_secret(secret_env, inherited_env, "NOVA_SPRINT_PG_PASSWORD");
+            push_redactable_env_secret(secret_env, inherited_env, "NOVA_BUS_PASSWORD");
+        }
     } else if (tool_name == "nexus_cairn") {
         // v1.0.80 tools/cairn/call.go: typed fields, zero network, --as omitted.
         static const std::set<std::string_view> kCairnActions = {
@@ -2113,7 +2142,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             if (!tool_grants_allow(grants_path, caller.ai_name, "fleet.run")) {
                 return immediate(make_refusal(
                     action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},
-                    "only plays, show, check, rented and help, with their own arguments, run without the admin mark; this call " +
+                    "only plays, show, check and help, with their own arguments, run without the admin mark; this call " +
                         capability_refusal(grants_path, caller.ai_name, "fleet.run")));
             }
             if (!secret_names.empty() && !tool_grants_allow(grants_path, caller.ai_name, "secrets.exec")) {
@@ -2368,24 +2397,18 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             stdin_payload = dump_json(strip_timeout_seconds_key(args));
         } else {
             bin_name = "nova-roadmap";
-            if (has_data || has_page || has_evidence) {
-                finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
-                cli_argv = {"mcp-call"};
-                if (!ai_project_dir.empty()) cli_argv.push_back(ai_project_dir);
-                stdin_payload = dump_json(strip_timeout_seconds_key(args));
-            } else {
-                // nova-roadmap works on the project's files: it has no way to answer with the example's or a page's text.
-                if (action == "example" || (action == "render" && page_path.empty()) || !source_s.empty()) {
-                    return immediate(make_refusal(
-                        action, "nova-roadmap", "bridge.nexus_roadmap", caller.access_domain(), {},
-                        "nexus_roadmap: this server has no packaged nexus-roadmap, so it answers only render with pagePath, "
-                        "check, help and version, without source"));
-                }
-                cli_argv.push_back(action);
-                if (!topic.empty()) cli_argv.push_back(topic);
-                if (!data_path.empty()) { cli_argv.emplace_back("--file"); cli_argv.push_back(data_path); }
-                if (!page_path.empty()) { cli_argv.emplace_back("--out"); cli_argv.push_back(page_path); }
+            // nova-roadmap works on the project's files: it takes no text and has no way to answer with a page's.
+            if (has_data || has_page || has_evidence || action == "example" || (action == "render" && page_path.empty()) ||
+                !source_s.empty()) {
+                return immediate(make_refusal(
+                    action, "nova-roadmap", "bridge.nexus_roadmap", caller.access_domain(), {},
+                    "nexus_roadmap: this server has no packaged nexus-roadmap, so it answers only render with dataPath and "
+                    "pagePath, check with dataPath, help and version; data, page, evidence and source are not served"));
             }
+            cli_argv.push_back(action);
+            if (!topic.empty()) cli_argv.push_back(topic);
+            if (!data_path.empty()) { cli_argv.emplace_back("--file"); cli_argv.push_back(data_path); }
+            if (!page_path.empty()) { cli_argv.emplace_back("--out"); cli_argv.push_back(page_path); }
         }
         if (!ai_project_dir.empty()) working_dir = ai_project_dir;
         policy_action = action;
@@ -2536,6 +2559,11 @@ BrokerInfraResult finish_nova_bridge_call(const NovaBridgePreparedCall& prepared
     }
 
     if (prepared.finish_kind == NovaBridgeFinishKind::NovaExitPrefix) {
+        // check_before_start's refusal is the answer v1's helper gave, its "Exit <n>" line with it; nothing started.
+        if (out.spawn_error.rfind("Exit ", 0) == 0) {
+            return BrokerInfraResult{false, false, out.spawn_error, prepared.capability, prepared.target,
+                                     prepared.action, prepared.domain, prepared.key_names};
+        }
         if (!out.spawn_error.empty()) {
             return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + prepared.target + "): " + out.spawn_error,
                                      prepared.capability, prepared.target, prepared.action,

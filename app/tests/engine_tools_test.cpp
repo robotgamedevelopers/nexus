@@ -114,13 +114,15 @@ struct Rig {
             s.harness = drivers::Harness::Claude;
             s.binary = "/bin/sh";
             s.model = std::string("model-of-") + ai;
-            s.account_home = (root / "acct" / ai).string();
+            s.account_home = (root / "state" / "harness" / "claude" / ai).string();  // where a walled seat's is
             s.project_dir = (root / "work" / ai).string();
             s.include_project_tools = true;
             fs::create_directories(s.account_home);
             fs::create_directories(s.project_dir);
             CHECK(eng.drivers().create_or_update_session(s).is_ok());
-            CHECK(eng.drivers().start_driver(s.session_id).is_ok());
+            const auto started = eng.drivers().start_driver(s.session_id);
+            if (!started.is_ok()) std::fprintf(stderr, "%s's driver did not start: %s\n", ai, started.message().c_str());
+            CHECK(started.is_ok());
             drivers::DriverSessionManager::SeatMcpBinding child;
             CHECK(eng.drivers().acquire_child_seat_mcp(s.session_id, child).is_ok());
         }
@@ -258,21 +260,34 @@ void test_a_fixed_rough_edge_is_told_once() {
     eng.close();
 }
 
-// asked-every in the server home's config, and a turn that failed on this build: the three questions go out, once each.
+// asked-every in the server home's config, a turn done well on one build and one that failed on the next: the three
+// questions go out, once each.
 void test_a_build_that_stops_an_ai_is_asked_about() {
     Rig rig;
     write_file(fs::path(rig.cfg.state_dir) / "config", "machine studio\nasked-every 7\n");
+    const auto rowans_turn_ends = [&rig](engine::UnifiedServerEngine& eng, const char* result) {
+        rig.sessions(eng);
+        (void)eng.tick_bus();
+        (void)rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "plan"}, {"body", "ready?"}});
+        CHECK(eng.drivers().session(std::to_string(rig.rowan))->open_turn != 0);
+        rig.host.enqueue_stdout_all(result);
+        (void)eng.tick_bus();
+        CHECK(eng.drivers().session(std::to_string(rig.rowan))->open_turn == 0);
+    };
+    rig.place("build-2", "");
+    {
+        engine::UnifiedServerEngine eng(rig.cfg);
+        CHECK(eng.open().ok());
+        rowans_turn_ends(eng, R"({"type":"result","subtype":"success","is_error":false,"result":"yes"})");
+        CHECK(has(read_file(fs::path(rig.cfg.state_dir) / "house" / "turns"), "kind=ok"));
+        eng.close();
+    }
     rig.place("build-3", "");
     engine::UnifiedServerEngine eng(rig.cfg);
     CHECK(eng.open().ok());
-    rig.sessions(eng);
-    (void)eng.tick_bus();
-    CHECK(!has(rig.call(eng, rig.emma, "nexus_asked", {{"action", "show"}}), "Is nexus comfortable for you?"));
-    (void)rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "plan"}, {"body", "ready?"}});
-    CHECK(eng.drivers().session(std::to_string(rig.rowan))->open_turn != 0);
-    rig.host.enqueue_stdout_all(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke"})");
-    (void)eng.tick_bus();
+    rowans_turn_ends(eng, R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke"})");
     CHECK(eng.drivers().session(std::to_string(rig.rowan))->last_turn_errored);
+    CHECK(!has(rig.call(eng, rig.emma, "nexus_asked", {{"action", "show"}}), "Is nexus comfortable for you?"));
     std::size_t asked = 0;
     for (int minute = 0; minute < 3; ++minute) {
         rig.clock.now += 61'000;
