@@ -98,7 +98,11 @@ void check_side_survives_debug_crash(const std::string& mode, ci::Side side, con
         CHECK(sess.send(core_conn, echo_msg).ok());
 
         ci::Message reply{};
-        const auto rst = sess.recv(core_conn, reply);
+        // The server's greeting on the channel for secrets and sign-ins may come first (app/signin/private_link.h).
+        auto rst = sess.recv(core_conn, reply);
+        while (rst.ok() && reply.kind == ci::MessageKind::channel && reply.channel.name == "app.pair.sync.private") {
+            rst = sess.recv(core_conn, reply);
+        }
         if (!rst.ok()) {
             cp::ExitStatus es{};
             (void)proc.wait(es);

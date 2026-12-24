@@ -52,6 +52,31 @@ const char* safe_secret_save_error(Status::Code code) noexcept {
 
 }  // namespace
 
+namespace {
+
+// `line` in pieces the card's width holds: a drawn text does not wrap. Broken at a space where there is one, never inside
+// a character, and nothing left out.
+std::vector<std::string> lines_of(std::string_view line) {
+    constexpr std::size_t kWide = 44;
+    std::vector<std::string> out;
+    while (!line.empty()) {
+        std::size_t cut = line.size();
+        if (cut > kWide) {
+            cut = line.rfind(' ', kWide);
+            if (cut == std::string_view::npos || cut == 0) {
+                cut = kWide;
+                while (cut > 1 && (static_cast<unsigned char>(line[cut]) & 0xC0U) == 0x80U) --cut;
+            }
+        }
+        out.emplace_back(line.substr(0, cut));
+        line.remove_prefix(cut);
+        while (!line.empty() && line.front() == ' ') line.remove_prefix(1);
+    }
+    return out;
+}
+
+}  // namespace
+
 const char* secret_prompt_outcome_name(SecretPromptOutcome outcome) noexcept {
     switch (outcome) {
     case SecretPromptOutcome::Pending: return "pending";
@@ -191,6 +216,26 @@ Status SecretDialogController::type_char(char ch) {
     return Status::ok();
 }
 
+Status SecretDialogController::insert_text(std::string_view text) {
+    if (!card_.open) return Status::refused("secret dialog is not open");
+    while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) text.remove_suffix(1);
+    for (const char ch : text) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (u < 0x20 || u == 0x7F) {
+            card_.error_message = "Secret must be a single line";
+            return Status::refused("control character rejected in secret input");
+        }
+    }
+    if (text.size() > kMaxSecretBytes - card_.pill.secret_bytes.size()) {
+        card_.error_message = "Secret is longer than 16 KiB";
+        return Status::refused("secret exceeds 16 KiB");
+    }
+    card_.pill.secret_bytes.append(text);
+    card_.pill.text_align = TextAlign::Center;
+    card_.error_message.clear();
+    return Status::ok();
+}
+
 void SecretDialogController::backspace() {
     if (!card_.open || card_.pill.secret_bytes.empty()) return;
     volatile char* p = const_cast<volatile char*>(&card_.pill.secret_bytes.back());
@@ -264,7 +309,8 @@ void SecretDialogController::append_to_tree(WidgetTree& tree,
     WidgetNode modal;
     modal.kind = WidgetKind::Modal;
     modal.modal_open = true;
-    modal.label = !card_.line.empty() ? card_.line
+    const std::vector<std::string> said = lines_of(card_.line);
+    modal.label = !card_.line.empty() ? card_.line      // its name; what is drawn of it is the text below
                   : card_.ai_initiated ? ("Enter Secret for " + card_.pill.key_name) : "Enter Secret";
     modal.action_id = "ask_card";
     modal.style.text_align = TextAlign::Center;
@@ -272,8 +318,17 @@ void SecretDialogController::append_to_tree(WidgetTree& tree,
     modal.style.padding = 16.0f;
     modal.style.gap = 10.0f;
     modal.style.fixed_w = 420.0f;
-    modal.style.fixed_h = card_.error_message.empty() ? 150.0f : 186.0f;
+    modal.style.fixed_h = (card_.error_message.empty() ? 150.0f : 186.0f) + static_cast<float>(said.size()) * 34.0f;
     const std::uint32_t mid = tree.add_node(std::move(modal), root_id);
+    for (const std::string& one : said) {
+        WidgetNode text;
+        text.kind = WidgetKind::Text;
+        text.action_id = "ask_card_line";
+        text.text = one;
+        text.style.text_align = TextAlign::Center;
+        text.style.fixed_h = 24.0f;
+        (void)tree.add_node(std::move(text), mid);
+    }
 
     WidgetNode scope_lbl;
     scope_lbl.kind = WidgetKind::Text;
