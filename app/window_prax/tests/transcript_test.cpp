@@ -64,12 +64,22 @@ struct Box {
 };
 Box bar, goal;           // the state's lights, and the outline round the goal
 
+// The adapter supplies only mouse events. Exercise both device types at the transcript element boundary.
+Element* transcript_element = nullptr;
+Frame* drawn_frame = nullptr;
+std::unique_ptr<Element> observed_transcript() {
+    auto element = make_transcript();
+    transcript_element = element.get();
+    return element;
+}
+
 class Probe final : public Element {
 public:
     bool read(Reader&, const JsonValue&, const std::string&) override { return true; }
     void commit() override {}
     void declare(Frame&, PrLayoutNode) override {}
     void laid_out(Frame& f) override {
+        drawn_frame = &f;
         drawn.clear();
         nodes = 0;
         walk(f, prLayoutTreeRoot(f.tree));
@@ -120,7 +130,7 @@ MakeElement find_element_kind(std::string_view kind) {
     if (kind == "button") return make_button;
     if (kind == "text_field") return make_text_field;
     if (kind == "bubble") return make_bubble;
-    if (kind == "transcript") return make_transcript;
+    if (kind == "transcript") return observed_transcript;
     if (kind == "scanner") return make_scanner;
     if (kind == "probe") return make_probe;
     return nullptr;
@@ -156,6 +166,8 @@ struct Rig {
     std::string refused;   // why the last tree was
 
     Rig() {
+        transcript_element = nullptr;
+        drawn_frame = nullptr;
         std::string error;
         const auto loaded = game.load_game_tree(NEXUS_REPO_ROOT);
         check(loaded.ok, "the scripts load: " + loaded.error);
@@ -835,6 +847,73 @@ void a_long_conversation_costs_what_is_in_sight() {
     check(nodes <= few + 4, "10,000 entries lay out as many nodes as 40: " + std::to_string(nodes) + " and " + std::to_string(few));
 }
 
+// v1.0.80 src/chat_selection.cpp: a finger drag is for scrolling. Within link_slop (3 px) a finger lift
+// opens the pressed link, while a mouse lift that selects even one character does not.
+struct Gesture {
+    bool selected = false;
+    int opened = 0;
+};
+
+Gesture drag(bool touch, bool link, bool move) {
+    Rig r;
+    r.add(Kind::Ai, link ? "[alpha](https://example.invalid/)" : "alpha");
+    if (!link) r.add(Kind::Person, "bravo");
+    r.look();
+    const auto first = need("alpha").at;
+    const auto last = link ? first : need("bravo").at;
+    Gesture result;
+    check(transcript_element && drawn_frame, "a transcript and its frame");
+    if (!transcript_element || !drawn_frame) return result;
+
+    PrVec2 from{first.left + 1, (first.top + first.bottom) / 2};
+    PrVec2 to{last.left + 24, (last.top + last.bottom) / 2};
+    if (link) {
+        // Straddle a caret boundary without assuming a font width.
+        const auto hit = [&](float x) {
+            PrLayoutTextPosition pos{};
+            auto& f = *drawn_frame;
+            const auto parent = prLayoutNodeParent(f.tree, f.topmost({x, from.y}));
+            prLayoutTextPositionFromPoint(f.tree, parent, {prLayoutUnitFromPx(x), prLayoutUnitFromPx(from.y)}, &pos);
+            return pos.offset;
+        };
+        const auto start = hit(from.x);
+        while (from.x + 3 < first.right && hit(from.x + 3) == start) ++from.x;
+        check(from.x + 3 < first.right, "a caret boundary on the link");
+        to = {from.x + 3, from.y};
+    }
+    r.window.take_events();
+    PrAppEvent e{};
+    e.pointer.type = touch ? PrAppPointerType_Touch : PrAppPointerType_Mouse;
+    e.pointer.clicks = 1;
+    const auto send = [&](PrAppEventKind kind, PrVec2 point) {
+        e.kind = kind;
+        e.pointer.position = point;
+        check(transcript_element->event(*drawn_frame, e), "gesture reaches the transcript");
+        for (const auto& event : r.window.take_events()) {
+            if (event == R"({"kind":"transcript_selection","selected":true})") result.selected = true;
+            if (event == R"({"kind":"link","url":"https://example.invalid/"})") ++result.opened;
+        }
+    };
+    send(PrAppEventKind_PointerDown, from);
+    if (move) send(PrAppEventKind_PointerMove, to);
+    send(PrAppEventKind_PointerUp, to);
+    return result;
+}
+
+void cross_message_drag() {
+    check(drag(false, false, true).selected, "a mouse drag across messages selects");
+    check(!drag(true, false, true).selected, "a finger drag across messages never selects");
+}
+
+void short_link_drag() {
+    const auto mouse = drag(false, true, false);  // the first changed position arrives with the lift
+    check(mouse.selected, "the mouse release selects a character");
+    check(mouse.opened == 0, "a mouse selection made on release does not open the link");
+    const auto finger = drag(true, true, true);
+    check(!finger.selected, "moving a finger within link slop never selects");
+    check(finger.opened == 1, "lifting a finger within link slop opens the link once");
+}
+
 void run(void (*test)(), const char* name) {
     const int before = failures;
     test();
@@ -847,6 +926,8 @@ void run(void (*test)(), const char* name) {
 
 int main() {
     using namespace nexus::app::window_prax;
+    run(cross_message_drag, "cross_message_drag");
+    run(short_link_drag, "short_link_drag");
     run(each_kind_has_its_bubble, "each_kind_has_its_bubble");
     run(the_shipped_looks_are_v1s, "the_shipped_looks_are_v1s");
     run(a_switch_and_a_compaction_are_blue, "a_switch_and_a_compaction_are_blue");
