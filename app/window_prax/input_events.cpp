@@ -132,9 +132,9 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
                    : input.text.find_first_of("\r\n") != std::string::npos ? PrAppEventKind_Paste : PrAppEventKind_Text;
         out.input.text = text;
         if (input.composing) {
-            // The composition's selection: its start and its caret, in bytes (engine.cpp route_input).
+            // The composition's selection: its start and its caret, in bytes of the whole of it.
             const auto end = static_cast<std::uint32_t>(input.text.size());
-            const std::uint32_t a = std::min(input.key_code, end), b = std::min(input.key_sym, end);
+            const std::uint32_t a = std::min(input.selection_start, end), b = std::min(input.key_sym, end);
             out.input.selection = PrAppTextRange{std::min(a, b), std::max(a, b)};
         }
         return true;

@@ -15,12 +15,15 @@
 //   Under one of its cards the game is asked about every key, except that a key that may type a character is never told
 //   to it while a secret's card is open or the window is locked (window_keys.h key_may_type).
 //
-// The order an input goes: something hand-drawn that is over the window has it first (a menu, a dialog, the lock); then
-// what a key that pressed a button types or repeats goes nowhere (kept_key.h); then the elements and Prax's kit; then,
-// for a key, the game's bindings, and then the node with the keyboard; and what is left is the hand-drawn window's (the
-// caller's), until its pieces are ported.
+// Who gets a key, a text or a paste is said by one order, in key_order.h, and asked here once an input: the lock, help, a
+// secret's field, a card, the lost server's card, a menu, the page, the find bar, the terminal, the prompt, the window.
+// Its holder alone is told of it. What a key that pressed a button types or repeats goes nowhere (kept_key.h).
+//
+// Within that, an input goes to the elements and Prax's kit first; then, for a key, to the game's bindings, and then to the
+// node with the keyboard; and what is left is the hand-drawn window's (the caller's), until its pieces are ported.
 #pragma once
 
+#include "app/engine/key_order.h"
 #include "app/engine/kept_key.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_facts_reader.h"
@@ -70,6 +73,13 @@ public:
         WindowComfort comfort;                     // what the system says of moving pictures
         std::optional<WindowLinkElsewhere> elsewhere;   // the link to a server on another machine
     };
+
+    // Who has the keys, as of the last frame or input (key_order.h).
+    KeyHolder key_holder() const noexcept { return order_.holder(); }
+    // Another number whenever what is typed goes somewhere else: another holder, tab or session.
+    std::uint32_t text_epoch() const noexcept { return text_epoch_; }
+    // Whose the last key, text or paste was; none when nobody was given it.
+    std::optional<KeyHolder> key_given() const noexcept { return given_; }
 
     // Where the frame goes, when the caller can take more than pixels in memory.
     struct Target {
@@ -122,7 +132,15 @@ private:
     bool rescue_key(const Context& context, const core::interface::Input& input);
     bool locked_input(const Context& context, const core::interface::Input& input);
 
+    // What is open now, and the holder of the keys told to the painter.
+    KeysOpen keys_open(const Context& context) const;
+    void order_keys(const Context& context);
+
     std::shared_ptr<WindowPainter> painter_;
+    KeyOrder order_;        // who gets a key: the only place that says
+    std::optional<KeyHolder> given_;
+    std::uint32_t text_epoch_ = 0;
+    std::pair<std::uint64_t, std::uint64_t> typed_tab_{};   // the tab and session it goes to
     WindowKeyRules keys_;   // which keys the game is asked about
     WindowFactsReader facts_;
     WindowEditsWriter edits_;
@@ -165,7 +183,6 @@ private:
     Drawn drawn_{};
     std::vector<std::uint8_t> drawn_legacy_;   // the hand-drawn picture under it
     bool drawn_moving_ = false;                // an animation was running in it, so its last step may be still to draw
-    double last_input_s_ = 0.0;                // the person's last key, text or press
     bool touched_ = true;                      // an input, or something that covers the window, came since
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;

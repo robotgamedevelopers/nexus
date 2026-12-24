@@ -127,6 +127,12 @@ public:
         return settle(time_s, events);
     }
 
+    engine::KeysOpen keys_open() const override { return window_->keys_open(); }
+    void keys_go_to(engine::KeyHolder holder) override {
+        keys_ = holder;
+        window_->keys_go_to(holder);
+    }
+
     bool keeps_text() const override { return keeps_text_; }
 
     bool holds_press() const override { return press_.held(); }
@@ -151,11 +157,9 @@ public:
     }
 
     void forget() override {
-        window_ = std::make_unique<PraxWindow>(1.0f, window_->on_gpu());
-        window_->set_page_host(pages_);
-        press_ = {};
-        theme_.clear();
+        theme_.clear();   // first: the new window is given nothing of the old one's
         view_.clear();
+        take_over(std::make_unique<PraxWindow>(1.0f, window_->on_gpu()));
     }
 
     bool draws_menus() const override { return window_->count("drop_menu") != 0; }
@@ -214,6 +218,7 @@ private:
         window->set_page_host(pages_);
         if (!view_.empty() && window->read_tree(view_, error) && window->set_theme(theme_, error)) window->commit_tree();
         window_ = std::move(window);
+        window_->keys_go_to(keys_);
         press_ = {};
     }
 
@@ -223,6 +228,7 @@ private:
     bool tried_gpu_ = false, gpu_ = false;
     Pixels pixels_;
     engine::PressOwner press_;
+    engine::KeyHolder keys_ = engine::KeyHolder::Window;
     bool keeps_text_ = false;
 };
 

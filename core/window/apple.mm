@@ -506,6 +506,10 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             [input_view setTextCaretFraction:fraction];
             [input_view setCursorShape:desc.cursor];
             secret_input_ = desc.secret_input;
+            if (desc.text_epoch != text_epoch_) {
+                text_epoch_ = desc.text_epoch;
+                [input_view cancelComposition];
+            }
             hold_secure_input();
 #endif
         }
@@ -712,6 +716,7 @@ private: bool native_display_ = false, has_presented_ = false;
     // The key window, and not whether the application is active: the overlay's panel has the keyboard without that.
     void hold_secure_input() { secure_input_.want(secret_input_, window_ != nil && window_.isKeyWindow); }
     bool secret_input_ = false;  // the surface shown says so
+    std::uint32_t text_epoch_ = 0;
     SecureInput secure_input_{[] { (void)EnableSecureEventInput(); }, [] { (void)DisableSecureEventInput(); }};
 
     static constexpr int kHiddenTickMs = 100, kTimerTickMs = 16;

@@ -114,6 +114,10 @@ struct PraxWindow::Impl {
     bool themed = false;                                 // a theme has been set: no frame is drawn before one
     bool ran = false;                                    // a tree has been laid out
     Element* captured = nullptr;                         // the element whose event() took the press being held
+    std::optional<engine::KeyHolder> told_keys;          // who has the keys, as the host says; none told: the first of what is open here
+    engine::KeyHolder keys = engine::KeyHolder::Window;  // for the input being offered
+    std::string field;                                   // the name of the field that has, or last had, the keyboard
+    std::string kept_field;                              // the name of the field that had the keyboard before something came over it
     bool stale = false;                                  // the tree in force is newer than the one laid out
     std::string theme_json;                              // the theme in force, as the game wrote it
     std::string ui_family, mono_family, default_family;  // the theme's families name these (PrFontFamily holds a view)
@@ -153,6 +157,14 @@ struct PraxWindow::Impl {
     }
     std::uint64_t inlines_shaped = 0;
     bool laid_out = false;
+
+    // Whether an element is told of this input: a key, text or paste, only what hears it now.
+    bool hears(const Element& element, const core::interface::Input& input) const {
+        using core::interface::InputKind;
+        const bool key = input.kind == InputKind::key_down || input.kind == InputKind::key_up ||
+                         input.kind == InputKind::text || input.kind == InputKind::paste;
+        return !key || engine::hears_keys(element.key_part(), keys);
+    }
 
     void build() {
         frame->keyed_.clear();
@@ -456,6 +468,10 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
     w.elements->release();
     w.ran = true;
     w.stale = false;
+    settle_keys();
+    for (const Element* element : w.elements->elements()) {
+        if (element->key_part() == engine::KeyHolder::FindBar && element->keys_open(f)) w.field = element->given_key();
+    }
     return true;
 }
 
@@ -501,9 +517,10 @@ bool PraxWindow::offer(const core::interface::Input& input) {
         if (w.frame->press_to_kit) w.captured = nullptr;
         return true;
     }
+    settle_keys();
     const auto& elements = w.elements->elements();
     for (std::size_t i = elements.size(); i-- > 0;) {
-        if (!elements[i]->event(*w.frame, event)) continue;
+        if (!w.hears(*elements[i], input) || !elements[i]->event(*w.frame, event)) continue;
         if (input.kind == InputKind::pointer_down && input.button == 0) w.captured = elements[i];
         return true;
     }
@@ -515,13 +532,55 @@ void PraxWindow::let_go() {
     for (Element* element : impl_->elements->elements()) element->let_go(*impl_->frame);
 }
 
+// A window with no host to say who has the keys (a test's) goes by its own parts, in the same order.
+void PraxWindow::settle_keys() {
+    impl_->keys = impl_->told_keys ? *impl_->told_keys : keys_open().holder();
+}
+
+engine::KeysOpen PraxWindow::keys_open() {
+    Impl& w = *impl_;
+    engine::KeysOpen open;
+    std::string error;
+    if (!w.ran || (w.stale && !refresh(w.time_s, error))) return open;
+    for (const Element* element : w.elements->elements()) {
+        if (element->keys_open(*w.frame)) open.set(element->key_part());
+    }
+    return open;
+}
+
+void PraxWindow::keys_go_to(engine::KeyHolder holder) {
+    Impl& w = *impl_;
+    if (w.told_keys == holder) return;
+    const auto before = std::exchange(w.told_keys, holder).value_or(engine::KeyHolder::Window);
+    w.keys = holder;
+    if (!w.ran) return;
+    for (Element* element : w.elements->elements()) {
+        if (element->key_part() == before) element->let_go(*w.frame);
+    }
+    // The field that had the keyboard when something came over it has it again after: by its name, for what stood over it
+    // may have taken it out of the tree meanwhile. Unless the person has gone somewhere else.
+    if (engine::tab_has_keys(before)) {
+        w.kept_field = before == engine::KeyHolder::FindBar && !engine::tab_has_keys(holder) ? w.field : std::string();
+    } else if (engine::tab_has_keys(holder) && !w.kept_field.empty()) {
+        const PrLayoutNode kept = w.frame->find(std::exchange(w.kept_field, {}));
+        const PrLayoutNode now = prUiFocus(w.ui);
+        const bool gone = now == kPrLayoutNodeNone || !prLayoutNodeIsValid(w.tree, now);
+        if (gone && kept != kPrLayoutNodeNone && prLayoutNodeIsValid(w.tree, kept)) {
+            prUiSetFocus(w.ui, kept);
+            std::string error;
+            (void)refresh(w.time_s, error);
+        }
+    }
+}
+
 bool PraxWindow::typed(const core::interface::Input& input) {
     Impl& w = *impl_;
     PrAppEvent event{};
     if (!w.ran || !prax_event(input, event)) return false;
+    settle_keys();
     const auto& elements = w.elements->elements();
     for (std::size_t i = elements.size(); i-- > 0;) {
-        if (elements[i]->typed(*w.frame, event)) return true;
+        if (w.hears(*elements[i], input) && elements[i]->typed(*w.frame, event)) return true;
     }
     return false;
 }
@@ -552,7 +611,7 @@ const Element* PraxWindow::Impl::key_taker(const core::interface::Input& input) 
     PrAppEvent event{};
     if (!ran || prUiFocus(ui) == kPrLayoutNodeNone || !prax_event(input, event)) return nullptr;
     for (const Element* element : elements->elements()) {
-        if (element->keyboard(*frame, event)) return element;
+        if (hears(*element, input) && element->keyboard(*frame, event)) return element;
     }
     return nullptr;
 }

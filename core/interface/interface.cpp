@@ -158,7 +158,7 @@ template <typename V, typename H, typename W> void map_surface(V& v, H& h, W& w)
     if (v.since(1)) {
         v.val(h.unchanged, w.unchanged); v.val(h.color_space, w.color_space); v.val(h.caret_x, w.caret_x);
         v.val(h.caret_y, w.caret_y); v.val(h.caret_width, w.caret_width); v.val(h.caret_height, w.caret_height);
-        v.val(h.cursor, w.cursor); v.val(h.secret_input, w.secret_input);
+        v.val(h.cursor, w.cursor); v.val(h.secret_input, w.secret_input); v.val(h.text_epoch, w.text_epoch);
     }
 }
 template <typename V, typename H, typename W> void map_input(V& v, H& h, W& w) {

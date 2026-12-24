@@ -200,6 +200,42 @@ void WindowHost::dispatch(const Context& c, const WindowPainter::Events& events)
     edits_.forget_clips();
 }
 
+KeysOpen WindowHost::keys_open(const Context& c) const {
+    const auto& shell = c.shell;
+    // The painter's parts, while its window is what shows.
+    KeysOpen open = painted_ ? painter_->keys_open() : KeysOpen{};
+    open.set(KeyHolder::Lock, !shell.client_lock().draws_content());
+    open.set(KeyHolder::Secret, shell.secret_dialog_covers());
+    open.set(KeyHolder::Help, shell.help_open());
+    open.set(KeyHolder::Card, shell.archive_question_open());
+    open.set(KeyHolder::Lost, shell.disconnected_holds());
+    open.set(KeyHolder::HandMenu, shell.hand_menu_open());
+    const auto* tab = shell.tab_strip().active_tab();
+    open.set(KeyHolder::Terminal, tab != nullptr && tab->group == window::TabGroup::Terminal);
+    open.set(KeyHolder::Prompt, shell.focused_composer_session() != 0);
+    return open;
+}
+
+void WindowHost::order_keys(const Context& c) {
+    const auto* tab = c.shell.tab_strip().active_tab();
+    const std::pair<std::uint64_t, std::uint64_t> typed_tab{tab != nullptr ? tab->tab_id : 0, tab != nullptr ? tab->session_id : 0};
+    bool moved = typed_tab != typed_tab_;
+    typed_tab_ = typed_tab;
+    // Twice at most: a field that has the keyboard again claims the keys then.
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto lost = order_.update(keys_open(c));
+        painter_->keys_go_to(order_.holder());
+        if (!lost) break;
+        moved = true;
+        // What an input method had not finished in the prompt goes with the keys.
+        if (*lost == KeyHolder::Prompt) c.shell.clear_composing_text();
+    }
+    if (moved) {
+        ++text_epoch_;
+        touched_ = true;   // core is told with a frame
+    }
+}
+
 bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t height_px, float scale,
                        std::vector<std::uint8_t>& rgba, std::string& error, Target* target) {
     const bool shown = std::exchange(painted_, false);
@@ -213,6 +249,9 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     width_ = static_cast<float>(width_px) / ratio;
     height_ = static_cast<float>(height_px) / ratio;
     const bool drawable = refresh(c, error);
+    painted_ = shown;
+    order_keys(c);
+    painted_ = false;
     // What the page held (a press, the keyboard) goes when something comes over it; a card of the game's keeps its own.
     const bool covered = hand_drawn_covers(c.shell);
     if (!drawable || (covered && (!covered_ || !c.shell.painter_cards()))) {
@@ -222,7 +261,10 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     covered_ = covered;
     // Under the Disconnected card the tab keeps no press and no keyboard.
     const bool held = c.shell.disconnected_holds();
-    if (held && !held_) painter_->cancel(c.time_s, true, true);
+    if (held && !held_) {
+        painter_->cancel(c.time_s, true, true);
+        touched_ = true;
+    }
     held_ = held;
     if (!drawable) {
         c.shell.set_menus_painted(false);
@@ -252,8 +294,6 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     paint.rgba = &frame_;
     paint.headroom = now.headroom;
     paint.potential_headroom = now.potential_headroom;
-    paint.system = now.system;
-    paint.last_input_s = last_input_s_;
     WindowPainter::Events events;
     if (target != nullptr && target->surface != nullptr && painter_->draws_on_gpu()) {
         paint.surface = target->surface;
@@ -319,8 +359,6 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
         last_input_s_ = c.time_s;
     }
     touched_ = true;
-    // As v1 counted them (src/main.cpp lastInput), on a locked window too.
-    if (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::pointer_down) last_input_s_ = c.time_s;
     // First of all, the lock is asked for its time: a window idle past it locks now, before an element could write what
     // was typed or copy what was selected. Then nothing of the painter's runs with what a locked window could read.
     (void)c.shell.header_input(c.time_s, HeaderInput::Passing);
@@ -338,16 +376,34 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (input.kind == InputKind::focus) {
         // The window lost the focus: a press it held is cancelled (a drag goes back) and its hover leaves. The
         // hand-drawn window hears of it too.
-        if (!input.focused) painter_->cancel(c.time_s, false, false);
+        if (!input.focused) {
+            painter_->cancel(c.time_s, false, false);
+            order_.let_go();
+        }
         return false;
     }
     // Read live, not from the last frame: a hand-drawn menu, popup, question or dialog opened since, or the lock, has
     // every input (the painter lets go of a press it held). So has the hand-drawn window while it is what shows.
     std::string error;
+    // Who gets a key is settled here, once: its holder and nobody else, and for one whose press was another's, nobody.
+    const bool keyed = input.kind == InputKind::key_down || input.kind == InputKind::key_up ||
+                       input.kind == InputKind::text || input.kind == InputKind::paste;
+    bool fresh = false;   // the tree is of the state as it is
+    if (keyed) {
+        fresh = painted_ && c.shell.client_lock().draws_content() && refresh(c, error);
+        order_keys(c);
+    }
+    const KeyHolder holder = order_.holder();
+    KeyOrder::Route route;
+    if (keyed) {
+        route = order_.route(input);
+        given_ = route.deliver ? std::optional(holder) : std::nullopt;
+    }
+    if (!route.deliver && !route.bindings) return true;
     if (!c.shell.client_lock().draws_content()) return locked_input(c, input);
     // The Disconnected card stands over the hand-drawn window's menus too.
     const bool lost = c.shell.disconnected_holds() && !hand_drawn_covers(c.shell);
-    if (!painted_ || (!lost && !c.shell.tab_header_input_clear()) || !refresh(c, error)) {
+    if (!painted_ || (!lost && !c.shell.tab_header_input_clear()) || !(fresh || refresh(c, error))) {
         painter_->cancel(c.time_s, true, !painted_ || hand_drawn_covers(c.shell));
         return false;
     }
@@ -367,7 +423,11 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
                      input.kind == InputKind::scroll;
     const auto act_kind = input.kind == InputKind::pointer_down ? HeaderInput::Press : key ? HeaderInput::Key : HeaderInput::Passing;
     WindowPainter::Events events;
-    bool taken = painter_->input(input, c.time_s, events);
+    bool taken = route.deliver && painter_->input(input, c.time_s, events);
+    // A key its menu let by, or one that opened a menu.
+    const bool menu = holder == KeyHolder::SessionMenu || holder == KeyHolder::ImageMenu;
+    if (keyed) order_keys(c);
+    if (taken && input.kind == InputKind::key_down && order_.holder() == KeyHolder::SessionMenu) order_.adopt(input);
     if (!taken && input.kind == InputKind::key_down && !input.composing) {
         dispatch(c, std::exchange(events, {}));
         std::string actions;
@@ -393,7 +453,12 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
         if (held && event_error_.empty()) return false;
         if (held) return !rescue_key(c, input);
     }
-    if (!taken && !held && (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {
+    // What is typed is the holder's alone: never what a menu did not want, nor a held key of another's.
+    if (!taken && keyed && (!route.deliver || (menu && order_.holder() == holder))) {
+        dispatch(c, events);
+        return true;
+    }
+    if (!taken && !held && !menu && (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {
         // A text field's editing keys are a Mac's by position on every keyboard, unless ui_flags.mac_mode is off.
         const EditKey edit = input.kind == InputKind::key_down ? edit_key(input, mac_mode_) : EditKey{};
         auto as = input;

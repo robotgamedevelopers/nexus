@@ -175,6 +175,7 @@ table Surface
     caret_height uint32
     cursor       uint32
     secret_input bool
+    text_epoch   uint32
 }
 
 table Input

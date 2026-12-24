@@ -216,6 +216,12 @@ public:
     void commit() override;
     void declare(Frame& f, PrLayoutNode parent) override;
     void laid_out(Frame& f) override;
+    // Its image menu's keys come before what is typed into the tab; the rest of it is the window's own.
+    engine::KeyHolder key_part() const override {
+        return motion_->menu_open() ? engine::KeyHolder::ImageMenu : engine::KeyHolder::Window;
+    }
+    bool keys_open(const Frame&) const override { return motion_->menu_open(); }
+
     bool event(Frame& f, const PrAppEvent& e) override {
         if (held_ == nullptr) return false;
         // A press on a button of a notice's is the button's: no selection starts there.

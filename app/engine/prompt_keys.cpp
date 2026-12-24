@@ -83,7 +83,8 @@ bool UnifiedWindowEngine::prompt_edit_key(const core::interface::Input& input) {
     // Where the Prax window is drawn, the prompt has the keyboard only while a caret shows, and the find bar, while it is
     // open, has a caret of its own.
     if (sid == 0 || !starlark_ || input.composing || shell_.transcript_find_open() || shell_.transcript_control().find_open ||
-        (window_host_ && window_host_->frame_calls() != 0 && !window_host_->output().has_caret)) return false;
+        (window_host_ && window_host_->frame_calls() != 0 &&
+         (!window_host_->output().has_caret || window_host_->key_holder() != KeyHolder::Prompt))) return false;
     read_prompt_chords();
     const auto found = prompt_edit_chords_.find(key_chord(input));
     if (found == prompt_edit_chords_.end()) return false;

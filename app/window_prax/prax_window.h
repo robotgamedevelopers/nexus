@@ -120,6 +120,10 @@ public:
     // What the elements said (Frame::emit) since the last call.
     std::vector<std::string> take_events();
 
+    // The parts that are open and would have the keys, and who has them (window_painter.h WindowPainter).
+    engine::KeysOpen keys_open();
+    void keys_go_to(engine::KeyHolder holder);
+
     // Whether a key or text is for the element that has the keyboard, and taking the keyboard away.
     bool keyboard(const core::interface::Input& input) const;
     // Whether the element that takes this key says that it types nothing (Element::keeps_text).
@@ -149,6 +153,7 @@ public:
     std::vector<NodeBox> boxes() const;
 
 private:
+    void settle_keys();
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
