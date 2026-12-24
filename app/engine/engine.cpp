@@ -14,6 +14,7 @@
 #include "app/engine/roster_selection.h"
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/ssp_sync_bridge.h"
 #include "app/engine/store_health.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
@@ -4007,7 +4008,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
 
 void UnifiedServerEngine::pump_sync() {
     if (server_sync_) {
-        (void)server_sync_->tick();
+        if (const auto st = server_sync_->tick(); !st.is_ok()) sync_error_ = st.message;
     }
     if (bus_) {
         (void)tick_bus();
@@ -5810,6 +5811,8 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         wopts.view = transcript_view(shell_);
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
+        sync_transport_ = sync_transport;
+        sync_link_id_ = sync_transport->connection_id();
     }
 
     if (!cfg_.composer_checkpoint_path.empty()) {
@@ -6313,6 +6316,10 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (composer_checkpoint_) {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
     }
+    if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
+        sync_link_id_ = link;       // a new connection: what the old one had not answered is asked again
+        link_again();
+    }
     win_sync_->set_transcript_view(transcript_view(shell_));
     const auto status = win_sync_->tick();
     if (!status.is_ok()) link_failed(status.message);
@@ -6566,6 +6573,11 @@ public:
         queue.bytes += ch.payload.size();
         return Status{};
     }
+    std::size_t bytes_waiting() const {
+        std::size_t n = 0;
+        for (const auto& [name, queue] : incoming_) n += queue.bytes;
+        return n;
+    }
 
     sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
         const auto name = wire_name(channel);
@@ -6688,6 +6700,7 @@ public:
     Status start_link() {
         sync::ServerOptions sync_options;
         sync_options.expose_kind = local_window_record_kind;
+        sync_options.now_ms = link_now_ms;
         transport_.again();
         link_.started(link_now_ms());
         return eng_.start_sync_channel(transport_, std::move(sync_options));
@@ -6701,14 +6714,42 @@ public:
             if (Status st = transport_.say(core::interface::ChannelOp::open); !st.ok()) return st;
         }
         if (!link_.up() || !eng_.server_sync()) return Status{};
+        heard_ = false;
         const sync::Status synced = eng_.server_sync()->tick();
+        stepped_ms_ = link_now_ms();
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         if (!transport_.core_lost().ok()) return transport_.core_lost();
         return synced.is_ok() ? Status{} : end_link(synced.message);
     }
 
-    // The window sent more than one step takes: the loop goes round for core and the AIs, and comes back without a wait.
-    bool more_to_read() const { return link_.up() && eng_.server_sync() && eng_.server_sync()->more_to_read(); }
+    // The window sent something no step has taken yet: the loop goes round without a wait.
+    bool step_waits() const {
+        return link_.up() && eng_.server_sync() && (heard_ || eng_.server_sync()->more_to_read());
+    }
+
+    // The step for it, in its turn. Core's beat and the AIs' calls come behind the window's messages, so these are only
+    // taken in as they come, and a step is made when nothing else waits, when as long as a step takes has gone by since
+    // the last, or when a step's worth of bytes is in.
+    Status step_in_turn(bool idle) {
+        if (!step_waits()) return Status{};
+        if (!idle && link_now_ms() - stepped_ms_ < sync::kMsPerTick && transport_.bytes_waiting() < sync::kBytesPerTick) {
+            return Status{};
+        }
+        if (Status st = step_link(); !st.ok()) return st;
+        (void)eng_.tick_bus();
+        return eng_.fail_stop();
+    }
+
+    // Before an update takes this server's state: what the window sent is taken first, and a window that sends without end
+    // loses its link for it rather than hold the update.
+    Status settle_link_for_drain() {
+        const auto until = link_now_ms() + kDrainSettlesMs;
+        while (step_waits()) {
+            if (link_now_ms() >= until) return end_link("it sent more than an update waits for");
+            if (Status st = step_link(); !st.ok()) return st;
+        }
+        return Status{};
+    }
 
     Status end_link(const std::string& why) {
         return link_.end(link_now_ms()) ? link_is_down(why) : Status{};
@@ -6733,7 +6774,8 @@ public:
         }
         if (!link_.up()) return Status{};       // of the link that ended
         if (Status st = transport_.accept(ch); !st.ok()) return end_link(st.what);
-        return step_link();
+        heard_ = true;
+        return Status{};
     }
 
     Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
@@ -6843,6 +6885,7 @@ public:
             return host_.send_channel(conn_, reply);
         }
         if (ch.name == "nexus.runtime.drain") {
+            if (Status ls = settle_link_for_drain(); !ls.ok()) return ls;
             if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
             // Refuse before entering the terminal drain path. Core leaves both
             // sides running and returns Code::busy to its swap caller.
@@ -6878,7 +6921,10 @@ private:
     const Handle& conn_;
     UnifiedServerEngine& eng_;
     L6SyncTransport& transport_;
+    static constexpr std::int64_t kDrainSettlesMs = 500;
     PairServerEnd link_;
+    bool heard_ = false;            // bytes of the window's came since the last step
+    std::int64_t stepped_ms_ = 0;
     std::uint64_t last_gen_ = 0;
     std::shared_ptr<std::deque<core::interface::Channel>> deferred_replies_ =
         std::make_shared<std::deque<core::interface::Channel>>();
@@ -7185,20 +7231,19 @@ int run_unified_l6_side(
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
+        bool idle = true;       // nothing of core's waited at the last look
         while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
-            if (handler.more_to_read()) {
-                if (Status ls = handler.step_link(); !ls.ok()) {
-                    write_opt_error(options, ls.what);
-                    return static_cast<int>(ls.code);
-                }
+            if (Status ls = handler.step_in_turn(idle); !ls.ok()) {
+                write_opt_error(options, ls.what);
+                return static_cast<int>(ls.code);
             }
             if (!server_eng.has_active_async_work() &&
-                !handler.more_to_read() &&
+                !handler.step_waits() &&
                 !server_eng.has_open_seat_endpoints() &&
                 !handler.has_deferred_replies()) {
                 Status s = host.recv_once(borrowed.handle, handler);
@@ -7216,12 +7261,13 @@ int run_unified_l6_side(
                 write_opt_error(options, s.what);
                 return static_cast<int>(s.code);
             }
+            idle = !got_msg;
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
-            if (!got_msg && !handler.more_to_read() &&
+            if (!got_msg && !handler.step_waits() &&
                 (server_eng.has_active_async_work() || server_eng.has_open_seat_endpoints()) &&
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
@@ -7299,55 +7345,6 @@ namespace {
 static_assert(sync::kUploadChunkBytes + sync::kMaxUploadNameBytes + sync::kMaxUploadSessionBytes + 256u <=
                   core::link::kDefaultTxQueueLimit,
               "an upload chunk must fit the link's send queue");
-
-// Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
-class SspSyncBridge final : public sync::ChannelTransport {
-public:
-    explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
-        : session_(session), conn_id_(conn_id) {}
-
-    std::uint64_t connection_id() const override { return conn_id_; }
-    void set_connection_id(std::uint64_t conn_id) { conn_id_ = conn_id; }
-
-    void reset() { ids_.clear(); ++conn_id_; }
-    void bind_existing_channels() {
-        for (core::link::ChannelId cid : session_.channels()) {
-            core::link::ChannelStatus st;
-            if (session_.channel_status(cid, st) && st.open && !st.name.empty()) {
-                ids_[st.name] = cid;
-            }
-        }
-    }
-
-    sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
-        bind_existing_channels();
-        auto it = ids_.find(channel);
-        if (it == ids_.end()) {
-            core::link::ChannelId cid = 0;
-            const auto os = session_.open_channel(channel, cid);
-            if (!os.ok()) return sync::Status::make(sync::Code::Failed, os.what);
-            it = ids_.emplace(channel, cid).first;
-        }
-        const auto ws = session_.write_channel(it->second, data, size);
-        if (!ws.ok()) return sync::Status::make(sync::Code::Failed, ws.what);
-        return sync::Status::ok();
-    }
-
-    sync::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) override {
-        out_got = 0;
-        bind_existing_channels();
-        auto it = ids_.find(channel);
-        if (it == ids_.end()) return sync::Status::ok();
-        const auto rs = session_.read_channel(it->second, data, capacity, out_got);
-        if (!rs.ok()) return sync::Status::make(sync::Code::Failed, rs.what);
-        return sync::Status::ok();
-    }
-
-private:
-    core::link::Session& session_;
-    std::uint64_t conn_id_ = 1;
-    std::map<std::string, core::link::ChannelId> ids_;
-};
 
 }  // namespace
 
@@ -7519,6 +7516,9 @@ int run_ssp_server_loop(
     core::link::Session session(sopts, cipher, udp, core::link::system_clock());
     SspSyncBridge sync_bridge(session);
     bool sync_started = false;
+    PairServerEnd window_link;      // a link that ended is made again after a rest (pair_link.h)
+    bool resting = false;
+    const auto now_ms = [] { return core::link::system_clock().now_ms(); };
     std::uint64_t restarts = 0;
 
     // A channel's line so far, never more than kMaxChannelLineBytes of it (channel_lines.h, line_buffer.h).
@@ -7541,13 +7541,22 @@ int run_ssp_server_loop(
             rx_lines.clear();
             sync_bridge.reset();
         }
-        if (session.connected() && !sync_started) {
+        const auto link_ended = [&] {
+            engine.stop_sync_channel();
+            sync_started = false;
+            (void)window_link.open_heard(now_ms());
+            resting = true;
+        };
+        if (sync_bridge.relink() && sync_started) link_ended();
+        if (session.connected() && !sync_started && (!resting || window_link.due(now_ms()))) {
             // Never replicate raw driver or bus records alongside the projected view.
             sync::ServerOptions remote;
             remote.text_session = text_session;
             remote.expose_kind = remote_window_record_kind;
             if (engine.start_sync_channel(sync_bridge, std::move(remote)).ok()) {
                 sync_started = true;
+                window_link.started(now_ms());
+                resting = false;
             }
         } else if (!session.connected() && sync_started) {
             engine.stop_sync_channel();
@@ -7556,6 +7565,10 @@ int run_ssp_server_loop(
         }
         if (sync_started) {
             engine.pump_sync();
+            // The server gave up on the window's link, or could not take what came on it: the window loses that link and
+            // nothing else, and is taken in again on the next.
+            if (const auto why = engine.take_sync_error()) sync_bridge.drop_link(*why);
+            if (sync_bridge.take_dropped() && engine.fail_stop().ok()) link_ended();
         } else {
             (void)engine.tick_bus();
         }
@@ -7671,6 +7684,7 @@ static Status text_roundtrip(core::link::Session& session, core::link::Clock& cl
     while (clock.now_ms() - start < options.timeout_ms) {
         if (auto st = session.tick(); !st.ok()) return {Code::os, 0, st.what};
         if (session.peer_restarts()) return {Code::busy, 0, "server restarted, check --read-latest before resending"};
+        (void)bridge.relink();
         if (auto st = window.tick_window_sync(); !st.is_ok()) return {Code::os, 0, st.message};
         if (syncer.ready()) {
             std::uint64_t open = 0;
@@ -7779,14 +7793,20 @@ Status run_ssp_client(
     UnifiedWindowEngine win_eng(client_cfg);
     if (Status ws = win_eng.open(&sync_bridge); !ws.ok()) return ws;
 
+    // One turn of the window's end of the link: whichever end lets go of it, there is another.
+    const auto turn = [&] {
+        (void)session.tick();
+        (void)sync_bridge.relink();
+        (void)win_eng.tick_window_sync();
+        if (win_eng.take_link_error()) sync_bridge.let_go();
+    };
     auto rpc_roundtrip = [&](const std::string& json_line, std::string& reply_out) -> bool {
         const std::string payload = json_line + "\n";
         if (!session.write_channel(mcp_cid, payload.data(), payload.size()).ok()) return false;
         const std::int64_t dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
         std::string accum;
         while (core::link::system_clock().now_ms() < dl) {
-            (void)session.tick();
-            (void)win_eng.tick_window_sync();
+            turn();
             std::string chunk;
             if (session.read_channel_string(mcp_cid, 262144, chunk).ok() && !chunk.empty()) {
                 accum.append(chunk);
@@ -7852,9 +7872,8 @@ Status run_ssp_client(
     // 4. Pump A10 WindowSync until A2 Store records replicate over SSP
     const std::int64_t sync_dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
     while (core::link::system_clock().now_ms() < sync_dl) {
-        (void)session.tick();
+        turn();
         if (win_eng.window_sync()) {
-            (void)win_eng.tick_window_sync();
             if (win_eng.window_sync()->ready() &&
                 !win_eng.window_sync()->list("sprint").empty() &&
                 win_eng.window_sync()->get("fleet_machine", "vision").has_value()) {

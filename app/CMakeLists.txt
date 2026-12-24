@@ -309,6 +309,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/bus_wake_sink.h
         engine/bus_wake_sink.cpp
         engine/channel_lines.h
+        engine/ssp_sync_bridge.h
         engine/line_buffer.h
         engine/claude_token.h
         engine/claude_token.cpp
@@ -769,6 +770,12 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_own_link_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_own_link_test COMMAND app_engine_own_link_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(app_engine_own_link_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        # The same rule over a link of the network's: the server lets go of the window's sync, and is linked to again.
+        add_executable(app_engine_ssp_link_test tests/engine_ssp_link_test.cpp)
+        target_link_libraries(app_engine_ssp_link_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_ssp_link_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_ssp_link_test COMMAND app_engine_ssp_link_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_ssp_link_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         add_executable(app_engine_surface_test engine/engine_surface_test.cpp)
         target_link_libraries(app_engine_surface_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_surface_test PRIVATE ${app_warnings})
@@ -1498,7 +1505,7 @@ if(NEXUS_UNIFIED_ENGINE)
             # The link between core's two children, ended and made again with neither exiting (pair_link.h).
             engine_tlc(app_engine_tlc_pair_link PairLink PairLink.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_pair_link_no_open PairLink witnesses/WPairLinkNoOpen.cfg invariant PROPERTY Took NODEADLOCK)
-            engine_tlc(app_engine_tlc_pair_link_exits PairLink witnesses/WPairLinkExits.cfg liveness PROPERTY ComesBack NODEADLOCK)
+            engine_tlc(app_engine_tlc_pair_link_exits PairLink witnesses/WPairLinkExits.cfg temporal PROPERTY ComesBack NODEADLOCK)
             foreach(seed 1 2 3)
                 engine_tlc(app_engine_tlc_pair_link_trace_${seed} PairLinkTrace PairLinkTrace.cfg pass
                            WALK app_engine_pair_link_walk DATA PairLinkTraceData SEED ${seed} STEPS 300)

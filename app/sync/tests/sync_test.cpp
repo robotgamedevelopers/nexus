@@ -3364,6 +3364,66 @@ void review_r3_held_bound_by_bytes() {
     h.srv->stop();
 }
 
+// One tick's share is time as well as frames: held commands and new ones cost what they cost, and the tick comes back.
+// None overtakes another.
+void test_a_ticks_share_is_time_too() {
+    std::int64_t now = 0;
+    r3::HeldSetup h;
+    h.sopt.now_ms = [&] { return now; };
+    h.start("time-share");              // a3..a6 are held
+    const auto inner = h.handler();
+    h.srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+        now += 15;                      // the disk is slow
+        return inner(cmd, tx, r);
+    });
+    CHECK(h.a->send_command("op", bytes_of("a7"), nullptr).is_ok());
+    CHECK(h.a->send_command("op", bytes_of("a8"), nullptr).is_ok());
+    h.channels.hold_window_to_server(sync_ns::kChannelState, false);
+    std::size_t before = h.ran.size();
+    int ticks = 0;
+    do {
+        const auto began = now;
+        CHECK(h.srv->tick().is_ok());
+        CHECK(now - began <= 4 * 15);   // two of the held ones reach 20 ms in each of its two turns
+        CHECK(h.ran.size() > before);   // and each tick gets on
+        before = h.ran.size();
+        ++ticks;
+    } while (h.srv->more_to_read() && ticks < 20);
+    CHECK(ticks >= 2);
+    CHECK((h.ran == std::vector<std::string>{"a1", "a2", "b1", "a3", "a4", "a5", "a6", "a7", "a8"}));
+    CHECK(h.a->tick().is_ok());
+    CHECK(h.a->pending_command_count() == 0);
+    h.srv->stop();
+}
+
+// Many small frames in one buffer are read by their place in it, and one that is spoilt ends the reading.
+void test_frames_are_read_by_their_place() {
+    std::vector<std::uint8_t> buf;
+    for (int i = 0; i < 1000; ++i) {
+        store_ns::Writer w;
+        w.u64(static_cast<std::uint64_t>(i));
+        const auto f = sync_ns::wire::encode_frame({}, sync_ns::wire::MsgType::Command, w.out());
+        buf.insert(buf.end(), f.begin(), f.end());
+    }
+    const auto whole = buf;
+    std::size_t at = 0;
+    for (int i = 0; i < 1000; ++i) {
+        sync_ns::wire::FrameHeader hdr;
+        store_ns::Bytes body;
+        bool got = false;
+        CHECK(sync_ns::wire::pop_frame_at(buf, at, hdr, body, got).is_ok() && got);
+        store_ns::Reader r(body);
+        CHECK(r.u64() == static_cast<std::uint64_t>(i));
+    }
+    CHECK(at == buf.size() && buf == whole);
+    sync_ns::wire::FrameHeader hdr;
+    store_ns::Bytes body;
+    bool got = true;
+    CHECK(sync_ns::wire::pop_frame_at(buf, at, hdr, body, got).is_ok() && !got);
+    buf.insert(buf.end(), 20, 0xA5);
+    CHECK(!sync_ns::wire::pop_frame_at(buf, at, hdr, body, got).is_ok());
+}
+
 // A wire-1 window's handover (no epoch) restored into this window: its lineage goes on with
 // epoch 0 and wire-1 frames, so the command it had pending, which already ran (its ack was lost),
 // is answered from the server's session and not run again; the next command runs.
@@ -3930,6 +3990,8 @@ int main(int argc, char** argv) {
         review_r3_held_cmds_survive_server_swap();
         test_reconnect_discards_old_link_held_commands();
         review_r3_held_bound_by_bytes();
+        test_a_ticks_share_is_time_too();
+        test_frames_are_read_by_their_place();
         test_held_commands_have_no_count();
         test_wire1_window_handover_keeps_its_lineage();
         review_r4_hello_reply_send_fails_once();

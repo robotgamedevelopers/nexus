@@ -907,9 +907,14 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
 }
 
 // Run a session's held commands, oldest first, now that its hello is in. Each leaves the queue as
-// it is judged; should one fail, the rest stay held and tick() replays them, so none is dropped.
+// it is judged; should one fail, the rest stay held and tick() replays them, so none is dropped. A tick
+// takes its share of them, and sync.cmd is not read before the last of them is judged (pump_channel).
 Status ServerSync::replay_parked_unlocked(ClientSession& client) {
-    while (client.hello_seen && !client.parked.empty()) {
+    for (int done = 0; client.hello_seen && !client.parked.empty(); ++done) {
+        if (share_over_unlocked(done)) {
+            more_ = true;
+            break;
+        }
         store::Bytes body = std::move(client.parked.front());
         client.parked.pop_front();
         client.parked_bytes -= std::min(client.parked_bytes, body.size());
@@ -1254,12 +1259,25 @@ Status ServerSync::handle_blob_request(store::ByteSpan body, const SyncVersion& 
 Status ServerSync::pump_channel(const std::string& ch) {
     std::uint8_t scratch[kRxScratchBytes];
     auto& fb = rx_frames_[ch].buf;
+    std::size_t taken = 0;      // of fb, dropped from it once, whichever way this ends
+    struct Drop {
+        std::vector<std::uint8_t>& buf;
+        std::size_t& n;
+        ~Drop() { buf.erase(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(std::min(n, buf.size()))); }
+    } drop{fb, taken};
     const bool is_cmd = ch == kChannelCmd;
     // While acks wait in the outbox, read no more commands: their acks would only pile up. Nor,
     // while sync.state frames wait, any hello or resync request: each would queue another
     // snapshot behind the one the window has not read.
     if (is_cmd && outbox_holds_unlocked(kChannelCmd)) return Status::ok();
     if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) return Status::ok();
+    if (is_cmd) {
+        const auto it = clients_.find(stream_client_);
+        if (it != clients_.end() && it->second.hello_seen && !it->second.parked.empty()) {
+            more_ = true;       // commands that came before these are still held: they go first
+            return Status::ok();
+        }
+    }
     if (is_cmd && stalled_cmd_.has_value()) {
         // sync.cmd stopped at a command its client could not hold; try it again (its hello may be in).
         store::Bytes body = std::move(*stalled_cmd_);
@@ -1290,9 +1308,10 @@ Status ServerSync::pump_channel(const std::string& ch) {
     const std::uint64_t sent_before = bytes_sent_;
     for (int frames = 0;; ++frames) {
         // One step's share of what a window sends (kFramesPerTick, sync.h): the rest is for the next, and more_to_read says
-        // that there is one. A whole snapshot is a step's share by itself.
-        if (frames == kFramesPerTick || snapshot_this_tick_ || bytes_sent_ - sent_before > kBytesPerTick) {
-            more_ = more_ || !fb.empty();
+        // that there is one. A whole snapshot is sync.state's share by itself.
+        if (share_over_unlocked(frames) || (ch == kChannelState && snapshot_this_tick_) ||
+            bytes_sent_ - sent_before > kBytesPerTick) {
+            more_ = more_ || taken < fb.size();
             break;
         }
         // A hello just read may have queued a snapshot: the rest of sync.state waits behind it.
@@ -1300,8 +1319,11 @@ Status ServerSync::pump_channel(const std::string& ch) {
         wire::FrameHeader hdr;
         store::Bytes body;
         bool got_frame = false;
-        Status ps = wire::pop_frame(fb, hdr, body, got_frame);
-        if (!ps.is_ok()) return ps;
+        Status ps = wire::pop_frame_at(fb, taken, hdr, body, got_frame);
+        if (!ps.is_ok()) {
+            fb.clear();
+            return ps;
+        }
         if (!got_frame) break;
         if (!SyncVersion::compatible(opts_.version, hdr.version)) {
             observe(SyncStep::VersionRefused, store_.seq(), 0, 1);
@@ -1375,6 +1397,7 @@ Status ServerSync::tick() {
     flush_outbox_unlocked();
     more_ = false;
     snapshot_this_tick_ = false;
+    if (opts_.now_ms) tick_began_ = opts_.now_ms();
     Status s = pump_channel(kChannelState);
     if (!s.is_ok()) return s;
     if (auto it = clients_.find(stream_client_); it != clients_.end()) {

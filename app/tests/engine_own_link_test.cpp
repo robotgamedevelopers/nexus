@@ -143,7 +143,7 @@ private:
 
 struct World {
     explicit World(const char* repo_root) : state("nexus-own-link"), away("nexus-own-link-window") {
-        write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+        write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true,"memory":false}]})");
         config.state_dir = state.path.string();
         config.game_dir = repo_root;
         config.repo_root = repo_root;
@@ -283,7 +283,7 @@ void others_connections(const char* repo_root) {
     Child server(ci::Side::server, w.config);
     server.lives("a call on the engine's connection 9");
     for (const std::uint64_t id : {std::uint64_t{0}, std::uint64_t{9}, std::uint64_t{1} << 48}) {
-        if (id != 0) server.send(ci::ChannelOp::close, "app.pair.other", id);
+        server.send(ci::ChannelOp::close, "app.pair.other", id);
         server.lives("which no window can close");
     }
     require(server.closes == 1, "the window lost its own link for it");
@@ -297,7 +297,6 @@ void others_connections(const char* repo_root) {
 void busy(const char* repo_root) {
     World w(repo_root);
     Child server(ci::Side::server, w.config);
-    const sync::SyncVersion version;
     store::Writer hello;
     hello.str("window-busy");
     hello.u64(0);
@@ -315,6 +314,46 @@ void busy(const char* repo_root) {
     }
     for (int i = 0; i < 5; ++i) server.lives("the server answers between two of a window's requests");
     require(Clock::now() - began < std::chrono::seconds(4), "and soon");
+}
+
+// The same with commands, each of which the server writes down: as many as it holds before their hello, and as many again.
+void busy_with_commands(const char* repo_root) {
+    World w(repo_root);
+    Child server(ci::Side::server, w.config);
+    Relay relay(server);
+    const auto command = [](std::uint64_t seq) {
+        store::Writer w;
+        w.str("window-busy");
+        w.u64(seq);
+        w.str("nothing.of.the.kind");
+        w.bytes(store::Bytes{});
+        w.u64(77);
+        return frame(sync::wire::MsgType::Command, w.take());
+    };
+    // Ahead of its hello, and out of order until it is in: the server holds them.
+    store::Bytes held;
+    for (std::uint64_t seq = 2; seq < 1026; ++seq) {
+        const auto one = command(seq);
+        held.insert(held.end(), one.begin(), one.end());
+    }
+    server.send(ci::ChannelOp::data, "app.pair.sync.cmd", 257, held);
+    server.lives("the server answers with a window's commands held");
+    store::Writer hello;
+    hello.str("window-busy");
+    hello.u64(0);
+    hello.u64(1);
+    hello.u8(1);
+    hello.u64(77);
+    server.send(ci::ChannelOp::data, kState, 256, frame(sync::wire::MsgType::WindowHello, hello.take()));
+    // And then one at a time, as many messages as fit in core's hands.
+    for (std::uint64_t seq = 1026; seq < 3000; ++seq) {
+        server.send(ci::ChannelOp::data, "app.pair.sync.cmd", 257, command(seq));
+        if (seq % 50 == 0) server.turn();
+    }
+    const auto began = Clock::now();
+    for (int i = 0; i < 5; ++i) server.lives("the server answers between a window's commands");
+    require(Clock::now() - began < std::chrono::seconds(2), "and soon");
+    require(server.closes == 0, "for they are all in good form");
 }
 
 // The window's prompt is on its way when the link is spoilt: it goes again on the next, and the AI has it once.
@@ -343,7 +382,11 @@ void once(const char* repo_root) {
         if (round == 1) server.send(ci::ChannelOp::data, kState, 256, store::Bytes(3000, 0xA5));
         require(window.send_command(sync::kCmdSessionSubmitPrompt, sync::encode_submit_prompt_payload({session, "say this once"})).is_ok(), "a prompt");
         if (round == 2) (void)window.tick();
-        if (round == 3) require(server.until([&] { return prompts.load() == 3 || !tick(); }, 3000) || true, "");
+        if (round == 3) {
+            // The server has the prompt and has answered it, and the answer is never read.
+            const auto beat = server.answered;
+            require(server.until([&] { return server.answered > beat + 3; }), "the server has taken the prompt");
+        }
         if (round != 1) server.send(ci::ChannelOp::data, kState, 256, store::Bytes(3000, 0xA5));
         require(server.until([&] { return server.closes == closes + 1; }), "the link ends");
         relay.forget();
@@ -521,6 +564,7 @@ int main(int argc, char** argv) {
         hostile(argv[1]);
         others_connections(argv[1]);
         busy(argv[1]);
+        busy_with_commands(argv[1]);
         once(argv[1]);
         stopped(argv[1]);
         endless(argv[1]);

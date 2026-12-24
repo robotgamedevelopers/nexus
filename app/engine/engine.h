@@ -357,6 +357,8 @@ public:
         sync::ChannelTransport& transport, sync::ServerOptions options = {});
     void stop_sync_channel();
     void pump_sync();
+    // Why the window's sync could not go on at the last pump: its link ends, and this server goes on.
+    std::optional<std::string> take_sync_error() { return std::exchange(sync_error_, std::nullopt); }
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
     DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
@@ -570,6 +572,7 @@ private:
     std::unique_ptr<AiFacts> ai_facts_;
     std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<sync::ServerSync> server_sync_;
+    std::optional<std::string> sync_error_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
 
@@ -755,6 +758,8 @@ private:
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::string> link_error_;
+    sync::ChannelTransport* sync_transport_ = nullptr;
+    std::uint64_t sync_link_id_ = 0;    // the connection the window's sync is on
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;

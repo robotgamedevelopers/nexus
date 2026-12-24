@@ -45,10 +45,12 @@ inline constexpr std::uint16_t kMinReaderMajor = 1;        // a server reads win
 inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a server of wire 2 and up
 inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
-// What the server does for one window in one tick, per channel, before it goes on with its loop: frames read, and bytes
-// sent in answer. A share, not a limit: the next tick takes the next (ServerSync::more_to_read).
+// What the server does for one window in one tick before it goes on with its loop: on each channel, frames read and bytes
+// sent in answer; and over them all, time (ServerOptions::now_ms), for a command costs a write to the disk. A share, not a
+// limit: the next tick takes the next (ServerSync::more_to_read), and each channel has one frame a tick whatever the time.
 inline constexpr int kFramesPerTick = 256;
 inline constexpr std::size_t kBytesPerTick = 4u * 1024u * 1024u;
+inline constexpr std::int64_t kMsPerTick = 20;
 // One upload (an attachment) at most: v1.0.80's bound (tools/nexus-receive MAX_BYTES). It goes in chunks of at most
 // kUploadChunkBytes, one at a time: the window sends the next only when the server has answered the last. A chunk's
 // frame must fit what a link takes in one write: the UDP link refuses a write past its queue (core/link/link.h
@@ -250,6 +252,8 @@ struct ServerOptions {
     // reason. Keep it above the largest snapshot a window may need. 0 = no cap.
     std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
     SyncObserver* observer = nullptr;
+    // A clock that only goes forward. With one, a tick ends its share after kMsPerTick as well.
+    std::function<std::int64_t()> now_ms;
     // If supplied, only these Store kinds are visible to the window. Sync internals
     // stay private regardless of this filter.
     std::function<bool(std::string_view)> expose_kind;
@@ -490,6 +494,11 @@ private:
     std::uint64_t deltas_sent_ = 0;
     std::uint64_t bytes_sent_ = 0;
     bool more_ = false, snapshot_this_tick_ = false;   // more_to_read; one a tick (kFramesPerTick)
+    std::int64_t tick_began_ = 0;
+    // `done` of a kind of work are done in this tick, and it has had its share.
+    bool share_over_unlocked(int done) const {
+        return done >= kFramesPerTick || (done > 0 && opts_.now_ms && opts_.now_ms() - tick_began_ >= kMsPerTick);
+    }
 };
 
 struct WindowOptions {
