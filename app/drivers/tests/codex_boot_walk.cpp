@@ -219,7 +219,7 @@ int main(int argc, char** argv) {
             poll();
             op = "exit";
         } else if (pick == 9 && phase != "none" && phase != "ready") {
-            clock += 30'000;  // the step's deadline passes with no answer
+            clock += 45'000;  // the step's deadline passes with no answer
             poll();
             op = "timeout";
         } else if (phase == "initialize") {

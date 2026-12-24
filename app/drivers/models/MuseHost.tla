@@ -59,7 +59,7 @@ Submit ==
     /\ IF phase = "none"
        THEN Begin /\ queue' = queue + 1 /\ UNCHANGED <<runs, asked, turn, wrong>>
        ELSE IF phase = "ready" /\ turn = "none"
-       THEN Send /\ UNCHANGED <<phase, left, told, seen, queue>>
+       THEN UNCHANGED <<phase, left, told, seen, queue>> /\ Send
        ELSE /\ queue' = queue + 1
             /\ UNCHANGED <<phase, left, told, seen, runs, asked, turn, wrong>>
 
