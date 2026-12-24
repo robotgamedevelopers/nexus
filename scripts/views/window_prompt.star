@@ -90,7 +90,7 @@ def prompt_actions(state, layer = {}):
     command = slash_command(text, config)
     ops = prompt_key(state, config)
     names = [op["op"] for op in ops]
-    if names == ["help"]:
+    if names == ["help"] and state.get("cards", True):   # a window that draws no card has no sheet to show
         return [{"do": "show_help"}, {"do": "clear_draft"}]     # it ran, so it leaves the draft; what is held stays
     if [n for n in names if n not in _CARRIED_OUT] or (command and text.split()[0] == "/account"):
         ops = [{"op": "send" if command else "hold"}]
@@ -356,6 +356,9 @@ def test_the_bubbles_order():
         fail("unread, then on its way, then held: " + str([n["text"] for n in nodes]))
     if [n["key"] for n in nodes if "pending" in n["look"]] != ["held"]:
         fail("only what is held is dashed")
+    outlined = bubbles(_STATE, {"transcript_style": {"sent_outline_width": 3}})
+    if [n["look"].get("outline_width", 0) for n in outlined if n["key"] == "held"] != [0]:
+        fail("what is held has the dashes and no outline besides")
     if bubbles(dict(_STATE, prompt = {"empty": True})) != []:
         fail("nothing waits")
 

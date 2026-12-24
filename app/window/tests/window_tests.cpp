@@ -2614,8 +2614,6 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
     }
     // Switching to tab 2 suppresses tab 2's prompt until tab 2's menu closes!
     CHECK(shell.select_tab(2, 3.0).is_ok());
-    // A session shown again has its caret at its draft's end: its words are selected anew.
-    shell.draft_for_session(202).selection_anchor = 0;
     CHECK(shell.is_prompt_suppressed());
     {
         const RenderedFrame rf_t2 = shell.render_active_frame(4);
@@ -2629,7 +2627,6 @@ void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selecti
         CHECK(c2_ok == 0 && s2_ok == 1);
     }
     CHECK(shell.select_tab(1, 3.5).is_ok());
-    shell.draft_for_session(101).selection_anchor = 6;
 
     // 4. Secret dialog (`open_secret_prompt`) suppresses prompt caret + selection and restores both on cancel/submit!
     CHECK(shell.open_secret_prompt(1, "emma", "default", "TEST_KEY").is_ok());
@@ -3505,7 +3502,8 @@ void test_composer_pointer_selection() {
     CHECK(shell.select_tab(2, 2.0).is_ok());
     shell.move_prompt_selection(x0, y, 2.1);
     CHECK(draft.caret == 4 && draft.selection_anchor == 4);
-    CHECK(shell.draft_for_session(202).caret == shell.draft_for_session(202).text.size());   // at its end, and not moved
+    // Its own caret is at its draft's end, where coming to a session puts it: the drag left behind moves neither.
+    CHECK(shell.draft_for_session(202).caret == 13 && shell.draft_for_session(202).selection_anchor == 13);
 }
 
 void test_composer_visual_wrapping_preserves_draft_offsets() {

@@ -256,6 +256,14 @@ void run(const char* repo_root) {
         auto flashed = nudges();
         require(p.press(kEnter) == nudge && nudges() == flashed + 1, "a cosmetic nudge flashes the working bar");
         require(p.press(kEnter) == nudge && nudges() == flashed + 2, "and every press again");
+#if defined(__linux__)
+        // An image waits beside the prompt, not in it: Up still recalls.
+        desk.shell().draft_for_session(sid).quoted_images.push_back(window::QuotedImageRef{"red.png", "", "", {1, 2, 3}, {}});
+        p.press(0xff52);
+        require(draft().text == said.front(), "Up recalls with an image waiting");
+        desk.shell().draft_for_session(sid) = window::DraftState{};
+        desk.render_once();
+#endif
         desk.pump();
         require(said.size() == 1 && interrupts == 0, "it sends and stops nothing");
 

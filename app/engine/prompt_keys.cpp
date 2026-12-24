@@ -80,8 +80,9 @@ std::string UnifiedWindowEngine::prompt_key_name(const std::string& chord) {
 
 bool UnifiedWindowEngine::prompt_edit_key(const core::interface::Input& input) {
     const auto sid = shell_.focused_composer_session();
-    // Where the Prax window is drawn, the prompt has the keyboard only while a caret of it does.
-    if (sid == 0 || !starlark_ || input.composing || shell_.transcript_find_open() ||
+    // Where the Prax window is drawn, the prompt has the keyboard only while a caret shows, and the find bar, while it is
+    // open, has a caret of its own.
+    if (sid == 0 || !starlark_ || input.composing || shell_.transcript_find_open() || shell_.transcript_control().find_open ||
         (window_host_ && window_host_->frame_calls() != 0 && !window_host_->output().has_caret)) return false;
     read_prompt_chords();
     const auto found = prompt_edit_chords_.find(key_chord(input));
@@ -126,7 +127,8 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     state += std::string(",\"busy\":") + json_bool(busy) + ",\"queued\":" + std::to_string(queued);
     state += std::string(",\"waits\":") + json_bool(waits);
     state += std::string(",\"uploading\":") + json_bool(uploading) + ",\"not_loaded\":" + jl::json_escape(image_not_loaded(draft));
-    state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft)) + "}";
+    state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft));
+    state += std::string(",\"cards\":") + json_bool(shell_.painter_cards()) + "}";
     const auto said = call_view(kPromptModule, "prompt_actions", "[" + state + "," + window_layer_json(win_sync_.get()) + "]");
     if (!said.ok) {
         // The press does nothing and the person's words stay where they are.
