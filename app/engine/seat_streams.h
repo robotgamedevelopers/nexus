@@ -106,6 +106,7 @@ struct SeatStream {
     std::size_t taken = 0;         // bytes the peer took since the last tick
     std::uint64_t eof_wait_ms = 0;  // loop time since the peer had gone with calls open
     std::size_t open_calls = 0;     // requests whose answers come later
+    std::size_t open_bytes = 0;     // and those requests' own bytes: the engine keeps each till it is answered
     std::size_t reserve_each = 0;   // held for each open call: its answer, if small, always goes through
     bool eof = false;              // the peer's stream ended
     Closed err = Closed::no;       // to be closed: its peer failed, stopped reading, or ended with calls left too long
@@ -115,12 +116,12 @@ struct SeatStream {
     // Unsent bytes behind the answer now being sent.
     [[nodiscard]] std::size_t backlog() const noexcept { return pending_tx() == 0u ? 0u : tx.size() - tx_first_end; }
     [[nodiscard]] std::size_t held() const noexcept {
-        return pending_rx() + pending_tx() + skip_head.size() + open_calls * reserve_each;
+        return pending_rx() + pending_tx() + skip_head.size() + open_bytes + open_calls * reserve_each;
     }
     [[nodiscard]] bool mid_line() const noexcept { return skipping || rx.size() > partial_from; }
     [[nodiscard]] bool lines_ready() const noexcept { return partial_from > rx_off; }
-    // Bytes it holds beyond its unread requests: unsent answers and the room held for its open calls' answers.
-    [[nodiscard]] std::size_t owed() const noexcept { return pending_tx() + open_calls * reserve_each; }
+    // Bytes it holds beyond its unread requests: unsent answers, its open calls and the room held for their answers.
+    [[nodiscard]] std::size_t owed() const noexcept { return pending_tx() + open_bytes + open_calls * reserve_each; }
 };
 
 class SeatStreams {
@@ -150,8 +151,10 @@ public:
     void tick(SeatStreamHost& host, std::size_t i, std::uint64_t gap_ms);
     [[nodiscard]] bool closable(std::size_t i) const;
     // A later answer for connection `id` (dropped when it has closed).
-    // closes_call: this ends one of its open calls (an answer, or "" when the call was dropped unanswered).
-    void answer(SeatStreamHost& host, std::uint64_t id, std::string_view payload, bool closes_call);
+    // closes_call: this ends one of its open calls (an answer, or "" when the call was dropped unanswered), whose
+    // request line, as dispatch was given it, had request_bytes bytes.
+    void answer(SeatStreamHost& host, std::uint64_t id, std::string_view payload, bool closes_call,
+                std::size_t request_bytes);
 
     // Whether connection i would be read now (for the loop's poll), and whether it has requests ready to run.
     [[nodiscard]] bool wants_read(std::size_t i) const;
