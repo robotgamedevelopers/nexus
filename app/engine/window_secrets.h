@@ -47,7 +47,8 @@ public:
         std::function<std::string(const std::string& account)> choose_email;
         // The account a session is on now; the sign-in of another says nothing in its tab. Unset: not asked.
         std::function<std::string(std::uint64_t session)> account_of;
-        // Whether the server says that `account` needs a sign-in, and whether this window's link to it is up.
+        // Whether the server says that `account` needs a sign-in; and whether this window holds the server's state. A link that
+        // drops is not told here yet (link_lost).
         std::function<bool(const std::string& account)> needs;
         std::function<bool()> connected;
         // A sign-in this window was in ended, and the server says the account is signed in.

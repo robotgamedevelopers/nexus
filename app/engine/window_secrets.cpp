@@ -292,18 +292,19 @@ void WindowSecrets::choose(const std::string& account) {
     poll_gate();
     for (const SignInOffer& o : opener_.view()) {
         if (o.account == account || !mine(o) || !owns_active(o.account) || !o.cancelSupported) continue;
-        declined_.insert(o.id);
         if (gate_ && o.id == gate_flow_) {
             SecretValue late;
             if (gate_->stopAndTake(&late)) {
                 (void)send(PrivateActionKind::SignInCallback, gate_flow_, std::move(late));
             } else {
+                declined_.insert(o.id);
                 (void)send(PrivateActionKind::SignInCancel, o.id);
             }
             close_gate();
             opener_.gateClosed();
             continue;
         }
+        declined_.insert(o.id);
         (void)send(PrivateActionKind::SignInCancel, o.id);
     }
     active_account_ = account;

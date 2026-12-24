@@ -6465,8 +6465,17 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
 }
 
 namespace {
-// Shift, Control, Caps Lock, Meta, Alt, Super and Hyper, left and right, as key_sym names them (X11's).
-bool modifier_key(std::uint32_t key_sym) { return key_sym >= 0xFFE1 && key_sym <= 0xFFEE; }
+// Shift, Control, Caps Lock, Meta, Alt, Super and Hyper, left and right, as key_sym names them: X11's names, and on
+// Windows its own key codes.
+bool modifier_key(std::uint32_t key_sym) {
+#if defined(_WIN32)
+    if ((key_sym >= 0x10 && key_sym <= 0x12) || key_sym == 0x14 || key_sym == 0x5B || key_sym == 0x5C ||
+        (key_sym >= 0xA0 && key_sym <= 0xA5)) {
+        return true;
+    }
+#endif
+    return key_sym >= 0xFFE1 && key_sym <= 0xFFEE;
+}
 }  // namespace
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
