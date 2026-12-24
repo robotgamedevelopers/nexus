@@ -461,6 +461,17 @@ def test_the_foot_says_what_the_state_does():
     if "Not sent." not in said or "ada@example.com" not in said:
         fail("the foot: %s" % said)
 
+def test_the_credits_name_their_account():
+    """By its email, else its label, else its name (v1 Hub::creditsAccountText)."""
+    for credits, want in [
+        ({"account": "main", "email": "ada@example.com", "label": "Work"}, "ada@example.com"),
+        ({"account": "main", "email": "", "label": "Work"}, "Work"),
+        ({"account": "main", "email": "", "label": ""}, "main"),
+    ]:
+        state = dict(_STATE, session = dict(_STATE["session"], credits = credits))
+        if [line["text"] for line in foot(state)[0]["lines"]][1:] != [want]:
+            fail("the credits' account: " + want)
+
 def test_a_reset_time_is_local_and_twelve_hour():
     layer = {"ui_text": {"credits_resets_at": "{hour12}:{minute} {ampm}"}, "clock": {"am": "a", "pm": "p"}}
     for hour, want in [(0, "12:05 a"), (12, "12:05 p"), (16, "4:05 p")]:

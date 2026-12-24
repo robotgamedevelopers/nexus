@@ -228,6 +228,7 @@ public:
         drawer_.event(f, e, motion_->selected(), spec_.link_slop);
         return taken;
     }
+    std::uint64_t shapings() const override { return drawer_.shapings() + widths_.shapings() + goal_.shapings(); }
     bool wants_frame(double now_s) const override {
         return drawer_.wants_frame(now_s) || motion_->wants_frame(now_s) || !trail_.ranges.empty() || goal_.wants_frame() || !flashes_.empty();
     }

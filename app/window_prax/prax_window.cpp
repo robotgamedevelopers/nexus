@@ -523,6 +523,12 @@ bool PraxWindow::on_legacy(float x, float y) const {
     return false;
 }
 
+std::uint64_t PraxWindow::shapings() const {
+    std::uint64_t made = impl_->frame->advances();
+    for (const Element* element : impl_->elements->elements()) made += element->shapings();
+    return made;
+}
+
 std::size_t PraxWindow::count(std::string_view kind) const { return impl_->elements->count(kind); }
 
 bool PraxWindow::render(Pixels& out, std::string& error) {

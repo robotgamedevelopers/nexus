@@ -120,12 +120,17 @@ void test_conversation(const char* repo_root) {
     }
 
     host.enqueue_stdout("alpha", R"({"type":"system","subtype":"status","status":"compacting"})");
+    desktop.pump();
+    draw();
+    require(state_now().find("\"compacting\":true") != std::string::npos && near(0x14, 0x79, 0xb0) > 2000,
+            ("a compaction under way is said while it runs: " + state_now()).c_str());
     host.enqueue_stdout("alpha", R"({"type":"system","subtype":"status","status":null,"compact_result":"success"})");
     test::enqueue_completion(host, "alpha", "Done.", "Done.");
     desktop.pump();
     draw();
     const std::size_t blue = near(0x14, 0x79, 0xb0);
     require(blue > 2000, "a compaction is a light blue bubble");
+    require(state_now().find("\"compacting\"") == std::string::npos, "and is over once it ended");
 
     require(sealed() != whole, "an entry that came did");
 
