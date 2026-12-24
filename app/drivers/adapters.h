@@ -1,10 +1,12 @@
 #pragma once
 
 #include "../store/store.h"
+#include "agent_requests.h"
 #include "json.h"
 #include "meter.h"
 #include "protocol.h"
 #include "codex_images.h"
+#include "muse_spawns.h"
 #include "status.h"
 
 #include <cstdint>
@@ -87,6 +89,10 @@ struct AgentParentContext {
 };
 
 // Unified native harness adapter translating outgoing commands and incoming JSON lines for all 5 CLIs + Mock.
+// Why the last vendor line fed could not be read at all (row 2.18). v1's Rpc.read (drivers/rpc/nexus_rpc/driver.py)
+// fails the turn on such a line; DriverSessionManager does the same (handle_oversized_lines).
+enum class VendorLineFault { None, NotJson, NotObject, TooManyValues };
+
 class HarnessAdapter {
 public:
     explicit HarnessAdapter(Harness harness);
@@ -115,6 +121,9 @@ public:
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out,
                             std::uint64_t now_ms = 0);
+    // After feed_vendor_line: None unless that line of a vendor harness (never the mock's nexus protocol) was not
+    // JSON, not a JSON object, or past proto::kMaxVendorLineValues. Any other refusal leaves it None.
+    VendorLineFault last_line_fault() const { return last_line_fault_; }
 
     // Requests the harness sends mid-turn and waits on (swap row 2.4, agent_requests.h): feed_vendor_line answers
     // each as it reads it. The answers wait here, in order, for the session manager to write to the harness's stdin;
@@ -126,6 +135,11 @@ public:
     bool has_agent_replies() const { return !agent_replies_.empty() || !agent_request_log_.empty(); }
     std::vector<std::string> take_agent_replies() { return std::exchange(agent_replies_, {}); }
     std::vector<std::string> take_agent_request_log() { return std::exchange(agent_request_log_, {}); }
+    // The clock, each poll: Muse's approval sweep when it is due (agent_requests::MuseApprovals::tick).
+    void tick_agent_requests(std::uint64_t now_ms);
+    const agent_requests::MuseApprovals& muse_approvals() const { return muse_approvals_; }
+    // For the trace walk only: a ledger of another capacity, or with a fault in it.
+    void set_muse_approvals(agent_requests::MuseApprovals m) { muse_approvals_ = std::move(m); }
 
     // R249 / R250: Turn & foreground-generation lifecycle for Antigravity ACP turns and steers.
     // What begin_turn_context changes, so a turn that fails to open can be rolled back (defined below the class).
@@ -199,8 +213,25 @@ public:
     std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
     std::vector<std::string> active_child_labels() const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
+    // Every child the adapter counts, in order, a stalled one among them (active_child_labels leaves those out).
+    std::vector<std::string> active_child_ids() const;
+
+    // Muse's spawn calls (muse_spawns.h, models/MuseSpawns.tla): a child a failed spawn plainly made is stalled, no
+    // running child; the stuck line this host owes the AI, which the session manager says into a turn it has open.
+    const MuseSpawns& muse_spawns() const { return muse_spawns_; }
+    void set_muse_spawn_faults(MuseSpawns::Faults faults) { muse_spawns_ = MuseSpawns(faults); }
+    // It may go now: owed, Muse has answered the open turn with its id, and this turn was not asked already (v1 tries
+    // once a turn: muse_slots, muse_owed).
+    bool muse_stuck_ready() const {
+        return muse_spawns_.stuck() == MuseSpawns::Stuck::Owed && !muse_stuck_tried_ && !muse_reply_turn_id_.empty();
+    }
+    bool muse_stuck_tried() const { return muse_stuck_tried_; }
+    // The steer just encoded and written carried the line: Muse's answer to it says whether the turn took it
+    // (feed_vendor_line). A refusal is no failure of any turn.
+    void muse_stuck_sent();
 
 private:
+    VendorLineFault last_line_fault_ = VendorLineFault::None;
     struct AgyManageOp {
         std::string action;
         std::vector<std::string> conversation_ids;
@@ -213,6 +244,10 @@ private:
 
     // A request the harness waits on, or an answer to nexus's own approval/decide: answered or taken, and true.
     bool answer_agent_request(const JsonValue& doc, std::uint64_t now_ms);
+    agent_requests::Context agent_request_context(std::uint64_t now_ms);
+    void keep_agent_answer(agent_requests::Answer& ans);
+    bool muse_stuck_answer(const JsonValue& doc);
+    std::size_t live_children() const;
     proto::ChildAgents make_child_agents_msg(bool wake_required = false) const;
     void record_child_start(const std::string& id, std::string_view label,
                             std::string_view model = {}, std::string_view effort = {});
@@ -236,6 +271,9 @@ private:
 
     Harness harness_;
     std::string vendor_sid_;
+    // The requests whose refusal can mean a lost login (login_words.h), by id, until they are answered. Written by
+    // encode_session_open, which is const because the encoders are; read and cleared by feed_vendor_line.
+    mutable std::map<std::uint64_t, std::string> login_requests_;
     bool codex_thread_bound_ = false;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
@@ -280,8 +318,18 @@ private:
     std::string codex_last_closed_id_;
     std::string muse_turn_id_;
     std::string muse_closed_turn_id_;
+    // The turn id the turn/start answer gave (v1 backends.py muse_prompt: tid = result["turnId"]): only that turn's
+    // completed agentMessage is reply text. Empty until the answer, and again from turn/completed.
+    std::string muse_reply_turn_id_;
+    // Completed agentMessages (turn id, text) read before the turn/start answer named the turn.
+    std::vector<std::pair<std::string, std::string>> muse_early_replies_;
+    std::uint64_t muse_clock_ms_ = 0;                 // the open turn's start, for a steer's commandId
+    std::uint64_t muse_last_steer_req_ = 0;           // the last turn/steer encoded
+    std::optional<std::uint64_t> muse_stuck_req_;     // the stuck line's turn/steer, until it is answered
+    bool muse_stuck_tried_ = false;                   // the open turn was asked to take the stuck line
     std::optional<std::uint64_t> muse_retry_status_;
     std::set<std::string> muse_open_items_;
+    MuseSpawns muse_spawns_;
     std::optional<proto::Error> codex_error_notice_;
     std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;
@@ -323,7 +371,7 @@ private:
     // Requests from the harness (swap row 2.4).
     std::set<std::string> served_tools_;
     bool claude_permission_bypass_ = false;
-    std::uint64_t muse_decisions_ = 0;
+    agent_requests::MuseApprovals muse_approvals_;
     std::vector<std::string> agent_replies_;
     std::vector<std::string> agent_request_log_;
 };

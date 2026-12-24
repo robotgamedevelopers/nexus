@@ -317,6 +317,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/jobs_store.cpp
         engine/bus_set_aside_notice.h
         engine/bus_set_aside_notice.cpp
+        engine/muse_stuck_line.h
+        engine/muse_stuck_line.cpp
         engine/reply_image.h
         engine/reply_image.cpp
         engine/reply_image_engine.cpp
@@ -727,6 +729,15 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_starlark_reload_test COMMAND app_engine_starlark_reload_test)
         set_tests_properties(app_engine_starlark_reload_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+        # Muse's stuck line said into the open turn, its words from scripts/tools/driver_lines.star (row 2.13, part 2).
+        add_executable(app_engine_muse_stuck_line_test engine/muse_stuck_line_test.cpp)
+        target_link_libraries(app_engine_muse_stuck_line_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_muse_stuck_line_test PRIVATE
+                                   NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_muse_stuck_line_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_muse_stuck_line COMMAND app_engine_muse_stuck_line_test)
+        set_tests_properties(app_engine_muse_stuck_line PROPERTIES LABELS unit TIMEOUT 60)
         add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
         target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_bus_delivery_test PRIVATE
