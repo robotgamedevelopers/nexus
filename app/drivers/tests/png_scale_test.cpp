@@ -449,7 +449,7 @@ void test_every_form() {
             }
         }
     }
-    CHECK(forms == 7 * 2 * (15 + 9)); // 15 colour-and-depth pairs, 11 - 2 of them with a tRNS too
+    CHECK(forms == 7 * 2 * (15 + 11)); // 15 colour-and-depth pairs, 11 of them with a tRNS too
 }
 
 // ---- Inflate ----
