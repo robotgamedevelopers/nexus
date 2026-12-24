@@ -11,6 +11,7 @@
 #include "app/starlark/json_lite.h"
 #include "app/sync/session_action.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <iterator>
 #include <utility>

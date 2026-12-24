@@ -40,20 +40,21 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
     if (!snap) return drivers::Status::not_found("unknown session: " + sid);
 
     if (row.action == sync::kCmdSessionTakeQueue) {
-        // The person's empty Enter is their prompt to the AI: it ends the AI's stop. The caller ends it for the AI's
-        // other sessions and its mail, as for a prompt.
-        if (const auto ended = drivers_->end_stop_by_person(sid, now_ms); !ended.is_ok()) return ended;
         const auto queued = std::count_if(snap->queue.begin(), snap->queue.end(),
                                           [](const auto& p) { return !p.is_peer && !p.is_wake; });
         const auto plan = ask_game(starlark_.get(), "scripts/policy/take_queue.star", "take_queue",
                                    std::string("[{\"turn_open\":") + (snap->open_turn != 0 ? "true" : "false") +
                                        ",\"queued\":" + std::to_string(queued) + "}]");
-        if (!plan) return drivers::Status::refused("the take_queue policy failed");
-        const auto* fields = plan->as_object();
+        // The person's empty Enter is their prompt to the AI: it ends the AI's stop, whatever the script said. The
+        // caller ends it for the AI's other sessions and its mail, as for a prompt.
+        if (const auto ended = drivers_->end_stop_by_person(sid, now_ms); !ended.is_ok()) return ended;
+        const auto* fields = plan ? plan->as_object() : nullptr;
         if (!fields) return drivers::Status::ok();      // idle, or working with nothing queued: nothing to take
         const auto join = fields->find("join");
-        if (join == fields->end() || !join->second.as_string())
-            return drivers::Status::refused("the take_queue policy gave no join text");
+        if (join == fields->end() || !join->second.as_string()) {
+            std::fprintf(stderr, "nexus engine: take_queue gave no join text; nothing is taken\n");
+            return drivers::Status::ok();
+        }
         return drivers_->take_queue(sid, *join->second.as_string(), now_ms);
     }
 
@@ -70,6 +71,9 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
 
 store::Status UnifiedServerEngine::record_action_result(const sync::PromptOutboxRecord& row,
                                                         const sync::PromptDispatchOutcome& result) {
+    // A stop or a take that failed is shown on the session, as a typed /stop's failure is.
+    if (row.action == sync::kCmdSessionStop || row.action == sync::kCmdSessionTakeQueue)
+        return record_prompt_result(row, &result);
     if (!result.ok) {
         std::fprintf(stderr, "nexus engine: %s of session %s was not done\n", row.action.c_str(),
                      row.session_id.c_str());
@@ -91,22 +95,24 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(
         command, sync::encode_session_action_payload({std::to_string(session_id), text}), &seq);
-    if (sent.is_ok()) session_action_commands_.insert(seq);
+    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command});
     return sent;
 }
 
 void UnifiedWindowEngine::apply_session_action_results() {
     if (!win_sync_) return;
     for (auto it = session_action_commands_.begin(); it != session_action_commands_.end();) {
-        const auto result = win_sync_->take_command_result(*it);
+        const auto result = win_sync_->take_command_result(it->first);
         if (!result) {
             ++it;
             continue;
         }
         if (!result->accepted) {
-            std::fprintf(stderr, "nexus window: the server declined an act on a session: %.*s\n",
-                         static_cast<int>(result->payload.size()),
-                         reinterpret_cast<const char*>(result->payload.data()));
+            const std::string why(result->payload.begin(), result->payload.end());
+            std::fprintf(stderr, "nexus window: the server declined %s: %s\n", it->second.command.c_str(), why.c_str());
+            // A stop that was not done is always said (handle_session_switch_key says one that could not be sent).
+            if (it->second.command == sync::kCmdSessionStop)
+                shell_.append_session_command_notice(it->second.session_id, "Could not stop: " + why);
         }
         it = session_action_commands_.erase(it);
     }

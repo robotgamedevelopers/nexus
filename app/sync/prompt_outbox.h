@@ -204,8 +204,8 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
 // Startup recovery: scans kKindPromptOutbox. Any row in Dispatching state is erased and reported
 // as visibly uncertain (never auto-replayed); Queued rows are left for drain_prompt_outbox().
 // An act on a session (PromptOutboxRecord::action) in Dispatching state goes back to Queued, in its place, and is done
-// again: every one of them sets a state, so a second time changes nothing more, and a stop is never lost (v1 counts an
-// action in the step that does it, so one cut short by a crash is applied again).
+// again, before anything sent after it: a stop is never lost, and a setting or a stop set twice is as set once (v1
+// counts an action in the step that does it, so one cut short by a crash is applied again).
 // Returns count of recovered uncertain rows.
 [[nodiscard]] store::Status recover_prompt_outbox(store::Store& store,
                                                   const PromptUncertainFn& on_uncertain,

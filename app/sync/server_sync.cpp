@@ -1,6 +1,7 @@
 #include "transcript_log.h"
 #include "wire.h"
 
+#include <atomic>
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
@@ -121,16 +122,28 @@ bool ServerSync::upload_awaited(std::uint64_t upload_id) const {
     return uploads_awaited_.count(upload_id) != 0;
 }
 
-Status ServerSync::place_upload(std::uint64_t upload_id, const std::string& path) {
+std::uint64_t ServerSync::take_awaited_upload_unlocked(std::uint64_t ticket) {
+    for (auto it = uploads_awaited_.begin(); it != uploads_awaited_.end(); ++it) {
+        if (it->second != ticket) continue;
+        const std::uint64_t id = it->first;
+        uploads_awaited_.erase(it);
+        return id;
+    }
+    return 0;
+}
+
+Status ServerSync::place_upload(std::uint64_t ticket, const std::string& path) {
     std::lock_guard<std::mutex> g(mu_);
-    if (uploads_awaited_.erase(upload_id) == 0) return Status::ok();
+    const std::uint64_t upload_id = take_awaited_upload_unlocked(ticket);
+    if (upload_id == 0) return Status::ok();
     if (path.empty()) return send_upload_answer_unlocked(upload_id, wire::kUploadRefused, 0, "unwritable");
     return send_upload_answer_unlocked(upload_id, wire::kUploadPlaced, 0, path);
 }
 
-Status ServerSync::refuse_upload(std::uint64_t upload_id, const std::string& reason) {
+Status ServerSync::refuse_upload(std::uint64_t ticket, const std::string& reason) {
     std::lock_guard<std::mutex> g(mu_);
-    if (uploads_awaited_.erase(upload_id) == 0) return Status::ok();
+    const std::uint64_t upload_id = take_awaited_upload_unlocked(ticket);
+    if (upload_id == 0) return Status::ok();
     return send_upload_answer_unlocked(upload_id, wire::kUploadRefused, 0,
                                        reason.empty() ? std::string("unsupported") : reason);
 }
@@ -186,6 +199,10 @@ Status ServerSync::handle_upload_chunk(store::ByteSpan body) {
     }
     Upload whole;
     whole.id = id;
+    // One count for the process: a job may outlive its link, and this ServerSync too.
+    static std::atomic<std::uint64_t> last_ticket{0};
+    const std::uint64_t ticket = ++last_ticket;
+    whole.ticket = ticket;
     whole.session = std::move(up.session);
     whole.name = std::move(up.name);
     whole.bytes = std::move(up.bytes);
@@ -193,7 +210,7 @@ Status ServerSync::handle_upload_chunk(store::ByteSpan body) {
     UploadDecision decision;
     if (upload_receiver_) decision = upload_receiver_(std::move(whole));
     if (decision.later) {
-        uploads_awaited_.insert(id);
+        uploads_awaited_.emplace(id, ticket);
         return Status::ok();
     }
     return send_upload_answer_unlocked(id, wire::kUploadRefused, 0,
@@ -479,8 +496,10 @@ void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 
 bool ServerSync::visible_kind(std::string_view kind) const {
     if (!opts_.text_session.empty() && kind != kKindSessionTranscript) return false;
-    // A transcript's entry records and growth pieces go wherever its head goes (transcript_log.h).
-    if (kind == kKindSessionTranscriptEntry || kind == kKindSessionTranscriptGrowth) kind = kKindSessionTranscript;
+    // A transcript's entry records and growth pieces go wherever its head goes (transcript_log.h), and so does how far a
+    // session's prompts are applied: it says what the transcript holds.
+    if (kind == kKindSessionTranscriptEntry || kind == kKindSessionTranscriptGrowth || kind == kKindSessionPromptsApplied)
+        kind = kKindSessionTranscript;
     return !is_internal_sync_kind(kind) && (!opts_.expose_kind || opts_.expose_kind(kind));
 }
 

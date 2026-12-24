@@ -209,7 +209,8 @@ void test_live_keys(const char* repo_root) {
     press(desktop, '9', kCommand);
     require(selected() == first, "and the last good layer's keys stand");
 
-    // Typing.
+    // Typing, on an AI's tab.
+    desktop.select(desktop.tab("alpha"));
     const auto asked = desktop.window().window_host()->event_calls();
     ci::Input typed;
     typed.kind = ci::InputKind::text;
@@ -217,6 +218,7 @@ void test_live_keys(const char* repo_root) {
     desktop.window().route_input(typed);
     for (const char c : std::string("word")) press(desktop, static_cast<std::uint32_t>(c));
     require(desktop.window().window_host()->event_calls() == asked, "typing asks the game nothing");
+    require(desktop.shell().draft_for_session(desktop.tab("alpha").session_id).text == "word", "and the prompt has the text");
 
     // Hide mode unbound: the hand-drawn window's fixed key does nothing either.
     put_layer(server, desktop, R"({"version":1,"settings":{"hide_mode_keys":[]}})");

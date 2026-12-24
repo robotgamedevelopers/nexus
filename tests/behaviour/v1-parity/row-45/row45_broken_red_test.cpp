@@ -6,6 +6,7 @@
 // Usage: v1_parity_row45 <fixture dir>. Exit 0 when every case matches v1; 1 with each mismatch named otherwise.
 #include "session_cursor.h"
 #include "sync.h"
+#include "../common/v1_check.h"
 
 #include <cctype>
 #include <cstdio>
@@ -26,20 +27,11 @@ using sync_ns::LinkPhase;
 
 namespace {
 
-int g_cases = 0;
-std::vector<std::string> g_failures;
-
-void expect(bool ok, const std::string& what) {
-    ++g_cases;
-    if (!ok) g_failures.push_back(what);
-}
+void expect(bool ok, const std::string& what) { CHECK_V1(ok, what); }
 
 std::vector<std::vector<std::string>> read_tsv(const std::string& path, std::size_t columns) {
     std::ifstream in(path);
-    if (!in) {
-        std::fprintf(stderr, "cannot read %s\n", path.c_str());
-        std::exit(2);
-    }
+    SETUP(static_cast<bool>(in), "cannot read " + path);
     std::vector<std::vector<std::string>> rows;
     std::string line;
     while (std::getline(in, line)) {
@@ -48,10 +40,8 @@ std::vector<std::vector<std::string>> read_tsv(const std::string& path, std::siz
         std::stringstream ss(line);
         std::string col;
         while (std::getline(ss, col, '\t')) cols.push_back(col);
-        if (cols.size() != columns) {
-            std::fprintf(stderr, "%s: %zu columns, want %zu: %s\n", path.c_str(), cols.size(), columns, line.c_str());
-            std::exit(2);
-        }
+        SETUP(cols.size() == columns, path + ": " + std::to_string(cols.size()) + " columns, want " +
+                                          std::to_string(columns) + ": " + line);
         rows.push_back(std::move(cols));
     }
     return rows;
@@ -77,10 +67,7 @@ sync_ns::SessionActivityInputs inputs_of(const std::string& flags, std::uint64_t
         else if (f == "turn_errored") in.turn_errored = true;
         else if (f == "model_limit_pending") in.model_limit_pending = true;
         else if (f == "credits_out") in.credits_out = true;
-        else {
-            std::fprintf(stderr, "unknown flag %s\n", f.c_str());
-            std::exit(2);
-        }
+        else SETUP(false, "unknown flag " + f);
     }
     return in;
 }
@@ -106,6 +93,7 @@ void states(const std::string& dir) {
     const sync_ns::PendingWaitLedger ledger;
     for (const auto& r : read_tsv(dir + "/states.tsv", 7)) {
         const std::string& name = r[0];
+        v1p::Case c("states/" + name);
         const auto in = inputs_of(r[2], 1, "ivy");
         const Activity act = sync_ns::compute_activity(in, ledger);
         const CursorState cur = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, in, ledger);
@@ -142,20 +130,18 @@ void walks(const std::string& dir) {
         by_walk[r[0]].push_back(std::move(r));
     }
     for (const auto& walk : order) {
+        v1p::Case c("walk/" + walk);
         store_ns::MemFs fs;
         std::unique_ptr<store_ns::Store> store;
-        if (!store_ns::Store::open(fs, "row45-" + walk, store_ns::OpenOptions{}, store).is_ok()) {
-            expect(false, "walk " + walk + ": store did not open");
-            continue;
-        }
+        SETUP(store_ns::Store::open(fs, "row45-" + walk, store_ns::OpenOptions{}, store).is_ok(),
+              "walk " + walk + ": store did not open");
         sync_ns::MemoryChannelPair channels;
         sync_ns::ServerSync srv(*store, channels.server_side());
         sync_ns::WindowSync win(channels.window_side());
         sync_ns::SessionCursorEngine engine(*store);
         const bool ready = srv.start().is_ok() && engine.open(false).is_ok() &&
                            engine.register_session("ivy", 7, true).is_ok();
-        expect(ready, "walk " + walk + ": engine did not start");
-        if (!ready) continue;
+        SETUP(ready, "walk " + walk + ": engine did not start");
         for (const auto& r : by_walk[walk]) {
             const std::string at = "walk " + walk + " step " + r[1] + " {" + r[2] + "}";
             const bool set = engine.set_session_state(inputs_of(r[2], 7, "ivy")).is_ok();
@@ -179,22 +165,16 @@ void walks(const std::string& dir) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row45");
 #ifdef NEXUS_ROW45_FIXTURE_DIR
     std::string dir = NEXUS_ROW45_FIXTURE_DIR;
 #else
     std::string dir;
 #endif
     if (argc > 1) dir = argv[1];
-    if (dir.empty()) {
-        std::fprintf(stderr, "usage: %s <tests/fixtures/v1-parity/row-45>\n", argv[0]);
-        return 2;
-    }
+    SETUP(!dir.empty(), std::string("usage: ") + argv[0] + " <tests/fixtures/v1-parity/row-45>");
     states(dir);
     walks(dir);
-    for (const auto& f : g_failures) std::fprintf(stderr, "MISMATCH %s\n", f.c_str());
-    std::printf("v1 parity row 45: %d checks, %zu mismatched\n", g_cases, g_failures.size());
-    parity_line("v1_parity_row45", static_cast<long long>(g_cases) - static_cast<long long>(g_failures.size()), static_cast<long long>(g_failures.size()));
-    return g_failures.empty() ? 0 : 1;
+    return v1p::finish();
 }

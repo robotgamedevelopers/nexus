@@ -85,6 +85,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Both halves of a POSIX spawn's process-group handshake (process_group.h), with stand-ins for setpgid.
+    add_executable(app_drivers_process_group_test process_group_test.cpp)
+    target_link_libraries(app_drivers_process_group_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_process_group_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_process_group COMMAND app_drivers_process_group_test)
+    set_tests_properties(app_drivers_process_group PROPERTIES LABELS unit TIMEOUT 60)
+
     # Requests from the agent are answered (swap row 2.4): permission and approval by v1.0.80's policy, anything else
     # refused at once, for each of the five harnesses, through the adapter and through the session manager.
     add_executable(app_drivers_agent_requests_test agent_requests_test.cpp)
@@ -115,6 +122,11 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_take_queue_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_take_queue COMMAND app_drivers_take_queue_test)
     set_tests_properties(app_drivers_take_queue PROPERTIES LABELS unit TIMEOUT 60)
+    # Expected to fail: a running Claude is not told a changed model (session_settings.cpp).
+    add_test(NAME app_drivers_settings_running_claude COMMAND app_drivers_take_queue_test --running-claude)
+    set_tests_properties(app_drivers_settings_running_claude PROPERTIES LABELS unit TIMEOUT 60
+                         PASS_REGULAR_EXPRESSION "SESSION-SETTINGS running-claude V1-NOT-MET"
+                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)

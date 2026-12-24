@@ -264,11 +264,14 @@ private:
     std::uint64_t floor_ = 0;
 };
 
+// The most a session holds unsent; one write past it is refused (session.cpp write_channel).
+inline constexpr std::size_t kDefaultTxQueueLimit = 262144;
+
 struct SessionOptions {
     Role role = Role::client;
     Endpoint peer;
     std::size_t max_fragment_payload = kDefaultMaxFragmentPayload, max_diff_bytes = 4096;
-    std::size_t tx_queue_limit = 262144, rx_window_bytes = 65536;
+    std::size_t tx_queue_limit = kDefaultTxQueueLimit, rx_window_bytes = 65536;
     std::int64_t initial_rto_ms = 200, max_rto_ms = 3000, pacing_ms = 5, heartbeat_ms = 2500, outage_threshold_ms = 8000;
     EpochStore* epochs = nullptr;  // required: a session without one refuses to run
     unsigned counter_bits = kCounterBits;  // 1..kCounterBits; the walks run small widths, as the model does
