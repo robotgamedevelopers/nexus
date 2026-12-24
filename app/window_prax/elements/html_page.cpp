@@ -16,7 +16,7 @@ struct Spec {
     std::string url, id;
     PageLook look;
     bool shown = false, held = false, background = true;
-    double home = 0, reload = 0, retry_seconds = 10;
+    double home = 0, reload = 0, retry_seconds = 10, zoom = 1;
     window::ScrollTuning scroll;
     Element* failed = nullptr;
     PlaceSpec place;
@@ -27,13 +27,13 @@ public:
     bool read(Reader& r, const JsonValue& node, const std::string& where) override {
         next_ = {};
         std::optional<bool> shown, held, background, prelude;
-        std::optional<double> home, reload, retry;
+        std::optional<double> home, reload, retry, zoom;
         PageLook& look = next_.look;
         if (!r.text(node, "url", next_.url, where) || !r.text(node, "id", next_.id, where) ||
             !r.flag(node, "shown", shown, where) || !r.flag(node, "held", held, where) ||
             !r.flag(node, "background_updates", background, where) || !r.flag(node, "prelude", prelude, where) ||
             !r.number(node, "home", 0, 1e15, home, where) || !r.number(node, "reload", 0, 1e15, reload, where) ||
-            !r.number(node, "retry_seconds", 0, 1e9, retry, where) || !r.text(node, "style", look.style, where) ||
+            !r.number(node, "zoom", 0.1, 8, zoom, where) || !r.number(node, "retry_seconds", 0, 1e9, retry, where) || !r.text(node, "style", look.style, where) ||
             !r.text(node, "script", look.script, where) || !r.text(node, "origin", look.origin, where) ||
             !r.text(node, "fit_selector", look.fit_selector, where) || !r.text(node, "fit_open", look.fit_open, where) ||
             !r.text(node, "fit_style", look.fit_style, where) || !r.text(node, "wait_child", look.wait_child, where) ||
@@ -49,6 +49,7 @@ public:
         next_.home = home.value_or(0);
         next_.reload = reload.value_or(0);
         next_.retry_seconds = retry.value_or(10);
+        next_.zoom = zoom.value_or(1);
         if (const auto* failed = Reader::field(node, "failed")) {
             next_.failed = r.child(*failed, where + ".failed");
             if (next_.failed == nullptr) return false;
@@ -258,6 +259,7 @@ private:
         page_->setBackgroundUpdates(spec_.background);
         page_->setRetrySeconds(spec_.retry_seconds);
         page_->setScrollStyle(spec_.scroll);
+        page_->setTextScale(static_cast<float>(spec_.zoom));
         page_->hold(spec_.held);
     }
 

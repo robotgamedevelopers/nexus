@@ -5,6 +5,9 @@
 
 #include "app/engine/window_transcript_actions.h"
 
+#include "app/engine/tab_layout.h"
+#include "app/engine/text_scale.h"
+#include "app/engine/url_opener.h"
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -37,13 +40,16 @@ std::optional<std::int64_t> number_field(const jl::JsonValue& action, const char
 }
 
 // A tab's or a session's id, as the state writes it: a decimal number in a string. 0 for anything else.
+std::uint64_t id_of(const std::string& text) {
+    std::uint64_t value = 0;
+    const auto* end = text.data() + text.size();
+    const auto read = std::from_chars(text.data(), end, value);
+    return read.ec == std::errc{} && read.ptr == end ? value : 0;
+}
+
 std::uint64_t id_field(const jl::JsonValue& action, const char* name) {
     const auto* text = text_field(action, name);
-    if (text == nullptr) return 0;
-    std::uint64_t value = 0;
-    const auto* end = text->data() + text->size();
-    const auto read = std::from_chars(text->data(), end, value);
-    return read.ec == std::errc{} && read.ptr == end ? value : 0;
+    return text != nullptr ? id_of(*text) : 0;
 }
 
 // {"do": "select_tab", "id"}
@@ -115,6 +121,27 @@ bool move_tab(const WindowActionContext& c, const jl::JsonValue& action, std::st
     const auto select = object.find("select");
     const auto* wanted = select != object.end() ? std::get_if<bool>(&select->second.data) : nullptr;
     if (wanted != nullptr && *wanted) (void)c.shell.select_tab(id, c.now_s);
+    return true;
+}
+
+// {"do": "arrange_tabs", "tabs": [[id, group], ...]}: every tab, in the person's order, each with the group of
+// tab_groups it was moved to, "" for its own.
+// Which group takes a tab is the game's to say (scripts/views/window_layout.star).
+bool arrange(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto& object = *action.as_object();
+    const auto list = object.find("tabs");
+    const auto* tabs = list != object.end() ? list->second.as_array() : nullptr;
+    std::vector<std::pair<std::uint64_t, std::string>> rows;
+    for (std::size_t i = 0; tabs != nullptr && i < tabs->size(); ++i) {
+        const auto* row = (*tabs)[i].as_array();
+        const auto* id = row != nullptr && row->size() == 2 ? (*row)[0].as_string() : nullptr;
+        const auto* group = id != nullptr ? (*row)[1].as_string() : nullptr;
+        rows.emplace_back(group != nullptr ? id_of(*id) : 0, group != nullptr ? *group : std::string());
+    }
+    if (!arrange_tabs(c.shell.tab_strip(), c.shell.tab_places(), rows)) {
+        why = "it needs every tab once, each with a group or none";
+        return false;
+    }
     return true;
 }
 
@@ -273,22 +300,15 @@ bool reload_dashboard(const WindowActionContext& c, const jl::JsonValue&, std::s
     return true;
 }
 
-// Whether `url` is a web address, the only kind the system is ever given (v1.0.80: src/url_opener.h webLink): any other
-// scheme, and any byte an opener's command line could take for its own, is refused.
-bool web_link(std::string_view url) {
-    const auto starts = [&](std::string_view scheme) {
-        if (url.size() <= scheme.size()) return false;
-        for (std::size_t i = 0; i < scheme.size(); ++i) {
-            const char c = url[i] >= 'A' && url[i] <= 'Z' ? static_cast<char>(url[i] - 'A' + 'a') : url[i];
-            if (c != scheme[i]) return false;
-        }
-        return true;
-    };
-    if (!starts("https://") && !starts("http://")) return false;
-    return std::none_of(url.begin(), url.end(), [](char ch) {
-        const auto c = static_cast<unsigned char>(ch);
-        return c <= 0x20 || c == 0x7f || c == '"' || c == '\\' || c == '<' || c == '>';
-    });
+// {"do": "zoom", "steps"}: the text scale, in whole steps from 1; the game says how far they go.
+bool zoom(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto steps = number_field(action, "steps");
+    if (!steps || *steps > kMaxTextSteps || *steps < -kMaxTextSteps) {
+        why = "it needs a whole number of steps";
+        return false;
+    }
+    c.shell.text_steps() = static_cast<int>(*steps);
+    return true;
 }
 
 // {"do": "open_link", "url"}: in the system's browser. Never while the window is locked (v1.0.80: src/window_lock.h
@@ -325,6 +345,7 @@ struct Action {
 constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
+    {"arrange_tabs", arrange},
     {"scroll_transcript", scroll_transcript},
     {"find", find_in_transcript},
     {"copy_selection", copy_selection},
@@ -337,6 +358,7 @@ constexpr Action kActions[] = {
     {"archive_lit", archive_lit},
     {"reload_dashboard", reload_dashboard},
     {"open_link", open_link},
+    {"zoom", zoom},
     {"hide_mode", hide_mode},
     {"hide_window", hide_window},
     {"none", none, true},

@@ -41,10 +41,12 @@ load(
     "WINDOW_KEYS",
     "client_config",
     "normal_chord",
+    "text_steps",
     "send_chords",
     "ui_keys",
 )
 load("scripts/views/window_help.star", "chord_label", "help_config", "help_sheet")
+load("scripts/views/window_layout.star", "accepts", "move", "placed")
 load(
     "scripts/views/window_words.star",
     "ARCHIVE_SESSION",
@@ -708,7 +710,7 @@ def key_action(state, key, config):
 
 # The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
-_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard"]
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard", "zoom"]
 
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
@@ -724,7 +726,7 @@ def _rules_state(state):
     tabs = strip.get("tabs", [])
     ids = [t["id"] for t in tabs]
     at = ids.index(strip["selected"]) if strip.get("selected") in ids else 0
-    kind = tabs[at]["kind"] if tabs else "empty"
+    kind = tabs[at].get("kind", "ai") if tabs else "empty"
     return {
         "tab": kind,
         "active_tab": at,
@@ -741,6 +743,15 @@ def _rules_state(state):
 
 def _dismiss_chord(config, platform):
     return normal_chord(ui_keys(config, platform).get("dismiss", ""), platform)
+
+def arrow_step(state, key, layer = {}):
+    """The place of the tab that the window's own key on this arrow ("ArrowLeft" or "ArrowRight") goes to, None for none: the
+    first binding on it that selects a tab, whatever its modifiers (v1.0.80: src/view.cpp strip)."""
+    rules = _rules_state(state)
+    for binding in _tab_bindings(rules, client_config(layer)):
+        if binding[1] == "select_tab" and normal_chord(binding[0], rules["platform"]).split("+")[-1] == key:
+            return binding[2]
+    return None
 
 def event(state, event, layer = {}):
     """The actions of a key press (window.star event), [] for one that is not this module's."""
@@ -767,6 +778,9 @@ def event(state, event, layer = {}):
     action = actions[0]
     if action["do"] not in _CARRIED_OUT:
         return []   # a card or a picker has the chord
+    if action["do"] == "zoom":
+        steps = text_steps(state, config, action["by"])
+        return [{"do": "zoom", "steps": steps}] if steps != text_steps(state, config) else [{"do": "none"}]
     if action["do"] == "select_tab":
         # A number with no tab does nothing, nor does the number of the tab already in front.
         # But for a dashboard's: chosen again, it goes back to its own address (v1.0.80: src/view.cpp select).
@@ -775,13 +789,19 @@ def event(state, event, layer = {}):
             return [{"do": "none"}]
         return [{"do": "select_tab", "id": tabs[action["index"]]["id"]}]
     if action["do"] == "move_tab":
-        # One place along its group; at the group's end it stays.
-        front = tabs[rules["active_tab"]] if tabs else None
-        group = [t["id"] for t in tabs if t.get("group", t["kind"]) == front.get("group", front["kind"])] if front != None else []
-        to = group.index(front["id"]) + action["by"] if group else -1
-        if to < 0 or to >= len(group):
+        # One place along; at its group's end it stays, unless the next group accepts it (v1.0.80: src/model.cpp move_tab).
+        groups = tab_groups(config, [])
+        layout = state["tabs"].get("layout", [])
+        shown = placed(tabs, layout, groups)
+        ids = [t["id"] for t in shown]
+        at = ids.index(state["tabs"]["selected"]) if state["tabs"].get("selected") in ids else -1
+        to = at + action["by"]
+        if at < 0 or to < 0 or to >= len(ids) or not accepts(groups, shown[at]["group"], shown[to]["group"]):
             return [{"do": "none"}]
-        return [{"do": "move_tab", "id": front["id"], "to": to, "strip": group}]
+        group = shown[to]["group"]
+        rest = [t["id"] for t in shown if t["group"] == group and t["id"] != ids[at]]
+        place = rest.index(ids[to]) + (1 if action["by"] > 0 else 0)
+        return move(shown, layout, ids[at], group, place)
     return actions
 
 # ---- The session menu's keys, as its element takes them -----------------------------------------------------------------
@@ -907,7 +927,7 @@ _TEST_LAYER = {
     "window_keys": {
         "Command+2": "tab_2", "Command+3": "tab_3", "Command+W": "close_tab", "Command+N": "new_session",
         "Command+T": "open_terminal", "Command+ArrowUp": "previous_session", "Command+ArrowDown": "next_session",
-        "Command+Escape": "stop",
+        "Command+Escape": "stop", "Command+=": "zoom_in", "Command+-": "zoom_out",
     },
     "tab_navigation": {"Command+ArrowLeft": -1},
     "tab_navigation_wrap": True,
@@ -956,7 +976,7 @@ def test_event():
     tabs = [{"id": "7", "kind": "dashboard"}, {"id": "8", "kind": "ai"}, {"id": "9", "kind": "ai"}]
     state = {"window": {"platform": "linux"}, "tabs": {"tabs": tabs, "selected": "8"}, "session": {"id": "31"},
              "prompt": {"empty": False}, "menu": {"open": ""}, "modal": {"open": ""}, "find": {"open": False}}
-    layer = dict(_TEST_LAYER, tab_reorder = {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}, hide_mode_keys = ["Command+H"])
+    layer = dict(_TEST_LAYER, tab_reorder = {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}, hide_mode_keys = ["Command+H"], ui_style = {"zoom_step": 0.5, "zoom_min": 1, "zoom_max": 2, "default_zoom_desktop": 1})
     for chord, repeat, want in [
         ("Command+3", False, [{"do": "select_tab", "id": "9"}]),
         ("Command+3", True, [{"do": "none"}]),
@@ -966,6 +986,8 @@ def test_event():
         ("Command+Shift+PageDown", False, [{"do": "move_tab", "id": "8", "to": 1, "strip": ["8", "9"]}]),
         ("Command+Shift+PageUp", False, [{"do": "none"}]),
         ("Command+H", False, [{"do": "hide_mode"}]),
+        ("Command+=", False, [{"do": "zoom", "steps": 1}]),
+        ("Command+-", False, [{"do": "none"}]),
         ("Command+N", False, []),
         ("Command+ArrowDown", False, []),
         ("Escape", False, [{"do": "hide_window"}]),

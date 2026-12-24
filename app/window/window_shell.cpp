@@ -16,7 +16,7 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
-inline constexpr std::uint16_t kHandoverVersion = 7u;
+inline constexpr std::uint16_t kHandoverVersion = 8u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -81,13 +81,16 @@ bool read_term_rows(store::Reader& r,
 
 store::Bytes encode_window_handover(const WindowHandoverState& st) {
     store::Writer w;
-    const bool has_text_quotes = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
+    // Version 8 has the text scale and the tabs' places, 7 the held text, 6 the quoted: each with all before it, and only
+    // where there is some.
+    const bool has_chosen = st.text_steps.has_value() || !st.tab_places.empty();
+    const bool has_text_quotes = has_chosen || std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.quoted_text_blocks.empty(); });
-    const bool has_held = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
+    const bool has_held = has_chosen || std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.held_text.empty() || !draft.second.returned.empty(); });
     w.u32(kHandoverMagic);
     // The oldest version that holds it all, so that an older window takes it over.
-    w.u16(has_held ? kHandoverVersion : has_text_quotes ? 6u : 5u);
+    w.u16(has_chosen ? kHandoverVersion : has_held ? 7u : has_text_quotes ? 6u : 5u);
     w.u8(st.lock_enabled ? 1 : 0);
     w.u8(st.locked ? 1 : 0);
     w.u64(st.active_tab_id);
@@ -210,6 +213,16 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.u8(kv.second.out ? 1u : 0u);
         w.u64(kv.second.reset_at);
         w.str(kv.second.account);
+    }
+
+    if (has_chosen) {
+        w.u8(st.text_steps ? 1u : 0u);
+        w.u32(static_cast<std::uint32_t>(st.text_steps.value_or(0)));
+        w.u32(static_cast<std::uint32_t>(st.tab_places.size()));
+        for (const TabPlace& place : st.tab_places) {
+            w.str(place.key);
+            w.str(place.group);
+        }
     }
 
     const std::uint32_t crc = store::crc32c(store::ByteSpan(w.out()));
@@ -431,6 +444,17 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
                 cr.account = r.str();
                 if (!r.ok()) return Status::refused("window handover corrupt credits status");
                 st.session_credits[sid] = std::move(cr);
+            }
+        }
+        if (version >= 8u) {
+            const bool chosen = r.u8() != 0;
+            const auto steps = static_cast<std::int32_t>(r.u32());
+            if (chosen) st.text_steps = steps;
+            const std::uint32_t places = r.u32();
+            if (!r.ok() || places > 1024) return Status::refused("window handover invalid place count");
+            for (std::uint32_t i = 0; i < places && r.ok(); ++i) {
+                std::string key = r.str();
+                st.tab_places.push_back({std::move(key), r.str()});
             }
         }
     }
@@ -2012,6 +2036,22 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (tab != nullptr && tab->group == TabGroup::Ai) {
             return request_session_archive(*tab);
         }
+        if (tab != nullptr && tab->group == TabGroup::Terminal) {
+            // The key goes to the terminal beside it, the left one first; only with none does the last tab shown decide
+            // (v1.0.80: src/view.cpp WindowCommand::CloseTab).
+            const auto& all = tabs_.tabs();
+            const auto at = static_cast<std::size_t>(tab - all.data());
+            const std::uint64_t closing = tab->tab_id;
+            std::uint64_t beside = 0;
+            if (at > 0 && all[at - 1].group == TabGroup::Terminal) {
+                beside = all[at - 1].tab_id;
+            } else if (at + 1 < all.size() && all[at + 1].group == TabGroup::Terminal) {
+                beside = all[at + 1].tab_id;
+            }
+            if (tab->closable && beside != 0) (void)tabs_.select_tab(beside);
+            (void)close_tab(closing, now_sec);
+            return act;
+        }
         (void)close_tab(tabs_.active_tab_id(), now_sec);
     } else if (act.kind == UiActionKind::ShortcutToggleHideMode) {
         toggle_hide_mode();
@@ -2040,6 +2080,8 @@ store::Bytes WindowShell::save_handover() const {
         st.session_transcripts[kv.first] = kv.second.export_handover();
     }
     st.session_credits = session_credits_;
+    st.text_steps = text_steps_;
+    st.tab_places = tab_places_;
     return encode_window_handover(st);
 }
 
@@ -2086,6 +2128,9 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
         transcripts_.emplace(kv.first, std::move(tx));
     }
     session_credits_ = std::move(st.session_credits);
+    // What the window before had, over what this one read from the disk as it opened.
+    if (st.text_steps) text_steps_ = st.text_steps;
+    if (!st.tab_places.empty()) tab_places_ = std::move(st.tab_places);
     if (st.lock_enabled && st.locked) {
         lock_.relock(LockReason::Launch);
     }

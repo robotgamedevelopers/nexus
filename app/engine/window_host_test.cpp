@@ -627,6 +627,26 @@ void actions() {
     check(r.done == 1 && order() == "1342", "a tab moves to the end of its strip: " + order());
     r = engine::run_window_actions(context, R"([{"do":"move_tab","id":"2","to":0,"strip":["1","3","4","2"]}])");
     check(r.done == 0 && r.refused.size() == 1 && order() == "1342", "never out of its group: " + order());
+    // Every tab placed, each in a group: kept as given, and the strip's own order within each kind with it.
+    const auto layout = [&] {
+        std::string out;
+        for (const auto& place : shell.tab_places()) out += place.key + "=" + place.group + " ";
+        return out;
+    };
+    for (const char* bad : {R"([{"do":"arrange_tabs"}])", R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["3","a"]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["4",7]]}])",
+                            R"([{"do":"arrange_tabs","tabs":[["1","a"],["2","a"],["3","a"],["9","a"]]}])"}) {
+        r = engine::run_window_actions(context, bad);
+        check(r.refused.size() == 1 && layout().empty() && order() == "1342", std::string("refused: ") + bad);
+    }
+    r = engine::run_window_actions(context, R"([{"do":"arrange_tabs","tabs":[["2","chat"],["1",""],["4",""],["3","ais"]]}])");
+    check(r.done == 1 && layout() == "ai:t2=chat dashboard:t1= ai:t4= ai:t3=ais " && order() == "1243",
+          "arranged: " + layout() + order());
+    const auto state = engine::window_state_json(engine::WindowStateInput{shell});
+    check(has(state, R"("layout":[["2","chat"],["1",""],["4",""],["3","ais"]])"), "and in the state: " + state);
+    shell.tab_places().clear();
+
     for (const char* bad : {R"([{"do":"move_tab","id":"2","to":-1,"strip":["1"]}])", R"([{"do":"move_tab","id":"2"}])",
                             R"([{"do":"move_tab","id":"2","to":9,"strip":["3"]}])", R"([{"do":"select_tab","id":3}])",
                             R"([{"do":"select_tab","id":"3x"}])", R"([{"do":7}])", R"([7])", R"([{}])"}) {
@@ -640,6 +660,17 @@ void actions() {
           "no reload with no dashboard showing, and choosing one is not going home");
     r = engine::run_window_actions(context, R"([{"do":"reload_dashboard"},{"do":"select_tab","id":"1"}])");
     check(r.done == 2 && shell.dashboard_page().home == 1 && shell.dashboard_page().reload == 1, "both are asked");
+
+    // The text scale: whole steps, and in the state once chosen.
+    const auto text = [&] {
+        const std::string state = engine::window_state_json(engine::WindowStateInput{shell});
+        return has(state, R"("text":{})") ? std::string("none") : has(state, R"("text":{"steps":-2})") ? "-2" : state;
+    };
+    check(text() == "none", "no scale before one is chosen: " + text());
+    check(engine::run_window_actions(context, R"([{"do":"zoom","steps":-2}])").done == 1 && text() == "-2", "a scale is chosen: " + text());
+    for (const char* bad : {R"([{"do":"zoom"}])", R"([{"do":"zoom","steps":1.5}])", R"([{"do":"zoom","steps":1000000}])"}) {
+        check(engine::run_window_actions(context, bad).refused.size() == 1 && text() == "-2", std::string("refused: ") + bad);
+    }
 
     // A link: only a web address, only with something to open it, and never while the window is locked.
     std::vector<std::string> opened;

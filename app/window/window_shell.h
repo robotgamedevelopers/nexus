@@ -79,6 +79,8 @@ struct WindowHandoverState {
     std::vector<TerminalHandoverState> terminals;
     std::map<std::uint64_t, TranscriptHandoverState> session_transcripts;
     std::map<std::uint64_t, OutOfCreditsStatus> session_credits;
+    std::optional<int> text_steps;
+    std::vector<TabPlace> tab_places;
 };
 
 [[nodiscard]] store::Bytes encode_window_handover(const WindowHandoverState& st);
@@ -233,6 +235,12 @@ public:
     const SessionMenuOverlay& session_menu() const noexcept { return session_menu_overlay_; }
     DashboardPageAsks& dashboard_page() noexcept { return dashboard_page_; }
     const DashboardPageAsks& dashboard_page() const noexcept { return dashboard_page_; }
+    // The text scale the person chose, in whole steps from 1; none until they choose one (app/engine/text_scale.h).
+    std::optional<int>& text_steps() noexcept { return text_steps_; }
+    const std::optional<int>& text_steps() const noexcept { return text_steps_; }
+    // Every tab's place, once one was moved into another group (app/engine/tab_layout.h); empty until then.
+    std::vector<TabPlace>& tab_places() noexcept { return tab_places_; }
+    const std::vector<TabPlace>& tab_places() const noexcept { return tab_places_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
@@ -382,11 +390,13 @@ private:
     std::uint64_t prompt_drag_session_ = 0;
     std::uint32_t prompt_drag_widget_ = kInvalidNode;
 
+    std::vector<TabPlace> tab_places_;
     std::map<std::uint64_t, KnightRiderBar> cursors_;
     std::map<std::uint64_t, PressedPrompts> pressed_;
     std::map<std::uint64_t, std::uint64_t> nudges_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
     DashboardPageAsks dashboard_page_;
+    std::optional<int> text_steps_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;
     std::map<std::uint64_t, TranscriptSelection> selections_;

@@ -727,6 +727,18 @@ def _header_problem(layer):
     keys = layer.get("reload_dashboard_keys", [])
     if type(keys) != "list" or any([type(k) != "string" for k in keys]):
         return "reload_dashboard_keys must be a list of chords"
+    style = layer.get("ui_style", {})
+    if type(style) == "dict":
+        # The text scale's (v1.0.80: src/window_app.cpp, by its limits).
+        zoom = {"zoom_step": 0.1, "zoom_min": 0.5, "zoom_max": 2, "default_zoom_desktop": 1, "default_zoom_mobile": 0.8}
+        zoom.update({k: v for k, v in style.items() if k in zoom})
+        if any([type(v) not in ["int", "float"] for v in zoom.values()]):
+            return "ui_style's zoom settings are numbers"
+        for name, low, high in [("zoom_step", 0.01, 1), ("zoom_min", 0.1, 1), ("zoom_max", 1, 8),
+                                ("default_zoom_desktop", zoom["zoom_min"], zoom["zoom_max"]),
+                                ("default_zoom_mobile", zoom["zoom_min"], zoom["zoom_max"])]:
+            if zoom[name] < low or zoom[name] > high:
+                return "ui_style." + name + " must be from " + str(low) + " to " + str(high)
     clock = layer.get("clock", {})
     if type(clock) != "dict":
         return "clock must be an object"
@@ -1154,11 +1166,13 @@ def test_theme_tokens_and_locked_refusals():
 
 def test_header_settings_are_checked():
     good = {"show_tabs": False, "tab_navigation_wrap": False, "tab_navigation": {"Command+J": 1},
+            "ui_style": {"zoom_max": 8, "zoom_step": 0.25},
             "clock": {"visible": False, "format": "{hour24}", "weekdays": ["a"] * 7, "months": ["b"] * 12, "am": "", "pm": ""}}
     if not resolve_theme(good)["ok"]:
         fail("the header's settings can be set: " + resolve_theme(good)["error"])
     for bad in [{"show_tabs": 0}, {"reload_dashboard_keys": "Command+R"}, {"tab_navigation": []}, {"tab_navigation": {"Command+J": "next"}}, {"tab_navigation_wrap": "no"},
-                {"clock": 0}, {"clock": {"weekdays": ["a"] * 6}}, {"clock": {"months": [1] * 12}}, {"clock": {"format": 7}},
+                {"ui_style": {"zoom_max": 8.1}}, {"ui_style": {"zoom_max": "2"}}, {"ui_style": {"zoom_step": 0}}, {"ui_style": {"zoom_min": 2}},
+                {"ui_style": {"default_zoom_desktop": 3}}, {"clock": 0}, {"clock": {"weekdays": ["a"] * 6}}, {"clock": {"months": [1] * 12}}, {"clock": {"format": 7}},
                 {"clock": {"am": "x" * 65}}, {"clock": {"zone": "UTC"}}]:
         if resolve_theme(bad)["ok"]:
             fail("a value the header cannot be drawn with is refused")

@@ -100,6 +100,13 @@ struct TabState {
     std::string brief;
 };
 
+// Where the person put a tab: the tab, as app/engine/tab_layout.h names it, and the group of the
+// settings' tab_groups it was moved to, empty for its own.
+struct TabPlace {
+    std::string key, group;
+    bool operator==(const TabPlace& o) const noexcept { return key == o.key && group == o.group; }
+};
+
 struct TabRect {
     std::uint64_t tab_id = 0;
     TabGroup group = TabGroup::Ai;
@@ -214,6 +221,8 @@ public:
     const std::vector<TabState>& tabs() const noexcept { return tabs_; }
     std::vector<TabState> undo_tabs() const;
     std::uint64_t active_tab_id() const noexcept { return active_tab_id_; }
+    // The open tabs that have shown, the one that shows now last (v1.0.80: src/model.h history_).
+    const std::vector<std::uint64_t>& shown_tabs() const noexcept { return shown_; }
     const TabState* active_tab() const noexcept;
     TabState* find_tab_mut(std::uint64_t tab_id) noexcept;
     const TabState* find_tab(std::uint64_t tab_id) const noexcept;
@@ -227,12 +236,15 @@ private:
         std::size_t index = 0;
     };
 
+    void note_shown();   // after any change of the tabs or of the one that shows
+    void show_the_last();   // where the tab that showed went: the last one that showed of those there are, if any did
     std::size_t group_insert_index(TabGroup group) const;
     std::pair<std::size_t, std::size_t> group_bounds(TabGroup group) const;
 
     std::vector<TabState> tabs_;
     std::vector<ClosedEntry> undo_stack_;
     std::uint64_t active_tab_id_ = 0;
+    std::vector<std::uint64_t> shown_;
     DragReorderState drag_;
 };
 
