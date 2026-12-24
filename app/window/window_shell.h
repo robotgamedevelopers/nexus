@@ -125,7 +125,8 @@ public:
                                               std::string ai_name,
                                               std::string account,
                                               std::string key_name,
-                                              std::string request_id);
+                                              std::string request_id,
+                                              std::string line = {});
     [[nodiscard]] Status paste_into_secret_dialog(std::string_view text);
     SecretPromptOutcome submit_secret_dialog(const SecretDialogController::SaveSecretFn& save_fn = {});
     SecretResultNotice cancel_secret_dialog(bool refused = false);

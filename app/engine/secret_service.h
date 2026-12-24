@@ -10,9 +10,12 @@
 // in the seat the importer would have chosen: the first AI in ais.json that lists the account, else the server's.
 //
 // An account is refused, and so offered to be signed in, when a driver of a session on it says it has no login (the
-// session is held for its sign-in, drivers::SessionSnapshot::sign_in_held); it is signed in again when no session on it
-// is held any more, or when its login is stored here, which lets every session on it go on
-// (DriverSessionManager::clear_account_sign_in_hold).
+// session is held for its sign-in, drivers::SessionSnapshot::sign_in_held). The person is asked then, again when a window
+// links while it is still held, and again at each prompt sent to a held session. It is signed in again when a turn on it
+// is answered, or when its login is stored here, which lets every session on it go on
+// (DriverSessionManager::clear_account_sign_in_hold) where a stored login reaches the drivers
+// (Env::login_reaches_drivers; roadmap t-sp-sign-in, not built yet: until it is, the hold stays and nothing is asked
+// for twice).
 //
 // What runs a provider's sign-in is set_runner's (the providers' half: app/signin/signin_hub.h Runner). Until it is
 // set, this server signs nobody in, and asks for a paste where a provider has one, as v1 does without its helper.
@@ -75,6 +78,10 @@ public:
         // Moves a session to another of its AI's accounts, as the person's own choice of it does. Unset: a sign-in to
         // another account leaves the session where it is.
         std::function<void(const std::string& session_id, const std::string& account)> switch_account;
+        // Whether the provider confirms an enrolled account's login now. Unset: only an answered turn does.
+        std::function<bool(const std::string& account)> probe;
+        // A driver is started with the login the vault holds for its account.
+        bool login_reaches_drivers = false;
     };
     // Reads accounts.json and ais.json of `state_dir`; with neither there, no account is known and nothing is asked.
     SecretService(Env env, const std::string& state_dir);
@@ -85,6 +92,8 @@ public:
     void attach(sync::ChannelTransport& transport);
     void detach();
     void tick();
+    // The person sent this session a prompt: one held for its sign-in asks for it again, as v1's next start did.
+    void prompted(const std::string& session_id);
 
     // An AI's ask, on behalf of the session its connection is bound to: a secret of an account, or a named entry of the
     // AI's vault. A code when it is refused at once (signin::refusal); else empty, and `done` is called once, later,
@@ -101,6 +110,11 @@ public:
     bool window_linked() const { return link_ && link_->linked(); }
 
 private:
+    struct Seen {
+        std::string account;
+        bool answered = false;
+    };
+    void ask_again(const std::string& account);
     void follow_holds();
     std::string session_name(signin::SessionId id) const;
 
@@ -111,6 +125,10 @@ private:
     std::unique_ptr<signin::SignInHub> hub_;
     std::unique_ptr<signin::PrivateServer> link_;
     std::set<std::string> held_;                            // the accounts a session is held for, as last seen
+    std::set<std::string> kept_;                            // held ones whose login is in the vault already
+    std::map<std::string, Seen> seen_;                      // each session, as last seen
+    bool followed_ = false;
+    std::string answered_;                                  // the account whose turn was answered, while that is told
     std::map<std::uint64_t, Answered> waiting_;             // by the ask's own number
     std::map<std::uint64_t, std::uint64_t> asker_of_;       // the ask's number to its session
     std::uint64_t next_ask_ = 0;

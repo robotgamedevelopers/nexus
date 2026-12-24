@@ -37,6 +37,13 @@ void key(engine::UnifiedWindowEngine& window, std::uint32_t sym) {
     window.route_input(in);
 }
 
+void typed(engine::UnifiedWindowEngine& window, const std::string& text) {
+    ci::Input in;
+    in.kind = ci::InputKind::text;
+    in.text = text;
+    window.route_input(in);
+}
+
 std::string vault_value(engine::UnifiedServerEngine& server, const std::string& seat, const std::string& name) {
     vault::PqIdentity id;
     require(server.vault().load_local_identity(seat, id).ok(), "the seat's identity");
@@ -108,7 +115,9 @@ int run(const std::string& repo_root) {
         require(desktop.window().secrets()->facts_json().find("\"why\":\"to sign in\"") != std::string::npos,
                 "the game reads what is asked, and why");
         // Typed, and sent on Return.
-        for (const char* c = kValue; *c != 0; ++c) require(dialog.type_char(*c).is_ok(), "a key in the field");
+        for (const char* c = kValue; *c != 0; ++c) typed(desktop.window(), std::string(1, *c));
+        require(dialog.card().pill.secret_bytes == kValue, "every key is the field's");
+        require(dialog.card().line == "alpha: to sign in", "it says who asks, and why");
         require(desktop.window().secrets()->facts_json().find(kValue) == std::string::npos, "the facts never hold it");
         std::vector<std::uint8_t> handover;
         require(desktop.window().save_handover(handover).ok(), "a handover with the dialog open");
@@ -132,15 +141,17 @@ int run(const std::string& repo_root) {
         // The vault's own entries are the AI's, in its own seat; names of the accounts' logins and of keys are refused.
         require(server.secrets()->ask_vault(beta_id, "EXAMPLE_KEY", answered).empty(), "beta asks for an entry");
         desktop.pump();
-        require(dialog.is_open() && dialog.card().ai_name == "beta", "beta's entry is asked for");
+        require(dialog.is_open() && dialog.card().ai_name == "beta" &&
+                    dialog.card().line == "beta: Enter value for EXAMPLE_KEY (fixture)", "beta's entry is asked for, as one");
         require(desktop.shell().paste_into_secret_dialog(kValue).is_ok(), "pasted");
         key(desktop.window(), 13);
         desktop.pump();
         require(answers.back() == "stored" && vault_value(server, "beta", "EXAMPLE_KEY") == kValue &&
                     vault_value(server, "alpha", "EXAMPLE_KEY") == "(none)", "in beta's seat alone");
         require(server.secrets()->ask_vault(beta_id, entry, answered) == signin::refusal::kNameTaken &&
-                    server.secrets()->ask_vault(beta_id, "ID_BETA", answered) == signin::refusal::kNameTaken,
-                "an entry never takes a login's or a key's place");
+                    server.secrets()->ask_vault(beta_id, "ID_BETA", answered) == signin::refusal::kNameTaken &&
+                    server.secrets()->ask_vault(beta_id, "OAUTH_token", answered) == signin::refusal::kNameTaken,
+                "an entry never takes a login's or a key's place, nor its looks");
 
         // A request left open when its window goes is shown by the next one.
         require(server.secrets()->ask(alpha_id, "fixture", "oauth-token", "", answered).empty(), "alpha asks once more");
@@ -205,11 +216,77 @@ int run(const std::string& repo_root) {
     return 0;
 }
 
+// A session its provider refused: nexus asks for the login itself, again when a window comes and at the next prompt.
+void held(const std::string& repo_root) {
+    test::Scratch state("nexus-secrets-held");
+    (void)test::write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-alpha"],"admin":true}]})");
+    test::write_fixture(state.path / "nexus-config" / "accounts.json",
+        R"({"version":3,"owner":"pat","accounts":[{"name":"acct-alpha","provider":"claude","billing":"subscription"}]})");
+    test::PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
+    bus::ManualClock clock(1'700'000'000'000ULL);
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8d6";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    engine::UnifiedServerEngine server(config);
+    const auto opened = server.open();
+    if (!opened.ok()) throw std::runtime_error("server: " + opened.what);
+    const auto ids = server.drivers().session_ids();
+    require(ids.size() == 1, "alpha's one session");
+    const std::string sid = ids.front();
+    auto driver = server.drivers().session(sid)->config;
+    driver.harness = drivers::Harness::Mock;
+    require(server.drivers().create_or_update_session(std::move(driver)).is_ok(), "a mock driver");
+    std::uint64_t turn = 0;
+    require(server.drivers().submit_prompt(sid, "hello", &turn, false, clock.now_ms()).is_ok() && turn != 0, "a turn");
+    drivers::proto::Error refused;
+    refused.turn = turn;
+    refused.code = drivers::proto::ErrorCode::NoCredential;
+    refused.cause = "sign in required";
+    host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(refused));
+    for (int i = 0; i < 50 && !server.drivers().session(sid)->sign_in_held; ++i) (void)server.tick_bus();
+    require(server.drivers().session(sid)->sign_in_held, "held for its sign-in, with no window to say so");
+
+    Desktop desktop(server, config);
+    const auto alpha = desktop.tab("alpha");
+    require(desktop.shell().select_tab(alpha.tab_id, 0).is_ok(), "alpha's tab");
+    auto& dialog = desktop.shell().secret_dialog();
+    require(desktop.pump_until([&] { return dialog.is_open(); }), "the window that comes later is asked");
+    require(dialog.card().line == "acct-alpha has no login it can use: paste its oauth-token to sign it in", "in nexus's words");
+    key(desktop.window(), 27);
+    desktop.pump();
+    desktop.pump();
+    require(!dialog.is_open(), "Escape puts it away");
+    desktop.select(alpha);
+    desktop.type_and_submit(alpha, "again");
+    require(desktop.pump_until([&] { return dialog.is_open(); }), "the next prompt asks again");
+    // Blanks are not a value: the dialog stays, and takes the real one after.
+    typed(desktop.window(), " ");
+    key(desktop.window(), 13);
+    require(dialog.is_open(), "blanks are not sent");
+    key(desktop.window(), 8);
+    typed(desktop.window(), kLogin);
+    key(desktop.window(), 13);
+    desktop.pump();
+    require(!dialog.is_open() &&
+                vault_value(server, "alpha", migration::canonical_vault_secret_name("acct-alpha", "oauth-token")) == kLogin,
+            "the value is stored");
+    // Until a driver is started with it, the session stays held and nobody is asked for what is there.
+    desktop.pump();
+    require(server.drivers().session(sid)->sign_in_held && !dialog.is_open(), "held still, and not asked twice");
+    server.close();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
     try {
+        held(argv[1]);
         return run(argv[1]);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "engine_desktop_secrets_test: %s\n", e.what());

@@ -29,6 +29,10 @@
 // it is answered here as "link-lost". Nothing of either is ever written down, and a window that ends takes them with it;
 // the request is then still open on the server, and is shown again.
 //
+// What a window can make the server do is bounded by what the window takes: the server reads nothing more from it while
+// something for it is still unsent, reads one bounded piece a tick, and makes at most one key a tick, for the newest
+// Open. A window that floods, or never reads, stops its own channel and nothing else.
+//
 // models/PrivateLink.tla is the model, bound by tests/private_link_walk.cpp.
 #pragma once
 
@@ -73,18 +77,23 @@ private:
 // the exchange's public ones.
 class PrivateFrames {
 public:
-    explicit PrivateFrames(sync::ChannelTransport& transport) : transport_(transport) {}
+    // `max_body`: the longest the other end has to say. A frame that names a longer one is no frame of this channel's,
+    // and never more than one such frame, its head and a read past it is held.
+    PrivateFrames(sync::ChannelTransport& transport, std::size_t max_body) : transport_(transport), max_body_(max_body) {}
     void send(PrivateFrame type, const std::vector<std::uint8_t>& body);
     void flush();
     bool sending() const { return !out_.empty(); }
-    // The next whole frame, if one is in. False: none yet. Malformed bytes end what was read and are counted.
+    // Takes in what has arrived, as far as that bound: once a tick, so that a peer that never stops sending is given a
+    // bounded piece of each.
+    void read();
+    // The next whole frame of what was read. False: none yet. Malformed bytes end what was read and are counted.
     bool next(PrivateFrame& type, std::vector<std::uint8_t>& body);
     void clear();
     std::uint64_t malformed() const { return malformed_; }
 
 private:
-    void read();
     sync::ChannelTransport& transport_;
+    std::size_t max_body_;
     std::vector<std::uint8_t> in_;
     std::size_t in_at_ = 0;
     std::vector<std::uint8_t> out_;
@@ -113,16 +122,20 @@ public:
     bool linked() const { return up_.ready(); }
     const std::string& window() const { return window_; }
     std::uint64_t refused_frames() const { return refused_ + frames_.malformed(); }
+    std::uint64_t keys_made() const { return keys_made_; }
 
 private:
     void on_open(const std::vector<std::uint8_t>& body);
     void on_keyed(const std::vector<std::uint8_t>& body);
     void on_action(const std::vector<std::uint8_t>& body);
+    void offer_key();
     void forget();
     void ask_open();
 
     PrivateFrames frames_;
     Hooks hooks_;
+    std::vector<std::uint8_t> opened_;      // the newest Open, until its Key is made
+    std::uint64_t keys_made_ = 0;
     std::vector<std::uint8_t> transcript_;  // the exchange's public bytes so far
     vault::SecretBytes dk_;                 // from Key to Keyed alone
     PrivateSeal up_, down_;

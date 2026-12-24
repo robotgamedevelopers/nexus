@@ -591,7 +591,8 @@ Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
                                          std::string ai_name,
                                          std::string account,
                                          std::string key_name,
-                                         std::string request_id) {
+                                         std::string request_id,
+                                         std::string line) {
     const TabState* tab = tabs_.find_tab(tab_id);
     if (tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
     if (tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
@@ -599,7 +600,8 @@ Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
         pre_secret_focus_id_ = renderer_.focused_widget_id();
     }
     Status s = secrets_.open_ai_vault_prompt(
-        tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id));
+        tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id),
+        std::move(line));
     if (!s.is_ok()) return s;
     refresh_secret_overlay();
     return Status::ok();
@@ -1505,6 +1507,13 @@ std::uint64_t WindowShell::focused_composer_session() const noexcept {
 bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
     clear_composing_text();
     if (text.empty() || !lock_.input(now_sec)) return false;
+    if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
+        // Typed or pasted, it is the dialog's alone, and goes nowhere else whatever of it the dialog refuses.
+        while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) text.remove_suffix(1);
+        for (const char c : text) (void)secrets_.type_char(c);
+        refresh_secret_overlay();
+        return true;
+    }
     if (insert_transcript_find_text(text)) return true;
     const auto sid = focused_composer_session();
     if (sid == 0) return false;

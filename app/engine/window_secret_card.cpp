@@ -5,6 +5,7 @@
 
 #include "app/engine/window_secrets.h"
 #include "app/sync/session_info.h"
+#include "app/starlark/json_lite.h"
 #include "app/sync/sync.h"
 
 #include <string>
@@ -24,13 +25,17 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
         return {tab->session_id, info ? info->account : std::string()};
     };
     secrets_ = std::make_unique<WindowSecrets>(transport, std::move(env));
-    shell_.set_secret_save_handler([this](const std::string&, const std::string&, const std::string& value) {
+    shell_.set_secret_save_handler([this](const std::string&, const std::string& name, const std::string& value) {
         const auto ask = secrets_ ? secrets_->ask() : std::nullopt;
-        if (!ask || ask->id != shown_secret_) return window::Status::not_found("the request is no longer open");
-        shown_secret_ = 0;
-        // Sent once, on this press; the dialog goes with it, as v1's did.
-        return secrets_->answer(*ask, signin::SecretValue(value)) ? window::Status::ok()
-                                                                 : window::Status::refused("nothing was pasted");
+        // The very request the dialog shows, by its kind and names too: sign-ins count their own numbers.
+        if (!ask || ask->kind != WindowSecrets::AskKind::Secret || ask->id != shown_secret_ || ask->what != name ||
+            ask->account != shell_.secret_dialog().card().account) {
+            return window::Status::not_found("the request is no longer open");
+        }
+        // Nothing but blanks: not sent, and the dialog stays for the value, still this request's.
+        if (!secrets_->answer(*ask, signin::SecretValue(value))) return window::Status::refused("nothing was pasted");
+        shown_secret_ = 0;      // sent once, on this press; the dialog goes with it, as v1's did
+        return window::Status::ok();
     });
 }
 
@@ -57,7 +62,17 @@ void UnifiedWindowEngine::show_secret_ask() {
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab == nullptr || tab->group != window::TabGroup::Ai) return;
     const std::string asker = ask->asker.empty() ? std::string("nexus") : ask->asker;
-    if (shell_.open_ai_vault_prompt(tab->tab_id, asker, ask->account, ask->what, std::to_string(ask->id)).is_ok()) {
+    // Who asks and why, or what nexus says of it, in the game's words (v1 src/view.cpp askLine).
+    namespace jl = starlark::detail;
+    const auto said = call_view("scripts/views/secret_words.star", "ask_line",
+                                "[" + jl::json_escape(ask->asker) + "," + jl::json_escape(ask->account) + "," +
+                                    jl::json_escape(ask->what) + "," + jl::json_escape(ask->why) + "," +
+                                    jl::json_escape(ask->own) + "]");
+    jl::JsonValue line;
+    std::string bad;
+    const bool have = said.ok && jl::parse_json(said.result_json, line, bad) && line.as_string() != nullptr;
+    if (shell_.open_ai_vault_prompt(tab->tab_id, asker, ask->account, ask->what, std::to_string(ask->id),
+                                    have ? *line.as_string() : std::string()).is_ok()) {
         shown_secret_ = wanted;
     }
 }

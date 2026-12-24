@@ -29,6 +29,19 @@ def own_words(own, account, what):
         return "Enter value for " + what + " (" + account + ")"
     return ""
 
+def ask_line(asker, account, what, why, own):
+    """What an ask's card says: the asker's reason, else what it is for; an AI's name before it (src/view.cpp askLine).
+
+    An entry of the AI's vault always says that it is one, whatever its reason: it is never taken for a login."""
+    line = own_words(own, account, what)
+    if own == "vault-entry" and why:
+        line = line + ": " + why
+    elif why:
+        line = why
+    if not line:
+        line = account + ": " + what if account else what
+    return asker + ": " + line if asker else line
+
 _SHAPES = {
     "nothing": lambda what: "nothing was pasted",
     "too-long": lambda what: "what was pasted is longer than any key or token (at most 16 KiB): paste the " + what + " alone",
@@ -91,6 +104,12 @@ def test_card_words():
         fail("a missing login")
     if own_words("", "acct-a", "oauth-token") != "":
         fail("an AI's own reason has no words of nexus's")
+
+def test_an_entry_never_passes_for_a_login():
+    if ask_line("ada", "acct-a", "K", "sign me in", "vault-entry") != "ada: Enter value for K (acct-a): sign me in":
+        fail("an entry says it is one, before its reason")
+    if ask_line("ada", "acct-a", "oauth-token", "to sign in", "") != "ada: to sign in" or ask_line("", "acct-a", "oauth-token", "", "") != "acct-a: oauth-token":
+        fail("the reason, or what it is for")
 
 def test_every_shape_and_notice_is_worded():
     for cause in ["nothing", "too-long", "not-one-token", "vault-too-long", "not-one-line", "retired", "retired-held"]:
