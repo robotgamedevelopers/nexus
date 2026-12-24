@@ -67,6 +67,74 @@ bool parse_sops_enc_field(std::string_view spec, std::vector<std::uint8_t>& ct_o
     return true;
 }
 
+// ---- The post-quantum recipient of age 1.3 (mlkem768x25519) ----
+
+constexpr std::string_view kPqLabel = "age-encryption.org/mlkem768x25519";
+constexpr std::string_view kXWingLabel = "\\.//^\\";  // draft-connolly-cfrg-xwing-kem
+constexpr std::size_t kPqEncBytes = crypto::kMlKem768CtBytes + 32;
+// RFC 9180: "HPKE", KEM 0x647a (MLKEM768-X25519), KDF 0x0001 (HKDF-SHA256), AEAD 0x0003 (ChaCha20-Poly1305).
+constexpr std::uint8_t kPqSuite[10] = {'H', 'P', 'K', 'E', 0x64, 0x7a, 0x00, 0x01, 0x00, 0x03};
+using Key32 = std::array<std::uint8_t, 32>;
+
+struct WipedKey32 {
+    Key32 b{};
+    ~WipedKey32() { wipe_memory(b.data(), b.size()); }
+};
+
+// RFC 9180 LabeledExtract and LabeledExpand (one block: every length here is at most 32), over buffers of their own.
+void labeled_extract(const std::uint8_t* salt, std::size_t salt_len, std::string_view label, std::string_view ikm,
+                     Key32& out) {
+    std::string in = "HPKE-v1";  // nothing secret: the shared secret is only ever the salt
+    in.append(reinterpret_cast<const char*>(kPqSuite), sizeof(kPqSuite)).append(label).append(ikm);
+    out = crypto::hmac_sha256(salt, salt_len, in.data(), in.size());
+}
+
+void labeled_expand(const Key32& prk, std::string_view label, std::string_view info, std::size_t length, Key32& out) {
+    std::string in;
+    in.push_back(static_cast<char>(length >> 8));
+    in.push_back(static_cast<char>(length & 0xffu));
+    in.append("HPKE-v1").append(reinterpret_cast<const char*>(kPqSuite), sizeof(kPqSuite)).append(label).append(info);
+    in.push_back('\x01');
+    out = crypto::hmac_sha256(prk.data(), prk.size(), in.data(), in.size());
+}
+
+// Opens a stanza's body with the identity's 32-byte seed. False when it is not this identity's, or malformed.
+bool open_pq_stanza(const SecretBytes& seed, const std::vector<std::uint8_t>& enc, const std::vector<std::uint8_t>& body,
+                    SecretBytes& file_key) {
+    if (seed.size() != 32 || enc.size() != kPqEncBytes) return false;
+    SecretBytes parts(96);  // the ML-KEM seed's d and z, and the X25519 key
+    crypto::shake256(seed.data(), seed.size(), parts.data(), parts.size());
+    std::vector<std::uint8_t> ek;
+    SecretBytes dk, ss_pq;
+    WipedKey32 ss_x, shared, secret, key, nonce;
+    std::uint8_t pk_x[32]{};
+    const std::uint8_t* ct_x = enc.data() + crypto::kMlKem768CtBytes;
+    if (!crypto::mlkem768_keygen_from_seed(parts.data(), parts.data() + 32, ek, dk) ||
+        !crypto::x25519_public_key(parts.data() + 64, pk_x) ||
+        !crypto::mlkem768_decaps(dk.data(), dk.size(), enc.data(), crypto::kMlKem768CtBytes, ss_pq) ||
+        ss_pq.size() != 32 || !crypto::x25519(parts.data() + 64, ct_x, ss_x.b.data())) {
+        return false;
+    }
+    SecretBytes mix(32 * 4 + kXWingLabel.size());
+    std::memcpy(mix.data(), ss_pq.data(), 32);
+    std::memcpy(mix.data() + 32, ss_x.b.data(), 32);
+    std::memcpy(mix.data() + 64, ct_x, 32);
+    std::memcpy(mix.data() + 96, pk_x, 32);
+    std::memcpy(mix.data() + 128, kXWingLabel.data(), kXWingLabel.size());
+    shared.b = crypto::sha3_256(mix.data(), mix.size());
+
+    Key32 psk_id_hash{}, info_hash{};
+    labeled_extract(nullptr, 0, "psk_id_hash", {}, psk_id_hash);
+    labeled_extract(nullptr, 0, "info_hash", kPqLabel, info_hash);
+    std::string context(1, '\0');  // mode_base
+    context.append(reinterpret_cast<const char*>(psk_id_hash.data()), 32);
+    context.append(reinterpret_cast<const char*>(info_hash.data()), 32);
+    labeled_extract(shared.b.data(), 32, "secret", {}, secret.b);
+    labeled_expand(secret.b, "key", context, 32, key.b);
+    labeled_expand(secret.b, "base_nonce", context, 12, nonce.b);
+    return crypto::chacha20_poly1305_open(key.b.data(), nonce.b.data(), nullptr, 0, body.data(), body.size(), file_key);
+}
+
 } // namespace
 
 Status read_legacy_account_file(const std::string& path, std::string_view secret_name,
@@ -94,19 +162,21 @@ Status read_legacy_account_file(const std::string& path, std::string_view secret
     return Status::success();
 }
 
-Status decrypt_age_v1_classic(std::string_view age_bytes, std::string_view age_secret_key, SecretBytes& plaintext_out) {
+Status decrypt_age_v1(std::string_view age_bytes, std::string_view age_secret_key, SecretBytes& plaintext_out) {
     plaintext_out.clear();
     crypto::Bech32Decoded key_dec;
-    if (!crypto::bech32_decode(trim_sv(age_secret_key), key_dec) || key_dec.hrp != "age-secret-key-" ||
-        key_dec.data.size() != 32) {
+    const bool decoded = crypto::bech32_decode(trim_sv(age_secret_key), key_dec);
+    const bool pq = key_dec.hrp == "age-secret-key-pq-";
+    if (!decoded || (!pq && key_dec.hrp != "age-secret-key-") || key_dec.data.size() != 32) {
+        if (!key_dec.data.empty()) wipe_memory(key_dec.data.data(), key_dec.data.size());
         return Status::fail(ErrorCode::compat_unsupported,
-                            "invalid classic age secret key (expected AGE-SECRET-KEY-1...)", {},
-                            "AGE-SECRET-KEY-1...", "<invalid>");
+                            "invalid age secret key (expected AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1...)", {},
+                            "AGE-SECRET-KEY-PQ-1...", "<invalid>");
     }
     SecretBytes sk(key_dec.data.data(), 32);
     wipe_memory(key_dec.data.data(), key_dec.data.size());
     std::uint8_t pk[32]{};
-    if (!crypto::x25519_public_key(sk.data(), pk)) {
+    if (!pq && !crypto::x25519_public_key(sk.data(), pk)) {
         return Status::fail(ErrorCode::compat_unsupported, "invalid X25519 key");
     }
 
@@ -161,7 +231,15 @@ Status decrypt_age_v1_classic(std::string_view age_bytes, std::string_view age_s
             if (bline.size() < 64) break;
         }
 
-        if (!args.empty() && args[0] == "X25519" && args.size() == 2 && file_key.empty()) {
+        if (pq && args[0] == "mlkem768x25519" && args.size() == 2 && file_key.empty()) {
+            std::vector<std::uint8_t> enc, body;
+            SecretBytes fk;
+            if (decode_base64_flex(args[1], enc) && decode_base64_flex(body_b64, body) &&
+                open_pq_stanza(sk, enc, body, fk) && fk.size() == 16) {
+                file_key = std::move(fk);
+            }
+        }
+        if (!pq && args[0] == "X25519" && args.size() == 2 && file_key.empty()) {
             std::vector<std::uint8_t> epk, wrapped;
             if (!decode_base64_flex(args[1], epk) || epk.size() != 32 || !decode_base64_flex(body_b64, wrapped)) {
                 continue;
@@ -188,7 +266,7 @@ Status decrypt_age_v1_classic(std::string_view age_bytes, std::string_view age_s
 
     if (!found_mac) return Status::fail(ErrorCode::tampered_or_corrupt, "age document missing --- MAC separator");
     if (file_key.empty()) {
-        return Status::fail(ErrorCode::auth_failed, "provided classic age key did not match any recipient stanza");
+        return Status::fail(ErrorCode::auth_failed, "provided age key did not match any recipient stanza");
     }
 
     // Verify header HMAC
@@ -222,6 +300,7 @@ Status decrypt_age_v1_classic(std::string_view age_bytes, std::string_view age_s
     std::size_t off = 16;
     std::uint64_t chunk_ctr = 0;
     std::vector<std::uint8_t> plain_buf;
+    plain_buf.reserve(payload.size());  // it never grows: a grown vector would leave the plaintext in freed memory
     constexpr std::size_t kMaxChunk = 65536 + crypto::kTagBytes;
     while (off < payload.size()) {
         const std::size_t rem = payload.size() - off;
@@ -245,26 +324,44 @@ Status decrypt_age_v1_classic(std::string_view age_bytes, std::string_view age_s
     return Status::success();
 }
 
-Status import_sops_classic(std::string_view sops_doc, std::string_view age_secret_key,
-                           std::map<std::string, SecretBytes>& entries_out) {
+std::vector<std::string_view> age_identities_of(const SecretBytes& key_file) {
+    std::vector<std::string_view> out;
+    std::string_view rest = key_file.view_utf8();
+    while (!rest.empty()) {
+        const std::size_t nl = std::min(rest.find('\n'), rest.size());
+        const std::string_view line = trim_sv(rest.substr(0, nl));
+        rest.remove_prefix(std::min(nl + 1, rest.size()));
+        if (!line.empty() && line.front() != '#') out.push_back(line);
+    }
+    return out;
+}
+
+Status import_sops(std::string_view sops_doc, std::string_view age_secret_key,
+                   std::map<std::string, SecretBytes>& entries_out) {
     entries_out.clear();
-    // Locate ASCII-armored age ciphertext block holding the 32-byte SOPS data key.
+    // Each recipient has the 32-byte data key in an armored age file of its own.
     constexpr std::string_view kBegin = "-----BEGIN AGE ENCRYPTED FILE-----";
     constexpr std::string_view kEnd = "-----END AGE ENCRYPTED FILE-----";
-    const auto bpos = sops_doc.find(kBegin);
-    const auto epos = sops_doc.find(kEnd, bpos == std::string_view::npos ? 0 : bpos + kBegin.size());
-    if (bpos == std::string_view::npos || epos == std::string_view::npos) {
-        return Status::fail(ErrorCode::compat_unsupported, "no armored AGE data-key block found in SOPS document");
-    }
-    std::string_view b64_block = sops_doc.substr(bpos + kBegin.size(), epos - (bpos + kBegin.size()));
-    std::vector<std::uint8_t> raw_age;
-    if (!decode_base64_flex(b64_block, raw_age)) {
-        return Status::fail(ErrorCode::tampered_or_corrupt, "invalid base64 in SOPS age armor");
-    }
     SecretBytes data_key;
-    Status ds = decrypt_age_v1_classic(std::string_view(reinterpret_cast<const char*>(raw_age.data()), raw_age.size()),
-                                       age_secret_key, data_key);
-    if (!ds.ok()) return ds;
+    Status opened = Status::fail(ErrorCode::compat_unsupported, "no armored AGE data-key block found in SOPS document");
+    for (std::size_t at = 0;;) {
+        const auto bpos = sops_doc.find(kBegin, at);
+        if (bpos == std::string_view::npos) break;
+        const auto epos = sops_doc.find(kEnd, bpos + kBegin.size());
+        if (epos == std::string_view::npos) {
+            return Status::fail(ErrorCode::tampered_or_corrupt, "SOPS age armor without an end");
+        }
+        at = epos + kEnd.size();
+        std::vector<std::uint8_t> raw_age;
+        if (!decode_base64_flex(sops_doc.substr(bpos + kBegin.size(), epos - (bpos + kBegin.size())), raw_age)) {
+            return Status::fail(ErrorCode::tampered_or_corrupt, "invalid base64 in SOPS age armor");
+        }
+        opened = decrypt_age_v1(std::string_view(reinterpret_cast<const char*>(raw_age.data()), raw_age.size()),
+                                age_secret_key, data_key);
+        if (opened.ok()) break;
+        if (opened.code != ErrorCode::auth_failed) return opened;  // auth_failed: another recipient's
+    }
+    if (!opened.ok()) return opened;
     if (data_key.size() != 32) {
         return Status::fail(ErrorCode::tampered_or_corrupt, "unexpected SOPS data key length (expected 32 bytes)");
     }
@@ -273,6 +370,7 @@ Status import_sops_classic(std::string_view sops_doc, std::string_view age_secre
     std::string lastmodified;
     std::string mac_spec;
     std::string mac_input;
+    mac_input.reserve(sops_doc.size());  // the values are shorter than what holds them: it never grows, and is wiped
     bool in_sops = false;
 
     std::istringstream iss{std::string(sops_doc)};
