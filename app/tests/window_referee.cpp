@@ -3,7 +3,9 @@
 // and each picture set against v1.0.80's. It finds every difference it can and says where: whose piece that is, a person
 // reads from the rectangle.
 //
-//   window_referee <repository> <states> <v1's pictures> <out> [<scene> ...]
+//   window_referee <repository> <states> <v1's pictures> <out> [<scene> ...] [--witness]
+//
+// --witness is the reversed one: v2 with another tab selected is not v1.0.80's, and it fails.
 //
 // A line a scene and scale: the pixels that differ at all, those further than 8 of 255, the furthest, and each separate
 // place as left,top,right,bottom in logical px with its count. v2's picture goes to <out>/<scene>/<scale>x.png.
@@ -432,7 +434,8 @@ int main(int argc, char** argv) {
     if (argc < 5) return 2;
     const std::string repo = argv[1];
     const fs::path states = argv[2], v1 = argv[3], out = argv[4];
-    const std::set<std::string> only(argv + 5, argv + argc);
+    std::set<std::string> only(argv + 5, argv + argc);
+    const bool witness = only.erase("--witness") != 0;
     std::ifstream scenes(fs::path(repo) / "tools/window-reference/scenes.txt");
     std::string line;
     int drawn = 0, same = 0, failed = 0;
@@ -463,6 +466,7 @@ int main(int argc, char** argv) {
                 ++failed;
                 continue;
             }
+            if (witness) (void)w.engine->shell().select_tab(w.engine->shell().tab_strip().tabs().back().tab_id, g_time);
             w.frames(4);
             bool stepped = true;
             for (std::size_t i = 2; i < parts.size() && stepped; ++i) stepped = w.step(parts[i]);

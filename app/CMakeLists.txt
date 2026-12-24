@@ -799,6 +799,16 @@ if(NEXUS_UNIFIED_ENGINE)
                 endforeach()
                 unset(window_scene)
                 unset(window_scene_lines)
+                set(window_scene_run "${CMAKE_CURRENT_BINARY_DIR}/run/window_referee/witness")
+                file(MAKE_DIRECTORY "${window_scene_run}/cache")
+                add_test(NAME app_window_referee_refuses
+                    COMMAND app_window_referee "${CMAKE_CURRENT_SOURCE_DIR}/.." "${window_scenes}/states" "${window_scenes}"
+                            "${window_scene_run}" bar-idle --witness
+                    WORKING_DIRECTORY "${window_scene_run}")
+                set_tests_properties(app_window_referee_refuses PROPERTIES LABELS "unit;functional" TIMEOUT 60
+                    PASS_REGULAR_EXPRESSION "FAIL: bar-idle at 1x is not v1.0.80's"
+                    FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:" ENVIRONMENT
+                    "FONTCONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/window-reference/fonts.conf;XDG_CACHE_HOME=${window_scene_run}/cache;TZ=UTC")
             endif()
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
