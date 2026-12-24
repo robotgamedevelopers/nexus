@@ -27,7 +27,7 @@ inline constexpr std::size_t kSmallAnswerCost = 256u << 10;  // no more is taken
 
 // What a mail's n bytes cost while it is read: the bytes, the decoded text (at most 3 for 1, U+FFFD for each byte that
 // is no character), and its copies. answer_room_test measures it over mails made to cost the most.
-inline constexpr std::size_t kMailCostPerByte = 16;
+inline constexpr std::size_t kMailCostPerByte = 20;
 // The same for a reply, whose own message is built from the headers of the one it answers.
 inline constexpr std::size_t kReplyCostPerByte = 40;
 // What a JSON answer's bytes cost once parsed: a value of some 110 bytes for every two ("0,"), and the array it grows
