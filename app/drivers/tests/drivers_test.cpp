@@ -9256,9 +9256,15 @@ void test_terminal_notice_order_and_no_prompt_replay() {
         CHECK(has_prompt(*snap, "window-prompt-7"));
         CHECK(notices(*snap, "fixture-cli-died") == 1);
     }
-    std::uint64_t next = 0;
-    CHECK(mgr2->submit_prompt("7", "next-prompt", &next, false).is_ok());
-    CHECK(next != 0);
+    // The server ended while the failed turn's recovery was owed: the AI is told to go on first, then the prompt goes.
+    CHECK(mgr2->submit_prompt("7", "next-prompt", nullptr, false).is_ok());
+    CHECK(mgr2->session("7")->open_turn_is_wake && mgr2->session("7")->queue.size() == 1);
+    CHECK(!mgr2->session("7")->last_turn_errored);
+    proto::Done went_on;
+    went_on.turn = mgr2->session("7")->open_turn;
+    host2.enqueue_stdout_all(proto::encode_driver_message(went_on));
+    CHECK(mgr2->poll_session("7", 0, 2000).is_ok());
+    CHECK(mgr2->session("7")->open_turn == went_on.turn + 1);
     CHECK(!mgr2->session("7")->last_turn_errored);
     CHECK(mgr2->session("7")->last_error_code.empty());
     CHECK(mgr2->session("7")->last_error_message.empty());
