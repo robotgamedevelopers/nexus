@@ -56,7 +56,7 @@ std::string session(const WindowStateInput& in);    // the selected tab's sessio
 // What the state cursor shows: the selected tab's session, {"session", "look": "none"|"grey"|"pulse"|"red"|"outline",
 // "agents", "nudges"}, and "others", every other session of the window's tabs, {"session", "look", "agents"}.
 std::string cursor(const WindowStateInput& in);
-std::string prompt(const WindowStateInput& in);     // {"empty", "focused", "top"}
+std::string prompt(const WindowStateInput& in);     // {"empty", "held", "focused", "top"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}
 std::string modal(const WindowStateInput& in);      // {"open": "" | "secret" | "archive", "covers": it is hand-drawn and covers all}
 std::string find(const WindowStateInput& in);       // {"open"}, and while it is: "query", "focus", "current", "total", "capped", "loading"

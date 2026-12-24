@@ -1,0 +1,135 @@
+// The prompt's texts (composer.h): v1.0.80's cases of holding and sending (tests/window/test_input.cpp
+// enterHoldsAndEmptyEnterSendsExactlyTheText, commandEnterSendsTheHeldAndTheDraft; tests/model's restore_held).
+#include "composer.h"
+
+#include <cstdio>
+#include <string>
+
+using namespace nexus::app::window;
+
+static int failures = 0;
+#define CHECK(what) \
+    do { \
+        if (!(what)) { \
+            std::fprintf(stderr, "line %d: %s\n", __LINE__, #what); \
+            ++failures; \
+        } \
+    } while (false)
+
+namespace {
+
+void held_text_is_exactly_what_was_typed() {
+    DraftState d;
+    d.text = "  one\ntwo ";
+    CHECK(composer::hold(d) && d.held_text == "  one\ntwo " && d.text.empty() && d.caret == 0);
+    d.text = " \n\t";
+    CHECK(!composer::hold(d) && d.text == " \n\t");
+    d.text = "three";
+    CHECK(composer::hold(d) && d.held_text == "  one\ntwo \n\nthree");
+    d.text = "last";
+    CHECK(composer::take(d) == "  one\ntwo \n\nthree\n\nlast" && d.text.empty() && d.held_text.empty());
+    CHECK(composer::take(d).empty());
+}
+
+void quoted_text_goes_ahead_of_the_words() {
+    DraftState d;
+    d.quoted_text_blocks = {"a\n\nb\n", "c"};
+    d.text = "why?";
+    CHECK(composer::body(d) == "> a\n>\n> b\n\n> c\n\nwhy?");
+    CHECK(composer::hold(d) && d.held_text == "> a\n>\n> b\n\n> c\n\nwhy?" && d.quoted_text_blocks.empty());
+}
+
+void a_message_holds_32_kib() {
+    DraftState d;
+    d.held_text.assign(kPromptBytes - 5, 'a');
+    d.text = "abc";
+    CHECK(!composer::over_limit(d));    // the join is two bytes of it
+    d.text = "abcd";
+    CHECK(composer::over_limit(d));
+    d.text = "    ";
+    CHECK(!composer::over_limit(d));
+}
+
+void what_comes_back_is_held_first() {
+    DraftState d;
+    d.held_text = "since";
+    d.text = "typing";
+    composer::hold_again(d, "sent");
+    CHECK(d.held_text == "sent\n\nsince" && d.text == "typing");
+    composer::hold_again(d, "");
+    CHECK(d.held_text == "sent\n\nsince");
+    // Two that come back stand in the order they were sent, ahead of what was held since, and after a release anew.
+    composer::hold_again(d, "sent after");
+    CHECK(d.held_text == "sent\n\nsent after\n\nsince");
+    d.text.clear();
+    CHECK(composer::take(d) == "sent\n\nsent after\n\nsince" && d.held_returned == 0);
+    composer::hold_again(d, "a");
+    composer::hold_again(d, "b");
+    CHECK(d.held_text == "a\n\nb");
+}
+
+void a_message_with_files_comes_back_as_it_was_written() {
+    SentPrompts sent;
+    for (std::uint64_t id : {1, 2}) {
+        SentPrompt prompt{id, 7, "[a.png (1 bytes) #1]\nlook"};
+        prompt.typed = "look";
+        prompt.images.push_back({"a.png", "", "", {1}, {}});
+        sent.sent(std::move(prompt));
+    }
+    sent.sent({3, 7, "/model x", std::size_t{0}});
+    DraftState d;
+    d.quoted_images.push_back({"since.png", "", "", {2}, {}});
+    composer::take_back(d, *sent.answered(1, false));
+    CHECK(d.held_text == "look" && d.quoted_images.size() == 2 && d.quoted_images[0].path == "a.png");
+    CHECK(sent.answered(2, true) && sent.all().front().images.empty() && sent.bubbles(7).size() == 1);
+    d.text = "typed since";
+    auto command = *sent.answered(3, false);
+    composer::take_back(d, command);
+    CHECK(d.text == "typed since" && d.held_text == "look");
+    d.text.clear();
+    composer::take_back(d, command);
+    CHECK(d.text == "/model x" && d.caret == 8);
+}
+
+void clearing_clears_everything() {
+    DraftState d;
+    CHECK(!composer::clear(d));
+    d.quoted_images.push_back({});
+    CHECK(composer::holds(d) && composer::clear(d) && d.quoted_images.empty());
+    d.held_text = "x";
+    CHECK(composer::clear(d) && d.held_text.empty());
+}
+
+void a_bubble_stands_until_the_state_shows_it() {
+    SentPrompts sent;
+    sent.sent({1, 7, "one", std::nullopt, false});
+    sent.sent({2, 7, "/info", std::size_t{0}, false});
+    sent.sent({3, 8, "other", std::nullopt, false});
+    sent.sent({4, 7, "four", std::nullopt, false});
+    CHECK((sent.bubbles(7) == std::vector<std::string>{"one", "four"}));
+    CHECK(sent.answered(1, true).has_value() && sent.bubbles(7).size() == 2);
+    CHECK(!sent.answered(1, true).has_value());     // one answer
+    sent.settle(7, {1, 4});
+    CHECK(sent.bubbles(7).size() == 2);
+    sent.settle(8, {});
+    CHECK(sent.bubbles(7).size() == 2 && sent.bubbles(8).size() == 1);      // not answered: it stays
+    sent.settle(7, {4});
+    CHECK((sent.bubbles(7) == std::vector<std::string>{"four"}));
+    const auto refused = sent.answered(4, false);
+    CHECK(refused && refused->text == "four" && sent.bubbles(7).empty());
+    CHECK(sent.answered(2, true) && sent.unanswered().size() == 1);
+}
+
+}  // namespace
+
+int main() {
+    held_text_is_exactly_what_was_typed();
+    quoted_text_goes_ahead_of_the_words();
+    a_message_holds_32_kib();
+    what_comes_back_is_held_first();
+    a_message_with_files_comes_back_as_it_was_written();
+    clearing_clears_everything();
+    a_bubble_stands_until_the_state_shows_it();
+    if (failures == 0) std::printf("composer: 7 cases passed\n");
+    return failures == 0 ? 0 : 1;
+}

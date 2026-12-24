@@ -151,3 +151,19 @@ foreach(seed 1 2 3)
 endforeach()
 app_window_tlc(app_window_tlc_reply_images_trace_faulty AppReplyImagesTrace AppReplyImagesTrace.cfg invariant PROPERTY Matches NODEADLOCK
                WALK app_window_reply_images_walk DATA AppReplyImagesTraceData SEED 1 STEPS 300 FAULTY keepsunseen)
+
+# The prompt (composer.h): AppComposer.tla, its reversed witnesses, and the traces of the real draft, sent prompts and
+# handover (tests/composer_walk.cpp).
+app_window_tlc(app_window_tlc_composer AppComposer AppComposer.cfg pass)
+app_window_tlc(app_window_tlc_composer_holdover AppComposer witnesses/WComposerHoldOver.cfg invariant PROPERTY InOnePlace)
+app_window_tlc(app_window_tlc_composer_keepheld AppComposer witnesses/WComposerKeepHeld.cfg invariant PROPERTY InOnePlace)
+app_window_tlc(app_window_tlc_composer_droprefused AppComposer witnesses/WComposerDropRefused.cfg invariant PROPERTY InOnePlace)
+app_window_tlc(app_window_tlc_composer_refusedfirst AppComposer witnesses/WComposerRefusedFirst.cfg invariant PROPERTY HeldInOrder)
+app_window_tlc(app_window_tlc_composer_reopen AppComposer witnesses/WComposerReopenForgets.cfg invariant PROPERTY InOnePlace)
+app_window_tlc(app_window_tlc_composer_answer AppComposer witnesses/WComposerAnswerEnds.cfg invariant PROPERTY NeverOffScreen)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_composer_trace_${seed} AppComposerTrace AppComposerTrace.cfg pass
+                   WALK app_window_composer_walk DATA AppComposerTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_window_tlc(app_window_tlc_composer_trace_faulty AppComposerTrace AppComposerTrace.cfg deadlock
+               WALK app_window_composer_walk DATA AppComposerTraceData SEED 1 STEPS 300 FAULTY answerends)

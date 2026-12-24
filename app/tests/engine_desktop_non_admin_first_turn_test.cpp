@@ -6,6 +6,7 @@
 //   2. Submitting to a disallowed AI session ("beta") and invoking admin-only RPCs as "alpha"
 //      are cleanly refused without crashing, corrupting outbox, or leaking unauthorized state.
 #include "app/engine/engine.h"
+#include "desktop_send.h"
 #include "desktop_stream_wait.h"
 
 #include <cstdint>
@@ -127,7 +128,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
         pump();
     }
 

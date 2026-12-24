@@ -11,6 +11,7 @@
 #include <charconv>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <variant>
 
 namespace nexus::app::engine {
@@ -127,6 +128,60 @@ bool hide_mode(const WindowActionContext& c, const jl::JsonValue&, std::string&)
 // {"do": "none"}: the input is the window's and does nothing (a held key's repeat); nothing under it gets it.
 bool none(const WindowActionContext&, const jl::JsonValue&, std::string&) { return true; }
 
+// The prompt's acts, on the session the active tab shows (scripts/views/window_prompt.star prompt_actions, which says
+// when; app/engine/prompt_keys.cpp, which does them).
+bool with_engine(const WindowActionContext& c, std::string& why) {
+    if (c.engine == nullptr) why = "there is no window to act on";
+    return c.engine != nullptr;
+}
+bool nudge(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->nudge_shown();
+    return true;
+}
+bool hold(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->hold_draft();
+    return true;
+}
+// {"do": "release", "interrupt"}: the held text and the draft are sent; with `interrupt` the AI is woken to read them.
+bool release(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    const auto& object = *action.as_object();
+    const auto found = object.find("interrupt");
+    c.engine->submit_active_draft(found != object.end() && found->second == jl::JsonValue(true));
+    return true;
+}
+// {"do": "send_draft", "after_files"}: the draft alone; with `after_files`, after a message whose files are on their way.
+bool send_draft(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    const auto& object = *action.as_object();
+    const auto found = object.find("after_files");
+    c.engine->send_draft(found != object.end() && found->second == jl::JsonValue(true));
+    return true;
+}
+bool take_queue(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->take_queue();
+    return true;
+}
+bool clear_prompt(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->clear_prompt();
+    return true;
+}
+// {"do": "prompt_notice", "text"}: one line for the person; what he typed stays.
+bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    const auto* text = text_field(action, "text");
+    if (text == nullptr || text->empty()) {
+        why = "it needs a text";
+        return false;
+    }
+    c.engine->prompt_notice(*text);
+    return true;
+}
+
 // {"do": "sound", "cue"}: a cue of the layer's `sounds` (app/engine/window_sounds.h).
 bool sound(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto* cue = text_field(action, "cue");
@@ -157,6 +212,13 @@ constexpr Action kActions[] = {
     {"hide_mode", hide_mode},
     {"none", none},
     {"sound", sound},
+    {"nudge", nudge},
+    {"hold", hold},
+    {"release", release},
+    {"send_draft", send_draft},
+    {"take_queue", take_queue},
+    {"clear_prompt", clear_prompt},
+    {"prompt_notice", prompt_notice},
 };
 
 const Action* find_action(std::string_view name) {

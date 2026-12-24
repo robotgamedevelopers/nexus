@@ -128,6 +128,8 @@ struct QuotedImageRef {
 
 struct DraftState {
     std::string text;
+    std::string held_text{};   // held above the prompt until it is sent (composer.h), its lines one text
+    std::size_t held_returned = 0;   // how much of held_text, from its start, was sent and came back
     std::size_t caret = 0;
     std::size_t selection_anchor = 0;
     std::vector<QuotedImageRef> quoted_images;

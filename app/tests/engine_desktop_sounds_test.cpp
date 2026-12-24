@@ -12,9 +12,8 @@
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_sounds.h"
-#include "app/window_audio/tests/sound_fixture.h"
-#include "app/window_audio/tests/ui_audio_steps.h"
 #include "desktop_test_harness.h"
+#include "window_ear.h"
 
 #include <algorithm>
 #include <iostream>
@@ -26,7 +25,6 @@ using namespace nexus::app;
 using namespace nexus::app::test;
 namespace fs = std::filesystem;
 namespace ci = nexus::core::interface;
-namespace wa = nexus::app::window_audio;
 
 #if defined(__APPLE__)
 constexpr auto kCommand = ci::mod::super;
@@ -35,60 +33,12 @@ constexpr auto kCommand = ci::mod::alt;
 #endif
 constexpr std::uint32_t kEnter = 13, kEscape = 27, kDown = 0xFF54;
 
-void need(bool ok, const std::string& what) {
-    if (!ok) throw std::runtime_error(what);
-}
-
 std::string read_file(const fs::path& path) {
     std::ifstream in(path);
     std::ostringstream text;
     text << in.rdbuf();
     return text.str();
 }
-
-// What the window's output played since the last ask.
-class Ear {
-public:
-    Ear(engine::UnifiedWindowEngine& window, std::shared_ptr<wa::Tape> tape, const std::vector<wa::sound_fixture::Cue>& v1)
-        : steps_{window.sounds().voice()}, tape_(std::move(tape)), v1_(v1), asked_(steps_.tickets()) {}
-
-    // One cue, v1's `name`; "" for silence: no cue was asked for at all.
-    void hears(const std::string& name, const std::string& why) {
-        need(steps_.tickets() == asked_ + (name.empty() ? 0u : 1u),
-             why + ": " + std::to_string(steps_.tickets() - asked_) + " cues, not " + (name.empty() ? "none" : "one"));
-        asked_ = steps_.tickets();
-        if (name.empty()) return;
-        const auto cue = std::find_if(v1_.begin(), v1_.end(), [&](const auto& c) { return c.name == name; });
-        need(cue != v1_.end(), "the fixture has " + name);
-        need(plays() == cue->samples, why + ": it is not v1's " + name);
-    }
-    // The samples of the one cue asked for, without the silence after it.
-    std::vector<float> plays() {
-        steps_.press(0);
-        auto heard = tape_->frames(48000);
-        need(!steps_.sounding(), "a cue is over in a second");
-        while (!heard.empty() && heard.back() == 0) heard.pop_back();
-        // A cue ends in silence of its own: as many samples as v1's cue of that length has.
-        for (const auto& cue : v1_) {
-            if (cue.samples.size() < heard.size()) continue;
-            auto padded = heard;
-            padded.resize(cue.samples.size());
-            if (wa::sound_fixture::same(padded, cue.samples)) return cue.samples;
-        }
-        return heard;
-    }
-    void from_here() { asked_ = steps_.tickets(); }
-    void skip() {
-        from_here();
-        (void)plays();
-    }
-
-private:
-    wa::UiAudioSteps steps_;
-    std::shared_ptr<wa::Tape> tape_;
-    const std::vector<wa::sound_fixture::Cue>& v1_;
-    std::uint64_t asked_;
-};
 
 void press(Desktop& desktop, std::uint32_t key, std::uint32_t modifiers = 0, bool repeated = false) {
     ci::Input input;
