@@ -3,6 +3,8 @@
 #include "label.h"
 #include "pulse.h"
 
+#include "pr/kit_button.h"
+
 #include "app/window/session_menu.h"
 
 #include <algorithm>
