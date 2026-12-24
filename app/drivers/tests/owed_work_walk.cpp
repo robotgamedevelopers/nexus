@@ -26,7 +26,7 @@ namespace {
 
 const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
 constexpr std::uint64_t kUnitMs = 5000;  // the trace's unit of time
-constexpr std::uint64_t kFullWalk = 800;
+constexpr std::uint64_t kFullWalk = 1600;
 
 }  // namespace
 
@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
     std::map<std::string, int> kinds;
     std::map<std::string, int> reached{{"stopped-owed", 0}, {"held", 0},       {"hung-stop", 0}, {"idle-restart", 0},
                                        {"same-driver", 0},  {"fresh-driver", 0}, {"spent", 0},
-                                       {"start-failed-prompt", 0}};
+                                       {"prompt-after-hold", 0}};
     const auto record = [&](const std::string& op, std::uint32_t n = 0) {
         const SessionSnapshot& s = r.snap();
         std::string q;
@@ -90,6 +90,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "owed_work_walk: the manager refused step %zu, %s\n", trace.size() + 1, op);
         return 1;
     };
+    bool polled = false;  // a poll has found the starts held, so nothing more is tried
     bool poll_next = false;  // what a step made due is run by the next poll, before anything else is said
     while (trace.size() < steps) {
         const SessionSnapshot& s = r.snap();
@@ -98,11 +99,11 @@ int main(int argc, char** argv) {
         if (roll < 12) {
             if (s.queue.size() >= kMaxQueue) continue;
             if (roll < 6 && turn == 0 && !s.driver_alive && !s.stopped_by_person && !s.queue.empty()) {
+                if (s.starts_held && polled) ++reached["prompt-after-hold"];
                 r.refusing.refuse = true;  // no driver can start for it: it is kept
                 const Status st = r.mgr->submit_prompt("s", "person", nullptr, false, now);
                 r.refusing.refuse = false;
                 if (!st.is_ok()) return refused_step("personfail");
-                ++reached["start-failed-prompt"];
                 record("personfail");
                 poll_next = true;
                 continue;
@@ -157,20 +158,21 @@ int main(int argc, char** argv) {
             if (!r.mgr->end_stop_by_person("s", now).is_ok()) return refused_step("stopover");
             record("stopover");
             poll_next = true;
-        } else if (roll < 65) {
+        } else if (roll < 62) {
             if (s.driver_alive && turn == 0 && s.child_count == 0) ++reached["idle-restart"];
-            const bool plain = roll < 62;
+            const bool plain = roll < 61;
             if (plain) r.mgr->shutdown();
             if (!r.start_server(now)) return refused_step("restart");
             record(plain ? "shutdown" : "restart");
         } else {
-            static constexpr std::uint32_t kWaits[] = {0, 0, 0, 1, 1, 1, 2, 6, 6, 24, 24, 120};
+            static constexpr std::uint32_t kWaits[] = {0, 0, 1, 1, 1, 2, 6, 6, 24, 24, 24, 120};
             const std::uint32_t n = kWaits[next_rand() % std::size(kWaits)];
             now += n * kUnitMs;
             // Starts are refused in runs, so that three in a row come within a walk.
             refused = refused ? next_rand() % 4 != 0 : next_rand() % 6 == 0;
             r.refusing.refuse = refused;
             const bool alive = s.driver_alive;
+            const bool held_before = s.starts_held;
             const bool kids = s.child_count > 0;
             const bool red = s.last_turn_errored && turn == 0 && !s.stopped_by_person && !s.starts_held;
             if (s.stopped_by_person && !alive && !s.queue.empty()) ++reached["stopped-owed"];
@@ -183,6 +185,7 @@ int main(int argc, char** argv) {
             if (red && alive && !kids && !t.last_turn_errored && t.open_turn == 0) ++reached["fresh-driver"];
             if (red && n >= 24 && t.last_turn_errored && !t.starts_held) ++reached["spent"];
             record(refused ? "pollfail" : "poll", n);
+            polled = t.starts_held && held_before;
         }
         if (r.snap().open_turn != turn) stopping = false;
     }
