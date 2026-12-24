@@ -64,7 +64,8 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         out.pointer.button = static_cast<std::uint8_t>(std::min(input.button, 255u));
         out.pointer.primary = true;
         out.pointer.type = PrAppPointerType_Mouse;
-        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? 1u : 0u;
+        // A core before interface minor 1 counts no clicks: each press is a first one.
+        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? static_cast<std::uint8_t>(std::clamp(input.clicks, 1u, 255u)) : 0u;
         return true;
     };
     const PrStringView text(input.text.data(), input.text.size());
@@ -82,6 +83,18 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         // The window's deltas move the content; Prax's move the view of it.
         out.scroll.delta = PrVec2{-input.dx, -input.dy};
         out.scroll.unit = PrAppScrollUnit_Pixel;
+        if (input.scroll_lines) {
+            out.scroll.delta.x /= core::interface::kScrollLinePoints;
+            out.scroll.delta.y /= core::interface::kScrollLinePoints;
+            out.scroll.unit = PrAppScrollUnit_Line;
+        }
+        switch (input.scroll_phase) {
+        case core::interface::scroll_phase::begin: out.scroll.phase = PrAppScrollPhase_Begin; break;
+        case core::interface::scroll_phase::change: out.scroll.phase = PrAppScrollPhase_Change; break;
+        case core::interface::scroll_phase::end: out.scroll.phase = PrAppScrollPhase_End; break;
+        case core::interface::scroll_phase::momentum: out.scroll.phase = PrAppScrollPhase_Momentum; break;
+        default: out.scroll.phase = PrAppScrollPhase_None; break;
+        }
         return true;
     case InputKind::key_down:
     case InputKind::key_up:
@@ -101,8 +114,14 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
             out.input.selection = PrAppTextRange{std::min(a, b), std::max(a, b)};
         }
         return true;
+    case InputKind::paste:
+        out.kind = PrAppEventKind_Paste;
+        out.input.text = text;
+        return !input.text.empty();
     case InputKind::focus:
-    case InputKind::resize: return false;
+    case InputKind::resize:
+    case InputKind::pointer_leave:   // PraxWindow::leave
+    case InputKind::drop: return false;
     }
     return false;
 }

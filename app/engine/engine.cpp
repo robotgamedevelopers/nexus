@@ -5265,15 +5265,27 @@ Status UnifiedWindowEngine::render_surface_rgba(
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
+    if (frame_target_ != nullptr) frame_target_->drawn = WindowHost::Target::Drawn::Pixels;
     if (window_host_ && starlark_) {
         if (surface_module.empty()) (void)reload_starlark_if_changed();   // the branch above did not
         // The Prax window draws the whole window, the hand-drawn picture where the game shows it (window_host.h).
         std::string why;
-        const bool drawn = window_host_->paint(window_host_context(frame_seq), width_px, height_px, scale, out_rgba, why);
+        const bool drawn = window_host_->paint(window_host_context(frame_seq), width_px, height_px, scale, out_rgba, why,
+                                                frame_target_);
         if (!drawn && why != window_host_error_) {
             std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
         }
         window_host_error_ = drawn ? std::string() : why;
+        // Text edited in the Prax window: its caret is where an input method's list goes.
+        const auto asked = window_host_->output();
+        if (drawn && text_caret != nullptr && asked.has_caret) {
+            const auto px = [scale](float v, std::uint32_t limit) {
+                return static_cast<std::uint32_t>(std::lround(std::clamp(v * scale, 0.0f, static_cast<float>(limit))));
+            };
+            const std::uint32_t x = px(asked.caret_x, width_px), y = px(asked.caret_y, height_px);
+            *text_caret = {x, y, std::max(1u, px(asked.caret_x + asked.caret_w, width_px) - x),
+                           std::max(1u, px(asked.caret_y + asked.caret_h, height_px) - y)};
+        }
     }
     return Status{};
 }
@@ -5888,34 +5900,56 @@ public:
         core::window::TextCaret frame_caret{};
         caret = &frame_caret;
 #endif
-        if (Status rs = win_.render_surface_rgba(
-                surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret,
-                /*follow_active_tab=*/true); !rs.ok()) return rs;
+        if (!surface_) surface_ = application::make_surface_bridge();
+        std::string error;
+        // The last frame core took is still up, and it can be told so (interface minor 1).
+        const bool minor1 = host_.agreed_minor() >= 1;
+        const bool same_size = shown_.width_px == w && shown_.height_px == h && shown_.scale == scale;
+        WindowHost::Target target;
+        target.headroom = tick.headroom;
+        target.potential_headroom = tick.potential_headroom;
+        target.may_skip = minor1 && same_size;
+        // With a GPU the window is drawn straight into the surface core shows, in half floats where the display shows
+        // light brighter than white (as v1's swap chain: Prax's PrGpuSwapChainIntent_Hdr).
+        FrameSurface into;
+        if (win_.draws_on_gpu()) {
+            application::GpuSlot next;
+            const auto depth = minor1 && tick.potential_headroom > 1.0f ? application::SurfaceDepth::rgba16f
+                                                                        : application::SurfaceDepth::bgra8;
+            if (surface_->resize_to(w, h, depth, error) && surface_->acquire_gpu_slot(next, error)) {
+                into = {next.slot, next.io_surface, next.generation, depth == application::SurfaceDepth::rgba16f};
+                target.surface = &into;
+            }
+        }
+        win_.set_frame_target(&target);
+        const Status rs = win_.render_surface_rgba(surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale,
+                                                   caret, /*follow_active_tab=*/true);
+        win_.set_frame_target(nullptr);
+        if (!rs.ok()) return rs;
 
-        // Nothing changed since the last frame core took: say so, and core keeps showing it (interface minor 1). No
-        // surface is written, and none is shown again.
+        using Drawn = WindowHost::Target::Drawn;
         const ShownFrame shown{w, h, scale, caret != nullptr ? *caret : core::window::TextCaret{}};
-        if (host_.agreed_minor() >= 1 && surface_ && shown == shown_ && frame_rgba_ == shown_rgba_) {
+        if (target.drawn == Drawn::Unchanged ||
+            (target.drawn == Drawn::Pixels && target.may_skip && shown == shown_ && frame_rgba_ == shown_rgba_)) {
             if (Status us = host_.submit_unchanged(conn_, tick.frame_number); !us.ok()) return us;
             return host_.send_heartbeat(conn_, tick.frame_number);
         }
 
-        if (!surface_) surface_ = application::make_surface_bridge();
-        std::string error;
-        if (!surface_->resize(w, h, error)) return Status{Code::os, 0, error};
-
-        std::uint32_t slot = 0;
-        std::uint8_t* bgra = nullptr;
-        std::uint32_t stride = 0;
-        if (!surface_->acquire_write_slot(slot, bgra, stride, error)) return Status{Code::os, 0, error};
-        for (std::uint32_t y = 0; y < h; ++y) {
-            const auto* src = frame_rgba_.data() + static_cast<std::size_t>(y) * w * 4u;
-            auto* dst = bgra + static_cast<std::size_t>(y) * stride;
-            for (std::uint32_t x = 0; x < w; ++x, src += 4, dst += 4) {
-                dst[0] = src[2];
-                dst[1] = src[1];
-                dst[2] = src[0];
-                dst[3] = src[3];
+        std::uint32_t slot = into.slot;
+        if (target.drawn == Drawn::Pixels) {
+            if (!surface_->resize_to(w, h, application::SurfaceDepth::bgra8, error)) return Status{Code::os, 0, error};
+            std::uint8_t* bgra = nullptr;
+            std::uint32_t stride = 0;
+            if (!surface_->acquire_write_slot(slot, bgra, stride, error)) return Status{Code::os, 0, error};
+            for (std::uint32_t y = 0; y < h; ++y) {
+                const auto* src = frame_rgba_.data() + static_cast<std::size_t>(y) * w * 4u;
+                auto* dst = bgra + static_cast<std::size_t>(y) * stride;
+                for (std::uint32_t x = 0; x < w; ++x, src += 4, dst += 4) {
+                    dst[0] = src[2];
+                    dst[1] = src[1];
+                    dst[2] = src[0];
+                    dst[3] = src[3];
+                }
             }
         }
 
@@ -5936,7 +5970,8 @@ public:
 #endif
         if (Status ss = host_.submit_surface(conn_, frame, std::move(handle)); !ss.ok()) return ss;
         shown_ = shown;
-        shown_rgba_.swap(frame_rgba_);
+        if (target.drawn == Drawn::Pixels) shown_rgba_.swap(frame_rgba_);
+        else shown_rgba_.clear();
         return host_.send_heartbeat(conn_, tick.frame_number);
     }
 

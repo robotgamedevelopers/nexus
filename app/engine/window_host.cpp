@@ -166,8 +166,9 @@ void WindowHost::dispatch(const Context& c, const WindowPainter::Events& events)
 }
 
 bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t height_px, float scale,
-                       std::vector<std::uint8_t>& rgba, std::string& error) {
-    painted_ = false;
+                       std::vector<std::uint8_t>& rgba, std::string& error, Target* target) {
+    const bool shown = std::exchange(painted_, false);
+    if (target != nullptr) target->drawn = Target::Drawn::Pixels;
     if (rgba.size() < static_cast<std::size_t>(width_px) * height_px * 4u || width_px == 0 || height_px == 0) {
         error = "the frame is smaller than its size";
         return false;
@@ -176,8 +177,20 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     width_ = static_cast<float>(width_px) / ratio;
     height_ = static_cast<float>(height_px) / ratio;
     const bool drawable = refresh(c, error);
-    if (!drawable || hand_drawn_covers(c.shell)) painter_->cancel(c.time_s, true);
+    if (!drawable || hand_drawn_covers(c.shell)) {
+        painter_->cancel(c.time_s, true);
+        touched_ = true;
+    }
     if (!drawable) return false;
+    const Drawn now{width_px, height_px, ratio, target != nullptr ? target->headroom : 1.0f,
+                    target != nullptr ? target->potential_headroom : 1.0f, frame_calls_,
+                    c.sync != nullptr ? c.sync->applied_seq() : 0};
+    if (target != nullptr && target->may_skip && shown && !touched_ && now == drawn_ && rgba == drawn_legacy_ &&
+        !painter_->wants_frame(c.time_s)) {
+        target->drawn = Target::Drawn::Unchanged;
+        painted_ = true;
+        return true;
+    }
     WindowPaint paint;
     paint.facts = &facts_;
     paint.edits = &edits_;
@@ -187,9 +200,24 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     paint.height_px = height_px;
     paint.scale = ratio;
     paint.rgba = &frame_;
+    paint.headroom = now.headroom;
+    paint.potential_headroom = now.potential_headroom;
     WindowPainter::Events events;
-    painted_ = painter_->paint(paint, events, error);
-    if (painted_) rgba.swap(frame_);
+    if (target != nullptr && target->surface != nullptr && painter_->draws_on_gpu()) {
+        paint.surface = target->surface;
+        painted_ = painter_->paint(paint, events, error);
+        if (painted_) {
+            target->drawn = Target::Drawn::Surface;
+        } else if (!painter_->draws_on_gpu()) {
+            std::fprintf(stderr, "nexus window: drawn on the CPU from here on: %s\n", error.c_str());
+            paint.surface = nullptr;
+        }
+    }
+    if (!painted_ && paint.surface == nullptr) painted_ = painter_->paint(paint, events, error);
+    drawn_ = now;
+    touched_ = target == nullptr || !events.empty();   // a picture drawn for something else is not what is on the screen
+    if (target != nullptr) drawn_legacy_ = rgba;
+    if (painted_ && paint.surface == nullptr) rgba.swap(frame_);
     dispatch(c, events);
     return painted_;
 }
@@ -197,6 +225,7 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     using core::interface::InputKind;
     using HeaderInput = window::WindowShell::HeaderInput;
+    touched_ = true;
     // First of all: nothing of the painter's runs with what a window that has locked since could read.
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
@@ -222,7 +251,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
 
     // What the person does through the window is their activity, through the lock as a click is (window_shell.h
     // header_input); a pointer that only passes over it, and a release, are not.
-    const bool key = input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::scroll;
+    const bool key = input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::scroll ||
+                     input.kind == InputKind::paste || input.kind == InputKind::drop;
     const auto act_kind = input.kind == InputKind::pointer_down ? HeaderInput::Press : key ? HeaderInput::Key : HeaderInput::Passing;
     WindowPainter::Events events;
     bool taken = painter_->input(input, c.time_s, events);
@@ -235,7 +265,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
             return true;
         }
     }
-    if (!taken && (input.kind == InputKind::key_down || input.kind == InputKind::text)) {
+    if (!taken && (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {
         taken = painter_->focused_input(input, c.time_s, events);
     }
     if (!taken) {

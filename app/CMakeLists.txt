@@ -611,6 +611,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_host_walk PRIVATE ${app_warnings})
+        # A still window's frames (app/engine/models/EngineWindowStillTrace.tla).
+        add_executable(app_engine_window_still_walk engine/window_still_walk.cpp)
+        target_link_libraries(app_engine_window_still_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_still_walk PRIVATE ${app_warnings})
 
         add_executable(app_engine_starlark_reload_test engine/engine_starlark_reload_test.cpp)
         target_link_libraries(app_engine_starlark_reload_test PRIVATE nexus_app_engine)
@@ -1005,6 +1009,18 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY LockedNamesNothing NODEADLOCK)
             engine_tlc(app_engine_tlc_window_host_silent EngineWindowHost witnesses/WEngineWindowHostSilent.cfg
                        invariant PROPERTY SaysWhenItIsOld NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still EngineWindowStill EngineWindowStill.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_input EngineWindowStill witnesses/WEngineWindowStillInput.cfg
+                       invariant PROPERTY NeverStale NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_legacy EngineWindowStill witnesses/WEngineWindowStillLegacy.cfg
+                       invariant PROPERTY NeverStale NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_animation EngineWindowStill witnesses/WEngineWindowStillAnimation.cfg
+                       invariant PROPERTY NeverStale NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_always EngineWindowStill witnesses/WEngineWindowStillAlways.cfg
+                       invariant PROPERTY StillDrawsNothing NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_trace_bad EngineWindowStillTrace EngineWindowStillTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_window_still_walk DATA EngineWindowStillTraceData SEED 1 STEPS 20 FAULTY drawn)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_escape EngineWindowPress witnesses/WEngineWindowPressEscapeForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)
@@ -1016,6 +1032,8 @@ if(NEXUS_UNIFIED_ENGINE)
             foreach(seed 1 2 3 4)
                 engine_tlc(app_engine_tlc_window_press_trace_${seed} EngineWindowPressTrace EngineWindowPressTrace.cfg pass
                            WALK app_engine_window_press_walk DATA EngineWindowPressTraceData SEED ${seed} STEPS 300)
+                engine_tlc(app_engine_tlc_window_still_trace_${seed} EngineWindowStillTrace EngineWindowStillTrace.cfg pass
+                           WALK app_engine_window_still_walk DATA EngineWindowStillTraceData SEED ${seed} STEPS 300)
                 engine_tlc(app_engine_tlc_window_host_trace_${seed} EngineWindowHostTrace EngineWindowHostTrace.cfg pass
                            WALK app_engine_window_host_walk DATA EngineWindowHostTraceData SEED ${seed} STEPS 200)
             endforeach()
