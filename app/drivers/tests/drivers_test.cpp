@@ -1548,7 +1548,15 @@ void test_one_turn_child_separation_and_ended_work_return() {
         host2.enqueue_stdout_all(proto::encode_driver_message(dn));
     }
     CHECK(mgr2->poll_session("42", 0, 3000).is_ok());
-    CHECK(mgr2->session("42")->open_turn == 0);
+    // What waited behind the go on opens next, and ends too.
+    for (int i = 0; i < 3 && mgr2->session("42")->open_turn != 0; ++i) {
+        proto::Done dn;
+        dn.turn = mgr2->session("42")->open_turn;
+        dn.outcome = proto::Outcome::Ok;
+        host2.enqueue_stdout_all(proto::encode_driver_message(dn));
+        CHECK(mgr2->poll_session("42", 0, 3001).is_ok());
+    }
+    CHECK(mgr2->session("42")->open_turn == 0 && mgr2->session("42")->queue.empty());
     CHECK(mgr2->session("42")->child_count == 1);
     CHECK(mgr2->session("42")->return_owed == 0);
     CHECK(mgr2->all_turns_quiet(Harness::Mock)); // Background child does NOT block quiet check!
