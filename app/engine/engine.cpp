@@ -3261,8 +3261,6 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     options.expose_kind = [local = cfg_.local_roster_window, expose = std::move(options.expose_kind)](
                               std::string_view kind) {
         if (kind == ui_layer_store::kHistoryKind || (kind == ui_layer_store::kLayerKind && !local)) return false;
-        // How far a session's prompts are applied goes wherever its transcript does: it says what that holds.
-        if (kind == sync::kKindSessionPromptsApplied) kind = sync::kKindSessionTranscript;
         return !expose || expose(kind);
     };
     active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;

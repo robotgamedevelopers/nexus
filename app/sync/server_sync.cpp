@@ -494,7 +494,10 @@ void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 
 bool ServerSync::visible_kind(std::string_view kind) const {
     if (!opts_.text_session.empty() && kind != kKindSessionTranscript) return false;
-    return !is_internal_sync_kind(kind) && (!opts_.expose_kind || opts_.expose_kind(kind));
+    if (is_internal_sync_kind(kind)) return false;
+    // How far a session's prompts are applied goes wherever its transcript does: it says what that holds.
+    if (kind == kKindSessionPromptsApplied) kind = kKindSessionTranscript;
+    return !opts_.expose_kind || opts_.expose_kind(kind);
 }
 
 Status ServerSync::start() {
