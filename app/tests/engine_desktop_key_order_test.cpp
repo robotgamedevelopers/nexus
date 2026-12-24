@@ -251,15 +251,14 @@ void run(const std::string& repo_root) {
         const int heard = a.holder == KeyHolder::Page ? count() : 0;
         // A key goes down in A and is held. Over a page in one round alone: a page may be told that a held key was let go,
         // and in the other round it must hear nothing at all.
-        const bool holds = a.holder != KeyHolder::Page || ends == kEnter;
+        const bool composes = a.holder == KeyHolder::Prompt && ends == kEscape;   // and in the prompt, a word is composed
+        const bool holds = a.holder == KeyHolder::Page ? ends == kEnter : !composes;
         if (holds) {
             send(ci::InputKind::key_down, 'p');
             text("p");
             draw();
             if (a.holder == KeyHolder::Page) fine(settle([&] { return count() != heard; }, 2000), "the press is the page's");
         }
-        // An input method is in the middle of a word there.
-        const bool composes = a.holder == KeyHolder::Prompt;
         const auto compose = [&](const char* marked) {
             ci::Input in;
             in.kind = ci::InputKind::text;

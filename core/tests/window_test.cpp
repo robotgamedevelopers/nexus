@@ -476,6 +476,7 @@ void test_input_translation_and_rescue_chord() {
     CHECK_OK(p.inject_event(chord_up));
 
     // Also inject PC rescue chord Ctrl+Alt+Shift+R while rescue is active -> toggles back cleanly!
+    paste.kind = iface::InputKind::paste;
     CHECK_OK(p.inject_event(paste));
 
     win::WindowEvent pc_down{};
