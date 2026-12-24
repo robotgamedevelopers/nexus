@@ -1648,6 +1648,21 @@ void BusEngine::on_driver_poll(std::uint64_t session_id, DriverSessionState st) 
     previous = st;
 }
 
+bool BusEngine::set_signed_out_sessions(std::string ai_name, std::map<std::uint64_t, std::string> sessions) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    const std::string key = ascii_lower(ai_name);
+    if (sessions.empty() && avail_.find(key) == avail_.end()) return false;
+    auto& av = avail_[key];
+    if (av.signed_out_sessions == sessions) return false;
+    av.signed_out_sessions = std::move(sessions);
+    (void)mutate([&](BusState& st) {
+        release_held_if_ready_locked(st, now_ms);
+        return Status::Ok();
+    });
+    return true;
+}
+
 void BusEngine::set_health_unknown(std::string ai_name, bool unknown) {
     std::lock_guard<std::mutex> lock(mu_);
     avail_[ascii_lower(ai_name)].health_unknown = unknown;

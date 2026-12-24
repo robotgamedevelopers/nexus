@@ -214,6 +214,20 @@ public:
     using DriverLog = std::function<void(std::string_view line)>;
     void set_driver_log(DriverLog fn) { driver_log_ = std::move(fn); }
 
+    // Which of v1's two branches the person's prompt takes on a session held for its login (sign_in.cpp). Refused,
+    // v1's hub (hub.cpp:2770-2776, needsVerifiedLogin 3830-3835): a Claude account with an email, or the AI's primary
+    // chat on an account that signs in through nexus; nothing is written, no driver starts, the hold stands, and the
+    // answer is kSignedOutPersonRefused, which the engine words. StartsAgain, v1's supervisor (supervisor.cpp:927-932):
+    // the prompt lifts the session's own hold and a driver starts again for it (the refused one, if still running,
+    // ended first); the account stays signed out for other AIs' mail and wakes until its login lands. The engine
+    // answers from the account and the AI's primary chat (sign_in_route.cpp). With none set, a session its own driver
+    // refused refuses, and one held only by its account being signed out takes the prompt.
+    enum class HeldPromptBranch : std::uint8_t { Refused, StartsAgain };
+    using HeldPromptBranchFn = std::function<HeldPromptBranch(const SessionConfig& cfg)>;
+    void set_held_prompt_branch(HeldPromptBranchFn fn) { held_prompt_branch_ = std::move(fn); }
+    static constexpr std::string_view kSignedOutPersonRefused =
+        "signed out: the person's prompt is refused until the account signs in";
+
     ~DriverSessionManager();
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
@@ -427,6 +441,7 @@ private:
     void hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool held_for_sign_in(const Runtime& rt) const;
     bool person_first_while_signed_out(Runtime& rt);
+    Status person_prompt_while_signed_out(Runtime& rt);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
@@ -508,6 +523,7 @@ private:
     bool closed_ = false;
     WallWrapper wall_wrapper_;
     AdminAuthority admin_authority_;
+    HeldPromptBranchFn held_prompt_branch_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     TurnRedactorFactory redactor_factory_;

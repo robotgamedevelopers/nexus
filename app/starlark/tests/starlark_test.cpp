@@ -822,8 +822,8 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
         std::fprintf(stderr, "load_game_tree error: %s\n", rep.error.c_str());
     }
     CHECK(rep.ok);
-    CHECK(rep.module_count == 42u);  // Includes capacity, placement and their test module, views/bus_notices.star and
-                                     // tools/driver_lines.star and policy/vendor_updates.star.
+    CHECK(rep.module_count == 43u);  // Includes capacity, placement and their test module, views/bus_notices.star and
+                                     // tools/driver_lines.star, policy/vendor_updates.star and views/sign_in_words.star.
     CHECK(rep.test_count >= 48u);
 
     std::vector<uint8_t> arena_bytes;

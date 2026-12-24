@@ -1751,6 +1751,10 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     // Held for a login: another AI's prompt is not taken, so its sender keeps it, as v1 keeps it on the bus until the
     // account signs in (holdReason, hub.cpp:2091-2095). sign_in.cpp.
     if (is_peer && held_for_sign_in(rt)) return Status::refused(std::string(kHeldForSignIn));
+    // The person's: refused, or its driver starts again (set_held_prompt_branch; sign_in.cpp).
+    if (!is_peer) {
+        if (Status hs = person_prompt_while_signed_out(rt); !hs.is_ok()) return hs;
+    }
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
@@ -3158,9 +3162,9 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
         }
     } else if (command_text == "/signin" || command_text == "/resume-sign-in") {
         // The hold lifts only when the login lands (v1: Hub::signInEnrolled / signInPrinted, then Drivers::signedIn).
-        // Starting the vendor's login is a program run in the seat's wall: the engine routes /signin to it through
-        // the walled runner (pull request #2183), which v2 does not have yet; until then nothing is lifted here.
-        return Status::refused("sign-in needs the vendor's login, run in the walled runner, which is not in v2 yet");
+        // The engine routes /signin to the vendor's login, run in the seat's wall by the walled runner, and calls
+        // clear_account_sign_in_hold when it lands (app/engine/sign_in_route.cpp); this layer runs no program.
+        return Status::refused("/signin is the engine's: it starts the vendor's login in the seat's wall");
     } else if (command_text == "/info" || command_text.rfind("/info ", 0) == 0) {
         notice = "**Session info**\n- **AI:** " + rt.snap.config.ai_name + "\n- **Harness:** " +
                  std::string(harness_name(rt.snap.config.harness));

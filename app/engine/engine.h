@@ -13,6 +13,7 @@
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/walled_runner.h"
+#include "app/engine/sign_in_route.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
@@ -162,6 +163,8 @@ struct ConfiguredRoster {
     std::string admin_name;
     // Row 1.16: each AI's settings from ais.json and accounts.json (app/engine/roster_settings.h), by index as ais.
     std::vector<RosterAiSettings> settings;
+    // Every account in accounts.json: its provider and email (row 2.5, the sign-in's words and branches).
+    std::map<std::string, SignInAccountFacts> account_facts;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -295,6 +298,8 @@ public:
     const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
     WalledProcessRunner* walled_runner() noexcept { return walled_runner_.get(); }
     const WalledProcessRunner* walled_runner() const noexcept { return walled_runner_.get(); }
+    // Row 2.5: the sign-in's engine side (/signin, the login's landing, the held prompt's branch, the bus's holds).
+    SignInRoute* sign_in_route() noexcept { return sign_in_route_.get(); }
     AsyncConnectionTag open_async_connection(std::uint64_t connection_id);
     AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
     bool bind_async_connection_session(AsyncConnectionTag conn,
@@ -437,6 +442,8 @@ private:
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
     std::unique_ptr<WalledProcessRunner> walled_runner_;
+    std::unique_ptr<SignInRoute> sign_in_route_;
+    void open_sign_in_route();
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;
@@ -462,6 +469,7 @@ private:
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
+    std::map<std::string, SignInAccountFacts> roster_account_facts_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,

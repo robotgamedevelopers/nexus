@@ -1660,7 +1660,9 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
         }
         case Harness::Codex: {
             if (opts.login) {
-                inner = {opts.binary, "login", "-c", "forced_login_method=\"chatgpt\"",
+                // Codex's device flow, as v1's login_command(device=True) (drivers/rpc/nexus_rpc/codex_account.py:
+                // 102-106): inside the wall its browser flow cannot bind its loopback callback (localhost:1455).
+                inner = {opts.binary, "login", "--device-auth", "-c", "forced_login_method=\"chatgpt\"",
                          "-c", "cli_auth_credentials_store=\"file\""};
                 out.argv = std::move(inner);
                 return Status::ok();

@@ -295,19 +295,32 @@ void held_driver_is_ended() {
 // needs a verified login, and "Sign in to <account> in nexus before sending a prompt." on the AI's primary chat when
 // its account signs in through nexus (hub.cpp:2770-2776; needsVerifiedLogin, hub.cpp:3830-3835). Otherwise the prompt
 // reaches the supervisor, which lifts the session's hold and starts a driver, which holds again if the login is still
-// missing (supervisor.cpp:927-932). The driver layer has no input saying which branch a session is in: this case is
-// the supervisor's branch, for a non-primary session whose account is not Claude-with-email; the next is the hub's.
-// v1 test: supervisor_test.cpp:1667 and :1675-1679 (prompt("again") -> Start).
+// missing (supervisor.cpp:927-932). Which branch a session is in is the engine's to say (set_held_prompt_branch,
+// answered by app/engine/sign_in_route.cpp from the account and the AI's primary chat): this case is the supervisor's
+// branch, for a non-primary session whose account is not Claude-with-email; the next is the hub's. The account stays
+// signed out: another AI's mail is still not taken. v1 test: supervisor_test.cpp:1667 and :1675-1679 (prompt("again")
+// -> Start).
 void person_prompt_after_hold_starts_again() {
     Rig r;
     r.add("s1", "ada", "acct-a");
     r.held("s1");
+    r.mgr->set_held_prompt_branch(
+        [](const SessionConfig&) { return DriverSessionManager::HeldPromptBranch::StartsAgain; });
+    const std::int64_t held_pid = r.pid("s1");
     const std::size_t spawns = r.host.spawns;
     std::uint64_t turn = 0;
     CHECK_V1(r.mgr->submit_prompt("s1", "q-again", &turn, false, 1300).is_ok());
     CHECK(!r.s("s1").sign_in_held);
     CHECK(r.host.spawns == spawns + 1);
     CHECK(r.host.wrote("q-again") == 1);
+    CHECK(turn == 2 && r.s("s1").open_turn == 2);
+    // The refused driver does not outlive the hold it was held for: a fresh one took the prompt.
+    CHECK(held_pid <= 0 || r.host.ended.count(held_pid) == 1);
+    CHECK(r.pid("s1") > 0 && r.pid("s1") != held_pid);
+    // The account is still signed out (v1's hub keeps refused_ until the login lands): mail waits with its sender.
+    CHECK(r.mgr->account_signed_out("acct-a"));
+    CHECK(!r.mgr->submit_prompt("s1", "mail-1", &turn, true, 1310).is_ok());
+    CHECK(r.host.wrote("mail-1") == 0);
 }
 
 // The hub's branch (hub.cpp:2770-2776, 3830-3835): on the primary chat of an account that signs in through nexus, or
@@ -320,6 +333,11 @@ void person_prompt_on_the_held_primary_is_refused() {
     const std::size_t spawns = r.host.spawns;
     std::uint64_t turn = 0;
     CHECK(!r.mgr->submit_prompt("s1", "q-refused", &turn, false, 1300).is_ok());
+    // Named so, as the engine names it, also when the engine says this session is the hub's branch.
+    r.mgr->set_held_prompt_branch(
+        [](const SessionConfig&) { return DriverSessionManager::HeldPromptBranch::Refused; });
+    const Status refused = r.mgr->submit_prompt("s1", "q-refused", &turn, false, 1300);
+    CHECK(!refused.is_ok() && refused.message() == DriverSessionManager::kSignedOutPersonRefused);
     CHECK(r.host.wrote("q-refused") == 0);
     CHECK(r.host.spawns == spawns);
     CHECK(r.s("s1").open_turn == 0);
