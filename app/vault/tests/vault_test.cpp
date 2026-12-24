@@ -679,7 +679,7 @@ void test_compat_import_and_redactor() {
         };
         CHECK(fed({"pin 7Q7"}) == "pin <PIN>");
         CHECK(fed({"pin 7Q7", " and on"}) == "pin <PIN> and on");
-        CHECK(fed({"7Q", "7Q7"}) == "<PIN>Q7");
+        CHECK(fed({"7Q", "7Q7"}) == "<PIN>");  // two that overlap are hidden together
         CHECK(fed({"code 12345", "."}) == "code <CODE>.");
     }
 
@@ -699,6 +699,296 @@ void test_compat_import_and_redactor() {
     fs_std::remove_all(root, ec);
 }
 
+
+// Text that is no secret comes through whole, wherever its pieces are cut and whatever part of it is held back. A
+// registered secret that begins as the text ends makes the redactor hold that end back; a secret redacted earlier in the
+// same piece must not make it take the rest of the word before it for the rest of a secret, and drop it. Keys are random
+// bytes, so a key that begins "e\n" is one in 65,536: each needle here is such a key, made on purpose.
+void test_stream_redactor_keeps_text_beside_a_held_prefix() {
+    phase("stream_redactor_keeps_text_beside_a_held_prefix");
+    const std::string secret = "mk_live_post_open_secret_443322";
+    const std::string text = "live " + secret + " done\nall of it\n";
+    std::size_t lost = 0;
+    std::string first_lost;
+    const std::size_t after = text.find(" done");
+    for (std::size_t from = after; from < text.size(); ++from) {
+        for (std::size_t len = 1; from + len <= text.size(); ++len) {
+            Redactor red;
+            red.add_secret_view("LIVE", secret);
+            red.add_secret_view("HELD", text.substr(from, len) + "\x01held-key-tail");
+            const std::string want = "live <LIVE> done\nall of it\n";
+            CHECK(red.scrub(text) == want);
+            for (std::size_t cut = 0; cut <= text.size(); ++cut) {
+                StreamRedactor sr(red);
+                std::string out = sr.feed(std::string_view(text).substr(0, cut));
+                out += sr.feed(std::string_view(text).substr(cut));
+                out += sr.finish();
+                if (out != want && ++lost == 1) first_lost = out;
+            }
+        }
+    }
+    if (lost != 0) std::fprintf(stderr, "%zu streams differ; the first gave: %s\n", lost, first_lost.c_str());
+    CHECK(lost == 0);
+
+    // What the rule is for still holds: the rest of a token whose beginning was redacted is dropped, also when an
+    // ordinary long token follows an earlier secret in the same piece.
+    Redactor red;
+    red.add_secret_view("LIVE", secret);
+    StreamRedactor sr(red);
+    std::string out = sr.feed(secret + " sk-ant-" + std::string(20000, 'Q'));
+    out += sr.feed(std::string(500, 'Q') + " after");
+    out += sr.finish();
+    CHECK(!contains(out, "QQQQQQQQQQQQQQQQQQQQ"));
+    CHECK(contains(out, "<LIVE> ") && contains(out, " after"));
+}
+
+// A stream gives what one scrub of the whole text gives, wherever the text is cut in two and also byte by byte: the point
+// up to which the redactor lets text go never falls inside a secret that is already there whole.
+void test_stream_redactor_never_cuts_a_whole_secret() {
+    phase("stream_redactor_never_cuts_a_whole_secret");
+    struct Case {
+        const char* name;
+        std::vector<std::string> secrets;
+        std::string text;
+    };
+    const std::string held = "\x01held-key-tail";
+    const std::vector<Case> cases = {
+        {"a secret whose end alone looks like a token", {"p@ss!word-one"}, "login p@ss!word-one"},
+        {"the same with text after it", {"p@ss!word-one"}, "login p@ss!word-one then more\n"},
+        {"a secret of several words", {"correct horse battery"}, "say correct horse battery"},
+        {"a key begins as a secret ends", {"mk_live_secret_322", "2\n" + held}, "live mk_live_secret_322\nnext\n"},
+        {"secrets that overlap in turn", {"one two three", "three four five", "five six" + held}, "x one two three four five six"},
+        {"a key begins as an AWS key ends", {"E\n" + held}, "id AKIAIOSFODNN7EXAMPLE\nnext\n"},
+        {"a key begins as a Google key ends", {"6\n" + held}, "id AIza" + std::string(34, 'b') + "6\nnext\n"},
+        {"a key begins between Bearer and its token", {" q" + held}, "Authorization: Bearer qwertyuiop\nnext\n"},
+        {"a private key in JSON", {"unused-secret"},
+         "{\"k\":\"-----BEGIN PRIVATE KEY-----\\nMIIEabcd\\nQUJD\\n-----END PRIVATE KEY-----\\n\",\"x\":1}\n"},
+        {"the same with carriage returns", {"unused-secret"},
+         "{\"k\":\"-----BEGIN PRIVATE KEY-----\\r\\nMIIEabcd\\r\\n-----END PRIVATE KEY-----\\r\\n\"}\n"},
+        {"a private key in lines", {"unused-secret"},
+         "k:\n-----BEGIN PRIVATE KEY-----\nMIIEabcd\nQUJD\n-----END PRIVATE KEY-----\nnext\n"},
+        {"several spaces after Bearer", {"unused-secret"}, "Authorization: Bearer   qwertyuiop\nnext\n"},
+        {"a key begins inside a URL's host", {"h\n" + held}, "get https://user:hunter22@h\nnext\n"},
+    };
+    for (const Case& c : cases) {
+        Redactor red;
+        for (std::size_t i = 0; i < c.secrets.size(); ++i) red.add_secret_view("S" + std::to_string(i), c.secrets[i]);
+        const std::string want = red.scrub(c.text);
+        CHECK(want != c.text);
+        std::size_t differ = 0;
+        std::string first;
+        auto check = [&](std::size_t cut, const std::string& got) {
+            if (got != want && ++differ == 1) first = "cut at " + std::to_string(cut) + ": " + got;
+        };
+        for (std::size_t cut = 0; cut <= c.text.size(); ++cut) {
+            StreamRedactor sr(red);
+            std::string out = sr.feed(std::string_view(c.text).substr(0, cut));
+            out += sr.feed(std::string_view(c.text).substr(cut));
+            out += sr.finish();
+            check(cut, out);
+        }
+        StreamRedactor sr(red);
+        std::string out;
+        for (const char& ch : c.text) out += sr.feed(std::string_view(&ch, 1));
+        out += sr.finish();
+        check(c.text.size() + 1, out);
+        if (differ != 0) std::fprintf(stderr, "%s: %zu streams differ; the first gave: %s\n", c.name, differ, first.c_str());
+        CHECK(differ == 0);
+    }
+
+    // Nor does it keep back more than it must: a word that has ended is shown at once, though a key begins as the piece
+    // ends. Text that streams to a person must not come one piece late.
+    for (const std::string end : {" ", "\n", "!"}) {
+        Redactor red;
+        red.add_secret_view("HELD", end + held);
+        StreamRedactor sr(red);
+        CHECK(sr.feed("hello alpha" + end) == "hello alpha");
+        CHECK(sr.feed("beta ") == end + "beta" + (end == " " ? "" : " "));
+        CHECK(sr.finish() == (end == " " ? " " : ""));
+    }
+
+    // Around the longest token held (16384), where a full buffer is let go: never with the beginning of a secret in it.
+    const std::string secret = "p@ss!word-one";
+    for (std::size_t fill = 16384 - 24; fill <= 16384 + 8; ++fill) {
+        Redactor red;
+        red.add_secret_view("S", secret);
+        {
+            StreamRedactor sr(red);
+            std::string out = sr.feed(std::string(fill, 'A') + "-----BEGIN ");
+            out += sr.feed("RSA PRIVATE KEY-----\nMIIEkeybody\n-----END RSA PRIVATE KEY-----\n");
+            out += sr.finish();
+            CHECK(!contains(out, "MIIEkeybody"));
+        }
+        for (std::size_t cut = 1; cut < secret.size(); ++cut) {
+            StreamRedactor sr(red);
+            std::string out = sr.feed(std::string(fill, 'x') + secret.substr(0, cut));
+            out += sr.feed(secret.substr(cut) + " after");
+            out += sr.finish();
+            CHECK(!contains(out, "ss!word") && contains(out, " after"));
+        }
+        StreamRedactor sr(red);
+        std::string out = sr.feed(secret + std::string(fill, 'Q') + "/sk-ant-ab");
+        out += sr.feed("cdefghijkl after");
+        out += sr.finish();
+        CHECK(!contains(out, "p@ss") && !contains(out, "cdefgh") && contains(out, " after"));
+    }
+
+    // A secret that repeats over itself, longer than anything held.
+    Redactor red;
+    red.add_secret_view("S", "!!!!!!");
+    StreamRedactor sr(red);
+    std::string out;
+    for (int i = 0; i < 40; ++i) out += sr.feed(std::string(1000, '!'));
+    CHECK(out == "<S>" && sr.holds_input());  // named at once; only the end, which may go on, is held
+    out += sr.finish() + "|";
+    CHECK(!contains(out, "!!!!!!") && contains(out, "<S>"));
+
+    // A private key that never ends, in pieces that each end inside a line: its body is dropped as it comes, not kept.
+    StreamRedactor endless(red);
+    out = endless.feed("-----BEGIN PRIVATE KEY-----\n");
+    std::string piece;
+    while (piece.size() < 4096) piece += "MIIEabcdMIIEabcd\n";
+    piece += "MIIE";
+    for (int i = 0; i < 64; ++i) out += endless.feed(piece);
+    CHECK(out == "[REDACTED:PRIVATE_KEY]");
+    out += endless.feed("\nplain words, all good\n");
+    out += endless.finish();
+    CHECK(!contains(out, "MIIE") && contains(out, "plain words, all good"));
+
+    // A line that begins as the END marker does and cannot become one is text.
+    CHECK(contains(red.scrub("-----BEGIN PRIVATE KEY-----\nMIIEabcd\n-----END of report"), "-----END of report"));
+}
+
+// Random texts made of what redaction can get wrong, cut anywhere. Two judges that share no code with the scanner: the
+// generator, which knows each secret it wrote, and for registered values a search of the whole text at every place.
+void test_stream_redactor_random_against_the_whole_text() {
+    phase("stream_redactor_random_against_the_whole_text");
+    std::uint64_t state = 0x9E3779B97F4A7C15ull;
+    const auto next = [&state](std::size_t n) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return static_cast<std::size_t>(state % n);
+    };
+    const std::vector<std::string> values = {"p@ss!word-one", "correct horse battery", "battery staple", "7Q7x7Q7",
+                                             "\n\x01line-key", "e\n\x02key", " q\x03key", "one\ntwo\nthree", "word-one more"};
+    const std::vector<std::string> lures = {"-----BEGIN ", "-----", "--", "Bearer ", "basic", "https://", "://", "eyJ", "sk-ant-",
+                                            "p@ss!", "correct horse", "7Q7x", "\\", "\\r", "\r", "one\ntwo\n", "AKIA", "M", "-----END "};
+    const std::vector<std::string> seps = {" ", "\n", "\"", "\\n", ", ", "=", "/", "(", "\r\n"};
+    std::size_t differ = 0, seen = 0, lost = 0;
+    std::string first;
+    for (std::size_t round = 0; round < 6000; ++round) {
+        Redactor red;
+        std::vector<std::string> used;
+        for (const auto& v : values) {
+            if (next(2) == 0) continue;
+            used.push_back(v);
+            red.add_secret_view("V" + std::to_string(used.size()), v);
+        }
+        const bool long_runs = round % 8 == 0;
+        std::string text;
+        std::vector<std::string> words;
+        bool keys = false, plain_only = round % 5 == 0;
+        for (std::size_t n = 1 + next(9); n > 0; --n) {
+            const std::size_t kind = plain_only ? 0 : next(long_runs ? 12 : 11);
+            const std::string sep = seps[next(seps.size())];
+            const std::string core = "CORE" + std::string(6 + next(20), 'z');
+            if (kind <= 2) {
+                words.push_back(" w" + std::to_string(n) + "k ");
+                text += words.back();
+            } else if (kind <= 4) {
+                text += values[next(values.size())];
+            } else if (kind == 5) {
+                text += lures[next(lures.size())];
+                keys = true;
+            } else if (kind <= 7) {
+                const std::string brk = next(3) == 0 ? "\n" : next(2) == 0 ? "\\n" : "\r\n";
+                const std::string name = next(2) == 0 ? "RSA PRIVATE KEY" : "PGP PRIVATE KEY BLOCK";
+                text += "-----BEGIN " + name + "-----" + brk;  // with no separator: whatever stands before must not eat it
+                for (std::size_t k = 1 + next(3); k > 0; --k) text += core + brk;
+                if (next(4) != 0) text += "-----END " + name + "-----";
+                text += "\n.\n";
+                keys = true;
+            } else if (kind <= 10) {
+                static const std::vector<std::string> begins = {"sk-ant-", "xoxb-1234567890", "github_pat_", "AGE-SECRET-KEY-1", "glpat-"};
+                const std::size_t shape = next(4);
+                text += sep;
+                if (shape == 0) text += "Bearer" + std::string(1 + next(3), ' ') + core;
+                else if (shape == 1) text += "https://user:" + core + "@host";
+                else if (shape == 2) text += "eyJabcdefgh.eyJabcdefghi." + core;
+                else text += begins[next(begins.size())] + core;
+                text += " ";
+                keys = true;
+            } else {
+                static const std::vector<std::string> runs = {"A", "!", " ", "-", "a/", "\n"};
+                static const std::vector<std::string> heads = {"", "https://", "sk-ant-", "Bearer ", "eyJ", "-----BEGIN ", "https://u:"};
+                const std::string run = runs[next(runs.size())];
+                text += " " + heads[next(heads.size())];
+                for (const std::size_t end = text.size() + 16384 - 40 + next(80); text.size() < end;) text += run;
+                keys = true;
+            }
+        }
+        const std::string whole = red.scrub(text);
+        const auto say = [&](const char* what, const std::string& got) {
+            if (first.empty()) {
+                first = std::string(what) + " in round " + std::to_string(round) + "\n  text: " + text.substr(0, 600) + "\n  whole: " +
+                        whole.substr(0, 600) + "\n  got: " + got.substr(0, 600);
+            }
+        };
+        if (contains(whole, "CORE")) { ++seen; say("a shaped secret shown", whole); }
+        for (const auto& v : used) {
+            if (contains(whole, v)) { ++seen; say("a value shown", whole); }
+        }
+        if (!keys) {
+            // Values only: the search says what stays.
+            std::vector<bool> hidden(text.size(), false);
+            for (const auto& v : used) {
+                for (std::size_t at = text.find(v); at != std::string::npos; at = text.find(v, at + 1)) {
+                    std::fill_n(hidden.begin() + static_cast<std::ptrdiff_t>(at), v.size(), true);
+                }
+            }
+            std::string want, got;
+            for (std::size_t k = 0; k < text.size(); ++k) {
+                if (!hidden[k]) want += text[k];
+            }
+            for (std::size_t k = 0; k < whole.size(); ++k) {
+                if (whole[k] == '<') k = whole.find('>', k);
+                else got += whole[k];
+            }
+            if (got != want) { ++lost; say("text lost or shown", got); }
+        }
+        const std::size_t ways = text.size() < 600 ? 5 : 3;
+        for (std::size_t way = 0; way < ways; ++way) {
+            StreamRedactor sr(red);
+            std::string out;
+            const std::size_t most = way == 0 ? (text.size() < 600 ? 1 : 4096) : way == 1 ? text.size() + 1 : 1 + next(way == 2 ? 9000 : 40);
+            for (std::size_t at = 0; at < text.size();) {
+                const std::size_t len = std::min(text.size() - at, way == 0 ? most : 1 + next(most));
+                out += sr.feed(std::string_view(text).substr(at, len));
+                at += len;
+            }
+            out += sr.finish();
+            if (out != whole) { ++differ; say("a stream differs", out); }
+        }
+    }
+    if (!first.empty()) std::fprintf(stderr, "%s\n", first.c_str());
+    CHECK(differ == 0);
+    CHECK(seen == 0);
+    CHECK(lost == 0);
+
+    // A mark falls where the input before it ended, also when both passes hold.
+    Redactor red;
+    red.add_secret_view("V", "p@ss!word-one");
+    StreamRedactor sr(red);
+    std::string out = sr.feed("plain p@s");
+    CHECK(out == "plain " && sr.mark_cut());
+    out = sr.feed("t -- and");
+    CHECK(out == "p@st -- and" && sr.take_cuts() == std::vector<std::size_t>{3});
+    CHECK(!sr.mark_cut());
+    CHECK(sr.feed(" p@ss!wo").compare(" ") == 0 && sr.mark_cut());
+    CHECK(sr.feed("rd-one sk-an") == "<V> " && sr.take_cuts() == std::vector<std::size_t>{3} && sr.mark_cut());
+    CHECK(sr.finish() == "sk-an" && sr.take_cuts() == std::vector<std::size_t>{5});
+}
 
 void test_stream_redactor_long_tokens_h14() {
     phase("stream_redactor_long_tokens_h14");
@@ -1336,6 +1626,9 @@ int main() {
     test_pq_envelope_and_refusals();
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
+    test_stream_redactor_keeps_text_beside_a_held_prefix();
+    test_stream_redactor_never_cuts_a_whole_secret();
+    test_stream_redactor_random_against_the_whole_text();
     test_stream_redactor_long_tokens_h14();
     test_stream_redactor_holds_input_inside_key();
     test_concurrent_redactor_and_lock();

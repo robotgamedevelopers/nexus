@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <map>
 #include <memory>
@@ -10,8 +11,8 @@
 #include <vector>
 
 #include "nexus/vault/types.h"
-#include "common/pem_scan.h"
 #include "common/redaction_cuts.h"
+#include "common/structural_scan.h"
 
 namespace nexus::app::vault {
 
@@ -22,8 +23,6 @@ struct RedactRule {
 
 struct RedactScratch {
     std::string work;
-    std::string tmp;
-    std::string repl;
     ~RedactScratch();
 };
 
@@ -37,9 +36,9 @@ struct RedactorConfig {
     bool scrub_structural_keys = true;
 };
 
-// High-speed linear-time secret redactor:
-//  1. Scrubs exact registered secret values (and their base64 / base64url / hex / URL-encoded variants) longest-first
-//     using `<NAME>` (or `[REDACTED:<NAME>]`) labels.
+// Linear-time secret redactor, two passes that each go once from left to right:
+//  1. Registered secret values (and their base64 / base64url / hex / URL-encoded variants) become `<NAME>`: the longest
+//     one that begins at a place gives the name, and values that overlap are hidden together, to the last one's end.
 //  2. Scrubs structural secret & private-key patterns in a single linear pass (no std::regex / zero ReDoS risk):
 //     PEM private key blocks, AGE-SECRET-KEY(-PQ)-1..., NXKEY-SECRET-..., Anthropic sk-ant-..., OpenAI sk-proj-/sk-...,
 //     GitHub ghp_/gho_/ghu_/ghs_/ghr_/github_pat_, Slack xox[baprs]-..., JWT eyJ..., AWS AKIA/ASIA..., Google AIza...,
@@ -65,23 +64,22 @@ private:
         std::string replacement;
     };
     struct NeedleTable {
-        std::vector<Candidate> rules;
+        std::vector<Candidate> rules;                 // by first byte, the longest first
+        std::array<std::size_t, 257> first_with{};    // rules[first_with[b], first_with[b + 1]) begin with byte b
         ~NeedleTable();
     };
 
     std::shared_ptr<const NeedleTable> snapshot() const;
     void add_rules(std::vector<Candidate> added);
-    void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
-                         std::string& out, std::vector<std::size_t>* cuts = nullptr) const;
-    std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;
 
     mutable std::mutex mu_;
     RedactorConfig cfg_;
     std::shared_ptr<const NeedleTable> table_;
 };
 
-// Streaming wrapper with safe suffix holdback so neither split exact secrets, encoded variants, nor multi-line
-// PEM private keys / structural tokens leak across arbitrary chunk boundaries.
+// The redactor over output that comes in pieces, cut anywhere: all it returns, with finish(), is what scrub() gives for
+// the whole. Each pass decides a place only once nothing that begins there can still be open (structural_scan.h says the
+// rule), and holds the text from there on.
 class StreamRedactor {
 public:
     explicit StreamRedactor(const Redactor& redactor);
@@ -89,17 +87,22 @@ public:
 
     std::string feed(std::string_view chunk);
     std::string finish();
-    bool mark_cut() { return cuts_.mark(buffer_.size()); }
-    std::vector<std::size_t> take_cuts() { return cuts_.take(); }
-    // Input still buffered, or inside a private key block or a secret token whose rest is swallowed as it comes.
-    bool holds_input() const { return !buffer_.empty() || pem_.active || swallowing_secret_token_; }
+    // Marks the end of the input so far: take_cuts() then says where that is in the next output. false: nothing is held.
+    bool mark_cut();
+    std::vector<std::size_t> take_cuts();
+    // Input still buffered, or inside a private key block or a secret whose rest is dropped as it comes.
+    bool holds_input() const { return !buffer_.empty() || structural_.holds_input(); }
 
 private:
+    std::string pass(std::string_view chunk, bool last);
+    void hide_values(const Redactor::NeedleTable& tbl, bool last, std::string& out);
+
     const Redactor& redactor_;
-    std::string buffer_;
+    std::string buffer_;             // held by the first pass
+    std::size_t covered_ = 0;        // how much of its front belongs to a value already named
     StreamRedactionCuts cuts_;
-    bool swallowing_secret_token_ = false;
-    pem_scan::PemStreamState pem_;
+    structural_scan::StructuralStream structural_;
+    std::vector<std::size_t> finish_cuts_;
 };
 
 } // namespace nexus::app::vault

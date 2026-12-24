@@ -119,7 +119,7 @@ inline void fuzz_vault_envelope_one(const std::uint8_t* data, std::size_t size) 
         streamed += stream.feed(text.substr(off, len));
     }
     streamed += stream.finish();
-    (void)streamed;
+    if (streamed != one_shot) std::abort();  // cut anywhere, a stream gives what the whole text gives
 }
 
 } // namespace nexus::app::vault::fuzz

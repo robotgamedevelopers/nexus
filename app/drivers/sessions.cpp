@@ -274,103 +274,20 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     return Status::ok();
 }
 
-// Standalone structural-only fallback redactor delegating to shared app/common/structural_scan.h
-// (one canonical rule set across vault, edges, and drivers; zero app/vault dependency in app/drivers).
+// The redactor of a manager that was given none: secrets known by their shape only (app/common/structural_scan.h, with no
+// app/vault dependency in app/drivers).
 class StructuralTurnRedactor final : public TurnStreamRedactor {
 public:
-    std::string feed(std::string_view chunk) override {
-        if (pem_.active) {
-            buf_.append(chunk.data(), chunk.size());
-            std::size_t drop = 0;
-            const bool still = pem_.consume(buf_, drop);
-            cuts_.consume(drop, {});
-            if (drop > 0) buf_.erase(0, drop);
-            if (still) return {};
-            return drain(false);
-        }
-        buf_.append(chunk.data(), chunk.size());
-        return drain(false);
-    }
-
-    std::string finish() override {
-        if (pem_.active) {
-            std::size_t drop = 0;
-            const bool all_pem = pem_.finish(buf_, drop);
-            cuts_.consume(drop, {});
-            if (drop > 0) buf_.erase(0, drop);
-            if (all_pem) return {};
-        }
-        return drain(true);
-    }
-
-    bool mark_cut() override { return cuts_.mark(buf_.size()); }
-    std::vector<std::size_t> take_cuts() override { return cuts_.take(); }
-    bool holds_input() const override { return !buf_.empty() || pem_.active; }
+    std::string feed(std::string_view chunk) override { return stream_.feed(chunk); }
+    std::string finish() override { return stream_.finish(); }
+    bool mark_cut() override { return stream_.mark_cut(); }
+    std::vector<std::size_t> take_cuts() override { return stream_.take_cuts(); }
+    bool holds_input() const override { return stream_.holds_input(); }
 
 private:
-    static bool is_ws(char c) noexcept {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-    }
-
-    std::string drain(bool final_flush) {
-        if (buf_.empty()) return {};
-        structural_scan::StructuralOptions opts;
-        if (!final_flush) {
-            const std::size_t bp = buf_.rfind("-----BEGIN ");
-            if (bp != std::string::npos) {
-                bool closed = false;
-                const std::size_t span = pem_scan::scan_pem_span(buf_, bp, closed);
-                if (!closed && (span == 0 || bp + span == buf_.size()) && buf_.size() < 65536) {
-                    return {};
-                }
-            }
-            std::size_t emit_len = buf_.size();
-            std::size_t tail_start = emit_len;
-            auto is_delim = [](char c) noexcept {
-                return is_ws(c) || c == '=' || c == '"' || c == '\'' || c == '(' || c == '[' || c == ',';
-            };
-            while (tail_start > 0 && !is_delim(buf_[tail_start - 1])) --tail_start;
-            const std::string_view tail_word(buf_.data() + tail_start, emit_len - tail_start);
-            const bool hold_tail = structural_scan::could_be_secret_word(tail_word);
-            std::size_t prev_end = tail_start;
-            while (prev_end > 0 && is_ws(buf_[prev_end - 1])) --prev_end;
-            std::size_t prev_start = prev_end;
-            while (prev_start > 0 && !is_ws(buf_[prev_start - 1])) --prev_start;
-            const std::string_view prev_word(buf_.data() + prev_start, prev_end - prev_start);
-            const bool after_auth =
-                (prev_end > prev_start) &&
-                ((pem_scan::ci_starts_with(prev_word, "bearer") && prev_word.size() == 6) ||
-                 (pem_scan::ci_starts_with(prev_word, "basic") && prev_word.size() == 5));
-            if (after_auth) {
-                emit_len = prev_start;
-            } else if (hold_tail) {
-                emit_len = tail_start;
-            }
-            if (emit_len == 0) return {};
-            const std::string_view slice(buf_.data(), emit_len);
-            const std::size_t pb = slice.rfind("-----BEGIN ");
-            bool pem_closed = false;
-            const bool opens_pem = (pb != std::string_view::npos &&
-                pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
-            auto mapped = cuts_.prefix(emit_len);
-            std::string out = structural_scan::scrub_structural(slice, opts, mapped.empty() ? nullptr : &mapped);
-            cuts_.consume(emit_len, mapped);
-            if (opens_pem) pem_.enter();
-            buf_.erase(0, emit_len);
-            return out;
-        }
-        std::string all = std::move(buf_);
-        buf_.clear();
-        auto mapped = cuts_.prefix(all.size());
-        std::string out = structural_scan::scrub_structural(all, opts, mapped.empty() ? nullptr : &mapped);
-        cuts_.consume(all.size(), mapped);
-        return out;
-    }
-
-    std::string buf_;
-    StreamRedactionCuts cuts_;
-    pem_scan::PemStreamState pem_;
+    structural_scan::StructuralStream stream_;
 };
+
 std::string bytes_to_hex(ByteSpan raw) {
     static constexpr char kHex[] = "0123456789abcdef";
     std::string out;

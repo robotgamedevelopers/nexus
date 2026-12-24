@@ -95,38 +95,33 @@ inline bool is_base64_line(std::string_view line) noexcept {
     return true;
 }
 
-// Scans a PEM/PGP private key span starting at `pos` in `s`. Sets `closed_out = true` iff an END marker closed it.
-inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& closed_out) noexcept {
-    closed_out = false;
-    std::size_t blen = 0;
-    const std::size_t fb = next_line_break(s, pos, blen);
-    const std::size_t hdr_end = find_marker_end((fb == std::string_view::npos) ? s.substr(pos) : s.substr(pos, fb - pos),
-                                                "-----BEGIN ", true);
-    if (hdr_end == std::string_view::npos) return 0;
-    std::size_t p = pos + hdr_end;
-    if (fb != std::string_view::npos && p == fb) p += blen;
-    bool saw_armor = false, used_blank = false;
-    while (p < s.size()) {
-        const std::size_t brk = next_line_break(s, p, blen);
-        const std::string_view line = (brk == std::string_view::npos) ? s.substr(p) : s.substr(p, brk - p);
-        const std::size_t eend = find_marker_end(line, "-----END ");
-        if (eend != std::string_view::npos) {
-            closed_out = true;
-            return (p + eend) - pos;
+// Whether the last line of a text, with no line break yet, may still be a line of a key: what is there of it is base64 or
+// the beginning of the END marker, with at most a part of a JSON-escaped line break after it.
+inline bool unfinished_key_line(std::string_view line) noexcept {
+    for (std::string_view part : {"\\r\\", "\\r", "\\"}) {
+        if (line.size() >= part.size() && line.substr(line.size() - part.size()) == part) {
+            line.remove_suffix(part.size());
+            break;
         }
-        if (is_armor_header(line)) {
-            saw_armor = true;
-            used_blank = false;
-        } else if (line.empty() && saw_armor && !used_blank) {
-            used_blank = true;
-        } else if (is_base64_line(line)) {
-            saw_armor = false;
-        } else {
-            return p - pos;
-        }
-        p = (brk == std::string_view::npos) ? s.size() : (brk + blen);
     }
-    return s.size() - pos;
+    constexpr std::string_view end = "-----END ";
+    if (line.empty() || is_base64_line(line)) return true;
+    if (line.substr(0, end.size()) != end.substr(0, line.size())) return false;
+    for (std::size_t i = end.size(); i < line.size(); ++i) {  // "RSA PRIVATE KEY-----": no other text
+        const char c = line[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-')) return false;
+    }
+    return true;
+}
+
+// `text` without the beginning of a line break it may end in, which more text would complete.
+inline std::string_view without_open_break(std::string_view text) noexcept {
+    for (std::string_view part : {"\\r\\", "\\r", "\\", "\r"}) {
+        if (text.size() >= part.size() && text.substr(text.size() - part.size()) == part) {
+            return text.substr(0, text.size() - part.size());
+        }
+    }
+    return text;
 }
 
 // Streaming PEM/PGP body consumer shared by StreamRedactor (holds up to 16 KiB per line and tracks oversized END lines).
@@ -171,7 +166,7 @@ struct PemStreamState {
                 }
                 return true;
             }
-            if (line_oversized) {
+            if (line_oversized || line.size() > 16384) {
                 drop_bytes = brk + blen;
                 line_saw_end = false;
                 line_oversized = false;
@@ -207,7 +202,7 @@ struct PemStreamState {
             drop_bytes = eend;
             return false;
         }
-        if (was_oversized || is_armor_header(buf) || is_base64_line(buf)) {
+        if (was_oversized || is_armor_header(buf) || unfinished_key_line(buf)) {
             drop_bytes = buf.size();
             return true;
         }

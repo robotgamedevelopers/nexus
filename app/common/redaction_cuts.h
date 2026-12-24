@@ -1,78 +1,36 @@
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 #include <vector>
 
 namespace nexus::app {
 
-// Map source boundaries onto sanitized output. A replacement spanning a cut
-// belongs to the segment where its source starts.
-class RedactionCutMap {
-public:
-    explicit RedactionCutMap(std::vector<std::size_t>* cuts) : cuts_(cuts) {}
-
-    void replace(std::size_t start, std::size_t input, std::size_t output_at,
-                 std::size_t output) {
-        if (!cuts_) return;
-        copy_through(start);
-        while (next_ < cuts_->size() && (*cuts_)[next_] <= start + input) {
-            (*cuts_)[next_++] = output_at + output;
-        }
-        source_ = start + input;
-        target_ = output_at + output;
-    }
-
-    void copy_through(std::size_t end) {
-        if (!cuts_) return;
-        while (next_ < cuts_->size() && (*cuts_)[next_] <= end) {
-            auto& cut = (*cuts_)[next_++];
-            cut = target_ + (cut - source_);
-        }
-    }
-
-private:
-    std::vector<std::size_t>* cuts_;
-    std::size_t next_ = 0;
-    std::size_t source_ = 0;
-    std::size_t target_ = 0;
-};
-
+// Marks on a stream's input and where they fall in its output. The scanner says how far it has read and how long its
+// output then is; a mark falls where the output stood when the input before it had been read.
 class StreamRedactionCuts {
 public:
-    bool mark(std::size_t buffered) {
-        if (buffered == 0) return false;
-        pending_.push_back(buffered);
-        return true;
-    }
+    void mark(std::size_t at) { pending_.push_back(at); }  // from the front of the input still held, never before the last
 
-    // Boundary offsets in the current output batch. Discarded input maps to
-    // the closest output edge, including PEM/token continuation suppression.
+    // Read up to `input`, with `output` bytes given by this call so far.
+    void reached(std::size_t input, std::size_t output) {
+        for (; next_ < pending_.size() && pending_[next_] <= input; ++next_) ready_.push_back(output);
+    }
+    // The call ends: `input` bytes leave the front.
+    void consumed(std::size_t input) {
+        pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(next_));
+        next_ = 0;
+        for (auto& at : pending_) at -= input;
+    }
     std::vector<std::size_t> take() {
         std::vector<std::size_t> result;
         result.swap(ready_);
         return result;
     }
 
-    std::vector<std::size_t> prefix(std::size_t bytes) const {
-        if (pending_.empty()) return {};
-        return {pending_.begin(), std::upper_bound(pending_.begin(), pending_.end(), bytes)};
-    }
-
-    void consume(std::size_t bytes, const std::vector<std::size_t>& mapped,
-                 std::size_t output_end = 0) {
-        if (pending_.empty()) return;
-        ready_.insert(ready_.end(), mapped.begin(), mapped.end());
-        const auto first = std::upper_bound(pending_.begin(), pending_.end(), bytes);
-        ready_.insert(ready_.end(), static_cast<std::size_t>(first - pending_.begin()) - mapped.size(),
-                      output_end);
-        pending_.erase(pending_.begin(), first);
-        for (auto& cut : pending_) cut -= bytes;
-    }
-
 private:
     std::vector<std::size_t> pending_;
     std::vector<std::size_t> ready_;
+    std::size_t next_ = 0;
 };
 
 } // namespace nexus::app
