@@ -4400,43 +4400,28 @@ std::string UnifiedServerEngine::apply_script_effect(const ScriptEffect& effect,
 
 bool UnifiedServerEngine::settle_script_outbox(std::string* refused) {
     const std::lock_guard<std::mutex> one(script_outbox_mu_);
-    const auto stopped = [&]([[maybe_unused]] const char* step) {
-#if defined(NEXUS_APP_ENGINE_TESTS)
-        return cfg_.script_outbox_stop && cfg_.script_outbox_stop(step);
-#else
-        return false;
-#endif
+    using Outcome = ScriptOutboxHands::Outcome;
+    ScriptOutboxHands hands;
+    hands.carry_out = [&](const ScriptEffect& effect, const std::string& upstream_id, std::string& why) {
+        why = apply_script_effect(effect, upstream_id);
+        if (why.empty()) return Outcome::Done;
+        return store_->failed() ? Outcome::Owed : Outcome::Refused;
     };
-    bool any = false;
-    std::optional<ScriptOutboxBatch> batch;
-    for (;;) {
-        if (const auto st = oldest_script_batch(*store_, batch); !st.is_ok()) {
-            std::fprintf(stderr, "nexus engine: %s\n", st.message().c_str());
-            return false;
+    hands.refused = [&](const ScriptEffect& effect, const std::string& why) {
+        if (refused != nullptr && refused->empty()) *refused = why;
+        std::fprintf(stderr, "nexus engine: a sprint call's effect was refused after its commit: %s\n", why.c_str());
+        if (jobs_audit_ != nullptr) {
+            (void)jobs_audit_->record(jobs::AuditKind::capability_refused, effect.seat.empty() ? "-" : effect.seat,
+                                      "sprint_outbox", "refused", why);
         }
-        if (!batch) break;
-        if (stopped("committed")) return false;
-        for (std::size_t i = 0; i < batch->effects.size(); ++i) {
-            const ScriptEffect& effect = batch->effects[i];
-            const std::string why = apply_script_effect(effect, script_upstream_id(*batch, i));
-            // A store that failed says nothing about the effect: it stays owed.
-            if (!why.empty() && store_->failed()) return false;
-            if (!why.empty()) {
-                if (refused != nullptr && refused->empty()) *refused = why;
-                if (jobs_audit_ != nullptr) {
-                    (void)jobs_audit_->record(jobs::AuditKind::capability_refused, effect.seat, "sprint_outbox",
-                                              "refused", why);
-                }
-            }
-            if (stopped("sent")) return false;
-        }
-        if (const auto st = erase_script_batch(*store_, *batch); !st.is_ok()) return false;
-        any = true;
-        if (stopped("erased")) return false;
-    }
-    // No batch is left, so no id of one can come again.
-    if (any) (void)bus_->forget_upstream_ids(kScriptUpstreamPrefix);
-    return true;
+    };
+    hands.forget_ids = [&] { (void)bus_->forget_upstream_ids(kScriptUpstreamPrefix); };
+#if defined(NEXUS_APP_ENGINE_TESTS)
+    hands.stopped = [&](const char* step, const ScriptEffect*) {
+        return cfg_.script_outbox_stop && cfg_.script_outbox_stop(step);
+    };
+#endif
+    return engine::settle_script_outbox(*store_, hands);
 }
 
 starlark::CallResult UnifiedServerEngine::call_script(const std::string& module, const std::string& fn,
@@ -4597,6 +4582,7 @@ bool UnifiedServerEngine::dispatch_script_capability(
                 out_json = "{\"ok\":false,\"conflict\":" + jl::json_escape(kv.first) + "}";
                 return true;
             }
+            script.expect(kv.first, want);
         }
         if (!coordinates) {
             std::map<std::string, std::optional<jl::JsonValue>> before;
@@ -4622,7 +4608,6 @@ bool UnifiedServerEngine::dispatch_script_capability(
             if (!kv.second.is_null()) writes.emplace(kv.first, dump_jv(kv.second));
             else if (script.get(kv.first)) writes.emplace(kv.first, std::nullopt);
         }
-        for (const auto& kv : *exp_map) script.expect(kv.first);
         // Only a version conflict is a conflict the script may retry. Any other failure (a refused key, a closed
         // store) is the store's own answer, named, never "conflict".
         if (const auto st = script.write(writes); !st.is_ok()) {
@@ -4867,6 +4852,28 @@ bool UnifiedServerEngine::dispatch_script_capability(
         }
         script.add(ScriptEffect{ScriptEffect::Op::BusSend, req.from_ai, req.to, req.subject, req.body, ""});
         out_json = "true";
+        return true;
+    }
+
+    if (cap == "edges_fetch_and_merge") {
+        handled = true;
+        out_json = "a merge cannot run inside a script call: it would act before the call is committed";
+        return false;
+    }
+
+    if (cap == "bus_refuses") {
+        handled = true;
+        bus::SendRequest req;
+        req.from_ai = bound_caller;
+        req.to = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
+        req.subject = "check";
+        req.body = "check";
+        if (bound_caller.empty() || req.to.empty()) {
+            out_json = bound_caller.empty() ? "\"no bound caller\"" : "\"no seat\"";
+            return true;
+        }
+        const auto st = bus_->check_send(req);
+        out_json = st.ok ? "\"\"" : jl::json_escape(st.code + ": " + st.message);
         return true;
     }
 

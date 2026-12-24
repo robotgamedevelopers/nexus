@@ -538,6 +538,10 @@ fn register_builtins(globals: &mut GlobalsBuilder) {
         invoke_cap(eval, "bus_who", json!({"seat": seat}))
     }
 
+    fn bus_refuses<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        invoke_cap(eval, "bus_refuses", json!({"seat": seat}))
+    }
+
     fn bus_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         let bj = to_json(body).map_err(starlark::Error::new_other)?;
         invoke_cap(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}))

@@ -623,6 +623,11 @@ bool CapabilityHost::dispatch(
         return true;
     }
 
+    if (capability == "bus_refuses") {
+        out = "\"\"";
+        return true;
+    }
+
     if (capability == "bus_send") {
         detail::JsonObject msg;
         msg["to"] = detail::JsonValue(get_str(obj, "to_seat"));

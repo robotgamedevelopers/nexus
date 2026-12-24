@@ -46,6 +46,17 @@ def _dependants_map(cards):
                 deps[n] = deps[n] + 1
     return deps
 
+def _after_deal(rows, seat, cfg):
+    """The free seats once `seat` was dealt a card: its row as it is now, or without it when its hand is full."""
+    out = []
+    for r in rows:
+        if r["name"] == seat:
+            r = store_get(KEY_ROW + seat)["value"]
+            if len(r["hand"]) >= cfg["max_in_hand"]:
+                continue
+        out.append(r)
+    return out
+
 def run_tick(now_ms, policy_overrides = {}):
     tc = host_caller()
     if not tc or not tc.strip():
@@ -63,6 +74,7 @@ def run_tick(now_ms, policy_overrides = {}):
         "dealt_reads": [],
         "dealt_work": [],
         "streams_done": [],
+        "unreachable": [],
     }
 
     # 1. Advance any waiting sentinels whose needs all landed cleanly.
@@ -117,50 +129,78 @@ def run_tick(now_ms, policy_overrides = {}):
             for l in mq["landed"]:
                 summary["landed"].append(l)
 
-    # 5. Refresh cards & rows, deal reads first, then highest-priority queued work.
+    # 5. Deal reads first, then highest-priority queued work. Records are read once and followed from there: read
+    #    again for every card, a sprint of a few hundred cards ran a tick out of its memory. A seat the bus refuses is
+    #    dealt nothing, so that it cannot hold up the others.
     cards = [item["value"] for item in store_prefix(KEY_CARD)]
     dep_counts = _dependants_map(cards)
+    rows = []
+    for r_item in store_prefix(KEY_ROW):
+        r = r_item["value"]
+        if len(r["hand"]) >= cfg["max_in_hand"] or r["role"] not in ["worker", "reader"]:
+            continue
+        why = bus_refuses(r["name"])
+        if why:
+            summary["unreachable"].append({"seat": r["name"], "why": why})
+        else:
+            rows.append(r)
+
     reading_cards = sorted(
         [c for c in cards if c["state"] == "reading"],
         key = lambda c: (-score_card(c, dep_counts.get(c["id"], 0), cfg), c["id"]),
     )
-    for c in reading_cards:
-        open_revs = []
+    reviewers = {}
+    if reading_cards:
         for c_item in store_prefix(KEY_CONSUMER):
             oc = c_item["value"]
-            if oc["card_id"] == c["id"] and oc["kind"] == "read" and oc["attempt"] == c["attempt"] and oc["state"] in ["dealt", "taken", "done"]:
-                open_revs.append(oc["seat"])
+            if oc["kind"] == "read" and oc["state"] in ["dealt", "taken", "done"]:
+                at = oc["card_id"] + "@" + str(oc["attempt"])
+                reviewers[at] = reviewers.get(at, []) + [oc["seat"]]
+    for c in reading_cards:
+        if not rows:
+            break
+        open_revs = reviewers.get(c["id"] + "@" + str(c["attempt"]), [])
         if len(open_revs) >= c["reviews_required"]:
             continue
-        rows = [r_item["value"] for r_item in store_prefix(KEY_ROW)]
         seat = select_reader_seat(rows, c, open_revs, cfg)
         if seat != None:
             dr = deal_card(c["id"], seat, "read", now_ms, cfg["read_lease_ms"])
             if dr["ok"]:
+                rows = _after_deal(rows, seat, cfg)
                 bus_send(seat, "DEAL", {"consumer": dr["value"]["id"], "gen": dr["value"]["gen"], "kind": "read"})
                 summary["dealt_reads"].append(dr["value"]["id"])
 
-    cards = [item["value"] for item in store_prefix(KEY_CARD)]
     queued_cards = sorted(
         [c for c in cards if c["state"] == "queued" and c["kind"] == "producer"],
         key = lambda c: (-score_card(c, dep_counts.get(c["id"], 0), cfg), c["id"]),
     )
+    no_seat = []  # tiers no free seat works at; a deal only takes seats away
     for c in queued_cards:
-        rows = [r_item["value"] for r_item in store_prefix(KEY_ROW)]
+        if not rows:
+            break
+        if c["tier"] in no_seat:
+            continue
         seat = select_worker_seat(rows, c, cfg)
-        if seat != None:
+        if seat == None:
+            no_seat.append(c["tier"])
+        else:
             dw = deal_card(c["id"], seat, "work", now_ms, cfg["lease_ms"])
             if dw["ok"]:
+                rows = _after_deal(rows, seat, cfg)
                 jobs_reserve_claim(seat, c["id"])
                 bus_send(seat, "DEAL", {"consumer": dw["value"]["id"], "gen": dw["value"]["gen"], "kind": "work"})
                 summary["dealt_work"].append(dw["value"]["id"])
 
     # 6. Stream completion check: emit STREAM DONE / STREAM DONE WITH FAILURES when active == 0,
-    #    closing open land-rate judgements without looping retries.
+    #    closing open land-rate judgements without looping retries. While the bus refuses the coordinator the
+    #    stream stays unannounced: its announcement is still owed.
+    coord_why = bus_refuses(coord) if coord else ""
+    if coord_why:
+        summary["unreachable"].append({"seat": coord, "why": coord_why})
     for s_item in store_prefix(KEY_STREAM):
         st = dict(s_item["value"])
         active = stream_active_count(st["name"])
-        if active == 0 and not st["done_emitted"]:
+        if active == 0 and not st["done_emitted"] and not coord_why:
             failed_n = stream_failed_count(st["name"])
             outcome = "STREAM DONE WITH FAILURES" if failed_n > 0 else "STREAM DONE"
             st["done_emitted"] = True

@@ -1,6 +1,6 @@
 ------------------------- MODULE ScriptCommitTrace -------------------------
 \* Binds ScriptCommit.tla to app/engine/script_commit.cpp: app/tests/script_commit_walk.cpp drives the real ScriptTx
-\* and outbox over a real store (in-memory files, reopened at a crash) and the real bus, and records what they hold
+\* and settle_script_outbox over a real store (in-memory files, reopened at a crash) and the real bus, and records what they hold
 \* after every step.
 EXTENDS ScriptCommit, ScriptCommitTraceData, TLC
 
@@ -11,6 +11,7 @@ allVars == <<cursor, vars>>
 Fresh ==
     /\ marked' = {} /\ outbox' = {} /\ seen' = {} /\ sent' = [s \in All |-> 0]
     /\ pc' = 0 /\ staged' = {} /\ owed' = "" /\ draining' = {} /\ cuts' = 0
+    /\ gone' = FALSE /\ refused' = {}
 
 Do(e) ==
     CASE e.op = "fresh"  -> Fresh
@@ -21,6 +22,7 @@ Do(e) ==
       [] e.op = "send"   -> Send(e.s)
       [] e.op = "erase"  -> Erase
       [] e.op = "forget" -> Forget
+      [] e.op = "leave"  -> Leave
       [] e.op = "crash"  -> Crash
       [] OTHER           -> FALSE
 
@@ -44,4 +46,5 @@ Matches ==
     /\ pc = e.pc
     /\ staged = e.staged
     /\ draining = e.draining
+    /\ refused = e.refused
 =============================================================================

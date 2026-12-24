@@ -9,11 +9,17 @@
 // transaction, the messages and claims as one outbox record. Only then are they carried out, from the outbox, and the
 // record erased. Whatever stops the process in between, the next one takes the outbox up again; each message carries
 // an upstream id made of the record's key and its place, so the bus takes it once.
+//
+// Two things are outside this. host_store_commit (the fleet's records) still commits when it is called. And an act on
+// the world outside the store cannot be staged: land_card marks its card "landing" and then asks for a git merge, which
+// inside one call would run before the mark is durable, so the engine refuses edges_fetch_and_merge in a script call.
+// Whoever wires the merge makes it an effect, carried out after the commit, with its result a call of its own.
 #pragma once
 
 #include "app/store/store.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -41,6 +47,7 @@ public:
 
     static constexpr const char* kKind = "sprint";
     static constexpr const char* kOutboxKind = "sprint_outbox";
+    static constexpr const char* kOutboxAsideKind = "sprint_outbox_aside";
 
     explicit ScriptTx(store::Store& store) : store_(store) {}
     ScriptTx(const ScriptTx&) = delete;
@@ -49,8 +56,9 @@ public:
     [[nodiscard]] std::optional<Item> get(const std::string& key) const;
     [[nodiscard]] std::vector<Item> list(const std::string& prefix) const;
 
-    // The caller read `key`: the commit is refused as a conflict if the store's record changes before it.
-    void expect(const std::string& key);
+    // The caller read `key` at `version` (get's, or 0 for a record that was not there): the commit is refused as a
+    // conflict if the store's record is another by then.
+    void expect(const std::string& key, std::uint64_t version);
     // Stages every write (nullopt erases), or none: a write the store would refuse is refused here, in its words.
     [[nodiscard]] store::Status write(const std::map<std::string, std::optional<std::string>>& writes);
     void add(ScriptEffect effect) { effects_.push_back(std::move(effect)); }
@@ -76,11 +84,24 @@ struct ScriptOutboxBatch {
     std::vector<ScriptEffect> effects;
 };
 
-inline constexpr const char* kScriptUpstreamPrefix = "script/";
+inline constexpr const char* kScriptUpstreamPrefix = "script/";   // bus::BusEngine::kOwnUpstreamPrefix
 [[nodiscard]] std::string script_upstream_id(const ScriptOutboxBatch& batch, std::size_t place);
 
-// The oldest batch, if there is one. A record that cannot be read is an error, never skipped.
+// The oldest batch, if there is one. A record that cannot be read is an error that names it.
 [[nodiscard]] store::Status oldest_script_batch(const store::Store& store, std::optional<ScriptOutboxBatch>& out);
-[[nodiscard]] store::Status erase_script_batch(store::Store& store, const ScriptOutboxBatch& batch);
+
+struct ScriptOutboxHands {
+    enum class Outcome { Done, Refused, Owed };   // Owed: the store failed, which says nothing about the effect
+    std::function<Outcome(const ScriptEffect& effect, const std::string& upstream_id, std::string& why)> carry_out;
+    // An effect refused for good, or a record that cannot be read (an empty effect): it is dropped, and told here.
+    std::function<void(const ScriptEffect& effect, const std::string& why)> refused;
+    // No batch is left, so no upstream id of one can come again.
+    std::function<void()> forget_ids;
+    // For tests: after each step ("committed", "sent", "erased", "forgot"); true ends the process there.
+    std::function<bool(const char* step, const ScriptEffect* effect)> stopped;
+};
+
+// Carries out every batch, oldest first, and erases each when all of it is done. False when something is still owed.
+bool settle_script_outbox(store::Store& store, const ScriptOutboxHands& hands);
 
 } // namespace nexus::app::engine

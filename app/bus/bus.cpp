@@ -1269,6 +1269,9 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
     if (req.upstream_id.empty()) {
         return fail(Status::Refused("missing_upstream_id", "bridge message missing upstream_id", "supply upstream id"));
     }
+    if (req.upstream_id.rfind(kOwnUpstreamPrefix, 0) == 0) {
+        return fail(Status::Refused("bad_upstream_id", "bridge message carries an id of this server's own", ""));
+    }
 
     const std::uint64_t now_ms = clock_.now_ms();
     std::string target_addr;

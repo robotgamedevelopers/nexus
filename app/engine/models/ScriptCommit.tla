@@ -36,9 +36,11 @@ VARIABLES
     staged,     \* the running call's marks, not durable
     owed,       \* a direct step's message still to send in this call ("" for none); only the two direct faults use it
     draining,   \* messages of the outbox taken up by this process, still to send
-    cuts        \* cuts and crashes so far (bound)
+    cuts,       \* cuts and crashes so far (bound)
+    gone,       \* the bus no longer knows the addressee: it refuses what is not sent yet
+    refused     \* messages the bus refused for good, which are told (the audit log) and dropped
 
-vars == <<marked, outbox, seen, sent, pc, staged, owed, draining, cuts>>
+vars == <<marked, outbox, seen, sent, pc, staged, owed, draining, cuts, gone, refused>>
 
 Init ==
     /\ marked = {}
@@ -50,6 +52,8 @@ Init ==
     /\ owed = ""
     /\ draining = {}
     /\ cuts = 0
+    /\ gone = FALSE
+    /\ refused = {}
 
 Direct(s) == (s = "deal" /\ Fault = "dealdirect") \/ (s = "done" /\ Fault = "donedirect")
 
@@ -59,7 +63,7 @@ Start ==
     /\ outbox = {}
     /\ draining = {}
     /\ pc' = 1
-    /\ UNCHANGED <<marked, outbox, seen, sent, staged, owed, draining, cuts>>
+    /\ UNCHANGED <<marked, outbox, seen, sent, staged, owed, draining, cuts, gone, refused>>
 
 Step ==
     /\ pc \in 1..Len(Steps)
@@ -72,13 +76,13 @@ Step ==
                /\ staged' = IF Direct(s) THEN staged ELSE staged \cup {s}
                /\ owed' = IF Direct(s) THEN s ELSE ""
                /\ sent' = IF Fault = "sendearly" THEN [sent EXCEPT ![s] = @ + 1] ELSE sent
-    /\ UNCHANGED <<outbox, seen, draining, cuts>>
+    /\ UNCHANGED <<outbox, seen, draining, cuts, gone, refused>>
 
 SendOwed ==
     /\ owed # ""
     /\ sent' = [sent EXCEPT ![owed] = @ + 1]
     /\ owed' = ""
-    /\ UNCHANGED <<marked, outbox, seen, pc, staged, draining, cuts>>
+    /\ UNCHANGED <<marked, outbox, seen, pc, staged, draining, cuts, gone, refused>>
 
 \* The script returned: one transaction. Nothing staged, nothing written.
 Commit ==
@@ -89,7 +93,7 @@ Commit ==
     /\ draining' = IF Fault = "sendearly" THEN {} ELSE staged
     /\ staged' = {}
     /\ pc' = 0
-    /\ UNCHANGED <<seen, sent, owed, cuts>>
+    /\ UNCHANGED <<seen, sent, owed, cuts, gone, refused>>
 
 \* The script is stopped (a deadline, an error) at any point: its call leaves nothing.
 Cut ==
@@ -99,31 +103,40 @@ Cut ==
     /\ pc' = 0
     /\ staged' = {}
     /\ owed' = ""
-    /\ UNCHANGED <<marked, outbox, seen, sent, draining>>
+    /\ UNCHANGED <<marked, outbox, seen, sent, draining, gone, refused>>
 
 Send(s) ==
     /\ pc = 0
     /\ s \in draining
     /\ draining' = draining \ {s}
     /\ IF s \in seen
-       THEN UNCHANGED <<seen, sent>>
+       THEN UNCHANGED <<seen, sent, refused>>
+       ELSE IF gone
+       THEN /\ refused' = refused \cup {s}
+            /\ UNCHANGED <<seen, sent>>
        ELSE /\ sent' = [sent EXCEPT ![s] = @ + 1]
             /\ seen' = IF Fault = "noid" THEN seen ELSE seen \cup {s}
-    /\ UNCHANGED <<marked, outbox, pc, staged, owed, cuts>>
+            /\ UNCHANGED refused
+    /\ UNCHANGED <<marked, outbox, pc, staged, owed, cuts, gone>>
+
+Leave ==
+    /\ ~gone
+    /\ gone' = TRUE
+    /\ UNCHANGED <<marked, outbox, seen, sent, pc, staged, owed, draining, cuts, refused>>
 
 Erase ==
     /\ pc = 0
     /\ outbox # {}
     /\ draining = {}
     /\ outbox' = {}
-    /\ UNCHANGED <<marked, seen, sent, pc, staged, owed, draining, cuts>>
+    /\ UNCHANGED <<marked, seen, sent, pc, staged, owed, draining, cuts, gone, refused>>
 
 Forget ==
     /\ pc = 0
     /\ seen # {}
     /\ outbox = {} \/ Fault = "forgetearly"
     /\ seen' = {}
-    /\ UNCHANGED <<marked, outbox, sent, pc, staged, owed, draining, cuts>>
+    /\ UNCHANGED <<marked, outbox, sent, pc, staged, owed, draining, cuts, gone, refused>>
 
 \* The process dies and starts again at any point: only the durable part is left, and the outbox is taken up again.
 Crash ==
@@ -133,9 +146,9 @@ Crash ==
     /\ staged' = {}
     /\ owed' = ""
     /\ draining' = outbox
-    /\ UNCHANGED <<marked, outbox, seen, sent>>
+    /\ UNCHANGED <<marked, outbox, seen, sent, gone, refused>>
 
-Next == Start \/ Step \/ SendOwed \/ Commit \/ Cut \/ Crash \/ Erase \/ Forget \/ \E s \in All : Send(s)
+Next == Start \/ Step \/ SendOwed \/ Commit \/ Cut \/ Crash \/ Erase \/ Forget \/ Leave \/ \E s \in All : Send(s)
 
 Spec == Init /\ [][Next]_vars
 FairSpec == Spec /\ WF_vars(Start) /\ WF_vars(Step) /\ WF_vars(SendOwed) /\ WF_vars(Commit) /\ WF_vars(Erase)
@@ -148,15 +161,19 @@ TypeOK ==
     /\ pc \in 0..(Len(Steps) + 1)
     /\ owed \in All \cup {""}
     /\ cuts \in 0..MaxCuts
+    /\ gone \in BOOLEAN
+    /\ refused \subseteq All
 
-\* A marked record's message is sent or still to come: never lost.
-NothingLost == \A s \in marked : sent[s] > 0 \/ s \in outbox \/ s = owed
+\* A marked record's message is sent, still to come, or refused and told: never lost.
+NothingLost == \A s \in marked : sent[s] > 0 \/ s \in outbox \/ s = owed \/ s \in refused
 NothingTwice == \A s \in All : sent[s] <= 1
 \* A message never speaks of work that is not committed.
-OnlyAfterCommit == \A s \in All : sent[s] > 0 => s \in marked
+OnlyAfterCommit == \A s \in All : (sent[s] > 0 \/ s \in refused) => s \in marked
 \* A cut call leaves nothing: both steps are ready from the start, so the marks are none or all.
 AllOrNothing == marked \in {{}, All}
 
-\* The end is that of a call never cut: every step marked, every message sent once, the outbox empty.
-Settles == <>[](marked = All /\ outbox = {} /\ \A s \in All : sent[s] = 1)
+\* When the cuts end, the end is that of a call never cut: every step marked, every message sent once (or refused, once
+\* the addressee is gone), the outbox empty. A call that is cut every time makes no progress: that one tick stays
+\* inside a script's limits is engine_script_commit_test's to show, at the size it names.
+Settles == <>[](marked = All /\ outbox = {} /\ \A s \in All : sent[s] = 1 \/ (gone /\ s \in refused))
 =============================================================================

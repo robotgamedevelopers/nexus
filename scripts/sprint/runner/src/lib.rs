@@ -517,6 +517,11 @@ fn nexus_builtins(builder: &mut GlobalsBuilder) {
         Ok(eval.heap().alloc_str(&s).to_value())
     }
 
+    fn bus_refuses<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
+        let _ = seat;
+        Ok(eval.heap().alloc_str("").to_value())
+    }
+
     fn bus_send(to_seat: &str, kind: &str, body: Value, eval: &mut Evaluator<'_, '_, '_>) -> anyhow::Result<bool> {
         let j = to_json(body)?;
         host_of(eval)?.lock_inner().bus.messages.push(json!({

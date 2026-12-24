@@ -13,8 +13,10 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace bus = nexus::app::bus;
 namespace engine = nexus::app::engine;
@@ -35,9 +37,13 @@ public:
 struct StopClock {
     std::uint64_t left = 0;   // readings until the jump; 0: never
     std::uint64_t now_us = 1;
+    std::function<void()> then;   // instead of the jump, once
     static void read(void* self, std::uint64_t* cpu, std::uint64_t* wall) {
         auto* c = static_cast<StopClock*>(self);
-        if (c->left != 0 && --c->left == 0) c->now_us += 3'600'000'000ULL;
+        if (c->left != 0 && --c->left == 0) {
+            if (c->then) std::exchange(c->then, {})();
+            else c->now_us += 3'600'000'000ULL;
+        }
         *cpu = *wall = c->now_us;
     }
 };
@@ -71,7 +77,7 @@ std::string state_of(engine::UnifiedServerEngine& eng) {
         if (m.subject != "DEAL" && m.subject.rfind("STREAM", 0) != 0) continue;
         out += "message " + m.from_ai + " > " + m.to_ai + " " + m.subject + " " + m.body + "\n";
     }
-    for (const char* seat : {"rowan", "emma"}) {
+    for (const char* seat : {"rowan", "emma", "stella"}) {
         for (const auto& e : eng.owned_ledger().list(seat)) out += std::string("claim ") + seat + " " + e.what + "\n";
     }
     return out;
@@ -89,10 +95,43 @@ bool make_home(const std::string& dir) {
         "\"accounts\":[{\"name\":\"acc-main\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
     const std::string ais =
         "{\"version\":2,\"ais\":[{\"name\":\"rowan\",\"accounts\":[\"acc-main\"],\"admin\":true},"
-        "{\"name\":\"emma\",\"accounts\":[\"acc-main\"],\"admin\":false}]}";
+        "{\"name\":\"emma\",\"accounts\":[\"acc-main\"],\"admin\":false},"
+        "{\"name\":\"stella\",\"accounts\":[\"acc-main\"],\"admin\":false}]}";
     return platform::durable_make_directory(dir).ok() && platform::durable_make_directory(dir + "/nexus-config").ok() &&
            platform::durable_replace(dir + "/nexus-config/accounts.json", accounts.data(), accounts.size()).ok() &&
            platform::durable_replace(dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok();
+}
+
+// A sprint of this size, in one tick. Before the rows were read once per tick, 24 seats and 300 cards ran out of heap.
+constexpr int kLargeSeats = 24;
+constexpr int kLargeCards = 400;
+
+// Seats and queued cards as emma's row and card c1 are, under other names.
+bool fill(engine::UnifiedServerEngine& eng, int seats, int cards) {
+    const auto copies = [&](const std::string& key, const std::string& name, const std::string& prefix, int n) {
+        const auto rec = eng.store().get("sprint", key + name);
+        if (!rec) return false;
+        const std::string text(rec->value.begin(), rec->value.end());
+        return eng.store().transact([&](auto& tx) {
+            for (int i = 0; i < n; ++i) {
+                const std::string as = prefix + std::to_string(1000 + i);
+                std::string v = text;
+                for (const std::string& end : {std::string("\""), std::string("/"), std::string("-")}) {
+                    // "name", "sprint/s1/name" and "live-name"
+                    const std::string from = end + name + "\"";
+                    for (auto at = v.find(from); at != std::string::npos; at = v.find(from, at + 1)) {
+                        v.replace(at, from.size(), end + as + "\"");
+                    }
+                }
+                if (auto st = tx.put("sprint", key + as, {v.begin(), v.end()}); !st.is_ok()) return st;
+            }
+            return nexus::app::store::Status::ok();
+        }).is_ok();
+    };
+    for (int i = 0; i < seats; ++i) {
+        if (!eng.bus().add_ai("w" + std::to_string(1000 + i)).ok) return false;
+    }
+    return copies("sprint/row/", "emma", "w", seats) && copies("sprint/card/", "c1", "x", cards);
 }
 
 struct Server {
@@ -201,8 +240,66 @@ int main() {
         if (!ended) break;
         ++ends;
     }
-    // Before the first, after each of the claim, DEAL and STREAM DONE, and after the record is erased.
-    CHECK(ends == 5);
+    // Before the first, after each of the claim, DEAL and STREAM DONE, after the record is erased, after the ids go.
+    CHECK(ends == 6);
+
+    // A record the call read changes before its commit: the call runs again on what is there, and ends the same.
+    {
+        Server s;
+        CHECK(make_home(dir + "/race") && s.open(dir + "/race") && s.make_sprint());
+        int races = 0;
+        s.script.then = [&] {
+            ++races;
+            const auto row = s.eng->store().get("sprint", "sprint/row/emma");
+            CHECK(row.has_value());
+            CHECK(s.eng->store().transact([&](auto& tx) { return tx.put("sprint", "sprint/row/emma", row->value); }).is_ok());
+        };
+        s.script.left = 90;   // late in the tick: the row is read and staged
+        CHECK(tick(*s.eng, answer));
+        CHECK(races == 1);
+        CHECK(state_of(*s.eng) == uncut);
+    }
+
+    // An outbox record this build cannot read is kept out of the way, and the sprint goes on.
+    {
+        Server s;
+        CHECK(make_home(dir + "/aside") && s.open(dir + "/aside") && s.make_sprint());
+        const std::string odd = R"([{"op":"later"}])";
+        CHECK(s.eng->store().transact([&](auto& tx) {
+            return tx.put("sprint_outbox", "00000000000000000000-0", {odd.begin(), odd.end()});
+        }).is_ok());
+        CHECK(tick(*s.eng, answer));
+        CHECK(state_of(*s.eng) == uncut);
+        CHECK(s.eng->store().list("sprint_outbox").empty());
+        CHECK(s.eng->store().list("sprint_outbox_aside").size() == 1u);
+    }
+
+    // A seat the bus refuses is dealt nothing, is named, and holds up nobody; so is a coordinator the bus refuses,
+    // whose STREAM DONE stays owed.
+    {
+        Server s;
+        CHECK(make_home(dir + "/gone") && s.open(dir + "/gone") && s.make_sprint());
+        CHECK(verb(*s.eng, "stella", R"(["hook",{"role":"worker"}])"));
+        CHECK(s.eng->bus().remove_ai("emma").ok);
+        CHECK(tick(*s.eng, answer));
+        CHECK(answer.find("\"unreachable\":[{\"seat\":\"emma\"") != std::string::npos);
+        const std::string after = state_of(*s.eng);
+        CHECK(count_of(after, "message rowan > stella DEAL ") == 1u);
+        CHECK(count_of(after, " STREAM DONE ") == 1u);
+        CHECK(count_of(after, "claim stella sprint card c1") == 1u);
+    }
+
+    // One tick of a large sprint stays inside a script's limits (heap, steps, time) and deals every seat it can. A tick
+    // that ran out of one would leave nothing, every time.
+    {
+        Server s;
+        CHECK(make_home(dir + "/large") && s.open(dir + "/large") && s.make_sprint());
+        CHECK(fill(*s.eng, kLargeSeats, kLargeCards));
+        const bool ok = tick(*s.eng, answer);
+        if (!ok) std::fprintf(stderr, "large tick: %s\n", answer.c_str());
+        CHECK(ok);
+        CHECK(count_of(answer, ".w1\"") == static_cast<std::size_t>(kLargeSeats) + 1u);
+    }
 
     (void)platform::remove_tree(dir);
     return check::finish("app_engine_script_commit_test");

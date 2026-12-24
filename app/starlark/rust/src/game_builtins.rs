@@ -874,6 +874,12 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         Ok(v.as_str().unwrap_or_default().to_owned())
     }
 
+    /// Why the bus would refuse a message to this seat now, or "" when it would take it.
+    fn bus_refuses<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        let v = try_live_or_local(eval, "bus_refuses", json!({"seat": seat}), |_| Ok(json!("")))?;
+        Ok(v.as_str().unwrap_or_default().to_owned())
+    }
+
     fn bus_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
         let bj = starlark_to_plain_json(body, 0).map_err(starlark::Error::new_other)?;
         // What the host said, never a fixed true: a host that answers false did not send it.

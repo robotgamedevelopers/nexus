@@ -87,7 +87,9 @@ public:
     // Whether send() would take the message now, and what it would send (subject and body as the secret scan leaves
     // them). Nothing is stored and nothing is sent: for a caller that must commit work of its own first.
     Status check_send(SendRequest& req);
-    // Forgets the upstream ids with this prefix, for a sender that will never use them again.
+    // Forgets the upstream ids with this prefix, for a sender that will never use them again. kOwnUpstreamPrefix is this
+    // server's own: a bridge message that carries it is refused, so no peer can spend an id before we use it.
+    static constexpr const char* kOwnUpstreamPrefix = "script/";
     Status forget_upstream_ids(std::string_view prefix);
     SendReceipt receive_bridge(const BridgeReceiveRequest& req);
     // A notice from nexus to an AI (its continuing session, or held until one opens): the bridge's word that a message

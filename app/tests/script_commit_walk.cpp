@@ -1,5 +1,5 @@
 // Seeded trace walk binding app/engine/models/ScriptCommit.tla to app/engine/script_commit.cpp: the real ScriptTx and
-// outbox over a real store on in-memory files, closed and opened again at every crash, and the real bus. The script is
+// settle_script_outbox (the loop the engine runs) over a real store on in-memory files, closed and opened again at every crash, and the real bus. The script is
 // two steps, as a sprint tick's: "deal" marks a card and owes its message, "done" marks a stream and owes its. After
 // every step the walk records what the store, the bus and the call hold, which ScriptCommitTrace.tla checks.
 //
@@ -43,8 +43,9 @@ struct World {
 
     std::optional<engine::ScriptTx> tx;   // the running call
     int pc = 0;
-    std::optional<engine::ScriptOutboxBatch> batch;   // what this process has taken up
-    std::set<std::string> draining;
+    bool gone = false;
+    std::set<std::string> draining;   // what this process has taken up and not carried out
+    std::set<std::string> refused;
 
     bool open() {
         store.reset();
@@ -60,6 +61,7 @@ struct World {
                bus->add_ai("orla").ok && bus->open_session("nova", sid).ok && bus->open_session("orla", sid).ok;
     }
     bool take_up() {
+        std::optional<engine::ScriptOutboxBatch> batch;
         if (!engine::oldest_script_batch(*store, batch).is_ok()) return false;
         draining.clear();
         if (batch) {
@@ -67,6 +69,7 @@ struct World {
         }
         return true;
     }
+    bool outbox() const { return !store->list(engine::ScriptTx::kOutboxKind).empty(); }
     std::set<std::string> marked() const {
         std::set<std::string> out;
         for (const std::string& s : kSteps) {
@@ -113,11 +116,53 @@ int main(int argc, char** argv) {
                           ", outbox |-> " + set_of(outbox) + ", seen |-> " + set_of(seen) + ", sent |-> [deal |-> " +
                           std::to_string(sent[0]) + ", done |-> " + std::to_string(sent[1]) + "], pc |-> " +
                           std::to_string(w->pc) + ", staged |-> " + set_of(staged) + ", draining |-> " +
-                          set_of(w->draining) + "]");
+                          set_of(w->draining) + ", refused |-> " + set_of(w->refused) + "]");
     };
 
     walk::Random rnd(args.seed);
     bool fault_reached = false;
+    const auto crash = [&] {
+        w->tx.reset();
+        w->pc = 0;
+        w->store.reset();
+        w->fs.clean_reboot();
+        ok = w->open() && w->take_up();
+        emit("crash", "");
+    };
+    // The engine's own loop, ended by a crash now and then after any of its steps.
+    bool had_ids = false;
+    const auto settle = [&] {
+        using Outcome = engine::ScriptOutboxHands::Outcome;
+        engine::ScriptOutboxHands hands;
+        hands.carry_out = [&](const engine::ScriptEffect& e, const std::string& id, std::string& why) {
+            bus::SendRequest req;
+            req.from_ai = e.seat;
+            req.to = e.to;
+            req.subject = e.subject;
+            req.body = e.body;
+            if (args.faulty == "no-id") fault_reached = true;
+            else req.upstream_id = id;
+            const auto rc = w->bus->send(req);
+            why = rc.status.code;
+            return rc.status.ok || rc.status.code == "duplicate_upstream" ? Outcome::Done : Outcome::Refused;
+        };
+        hands.refused = [&](const engine::ScriptEffect& e, const std::string&) { w->refused.insert(e.subject); };
+        hands.forget_ids = [&] { ok = ok && w->bus->forget_upstream_ids(engine::kScriptUpstreamPrefix).ok; };
+        hands.stopped = [&](const char* step, const engine::ScriptEffect* e) {
+            const std::string at = step;
+            if (at == "sent") {
+                w->draining.erase(e->subject);
+                emit("send", e->subject);
+            } else if (at == "erased") {
+                emit("erase", "");
+            } else if (at == "forgot" && had_ids) {
+                emit("forget", "");
+            }
+            had_ids = !w->bus->snapshot().seen_upstream_ids.empty();
+            return rnd.below(5) == 0;
+        };
+        if (!engine::settle_script_outbox(*w->store, hands)) crash();
+    };
     emit("init", "");
     int settled = 0;
     while (ok && static_cast<int>(records.size()) < args.steps + 1) {
@@ -132,12 +177,7 @@ int main(int argc, char** argv) {
             settled = 0;
             emit("fresh", "");
         } else if (pick == 0) {
-            w->tx.reset();
-            w->pc = 0;
-            w->store.reset();
-            w->fs.clean_reboot();
-            ok = w->open() && w->take_up();
-            emit("crash", "");
+            crash();
         } else if (w->pc != 0 && pick == 1) {
             w->tx.reset();
             w->pc = 0;
@@ -156,30 +196,12 @@ int main(int argc, char** argv) {
             }
             ++w->pc;
             emit("step", s);
-        } else if (!w->draining.empty()) {
-            const std::string s = rnd.below(2) == 0 ? *w->draining.begin() : *w->draining.rbegin();
-            for (std::size_t i = 0; i < w->batch->effects.size(); ++i) {
-                const auto& e = w->batch->effects[i];
-                if (e.subject != s) continue;
-                bus::SendRequest req;
-                req.from_ai = e.seat;
-                req.to = e.to;
-                req.subject = e.subject;
-                req.body = e.body;
-                if (args.faulty == "no-id") fault_reached = true;
-                else req.upstream_id = engine::script_upstream_id(*w->batch, i);
-                const auto rc = w->bus->send(req);
-                ok = rc.status.ok || rc.status.code == "duplicate_upstream";
-            }
-            w->draining.erase(s);
-            emit("send", s);
-        } else if (w->batch) {
-            ok = engine::erase_script_batch(*w->store, *w->batch).is_ok();
-            w->batch.reset();
-            emit("erase", "");
-        } else if (!w->bus->snapshot().seen_upstream_ids.empty()) {
-            ok = w->bus->forget_upstream_ids(engine::kScriptUpstreamPrefix).ok;
-            emit("forget", "");
+        } else if (!w->draining.empty() || w->outbox()) {
+            settle();
+        } else if (pick == 2 && rnd.below(4) == 0 && !w->gone) {
+            w->gone = w->bus->remove_ai("orla").ok;
+            ok = w->gone;
+            emit("leave", "");
         } else {
             if (w->marked().size() == kSteps.size()) ++settled;
             w->tx.emplace(*w->store);
