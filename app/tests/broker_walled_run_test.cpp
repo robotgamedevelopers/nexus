@@ -1340,6 +1340,16 @@ void test_ai_words_are_not_secrets() {
     CHECK(rig.backend->calls == 1);
 }
 
+// A login with no .ssh directory: no fleet file, so ssh is left with no known hosts (it refuses the host), not an error.
+void test_no_ssh_directory() {
+    ScopedTempDir t;
+    const std::string root = fs::canonical(t.path).string();
+    std::ofstream(fs::path(root) / "known_hosts") << "stale\n";
+    std::string why;
+    CHECK(copy_fleet_known_hosts(root + "/none/nova-fleet.known_hosts", root + "/known_hosts", why));
+    CHECK(!fs::exists(root + "/known_hosts"));
+}
+
 void test_registry_address_file() {
     ScopedTempDir t;
     const std::string path = (fs::canonical(t.path) / "nova-registry.json").string();
@@ -1453,6 +1463,7 @@ int main() {
     test_copy_to_keeps_name_and_mode();
     test_cancelled_copies();
     test_ai_words_are_not_secrets();
+    test_no_ssh_directory();
     test_registry_address_file();
     test_deploy_login_is_a_walled_run();
     test_deploy_login_refusals_run_nothing();

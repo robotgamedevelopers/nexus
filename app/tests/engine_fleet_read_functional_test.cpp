@@ -99,6 +99,7 @@ void run_suite() {
     cfg.state_dir = state.string();
     cfg.repo_root = NEXUS_REPO_ROOT;
     cfg.nova_bin_dir = "/fake/nova/bin";
+    cfg.ssh_home_override = (base / "home").string();  // it has no .ssh yet
     cfg.async_jobs_manual_executor = true;
     cfg.fleet_registry_runner_override = registry;
     cfg.walled_process_backend_override = backend;
@@ -145,10 +146,20 @@ void run_suite() {
     }
 
     // The next call, on an open connection, is answered there.
-    run(eng.open_async_connection(502), 2);
+    // Without a login key of its own nothing is spawned; with one, the run is.
+    const engine::AsyncConnectionTag open = eng.open_async_connection(502);
+    run(open, 2);
     CHECK(eng.async_jobs().run_next_manual_work());
     CHECK(eng.drain_async_completions() == 1);
-    CHECK(replies.size() == 1);
+    CHECK(replies.size() == 1 && replies[0].find("login key (bo-pq) could not be read") != std::string::npos);
+    CHECK(backend->calls == 0);
+    write_file(base / "home" / ".ssh" / "nexus-ai-login" / "bo-pq", "fixture-login-key-of-bo\n");
+    write_file(base / "home" / ".ssh" / "nova-fleet.known_hosts", "bench1 ssh-ed25519 AAAAfixture\n");
+    run(open, 4);
+    CHECK(eng.async_jobs().run_next_manual_work());
+    CHECK(eng.drain_async_completions() == 1);
+    CHECK(replies.size() == 2 && backend->calls == 1);
+    CHECK(fs::exists(state / "broker" / "ssh" / "known_hosts"));
     // A file others may write is refused, and nothing is run.
     const std::size_t ran = registry->specs.size();
     CHECK(::chmod((conf / "nova-registry.json").c_str(), 0666) == 0);

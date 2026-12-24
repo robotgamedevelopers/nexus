@@ -2134,10 +2134,14 @@ Status UnifiedServerEngine::open_components(
 #if !defined(_WIN32)
         // Row 1.12 part 4: the fleet's known_hosts as the ssh-names play keeps it for this login (v1
         // fleet_known_hosts), copied into ssh_dir before each nexus_ssh call plans.
-        if (const passwd* pw = ::getpwuid(::geteuid()); pw != nullptr && pw->pw_dir != nullptr && pw->pw_dir[0] == '/') {
-            bcfg.directory.fleet_known_hosts_source = std::string(pw->pw_dir) + "/.ssh/nova-fleet.known_hosts";
+        std::string ssh_home = cfg_.ssh_home_override;
+        if (const passwd* pw = ssh_home.empty() ? ::getpwuid(::geteuid()) : nullptr; pw != nullptr && pw->pw_dir != nullptr) {
+            ssh_home = pw->pw_dir;
+        }
+        if (!ssh_home.empty() && ssh_home.front() == '/') {
+            bcfg.directory.fleet_known_hosts_source = ssh_home + "/.ssh/nova-fleet.known_hosts";
             // Part 5: v1's per-AI login keys (policy/ai_login.py pq_key_path), given to a run as its key file.
-            bcfg.directory.ai_login_key_dir = std::string(pw->pw_dir) + "/.ssh/nexus-ai-login";
+            bcfg.directory.ai_login_key_dir = ssh_home + "/.ssh/nexus-ai-login";
         }
 #endif
         bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";

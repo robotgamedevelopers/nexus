@@ -249,7 +249,8 @@ bool copy_fleet_known_hosts(const std::string& source, const std::string& dest, 
     const std::string root = src.parent_path().string();
     const std::string rel = src.filename().string();
     std::error_code ec;
-    if (!confined_exists(root, rel)) {
+    // A login with no .ssh directory has no fleet file either.
+    if (!fs::exists(fs::symlink_status(root, ec)) || !confined_exists(root, rel)) {
         fs::remove(dest, ec);
         if (ec && fs::exists(dest)) {
             why = "the broker's known_hosts could not be removed";
