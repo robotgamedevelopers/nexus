@@ -40,7 +40,7 @@
 // the test's own. Every wait is a bounded number of engine passes.
 
 #include "../window_prompt.h"
-#include "../common/parity_line.h"
+#include "../common/v1_check.h"
 #include "../common/work_dir.h"
 #include "app/drivers/process.h"
 #include "app/drivers/protocol.h"
@@ -63,23 +63,21 @@ namespace fs = std::filesystem;
 namespace jl = nexus::starlark::detail;
 using namespace nexus::app;
 
-int g_checks = 0;
-int g_failed = 0;
-
-// One check: its case id, what v1 does, and where v1 says so.
+// One check, through the parity helper (common/v1_check.h): its case id, what v1 does and where v1 says so, and what
+// v2 gave. Each check is a case of its own, named by its id, so kExpectedFail below lists exactly the ones v2 fails.
 void check(bool ok, const std::string& id, const std::string& v1, const std::string& detail = {}) {
-    ++g_checks;
-    if (ok) return;
-    ++g_failed;
-    std::fprintf(stderr, "FAIL [%s] %s\n%s", id.c_str(), v1.c_str(), detail.empty() ? "" : ("  v2: " + detail + "\n").c_str());
+    v1p::Case c(id);
+    CHECK_V1(ok, v1 + (detail.empty() ? std::string{} : "\n  v2: " + detail));
 }
 
-// The rig itself: a setup step that fails is no answer about v1's behaviour. It is not counted; the run stops, exit 2.
+// The rig itself: a setup step that fails is no answer about v1's behaviour. SETUP never counts it; it prints one
+// V1-SETUP-FAILED line and ends the run with exit 2.
 void require(bool ok, const std::string& what, const std::string& detail = {}) {
-    if (ok) return;
-    std::fprintf(stderr, "SETUP FAILED: %s%s\n", what.c_str(), detail.empty() ? "" : ("\n  v2: " + detail).c_str());
-    std::exit(2);
+    SETUP(ok, what + (detail.empty() ? std::string{} : "; v2: " + detail));
 }
+
+// The checks v2 fails today: none since row 2.6 landed. v1p::finish() fails a check that fails and is not listed.
+const std::map<std::string, std::string> kExpectedFail = {};
 
 bool has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
 // A receipt that answers at all: non-empty and in one of v1's stages (hub.cpp:2264-2349), so no "absent" check passes
@@ -461,16 +459,18 @@ void signed_out() {
     const std::uint64_t attempts_at_send = g.attempts();
     const std::string id = g.send("bo", "ada", body);
     for (int i = 0; i < 3; ++i) g.advance_ms(5ULL * 60'000);
-    check(g.spawns("ada") == before && !has(g.to_driver("ada"), body), "signed-out-no-start",
-          "signed out: another AI's message starts nothing (hub.cpp:2091-2095; durable_test.cpp:1984)",
-          "spawns " + std::to_string(g.spawns("ada") - before));
-    check(g.attempts() == attempts_at_send, "signed-out-no-attempts",
-          "a held message costs no delivery attempt while it is held (hub.cpp:2125-2130; durable_test.cpp:1999, 2012)",
-          std::to_string(g.attempts() - attempts_at_send) + " attempts in 15 minutes");
+    // "Nothing started" and "nothing attempted" are v1's only while the message is held for this reason: a v2 that
+    // never starts a driver for mail, or never tries to deliver it, must not pass them. Each needs v1's hold text.
     const std::string held = g.delivery("bo", id);
-    check(held.rfind("QUEUED since ", 0) == 0 &&
-              has(held, ": nexus holds it. ada's account acct-ada is signed out; nexus gives it to ada when it is "
-                        "signed in."),
+    const bool held_signed_out =
+        has(held, ": nexus holds it. ada's account acct-ada is signed out; nexus gives it to ada when it is signed in.");
+    check(held_signed_out && g.spawns("ada") == before && !has(g.to_driver("ada"), body), "signed-out-no-start",
+          "signed out: another AI's message is held and starts nothing (hub.cpp:2091-2095; durable_test.cpp:1984)",
+          "spawns " + std::to_string(g.spawns("ada") - before) + "; receipt: " + held);
+    check(held_signed_out && g.attempts() == attempts_at_send, "signed-out-no-attempts",
+          "a held message costs no delivery attempt while it is held (hub.cpp:2125-2130; durable_test.cpp:1999, 2012)",
+          std::to_string(g.attempts() - attempts_at_send) + " attempts in 15 minutes; receipt: " + held);
+    check(held.rfind("QUEUED since ", 0) == 0 && held_signed_out,
           "signed-out-receipt", "the receipt says held, signed out (hub.cpp:2093-2095, 2329-2330; durable_test.cpp:1986-1987)",
           held);
 }
@@ -501,16 +501,17 @@ void credits_reset_known() {
     const std::uint64_t attempts_at_send = g.attempts();
     const std::string id = g.send("bo", "ada", body);
     for (int i = 0; i < 4; ++i) g.advance_ms(5ULL * 60'000);  // to 20 minutes after the limit; the reset is at 30
-    check(g.spawns("ada") == before && !has(g.to_driver("ada"), body), "credits-reset-no-start",
-          "out of credits until a reset time ahead: nothing starts before it (hub.cpp:2101-2103; testCreditsHeld)",
-          "spawns " + std::to_string(g.spawns("ada") - before));
-    check(g.attempts() == attempts_at_send, "credits-reset-no-attempts",
-          "and nothing is attempted before it (hub.cpp:2125-2130; durable_test.cpp:2016)",
-          std::to_string(g.attempts() - attempts_at_send) + " attempts in 20 minutes");
+    // As for signed out: no start and no attempt count only while the message is held for this reason.
     const std::string held = g.delivery("bo", id);
-    check(held.rfind("QUEUED since ", 0) == 0 &&
-              has(held, ": nexus holds it. ada's account is out of credits until its reset time, or its provider "
-                        "asked it to wait after a rate limit; nexus gives it to ada then."),
+    const bool held_credits = has(held, ": nexus holds it. ada's account is out of credits until its reset time, or its "
+                                        "provider asked it to wait after a rate limit; nexus gives it to ada then.");
+    check(held_credits && g.spawns("ada") == before && !has(g.to_driver("ada"), body), "credits-reset-no-start",
+          "out of credits until a reset time ahead: held, and nothing starts before it (hub.cpp:2101-2103; "
+          "testCreditsHeld)", "spawns " + std::to_string(g.spawns("ada") - before) + "; receipt: " + held);
+    check(held_credits && g.attempts() == attempts_at_send, "credits-reset-no-attempts",
+          "and nothing is attempted before it (hub.cpp:2125-2130; durable_test.cpp:2016)",
+          std::to_string(g.attempts() - attempts_at_send) + " attempts in 20 minutes; receipt: " + held);
+    check(held.rfind("QUEUED since ", 0) == 0 && held_credits,
           "credits-reset-receipt", "the receipt says held, out of credits until its reset time (hub.cpp:2101-2103; "
                                    "durable_test.cpp:2017)", held);
     for (int i = 0; i < 6 && count_of(g.to_driver("ada"), body) == 0; ++i) {
@@ -621,6 +622,9 @@ void off_duty() {
 }  // namespace
 
 int main() {
+    v1p::card("v1_parity_peer_start_test");
+    v1p::expected_fail(kExpectedFail);
+    // Each case's Rig is torn down when its function returns, so finish() below runs after every teardown.
     never_started();
     exited_idle();
     crashed();
@@ -630,8 +634,6 @@ int main() {
     credits_no_reset();
     failed_starts();
     off_duty();
-    std::printf("v1_parity_peer_start_test: %d checks, %d failed; 1 v1 case not driven (see the header)\n", g_checks,
-                g_failed);
-    parity_line("v1_parity_peer_start_test", g_checks - g_failed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    std::printf("v1_parity_peer_start_test: 1 v1 case not driven (see the header)\n");
+    return v1p::finish();
 }
