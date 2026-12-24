@@ -73,6 +73,8 @@ app_sync_tlc(app_sync_tlc_live_cmd AppSync AppSyncLiveCmd.cfg pass)
 # Liveness with three seqs and no queue filling, so a command crosses the ack bound and its resend
 # may overtake the next link's hello: the server's own drops are not assumed finite.
 app_sync_tlc(app_sync_tlc_live_cmd3 AppSync AppSyncLiveCmd3.cfg pass)
+# A window that resends all at once (not ours) cannot push the server past its ack bound, or run one twice.
+app_sync_tlc(app_sync_tlc_resend_all_safe AppSync AppSyncResendAll.cfg pass)
 app_sync_tlc(app_sync_tlc_live_store AppSync AppSyncLiveStore.cfg pass)
 # The outbox cap alone (bug no-state-gate: sync.state read while its frames wait) keeps it bounded.
 app_sync_tlc(app_sync_tlc_cap_only AppSync AppSyncCapOnly.cfg pass)

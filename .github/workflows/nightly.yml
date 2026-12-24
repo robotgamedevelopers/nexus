@@ -263,7 +263,8 @@ jobs:
           NEXUS_TLC_CORES=2 bash .github/tlc-states.sh run "$RUNNER_TEMP/v2-models.group" \
             bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^model$' \
             -j "$(( JOBS > 2 ? JOBS / 2 : 1 ))" --output-on-failure
-      # Each check removes its own states when TLC ends (its tlc.cmake). One cut by a cancel or a time limit cannot, and
+      # Each check removes its own states when TLC ends (its tlc.cmake). One cut by a cancel cannot (nor one killed with
+      # its job at a deadline, which never gets here: the next run's first steps remove those), and
       # one model's states have filled a runner's disk (57 GB, 2026-12-24): the checks are ended first, then removed.
       - name: Remove the TLC states of a check that was cut
         if: always() && env.NEXUS_BUILD != ''
