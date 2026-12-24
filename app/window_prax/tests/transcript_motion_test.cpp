@@ -347,6 +347,22 @@ void the_view_follows_the_end_and_the_person() {
     check(r.seen(111), "scrolled back to its end, it follows again");
 }
 
+// The smallest trackpad movement leaves the end, though an entry arrives in every frame of it.
+void a_small_scroll_leaves_the_end() {
+    Rig r;
+    lines(r.facts, 1, 60);
+    r.tree();
+    r.frame();
+    const float before = r.top(30);
+    for (int i = 0; i < 20; ++i) {
+        r.facts.add(1, "arriving " + std::to_string(i));
+        (void)r.input(InputKind::scroll, 200, 150, 3);
+    }
+    r.frame();
+    check(std::fabs(r.top(30) - before - 60.0f) < 1.5f,
+          "each of its pixels counts: " + std::to_string(r.top(30) - before) + " of 60");
+}
+
 void the_keys_scroll() {
     Rig r;
     lines(r.facts, 1, 80);
@@ -521,6 +537,7 @@ void the_layer_is_live() {
 int main() {
     using namespace nexus::app::window_prax;
     the_view_follows_the_end_and_the_person();
+    a_small_scroll_leaves_the_end();
     the_keys_scroll();
     each_session_keeps_its_place();
     find_shows_each_match();
