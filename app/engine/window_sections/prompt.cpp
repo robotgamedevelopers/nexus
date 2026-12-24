@@ -1,5 +1,8 @@
 #include "app/engine/window_state.h"
 
+#include "app/starlark/json_lite.h"
+#include "app/sync/prompt_outbox.h"
+
 namespace nexus::app::engine::window_sections {
 
 // Whether the shown session's draft is empty and whether the prompt has the keyboard. The draft is not here: a keystroke
@@ -11,8 +14,19 @@ std::string prompt(const WindowStateInput& in) {
     const auto draft = drafts.find(tab != nullptr ? tab->session_id : 0);
     const bool empty = draft == drafts.end() || (draft->second.text.empty() && draft->second.quoted_images.empty() &&
                                                  draft->second.quoted_text_blocks.empty());
-    const bool held = draft != drafts.end() && !draft->second.held_text.empty();
-    return std::string("{\"empty\":") + (empty ? "true" : "false") + ",\"held\":" + (held ? "true" : "false") + ",\"focused\":" +
+    const auto list = [](const std::vector<std::string>& texts) {
+        std::string out = "[";
+        for (const auto& text : texts) out += (out.size() > 1 ? "," : "") + starlark::detail::json_escape(text);
+        return out + "]";
+    };
+    std::vector<std::string> queued;
+    if (in.sync != nullptr && tab != nullptr) {
+        if (const auto held = in.sync->get(sync::kKindSessionPromptQueue, std::to_string(tab->session_id)))
+            (void)sync::decode_session_prompt_queue(held->value, queued);
+    }
+    return std::string("{\"empty\":") + (empty ? "true" : "false") + ",\"held\":" +
+           starlark::detail::json_escape(draft != drafts.end() ? draft->second.held_text : std::string()) +
+           ",\"sending\":" + list(in.sending) + ",\"queued\":" + list(queued) + ",\"focused\":" +
            (in.shell.focused_composer_session() != 0 ? "true" : "false") + "}";
 }
 

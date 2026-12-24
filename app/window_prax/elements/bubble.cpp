@@ -2,12 +2,19 @@
 
 #include "kit_names.h"
 
+#include "pending_dash.h"
+
+#include "pr/color_transfer.h"
+#include "pr/draw_list.h"
+#include "pr/hash.h"
+#include "pr/layout_frame.h"
 #include "pr/layout_query.h"
 #include "pr/layout_value.h"
 #include "pr/text_shaping.h"
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <utility>
 
@@ -82,6 +89,20 @@ bool BubbleLook::read(Reader& r, const JsonValue& node, const std::string& where
     balanced = even.value_or(false);
     room_inset = inset.value_or(0.0f);
     role = text_role.value_or(PrKitTextRole_Body);
+    if (const auto* waits = Reader::field(node, "pending")) {
+        const std::string at = where + ".pending";
+        std::optional<float> width, dash, gap, seconds, breath, period;
+        std::optional<bool> still;
+        std::optional<PrColor> line;
+        if (!r.length(*waits, "width", width, at) || !r.color(*waits, "ink", line, at) ||
+            !r.length(*waits, "dash", dash, at) || !r.length(*waits, "gap", gap, at) ||
+            !r.number(*waits, "seconds", 0, 3600, seconds, at) || !r.number(*waits, "breath", 0, 1, breath, at) ||
+            !r.number(*waits, "breath_seconds", 0.05, 3600, period, at) || !r.flag(*waits, "still", still, at)) {
+            return false;
+        }
+        pending = PendingLook{width.value_or(0.0f), line.value_or(PrColor{}), dash.value_or(0.0f), gap.value_or(0.0f),
+                              seconds.value_or(0.0f), breath.value_or(0.0f), period.value_or(1.0f), still.value_or(false)};
+    }
     const auto* drawn = Reader::field(node, "text");
     return drawn == nullptr || text.read(r, *drawn, where + ".text");
 }
@@ -354,7 +375,69 @@ void BubbleElement::declare(Frame& f, PrLayoutNode parent) {
     ReplyMessage message;
     message.source = spec_.text;
     message.column_width = host.column_width;
-    host.drawer->draw(f, bubble, look.text, message, host.sink);
+    if (look.pending && !look.pending->still && look.pending->breath > 0) {
+        // The text breathes: a raised cosine from its full light down and back.
+        const double wave = 0.5 - 0.5 * std::cos(f.time_s * 6.283185307179586 / look.pending->breath_seconds);
+        const double gain = 1 - look.pending->breath * wave;
+        ReplyLook dimmed = look.text;
+        const auto lit = [gain](float channel) {
+            return static_cast<float>(prColorTransferEncodeDouble(
+                PrColorTransfer_Srgb, gain * prColorTransferDecodeDouble(PrColorTransfer_Srgb, channel)));
+        };
+        dimmed.ink = PrColor{lit(dimmed.ink.r), lit(dimmed.ink.g), lit(dimmed.ink.b), dimmed.ink.a};
+        host.drawer->draw(f, bubble, dimmed, message, host.sink);
+    } else {
+        host.drawer->draw(f, bubble, look.text, message, host.sink);
+    }
+    if (look.pending && look.pending->width > 0) declare_outline(f, bubble);
+}
+
+// The dashes snapped to the bubble's own outline, so that no stub is left where it closes (app/window/pending_dash.h).
+void BubbleElement::paint_outline(void* context, PrVec2 size, PrDrawList* list) {
+    const Outline& o = *static_cast<const Outline*>(context);
+    const auto dash = window::pending_dash_pattern(size.x, size.y, o.look.width, o.radius, o.look.dash, o.look.gap, o.step);
+    if (!dash.draw) return;
+    const float pattern[] = {dash.dash, dash.gap};
+    auto stroke = prDrawStrokeDefault();
+    stroke.shape.width = dash.width;
+    if (dash.dashed) {
+        stroke.shape.dashes = pattern;
+        stroke.shape.dashCount = 2;
+        stroke.shape.dashOffset = dash.dash_offset;
+    }
+    PrDrawPaint paint{};
+    paint.color = prColor16FromColor(o.look.ink);
+    paint.stroke = &stroke;
+    prDrawListCornerRect(list, prCornerRectRound({dash.inset, dash.inset, size.x - dash.inset, size.y - dash.inset}, dash.radius),
+                         paint);
+}
+
+void BubbleElement::declare_outline(Frame& f, PrLayoutNode bubble) {
+    const auto& look = *spec_.look.pending;
+    outline_.look = look;
+    outline_.radius = spec_.look.radius;
+    outline_.step = look.still || !(look.seconds > 0)
+        ? 0u : static_cast<unsigned>(64 * std::fmod(f.time_s, static_cast<double>(look.seconds)) / look.seconds);
+    BoxStyles s;
+    s.box.position = PrLayoutPosition_Absolute;
+    s.box.inset[PrRectSide_Left] = s.box.inset[PrRectSide_Top] = prLayoutLengthPx(0);
+    s.box.width = s.box.height = prLayoutLengthPercent(100);
+    auto record = prLayoutStyleDefault();
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &s.box);
+    auto hit = prLayoutColorStyleDefault();
+    hit.pointerEvents = PrLayoutPointerEvents_None;
+    record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(f.tree, &hit);
+    const auto border = prLayoutTreeFrameReplaced(f.tree, bubble, 0, prLayoutStyleIntern(f.tree, &record));
+    PrLayoutContent content{};
+    content.kind = PrLayoutContentKind_Painter;
+    content.painter.context = &outline_;
+    content.painter.paint = &BubbleElement::paint_outline;
+    // What the drawing depends on besides the bubble's size.
+    const auto mix = [](std::uint64_t h, float v) { return prHashMixKeys(h, std::hash<float>{}(v)); };
+    std::uint64_t revision = prHashMixKeys(outline_.step + 1, std::hash<float>{}(look.width));
+    for (const float v : {outline_.radius, look.dash, look.gap, look.ink.r, look.ink.g, look.ink.b, look.ink.a}) revision = mix(revision, v);
+    content.revision = revision;
+    prLayoutTreeFrameSetContent(f.tree, border, &content);
 }
 
 std::unique_ptr<Element> make_bubble() { return std::make_unique<BubbleElement>(); }
