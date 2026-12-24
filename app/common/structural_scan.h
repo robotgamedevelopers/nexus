@@ -208,7 +208,7 @@ inline bool ends_string(Ahead& t, std::size_t p) noexcept {
     return c == ',' || c == '}' || c == ']';
 }
 
-// Where a key ends that is all in one line, whatever stands for its line breaks there, or 0. `from`: behind its marker.
+// Where a key ends that is all in one line of less than kMaxHold, whatever stands for its line breaks there, or 0. `from`: behind its marker.
 inline std::size_t end_in_line(Ahead& t, std::size_t from) noexcept {
     for (std::size_t p = from; t.at(p) >= 0; ++p) {
         if (break_at(t, p) > 0 || ends_string(t, p)) return 0;
@@ -253,7 +253,7 @@ inline KeyLine key_line(Ahead& t, bool run) noexcept {
     }
     if (end > from) {
         // Where a look ahead ends, a break may be only its first half.
-        if (const std::size_t n = break_at(t, next); n > 0) return {KeyLine::body, next + n, false, next + n < kMaxHold};
+        if (const std::size_t n = break_at(t, next); n > 0) return {KeyLine::body, next + n, false, t.open() == Rest::none};
         if (run || end - from >= 24) return {KeyLine::body, end, end == kMaxHold, false};
     } else if (run) {
         return {KeyLine::body, 0, false, false};

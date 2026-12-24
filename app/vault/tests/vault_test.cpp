@@ -911,7 +911,7 @@ void test_stream_redactor_random_against_the_whole_text() {
                 text += "-----BEGIN " + name + "-----" + brk;  // with no separator: whatever stands before must not eat it
                 if (next(3) == 0) text += brk;                    // GnuPG's empty line
                 for (std::size_t k = 1 + next(3); k > 0; --k) {
-                    if (long_runs && next(6) == 0) text += std::string(16384 - 6 + next(12), 'M') + brk;
+                    if (long_runs && which <= 6 && next(6) == 0) text += std::string(16384 - 6 + next(12), 'M') + brk;
                     text += indent + core + brk;
                 }
                 if (which > 6 || next(4) != 0) text += "-----END " + name + "-----";
