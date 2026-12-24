@@ -42,7 +42,7 @@ private:
     void say(overlay_channel::ToCore what);
 
     bool asked_ = false;
-    std::optional<std::pair<std::uint64_t, std::uint64_t>> seen_;  // the scripts and the layer last asked with
+    std::optional<std::pair<std::uint64_t, std::string>> seen_;  // the scripts and the layer last asked with
     std::vector<std::uint8_t> sent_;
     std::string reported_;  // the last error said, so that it is said once
     std::vector<core::interface::Channel> out_;
