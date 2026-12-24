@@ -1,13 +1,14 @@
 # Runs one TLC check of a core model and judges its outcome. ctest runs it as `cmake -D... -P tlc.cmake`.
 #
 #   WORK      a directory of its own for this run (emptied first); TLC runs on a copy of the models there
-#   MODELS    core/models (its *.tla and *.cfg, and witnesses/*.cfg, are copied)
+#   MODELS    core/models (its *.tla and *.cfg, and witnesses/*, are copied)
 #   MODULE    the module TLC checks
 #   CFG       the configuration, relative to MODELS
-#   EXPECT    pass | invariant | deadlock | temporal: pass needs TLC's "No error has been found"; invariant needs
-#             PROPERTY named as the invariant TLC found violated; deadlock needs TLC's "Deadlock reached"; temporal
-#             needs TLC's "Temporal properties were violated" (the cfg checks the one property, PROPERTY, alone)
-#   PROPERTY  with invariant: the invariant whose violation is expected
+#   EXPECT    pass | invariant | action | deadlock | temporal: pass needs TLC's "No error has been found"; invariant
+#             (action) needs PROPERTY named as the invariant (action property) TLC found violated; deadlock needs TLC's
+#             "Deadlock reached"; temporal needs TLC's "Temporal properties were violated" (the cfg checks the one
+#             property, PROPERTY, alone)
+#   PROPERTY  with invariant or action: the one whose violation is expected
 #   WALK      optional: a walk program, run first as `WALK SEED STEPS WORK/DATA.tla [--faulty-FAULTY]`; it writes the
 #             trace module DATA (the module name, e.g. CoreLockTraceData) and must write at least STEPS records
 #   DATA, SEED, STEPS, FAULTY   with WALK
@@ -37,7 +38,7 @@ endif()
 
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
-file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.cfg")
+file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.cfg" "${MODELS}/witnesses/*.tla")
 file(COPY ${specs} DESTINATION "${WORK}")
 get_filename_component(cfg_name "${CFG}" NAME)
 
@@ -76,6 +77,8 @@ endif()
 list(APPEND args ${MODULE})
 execute_process(COMMAND "${java}" ${args} WORKING_DIRECTORY "${WORK}"
                 RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE out)
+# TLC's states can be tens of gigabytes, and nothing reads them once it has ended, whatever it found.
+file(REMOVE_RECURSE "${WORK}/states")
 message("${out}")
 
 if(EXPECT STREQUAL "pass")
@@ -86,6 +89,10 @@ elseif(EXPECT STREQUAL "invariant")
     if(NOT out MATCHES "Invariant ${PROPERTY} is violated")
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected invariant ${PROPERTY} violated; it was not")
     endif()
+elseif(EXPECT STREQUAL "action")
+    if(NOT out MATCHES "Action property ${PROPERTY} is violated")
+        message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected action property ${PROPERTY} violated; it was not")
+    endif()
 elseif(EXPECT STREQUAL "deadlock")
     if(NOT out MATCHES "Deadlock reached")
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected a deadlock (a step the spec does not allow); none")
@@ -95,6 +102,6 @@ elseif(EXPECT STREQUAL "temporal")
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected the temporal property ${PROPERTY} violated; it was not")
     endif()
 else()
-    message(FATAL_ERROR "tlc.cmake: EXPECT is ${EXPECT}, not pass, invariant, deadlock or temporal")
+    message(FATAL_ERROR "tlc.cmake: EXPECT is ${EXPECT}, not pass, invariant, action, deadlock or temporal")
 endif()
 message("tlc.cmake: ${MODULE} ${CFG}: ${EXPECT}${PROPERTY} as expected")

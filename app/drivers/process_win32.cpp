@@ -9,7 +9,7 @@
 #endif
 #include <windows.h>
 
-#include "process.h"
+#include "child_process.h"
 
 #include <algorithm>
 #include <cctype>

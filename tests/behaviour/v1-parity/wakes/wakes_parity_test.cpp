@@ -34,7 +34,7 @@
 // this process's own under the working directory. Each case has an engine of its own.
 
 #include "../window_prompt.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/drivers/protocol.h"
 
 #include "../common/v1_check.h"

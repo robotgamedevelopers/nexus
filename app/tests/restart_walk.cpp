@@ -64,6 +64,12 @@
 #if defined(_WIN32)
 #include <process.h>
 #else
+#include <unistd.h>  // mkdtemp on macOS
+#endif
+
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <stdlib.h>
 #endif
 
@@ -508,7 +514,7 @@ struct Walk {
         if (!eng->open().ok()) return false;
         for (int a = 0; a < 2; ++a) {
             vault::PqIdentity id;
-            if (!eng->vault().create_seat_identity(kAiName[a], kAiName[a], vault::Owner::glenn, id, true, false).ok())
+            if (!eng->vault().create_seat_identity(kAiName[a], kAiName[a], vault::Owner{"made-up-owner"}, id, true, false).ok())
                 return false;
             if (!eng->bus().add_ai(kAiName[a]).ok) return false;
         }

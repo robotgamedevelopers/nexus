@@ -109,6 +109,38 @@ foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted)
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
 
+# The goal a session shows is the one its harness holds (app/drivers/session_goal.cpp).
+app_drivers_tlc(app_drivers_tlc_session_goal AppSessionGoal AppSessionGoal.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_session_goal_late_answer AppSessionGoal witnesses/WAppSessionGoalLateAnswer.cfg
+                invariant PROPERTY ShownIsHeld NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_session_goal_no_ask AppSessionGoal witnesses/WAppSessionGoalNoAsk.cfg
+                invariant PROPERTY ShownIsHeld NODEADLOCK)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_session_goal_trace_${seed} AppSessionGoalTrace AppSessionGoalTrace.cfg pass
+                    WALK app_drivers_session_goal_walk DATA AppSessionGoalTraceData SEED ${seed} STEPS 300)
+endforeach()
+# The walk gives an overtaken answer the current count, so that the code takes it: the model refuses the trace.
+app_drivers_tlc(app_drivers_tlc_session_goal_trace_faulty_late AppSessionGoalTrace AppSessionGoalTrace.cfg
+                invariant PROPERTY TraceMatches
+                WALK app_drivers_session_goal_walk DATA AppSessionGoalTraceData SEED 1 STEPS 300 FAULTY late)
+# The admin AI's shell guards' hook calls (app/drivers/hook_calls.h HookCallLedger, HookLaunchNumbers): the model, its
+# four reversed witnesses (each one of the ledger's own faults, or the counter's), and the trace walk over the real
+# ledger and counter, faulty walks refused.
+app_drivers_tlc(app_drivers_tlc_hook_calls HookCalls HookCalls.cfg pass)
+app_drivers_tlc(app_drivers_tlc_hook_calls_any_launch HookCalls witnesses/WHookCallsAnyLaunch.cfg invariant PROPERTY OnlyToAsker)
+app_drivers_tlc(app_drivers_tlc_hook_calls_keep_old HookCalls witnesses/WHookCallsKeepOld.cfg invariant PROPERTY PendingHasJudgement)
+app_drivers_tlc(app_drivers_tlc_hook_calls_twice HookCalls witnesses/WHookCallsTwice.cfg invariant PROPERTY AnsweredLeavesPending)
+app_drivers_tlc(app_drivers_tlc_hook_calls_reset_count HookCalls witnesses/WHookCallsResetCount.cfg invariant PROPERTY OnlyToAsker)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_hook_calls_trace_${seed} HookCallsTrace HookCallsTrace.cfg pass
+                    WALK app_drivers_hook_calls_walk DATA HookCallsTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault anylaunch keepold twice resetcount)
+    app_drivers_tlc(app_drivers_tlc_hook_calls_trace_faulty_${fault} HookCallsTrace HookCallsTrace.cfg
+                    invariant PROPERTY TraceMatches
+                    WALK app_drivers_hook_calls_walk DATA HookCallsTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()
+
 # Usage per account in the store (app/drivers/usage_book.h; swap row 2.11).
 app_drivers_tlc(app_drivers_tlc_usage_book UsageBook UsageBook.cfg pass)
 foreach(bug KeepMark:MarkGoesOnRelief NoCap:CapRespected RestartWipe:Durable DoubleCount:NoDoubleCount

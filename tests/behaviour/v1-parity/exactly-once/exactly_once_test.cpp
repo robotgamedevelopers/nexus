@@ -39,7 +39,7 @@
 #include "../common/v1_check.h"
 #include "app/bus/bus.h"
 #include "app/drivers/json.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/bus_wake_sink.h"

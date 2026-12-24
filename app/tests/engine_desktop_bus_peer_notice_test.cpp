@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "claude_token_fixture.h"
 #include "desktop_stream_wait.h"
 
 #include <atomic>
@@ -233,7 +234,7 @@ public:
         window_.shell().hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
         window_.shell().set_hide_mode(true);
         pump();
-        const auto row = window_.window_sync()->get(sync::kKindSessionTranscript, std::to_string(sid));
+        const auto row = sync::whole_transcript_record(*window_.window_sync(), std::to_string(sid));
         require(row.has_value(), "folded session still present");
         const std::string bytes(row->value.begin(), row->value.end());
         require(bytes.find(kPeerBody) == std::string::npos && bytes.find(kBetaPeerPartial) == std::string::npos,
@@ -356,6 +357,7 @@ void test_desktop_bus_peer_notice(const char* repo_root) {
     const auto binary = (state.path.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     unsigned alpha_sends = 0;
     unsigned beta_peer_sends = 0;

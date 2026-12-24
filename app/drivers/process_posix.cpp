@@ -1,5 +1,5 @@
 #include <cstdio>
-#include "process.h"
+#include "child_process.h"
 #include "process_group.h"
 #include "stderr_tail.h"
 

@@ -23,7 +23,7 @@
 // Unit test: MemFs store, MockProcessHost (no driver process), bus::ManualClock, no sockets or network. Made-up names.
 #include "app/bus/bus.h"
 #include "app/drivers/bus_given.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/engine/engine.h"

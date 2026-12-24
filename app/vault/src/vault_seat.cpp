@@ -43,7 +43,11 @@ bool is_mas_key_name(std::string_view key_name) {
 
 } // namespace
 
-VaultStore::VaultStore(std::string root_dir) : root_dir_(std::move(root_dir)) {}
+VaultStore::VaultStore(std::string root_dir, std::string mas_owner)
+    : root_dir_(std::move(root_dir)), mas_owner_(std::move(mas_owner)) {}
+
+VaultStore::VaultStore(std::string root_dir, std::shared_ptr<WrapKeyStore> wrap_store, std::string mas_owner)
+    : root_dir_(std::move(root_dir)), mas_owner_(std::move(mas_owner)), wrap_store_(std::move(wrap_store)) {}
 
 std::string VaultStore::seat_file_path(std::string_view seat) const {
     return root_dir_ + "/seats/" + std::string(seat) + ".nv2";
@@ -70,7 +74,7 @@ void VaultStore::record_audit(AuditEvent ev) {
     audit_.push_back(std::move(ev));
 }
 
-Status VaultStore::load() {
+Status VaultStore::load(bool recover) {
     Status s = fs::ensure_private_dir(root_dir_);
     if (!s.ok()) return s;
     s = fs::ensure_private_dir(root_dir_ + "/seats");
@@ -80,7 +84,7 @@ Status VaultStore::load() {
 
     std::string raw;
     Status rs = fs::secure_read_public_file(registry_path(), 1024u * 1024u, raw);
-    if (rs.code == ErrorCode::missing_key) return Status::success();
+    if (rs.code == ErrorCode::missing_key) return open_wrap(/*may_change=*/recover);
     if (!rs.ok()) return rs;
 
     std::map<std::string, SeatRecord, std::less<>> loaded_seats;
@@ -146,8 +150,9 @@ Status VaultStore::load() {
                 return Status::fail(ErrorCode::classical_algorithm_refused,
                                     "refusing non-PQ minted key algorithm in registry: " + mk.algorithm, f[1]);
             }
-            if (mk.scope == KeyScope::mas && it->second.owner != Owner::glenn) {
-                return Status::fail(ErrorCode::owner_scope_denied, "registry contains _MAS key for non-glenn owner",
+            if (mk.scope == KeyScope::mas && !holds_mas(it->second.owner)) {
+                return Status::fail(ErrorCode::owner_scope_denied,
+                                    "registry contains _MAS key for an owner who is not the configured mas_owner",
                                     f[1]);
             }
             it->second.minted_keys.push_back(std::move(mk));
@@ -171,7 +176,10 @@ Status VaultStore::load() {
     }
     seats_ = std::move(loaded_seats);
     recovery_recipient_ = std::move(loaded_rec);
-    return recover_intents();
+    if (recover) {
+        if (Status ri = recover_intents(); !ri.ok()) return ri;
+    }
+    return open_wrap(/*may_change=*/recover);
 }
 
 Status VaultStore::save_registry_unlocked() {
@@ -252,12 +260,17 @@ Status VaultStore::recover_intents() {
             const std::string staged_nv2 = seat_file_path(seat) + ".staged";
             const std::string staged_key = key_file_path(seat) + ".staged";
 
+            // Only a staged file that is not there, or not whole, is rolled back. One that cannot be read now may be the
+            // only copy of the key the seat's file is already sealed to: refuse, and leave it for the next open.
             SecretBytes nv2_bytes, key_bytes;
-            const bool nv2_ok = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok() &&
-                                nv2_bytes.size() >= 40 &&
+            const Status nv2_rs = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false);
+            if (!nv2_rs.ok() && nv2_rs.code != ErrorCode::missing_key) return nv2_rs;
+            Status key_rs = Status::success();
+            if (op == "rekey" && has_key) key_rs = fs::secure_read_file(staged_key, 16384, key_bytes, false);
+            if (!key_rs.ok() && key_rs.code != ErrorCode::missing_key) return key_rs;
+            const bool nv2_ok = nv2_rs.ok() && nv2_bytes.size() >= 40 &&
                                 std::string_view(reinterpret_cast<const char*>(nv2_bytes.data()), 8) == "NXVAULT2";
-            const bool key_ok = !(op == "rekey" && has_key) ||
-                                (fs::secure_read_file(staged_key, 16384, key_bytes, false).ok() && !key_bytes.empty());
+            const bool key_ok = !(op == "rekey" && has_key) || (key_rs.ok() && !key_bytes.empty());
             auto clear_intent_files = [&]() {
                 for (const std::string& path : {staged_nv2, staged_key, ip.string()}) fs_std::remove(path, ec);
             };
@@ -315,8 +328,9 @@ Status VaultStore::set_recovery_recipient(std::string_view pq_recipient) {
 
 Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name, Owner owner,
                                  std::string_view pq_recipient, bool is_admin, bool is_server) {
-    if (!is_valid_seat_name(seat) || ai_name.empty() || contains_ctrl_or_tab(ai_name)) {
-        return Status::fail(ErrorCode::invalid_argument, "invalid seat or AI name", std::string(seat));
+    if (!is_valid_seat_name(seat) || ai_name.empty() || contains_ctrl_or_tab(ai_name) ||
+        contains_ctrl_or_tab(owner) || owner == "unknown") {
+        return Status::fail(ErrorCode::invalid_argument, "invalid seat, AI or owner name", std::string(seat));
     }
     PqPublicKey pk;
     Status vs = validate_pq_recipient(pq_recipient, &pk, seat);
@@ -367,8 +381,9 @@ Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name
 
 Status VaultStore::create_seat_identity(std::string_view seat, std::string_view ai_name, Owner owner,
                                         PqIdentity& identity_out, bool is_admin, bool is_server) {
-    if (!is_valid_seat_name(seat) || ai_name.empty() || contains_ctrl_or_tab(ai_name)) {
-        return Status::fail(ErrorCode::invalid_argument, "invalid seat or AI name", std::string(seat));
+    if (!is_valid_seat_name(seat) || ai_name.empty() || contains_ctrl_or_tab(ai_name) ||
+        contains_ctrl_or_tab(owner) || owner == "unknown") {
+        return Status::fail(ErrorCode::invalid_argument, "invalid seat, AI or owner name", std::string(seat));
     }
     if (seats_.find(seat) != seats_.end()) {
         return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
@@ -395,7 +410,8 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     // Write key and initial empty seat vault durably BEFORE committing registry.nvmeta (C13):
     // a crash at any point before save_registry() leaves the seat unregistered so the next boot
     // recreates it cleanly instead of bricking with missing_key.
-    const std::string encoded = encode_private_identity(id);
+    std::string encoded = encode_private_identity(id);
+    if (Status ks = to_seat_key_file(seat, encoded); !ks.ok()) return ks;
     Status ws = fs::durable_replace(key_file_path(seat), encoded.data(), encoded.size());
     if (!ws.ok()) return ws;
 
@@ -475,6 +491,7 @@ Status VaultStore::load_local_identity(std::string_view seat, PqIdentity& identi
                                 ", or rekey seat '" + std::string(seat) + "' with the recovery key",
                             rs.os_error);
     }
+    if (Status us = from_seat_key_file(seat, raw); !us.ok()) return us;
     PqIdentity parsed;
     Status ds = decode_private_identity(raw.view_utf8(), parsed);
     if (!ds.ok()) return ds;
@@ -791,6 +808,16 @@ Status VaultStore::list_secret_names(std::string_view caller_ai, std::string_vie
     return Status::success();
 }
 
+// Whether the seat file at `path` still holds exactly `before` (empty: there was none). A file that cannot be read is
+// not known to, so false.
+static bool seat_file_is(const std::string& path, const SecretBytes& before) {
+    SecretBytes now;
+    const Status rs = fs::secure_read_file(path, 16u * 1024u * 1024u, now, true);
+    if (rs.code == ErrorCode::missing_key) return before.empty();
+    return rs.ok() && now.size() == before.size() && !before.empty() &&
+           std::memcmp(now.data(), before.data(), before.size()) == 0;
+}
+
 Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_recovery_identity,
                               std::string_view new_pq_recipient, bool update_local_key,
                               const PqIdentity* new_identity) {
@@ -876,6 +903,7 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     };
     if (update_local_key) {
         encoded_key = encode_private_identity(*new_identity);
+        if (Status ks = to_seat_key_file(seat, encoded_key); !ks.ok()) return abort_rekey(ks, false);
         if (Status st_k = fs::durable_replace(staged_key, encoded_key.data(), encoded_key.size()); !st_k.ok()) {
             return abort_rekey(st_k, false);
         }
@@ -890,6 +918,12 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
 
     // 3. Apply vault + registry first; replace local .nxkey LAST so old key is never lost before vault+registry match.
     if (Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size()); !sws.ok()) {
+        // The write can fail after the new file took the old one's place (its directory could not be synced). Then the
+        // staged key is the only one that opens it: the intent stays, and the next open finishes the rekey.
+        if (!seat_file_is(seat_file_path(seat), raw_blob)) {
+            if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
+            return sws;
+        }
         return abort_rekey(sws, true);
     }
     auto it = seats_.find(seat);
@@ -967,7 +1001,7 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
 
     Status m1 = mint_one(primary_key_name(rec.ai_name), KeyScope::primary);
     if (!m1.ok()) return m1;
-    if (rec.owner == Owner::glenn) {
+    if (holds_mas(rec.owner)) {
         Status m2 = mint_one(mas_key_name(rec.ai_name), KeyScope::mas);
         if (!m2.ok()) return m2;
     } else {
@@ -1052,7 +1086,7 @@ Status VaultStore::select_ssh_keys(std::string_view seat, SshKeySelection& out) 
     out.ai_name = rec->ai_name;
     out.owner = rec->owner;
     for (const auto& mk : rec->minted_keys) {
-        if (mk.scope == KeyScope::mas && rec->owner != Owner::glenn) continue;
+        if (mk.scope == KeyScope::mas && !holds_mas(rec->owner)) continue;
         out.key_names.push_back(mk.key_name);
     }
     out.audit = {"select_ssh_keys", rec->ai_name, rec->seat, owner_name(rec->owner), out.key_names,
@@ -1074,13 +1108,13 @@ Status VaultStore::sign_with_minted_key(std::string_view caller_ai, std::string_
     SeatRecord rec;
     Status vs = verify_seat_identity(caller_ai, target_seat, identity, &rec);
     if (!vs.ok()) return vs;
-    if (is_mas_key_name(key_name) && rec.owner != Owner::glenn) {
+    if (is_mas_key_name(key_name) && !holds_mas(rec.owner)) {
         record_audit({"sign", std::string(caller_ai), rec.seat, owner_name(rec.owner), {std::string(key_name)},
-                      "owner_scope_denied", "non-glenn owner"});
+                      "owner_scope_denied", "owner is not the configured mas_owner"});
         return Status::fail(ErrorCode::owner_scope_denied,
-                            "owner '" + std::string(owner_name(rec.owner)) + "' is forbidden from using _MAS key '" +
+                            "owner '" + owner_name(rec.owner) + "' is forbidden from using _MAS key '" +
                                 std::string(key_name) + "'",
-                            rec.seat, {}, {}, "only glenn-owned AIs hold and forward ID_<NAME>_MAS");
+                            rec.seat, {}, {}, "only AIs of the configured mas_owner hold and forward ID_<NAME>_MAS");
     }
     VaultPayload payload;
     Status ls = load_seat_payload(caller_ai, target_seat, identity, payload);
@@ -1103,7 +1137,7 @@ bool VaultStore::verify_with_minted_key(std::string_view seat, std::string_view 
                                         const std::vector<std::uint8_t>& signature) const {
     const SeatRecord* rec = find_seat(seat);
     if (!rec) return false;
-    if (is_mas_key_name(key_name) && rec->owner != Owner::glenn) return false;
+    if (is_mas_key_name(key_name) && !holds_mas(rec->owner)) return false;
     for (const auto& mk : rec->minted_keys) {
         if (mk.key_name != key_name || mk.algorithm != crypto::kHybridSshKeyAlg) continue;
         // Parse "<alg> <b64> ..."

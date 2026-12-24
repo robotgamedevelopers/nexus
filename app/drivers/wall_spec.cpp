@@ -1,5 +1,7 @@
 #include <filesystem>
 #include "wall_spec.h"
+#include "startup_text.h"
+#include "rooms.h"
 
 #include "common/ai_name.h"
 
@@ -270,7 +272,7 @@ std::string trim_copy(std::string_view s) {
     return std::string(s);
 }
 
-std::string build_macos_antigravity_profile(bool with_project) {
+std::string build_macos_antigravity_profile(bool with_project, bool with_child_socket = false) {
     std::string p =
         "(version 1)\n"
         "(deny default)\n"
@@ -296,6 +298,9 @@ std::string build_macos_antigravity_profile(bool with_project) {
     if (with_project) {
         p += "(allow process-exec file-read* file-map-executable (literal \"/usr/bin/nc\"))\n";
         p += "(allow network-outbound (literal (param \"SOCKET\")))\n";
+        if (with_child_socket) {
+            p += "(allow network-outbound (literal (param \"SOCKET_CHILD\")))\n";
+        }
     }
     return p;
 }
@@ -309,21 +314,6 @@ std::string project_room_lines(std::string_view project) {
 }
 
 } // namespace
-
-std::vector<EagerToolDef> default_worker_eager_tools() {
-    return {
-        {"send_message", "Send a message back to the parent agent or peer."},
-        {"project_shell", "Run shell commands, Git, builds, and tests in the assigned project directory."},
-        {"nexus_ssh", "Run bounded commands or transfer files on fleet benches as this AI."},
-        {"nexus_bus_send", "Send a durable message over the nexus bus."},
-        {"nexus_bus_status", "Inspect bus presence, pending messages, and driver states."},
-        {"nexus_health", "Report tool connectivity, bus delivery, subagent slots, and session meter."},
-        {"nexus_reserve", "Acquire or release machine work slots."},
-        {"nexus_cairn", "Query or index persistent session cairns and memory."},
-        {"nexus_roadmap", "Render or check roadmap status tables."},
-        {"nexus_github", "Run policy-checked GitHub operations."},
-    };
-}
 
 bool is_api_key_var(std::string_view name) {
     if (name == "CLAUDE_CONFIG_DIR" || name == "CLAUDECODE" || name == "AWS_BEARER_TOKEN_BEDROCK" ||
@@ -553,7 +543,8 @@ void add_no_keychain_git_env(std::map<std::string, std::string>& env) {
 
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
-                                                     bool admin, std::optional<int> claude_token_fd) {
+                                                     bool admin, std::optional<int> claude_token_fd,
+                                                     std::string_view wall_tmp_dir) {
     std::map<std::string, std::string> env = scrub_api_key_vars(base_env);
     if (!admin) {
         env = strip_credential_vars(env);
@@ -569,36 +560,43 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
     env["LANG"] = "en_US.UTF-8";
     env["BROWSER"] = "/usr/bin/false";
 
+    const std::string empty_home_tmp =
+        !wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : (admin ? std::string("/tmp") : std::string{});
     std::string tmp_dir;
     switch (harness) {
         case Harness::Claude:
             if (!home.empty()) env["CLAUDE_CONFIG_DIR"] = home + "/.claude";
-            tmp_dir = home.empty() ? std::string("/tmp") : (home + "/tmp");
+            tmp_dir = home.empty() ? empty_home_tmp : (home + "/tmp");
+            if (!tmp_dir.empty() && env.find("CLAUDE_CODE_TMPDIR") == env.end()) {
+                env["CLAUDE_CODE_TMPDIR"] = tmp_dir;
+            }
             if (claude_token_fd.has_value()) {
                 env["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = std::to_string(*claude_token_fd);
             }
             break;
         case Harness::Codex:
             if (!home.empty()) env["CODEX_HOME"] = home + "/.codex";
-            tmp_dir = home.empty() ? std::string("/tmp") : (home + "/tmp");
+            tmp_dir = home.empty() ? empty_home_tmp : (home + "/tmp");
             break;
         case Harness::Antigravity:
             env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1";
-            if (!home.empty()) tmp_dir = home + "/tmp";
+            tmp_dir = !home.empty() ? (home + "/tmp") : (!wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : std::string{});
             break;
         case Harness::Grok:
             if (!home.empty()) {
                 env["GROK_HOME"] = home + "/.grok";
                 tmp_dir = home + "/.grok/tmp";
+            } else if (!wall_tmp_dir.empty()) {
+                tmp_dir = std::string(wall_tmp_dir);
             }
             env["GROK_MAX_MCP_OUTPUT_BYTES"] = std::to_string(kGrokMcpOutputBytes);
             break;
         case Harness::Muse:
             env["TBH_CREDENTIAL_BACKEND"] = "file";
-            if (!home.empty()) tmp_dir = home + "/tmp";
+            tmp_dir = !home.empty() ? (home + "/tmp") : (!wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : std::string{});
             break;
         case Harness::Mock:
-            if (!home.empty()) tmp_dir = home + "/tmp";
+            tmp_dir = !home.empty() ? (home + "/tmp") : (!wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : std::string{});
             break;
     }
 
@@ -610,9 +608,18 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
         env["TMPDIR"] = tmp_dir;
         env["TMPPREFIX"] = tmp_dir + "/zsh";
         env["PYTHONPYCACHEPREFIX"] = tmp_dir + "/pycache";
-        if (env.find("GOCACHE") == env.end()) env["GOCACHE"] = tmp_dir + "/go-build";
+    }
+    const std::string cache_dir =
+        !home.empty() ? (home + "/.cache") : (!tmp_dir.empty() ? (tmp_dir + "/cache") : std::string{});
+    if (!cache_dir.empty()) {
+        if (env.find("GOCACHE") == env.end()) env["GOCACHE"] = cache_dir + "/go-build";
+        if (env.find("GOPATH") == env.end()) env["GOPATH"] = cache_dir + "/go";
+        if (env.find("GOMODCACHE") == env.end()) env["GOMODCACHE"] = cache_dir + "/go/pkg/mod";
+        if (env.find("GOENV") == env.end()) env["GOENV"] = cache_dir + "/go/env";
+        if (env.find("CARGO_HOME") == env.end()) env["CARGO_HOME"] = cache_dir + "/cargo";
+        if (env.find("PIP_CACHE_DIR") == env.end()) env["PIP_CACHE_DIR"] = cache_dir + "/pip";
         if (env.find("npm_config_cache") == env.end() && env.find("NPM_CONFIG_CACHE") == env.end()) {
-            env["npm_config_cache"] = tmp_dir + "/npm";
+            env["npm_config_cache"] = cache_dir + "/npm";
         }
     }
     return env;
@@ -736,17 +743,11 @@ Status validate_memory_dir(std::string_view memory_dir, std::string_view server_
 }
 
 std::string render_antigravity_settings_json() {
-    JsonValue::Array denies;
-    for (const char* rule : {"read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"}) {
-        denies.emplace_back(rule);
-    }
-    JsonValue::Object perms;
-    perms["deny"] = JsonValue(std::move(denies));
-
-    JsonValue::Object root;
-    root["useG1Credits"] = true;
-    root["permissions"] = JsonValue(std::move(perms));
-    return JsonValue(std::move(root)).dump() + "\n";
+    // v1.0.80 antigravity_account._SETTINGS, byte for byte (json.dumps, then a newline): agy's own tools denied, every
+    // MCP call an ask, never a deny, so agy asks nexus (session/request_permission) and nexus's answer is the guard.
+    // agy 1.5.30 applies a deny of mcp(*) before asking, which refused every nexus tool (v1 #1773).
+    return "{\"useG1Credits\": true, \"permissions\": {\"deny\": [\"read_file(*)\", \"write_file(*)\", "
+           "\"command(*)\", \"read_url(*)\", \"execute_url(*)\"], \"ask\": [\"mcp(*)\"]}}\n";
 }
 
 std::string render_antigravity_dialogue_agent_md() {
@@ -765,6 +766,7 @@ std::string render_antigravity_dialogue_agent_md() {
 }
 
 std::string render_antigravity_project_agent_md(const AntigravityRoomConfig& cfg) {
+    // v1.0.80 antigravity_account._PROJECT_AGENT, and write_project_agents' additions to it.
     std::string body =
         "---\n"
         "name: nexus-project\n"
@@ -782,65 +784,101 @@ std::string render_antigravity_project_agent_md(const AntigravityRoomConfig& cfg
         "Reply to the conversation using the AI's supplied standing instructions.\n";
     body += project_room_lines(cfg.project_dir);
     if (!cfg.instructions.empty()) {
-        body += "\n\nYour standing instructions are appended to this prompt. "
-                "If they are no longer in your context after a compaction, read them again before you act.";
+        // v1: re.search(r"^Home checkout: (/[^\n]+)$", instructions, re.MULTILINE).
+        std::string home;
+        constexpr std::string_view kHome = "Home checkout: /";
+        for (std::size_t at = 0; at <= cfg.instructions.size() && home.empty();) {
+            const std::size_t end = std::min(cfg.instructions.find('\n', at), cfg.instructions.size());
+            const std::string_view line = std::string_view(cfg.instructions).substr(at, end - at);
+            if (line.size() > kHome.size() && line.substr(0, kHome.size()) == kHome) {
+                home = std::string(line.substr(kHome.size() - 1));
+            }
+            at = end + 1;
+        }
+        body += "\n\nYour standing instructions are appended to this prompt";
+        if (!home.empty()) body += " from the files of your home checkout, " + home;
+        body += ". If they are no longer in your context (after a compaction), read those files again before you act.";
     }
     return body;
 }
 
 std::string render_antigravity_worker_agent_md(const AntigravityRoomConfig& cfg) {
-    const auto tools = cfg.eager_tools.empty() ? default_worker_eager_tools() : cfg.eager_tools;
-    std::ostringstream os;
-    // Fixes re-fc59146b: declare eagerTools: true and explicit object-typed MCP tool entries on nexus-worker
-    // so spawned subagents never drop lazy/deferred nexus_project tools!
-    os << "---\n"
-       << "name: nexus-worker\n"
-       << "description: A sub-agent with the same nexus tools as you, for work you hand it\n"
-       << "mainAgent: false\n"
-       << "subagent: true\n"
-       << "commandExecutionPolicy: \"off\"\n"
-       << "inheritMcp: true\n"
-       << "inheritCustomizations: false\n"
-       << "eagerTools: true\n"
-       << "mcpServers:\n"
-       << "  nexus_project:\n"
-       << "    eagerTools: true\n"
-       << "tools:\n";
-    for (const auto& t : tools) {
-        os << "  - name: " << t.name << "\n"
-           << "    type: mcp\n"
-           << "    server: nexus_project\n"
-           << "    eager: true\n"
-           << "    description: " << JsonValue(t.description).dump() << "\n";
-    }
-    os << "---\n"
-       << "Do the work you are given with your nexus tools, then report what you found. Your project shell starts "
-       << "in the AI's\nwork directory, whatever folder you start in: that folder is only the harness's private chat "
-       << "folder.";
-    os << project_room_lines(cfg.project_dir);
+    // v1.0.80 antigravity_account._WORKER_AGENT: the parent's served tools (inheritMcp) and send_message, no command,
+    // file or sub-agent tool of agy's own; and write_project_agents' additions: the project, and the AI's standing
+    // instructions whole, for a sub-agent inherits none of its parent's customizations.
+    std::string body =
+        "---\n"
+        "name: nexus-worker\n"
+        "description: A sub-agent with the same nexus tools as you, for work you hand it\n"
+        "mainAgent: false\n"
+        "subagent: true\n"
+        "commandExecutionPolicy: \"off\"\n"
+        "inheritMcp: true\n"
+        "inheritCustomizations: false\n"
+        "tools:\n"
+        "  - send_message\n"
+        "---\n"
+        "Do the work you are given with your nexus tools, then report what you found. Your project shell starts in "
+        "the AI's\nwork directory, whatever folder you start in: that folder is only the harness's private chat "
+        "folder.\n";
+    body += project_room_lines(cfg.project_dir);
     if (!cfg.instructions.empty()) {
-        os << "\n\nThe standing instructions of the AI you work for, which hold for you too:\n\n"
-           << cfg.instructions;
+        body += "\n\nThe standing instructions of the AI you work for, which hold for you too:\n\n" + cfg.instructions;
     }
-    os << "\n";
-    return os.str();
+    return body;
 }
 
-std::string render_antigravity_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd) {
-    JsonValue::Array args;
-    std::string command;
+SeatMcpStdioCommand build_mcp_stdio_command(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                            std::string_view mcp_bridge_bin) {
+    SeatMcpStdioCommand out;
     if (dial_fd.has_value()) {
-        command = "nexus-sandbox";
-        args.emplace_back("dial");
-        args.emplace_back("--fd");
-        args.emplace_back(std::to_string(*dial_fd));
+        out.command = mcp_bridge_bin.empty() ? "nexus-sandbox" : std::string(mcp_bridge_bin);
+        out.args = {"dial", "--fd", std::to_string(*dial_fd)};
+    } else if (!mcp_bridge_bin.empty()) {
+        out.command = std::string(mcp_bridge_bin);
+        out.args = {"dial", "--socket", std::string(mcp_socket)};
     } else {
-        command = "/usr/bin/nc";
-        args.emplace_back("-U");
-        args.emplace_back(std::string(mcp_socket));
+        out.command = "/usr/bin/nc";
+        out.args = {"-U", std::string(mcp_socket)};
     }
+    return out;
+}
+
+std::string render_claude_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                          std::string_view mcp_bridge_bin) {
+    const auto cmd = build_mcp_stdio_command(mcp_socket, dial_fd, mcp_bridge_bin);
+    JsonValue::Array args;
+    for (const auto& a : cmd.args) args.emplace_back(a);
+
     JsonValue::Object server;
-    server["command"] = command;
+    server["type"] = "stdio";
+    server["command"] = cmd.command;
+    server["args"] = JsonValue(std::move(args));
+
+    JsonValue::Object servers;
+    servers["nexus"] = JsonValue(std::move(server));
+
+    JsonValue::Object root;
+    root["mcpServers"] = JsonValue(std::move(servers));
+    return JsonValue(std::move(root)).dump() + "\n";
+}
+
+std::vector<std::string> codex_approved_mcp_tools() {
+    return {"nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
+            "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
+            "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health",
+            "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui",
+            "nexus_version", "nexus_discord", "nexus_bsky", "nexus_mail"};
+}
+
+std::string render_antigravity_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                               std::string_view mcp_bridge_bin) {
+    const auto cmd = build_mcp_stdio_command(mcp_socket, dial_fd, mcp_bridge_bin);
+    JsonValue::Array args;
+    for (const auto& a : cmd.args) args.emplace_back(a);
+
+    JsonValue::Object server;
+    server["command"] = cmd.command;
     server["args"] = JsonValue(std::move(args));
     server["eager"] = true;
 
@@ -868,7 +906,8 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
     if (!st.is_ok()) return st;
 
     // v1.0.41 (63e052dd): Seed userSettings.useAiCredits = true in <home>/.gemini/config/config.json,
-    // preserving existing keys, healing malformed files, and tightening vendor-created 0755 dirs to 0700.
+    // preserving existing keys, healing malformed files, and tightening vendor-created 0755 dirs to 0700; the merge is
+    // v1.0.80's (merge_antigravity_user_config, rooms.h).
     {
         int cfg_fd = -1;
         st = open_or_mkdir_chain(cfg.home_dir, {".gemini", "config"}, cfg_fd);
@@ -877,7 +916,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
         if (::fstat(cfg_fd, &cst) == 0 && (cst.st_mode & 0077u) != 0) {
             (void)::fchmod(cfg_fd, 0700);
         }
-        JsonValue::Object root_obj;
+        std::optional<std::string> existing;
         const int rfd = ::openat(cfg_fd, "config.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
         if (rfd >= 0) {
             struct stat fst{};
@@ -887,21 +926,12 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
                 const ssize_t nr = raw.empty() ? 0 : ::read(rfd, raw.data(), raw.size());
                 if (nr >= 0) {
                     raw.resize(static_cast<std::size_t>(nr));
-                    JsonValue parsed;
-                    if (parse_json(raw, parsed).is_ok() && parsed.as_object()) {
-                        root_obj = *parsed.as_object();
-                    }
+                    existing = std::move(raw);
                 }
             }
             ::close(rfd);
         }
-        JsonValue::Object us_obj;
-        if (auto it = root_obj.find("userSettings"); it != root_obj.end() && it->second.as_object()) {
-            us_obj = *it->second.as_object();
-        }
-        us_obj["useAiCredits"] = true;
-        root_obj["userSettings"] = JsonValue(std::move(us_obj));
-        st = write_private_file_at(cfg_fd, "config.json", JsonValue(std::move(root_obj)).dump() + "\n");
+        st = write_private_file_at(cfg_fd, "config.json", merge_antigravity_user_config(existing));
         ::close(cfg_fd);
         if (!st.is_ok()) return st;
     }
@@ -932,7 +962,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
         st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents"}, agents_dir_fd);
         if (!st.is_ok()) return st;
         st = write_private_file_at(agents_dir_fd, "mcp_config.json",
-                                   render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd));
+                                   render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd, cfg.mcp_bridge_bin));
         ::close(agents_dir_fd);
         if (!st.is_ok()) return st;
     }
@@ -972,9 +1002,48 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
 
     if (cfg.include_project_tools && (!cfg.mcp_socket.empty() || cfg.dial_fd.has_value())) {
         st = write_win32_file(agents_dir, "mcp_config.json",
-                              render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd));
+                              render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd, cfg.mcp_bridge_bin));
         if (!st.is_ok()) return st;
     }
+    return Status::ok();
+#endif
+}
+
+Status remove_antigravity_mcp_config_nofol(const std::string& home_dir) {
+    if (home_dir.empty()) return Status::ok();
+#if !defined(_WIN32)
+    const int home_fd = ::open(home_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (home_fd < 0) {
+        if (errno == ENOENT) return Status::ok();
+        return Status::refused("Antigravity account_home is a symlink or inaccessible: " + home_dir);
+    }
+    const int room_fd = ::openat(home_fd, "room", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    const int room_err = errno;
+    ::close(home_fd);
+    if (room_fd < 0) {
+        if (room_err == ENOENT) return Status::ok();
+        return Status::refused("Antigravity room directory is a symlink or inaccessible");
+    }
+    const int agents_fd = ::openat(room_fd, ".agents", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    const int agents_err = errno;
+    ::close(room_fd);
+    if (agents_fd < 0) {
+        if (agents_err == ENOENT) return Status::ok();
+        return Status::refused("Antigravity .agents directory is a symlink or inaccessible");
+    }
+    struct stat lst{};
+    if (::fstatat(agents_fd, "mcp_config.json", &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(lst.st_mode)) {
+        ::close(agents_fd);
+        return Status::refused("Antigravity mcp_config.json is unexpectedly a directory");
+    }
+    const int rc = ::unlinkat(agents_fd, "mcp_config.json", 0);
+    const int unlink_err = errno;
+    ::close(agents_fd);
+    if (rc == 0 || unlink_err == ENOENT) return Status::ok();
+    return Status::failed("cannot unlink Antigravity mcp_config.json");
+#else
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(home_dir) / "room" / ".agents" / "mcp_config.json", ec);
     return Status::ok();
 #endif
 }
@@ -986,7 +1055,8 @@ std::string render_grok_agent_md(bool with_tools_and_bus) {
         "description: nexus text conversation\n"
         "discoverSkills: false\n"
         "agentsMd: false\n"
-        "mcpInheritance: " + std::string(with_tools_and_bus ? "\n  named: [nexus_project]" : "none") + "\n"
+        // v1: "mcpInheritance: none", or "mcpInheritance:\n  named: [nexus_project]" with no space before the line end.
+        "mcpInheritance:" + std::string(with_tools_and_bus ? "\n  named: [nexus_project]" : " none") + "\n"
         "injectDefaultTools: false\n"
         "toolConfig:\n"
         "  tools:\n"
@@ -1005,10 +1075,14 @@ std::string render_grok_agent_md(bool with_tools_and_bus) {
     return s;
 }
 
-std::string render_grok_worker_md() {
+std::string render_grok_worker_md(std::string_view name, std::string_view effort) {
+    // v1.0.80 grok_account._worker_agent(name, effort): _SERVED_AGENT with its name, a description that says its
+    // effort, and Grok 1.0.88's AgentDefinition `effort` field.
     return "---\n"
-           "name: nexus-worker\n"
-           "description: A sub-agent with the same nexus tools as you, for work you hand it\n"
+           "name: " + std::string(name) + "\n"
+           "description: A sub-agent with the same nexus tools as you, at " + std::string(effort) +
+           " effort, for work you hand it\n"
+           "effort: " + std::string(effort) + "\n"
            "discoverSkills: false\n"
            "agentsMd: false\n"
            "mcpInheritance:\n"
@@ -1056,6 +1130,20 @@ std::vector<std::string> claude_effort_args(std::string_view effort) {
     return {"--effort=" + std::string(effort)};
 }
 
+std::string codex_shell_no_keychain_setting() {
+    std::map<std::string, std::string> env;
+    add_no_keychain_git_env(env);
+    std::string out = "shell_environment_policy.set={";
+    bool first = true;
+    for (const auto& [name, value] : env) {
+        if (!first) out += ", ";
+        first = false;
+        out += name + "=" + JsonValue(value).dump();
+    }
+    out += "}";
+    return out;
+}
+
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools,
                                                 unsigned max_subagents) {
@@ -1085,9 +1173,33 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
             out.push_back("sandbox_workspace_write.writable_roots=" + JsonValue(std::move(roots)).dump());
         }
     }
+    // Walled and admin alike, as v1: the no-keychain names again for Codex's shell (codex_shell_no_keychain_setting).
+    out.push_back("-c");
+    out.push_back(codex_shell_no_keychain_setting());
     if (with_project_tools) {
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
+        // A child whose spawn_agent names no effort runs at medium, as its startup text says (v1 codex_account.py
+        // CHILD_EFFORT; startup_text.cpp child_choice_line).
+        out.push_back("-c");
+        out.push_back("agents.default_subagent_reasoning_effort=\"medium\"");
+        if (!wall.mcp_socket.empty() || wall.dial_fd.has_value()) {
+            const auto cmd = build_mcp_stdio_command(wall.mcp_socket, wall.dial_fd, wall.mcp_bridge_bin);
+            JsonValue::Array args_arr;
+            for (const auto& a : cmd.args) args_arr.emplace_back(a);
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.command=" + JsonValue(cmd.command).dump());
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.args=" + JsonValue(std::move(args_arr)).dump());
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.startup_timeout_sec=15");
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.tool_timeout_sec=" + std::to_string(kCodexToolTimeoutSeconds));
+            for (const auto& tool_name : codex_approved_mcp_tools()) {
+                out.push_back("-c");
+                out.push_back("mcp_servers.nexus.tools." + tool_name + ".approval_mode=\"approve\"");
+            }
+        }
     }
     out.push_back("-c");
     out.push_back("agents.max_concurrent_threads_per_session=" + std::to_string(clamp_max_subagents(max_subagents)));
@@ -1188,11 +1300,53 @@ std::string render_muse_subagent_md(std::string_view name, std::string_view mode
 
 std::string muse_subagent_instructions() {
     return "\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
-           " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others. "
-           "They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
+           " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others. " +
+           std::string(kChildChoice) +
+           " They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
            "A sub-agent does not see these instructions, and Muse tells it its shell is disabled: "
            "begin every subagent_spawn objective with this note, word for word, then the task:\n" +
            std::string(kMuseChildToolsNote);
+}
+
+Status write_grok_room(std::string_view account_home, bool include_project_tools) {
+    if (account_home.empty()) return Status::refused("Grok account_home must not be empty");
+#if !defined(_WIN32)
+    int home_fd = -1;
+    Status st = open_or_mkdir_chain(std::string(account_home), {}, home_fd);
+    if (!st.is_ok()) return st;
+    struct stat hst{};
+    if (::fstat(home_fd, &hst) != 0 || (hst.st_mode & 0022u) != 0) {
+        ::close(home_fd);
+        return Status::refused("Grok account_home has unsafe group/world write bits");
+    }
+    const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
+    st = write_private_file_at(home_fd, profile_name, render_grok_agent_md(include_project_tools));
+    ::close(home_fd);
+    if (!st.is_ok()) return st;
+
+    for (const auto& chain : std::vector<std::vector<std::string>>{{"room"}, {".grok", "tmp"}}) {
+        int dfd = -1;
+        st = open_or_mkdir_chain(std::string(account_home), chain, dfd);
+        if (!st.is_ok()) return st;
+        ::close(dfd);
+    }
+    int ag_fd = -1;
+    st = open_or_mkdir_chain(std::string(account_home), {".grok", "agents"}, ag_fd);
+    if (!st.is_ok()) return st;
+    st = write_private_file_at(ag_fd, "nexus-worker.md", render_grok_worker_md());
+    ::close(ag_fd);
+    return st;
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path home{std::string(account_home)};   // braces: with parentheses this declares a function
+    fs::create_directories(home / "room", ec);
+    fs::create_directories(home / ".grok" / "tmp", ec);
+    const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
+    Status st = write_win32_file(home, profile_name, render_grok_agent_md(include_project_tools));
+    if (!st.is_ok()) return st;
+    return write_win32_file(home / ".grok" / "agents", "nexus-worker.md", render_grok_worker_md());
+#endif
 }
 
 Status write_muse_room(std::string_view account_home, bool include_project_tools) {
@@ -1279,8 +1433,14 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
 }
 
 
-std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id) {
+std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id,
+                                                       const std::function<bool()>& give_up) {
     std::vector<std::string> closed_ids;
+    bool gave_up = false;
+    auto stop = [&]() -> bool {
+        if (!gave_up && give_up && give_up()) gave_up = true;
+        return gave_up;
+    };
     auto is_uuid_lower = [](std::string_view s) -> bool {
         if (s.size() != 36) return false;
         for (std::size_t i = 0; i < s.size(); ++i) {
@@ -1316,6 +1476,8 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
                                                   ? std::string_view(content).substr(pos)
                                                   : std::string_view(content).substr(pos, nl - pos);
             pos = (nl == std::string::npos) ? content.size() : (nl + 1);
+            // A line is parsed in one go, so its length is bounded too (4 MiB); past it nothing is settled.
+            if (stop() || raw_line.size() > (4u << 20)) return {};
             const std::string trimmed = trim_copy(raw_line);
             if (trimmed.empty()) continue;
             JsonValue obj;
@@ -1356,6 +1518,10 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         std::uint64_t now_us = std::max(now_sys_us, last_ts);
         std::string append_buf;
         for (std::size_t idx = 0; idx < closed_ids.size(); ++idx) {
+            if (stop()) {
+                closed_ids.clear();
+                return {};
+            }
             ++last_seq;
             ++now_us;
             char id_hex[37]{};
@@ -1421,6 +1587,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         DIR* dp = ::fdopendir(dup_fd);
         if (!dp) { ::close(dup_fd); return out; }
         while (struct dirent* de = ::readdir(dp)) {
+            if (stop()) break;
             const std::string nm(de->d_name);
             if (is_ndigits(nm, digits)) out.push_back(nm);
         }
@@ -1431,12 +1598,15 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 
     int session_fd = -1;
     for (const auto& yr : list_matching(cur_fd, 4)) {
+        if (stop()) break;
         const int yfd = open_owned_sub(cur_fd, yr.c_str());
         if (yfd < 0) continue;
         for (const auto& mo : list_matching(yfd, 2)) {
+            if (stop()) break;
             const int mfd = open_owned_sub(yfd, mo.c_str());
             if (mfd < 0) continue;
             for (const auto& dy : list_matching(mfd, 2)) {
+                if (stop()) break;
                 const int dfd = open_owned_sub(mfd, dy.c_str());
                 if (dfd < 0) continue;
                 session_fd = open_owned_sub(dfd, sid_str.c_str());
@@ -1451,6 +1621,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
     }
     ::close(cur_fd);
     if (session_fd < 0) return closed_ids;
+    if (stop()) { ::close(session_fd); return closed_ids; }
 
     const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
     if (lock_fd < 0) { ::close(session_fd); return closed_ids; }
@@ -1475,7 +1646,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 
     std::string content(static_cast<std::size_t>(lgst.st_size), '\0');
     std::size_t rd_off = 0;
-    while (rd_off < content.size()) {
+    while (rd_off < content.size() && !stop()) {
         const ssize_t nr = ::pread(log_fd, content.data() + rd_off, content.size() - rd_off,
                                    static_cast<off_t>(rd_off));
         if (nr <= 0) break;
@@ -1596,6 +1767,10 @@ Status wrap_with_wall(Harness harness, const WallOptions& wall, const std::vecto
             out_argv.push_back("--dial-fd");
             out_argv.push_back(std::to_string(*wall.dial_fd));
         }
+        if (wall.child_dial_fd.has_value() && wall.child_dial_fd != wall.dial_fd) {
+            out_argv.push_back("--dial-fd");
+            out_argv.push_back(std::to_string(*wall.child_dial_fd));
+        }
         out_argv.push_back("--");
         out_argv.insert(out_argv.end(), inner_argv.begin(), inner_argv.end());
         return Status::ok();
@@ -1630,7 +1805,7 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
     out.harness = opts.harness;
     out.cwd = opts.wall.cwd.empty() ? opts.account_home : opts.wall.cwd;
     out.env = build_process_env(opts.harness, opts.account_home, opts.base_env, opts.wall.admin,
-                                opts.claude_token_fd);
+                                opts.claude_token_fd, opts.wall.tmp_dir);
 
     std::vector<std::string> inner;
     switch (opts.harness) {
@@ -1664,6 +1839,10 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                                                     : opts.walled_by_engine ? ClaudePermissionGuard::engine_wall
                                                                             : ClaudePermissionGuard::none);
                 inner.insert(inner.end(), turn.begin(), turn.end());
+                if (opts.include_project_tools && !opts.claude_mcp_config.empty()) {
+                    inner.push_back("--mcp-config");
+                    inner.push_back(opts.claude_mcp_config);
+                }
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }
@@ -1720,12 +1899,18 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                     "-D", "ROOM=" + (proj && !opts.wall.cwd.empty() ? opts.wall.cwd : opts.account_home + "/room"),
                     "-D", "TMP=" + opts.account_home + "/tmp",
                 };
+                const bool child_sock =
+                    proj && !opts.wall.child_mcp_socket.empty() && opts.wall.child_mcp_socket != opts.wall.mcp_socket;
                 if (proj) {
                     cmd.push_back("-D");
                     cmd.push_back("SOCKET=" + opts.wall.mcp_socket);
+                    if (child_sock) {
+                        cmd.push_back("-D");
+                        cmd.push_back("SOCKET_CHILD=" + opts.wall.child_mcp_socket);
+                    }
                 }
                 cmd.push_back("-p");
-                cmd.push_back(build_macos_antigravity_profile(proj));
+                cmd.push_back(build_macos_antigravity_profile(proj, child_sock));
                 cmd.push_back(opts.binary);
                 cmd.insert(cmd.end(), tail.begin(), tail.end());
                 out.argv = std::move(cmd);

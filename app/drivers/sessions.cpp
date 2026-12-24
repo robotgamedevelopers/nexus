@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <cstdio>
 #include "sessions.h"
+#include "startup_text.h"
 #include "peer_start.h"
 #if !defined(_WIN32)
 #include <signal.h>
@@ -11,10 +12,12 @@
 #include "give_back.h"
 
 #include "json.h"
+#include "rooms.h"
 #include "turn_end_undo.h"
 
 #include <algorithm>
 #include <exception>
+#include <filesystem>
 #include <limits>
 #include <set>
 #include <utility>
@@ -28,7 +31,7 @@ std::string open_method(Harness h, bool loading) {
     switch (h) {
         case Harness::Grok:
         case Harness::Antigravity: return loading ? "session/load" : "session/new";
-        case Harness::Muse: return "session/start";
+        case Harness::Muse: return loading ? "session/resume" : "session/start";
         case Harness::Codex: return loading ? "thread/resume" : "thread/start";
         case Harness::Claude:
         case Harness::Mock: break;
@@ -118,6 +121,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["stopped_by_person"] = s.stopped_by_person;
     o["await_person"] = s.await_person;
     o["wake_pending"] = s.wake_pending;
+    if (!s.goal.empty()) o["goal"] = s.goal;
     if (!s.held_wake.empty()) o["held_wake"] = s.held_wake;
     o["return_owed"] = JsonValue(static_cast<std::uint64_t>(s.return_owed));
     o["return_carried"] = s.return_carried;
@@ -125,6 +129,8 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["last_return_notice"] = s.last_return_notice;
     o["instructions_commit_sha"] = s.instructions_commit_sha;
     o["instructions_sha256"] = s.instructions_sha256;
+    if (s.instructions_owed) o["instructions_owed"] = true;
+    if (s.instructions_carried) o["instructions_carried"] = true;
     o["credits_out"] = s.credits.out();
     o["credits_reset_at"] = JsonValue(s.credits.reset_at());
     o["credits_account"] = s.credits.out_account();
@@ -150,6 +156,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
         to["turn"] = JsonValue(ti.turn);
         to["text"] = ti.text;
         if (ti.peer) to["peer"] = true;
+        if (ti.at_ms != 0) to["at_ms"] = JsonValue(ti.at_ms);
         ta.emplace_back(std::move(to));
     }
     o["transcript"] = JsonValue(std::move(ta));
@@ -159,6 +166,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
         qo["text"] = q.text;
         qo["is_peer"] = q.is_peer;
         qo["is_wake"] = q.is_wake;
+        if (q.shown) qo["shown"] = true;
         qa.emplace_back(std::move(qo));
     }
     o["queue"] = JsonValue(std::move(qa));
@@ -257,6 +265,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.stopped_by_person = doc.get_bool("stopped_by_person").value_or(false);
     out.await_person = doc.get_bool("await_person").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
+    out.goal = doc.get_str("goal").value_or("");
     out.held_wake = doc.get_str("held_wake").value_or("");
     out.return_owed = static_cast<std::uint32_t>(doc.get_u64("return_owed").value_or(0));
     out.return_carried = doc.get_bool("return_carried").value_or(false);
@@ -264,6 +273,8 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.last_return_notice = doc.get_str("last_return_notice").value_or("");
     out.instructions_commit_sha = doc.get_str("instructions_commit_sha").value_or("");
     out.instructions_sha256 = doc.get_str("instructions_sha256").value_or("");
+    out.instructions_owed = doc.get_bool("instructions_owed").value_or(false);
+    out.instructions_carried = doc.get_bool("instructions_carried").value_or(false);
     out.credits.restore(doc.get_bool("credits_out").value_or(false),
                         doc.get_u64("credits_reset_at").value_or(0),
                         doc.get_str("credits_account").value_or(""),
@@ -286,6 +297,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
             ti.turn = item.get_u64("turn").value_or(0);
             ti.text = item.get_str("text").value_or("");
             ti.peer = item.get_bool("peer").value_or(false);
+            ti.at_ms = item.get_u64("at_ms").value_or(0);
             out.transcript.push_back(std::move(ti));
         }
     }
@@ -298,6 +310,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
                 qp.text = item.get_str("text").value_or("");
                 qp.is_peer = item.get_bool("is_peer").value_or(true);
                 qp.is_wake = item.get_bool("is_wake").value_or(false);
+                qp.shown = item.get_bool("shown").value_or(false);
                 out.queue.push_back(std::move(qp));
             }
         }
@@ -476,6 +489,10 @@ void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter,
 
 } // namespace
 
+Bytes encode_session_record(const SessionSnapshot& s) { return serialize_session(s); }
+
+Status decode_session_record(ByteSpan raw, SessionSnapshot& out) { return deserialize_session(raw, out); }
+
 // Live protocol state travels with the process. Keep adapter buffers and
 // unresolved redaction cuts out of the durable session record.
 struct DriverContinuation {
@@ -590,18 +607,20 @@ void DriverSessionManager::shutdown() {
     closed_ = true;
     for (auto& kv : sessions_) {
         Runtime& rt = kv.second;
-        if (!rt.proc) continue;
         // An idle driver's end is seen here, so the next server owes nothing for it (v1 records driverLive off). Work
         // this cuts keeps its marks: the next server tells the AI to go on. A failed write leaves the mark as it was.
-        if (rt.snap.open_turn == 0 && rt.snap.child_count == 0 && rt.snap.durable_live) {
+        if (rt.proc && rt.snap.open_turn == 0 && rt.snap.child_count == 0 && rt.snap.durable_live) {
             rt.snap.durable_live = false;
             (void)persist_session(rt.snap);
         }
-        park_stopped_driver(rt, last_now_ms_);
+        if (rt.proc) park_stopped_driver(rt, last_now_ms_);
+        release_runtime_seat_mcp(rt);
     }
+    set_seat_mcp_provider({});
     poll_reaps(last_now_ms_ + kTermGraceMs);
     reaping_.clear();
     set_wall_wrapper(nullptr);
+    set_claude_token_source(nullptr);
     set_admin_authority(nullptr);
     set_turn_redactor_factory(nullptr);
     live_session_ = nullptr;
@@ -609,6 +628,102 @@ void DriverSessionManager::shutdown() {
     sessions_.clear();
     // Handles SIGKILL and remember. This drain is the close path; poll_exit is not running.
     host_.reap_at_close();
+}
+
+const DriverSessionManager::SeatMcpBinding* DriverSessionManager::active_seat_mcp(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end() || !it->second.seat_mcp.has_value()) return nullptr;
+    return &(*it->second.seat_mcp);
+}
+
+const DriverSessionManager::SeatMcpBinding* DriverSessionManager::active_child_seat_mcp(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end() || !it->second.child_seat_mcp.has_value()) return nullptr;
+    return &(*it->second.child_seat_mcp);
+}
+
+Status DriverSessionManager::acquire_child_seat_mcp(const std::string& session_id, SeatMcpBinding& out) {
+    if (closed_) return Status::refused("driver manager is closed");
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    if (!seat_mcp_provider_.acquire) return Status::refused("no seat MCP provider configured");
+    Runtime& rt = it->second;
+    if (rt.child_seat_mcp.has_value()) {
+        release_child_seat_mcp(session_id);
+    }
+    const bool admin = seat_is_admin(rt.snap.config.ai_name);
+    SeatMcpBinding binding;
+    Status st = seat_mcp_provider_.acquire(rt.snap.config, admin, /*is_child=*/true, binding);
+    if (!st.is_ok()) return st;
+    rt.child_seat_mcp = binding;
+    out = std::move(binding);
+    return Status::ok();
+}
+
+void DriverSessionManager::release_child_seat_mcp(const std::string& session_id) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return;
+    Runtime& rt = it->second;
+    if (rt.child_seat_mcp.has_value()) {
+#if !defined(_WIN32)
+        if (rt.child_seat_mcp->owned_child_fd.has_value() && *rt.child_seat_mcp->owned_child_fd >= 3) {
+            ::close(*rt.child_seat_mcp->owned_child_fd);
+            rt.child_seat_mcp->owned_child_fd.reset();
+        }
+#endif
+        if (seat_mcp_provider_.release) {
+            seat_mcp_provider_.release(session_id, /*is_child=*/true);
+        }
+        rt.child_seat_mcp.reset();
+    }
+}
+
+void DriverSessionManager::release_runtime_seat_mcp(Runtime& rt) {
+    if (rt.child_seat_mcp.has_value()) {
+#if !defined(_WIN32)
+        if (rt.child_seat_mcp->owned_child_fd.has_value() && *rt.child_seat_mcp->owned_child_fd >= 3) {
+            ::close(*rt.child_seat_mcp->owned_child_fd);
+            rt.child_seat_mcp->owned_child_fd.reset();
+        }
+#endif
+        if (seat_mcp_provider_.release) {
+            seat_mcp_provider_.release(rt.snap.config.session_id, /*is_child=*/true);
+        }
+        rt.child_seat_mcp.reset();
+    }
+    if (rt.seat_mcp.has_value()) {
+#if !defined(_WIN32)
+        if (rt.seat_mcp->owned_child_fd.has_value() && *rt.seat_mcp->owned_child_fd >= 3) {
+            ::close(*rt.seat_mcp->owned_child_fd);
+            rt.seat_mcp->owned_child_fd.reset();
+        }
+#endif
+        if (seat_mcp_provider_.release) {
+            seat_mcp_provider_.release(rt.snap.config.session_id, /*is_child=*/false);
+        }
+        rt.seat_mcp.reset();
+    }
+    rt.antigravity_mcp_written = false;
+}
+
+void DriverSessionManager::write_antigravity_seat_mcp_config(Runtime& rt) const {
+    const auto& target_mcp = rt.child_seat_mcp.has_value() ? rt.child_seat_mcp : rt.seat_mcp;
+    if (!target_mcp.has_value() || rt.snap.config.account_home.empty()) return;
+    std::error_code ec;
+    const std::filesystem::path home(rt.snap.config.account_home);
+    if (!std::filesystem::is_directory(home, ec) || ec) return;
+    AntigravityRoomConfig room;
+    room.home_dir = rt.snap.config.account_home;
+    room.project_dir = rt.snap.config.project_dir;
+    // As write_start_room gives them at the start: the standing instructions, without the lines on the AI's own tools.
+    room.instructions = rt.standing_text;
+    room.include_project_tools = rt.snap.config.include_project_tools;
+    room.mcp_socket = target_mcp->mcp_socket;
+    room.dial_fd = target_mcp->dial_fd;
+    room.mcp_bridge_bin = target_mcp->mcp_bridge_bin;
+    if (write_antigravity_room(room).is_ok()) {
+        rt.antigravity_mcp_written = true;
+    }
 }
 
 void DriverSessionManager::set_turn_redactor_factory(TurnRedactorFactory factory) {
@@ -762,7 +877,7 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
                                            const std::map<std::string, HandoverProcessState>& live_handovers,
                                            std::unique_ptr<DriverSessionManager>& out,
                                            DriverFaultToggles faults, std::uint64_t now_ms,
-                                           AdminAuthority admin_authority) {
+                                           AdminAuthority admin_authority, GuardJudge guard_judge) {
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
     // Reject aliases before consuming handles or modifying the store.
     std::set<std::int64_t> pids;
@@ -774,8 +889,10 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
     }
     std::unique_ptr<DriverSessionManager> mgr(
         new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
-    // Adoption checks each driver's launch decision against the authority's answer now, so it is set first.
+    // Adoption checks each driver's launch decision against the authority's answer now, and whether it would be
+    // guarded, so both are set first.
     mgr->set_admin_authority(std::move(admin_authority));
+    if (guard_judge) mgr->set_guard_judge(std::move(guard_judge));
     Status rs = mgr->recover_from_store(&live_handovers, now_ms);
     if (!rs.is_ok()) return rs;
     out = std::move(mgr);
@@ -861,6 +978,7 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     if (!rt.adapter) return;
     if (rt.snap.config.harness == Harness::Codex && !rt.snap.vendor_session_id.empty())
         rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
+    if (!rt.snap.vendor_session_id.empty()) rt.adapter->bind_loaded_session(rt.snap.vendor_session_id);
     rt.adapter->set_image_scope(
         CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
     rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
@@ -869,6 +987,7 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     ctx.model = rt.snap.config.model;
     ctx.effort = rt.snap.config.effort;
     if (rt.snap.config.harness == Harness::Antigravity && !rt.snap.config.account_home.empty()) {
+        ctx.account_home = rt.snap.config.account_home;
         ctx.brain_dir = rt.snap.config.account_home + "/.gemini/antigravity-cli/brain";
     }
     rt.adapter->set_agent_parent_context(std::move(ctx));
@@ -1005,6 +1124,7 @@ Status DriverSessionManager::recover_from_store(
                 s.return_owed = 0;
             }
             s.return_carried = false;
+            s.owe_cut_instructions();
             mutated = true;
         }
         if (!adopted_proc && s.last_driver_pid != 0 && !os_pid_is_alive(s.last_driver_pid)) {
@@ -1039,6 +1159,7 @@ Status DriverSessionManager::recover_from_store(
         rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
         configure_adapter_context(rt);
+        if (rt.proc) begin_hook_launch(rt);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
     if (live_handovers) {
@@ -1175,6 +1296,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     rt.started_key = state.launch_key;
     rt.proc = std::move(adopted);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
+    begin_hook_launch(rt);
     rt.stderr_tail.reset();
     rt.stderr_holding_since_ms.reset();
     if (state.continuation) {
@@ -1294,40 +1416,26 @@ std::string DriverSessionManager::next_session_id(const std::string& after) cons
 Status DriverSessionManager::load_instructions_and_room(const std::string& session_id,
                                                         const CommittedInstructionsRequest& req,
                                                         const GitRunner& git, const RealpathFn& realpath_fn) {
+    if (sessions_.find(session_id) == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    CommittedInstructionsResult res;
+    Status rs = read_committed_instructions(req, res, git, realpath_fn);
+    if (!rs.is_ok()) return rs;
+    return apply_committed_instructions(session_id, res);
+}
+
+Status DriverSessionManager::apply_committed_instructions(const std::string& session_id,
+                                                          const CommittedInstructionsResult& res) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
-    CommittedInstructionsResult res;
-    Status rs = read_committed_instructions(req, res, git, realpath_fn);
-    if (!rs.is_ok()) return rs;
-
-    std::string memory_md;
-    if (!rt.snap.config.memory_dir.empty() && !server_home_.empty()) {
-        Status ms = read_memory_markdown(rt.snap.config.memory_dir, server_home_, rt.snap.config.keep_out, memory_md);
-        if (!ms.is_ok()) return ms;
-    }
-
-    rt.startup_context = compose_startup_context(rt.snap.config.harness, res.prompt_text, memory_md,
-                                                 rt.snap.config.project_dir,
-                                                 rt.snap.config.include_project_tools,
-                                                 rt.snap.config.native_bus_sender);
+    rt.committed_prompt = res.prompt_text;
     rt.snap.instructions_commit_sha = res.commit_sha;
     rt.snap.instructions_sha256 = res.sha256_hex;
     rt.snap.loaded_from_dirty_tree = false;
 
-    if (rt.snap.config.harness == Harness::Antigravity && !rt.snap.config.account_home.empty()) {
-        AntigravityRoomConfig room;
-        room.home_dir = rt.snap.config.account_home;
-        room.project_dir = rt.snap.config.project_dir;
-        room.instructions = rt.startup_context;
-        room.include_project_tools = rt.snap.config.include_project_tools;
-        Status ws = write_antigravity_room(room);
-        if (!ws.is_ok()) return ws;
-    } else if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
-        Status ws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
-        if (!ws.is_ok()) return ws;
-    }
+    // Taken at the next start, which composes the startup text and writes the room from it: a harness that runs now
+    // keeps what it was given, as in v1.
     return persist_session(rt.snap);
 }
 
@@ -1363,7 +1471,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // Fail closed: a non-admin driver runs walled or not at all. With no wall wrapper set (the engine sets it at open
     // and clears it first thing in close()), refuse before anything is written or spawned. The admin seat runs as
     // the human by design and needs none.
-    if (!admin && rt.snap.config.harness != Harness::Mock && !wall_wrapper_) {
+    if (!admin && rt.snap.config.harness != Harness::Mock && !has_wall()) {
         return Status::refused("driver refused for non-admin session " + session_id +
                                ": no wall is set (the engine is not open, or is closing), and a non-admin driver "
                                "never runs unwalled");
@@ -1383,7 +1491,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
     // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
     // build is the one unwalled case; it gets no Claude flags.)
-    lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && static_cast<bool>(wall_wrapper_);
+    lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && has_wall();
     lopts.wall.limited = rt.snap.config.limited;
     lopts.wall.cwd = rt.snap.config.project_dir;
     lopts.wall.memory_dir = rt.snap.config.memory_dir;
@@ -1397,23 +1505,131 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     {
         std::vector<std::string> reach = walled_system_reach_;
         if (!rt.snap.config.project_dir.empty()) reach.push_back(rt.snap.config.project_dir);
+        if (!rt.snap.config.account_home.empty()) reach.push_back(rt.snap.config.account_home);
         reach.insert(reach.end(), rt.snap.config.read_dirs.begin(), rt.snap.config.read_dirs.end());
         lopts.base_env = driver_base_env(rt.snap.config.harness, engine_env_, admin, reach);
     }
-    if (dial_fd.has_value()) {
+    release_runtime_seat_mcp(rt);
+
+    std::optional<SeatMcpBinding> acquired_mcp;
+    std::optional<SeatMcpBinding> acquired_child_mcp;
+    struct AcquiredMcpGuard {
+        DriverSessionManager* self;
+        std::string sid;
+        std::optional<SeatMcpBinding>& slot;
+        bool is_child = false;
+        bool committed = false;
+        ~AcquiredMcpGuard() {
+#if !defined(_WIN32)
+            if (slot.has_value() && slot->owned_child_fd.has_value() && *slot->owned_child_fd >= 3) {
+                ::close(*slot->owned_child_fd);
+                slot->owned_child_fd.reset();
+            }
+#endif
+            if (!committed && slot.has_value()) {
+                if (self->seat_mcp_provider_.release) {
+                    self->seat_mcp_provider_.release(sid, is_child);
+                }
+                slot.reset();
+            }
+        }
+    };
+    AcquiredMcpGuard mcp_guard{this, session_id, acquired_mcp, /*is_child=*/false, false};
+    AcquiredMcpGuard child_mcp_guard{this, session_id, acquired_child_mcp, /*is_child=*/true, false};
+
+    if (rt.snap.config.include_project_tools && seat_mcp_provider_.acquire && !dial_fd.has_value()) {
+        SeatMcpBinding binding;
+        Status mst = seat_mcp_provider_.acquire(rt.snap.config, admin, /*is_child=*/false, binding);
+        if (!mst.is_ok()) return mst;
+        lopts.wall.mcp_socket = binding.mcp_socket;
+        lopts.wall.dial_fd = binding.dial_fd;
+        lopts.wall.mcp_bridge_bin = binding.mcp_bridge_bin;
+        lopts.claude_mcp_config = binding.claude_mcp_config_path;
+        lopts.mcp_config_dir = binding.mcp_config_dir;
+        if (binding.dial_fd.has_value()) {
+            if (std::find(preserve_fds.begin(), preserve_fds.end(), *binding.dial_fd) == preserve_fds.end()) {
+                preserve_fds.push_back(*binding.dial_fd);
+            }
+        }
+        acquired_mcp = std::move(binding);
+
+        // Antigravity (room/.agents/mcp_config.json for nexus-worker subagents) and Grok (GrokBatchRunner
+        // child workers) carry a distinct child MCP channel in production, so provision is_child=true at start.
+        if (rt.snap.config.harness == Harness::Antigravity || rt.snap.config.harness == Harness::Grok) {
+            SeatMcpBinding child_binding;
+            Status cmst = seat_mcp_provider_.acquire(rt.snap.config, admin, /*is_child=*/true, child_binding);
+            if (!cmst.is_ok()) return cmst;
+            lopts.wall.child_mcp_socket = child_binding.mcp_socket;
+            lopts.wall.child_dial_fd = child_binding.dial_fd;
+            if (child_binding.dial_fd.has_value()) {
+                if (std::find(preserve_fds.begin(), preserve_fds.end(), *child_binding.dial_fd) ==
+                    preserve_fds.end()) {
+                    preserve_fds.push_back(*child_binding.dial_fd);
+                }
+            }
+            acquired_child_mcp = std::move(child_binding);
+        }
+    } else if (dial_fd.has_value()) {
         // The caller owns the dial fd: it joins the kept fds before the wall's own (which WallFdCloser closes).
         lopts.wall.dial_fd = dial_fd;
         if (std::find(preserve_fds.begin(), preserve_fds.end(), *dial_fd) == preserve_fds.end()) {
             preserve_fds.push_back(*dial_fd);
         }
     }
+    // Claude's sign-in on a descriptor (set_claude_token_source). This start owns the read end: the child keeps it
+    // (preserve_fds, and the wall's kept fds), and this copy is closed when the start returns, spawned or not.
+    struct TokenFd {
+        int fd = -1;
+        ~TokenFd() {
+#if !defined(_WIN32)
+            if (fd >= 0) ::close(fd);
+#endif
+        }
+    } token_fd;
+    if (rt.snap.config.harness == Harness::Claude && claude_token_source_) {
+        Status ts = claude_token_source_(rt.snap.config, token_fd.fd);
+        if (!ts.is_ok()) return ts;
+        if (token_fd.fd >= 0) {
+            lopts.claude_token_fd = token_fd.fd;
+            preserve_fds.push_back(token_fd.fd);
+        }
+    }
 
+    rt.antigravity_mcp_written = false;
+    if (rt.snap.config.harness == Harness::Antigravity && !rt.snap.config.account_home.empty()) {
+        Status rms = remove_antigravity_mcp_config_nofol(rt.snap.config.account_home);
+        if (!rms.is_ok()) return rms;
+    }
     if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
         Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
         if (!mws.is_ok()) return mws;
         if (!rt.snap.vendor_session_id.empty()) {
-            (void)settle_muse_session_subagents(rt.snap.config.account_home, rt.snap.vendor_session_id);
+            const auto settle_until = std::chrono::steady_clock::now() + kMuseSettleBudget;
+            bool gave_up = false;
+            (void)settle_muse_session_subagents(rt.snap.config.account_home, rt.snap.vendor_session_id,
+                                                [settle_until, &gave_up] {
+                                                    gave_up = std::chrono::steady_clock::now() >= settle_until;
+                                                    return gave_up;
+                                                });
+            if (gave_up) {
+                std::fprintf(stderr, "nexus-server: %s's Muse session tree is too large to settle; it resumes as it is\n",
+                             rt.snap.config.ai_name.c_str());
+            }
         }
+    }
+    // Row 1.16: the AI's memory must be one it may have (v1 refuses the start otherwise: memory.ts openMemoryDir,
+    // memory.py open_memory_dir), checked against the person's login home; then its startup text, as v1 composes it.
+    if (!admin && !rt.snap.config.memory_dir.empty() && !rt.snap.config.memory_off) {
+        Status mv = open_memory_dir(rt.snap.config.memory_dir, server_home_, rt.snap.config.keep_out);
+        if (!mv.is_ok()) return mv;
+    }
+    compose_startup_text(rt, admin);
+    // Row 1.16: Grok's agent profiles and Antigravity's room, in the account home, as v1 writes them at each start
+    // (rooms.h). After the text is composed: Antigravity's nexus-worker definition carries it.
+    if (Status rs = write_start_room(rt.snap.config.harness, rt.snap.config.account_home, rt.snap.config.project_dir,
+                                     rt.snap.config.include_project_tools, rt.standing_text);
+        !rs.is_ok()) {
+        return rs;
     }
     HarnessLaunchSpec spec;
     Status ls = build_launch_spec(lopts, spec);
@@ -1435,7 +1651,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // session has a wall wrapper (refused above otherwise).
     if (!admin && rt.snap.config.harness != Harness::Mock) {
         const std::vector<std::string> bare = spec.argv;
-        Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
+        Status ws = wall_env_wrapper_
+                        ? wall_env_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds, spec.env)
+                        : wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;
         // Claude's permission bypass is bound to this command having been wrapped, not to a wrapper being set: a
         // wrapper that returns ok and leaves the command as it was would start an unwalled CLI with prompts off.
@@ -1460,7 +1678,27 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         return sp;
     }
 
+    mcp_guard.committed = true;
+    child_mcp_guard.committed = true;
+#if !defined(_WIN32)
+    if (acquired_mcp.has_value() && acquired_mcp->owned_child_fd.has_value() && *acquired_mcp->owned_child_fd >= 3) {
+        ::close(*acquired_mcp->owned_child_fd);
+        acquired_mcp->owned_child_fd.reset();
+    }
+    if (acquired_child_mcp.has_value() && acquired_child_mcp->owned_child_fd.has_value() &&
+        *acquired_child_mcp->owned_child_fd >= 3) {
+        ::close(*acquired_child_mcp->owned_child_fd);
+        acquired_child_mcp->owned_child_fd.reset();
+    }
+#endif
+    rt.seat_mcp = std::move(acquired_mcp);
+    rt.child_seat_mcp = std::move(acquired_child_mcp);
+
     rt.proc = std::move(proc);
+    // The shell guards (hook_calls.h): an admin Claude asks nexus before each tool call when a judge is set (v1.0.80's
+    // rootHooks).
+    rt.adapter->set_guard_hooks(guarded_launch(rt.snap.config, admin));
+    begin_hook_launch(rt);
     // Claude's can_use_tool is answered as this launch's permission mode was given (row 2.4): allowed only with the
     // bypass, which an admin_seat or engine_wall launch carries (claude_turn_flags), else denied.
     rt.adapter->set_claude_permission_bypass(rt.snap.config.harness == Harness::Claude &&
@@ -1494,15 +1732,29 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         const std::string init_msg = rt.adapter->encode_initialize(rt.next_req_id++, rt.startup_context);
         if (!init_msg.empty()) {
             Status ws = rt.proc->write_line(init_msg);
-            if (!ws.is_ok()) return ws;
+            if (!ws.is_ok()) {
+                release_runtime_seat_mcp(rt);
+                return ws;
+            }
         }
+        const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
         const std::uint64_t open_id = rt.next_req_id++;
-        const std::string open_msg = rt.adapter->encode_session_open(
-            open_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
-            rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort);
+        // Row 1.16: Antigravity's instructions on the session it opens or loads; Grok's and Muse's owed to the first
+        // prompt of a conversation the driver begins (none for one it resumes, which has them).
+        const std::string open_msg = with_session_open_instructions(
+            rt.snap.config.harness,
+            rt.adapter->encode_session_open(open_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
+                                            rt.snap.config.include_project_tools, rt.snap.config.model,
+                                            rt.snap.config.effort, mcp_cmd),
+            rt.startup_context);
+        rt.snap.instructions_owed = instructions_ride_first_prompt(rt.snap.config.harness) &&
+                                    (rt.snap.vendor_session_id.empty() || rt.snap.instructions_owed);
         if (!open_msg.empty()) {
             Status ws = rt.proc->write_line(open_msg);
-            if (!ws.is_ok()) return ws;
+            if (!ws.is_ok()) {
+                release_runtime_seat_mcp(rt);
+                return ws;
+            }
             // Row 2.3: Grok, Antigravity and Muse boot as Codex does. No turn is written until the open answers with
             // the session id (v1 backends.py acp() 2218 and muse() 2880 await it before acp_prompt and muse_prompt).
             rt.codex_boot = Runtime::CodexBoot::OpenThread;
@@ -1631,6 +1883,9 @@ bool refused_login(const JsonValue& err, std::string_view words) {
 
 Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_ms) {
     rt.snap.vendor_session_id.clear();
+    // A new conversation has none of the standing instructions: on its open, or owed to its first prompt (row 1.16).
+    if (rt.startup_context.empty()) compose_startup_text(rt, seat_is_admin(rt.snap.config.ai_name));
+    rt.snap.instructions_owed = instructions_ride_first_prompt(rt.snap.config.harness);
     rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
         SessionSnapshot::TranscriptItem::Kind::Notice, 0,
         "The harness could not find the saved conversation. A new one is started."});
@@ -1641,9 +1896,13 @@ Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_
     rt.codex_boot = Runtime::CodexBoot::OpenThread;
     rt.codex_boot_started_ms = now_ms;
     rt.codex_boot_req_id = rt.next_req_id++;
-    const std::string line = rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir, "",
-                                                             rt.snap.config.include_project_tools,
-                                                             rt.snap.config.model, rt.snap.config.effort);
+    const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
+    const std::string line = with_session_open_instructions(
+        rt.snap.config.harness,
+        rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir, "",
+                                        rt.snap.config.include_project_tools, rt.snap.config.model,
+                                        rt.snap.config.effort, mcp_cmd),
+        rt.startup_context);
     if (Status ws = rt.proc->write_line(line); !ws.is_ok())
         return fail_codex_boot(rt, "Could not open a new conversation. Restart the driver to retry.");
     return Status::ok();
@@ -1698,6 +1957,11 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             return fail_codex_boot(rt, "The harness answered " + method + " with no session id.");
         }
         rt.codex_boot = Runtime::CodexBoot::Ready;
+        // Antigravity's room names the nexus tools again as soon as its session is open: a load may rewrite the file.
+        if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools &&
+            !rt.antigravity_mcp_written) {
+            write_antigravity_seat_mcp_config(rt);
+        }
         return Status::ok();
     }
     JsonValue doc;
@@ -1723,9 +1987,14 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         rt.codex_boot = Runtime::CodexBoot::OpenThread;
         rt.codex_boot_started_ms = now_ms;
         rt.codex_boot_req_id = rt.next_req_id++;
-        ws = rt.proc->write_line(rt.adapter->encode_session_open(
-            rt.codex_boot_req_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
-            rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort));
+        const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
+        // Row 1.16: Codex's standing instructions are the thread's developerInstructions, new or resumed.
+        ws = rt.proc->write_line(with_session_open_instructions(
+            Harness::Codex,
+            rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir,
+                                            rt.snap.vendor_session_id, rt.snap.config.include_project_tools,
+                                            rt.snap.config.model, rt.snap.config.effort, mcp_cmd),
+            rt.startup_context));
         if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
         return Status::ok();
     }
@@ -1743,6 +2012,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     }
     rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
     rt.codex_boot = Runtime::CodexBoot::Ready;
+    // The goal the thread holds already. One that cannot be asked is not worth the driver (v1 backends.py:1789, optional).
+    (void)rt.proc->write_line(rt.adapter->encode_goal_query());
     return Status::ok();
 }
 
@@ -1761,8 +2032,11 @@ std::string DriverSessionManager::turn_line(const Runtime& rt, const std::string
     if (rt.snap.config.harness == Harness::Mock) {
         return proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
     }
-    return rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id, full_prompt,
-                                         rt.snap.config.model, rt.snap.config.effort);
+    const std::string line = rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id, full_prompt,
+                                                           rt.snap.config.model, rt.snap.config.effort);
+    return rt.snap.instructions_owed
+               ? with_first_prompt_instructions(rt.snap.config.harness, line, rt.startup_context)
+               : line;
 }
 
 bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const {
@@ -1778,7 +2052,7 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
 
 Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt, bool is_wake,
                                                 std::uint64_t now_ms, std::uint64_t* turn_out,
-                                                bool is_peer, bool adopt) {
+                                                bool is_peer, bool shown, bool adopt) {
     (void)now_ms;
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
         return Status::conflict("OneTurn invariant: session already has open turn " +
@@ -1805,7 +2079,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
         // A wake goes ahead of what waits, as where nothing boots (v1 Supervisor::putFirst, supervisor.cpp:2760).
-        SessionSnapshot::QueuedPrompt waits{std::move(scrubbed), is_peer, is_wake};
+        SessionSnapshot::QueuedPrompt waits{std::move(scrubbed), is_peer, is_wake, shown};
         if (is_wake) rt.snap.queue.push_front(std::move(waits));
         else rt.snap.queue.push_back(std::move(waits));
         if (turn_out) *turn_out = 0;
@@ -1820,6 +2094,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const std::string full_prompt = turn_prompt(rt, prompt);
     const std::uint64_t turn = rt.snap.next_turn;
     const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
+    // A driver handed over by a swap still owing its instructions was composed by the process before this one.
+    if (rt.snap.instructions_owed && rt.startup_context.empty()) {
+        compose_startup_text(rt, seat_is_admin(rt.snap.config.ai_name));
+    }
     rt.unsent_prompt.clear();
     rt.unsent_peer_text.clear();
     const std::string line = adopt ? std::string() : turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
@@ -1828,6 +2106,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
 
     // Narrow O(1) rollback snapshot (never copies transcript vector) + adapter turn-context snapshot.
+    const bool prev_instructions_owed = rt.snap.instructions_owed;
+    const bool prev_instructions_carried = rt.snap.instructions_carried;
     const bool prev_return_carried = rt.snap.return_carried;
     const auto prev_return_sent_count = rt.snap.return_sent_count;
     const std::uint64_t prev_next_turn = rt.snap.next_turn;
@@ -1859,6 +2139,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     std::string prev_last_error_message = std::move(rt.snap.last_error_message);
 
     auto restore_in_memory = [&]() {
+        rt.snap.instructions_owed = prev_instructions_owed;
+        rt.snap.instructions_carried = prev_instructions_carried;
         rt.snap.return_carried = prev_return_carried;
         rt.snap.return_sent_count = prev_return_sent_count;
         rt.snap.next_turn = prev_next_turn;
@@ -1892,6 +2174,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.return_carried = true;
         ++rt.snap.return_sent_count;
     }
+    rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
+    rt.snap.instructions_owed = false;
     ++rt.snap.next_turn;
     if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
     rt.snap.open_turn = turn;
@@ -1917,7 +2201,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
     rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
     rt.adapter->begin_turn_context(p0_req_id, full_prompt, is_wake, is_peer, now_ms);
-    if (!is_wake && !prompt.empty()) {
+    if (!is_wake && !shown && !prompt.empty()) {
         rt.snap.transcript.push_back(
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
     }
@@ -1949,6 +2233,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (!ps.is_ok()) {
         restore_in_memory();
         return ps;
+    }
+
+    if (rt.snap.config.harness == Harness::Antigravity &&
+        rt.snap.config.include_project_tools &&
+        !rt.antigravity_mcp_written) {
+        write_antigravity_seat_mcp_config(rt);
     }
 
     // The turn is open: a failure of it is owed anew.
@@ -2046,7 +2336,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         rt.snap.queue.pop_front();
         const auto next_turn = rt.snap.next_turn;
         Status os =
-            open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer);
+            open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer, next_p.shown);
         if (os.is_ok() && persons) settle_held_wakes(rt, effective_now);
         // A throw during the write consumes this turn even if its error cannot be stored.
         if (os.is_ok() || rt.snap.next_turn != next_turn) return os;
@@ -2655,6 +2945,7 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.adapter = std::make_unique<HarnessAdapter>(fresh.snap.config.harness);
     configure_adapter_context(fresh);
 
+    // The goal is not carried: every goal here is the harness's own, held by the conversation that ends.
     // Commit the fresh context before retiring the old process. A failed write leaves the
     // running turn and queue intact, and late replies cannot enter the new transcript.
     const auto saved = persist_session(fresh.snap);
@@ -2662,6 +2953,7 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     (void)usage_book_.session_cleared(fresh.snap.global_id); // v1 supervisor.cpp:612-615
     (void)usage_book_.flush();
     if (current.proc) (void)current.proc->terminate(true);
+    release_runtime_seat_mcp(current);
     current = std::move(fresh);
     return Status::ok();
 }
@@ -2766,7 +3058,7 @@ Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std
     const bool running = rt.adapter->own_turn_running();
     const HarnessAdapter::TurnContextSnapshot before = rt.adapter->snapshot_turn_context();
     std::vector<std::string> held = rt.adapter->take_own_turn_lines();
-    Status os = open_turn_internal(rt, std::move(prompt), true, now_ms, nullptr, false, /*adopt=*/true);
+    Status os = open_turn_internal(rt, std::move(prompt), true, now_ms, nullptr, false, false, /*adopt=*/true);
     if (!os.is_ok()) {
         if (store_.failed() || os.message() == kSessionRecordTooLarge) {
             // It never opens: the lines go, and the wake with them.
@@ -3044,6 +3336,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // drain_queue_internal applies the holds and credit gates for the queue's oldest prompt.
         return drain_queue_internal(rt, now_ms);
     }
+    if (const auto* said = std::get_if<proto::Goal>(&msg)) return goal_reported(rt, *said);
     if (const auto* tx = std::get_if<proto::Text>(&msg)) {
         if (rt.snap.open_turn == 0 || tx->turn != rt.snap.open_turn) return Status::ok();
         if (!tx->delta.empty() && !rt.snap.turn_errored) {
@@ -3091,6 +3384,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     }
     if (const auto* ses = std::get_if<proto::Session>(&msg)) {
         rt.snap.vendor_session_id = ses->id;
+        if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools) {
+            write_antigravity_seat_mcp_config(rt);
+        }
         return persist_session(rt.snap);
     }
     if (const auto* ca = std::get_if<proto::ChildAgents>(&msg)) {
@@ -3271,6 +3567,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
         rt.snap.return_carried = false; // Turn did not confirm!
+        // A harness that answered with an error had the prompt; one that is gone may not have.
+        if (!rt.snap.driver_alive) rt.snap.owe_cut_instructions();
+        rt.snap.instructions_carried = false;
         if (failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
             er->code != proto::ErrorCode::RateLimit) {
             rt.snap.last_turn_errored = true;
@@ -3344,6 +3643,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         seal_growing_internal(rt, false);
         sync_steer_tracking(rt);
         rt.adapter->set_turn_active(false);
+        rt.snap.instructions_carried = false;
         rt.snap.open_turn = 0;
         rt.snap.open_turn_is_peer = false;
         rt.snap.open_turn_is_wake = false;
@@ -3444,6 +3744,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
+        dispatch_hook_calls(session_id, rt);
         write_agent_replies(session_id, *rt.adapter, rt.proc.get());
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
@@ -3573,6 +3874,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             }
         }
         rt.snap.return_carried = false;
+        rt.snap.owe_cut_instructions();
         // The session is broken: a recovery is owed, and tells the AI to go on if a turn was cut (v1 abandon).
         const bool broken = !quiet_end && (rt.snap.driver_down || rt.snap.last_turn_errored) && mark_go_on(rt, at_work);
         Status ps = persist_session(rt.snap);
@@ -3585,6 +3887,43 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         return Status::ok();
     }
     return Status::ok();
+}
+
+void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
+    const SessionConfig& c = rt.snap.config;
+    if (c.harness == Harness::Mock) {
+        rt.standing_text = rt.startup_context = rt.committed_prompt;
+        return;
+    }
+    const bool claude = c.harness == Harness::Claude;
+    std::string text = launcher_startup_text(rt.committed_prompt, c.project_dir);
+    if (c.native_bus_sender && !claude) {
+        text += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the "
+                "conversation unless the person asks.";
+    }
+    for (const std::string_view words : {kAiSetupGuide, kFileAccessRule}) {
+        if (!text.empty()) text += "\n\n";
+        text += words;
+    }
+    // Not the admin's: v1's rpc driver opens no memory for an AI with no sandbox (driver.py:2719-2730).
+    if (!claude && !admin && !c.memory_dir.empty() && !c.memory_off) {
+        // The memory by its real path, as v1's driver names it once it has opened it (memory.py open_memory_dir).
+        std::string real = c.memory_dir;
+        (void)posix_realpath(c.memory_dir, real);
+        text += memory_text(real, memory_reachable(c.harness, admin, c.include_project_tools));
+    }
+    if (c.harness == Harness::Codex || (uses_project_shell(c.harness) && c.include_project_tools)) {
+        text += extra_dirs_line(c.read_dirs);
+    }
+    rt.standing_text = text;
+    // The lines on the AI's own tools come last (driver.py:1766-1791), and are not a sub-agent's.
+    text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false);
+    text += child_choice_line(c.harness);
+    if (claude && c.native_bus_sender) {
+        text += "\nPeer messages arrive in chat. Use nexus_bus_send to send or reply as yourself. Keep routine sends "
+                "and their receipts out of the conversation unless the person asks.";
+    }
+    rt.startup_context = std::move(text);
 }
 
 std::string DriverSessionManager::launch_key(const SessionConfig& c) const {
@@ -3621,7 +3960,17 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     add_list(c.deny_write);
     add(c.net_tcp.has_value() ? "net_tcp" : "default");
     if (c.net_tcp.has_value()) add_list(*c.net_tcp);
+    // Whether the launch registers the shell guards' hook: a held driver started without it is stopped on adoption,
+    // never adopted as if it asked nexus before each tool call.
+    add(guarded_launch(c, admin) ? "guarded" : "unguarded");
     return k;
+}
+
+bool DriverSessionManager::guarded_launch(const SessionConfig& c, bool admin) const {
+    // The admin's Claude alone, which no wall holds. A walled seat's wall keeps it from ~/.ssh and from signalling any
+    // process but its own (Seatbelt; Landlock from ABI 6, without which no seat starts); v1 judged its kills too, in that seat's own driver, but here the judgement runs in the
+    // server every AI shares, and its input would be the seat's to craft.
+    return admin && c.harness == Harness::Claude && static_cast<bool>(guard_judge_);
 }
 
 void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
@@ -3636,6 +3985,7 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
     rt.snap.durable_live = false;
     rt.snap.driver_down = false;
     rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
     if (had_work && !faults_.drop_turn_return_on_crash) {
         if (had_open || rt.snap.return_owed == 0) ++rt.snap.return_owed;
         rt.snap.last_return_notice = "RETURNED: your driver was restarted because what its wall depends on changed.";
@@ -3643,7 +3993,85 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
     (void)persist_session(rt.snap);
 }
 
+void DriverSessionManager::begin_hook_launch(Runtime& rt) {
+    rt.guard_version_refused = false;
+    rt.hook_calls.begin_launch(hook_launch_numbers_.next());
+}
+
+void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Runtime& rt) {
+    if (!rt.adapter) return;
+    // The version gate: a guarded Claude whose init says it cannot hold the hook closed (onFailure) is stopped before
+    // it runs a tool. Its first tool call comes after its init, and waits on nexus's answer, refused below.
+    if (rt.adapter->guard_hooks() && !rt.guard_version_refused) {
+        if (const auto& v = rt.adapter->claude_init_version(); v && !claude_holds_guard_hooks(*v)) {
+            rt.guard_version_refused = true;
+            rt.snap.last_turn_errored = true;
+            rt.snap.last_error_code = "guard_claude_version";
+            rt.snap.last_error_message = "claude_code_version " + (v->empty() ? std::string("unknown") : *v) +
+                                         " < " + std::string(kGuardHookMinClaudeVersion);
+            std::fprintf(stderr, "nexus drivers[%s]: guarded Claude %s cannot hold the hook closed; stopped\n",
+                         session_id.c_str(), v->empty() ? "(no version)" : v->c_str());
+            (void)persist_session(rt.snap);
+            if (rt.proc) (void)rt.proc->terminate(true);
+        }
+    }
+    for (auto& call : rt.adapter->take_hook_calls()) {
+        // A launch nexus registered no hook with has none to ask about, and an id longer than any Claude gives is none
+        // of its: refused on the spot, never judged, and nothing of the line is kept or logged.
+        if (!rt.adapter->guard_hooks() || call.request_id.size() > kMaxHookRequestIdBytes) {
+            if (rt.proc && call.request_id.size() <= kMaxHookRequestIdBytes) {
+                (void)rt.proc->write_line(claude_hook_answer_line(call.request_id, std::string("unjudged")));
+            }
+            continue;
+        }
+        if (!rt.hook_calls.receive(call.request_id)) continue;
+        if (call.foreign) {
+            std::fprintf(stderr, "nexus drivers[%s]: refused a hook call that names no hook nexus registered\n",
+                         session_id.c_str());
+            (void)answer_hook_call(session_id, rt.hook_calls.launch(), call.request_id, std::string(kForeignHookReason));
+            continue;
+        }
+        if (rt.guard_version_refused) {
+            (void)answer_hook_call(session_id, rt.hook_calls.launch(), call.request_id, std::string("guard_claude_version"));
+            continue;
+        }
+        GuardCall g;
+        g.session_id = session_id;
+        g.ai_name = rt.snap.config.ai_name;
+        g.launch = rt.hook_calls.launch();
+        g.harness_pid = rt.proc ? rt.proc->pid() : 0;
+        g.fallback_cwd = rt.snap.config.project_dir;
+        g.call = std::move(call);
+        if (guard_judge_) {
+            guard_judge_(std::move(g));
+            continue;
+        }
+        // No judge (the engine registers the hook only with one): refused, never let through. The reason is the
+        // words' cause code, as no Starlark is reachable here.
+        (void)answer_hook_call(session_id, g.launch, g.call.request_id, std::string("unjudged"));
+    }
+}
+
+Status DriverSessionManager::answer_hook_call(const std::string& session_id, std::uint64_t launch,
+                                              const std::string& request_id,
+                                              const std::optional<std::string>& deny_reason) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    if (!rt.proc || !rt.hook_calls.answer(launch, request_id)) {
+        return Status::refused("no hook call " + request_id + " of this driver waits on an answer");
+    }
+    return rt.proc->write_line(claude_hook_answer_line(request_id, deny_reason));
+}
+
+const HookCallLedger* DriverSessionManager::hook_call_ledger(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    return it == sessions_.end() ? nullptr : &it->second.hook_calls;
+}
+
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
+    release_runtime_seat_mcp(rt);
+    rt.hook_calls.end_launch();
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.upgrade_ending = false;
@@ -3698,6 +4126,7 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     reset_dead_driver(rt);
     rt.snap.driver_down = true;
     rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
     if (had_work && !faults_.drop_turn_return_on_crash) {
         if (had_open || rt.snap.return_owed == 0) ++rt.snap.return_owed;
         rt.snap.last_return_notice = scrub_text("RETURNED: " + reason + ".");
@@ -3990,6 +4419,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         }
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
+        dispatch_hook_calls(session_id, rt);
         write_agent_replies(session_id, *rt.adapter, rt.proc.get());
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",

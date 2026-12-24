@@ -107,7 +107,24 @@ int main() {
             "\"fn\":\"api_apply\",\"args\":[{\"actor\":\"ada\",\"profile\":\"health\",\"run_id\":\"r2\"}]}");
         CHECK(play_still.find("forbidden") != std::string::npos);
 
+        // The commit guard's people are set through the verb by an AI with the capability only, whoever the request says.
+        const auto set_people = [&](const char* who, const char* req) {
+            return eng.handle_rpc(who, std::string("{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/orchestrator.star\","
+                                                   "\"fn\":\"api_set_guard_people\",\"args\":[") + req + "]}");
+        };
+        CHECK(set_people("mallory", R"({"people":["orla@example.com"]})").find("forbidden") != std::string::npos);
+        CHECK(set_people("mallory", R"({"actor":"quinn","people":["orla@example.com"]})").find("forbidden") !=
+              std::string::npos);
+        CHECK(!eng.store().get("fleet_commit_guard", "owner").has_value());
+
         CHECK(eng.grant_capability("quinn", "admin").ok());
+        CHECK(set_people("quinn", R"({"people":[]})").find("no_guarded_person") != std::string::npos);
+        CHECK(set_people("quinn", R"({"people":["orla@example.com"],"dry_run":true})").find("\"ok\":true") !=
+              std::string::npos);
+        CHECK(!eng.store().get("fleet_commit_guard", "owner").has_value());
+        CHECK(set_people("quinn", R"({"people":["Orla@Example.com"],"reason":"set up"})").find("orla@example.com") !=
+              std::string::npos);
+        CHECK(eng.store().get("fleet_commit_guard", "owner").has_value());
         CHECK(eng.has_grant("quinn", "fleet.run"));
         CHECK(eng.has_grant("quinn", "registry.machine.add"));
         CHECK(!eng.has_grant("mallory", "registry.machine.add"));
@@ -137,6 +154,64 @@ int main() {
     }
 
     {
+        // t-sp-owner-config: the mas-bandwidth owner is the config's "mas_owner". Absent, no owner holds the
+        // domain: no name is built in, whoever the install's owner is.
+        const std::string mas_dir = "host-grant-mas-owner";
+        (void)platform::remove_tree(mas_dir);
+        CHECK(platform::durable_make_directory(mas_dir).ok());
+        CHECK(platform::durable_make_directory(mas_dir + "/nexus-config").ok());
+        const std::string ais =
+            "{\"version\":2,\"ais\":[{\"name\":\"wren\",\"accounts\":[\"orla-work\"],\"admin\":true}]}";
+        CHECK(platform::durable_replace(mas_dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok());
+        const auto load_with = [&](const std::string& top, engine::ConfiguredRoster& out) {
+            const std::string accounts =
+                "{\"version\":3," + top +
+                "\"accounts\":[{\"name\":\"orla-work\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
+            CHECK(platform::durable_replace(mas_dir + "/nexus-config/accounts.json", accounts.data(), accounts.size())
+                      .ok());
+            return engine::load_configured_roster(mas_dir, out);
+        };
+        engine::ConfiguredRoster named;
+        CHECK(load_with("\"owner\":\"orla\",\"mas_owner\":\"orla\",", named).ok());
+        CHECK(named.owner == "orla" && named.mas_owner == "orla");
+        engine::ConfiguredRoster other;
+        CHECK(load_with("\"owner\":\"orla\",\"mas_owner\":\"ives\",", other).ok());
+        CHECK(other.owner == "orla" && other.mas_owner == "ives");
+        engine::ConfiguredRoster absent;
+        CHECK(load_with("\"owner\":\"orla\",", absent).ok());
+        CHECK(absent.owner == "orla" && absent.mas_owner.empty());
+        // The old built-in owner name gets nothing by being the owner.
+        engine::ConfiguredRoster old_name;
+        CHECK(load_with("\"owner\":\"glenn\",", old_name).ok());
+        CHECK(old_name.owner == "glenn" && old_name.mas_owner.empty());
+        engine::ConfiguredRoster bad;
+        CHECK(!load_with("\"owner\":\"orla\",\"mas_owner\":\"../ives\",", bad).ok());
+        CHECK(!load_with("\"owner\":\"orla\",\"mas_owner\":7,", bad).ok());
+
+        // The cutover records the same owner on the seats it migrates; one already given stays, a bad config refuses.
+        nexus::app::migration::HandoverOptions handover;
+        handover.v1.v1_server_dir = mas_dir;
+        CHECK(!engine::give_handover_owner(handover).ok() && handover.owner.empty() && handover.mas_owner.empty());
+        CHECK(load_with("\"owner\":\"orla\",\"mas_owner\":\"orla\",", named).ok());
+        CHECK(engine::give_handover_owner(handover).ok() && handover.owner == "orla" && handover.mas_owner == "orla");
+        handover.owner = "ives";
+        handover.mas_owner.clear();
+        CHECK(engine::give_handover_owner(handover).ok() && handover.owner == "ives" && handover.mas_owner == "orla");
+        handover.mas_owner = "ives";
+        CHECK(engine::give_handover_owner(handover).ok() && handover.owner == "ives" && handover.mas_owner == "ives");
+        nexus::app::migration::HandoverOptions no_config;
+        no_config.v1.v1_server_dir = mas_dir + "/none";
+        CHECK(engine::give_handover_owner(no_config).ok() && no_config.owner.empty() && no_config.mas_owner.empty());
+        engine::EngineConfig cfg;
+        cfg.state_dir = mas_dir;
+        cfg.repo_root = NEXUS_REPO_ROOT;
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        CHECK(eng.roster_owner() == "orla");
+        CHECK(eng.roster_mas_owner() == "orla");
+    }
+
+    {
         const std::string roster_dir = "host-grant-roster";
         (void)platform::remove_tree(roster_dir);
         CHECK(platform::durable_make_directory(roster_dir).ok());
@@ -161,10 +236,12 @@ int main() {
         CHECK(eng.roster_org() == "pat-org");
         CHECK(eng.transport_caller() != "quinn");
 
+        // Row 5.9: the owner may grant, but every grant names the row's version it was made against (expect).
         const std::string owner_grant = eng.handle_rpc(
             "pat",
             "{\"op\":\"capability.grant\",\"actor\":\"ada\",\"grant\":\"registry.machine.add\"}");
         CHECK(owner_grant.find("REFUSED") != std::string::npos);
+        CHECK(owner_grant.find("needs expect") != std::string::npos);
         const std::string member_grant = eng.handle_rpc(
             "ada",
             "{\"op\":\"capability.grant\",\"actor\":\"ada\",\"grant\":\"registry.machine.add\"}");
@@ -177,7 +254,7 @@ int main() {
 
         const std::string admin_grant = eng.handle_rpc(
             "quinn",
-            "{\"op\":\"capability.grant\",\"actor\":\"ada\",\"grant\":\"registry.machine.add\"}");
+            "{\"op\":\"capability.grant\",\"actor\":\"ada\",\"grant\":\"registry.machine.add\",\"expect\":0}");
         CHECK(admin_grant.find("\"ok\":true") != std::string::npos);
         CHECK(eng.has_grant("ada", "registry.machine.add"));
         CHECK(!eng.has_grant("quinn", "registry.machine.add"));

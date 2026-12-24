@@ -49,6 +49,22 @@ struct SessionCreditsRecord {
     }
 };
 
+// The goal the session's AI works at (v1.0.80 SessionInfo::goal), as its harness holds it: the window draws it over the
+// page. No record while there is none. Written by the server from the driver's session when it changes; erased when
+// the session closes.
+inline constexpr const char* kKindSessionGoal = "session_goal";
+
+struct SessionGoalRecord {
+    std::uint64_t session_id = 0;
+    std::string goal;
+    bool operator==(const SessionGoalRecord& o) const noexcept { return session_id == o.session_id && goal == o.goal; }
+};
+
+[[nodiscard]] store::Bytes encode_session_goal_record(const SessionGoalRecord& rec);
+[[nodiscard]] bool decode_session_goal_record(store::ByteSpan data, SessionGoalRecord& out);
+[[nodiscard]] std::optional<SessionGoalRecord> read_replicated_session_goal(const WindowSync& win,
+                                                                            std::uint64_t session_id);
+
 [[nodiscard]] store::Bytes encode_session_credits_record(const SessionCreditsRecord& rec);
 [[nodiscard]] bool decode_session_credits_record(store::ByteSpan data, SessionCreditsRecord& out);
 [[nodiscard]] std::optional<SessionCreditsRecord> read_replicated_session_credits(const WindowSync& win,
