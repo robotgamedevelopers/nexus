@@ -7,7 +7,6 @@
 #include "app/engine/descriptor_slots.h"
 #include "core/platform/platform.h"
 
-#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -26,9 +25,11 @@
 
 namespace nexus::app::engine {
 
-// At most this many worker threads run jobs' work (a bound on threads, not a refusal). A job submitted while every
-// worker is busy is queued, in submission order, and starts when a worker frees: the only limit in nexus is 1,024
-// children, and jobs are not children, so no job is refused for capacity (row 3.9).
+// At most this many worker threads run one AI's jobs (a bound on threads, not a refusal). A job submitted while all of
+// its AI's workers are busy is queued behind that AI's others, in submission order, and starts when one of them frees:
+// the only limit in nexus is 1,024 children, and jobs are not children, so no job is refused for capacity (row 3.9).
+// No AI's job ever waits for another AI's worker: in v1 each AI's calls ran in its own driver. Only the descriptor slots
+// (AsyncJobSpec::holds_descriptor) are shared, and they go by turns.
 inline constexpr std::size_t kMaxAsyncWorkers = 1024;
 
 struct AsyncConnectionTag {
@@ -50,7 +51,7 @@ enum class AsyncJobState : std::uint8_t {
     conn_closed = 5,
     ai_stopped = 6,
     engine_closed = 7,
-    // Submitted with work while every worker was busy: waits, in submission order, for a worker. It has no thread and
+    // Submitted with work while all its AI's workers were busy: waits, in submission order, for one. It has no thread and
     // no process group yet; cancel, AI stop, connection close and shutdown end it as they end a running job.
     queued = 8,
 };
@@ -69,6 +70,8 @@ struct AsyncJobSnapshot {
     bool group_alive = false;
     bool worker_active = false;
     bool waiting = false;  // for a descriptor slot: its work has not begun
+    bool holds_worker = false;
+    bool holds_slot = false;
     std::uint32_t replies_delivered = 0;
 };
 
@@ -90,9 +93,9 @@ struct AsyncJobSpec {
     using WorkFn = std::function<std::string(const std::atomic<bool>& cancel_requested)>;
     WorkFn work;
     // The work holds a descriptor of its own for as long as it runs (an outbound call's socket). As many such jobs run
-    // at once as set_descriptor_slots allows; the rest are queued until it is their turn (descriptor_slots.h), then take
-    // their place in the queue for a worker. As for every queued job, the deadline counts from the start: the time spent
-    // waiting never cuts the work short in the middle of what it does.
+    // at once as set_descriptor_slots allows. Such a job waits for a worker of its AI's as any other, and then, with the
+    // worker, until a slot is its turn (descriptor_slots.h). As for every queued job, the deadline counts from the start:
+    // the time spent waiting never cuts the work short in the middle of what it does.
     bool holds_descriptor = false;
 
     // Invoked once, synchronously, when the job ends by cancel, timeout, worker exception, connection close, AI stop,
@@ -107,9 +110,9 @@ struct AsyncJobSpec {
     using ReplyFn = std::function<void(std::string)>;
     ReplyFn on_reply;
 
-    // A job in a room of its own, with its own max_workers_ workers and its own queue: ordinary jobs that keep all of
+    // A job in the reserved room, with its own max_workers_ workers and its own queue: ordinary jobs that keep all of
     // theirs busy never hold it up, nor it them. The admin AI's shell guards' judgements (admin_guard_jobs.h) use it: a
-    // guarded shell command must not wait for other AIs' work.
+    // guarded shell command must not wait for the admin's own other work.
     bool reserved_room = false;
 
     // Optional formatted reply factories when terminated while connection remains open (invoked outside mu_).
@@ -147,8 +150,8 @@ public:
 
     // Submits a new async job. Fails immediately (affecting only this submission) if `conn` is closed/stale,
     // `ai_name` is stopped, or the job could start now but its worker thread cannot be created. A job with work
-    // submitted while all max_workers_ (1024) workers are busy is never refused: it is queued and starts, in
-    // submission order, when a worker frees. A workerless wait (no `work`) never waits for a worker.
+    // submitted while all max_workers_ (1024) of its AI's workers are busy is never refused: it is queued and starts,
+    // in submission order, when one of them frees. A workerless wait (no `work`) never waits for a worker.
     [[nodiscard]] core::platform::Status submit(AsyncJobSpec spec, std::uint64_t* out_job_id = nullptr);
 
     // Completes a running job with `reply_payload` (thread-safe; returns false if already terminal).
@@ -177,14 +180,14 @@ public:
     [[nodiscard]] core::platform::native_handle wakeup_read_handle();
 
     // Deterministic manual executor hooks for unit tests and trace walks (zero real threads or sleeps). The manual
-    // executor has max_workers_ simulated workers: a started job waits for one of these calls; finishing it frees its
-    // worker for the oldest queued job. finish_manual_worker refuses a queued job (it has no worker).
+    // executor has max_workers_ simulated workers an AI: a started job waits for one of these calls; finishing it frees
+    // its worker for that AI's oldest queued job. finish_manual_worker refuses a queued job (it has no worker).
     bool run_next_manual_work();
     bool finish_manual_worker(std::uint64_t job_id);
 
     [[nodiscard]] std::size_t running_job_count() const;
     [[nodiscard]] std::size_t queued_job_count() const;
-    // The queued jobs' ids, oldest first (the order they start in).
+    // The queued jobs' ids, oldest first (each AI's own start in this order).
     [[nodiscard]] std::vector<std::uint64_t> queued_job_ids() const;
     [[nodiscard]] std::size_t active_worker_count() const;
     [[nodiscard]] std::size_t worker_thread_count() const;
@@ -202,7 +205,7 @@ public:
     // How many jobs with holds_descriptor run at once (at least 1); before the first such job is submitted.
     void set_descriptor_slots(std::size_t slots);
 
-    // Sets the bound on workers (kMaxAsyncWorkers by default); raising it starts queued jobs.
+    // Sets the bound on each AI's workers (kMaxAsyncWorkers by default); raising it starts queued jobs.
     void set_max_workers_for_test(std::size_t workers);
     void set_thread_spawn_fault_for_test(bool fail);
 
@@ -224,8 +227,11 @@ private:
         std::atomic<bool> cancel_requested{false};
         bool group_alive = true;
         bool worker_active = false;
-        bool holds_slot = false;  // a descriptor slot, until its worker is released or it leaves the queue unstarted
-        bool waiting = false;     // for one: in waiting_work_, not in its room's queue
+        bool needs_slot = false;    // AsyncJobSpec::holds_descriptor
+        bool holds_worker = false;  // one of its room's: it runs, or waits for a slot and nothing else
+        bool holds_slot = false;    // a descriptor slot, only ever while it runs
+        bool waiting = false;       // for one, holding a worker: in waiting_work_
+        bool has_thread = false;    // a thread took it from ready_
         bool reserved_room = false;
         bool reply_claimed = false;
         // Started from the queue and not yet stamped by check_deadlines: started_at_ms and the deadline count from
@@ -247,12 +253,12 @@ private:
         AsyncJobSpec::WorkFn work;
     };
 
-    // The ordinary jobs' (0) and the reserved one (AsyncJobSpec::reserved_room, 1).
+    // One AI's workers and its queue, or the reserved ones (AsyncJobSpec::reserved_room).
     struct Room {
-        // Jobs whose worker_active is true: started and not yet released (at most max_workers_).
+        // Jobs whose holds_worker is true: started and not yet released, or waiting for a slot (at most max_workers_).
         std::size_t busy_workers = 0;
         // Queued jobs, oldest first: each is AsyncJobState::queued (every way a job ends takes it out). While a worker
-        // is free it is empty.
+        // of the room is free it is empty.
         std::deque<WorkItem> queue;
     };
 
@@ -264,14 +270,20 @@ private:
     static std::string canonical_ai(std::string_view ai_name);
     [[nodiscard]] bool is_connection_active_locked(AsyncConnectionTag conn) const;
     [[nodiscard]] std::size_t running_count_locked() const;
-    // Jobs queued for a worker, in either room, or for a descriptor slot.
+    // Jobs queued for a worker, in any room, or for a descriptor slot.
     [[nodiscard]] std::size_t queued_count_locked() const;
     void prune_retired_jobs_locked();
     [[nodiscard]] core::platform::Status ensure_thread_for_start_locked();
     void start_queued_locked(Room& room, bool caller_takes_one);
-    [[nodiscard]] Room& room_of(bool reserved_room) noexcept { return rooms_[reserved_room ? 1 : 0]; }
+    // By the AI's key; the reserved room's is empty, which no AI's is (submit). A room, once there, stays.
+    [[nodiscard]] Room& room_of(const std::string& ai_key, bool reserved_room) {
+        return rooms_[reserved_room ? std::string() : ai_key];
+    }
+    void start_all_queued_locked();
+    // The queued job has its worker, and a slot if it needs one: it starts.
+    void start_locked(WorkItem item, bool caller_takes_one);
     void unqueue_ended_locked(std::vector<WorkItem>& dropped);
-    // Gives the job's descriptor slot back; the waiting job whose turn it is takes it and joins its room's queue.
+    // Gives the job's descriptor slot back; the waiting job whose turn it is, which has a worker, takes it and starts.
     void release_slot_locked(JobRecord& rec);
     void release_worker_locked(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one);
     void fail_worker(std::uint64_t job_id, const std::string& err_msg);
@@ -289,7 +301,7 @@ private:
     std::size_t max_workers_ = kMaxAsyncWorkers;
     bool force_thread_spawn_fault_ = false;
     std::size_t idle_workers_ = 0;
-    std::array<Room, 2> rooms_;
+    std::map<std::string, Room> rooms_;
 
     std::uint64_t next_generation_ = 0;
     std::map<std::uint64_t, std::uint64_t> active_connections_;
@@ -298,13 +310,15 @@ private:
     std::uint64_t next_job_id_ = 0;
     std::map<std::uint64_t, std::shared_ptr<JobRecord>> jobs_;
     std::deque<std::uint64_t> retired_order_;
-    // Queued jobs that wait for a descriptor slot before a worker, by job id. While a slot is free it is empty.
+    // Queued jobs that have a worker and wait for a descriptor slot, by job id. A job takes its worker first, so no slot
+    // is ever held by a job that waits for one: an AI whose workers are all busy keeps no slot from another.
     DescriptorSlots descriptor_slots_{kMaxAsyncWorkers};
     std::map<std::uint64_t, WorkItem> waiting_work_;
     // Started jobs waiting for a thread (or, with the manual executor, for run_next_manual_work/finish_manual_worker).
     std::deque<WorkItem> ready_;
     std::deque<PendingCompletion> completions_;
     std::vector<std::thread> workers_;
+    std::size_t threads_owed_ = 0;  // started jobs for which no thread could be made: tried again at check_deadlines
 
     std::mutex wake_read_mu_;
     std::mutex wake_write_mu_;
