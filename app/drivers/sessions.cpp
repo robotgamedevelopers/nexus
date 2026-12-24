@@ -1740,10 +1740,16 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.codex_boot != Runtime::CodexBoot::Ready) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
-        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, is_wake});
+        // A wake goes ahead of what waits, as where nothing boots (v1 Supervisor::putFirst, supervisor.cpp:2760).
+        SessionSnapshot::QueuedPrompt waits{std::move(scrubbed), is_peer, is_wake};
+        if (is_wake) rt.snap.queue.push_front(std::move(waits));
+        else rt.snap.queue.push_back(std::move(waits));
         if (turn_out) *turn_out = 0;
         Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
-        if (!ps.is_ok()) rt.snap.queue.pop_back();
+        if (!ps.is_ok()) {
+            if (is_wake) rt.snap.queue.pop_front();
+            else rt.snap.queue.pop_back();
+        }
         return ps;
     }
 
