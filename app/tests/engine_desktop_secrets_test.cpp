@@ -275,6 +275,8 @@ void tool(const std::string& repo_root) {
     require(says(ask(), "refused: cancelled"), "with no turn open");
     std::uint64_t turn = 0;
     require(server.drivers().submit_prompt(sid, "hello", &turn, false, clock.now_ms()).is_ok() && turn != 0, "a turn");
+    // Its driver's start gave the seat a connection of its own; this one is alpha's again.
+    require(server.issue_seat_credential("alpha", sid, false, credential).ok(), "alpha's connection, in its turn");
     require(says(ask("-x"), "refused: malformed (account must be"), "a name that is none, in v1's words");
     require(says(ask("another"), "refused: malformed") && says(ask("fixture", "no-such-file"), "refused: malformed"), "nothing of the AI's");
     require(says(ask(), "refused: no-client"), "with no window");
