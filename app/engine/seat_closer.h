@@ -6,6 +6,7 @@
 // the AI's own lane, whose one thread closes them in turn. A close that waits holds up that AI's other closes and
 // nobody else's, and what may pile up behind it is bounded by who asks (SeatEndpointManager): no descriptors are read
 // from an AI while one it passed is still being closed, and no connection is accepted past the count waiting here.
+// Its life is app/engine/models/EngineSeatCloser.tla; app/tests/engine_seat_closer_walk.cpp walks this class against it.
 #pragma once
 
 #if !defined(_WIN32)
