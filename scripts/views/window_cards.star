@@ -59,6 +59,19 @@ def _card(config, key, children, wide = False):
     card["dim"] = {"color": "#000000" + _hex2(int(message["backdrop_opacity"] * 255 + 0.5))}
     return card
 
+def rows_card(config, key, width, message, child):
+    """A card of rows (src/view.cpp selectorModalCard with its face): `child`, a selector, in it. `message` is the
+    message_card in force, with what the rows add to it."""
+    card = _card(config, key, [child])
+    ui = config["ui_style"]
+    # The face reaches past the card's own box; both stay in the window.
+    card["width"] = min(message["selector_width_em"] * ui["body_size"], width / (1 + 2 * message["side_extension"] / 100.0))
+    card["margin"] = 0
+    card["padding_x"] = ui["selector_padding_lines"] * ui["line_pitch"]
+    card["extend_x"] = message["side_extension"]
+    card["extend_y"] = message["vertical_extension"]
+    return card
+
 def _line(text, role, align = "center"):
     return {"kind": "label", "text": text, "role": role, "tone": "inverse", "wrap": "wrap", "align": align}
 
