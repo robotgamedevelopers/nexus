@@ -31,6 +31,14 @@ public:
         if (take_fault()) return Status::Refused("write_failed", "walk: the store refused this commit");
         return data.commit_keyed(expected_meta_version, delta);
     }
+    // As the engine's backend: the version a commit made is told, so the bus keeps what it wrote decoded (row 3.1).
+    std::uint64_t outside_generation() const override { return data.outside_generation(); }
+    Status commit_keyed_versioned(std::uint64_t expected_meta_version, const KeyedDelta& delta,
+                                  std::uint64_t& new_meta_version) override {
+        new_meta_version = 0;
+        if (take_fault()) return Status::Refused("write_failed", "walk: the store refused this commit");
+        return data.commit_keyed_versioned(expected_meta_version, delta, new_meta_version);
+    }
 
 private:
     bool take_fault() {
@@ -90,6 +98,11 @@ public:
     Status load_keyed(KeyedSnapshot& out) override { return inner_.load_keyed(out); }
     Status commit_keyed(std::uint64_t expected_meta_version, const KeyedDelta& delta) override {
         return landed(inner_.commit_keyed(expected_meta_version, delta));
+    }
+    std::uint64_t outside_generation() const override { return inner_.outside_generation(); }
+    Status commit_keyed_versioned(std::uint64_t expected_meta_version, const KeyedDelta& delta,
+                                  std::uint64_t& new_meta_version) override {
+        return landed(inner_.commit_keyed_versioned(expected_meta_version, delta, new_meta_version));
     }
 
 private:

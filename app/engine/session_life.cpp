@@ -253,7 +253,7 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
     std::size_t email_end = 0;
     if (known != roster_account_records_.end()) {
         const std::string& email = known->email;
-        const auto at = notice.find(!email.empty() ? email : known->label.empty() ? known->name : known->label);
+        const auto at = notice.rfind(!email.empty() ? email : known->label.empty() ? known->name : known->label);
         if (at != std::string::npos) email_end = at + email.size();
     }
     return drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end}, now_ms);

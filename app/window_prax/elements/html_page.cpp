@@ -6,7 +6,9 @@
 #include "pr/kit_box.h"
 #include "pr/layout_query.h"
 
+#include <algorithm>
 #include <utility>
+#include <vector>
 
 namespace nexus::app::window_prax {
 
@@ -115,8 +117,11 @@ public:
         f.again();
     }
 
+    // Held (a card stands over the window, or its server is lost), the page is told nothing: no key, no release of one.
+    // But the end of a press it had: a drag must not go on under the bare pointer once the card is gone.
     bool event(Frame& f, const PrAppEvent& e) override {
         if (box_ == kPrLayoutNodeNone) return false;
+        if (spec_.held) return e.kind == PrAppEventKind_PointerUp && page_->event(e);
         switch (e.kind) {
         case PrAppEventKind_KeyDown:
             // The window's bindings come before the page (typed, below); one of its own ends a held arrow's scrolling.
@@ -125,6 +130,9 @@ public:
         case PrAppEventKind_Text:
         case PrAppEventKind_CompositionUpdate:
         case PrAppEventKind_CompositionEnd: return false;
+        case PrAppEventKind_KeyUp:
+            // Only of a key whose press it had: the Return that sent a secret comes up when its card is gone.
+            return std::erase(down_, e.keyboard.key) != 0 && page_->event(e);
         case PrAppEventKind_PointerDown:
         case PrAppEventKind_Scroll: {
             PrVec2 at{};
@@ -136,7 +144,7 @@ public:
     }
 
     bool typed(Frame&, const PrAppEvent& e) override {
-        if (box_ == kPrLayoutNodeNone || route_page_event(e, false, false) != PageRoute::Page) return false;
+        if (box_ == kPrLayoutNodeNone || spec_.held || route_page_event(e, false, false) != PageRoute::Page) return false;
         // Core says what an input method composes and then the text it came to, or nothing more for one given up; the
         // page's own fields wait for a CompositionEnd, and take no other key until it comes.
         if (e.kind == PrAppEventKind_CompositionUpdate) {
@@ -158,6 +166,7 @@ public:
         // A page reads a printable key's value from its text, which core sends apart, after the press.
         const PrAppKey key = e.keyboard.key;
         if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.composing) keyed_ = true;
+        if (e.kind == PrAppEventKind_KeyDown && std::find(down_.begin(), down_.end(), key) == down_.end()) down_.push_back(key);
         if (e.kind == PrAppEventKind_KeyDown && e.keyboard.text.size == 0 && key > 0x20 && key < 0x7f) {
             const bool letter = key >= 'A' && key <= 'Z';
             const bool upper = ((e.modifiers & PrAppModifierFlag_Shift) != 0) != ((e.modifiers & PrAppModifierFlag_CapsLock) != 0);
@@ -172,6 +181,7 @@ public:
     void let_go(Frame&) override {
         if (page_ == nullptr) return;
         end_composition({});
+        down_.clear();
         page_->letGo();
     }
 
@@ -277,6 +287,7 @@ private:
     PrLayoutNode box_ = kPrLayoutNodeNone;      // the last round's; none while it does not show
     PrVec2 extent_{};
     bool was_shown_ = false;
+    std::vector<PrAppKey> down_;                // the keys whose press the page had, and not yet their release
     bool keyed_ = false;                        // a key was pressed since the last text
     bool composing_ = false;                    // the page was given a composition that has not ended
 };

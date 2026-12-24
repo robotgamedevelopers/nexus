@@ -70,6 +70,7 @@ std::string decode_utf8_replace(std::string_view in, bool* had_invalid = nullptr
     return out;
 }
 
+#if !defined(_WIN32)
 std::string rstrip_ws(std::string s) {
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\n' || s.back() == '\r' ||
                           s.back() == '\v' || s.back() == '\f')) {
@@ -77,6 +78,7 @@ std::string rstrip_ws(std::string s) {
     }
     return s;
 }
+#endif
 
 #if !defined(_WIN32)
 // Reads at most `limit` bytes from `fd`; false on a read error.

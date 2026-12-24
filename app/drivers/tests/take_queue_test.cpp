@@ -50,13 +50,15 @@ struct Rig {
     explicit Rig(Harness harness = Harness::Claude) {
         host.set_reply_handler([this](std::string_view line) {
             lines.emplace_back(line);
-            // A session is opened before the first prompt is given (row 2.3).
-            JsonValue asked;
-            if (!parse_json(line, asked).is_ok() || !asked.get_u64("id")) return std::vector<std::string>{};
-            const auto method = asked.get_str("method").value_or("");
-            if (method != "session/new" && method != "session/start") return std::vector<std::string>{};
-            return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + std::to_string(*asked.get_u64("id")) +
-                                            R"(,"result":{"sessionId":"s-1","session":{"id":"s-1"}}})"};
+            // Grok and Muse are given their first prompt once their session is open (row 2.3).
+            JsonValue v;
+            if (!parse_json(line, v).is_ok() || !v.get_u64("id")) return std::vector<std::string>{};
+            const std::string id = std::to_string(*v.get_u64("id"));
+            const auto method = v.get_str("method").value_or("");
+            if (method == "initialize") return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
+            if (method == "session/new" || method == "session/start")
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"s-1","session":{"sessionId":"s-1"}}})"};
+            return std::vector<std::string>{};
         });
         CHECK(st::Store::open(mem, "take", st::OpenOptions{}, store).is_ok());
         reopen();
@@ -65,13 +67,11 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = harness;
         cfg.binary = "/bin/driver";
-        // Grok's room is written there at each start (rooms.h), inside the test's own directory. Muse goes without one.
-        if (harness != Harness::Muse) {
-            const auto home = std::filesystem::current_path() / "take-queue-homes" / "ada";
-            std::filesystem::create_directories(home);
-            std::filesystem::permissions(home, std::filesystem::perms::owner_all);
-            cfg.account_home = home.string();
-        }
+        // Grok's and Muse's room is written there at each start (rooms.h), inside the test's own directory.
+        const auto home = std::filesystem::current_path() / "take-queue-homes" / std::string(harness_name(harness));
+        std::filesystem::create_directories(home);
+        std::filesystem::permissions(home, std::filesystem::perms::owner_all);
+        cfg.account_home = home.string();
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
     void reopen() {
@@ -158,6 +158,8 @@ void test_joined_next_turn() {
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());      // no turn open: nothing, and nothing kept for later
     CHECK(!g.mgr->joins_next_take("1"));
     g.send("one");
+    for (int i = 0; i < 4 && g.snap().open_turn == 0; ++i) CHECK(g.mgr->poll_session("1", 0, ++g.now).is_ok());
+    CHECK(g.snap().open_turn == 1);
     g.send("prompt-b");
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
@@ -473,6 +475,7 @@ int muse_is_told_as_v1_tells_it() {
     CHECK(r.mgr->set_model_or_effort("1", true, "muse-wonder").is_ok());
     CHECK(r.mgr->set_model_or_effort("1", false, "high").is_ok());
     r.send("one");
+    for (int i = 0; i < 4 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
     CHECK(r.count("turn/start") == 1);
     if (r.count("session/setModel") == 0 || r.count("reasoningEffort") == 0) {
         std::printf("SESSION-SETTINGS muse V1-NOT-MET\n");
