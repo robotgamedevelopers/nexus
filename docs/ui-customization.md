@@ -61,6 +61,10 @@ An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.
 
+What an element must keep while its node is out of the tree goes in `Frame::kept` (nothing of the conversation: it outlives
+the lock). Long text or an image that an element gives to an action goes through `WindowFacts::hand_over`, never through
+Starlark: the event and the action name it (`"clip"`).
+
 To add a kind of node: one file pair in `app/window_prax/elements/`, its line in `elements/registry.cpp`, and its files in
 `app/window_prax/CMakeLists.txt`. To add an action or a section of the state: one function and its line in the table.
 
@@ -80,6 +84,7 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | as above |
 | The words of the commands, `/help`, the pickers and the questions | `scripts/views/window_words.star`; the captions of `ui_text` are in `theme.star` | the next time they are shown, once the view that shows them is ported |
 | `/help`: its groups, rows, sizes and colours | `scripts/views/window_help.star`, and the layer's `help` | the next time it opens, once its card is ported |
+| Moving in the transcript: its scroll and find keys, the find bar's layout, what a copy sounds like, what a double-click does, the menu on an image | `scripts/views/window_find.star`; its colours, words, sizes and chords are the layer's (`ui_colors.find_match`, `ui_text.find_*`, `ui_style.scroll_page_fraction`, `find_keys`, `transcript_scroll_keys`, ...). The wheel and the trackpad are never the game's: nothing here can hold the person's scroll | the next frame, once the transcript is ported |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,

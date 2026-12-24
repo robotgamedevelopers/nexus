@@ -6,12 +6,20 @@
 
 #if !TARGET_OS_IPHONE
 #import <AppKit/AppKit.h>
+
+#include "window/apple_pasteboard.h"
+
+#include <mutex>
 #endif
 
 namespace nexus::core::window {
 
 #if !TARGET_OS_IPHONE
 namespace {
+
+// One write at a time: a copy, or an older copy's pixels, which come on a thread of their own (the window's process runs
+// no main queue).
+std::mutex write_lock;
 
 NSString* text_of(const std::string& s) {
     return [[NSString alloc] initWithBytes:s.data() length:s.size() encoding:NSUTF8StringEncoding];
@@ -38,14 +46,12 @@ NSPasteboardItem* item_of(const ClipboardContent& content) {
 }
 
 }  // namespace
-#endif
 
-bool write_native_clipboard(const ClipboardContent& content) {
-#if !TARGET_OS_IPHONE
+bool write_clipboard_to(NSPasteboard* board, const ClipboardContent& content) {
     @autoreleasepool {
         NSPasteboardItem* item = item_of(content);
         if (item.types.count == 0) return false;
-        NSPasteboard* board = NSPasteboard.generalPasteboard;
+        const std::lock_guard<std::mutex> hold(write_lock);
         [board clearContents];
         if (![board writeObjects:@[ item ]]) {
             NSLog(@"nexus: the system refused the clipboard. Try copying again.");
@@ -62,17 +68,22 @@ bool write_native_clipboard(const ClipboardContent& content) {
                     [NSBitmapImageRep imageRepWithData:[NSData dataWithBytes:held.image->data() length:held.image->size()]];
                 NSData* tiff = pixels.TIFFRepresentation;
                 if (tiff == nil) return;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (board.changeCount != written) return;
-                    NSPasteboardItem* whole = item_of(held);
-                    [whole setData:tiff forType:NSPasteboardTypeTIFF];
-                    [board clearContents];
-                    [board writeObjects:@[ whole ]];
-                });
+                const std::lock_guard<std::mutex> again(write_lock);
+                if (board.changeCount != written) return;
+                NSPasteboardItem* whole = item_of(held);
+                [whole setData:tiff forType:NSPasteboardTypeTIFF];
+                [board clearContents];
+                [board writeObjects:@[ whole ]];
             }
         });
         return true;
     }
+}
+#endif
+
+bool write_native_clipboard(const ClipboardContent& content) {
+#if !TARGET_OS_IPHONE
+    return write_clipboard_to(NSPasteboard.generalPasteboard, content);
 #else
     (void)content;
     return false;
