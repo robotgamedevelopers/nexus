@@ -83,6 +83,13 @@ sync::SessionCreditsRecord session_credits_facts(const drivers::SessionSnapshot&
     return rec;
 }
 
+sync::SessionGoalRecord session_goal_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+    sync::SessionGoalRecord rec;
+    rec.session_id = sid;
+    rec.goal = snap.goal;
+    return rec;
+}
+
 store::Status publish_session_facts(store::Store& store, sync::SessionCursorEngine& cursor,
                                     const drivers::SessionSnapshot& snap, std::uint64_t sid) {
     // A session the cursor has closed keeps no info (close_session erases it): write only for an open one.
@@ -98,6 +105,15 @@ store::Status publish_session_facts(store::Store& store, sync::SessionCursorEngi
             const auto held = store.get(kind, key);
             if (held && held->value == value) continue;
             const auto put = store.transact([&](store::Transaction& tx) { return tx.put(kind, key, value); });
+            if (!put.is_ok()) return put;
+        }
+        const auto goal = session_goal_facts(snap, sid);
+        const auto held = store.get(sync::kKindSessionGoal, key);
+        const store::Bytes value = goal.goal.empty() ? store::Bytes{} : sync::encode_session_goal_record(goal);
+        if (goal.goal.empty() ? held.has_value() : !held || held->value != value) {
+            const auto put = store.transact([&](store::Transaction& tx) {
+                return value.empty() ? tx.erase(sync::kKindSessionGoal, key) : tx.put(sync::kKindSessionGoal, key, value);
+            });
             if (!put.is_ok()) return put;
         }
     }

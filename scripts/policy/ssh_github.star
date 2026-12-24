@@ -26,6 +26,24 @@ def normalize_fleet_host(raw):
             return parts[0]
     return name
 
+# v1.0.80 policy/ai_login.py: the fleet machines a non-admin AI has no shell login on (row 1.12). AI_LOGINS_NEVER is
+# nova-fleet ai-logins' default (crash, uptime) plus the managed hosts with no non-admin AI shell; crash is the
+# crash-report store, service-only. On a WSL guest (AI_LOGINS_SUDO_ONLY) a login is root-equivalent, so only the admin
+# AI has one. A Darwin machine's post-quantum login is not provisioned yet, and the person's key is not a fallback.
+AI_LOGINS_NEVER = ["crash", "uptime", "git-mas", "git-robot", "web", "mail"]
+AI_LOGINS_SUDO_ONLY = ["captain", "captain-ci"]
+
+def ai_shell_login_refusal(name, os_name):
+    """Why a non-admin AI has no shell login on the fleet machine `name` (its registry os `os_name`), or ""."""
+    n = name.lower().rstrip(".")
+    if n in AI_LOGINS_NEVER:
+        return name + " has no AI shell login."
+    if n in AI_LOGINS_SUDO_ONLY:
+        return name + " takes only the admin AI's login."
+    if os_name.lower() == "darwin":
+        return name + " is not on a post-quantum login yet."
+    return ""
+
 def decide_ssh_call(context, fleet):
     ai = context.get("ai", "")
     owner = context.get("owner", "").lower()
@@ -119,6 +137,23 @@ def decide_git_push(context):
     return {"allowed": True, "branch": branch}
 
 def test_ssh_github_policy():
+    if ai_shell_login_refusal("crash", "") != "crash has no AI shell login.":
+        fail("crash has no AI login")
+    if ai_shell_login_refusal("Git-Robot.", "linux") != "Git-Robot. has no AI shell login.":
+        fail("a service machine is matched without case and trailing dot")
+    for m in ["uptime", "git-mas", "web", "mail"]:
+        if ai_shell_login_refusal(m, "") == "":
+            fail(m + " has no AI login")
+    if ai_shell_login_refusal("captain-ci", "linux") != "captain-ci takes only the admin AI's login.":
+        fail("captain-ci is admin only")
+    if ai_shell_login_refusal("captain", "") != "captain takes only the admin AI's login.":
+        fail("captain is admin only")
+    if ai_shell_login_refusal("macmini", "DARWIN") != "macmini is not on a post-quantum login yet.":
+        fail("a Darwin machine has no PQ login yet")
+    if ai_shell_login_refusal("bench1", "linux") != "":
+        fail("a Linux machine takes the AI's login")
+    if ai_shell_login_refusal("crashy", "") != "":
+        fail("only the named machines are refused")
     fleet = {"self_host": "studio", "machines": {"vision": {"address": "10.0.0.2", "domain": "robotgamedevelopers"}, "space": {"address": "10.0.0.3", "domain": "mas-bandwidth"}}}
     if decide_ssh_call({"ai": "emma", "owner": "quill", "mas_owner": "quill", "workspace_org": "mas-bandwidth", "host": "studio.tail.ts.net"}, fleet)["allowed"]:
         fail("self ssh must be refused")
