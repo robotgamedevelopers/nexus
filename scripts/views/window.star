@@ -18,6 +18,7 @@ This module only composes. Each part of the window is a module of its own, scrip
 view(state, layer), its nodes, and event(state, event, layer), its actions, [] for an event that is not its own.
 """
 
+load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
@@ -26,7 +27,7 @@ load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event =
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [tabs_event]
+_EVENTS = [tabs_event, rules_event]
 
 def frame(state, layer = {}):
     """The kit theme and the tree of the whole window."""
