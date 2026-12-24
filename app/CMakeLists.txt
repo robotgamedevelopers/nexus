@@ -994,6 +994,16 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_grant_path_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        # The trace walk of engine/models/EngineSessionLife.tla over the real engine: sessions closed and loaded.
+        add_executable(app_engine_session_life_walk tests/engine_session_life_walk.cpp)
+        target_link_libraries(app_engine_session_life_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_session_life_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_definitions(app_engine_session_life_walk PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_session_life_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_session_life_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
         # Row 1.3: the trace walk of engine/models/EngineSeatStreams.tla over the real SeatStreams (its own small
         # library, so the models job builds it alone); run here as a test too, so every pull request walks it.
         add_executable(app_engine_seat_streams_walk tests/engine_seat_streams_walk.cpp)
@@ -1286,6 +1296,23 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant_path_trace_bad EngineGrantPathTrace EngineGrantPathTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_grant_path_walk DATA EngineGrantPathTraceData SEED 1 STEPS 48 FAULTY skip-revoke)
+
+            # Sessions closed and loaded (engine/session_life.cpp): an act cut short at any step and done again.
+            engine_tlc(app_engine_tlc_session_life EngineSessionLife EngineSessionLife.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_session_life_bare EngineSessionLife witnesses/WEngineSessionLifeBare.cfg
+                       invariant PROPERTY AlwaysOne NODEADLOCK)
+            engine_tlc(app_engine_tlc_session_life_again EngineSessionLife witnesses/WEngineSessionLifeAgain.cfg
+                       invariant PROPERTY OneFreshEach NODEADLOCK)
+            engine_tlc(app_engine_tlc_session_life_silent EngineSessionLife witnesses/WEngineSessionLifeSilent.cfg
+                       invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_session_life_asis EngineSessionLife witnesses/WEngineSessionLifeAsIs.cfg
+                       invariant PROPERTY ArchivedIsStill NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_session_life_trace_${seed} EngineSessionLifeTrace EngineSessionLifeTrace.cfg pass
+                           WALK app_engine_session_life_walk DATA EngineSessionLifeTraceData SEED ${seed} STEPS 60)
+            endforeach()
+            engine_tlc(app_engine_tlc_session_life_trace_faulty EngineSessionLifeTrace EngineSessionLifeTrace.cfg deadlock
+                       WALK app_engine_session_life_walk DATA EngineSessionLifeTraceData SEED 1 STEPS 60 FAULTY revive)
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg
