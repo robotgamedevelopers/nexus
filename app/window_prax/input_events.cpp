@@ -3,6 +3,14 @@
 #include <algorithm>
 #include <cmath>
 
+// The numbers core knows cursors by are Prax's (core/interface/interface.h cursor): WindowOutput::cursor goes to it as it is.
+namespace {
+namespace shapes = nexus::core::interface::cursor;
+static_assert(shapes::arrow == PrAppCursor_Arrow && shapes::hand == PrAppCursor_Hand && shapes::text == PrAppCursor_Text &&
+              shapes::grabbing == PrAppCursor_Grabbing && shapes::resize_x == PrAppCursor_ResizeX &&
+              shapes::resize_column == PrAppCursor_ResizeColumn && shapes::zoom_out == PrAppCursor_ZoomOut);
+}  // namespace
+
 namespace nexus::app::window_prax {
 
 namespace {

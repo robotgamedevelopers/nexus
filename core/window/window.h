@@ -11,6 +11,7 @@
 #include "interface/interface.h"
 #include "platform/platform.h"
 #include "supervisor/supervisor.h"
+#include "window/overlay.h"
 
 namespace nexus::core::window {
 
@@ -43,6 +44,8 @@ struct WindowGeometry {
     bool focused = true;
     // How many times brighter than white the display shows now, and could: 1 for one that cannot, 0 not known.
     float headroom = 0.0f, potential_headroom = 0.0f;
+    // Where the display's camera housing lies over the window, in points from its top left; all 0: nowhere.
+    struct Notch { float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f; } notch{};
 };
 
 // Why Presenter::wait returned.
@@ -60,6 +63,8 @@ struct WindowOptions {
     std::string title = "nexus";
     // An interactive macOS overlay can start hidden and register Command-backtick.
     bool global_overlay_hotkey = false;
+    // The hotkey overlay's timings and what hides it.
+    OverlaySettings overlay_settings{};
 };
 
 struct WindowEvent {
@@ -102,7 +107,10 @@ struct SurfaceDesc {
     std::uint32_t stride = 0;
     PixelFormat format = PixelFormat::rgba8;
     TextCaret text_caret{};
+    std::uint32_t cursor = interface::cursor::arrow;
     std::uint32_t color_space = interface::color_space::unspecified;
+    // The presenter's tick this frame answers (FrameTick::frame_number); 0 when its owner numbers frames on its own.
+    std::uint64_t answers_tick = 0;
 };
 
 struct PresenterSnapshot {
@@ -152,6 +160,8 @@ public: explicit Presenter(TraceObserver* observer = nullptr);
     bool has_native_display() const noexcept;
     // Set by a regular native window's user close action. The owner controls teardown.
     bool native_close_requested() const noexcept;
+    // False while an overlay is hidden: its owner is asked for no frame, and for one at once when a show begins.
+    bool wants_frames() const noexcept;
     const WindowGeometry& geometry() const noexcept { return geom_; }
     PresenterSnapshot snapshot() const noexcept;
 
@@ -167,6 +177,8 @@ public: explicit Presenter(TraceObserver* observer = nullptr);
     Status exit_rescue(OwnerId recovered_owner);
 
     Status tick_frame(interface::FrameTick& out_tick);
+    // The owner answered tick `tick` with "unchanged": the surface it last gave is its frame for that tick too.
+    Status frame_unchanged(OwnerId owner, std::uint64_t tick);
     // Waits, on the window's thread, until there is something to do: the display ticked, the person did something, or
     // one of `connections` has something to read (they stay the caller's: unwatch() before closing them). In place of a sleep between frames. A window the display does not tick (hidden, covered, headless)
     // is still woken, more slowly. Only a host with a window's events of its own has it (macOS).

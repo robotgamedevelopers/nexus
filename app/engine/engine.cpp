@@ -180,6 +180,7 @@ std::string dump_jv(const nexus::starlark::detail::JsonValue& v) {
     if (v.is_null()) return "null";
     if (const bool* b = std::get_if<bool>(&v.data)) return *b ? "true" : "false";
     if (const int64_t* i = std::get_if<int64_t>(&v.data)) return std::to_string(*i);
+    if (const uint64_t* u = std::get_if<uint64_t>(&v.data)) return std::to_string(*u);
     if (const double* d = std::get_if<double>(&v.data)) {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%.17g", *d);
@@ -5929,7 +5930,7 @@ public:
         if (!rs.ok()) return rs;
 
         using Drawn = WindowHost::Target::Drawn;
-        const ShownFrame shown{w, h, scale, caret != nullptr ? *caret : core::window::TextCaret{}};
+        const ShownFrame shown{w, h, scale, caret != nullptr ? *caret : core::window::TextCaret{}, win_.cursor()};
         if (target.drawn == Drawn::Unchanged ||
             (target.drawn == Drawn::Pixels && target.may_skip && shown == shown_ && frame_rgba_ == shown_rgba_)) {
             if (Status us = host_.submit_unchanged(conn_, tick.frame_number); !us.ok()) return us;
@@ -5963,6 +5964,7 @@ public:
         frame.caret_y = shown.caret.y;
         frame.caret_width = shown.caret.width;
         frame.caret_height = shown.caret.height;
+        frame.cursor = shown.cursor;
 #if defined(__APPLE__)
         if (host_.agreed_minor() < 1 && !(frame_caret == last_sent_caret_)) {   // core before minor 1: on a channel
             if (Status cs = host_.send_channel(conn_, composer_caret::encode(frame_caret)); !cs.ok()) return cs;
@@ -6032,8 +6034,10 @@ private:
         std::uint32_t width_px = 0, height_px = 0;
         float scale = 0.0f;
         core::window::TextCaret caret{};
+        std::uint32_t cursor = 0;
         bool operator==(const ShownFrame& other) const noexcept {
-            return width_px == other.width_px && height_px == other.height_px && scale == other.scale && caret == other.caret;
+            return width_px == other.width_px && height_px == other.height_px && scale == other.scale && caret == other.caret &&
+                   cursor == other.cursor;
         }
     };
     ShownFrame shown_{};

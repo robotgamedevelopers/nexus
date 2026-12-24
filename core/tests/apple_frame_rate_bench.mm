@@ -2,11 +2,12 @@
 // this Mac's screen for a few seconds, each tick answered with a surface at once, as a quick application would. Needs a
 // person's desktop session and a Mac nobody is at: it opens a window. Run by hand:
 //
-//   core_apple_frame_rate_bench [seconds]
+//   NEXUS_TEST_DISPLAY=1 core_apple_frame_rate_bench [seconds]
 //
 // It fails when the frames come more than a tenth slower than the display goes.
 #import <AppKit/AppKit.h>
 
+#include "display_guard.h"
 #include "window/frame_pacer.h"
 #include "window/window.h"
 
@@ -19,6 +20,7 @@
 int main(int argc, char** argv) {
     using namespace nexus::core;
     using Clock = std::chrono::steady_clock;
+    if (!display_guard::allowed("core_apple_frame_rate_bench")) return 2;
     const double seconds = argc > 1 ? std::max(1.0, std::atof(argv[1])) : 5.0;
     @autoreleasepool {
         window::Presenter presenter;

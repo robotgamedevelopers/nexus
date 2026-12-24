@@ -150,6 +150,10 @@ table FrameTick
     present_at_ns      uint64
     headroom           float32
     potential_headroom float32
+    notch_left         float32
+    notch_top          float32
+    notch_right        float32
+    notch_bottom       float32
 }
 
 table Surface
@@ -168,6 +172,7 @@ table Surface
     caret_y      uint32
     caret_width  uint32
     caret_height uint32
+    cursor       uint32
 }
 
 table Input
