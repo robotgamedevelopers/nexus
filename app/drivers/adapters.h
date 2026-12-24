@@ -112,7 +112,7 @@ public:
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
     std::string encode_catalog_query(std::uint64_t req_id) const;
     // Codex: asks the goal its thread holds. The id carries the goal's revision, so an answer that a later notification
-    // has overtaken is known for old by whoever reads it, after a handover too.
+    // has overtaken is known for old.
     std::string encode_goal_query() const;
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
@@ -191,6 +191,8 @@ public:
     void apply_catalog_for_agents(const HarnessCatalog& cat);
     void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
 
+    // Grok: the session a driver loads, whose answer to session/load does not name it (v1 backends.py:2256).
+    void bind_loaded_session(const std::string& id);
     void bind_codex_thread(const std::string& id);
     std::string vendor_session_id() const { return vendor_sid_; }
     std::string effective_parent_model() const;
