@@ -85,6 +85,7 @@ struct FaultControl {
     win::WindowGeometry last_present_geom{};
     win::Overlay* overlay = nullptr;  // driven as window/apple.mm drives it
     bool press_hotkey = false;        // in the next tick's events
+    double now = 0;                   // the overlay's clock
 };
 
 class MockBackendHost final : public win::BackendHost {
@@ -121,13 +122,13 @@ public:
             ctrl_->inject_geom = false;
         }
         if (ctrl_ && ctrl_->overlay) {
-            if (std::exchange(ctrl_->press_hotkey, false)) ctrl_->overlay->hotkey(0);
-            ctrl_->overlay->frame(0);
+            if (std::exchange(ctrl_->press_hotkey, false)) ctrl_->overlay->hotkey(ctrl_->now);
+            ctrl_->overlay->frame(ctrl_->now += 0.01);
         }
         return st;
     }
     void tick_begins(std::uint64_t tick) noexcept override { if (ctrl_ && ctrl_->overlay) ctrl_->overlay->begin_tick(tick); }
-    void frame_shown(std::uint64_t answers) override { if (ctrl_ && ctrl_->overlay) ctrl_->overlay->frame_ready(answers, 0.01); }
+    void frame_shown(std::uint64_t answers) override { if (ctrl_ && ctrl_->overlay) ctrl_->overlay->frame_ready(answers, ctrl_->now); }
     win::Status readback(const win::SurfaceBacking* backing, const win::SurfaceDesc& desc,
                          std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) override {
         return inner_->readback(backing, desc, out_w, out_h, out_rgba);
