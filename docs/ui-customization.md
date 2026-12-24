@@ -72,7 +72,7 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 
 | What | Where | Live by |
 |---|---|---|
-| Any value the settings layer holds (`tab_style`, `ui_colors`, `ui_palette`, `ui_style`, `ui_fonts`, `transcript_style`, `tab_labels`, `reorder_tabs`, `theme_mode`, ...) | your layer (`nexus_ui set`, or the file `~/.nexus/client/ui-layer.json`) | the next frame |
+| Any value the settings layer holds (`tab_style`, `ui_colors`, `ui_palette`, `ui_style`, `transcript_style`, `tab_labels`, `theme_mode`, `clock`, `show_tabs`, ...; `nexus_ui set` says why when it refuses one) | your layer (`nexus_ui set`, or the file `~/.nexus/client/ui-layer.json`) | the next frame |
 | Defaults that `theme.star` carries | `scripts/views/theme.star` (`FIXED_CHROME`, `TYPOGRAPHY`, `PALETTES`, `V1_LAYER_DEFAULTS`) | editing the file |
 | The strip's other v1 defaults (body size, line pitch, weights, letter spacing, the selected tab's pulse and flash, control colours, tab labels) | `scripts/views/window_tabs.star` (`V1_UI_STYLE`, `V1_TRANSCRIPT_STYLE`, `V1_UI_COLORS`, `DEFAULT_TAB_LABELS`) | editing the file |
 | What the window is made of, and in what order | `scripts/views/window.star` (`frame`) | editing the file |
@@ -97,8 +97,8 @@ one slot whatever the surface settings say, set it in `ui_palette`.
 The rules module answers for every key and every card, and is checked against v1.0.80's own recorded answers. Today the
 window's keys that go through it are the tab keys, hide mode, the session menu's keys and the stop; the hand-drawn window
 still decides the rest. A piece that adds an action to `app/engine/window_actions.cpp` adds its name to `_CARRIED_OUT`
-there, and its keys follow the rules from then on. `nexus_ui set` still refuses `tab_navigation`,
-`tab_navigation_wrap`, `repeating_keys` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+there, and its keys follow the rules from then on. `nexus_ui set` takes `tab_navigation` and
+`tab_navigation_wrap`; it still refuses `repeating_keys` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
 
 ## What happens on an edit
 
