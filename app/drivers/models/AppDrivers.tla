@@ -256,13 +256,14 @@ Tick ==
     /\ UNCHANGED steerVars
     /\ UNCHANGED storeVars
 
+\* The account's fallback credits are a fact of its configuration: they go to the admin start's check (AdminStart) and
+\* mark nothing (create_or_update_session).
 SetFallback(s, val) ==
     /\ openTurns[s] = 0
     /\ hasFallback' = [hasFallback EXCEPT ![s] = val]
     /\ quotaZero' = [quotaZero EXCEPT ![s] = IF val THEN FALSE ELSE @]
-    /\ driverDown' = [driverDown EXCEPT ![s] = IF (~val /\ (quotaZero[s] \/ creditsOut[s]) /\ ~driverAlive[s]) THEN TRUE ELSE @]
     /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 children, creditsOut, resetAt, wakePending,
+                 children, creditsOut, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
@@ -986,7 +987,8 @@ AdminStartRespectsZeroQuota ==
     [][\A s \in Sessions: (NoCredits(s) /\ ~driverDown[s])' =>
           \/ NoCredits(s) /\ ~driverDown[s]
           \/ creditsOut[s] /\ (~creditsOut'[s] \/ (resetAt[s] > 0 /\ resetAt[s] <= clock))
-          \/ signInHeld[s] /\ ~signInHeld'[s]]_vars
+          \/ signInHeld[s] /\ ~signInHeld'[s]
+          \/ hasFallback[s] /\ ~hasFallback'[s]]_vars
 VerifiedCliOnly == cliVerified[cliActive] /\ cliCanaryOk[cliActive]
 SteersSerializedFifo == \A s \in Sessions: inFlightSteers[s] <= 1
 ReturnCarriedRequiresOwed == \A s \in Sessions: returnCarried[s] => returnOwed[s] > 0

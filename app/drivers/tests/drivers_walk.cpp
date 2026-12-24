@@ -749,7 +749,7 @@ int main(int argc, char** argv) {
                 record(emit_state("preempt_mcp"));
             }
         } else if (c < 83 && cfg.harness == Harness::Antigravity && snap->open_turn != 0 && !snap->mcp_wait_active && snap->queue.empty() &&
-                   faulty != "concurrentsteer") {
+                   snap->pending_steers.empty() && faulty != "concurrentsteer") {
             if (mgr->steer_open_turn("s1", "s1-queued", true, nullptr, clock * 1000ULL).is_ok() &&
                 mgr->steer_open_turn("s1", "s2-queued", true, nullptr, clock * 1000ULL).is_ok()) {
                 record(emit_state("steer_fifo"));
