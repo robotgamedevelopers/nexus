@@ -143,6 +143,7 @@ RosterAiSettings roster_ai_settings(const migration::V1Registry& reg, std::size_
     if (index >= reg.ais.size()) return out;  // an AI the registry does not hold: limited, the safe direction
     const migration::V1Ai& ai = reg.ais[index];
 
+    out.ai_limit = ai.limit;
     // accounts::limitedFor: the AI's "limit"; else an account the files do not name, or an API-billed one.
     if (ai.limit) {
         out.limited = true;
@@ -212,6 +213,19 @@ std::vector<std::string> old_homes_granted(const std::vector<std::string>& old_h
     return out;
 }
 
+bool roster_limited(const RosterAiSettings& s, const std::vector<std::string>& subscriptions, std::string_view account) {
+    if (s.ai_limit) return true;
+    return !account.empty() && std::find(subscriptions.begin(), subscriptions.end(), account) == subscriptions.end();
+}
+
+const migration::V1Instance* instance_of(const RosterAiSettings& s, std::string_view name) {
+    if (s.instances.empty()) return nullptr;
+    for (const migration::V1Instance& in : s.instances) {
+        if (!name.empty() && in.name == name) return &in;
+    }
+    return &s.instances.front();
+}
+
 std::string roster_home(const RosterAiSettings& s, const RosterContext& ctx) {
     if (s.instances.empty()) return {};
     const migration::V1Instance& in = s.instances.front();
@@ -222,6 +236,23 @@ std::string roster_home(const RosterAiSettings& s, const RosterContext& ctx) {
 std::string roster_memory_dir(const RosterAiSettings& s, std::string_view ai_name, std::string_view login_home) {
     if (!s.memory_on) return {};
     return s.memory_dir.empty() ? default_memory_dir(login_home, ai_name) : s.memory_dir;
+}
+
+std::string ready_home(const RosterAiSettings& s, std::string_view ai_name, const RosterContext& ctx,
+                       std::vector<std::string>* notes) {
+    std::string dir = roster_home(s, ctx);
+    if (dir.empty()) return dir;
+    dir = trim_slashes(std::move(dir));
+    const std::string home = trim_slashes(ctx.login_home);
+    const std::string ai(ai_name);
+    std::error_code ec;
+    if (plain(home) && dir == home + "/" + std::string(kDefaultHomeUnderHome) + "/" + ai && !fs::exists(dir, ec) && !ec) {
+        std::string why;
+        if (!make_private_dirs(dir, why) && notes != nullptr) {
+            notes->push_back("nexus-server: cannot make " + ai + "'s home " + dir + " (" + why + ")");
+        }
+    }
+    return canonical_or_plain(dir);
 }
 
 std::vector<std::string> login_temp_dirs(const char* tmpdir) {
@@ -297,27 +328,18 @@ void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, 
         if (notes != nullptr) notes->push_back(std::move(line));
     };
     const std::string ai(ai_name);
-    const std::string home = trim_slashes(ctx.login_home);
 
     // The AI's home: its default instance's directory, when that instance is on this machine.
+    const std::string given = trim_slashes(roster_home(s, ctx));
+    const std::string own = ready_home(s, ai_name, ctx, notes);
     if (!s.instances.empty()) {
-        const std::string dir = roster_home(s, ctx);
-        if (!dir.empty()) {
-            cfg.project_dir = dir;
-            const bool default_home = plain(home) && trim_slashes(dir) == home + "/" +
-                                                                          std::string(kDefaultHomeUnderHome) + "/" + ai;
-            std::error_code ec;
-            if (default_home && !fs::exists(dir, ec) && !ec) {
-                std::string why;
-                if (!make_private_dirs(trim_slashes(dir), why)) {
-                    note("nexus-server: cannot make " + ai + "'s home " + dir + " (" + why + ")");
-                }
-            }
+        if (!own.empty()) {
+            cfg.project_dir = own;
         } else {
             const migration::V1Instance& in = s.instances.front();
             note("nexus-server: " + ai + "'s instance " + in.name + " is on the machine " + in.machine +
                  ", not this one (" + (ctx.machine.empty() ? std::string("which has no name") : ctx.machine) +
-                 "); it works in " + cfg.project_dir + " here");
+                 "); its sessions there do not start here");
         }
     }
 
@@ -330,6 +352,15 @@ void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, 
     cfg.memory_dir.clear();
     if (s.memory_on) {
         cfg.memory_dir = roster_memory_dir(s, ai, ctx.login_home);
+        // One in the home is named by the home's real path, however ais.json spells it, as v1's drivers give it (memory.ts
+        // openMemoryDir): the wall knows the home by that path alone. A link at its end is left for the start to refuse.
+        if (!given.empty() && own != given && under(cfg.memory_dir, given)) {
+            cfg.memory_dir = own + cfg.memory_dir.substr(given.size());
+        } else if (!own.empty() && !cfg.memory_dir.empty()) {
+            const fs::path at(trim_slashes(cfg.memory_dir));
+            const std::string real = (fs::path(canonical_or_plain(at.parent_path().string())) / at.filename()).string();
+            if (under(real, own)) cfg.memory_dir = real;
+        }
         if (s.memory_dir.empty()) {
             std::error_code ec;
             if (!cfg.memory_dir.empty() && !fs::is_directory(cfg.memory_dir, ec)) {

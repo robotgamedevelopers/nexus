@@ -1420,8 +1420,9 @@ void test_walled_job_and_driver_enforcement() {
                 CHECK(!custom_enf.wrap_driver(sym_mcfg, ada_lopts, sm_argv, sm_fds).is_ok());
                 fs::remove(sym_mem, ec);
 
-                // Nested write roots refused in both directions (memory_dir inside project_dir and vice versa,
-                // plus nested rw_paths in job WallSpec).
+                // A memory directory inside project_dir is written through project_dir's grant, as in v1; a link there is
+                // refused. Nested write roots are refused otherwise: project_dir inside the memory directory, and nested
+                // rw_paths in a job's WallSpec.
                 const fs::path nested_in_proj = ada_work / "nested_mem";
                 fs::create_directories(nested_in_proj, ec);
                 ::chmod(nested_in_proj.c_str(), 0700);
@@ -1430,7 +1431,54 @@ void test_walled_job_and_driver_enforcement() {
                     n1.memory_dir = nested_in_proj.string();
                     std::vector<std::string> a1 = {"/bin/sh"};
                     std::vector<int> f1;
+                    CHECK(custom_enf.wrap_driver(n1, ada_lopts, a1, f1).is_ok());
+                    for (int fd : f1) ::close(fd);
+                    const fs::path link_in_proj = ada_work / "linked_mem";
+                    fs::create_directory_symlink(bob_mem, link_in_proj, ec);
+                    n1.memory_dir = link_in_proj.string();
+                    a1 = {"/bin/sh"};
+                    f1.clear();
                     CHECK(!custom_enf.wrap_driver(n1, ada_lopts, a1, f1).is_ok());
+                    fs::remove(link_in_proj, ec);
+                    // A link above it, where the AI writes too, leads the same grant out of the home: refused as well.
+                    const fs::path aside = root / "aside";
+                    fs::create_directories(aside / "linked_mem", ec);
+                    fs::create_directory_symlink(aside, ada_work / "notes", ec);
+                    n1.memory_dir = (ada_work / "notes/linked_mem").string();
+                    a1 = {"/bin/sh"};
+                    f1.clear();
+                    const auto led_out = custom_enf.wrap_driver(n1, ada_lopts, a1, f1);
+                    CHECK(!led_out.is_ok() && led_out.message().find("notes is a link") != std::string::npos);
+                    // By another way into the home, and from a session that works elsewhere, it is the same link.
+                    fs::create_directory_symlink(ada_work.parent_path(), root / "way-in", ec);
+                    const auto refused_for_link = [&](const drv::SessionConfig& c) {
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> f;
+                        const auto st = custom_enf.wrap_driver(c, ada_lopts, a, f);
+                        for (int fd : f) ::close(fd);
+                        return !st.is_ok() && st.message().find("notes is a link") != std::string::npos;
+                    };
+                    n1.memory_dir = (root / "way-in" / ada_work.filename() / "notes/linked_mem").string();
+                    CHECK(refused_for_link(n1));
+                    const fs::path second = root / "ada-second";
+                    fs::create_directories(second, ec);
+                    drv::SessionConfig tab = n1;
+                    tab.project_dir = second.string();
+                    tab.memory_dir = (ada_work / "notes/linked_mem").string();
+                    CHECK(!refused_for_link(tab));  // nothing says yet that ada writes in ada_work
+                    custom_enf.set_written_dirs_provider([&](std::string_view seat) {
+                        return seat == "ada" ? std::vector<std::string>{ada_work.string(), second.string()}
+                                             : std::vector<std::string>{};
+                    });
+                    CHECK(refused_for_link(tab));
+                    fs::remove(ada_work / "notes", ec);
+                    // A real directory in the other session's home is this session's grant.
+                    tab.memory_dir = nested_in_proj.string();
+                    a1 = {"/bin/sh"};
+                    f1.clear();
+                    CHECK(custom_enf.wrap_driver(tab, ada_lopts, a1, f1).is_ok());
+                    for (int fd : f1) ::close(fd);
+                    custom_enf.set_written_dirs_provider(nullptr);
 
                     drv::SessionConfig n2 = ada_dcfg;
                     n2.project_dir = nested_in_proj.string();
@@ -2905,8 +2953,11 @@ done
                                 CHECK(m == "aurora\n");
                             }
 
-                            // 2) alice starts FIRST (even if attempting secondary account "shared-s"), bob starts SECOND:
-                            CHECK(start_seat("s-alice-sec", "alice", "shared-s", drv::Harness::Grok).is_ok());
+                            // 2) alice FIRST, on her secondary account "shared-s": refused, her Grok home is primary-p's.
+                            //    bob starts SECOND:
+                            const auto second_login = start_seat("s-alice-sec", "alice", "shared-s", drv::Harness::Grok);
+                            CHECK(!second_login.is_ok() &&
+                                  second_login.message().find("login is the account primary-p's") != std::string::npos);
                             CHECK(!fs::exists(eng_st / "harness/grok/alice/.grok/auth.json"));
                             CHECK(!fs::exists(eng_st / "migration/login-seeded/shared-s"));
 

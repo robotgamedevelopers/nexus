@@ -108,8 +108,8 @@ public:
     }
 
     // What the check is about happened: the queue joined under child agents that went on and, to a driver that takes a
-    // message into its turn, written into it and given back; to the other, still to be joined over a missing login. A faulty walk: the fault fired.
-    bool fired() const { return fault_.empty() ? joined_ && kept_agents_ && (claude_ ? into_turn_ && given_back_ : failed_joined_)
+    // message into its turn, written into it and given back, and asked while the open turn's prompt was not yet written; to the other, still to be joined over a missing login. A faulty walk: the fault fired.
+    bool fired() const { return fault_.empty() ? joined_ && kept_agents_ && (claude_ ? into_turn_ && given_back_ && taken_unsent_ : failed_joined_)
                                                : fault_fired_; }
 
     void write(const std::string& path) const {
@@ -140,14 +140,19 @@ private:
     }
 
     std::vector<const char*> enabled() const {
-        if (snap().sign_in_held) return {"signedin", "take", snap().queue.empty() ? "signedin" : "peer"};
+        // Another AI's prompt is refused while the login is missing: its sender keeps it (sign_in.cpp).
+        if (snap().sign_in_held) return {"signedin", "take", "signedin"};
         std::vector<const char*> ops = {"take", "take"};
         const bool open = snap().open_turn != 0;
+        if (own_) ops.push_back("own-");
+        else if (claude_ && !open && snap().stopped_by_person && !agents_.empty()) return {"own+"};
         // The queue is kept short, so that turns end often enough for what the walk is about.
         if (snap().queue.size() < 5) ops.insert(ops.end(), {"send", "send", "send"});
         if (snap().queue.size() < 5 && (!snap().driver_down || !snap().queue.empty())) ops.push_back("peer");
         if (!snap().driver_down && below_rare()) ops.push_back("slate");
-        if (open) {
+        if (open && own_) {
+            if (below_rare()) ops.push_back("exit");
+        } else if (open) {
             ops.insert(ops.end(), {"done", "done"});
             // The mock protocol names an error; Claude's failures are tests/take_queue_test.cpp's.
             if (!claude_) ops.push_back(below_rare() ? "nologin" : "error");
@@ -206,6 +211,7 @@ private:
             return;
         }
         ok(mgr_->take_queue(kSid, kJoin, now_), "take");
+        taken_unsent_ = taken_unsent_ || (unsent_ && acts);
         joined_ = joined_ || (mgr_->joins_next_take(kSid) && queued > 1);
         kept_agents_ = kept_agents_ || (acts && worked && !agents_.empty() && !stop_line_);
         if (fault_ == "stop-agents" && acts && worked && !agents_.empty() && !stop_line_) {
@@ -238,6 +244,19 @@ private:
         } else if (op == "done") {
             end_turn();
             poll();
+        } else if (op == "own+") {
+            // The AI is stopped: what Claude begins by itself is dropped, and stopped too, but it runs until its result.
+            const std::string id = agents_.back();
+            agents_.pop_back();
+            say_agents(id, false);
+            host_.enqueue_stdout_all(R"({"type":"assistant","message":{"id":"own)" + std::to_string(++tasks_) +
+                                     R"(","content":[{"type":"text","text":"own"}]}})");
+            own_ = true;
+            poll();
+        } else if (op == "own-") {
+            host_.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"own"})");
+            own_ = false;
+            poll();
         } else if (op == "error" || op == "nologin") {
             proto::Error error;
             error.turn = snap().open_turn;
@@ -251,6 +270,7 @@ private:
         } else if (op == "exit") {
             ++exits_;
             agents_.clear();
+            own_ = false;
             host_.exit_all(1);
             poll();
         }
@@ -261,12 +281,17 @@ private:
                 into_uuids_.push_back(uuids_[i]);
                 into_turn_ = true;
             }
+        } else if (op == "own-" && unsent_ && turn == before) {
+            if (prompts_.size() != 1 || prompts_[0] != turn_) fail("the own turn ended and the open turn's prompt was not written once");
         } else if (turn != before) {
             into_.clear();
             into_uuids_.clear();
             stopping_ = false;
             turn_.clear();
-            if (turn != 0) {
+            if (turn != 0 && own_) {
+                if (op != "send" || !prompts_.empty()) fail(op + " wrote into Claude's own turn");
+                turn_ = {next_};
+            } else if (turn != 0) {
                 if (prompts_.size() != 1) fail(op + " opened a turn with " + std::to_string(prompts_.size()) + " lines");
                 turn_ = prompts_[0];
             }
@@ -274,6 +299,7 @@ private:
             fail(op + " wrote a prompt and opened no turn");
         }
         if (stop_line_ && turn != 0) stopping_ = true;
+        unsent_ = own_ && turn != 0 && !stopping_;
         record(op);
     }
 
@@ -295,7 +321,7 @@ private:
             if (t.kind != SessionSnapshot::TranscriptItem::Kind::UserPrompt) continue;
             for (const auto id : tokens(t.text)) shown.push_back(id);
         }
-        for (const auto& given : {seq_of(into_), turn_}) {
+        for (const auto& given : {seq_of(into_), turn_}) {  // the unwritten one too: its turn is open
             for (const auto id : given) {
                 if (std::count(shown.begin(), shown.end(), id) == 0) fail("prompt " + std::to_string(id) + " is not shown");
             }
@@ -312,7 +338,7 @@ private:
         for (std::size_t i = 0; i < into_.size(); ++i) into += (i ? ", " : "") + seq(into_[i]);
         trace_.push_back("[op |-> \"" + op + "\", phase |-> \"" + phase + "\", turn |-> " + seq(turn_) + ", q |-> " +
                          queue + ">>, join |-> " + tla(mgr_->joins_next_take(kSid)) + ", held |-> " +
-                         tla(s.stopped_by_person) + ", agents |-> " + std::to_string(s.child_count) + ", into |-> " +
+                         tla(s.stopped_by_person) + ", agents |-> " + std::to_string(s.child_count) + ", unsent |-> " + tla(unsent_) + ", into |-> " +
                          into + ">>]");
     }
 
@@ -339,6 +365,9 @@ private:
     bool kept_agents_ = false;
     bool into_turn_ = false;
     bool given_back_ = false;
+    bool own_ = false;              // Claude is in a turn it began itself
+    bool unsent_ = false;           // and the open turn's prompt waits for its end
+    bool taken_unsent_ = false;
     bool failed_joined_ = false;
     bool fault_fired_ = false;
     std::vector<std::string> trace_;

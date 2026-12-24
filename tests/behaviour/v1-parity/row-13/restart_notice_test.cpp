@@ -106,6 +106,9 @@ struct FakeVendor {
         } else if (method == "session/load") {
             opens.push_back(method);
             result("{}");
+        } else if (method == "account/read") {
+            // Codex reads its account before it opens a thread (v1 backends.py:1736-1745): a signed-in, paid one.
+            result(R"({"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"},"requiresOpenaiAuth":true})");
         } else if (method == "thread/start" || method == "thread/resume") {
             opens.push_back(method);
             result(R"({"thread":{"id":"thr-0001"}})");

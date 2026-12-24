@@ -1,0 +1,398 @@
+// The vendor homes and memory kinds, and the harness's own conversation in the sessions kind (kinds 5 and 6): v1's shared
+// account homes into one home for each AI, with v1 stopped.
+//
+//   carried      each AI's own conversation, under the vendor's own layout, in its own home, and its account's settings;
+//                another AI's on the same account, one no session names, caches and links are not; two imports agree
+//   sign_ins     no file that is a sign-in lands anywhere under --to, whatever setting's directory it was in
+//   resumed      each session's record has v1's vendor session id and the directory it was held in, and owes no summary;
+//                or, by v1's rules (supervisor.cpp:2183-2212), has none and owes one: another account, no account
+//                recorded, another directory, the files gone; a session with no turn owes nothing
+//   held         what a resume reads must be there itself: the rest of a conversation without it is left, and the session
+//                starts afresh; a file with a second name is left and counted, and stops nothing; one place gets one file
+//   login        an AI whose session is on the second of its accounts gets that account's login, not the first's
+//   renamed      a home reached through a link: Claude's and Grok's folder is named for the directory it is
+//   memory       the one in v1's directory comes with the mark the engine moves it by; one ais.json names stays
+//   running      with v1 running nothing of them is carried, each kind says so, and every session owes its summary
+//
+// Made-up data only (importer_homes_fixture.h), under the test's own working directory.
+#include "../importer.h"
+#include "importer_homes_fixture.h"
+
+#include "../../drivers/sessions.h"
+#include "../../store/fs.h"
+#include "../../store/store.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <fcntl.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <sys/file.h>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+using namespace nexus::app::migration;
+using namespace nexus::app::migration::testing;
+namespace drivers = nexus::app::drivers;
+namespace store = nexus::app::store;
+
+namespace {
+
+int failures = 0;
+
+void check(bool cond, const std::string& what) {
+    if (!cond) {
+        std::fprintf(stderr, "CHECK failed: %s\n", what.c_str());
+        ++failures;
+    }
+}
+
+struct TempDir {
+    std::string path;
+    TempDir() {
+        std::string tmpl = (fs::current_path() / "homes-XXXXXX").string();
+        if (char* made = ::mkdtemp(tmpl.data())) path = fs::canonical(made).string();
+    }
+    ~TempDir() {
+        std::error_code ec;
+        if (!path.empty()) fs::remove_all(path, ec);
+    }
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+};
+
+std::string slurp(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+
+std::string machine() {
+    char name[256] = {};
+    (void)::gethostname(name, sizeof name - 1);
+    const std::string host = name;
+    return host.substr(0, host.find('.'));
+}
+
+// Every plain file under `dir`, by its path there.
+std::set<std::string> files_under(const std::string& dir) {
+    std::set<std::string> out;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; ++it) {
+        if (!it->is_directory()) out.insert(it->path().string().substr(dir.size() + 1));
+    }
+    return out;
+}
+
+struct Rig {
+    TempDir t;
+    std::string v1 = t.path + "/v1", homes = t.path + "/homes", to = t.path + "/v2";
+    V1StoreState st = make_v1_with_homes(v1, homes, machine());
+    ImportReport rep;
+
+    bool run(bool with_roster = false) {
+        put_v1_store(v1, st);
+        // These kinds alone: the roster kind seeds one AI with each account's login (importer_roster.cpp), these never do.
+        std::vector<std::unique_ptr<ImportKind>> kinds;
+        if (with_roster) kinds.push_back(make_roster_kind());
+        kinds.push_back(make_sessions_kind());
+        kinds.push_back(make_vendor_homes_kind());
+        kinds.push_back(make_memory_kind());
+        ImportOptions o;
+        o.from = v1;
+        o.to = to;
+        o.kinds = &kinds;
+        rep = ImportReport{};
+        const Status s = run_import(o, rep);
+        check(s.ok(), "the import: " + s.message);
+        return s.ok();
+    }
+    std::string home_v1(const HomeSeat& s) const { return v1 + "/harness/" + s.provider + "/" + home_account(s) + "/"; }
+    std::string home_v2(const HomeSeat& s) const { return to + "/harness/" + s.provider + "/" + s.ai + "/"; }
+    static std::string prefix(const HomeSeat& s) { return std::string(s.provider) == "claude" ? ".claude/" : ""; }
+
+    const KindTally* tally(const std::string& kind) const {
+        for (const auto& [name, k] : rep.kinds) {
+            if (name == kind) return &k;
+        }
+        return nullptr;
+    }
+    std::string notices(const std::string& kind) const {
+        std::string out;
+        for (const auto& [name, line] : rep.notices) {
+            if (name == kind) out += line + "\n";
+        }
+        return out;
+    }
+    std::map<std::string, drivers::SessionSnapshot> sessions() const {
+        std::map<std::string, drivers::SessionSnapshot> out;
+        const auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> db;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        opts.read_only = true;
+        check(store::Store::open(*os, to + "/store", opts, db).is_ok(), "the v2 store opens");
+        if (!db) return out;
+        for (const auto& r : db->list(std::string(drivers::DriverSessionManager::kSessionKind))) {
+            check(drivers::decode_session_record(store::ByteSpan(r.value), out[r.key]).is_ok(), "session " + r.key);
+        }
+        return out;
+    }
+};
+
+void carried() {
+    Rig r;
+    const HomeSeat& ash = kHomeSeats[0];
+    const std::string claude = r.home_v1(ash), folder = claude_folder(home_of(r.homes, ash));
+    // More of ash's conversation, and what is nobody's or made again.
+    fixture_put(claude + "projects/" + folder + "/" + ash.id + "/subagents/agent-a1.jsonl", "a child\n");
+    fixture_put(claude + "file-history/" + ash.id + "/abc@v1", "an old file\n");
+    fixture_put(claude + "todos/" + ash.id + "-agent-" + ash.id + ".json", "[]");
+    fixture_put(claude + "projects/" + folder + "/77777777-7777-4777-8777-777777777777.jsonl", "nobody's\n");
+    fixture_put(claude + "projects/" + folder + "/" + ash.id + "0.jsonl", "a longer id is another's\n");
+    fixture_put(claude + "settings.json", "{\"theme\":\"dark\"}");
+    fixture_put(claude + "agents/helper.md", "a helper\n");
+    fixture_put(claude + "statsig/x", "made again");
+    fixture_put(claude + ".claude.json", "made again");
+    fs::create_symlink("settings.json", claude + "keybindings.json");
+    const HomeSeat& cedar = kHomeSeats[2];
+    fixture_put(r.home_v1(cedar) + ".codex/config.toml", "model = \"made-up\"\n");
+    fixture_put(r.home_v1(cedar) + ".codex/state_5.sqlite", "made again");
+    const HomeSeat& fir = kHomeSeats[4];
+    const std::string agy = ".gemini/antigravity-cli/";
+    fixture_put(r.home_v1(fir) + agy + "anywhere/" + fir.id + ".made-up", "by its name\n");
+    fixture_put(r.home_v1(fir) + agy + "log/" + fir.id + ".log", "made again");
+    fixture_put(r.home_v1(fir) + agy + "brain/0a55ffff-5555-4eee-8eee-000000000099/x", "nobody's\n");
+    // Claude's own, shorter, name for a long directory.
+    const HomeSeat& aspen = kHomeSeats[1];
+    fs::rename(claude + home_conversation(aspen, home_of(r.homes, aspen)).substr(0, 9 + claude_folder(home_of(r.homes, aspen)).size()),
+               claude + "projects/shortened-by-claude");
+    if (!r.run()) return;
+
+    std::map<std::string, std::string> want;
+    for (const HomeSeat& s : kHomeSeats) {
+        want[std::string(s.provider) + "/" + s.ai + "/" + Rig::prefix(s) + home_conversation(s, home_of(r.homes, s))] =
+            std::string(s.said) + "\n";
+    }
+    want.erase("claude/aspen/.claude/" + home_conversation(aspen, home_of(r.homes, aspen)));
+    want[std::string("claude/aspen/.claude/projects/shortened-by-claude/") + aspen.id + ".jsonl"] = std::string(aspen.said) + "\n";
+    want["antigravity/fir/" + agy + "anywhere/" + fir.id + ".made-up"] = "by its name\n";
+    const std::string ash_v2 = "claude/ash/.claude/";
+    want[ash_v2 + "projects/" + folder + "/" + ash.id + "/subagents/agent-a1.jsonl"] = "a child\n";
+    want[ash_v2 + "file-history/" + ash.id + "/abc@v1"] = "an old file\n";
+    want[ash_v2 + "todos/" + ash.id + "-agent-" + ash.id + ".json"] = "[]";
+    for (const char* ai : {"alder", "ash", "aspen"}) {
+        want[std::string("claude/") + ai + "/.claude/settings.json"] = "{\"theme\":\"dark\"}";
+        want[std::string("claude/") + ai + "/.claude/agents/helper.md"] = "a helper\n";
+    }
+    want["codex/cedar/.codex/config.toml"] = "model = \"made-up\"\n";
+    const std::set<std::string> got = files_under(r.to + "/harness");
+    for (const auto& [path, bytes] : want) {
+        check(got.count(path) == 1 && slurp(r.to + "/harness/" + path) == bytes, "carried: " + path);
+    }
+    for (const std::string& path : got) check(want.count(path) == 1, "not to be carried: " + path);
+    const KindTally* t = r.tally("vendor_homes");
+    check(t != nullptr && t->count == want.size() && t->sha256.size() == 64, "the count is the files'");
+    const std::string said = r.notices("vendor_homes");
+    check(said.find("2 files of conversations no session names") != std::string::npos, "what was left: " + said);
+    check(said.find("1 links") != std::string::npos, "the link is named: " + said);
+
+    const std::string first = t != nullptr ? t->sha256 : "";
+    fs::remove_all(r.to);
+    check(r.run() && r.tally("vendor_homes")->sha256 == first, "two imports agree");
+}
+
+void sign_ins() {
+    Rig r;
+    const auto plant = [&](const HomeSeat& s, const std::string& rel) {
+        fixture_put(r.home_v1(s) + rel, kSignInCanary);
+    };
+    for (const char* rel : {"skills/mail/credentials.json", "hooks/token.txt", "plugins/p/.oauth", "agents/key.pem",
+                            "commands/.nexus-enroll-1", "output-styles/id.key"}) {
+        plant(kHomeSeats[0], rel);
+    }
+    for (const char* rel : {".codex/skills/x/auth.json", ".codex/rules/secrets.json", ".codex/prompts/access_token"}) {
+        plant(kHomeSeats[2], rel);
+    }
+    for (const char* rel : {".grok/skills/auth.json.bak", ".grok/hooks/client_secret"}) plant(kHomeSeats[3], rel);
+    for (const char* rel : {".gemini/config/oauth_creds.json", ".gemini/antigravity-cli/skills/refresh-token"}) {
+        plant(kHomeSeats[4], rel);
+    }
+    for (const char* rel : {".config/muse/auth.json.old", ".config/muse/session.jwt", ".config/muse/cookies"}) {
+        plant(kHomeSeats[5], rel);
+    }
+    // A person's own words about tokens are not one.
+    fixture_put(r.home_v1(kHomeSeats[0]) + "skills/design-tokens.md", "colours\n");
+    if (!r.run()) return;
+    std::size_t read = 0;
+    for (const std::string& f : files_under(r.to)) {
+        ++read;
+        check(slurp(r.to + "/" + f).find(kSignInCanary) == std::string::npos, "a sign-in was carried: " + f);
+    }
+    check(read > kHomeSeats.size(), "what was imported was looked through");
+    check(fs::exists(r.to + "/harness/claude/ash/.claude/skills/design-tokens.md"), "a skill's text is carried");
+}
+
+void resumed() {
+    Rig r;
+    // Each of the first three in a way of its own; elm and maple as they were; fir begun, and nothing said yet.
+    r.st.sessions[1].driver.session_account = "acct-other";
+    r.st.sessions[2].driver.session_account.reset();
+    r.st.sessions[3].driver.session_dir = r.homes + "/elsewhere";
+    fs::remove_all(r.home_v1(kHomeSeats[4]) + ".gemini");
+    V1Session& early = r.st.sessions[7];
+    early = r.st.sessions[1];
+    early.id = 7;
+    early.transcript.clear();
+    early.driver.next_turn = 1;
+    V1Session& owed = r.st.sessions[8];
+    owed = r.st.sessions[4];
+    owed.id = 8;
+    owed.driver.summary = true;
+    r.st.next_session = 9;
+    if (!r.run()) return;
+    auto got = r.sessions();
+    for (const char* id : {"1", "2", "3", "5"}) {
+        check(got[id].vendor_session_id.empty() && got[id].summary_owed, std::string("afresh, with a summary: ") + id);
+    }
+    check(got["7"].vendor_session_id.empty() && !got["7"].summary_owed, "nothing said yet: no summary");
+    for (const HomeSeat& s : {kHomeSeats[3], kHomeSeats[5]}) {
+        const auto& g = got[std::to_string(s.session)];
+        check(g.vendor_session_id == s.id && g.vendor_session_dir == home_of(r.homes, s) && !g.summary_owed,
+              std::string("goes on: ") + s.ai);
+    }
+    check(got["8"].vendor_session_id == kHomeSeats[3].id && got["8"].summary_owed, "a summary v1 still owed is owed");
+    const std::string said = r.notices("sessions");
+    for (const char* why : {"another account", "did not record whose", "another directory", "not in its account's home"}) {
+        check(said.find(why) != std::string::npos, std::string("named: ") + why + " in " + said);
+    }
+    check(!fs::exists(r.to + "/harness/codex/cedar/.codex/sessions"), "a conversation that is not gone on in is left");
+}
+
+void held() {
+    Rig r;
+    std::error_code ec;
+    // ash: its transcript gone, its children's there. aspen: its transcript has a second name. cedar: whole, with a file of
+    // its memory linked twice. fir: a file of the settings named for the conversation too.
+    const std::string claude = r.home_v1(kHomeSeats[0]), projects = claude + "projects/";
+    const auto folder = [&](std::size_t i) { return claude_folder(home_of(r.homes, kHomeSeats[i])) + "/"; };
+    fs::remove(projects + folder(0) + kHomeSeats[0].id + ".jsonl", ec);
+    fixture_put(projects + folder(0) + kHomeSeats[0].id + "/subagents/agent-a1.jsonl", "a child\n");
+    fixture_put(claude + "file-history/" + kHomeSeats[0].id + "/abc@v1", "an old file\n");
+    fs::create_hard_link(projects + folder(1) + kHomeSeats[1].id + ".jsonl", r.t.path + "/second-name", ec);
+    fs::create_hard_link(r.v1 + "/ais/ash/memory/more/beans.md", r.v1 + "/ais/ash/memory/more/linked.md", ec);
+    check(!ec, "the links are made");
+    const std::string knowledge = ".gemini/antigravity-cli/knowledge/" + std::string(kHomeSeats[4].id);
+    fixture_put(r.home_v1(kHomeSeats[4]) + knowledge, "known\n");
+    // cedar's second tab, of an instance that is gone from ais.json, held where that was.
+    V1Session& tab = r.st.sessions[7] = r.st.sessions[3];
+    tab.id = 7;
+    tab.info.instance = "gone";
+    tab.driver.session_dir = r.homes + "/gone";
+    r.st.next_session = 8;
+    if (!r.run()) return;
+    auto got = r.sessions();
+    for (const char* id : {"1", "2", "7"}) {
+        check(got[id].vendor_session_id.empty() && got[id].summary_owed, std::string("afresh, with a summary: ") + id);
+    }
+    for (const char* id : {"3", "4", "5", "6"}) check(!got[id].vendor_session_id.empty(), std::string("goes on: ") + id);
+    check(files_under(r.to + "/harness/claude").empty(), "nothing of a conversation that does not go on");
+    check(slurp(r.home_v2(kHomeSeats[4]) + knowledge) == "known\n", "one file, wanted twice, is carried once");
+    check(r.notices("vendor_homes").find("1 links are not carried") != std::string::npos, "the second name is counted");
+    check(r.notices("sessions").find("not in its account's home") != std::string::npos, "and the sessions are named");
+    check(files_under(r.to + "/ais") == std::set<std::string>{"ash/memory/MEMORY.md", "ash/memory-from-v1"},
+          "a memory's linked files are left, and the memory comes");
+}
+
+void login() {
+    Rig r;
+    const auto change = [&](const char* file, const std::string& from, const std::string& with) {
+        std::string text = slurp(r.v1 + "/nexus-config/" + file);
+        const std::size_t at = text.find(from);
+        check(at != std::string::npos, "the fixture's " + from);
+        if (at != std::string::npos) fixture_put(r.v1 + "/nexus-config/" + file, text.replace(at, from.size(), with));
+    };
+    change("accounts.json", R"({"name":"acct-codex",)",
+           R"({"name":"acct-codex-first","provider":"codex","billing":"subscription"},{"name":"acct-codex",)");
+    change("ais.json", R"(["acct-codex"])", R"(["acct-codex-first","acct-codex"])");
+    fixture_put(r.v1 + "/harness/codex/acct-codex-first/.codex/auth.json", "the first account's");
+    if (!r.run(true)) return;
+    check(slurp(r.home_v2(kHomeSeats[2]) + ".codex/auth.json") == kSignInCanary, "the login of the session's own account");
+    const auto s = r.sessions()["3"];
+    check(s.config.account == "acct-codex" && s.vendor_session_id == kHomeSeats[2].id, "and the session is on it");
+}
+
+void renamed() {
+    Rig r;
+    for (const std::size_t i : {std::size_t{0}, std::size_t{3}}) {
+        const std::string dir = home_of(r.homes, kHomeSeats[i]);
+        fs::remove_all(dir);
+        fs::create_directories(dir + "-moved");
+        fs::create_directory_symlink(dir + "-moved", dir);
+    }
+    if (!r.run()) return;
+    auto got = r.sessions();
+    for (const std::size_t i : {std::size_t{0}, std::size_t{3}}) {
+        const HomeSeat& s = kHomeSeats[i];
+        const std::string now = home_of(r.homes, s) + "-moved";
+        const auto& g = got[std::to_string(s.session)];
+        check(g.vendor_session_id == s.id && g.vendor_session_dir == now, std::string("goes on where it is: ") + s.ai);
+        check(slurp(r.home_v2(s) + Rig::prefix(s) + home_conversation(s, now)) == std::string(s.said) + "\n",
+              std::string("filed under the directory's name: ") + s.ai);
+    }
+}
+
+void memory() {
+    Rig r;
+    fixture_put(r.v1 + "/ais/cedar/memory/MEMORY.md", "an old one, not used\n");
+    if (!r.run()) return;
+    const std::set<std::string> want = {"ash/memory/MEMORY.md", "ash/memory/more/beans.md", "ash/memory-from-v1"};
+    check(files_under(r.to + "/ais") == want, "ash's memory and its mark, and nothing else");
+    check(slurp(r.to + "/ais/ash/memory/more/beans.md") == "Runner beans.\n", "the memory's bytes");
+    check(slurp(r.to + "/ais/ash/memory-from-v1").empty(), "the mark names no place yet");
+    const KindTally* t = r.tally("memory");
+    check(t != nullptr && t->count == 1, "one memory");
+    const std::string said = r.notices("memory");
+    check(said.find("1 memory is used where v1 has it") != std::string::npos, "cedar's: " + said);
+    check(said.find("1 link inside a memory") != std::string::npos, "the link: " + said);
+    check(fs::exists(r.v1 + "/ais/ash/memory/MEMORY.md"), "v1's stays");
+}
+
+void running() {
+    Rig r;
+    put_v1_store(r.v1, r.st);
+    const int lock = ::open((r.v1 + "/store").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    check(lock >= 0 && ::flock(lock, LOCK_EX | LOCK_NB) == 0, "the stand-in for v1 runs");
+    if (r.run()) {
+        check(files_under(r.to + "/harness").empty() && files_under(r.to + "/ais").empty(), "nothing of either");
+        check(r.tally("vendor_homes")->count == 0 && r.tally("memory")->count == 0, "both count 0");
+        check(r.notices("vendor_homes").find("v1 is running") != std::string::npos, "the homes kind says so");
+        check(r.notices("memory").find("v1 is running") != std::string::npos, "the memory kind says so");
+        for (const auto& [id, s] : r.sessions()) check(s.vendor_session_id.empty() && s.summary_owed, "afresh: " + id);
+    }
+    if (lock >= 0) ::close(lock);
+}
+
+}  // namespace
+
+int main() {
+    carried();
+    sign_ins();
+    resumed();
+    held();
+    login();
+    renamed();
+    memory();
+    running();
+    if (failures == 0) std::printf("importer_homes_test: all passed\n");
+    return failures == 0 ? 0 : 1;
+}

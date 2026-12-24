@@ -110,7 +110,10 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
         if (sha_at == std::string::npos) return Status::Corrupt("release: " + path + " has a read line cut short");
         const std::string rel = line.substr(5, size_at - 5);
         const std::uint64_t size = std::strtoull(line.c_str() + size_at + 1, nullptr, 10);
-        if (rel.rfind("builds/", 0) == 0 || rel.rfind("notes/files/", 0) == 0) continue;
+        if (rel.rfind("builds/", 0) == 0 || rel.rfind("notes/files/", 0) == 0 || rel.rfind("client:", 0) == 0 ||
+            rel.rfind("home:", 0) == 0) {
+            continue;
+        }
         // A file read twice: its longest read is the whole of it (a house file is read again only as far as its last
         // whole line).
         auto& seen = read[rel];

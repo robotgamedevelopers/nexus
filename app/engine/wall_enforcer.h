@@ -52,6 +52,8 @@ public:
 
     using SiblingHomesProvider = std::function<std::vector<std::string>(std::string_view seat_name)>;
     void set_sibling_homes_provider(SiblingHomesProvider fn);
+    // Every directory the seat's own sessions write (DriverSessionManager::written_dirs).
+    void set_written_dirs_provider(SiblingHomesProvider fn);
 
     // `outer` is `inner` or holds it, links resolved only down to each path's parent (a link at the end is not
     // followed). The engine leaves another AI's work directory off a seat's sibling list when it holds the seat's own.
@@ -165,6 +167,7 @@ private:
                                                         std::vector<std::string>* out_env = nullptr,
                                                         const std::string& own_account = {},
                                                         const BrokerWallRequest* broker = nullptr) const;
+    [[nodiscard]] std::vector<std::string> written_dirs(std::string_view seat_name) const;
     void populate_sibling_homes(std::string_view seat_name, std::vector<std::string>& out) const;
     static void keep_out_listed_siblings(const std::vector<std::string>& raw_listed, std::vector<std::string>& out);
     [[nodiscard]] bool is_allowed_external_account_home(const std::string& c_raw,
@@ -186,6 +189,7 @@ private:
     PlanPostBuildHookForTest post_build_plan_hook_for_test_;
     mutable std::mutex config_mu_;
     SiblingHomesProvider sibling_homes_provider_;
+    SiblingHomesProvider written_dirs_provider_;
     LoginSeedPolicy login_seed_policy_;
     OnLoginSeedFailed on_login_seed_failed_;
     std::vector<std::string> allowed_external_account_roots_;

@@ -2,6 +2,7 @@
 # run on a copy of a real one.
 #   - the counts and checksums of the import are those of engine_import_accept.py, which reads v1's files itself
 #   - they are not once a note of v1 has changed: the comparison can fail
+#   - so are a second made-up v1's conversations, in the vendors' homes, and its memories (importer_homes_fixture.h)
 #   - released, a reply to an imported message reaches its sender and every wake is sent at its time
 # Run as `cmake -DENGINE=<nexus-engine> -DACCEPT=<app_engine_import_accept> -DCOUNT=<the .py> -DWORK=<a directory>
 #         -P engine_import_accept_test.cmake`.
@@ -28,7 +29,7 @@ if(NOT v1_counts STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: the counts differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
 endif()
 # The two agree on something: every kind the made-up v1 holds.
-foreach(line "sessions 3 next 4" "entries person 3 bus 3 ai 4 other 2" "messages 3 delivered 2 returned 0 held 1 "
+foreach(line "sessions 3 next 4" "tabs 1 1 main 1 2 names " "entries person 3 bus 3 ai 4 other 2" "messages 3 delivered 2 returned 0 held 1 "
              "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 1 waiting 4 queued 2 working 0")
     string(FIND "${v1_counts}" "${line}" at)
     if(at EQUAL -1)
@@ -50,5 +51,45 @@ run("v1's counts again" changed "${PYTHON3}" -I "${COUNT}" "${v1}")
 if(changed STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: a changed note is not seen")
 endif()
+
+# The vendors' homes and the memories: which conversations go on, their files and the memories agree, and a changed
+# transcript shows.
+run("the homes' fixture" ignored "${ACCEPT}" fixture-homes "${WORK}/h1")
+run("the homes' import" ignored "${ENGINE}" import --from "${WORK}/h1" --to "${WORK}/h2")
+run("v1's homes" v1_counts "${PYTHON3}" -I "${COUNT}" "${WORK}/h1")
+run("the import's homes" v2_counts "${ACCEPT}" counts "${WORK}/h2")
+if(NOT v1_counts STREQUAL v2_counts)
+    message(FATAL_ERROR "engine_import_accept_test: the homes differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
+endif()
+foreach(line "tabs 0 1 1 1 1 1 3 main 0 1 2 3 4 5 8 names " "strangers 0 sign-ins 0" "conversations 4 files 6 summaries 2 " "memories 1 files 2 bytes 34 ")
+    string(FIND "${v1_counts}" "${line}" at)
+    if(at EQUAL -1)
+        message(FATAL_ERROR "engine_import_accept_test: no line \"${line}\" in:\n${v1_counts}")
+    endif()
+endforeach()
+file(GLOB_RECURSE transcripts "${WORK}/h1/harness/muse/*.jsonl")
+foreach(t IN LISTS transcripts)
+    file(APPEND "${t}" "more\n")
+endforeach()
+run("v1's homes again" changed "${PYTHON3}" -I "${COUNT}" "${WORK}/h1")
+if(changed STREQUAL v2_counts)
+    message(FATAL_ERROR "engine_import_accept_test: a changed transcript is not seen")
+endif()
+
+# The shape of a server in daily use: every AI has instances, several accounts of each vendor (make_v1_live_shape).
+run("the live shape" ignored "${ACCEPT}" fixture-live "${WORK}/l1")
+run("its import" ignored "${ENGINE}" import --from "${WORK}/l1" --to "${WORK}/l2")
+run("v1's counts of it" v1_counts "${PYTHON3}" -I "${COUNT}" "${WORK}/l1")
+run("the import's of it" v2_counts "${ACCEPT}" counts "${WORK}/l2")
+if(NOT v1_counts STREQUAL v2_counts)
+    message(FATAL_ERROR "engine_import_accept_test: the live shape differs:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
+endif()
+foreach(line "tabs 3 2 3 2 2 main 1 7 3 4 5 names " "strangers 0 sign-ins 0" "conversations 7 files 7 summaries 0 "
+             "memories 1 files 2 ")
+    string(FIND "${v1_counts}" "${line}" at)
+    if(at EQUAL -1)
+        message(FATAL_ERROR "engine_import_accept_test: no line \"${line}\" in:\n${v1_counts}")
+    endif()
+endforeach()
 file(REMOVE_RECURSE "${WORK}")
 message("engine_import_accept_test: the counts agree, a change shows, the reply and the wakes resolve")

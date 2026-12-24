@@ -286,14 +286,18 @@ void reads_only_what_it_needs() {
     check(import(v1, to, rep).ok(), "import for the read list succeeds");
     std::vector<std::string> read;
     for (const auto& r : rep.v1_reads) read.push_back(r.rel_path);
-    // The build's formats (through `current`); the roster; the house; for the sessions kind (row 5.3) v1's session
+    // The build's formats (through `current`); the roster, and the store for the account each AI goes on
+    // on; the house; for the sessions kind (row 5.3) v1's session
     // store, the notes (for the epoch v1's server id is made from) and the roster again; the store and the notes for the
-    // bus messages kind; the notes for the board and timers kinds (this v1's board has no files); and the house file once
+    // bus messages kind; the notes for the board and timers kinds (this v1's board has no files); the store and the roster
+    // for the vendor homes kind, the roster for the memory kind; and the house file once
     // more, to carry it. Nothing else of v1: not any other build.
     check(read == std::vector<std::string>{"builds/" + kBuild + "/formats", "nexus-config/accounts.json",
-                                           "nexus-config/ais.json", "house/edges", "store/snapshot", "notes/notes",
+                                           "nexus-config/ais.json", "store/snapshot", "house/edges", "store/snapshot", "notes/notes",
                                            "nexus-config/accounts.json", "nexus-config/ais.json", "store/snapshot",
-                                           "notes/notes", "notes/notes", "notes/notes", "house/edges"},
+                                           "notes/notes", "notes/notes", "notes/notes", "store/snapshot",
+                                           "nexus-config/accounts.json", "nexus-config/ais.json",
+                                           "nexus-config/accounts.json", "nexus-config/ais.json", "house/edges"},
           "the importer read the files its kinds name and nothing else");
 }
 
@@ -740,8 +744,10 @@ void vendor_logins_seeded_per_ai() {
     struct stat fst{};
     check(::lstat(stella_cx.c_str(), &fst) == 0 && S_ISREG(fst.st_mode) && (fst.st_mode & 0777) == 0600,
           "stella codex auth.json is regular 0600");
-    check(!fs::exists(to + "/harness/codex/stella/.codex/config.toml"),
-          "stella did not receive non-login config.toml");
+    // The person's settings of the account go to each AI on it (importer_homes.cpp); a login to one.
+    check(fs::exists(to + "/harness/codex/stella/.codex/config.toml") &&
+              fs::exists(to + "/harness/codex/skye/.codex/config.toml"),
+          "both AIs on codex-main received its config.toml");
     check(!fs::exists(to + "/harness/codex/skye/.codex/auth.json"),
           "F2: second AI skye on shared codex-main starts with no copied codex login");
     check(!fs::exists(to + "/harness/codex/stella/.local"),

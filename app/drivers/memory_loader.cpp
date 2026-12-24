@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
+#include <system_error>
 
 #if !defined(_WIN32)
 #include <errno.h>
@@ -24,7 +26,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <filesystem>
 #include <fstream>
 #endif
 
@@ -57,35 +58,6 @@ bool is_valid_rel_file(std::string_view rel) {
         start = slash + 1;
     }
     return true;
-}
-
-// A string as Python's json.dumps(..., ensure_ascii=False) writes it: \" \\ \n \r \t \b \f, any other byte below
-// 0x20 as \u00XX, everything else (UTF-8 included) as it is.
-std::string python_json_string(std::string_view v) {
-    static const char* hex = "0123456789abcdef";
-    std::string out = "\"";
-    for (const char ch : v) {
-        const auto c = static_cast<unsigned char>(ch);
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            default:
-                if (c < 0x20) {
-                    out += "\\u00";
-                    out += hex[c >> 4];
-                    out += hex[c & 0xf];
-                } else {
-                    out += ch;
-                }
-        }
-    }
-    out += "\"";
-    return out;
 }
 
 std::string trim_right_ws(std::string s) {
@@ -165,6 +137,35 @@ std::wstring quote_win_arg(const std::wstring& arg) {
 #endif
 
 } // namespace
+
+// A string as Python's json.dumps(..., ensure_ascii=False) writes it: \" \\ \n \r \t \b \f, any other byte below
+// 0x20 as \u00XX, everything else (UTF-8 included) as it is.
+std::string python_json_string(std::string_view v) {
+    static const char* hex = "0123456789abcdef";
+    std::string out = "\"";
+    for (const char ch : v) {
+        const auto c = static_cast<unsigned char>(ch);
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    out += "\\u00";
+                    out += hex[c >> 4];
+                    out += hex[c & 0xf];
+                } else {
+                    out += ch;
+                }
+        }
+    }
+    out += "\"";
+    return out;
+}
 
 Status posix_realpath(const std::string& path, std::string& real_out) {
 #if !defined(_WIN32)
@@ -403,7 +404,7 @@ Status read_committed_instructions(const CommittedInstructionsRequest& req, Comm
     std::vector<std::string> pieces;
     pieces.push_back(req.prefix);
     pieces.push_back(home_line);
-    pieces.push_back("nova-config friend: " + def_json);
+    pieces.push_back("nova-config friend: " + (req.definition_json.empty() ? def_json : req.definition_json));
 
     for (const auto& file : req.files) {
         if (!is_valid_rel_file(file)) {
@@ -541,6 +542,81 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
     content_out = std::move(buf);
     return Status::ok();
 #endif
+}
+
+Status open_own_memory(const std::vector<std::string>& written, const std::string& memory_dir, OwnMemory& out) {
+    out = {};
+#if defined(_WIN32)
+    (void)written;
+    (void)memory_dir;
+#else
+    // A directory on the way is only passed through: it may be one this user cannot list.
+#if defined(O_PATH)
+    constexpr int kPass = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+#elif defined(O_SEARCH)
+    constexpr int kPass = O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+#else
+    constexpr int kPass = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+#endif
+    const auto refuse = [&](const std::string& why) {
+        return Status::refused("the AI's memory directory " + memory_dir + " cannot be opened: " + why);
+    };
+    if (memory_dir.empty() || memory_dir[0] != '/') return refuse("it is not an absolute path");
+    std::vector<struct stat> own;
+    for (const std::string& dir : written) {
+        struct stat st{};
+        if (!dir.empty() && dir[0] == '/' && ::stat(dir.c_str(), &st) == 0) own.push_back(st);
+    }
+    // The parts still to take, the next one last.
+    std::vector<std::string> parts;
+    const auto put = [&parts](const std::string& path) {
+        std::size_t end = path.size();
+        while (end > 0) {
+            const std::size_t slash = path.rfind('/', end - 1);
+            const std::size_t from = slash == std::string::npos ? 0 : slash + 1;
+            if (from < end && path.compare(from, end - from, ".") != 0) parts.push_back(path.substr(from, end - from));
+            end = slash == std::string::npos ? 0 : slash;
+        }
+    };
+    put(memory_dir);
+    int at = ::open("/", kPass);
+    for (int links = 0; at >= 0 && !parts.empty();) {
+        const std::string part = parts.back();
+        parts.pop_back();
+        const int next = ::openat(at, part.c_str(), parts.empty() ? O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC : kPass);
+        if (next < 0) {
+            const int error = errno;
+            char to[4096];
+            const ssize_t n = ::readlinkat(at, part.c_str(), to, sizeof(to));
+            if (n <= 0 || n == static_cast<ssize_t>(sizeof(to))) {
+                ::close(at);
+                return refuse(std::generic_category().message(error));
+            }
+            // Where the AI writes, a link is of its making; and one in the memory's own place may have been.
+            if (out.inside || parts.empty() || ++links > 40) {
+                ::close(at);
+                return refuse(part + " is a link, which is not followed there");
+            }
+            const std::string target(to, static_cast<std::size_t>(n));
+            put(target);
+            if (target[0] != '/') continue;
+        }
+        ::close(at);
+        at = next >= 0 ? next : ::open("/", kPass);
+        struct stat st{};
+        if (at < 0 || ::fstat(at, &st) != 0) break;
+        out.inside = out.inside || std::any_of(own.begin(), own.end(), [&st](const struct stat& d) {
+            return d.st_dev == st.st_dev && d.st_ino == st.st_ino;
+        });
+    }
+    if (at < 0 || !parts.empty()) {
+        const int error = errno;
+        if (at >= 0) ::close(at);
+        return refuse(std::generic_category().message(error));
+    }
+    out.fd = at;
+#endif
+    return Status::ok();
 }
 
 Status open_memory_dir(const std::string& memory_dir, const std::string& server_home,

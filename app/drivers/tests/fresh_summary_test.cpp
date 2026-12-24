@@ -1,0 +1,299 @@
+// v1's summary of a conversation begun afresh (fresh_summary.h; v1.0.80 src/server/drivers.cpp:275-347).
+//
+//   words        the whole text, byte for byte: who said each entry, further lines indented, the prompt itself left out
+//                when the transcript has it already, the bus's closing line for a bus prompt
+//   bound        the newest entries within 16 KiB, the oldest of them cut at its start, at a character
+//   carried      a session that owes one gives it with its next prompt, once
+//   lost         a harness that does not have the conversation (v1's session-not-found): Codex opens a new thread in the same
+//                start; the others' driver ends and the next one opens a new session. The prompt, the person's or another
+//                AI's, reaches the new conversation once, after the summary, with no other call
+//   record       the two fields are in the session's record only when set, and an older record reads as neither
+#include "fresh_summary.h"
+#include "json.h"
+#include "sessions.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+using Item = SessionSnapshot::TranscriptItem;
+
+#define CHECK(x)                                                              \
+    do {                                                                      \
+        if (!(x)) {                                                           \
+            std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #x); \
+            std::abort();                                                     \
+        }                                                                     \
+    } while (0)
+
+Item item(Item::Kind kind, std::string text, bool peer = false) {
+    Item i;
+    i.kind = kind;
+    i.turn = 1;
+    i.text = std::move(text);
+    i.peer = peer;
+    return i;
+}
+
+std::vector<Item> said() {
+    return {item(Item::Kind::UserPrompt, "Plan the garden.\nBeans first."), item(Item::Kind::AiText, "Beans by the wall."),
+            item(Item::Kind::Notice, "Switched accounts."), item(Item::Kind::Tool, "Read garden.txt"),
+            item(Item::Kind::UserPrompt, "Paint the fence?", true), item(Item::Kind::Bus, "nexus/birch\nThe gate"),
+            item(Item::Kind::AiText, "Tomorrow.\r\nIf dry.")};
+}
+
+constexpr const char* kSaid =
+    "[nexus: this conversation with ada continues in a fresh harness session. Its newest entries so far, oldest first:]\n"
+    "The person: Plan the garden.\n  Beans first.\n"
+    "You: Beans by the wall.\n"
+    "nexus: Switched accounts.\n"
+    "Tool activity: Read garden.txt\n"
+    "Message bus: Paint the fence?\n"
+    "Message bus: nexus/birch\n  The gate\n"
+    "You: Tomorrow.\n  If dry.\n";
+
+void words() {
+    auto t = said();
+    CHECK(fresh_session_summary("ada", t, "Water them.", false, false) ==
+          std::string(kSaid) + "[nexus: the person's prompt follows.]\n\n");
+    t.push_back(item(Item::Kind::UserPrompt, "Water them.", true));
+    CHECK(fresh_session_summary("ada", t, "Water them.", true, true) ==
+          std::string(kSaid) + "[nexus: the bus message follows.]\n\n");
+}
+
+void bound() {
+    std::vector<Item> t = {item(Item::Kind::AiText, "the oldest"), item(Item::Kind::AiText, std::string(20000, 'x')),
+                           item(Item::Kind::AiText, "the newest")};
+    const std::string s = fresh_session_summary("ada", t, "", false, false);
+    CHECK(s.find("the oldest") == std::string::npos && s.find("You: the newest\n") != std::string::npos);
+    CHECK(s.size() > kFreshSummaryBytes && s.size() < kFreshSummaryBytes + 1024);
+    std::string two;
+    for (int i = 0; i < 12000; ++i) two += "\xc3\xa9";
+    t = {item(Item::Kind::AiText, two)};
+    const std::string cut = fresh_session_summary("ada", t, "", false, false);
+    CHECK(cut.find("You: \xc3\xa9") != std::string::npos);
+}
+
+SessionSnapshot owing() {
+    SessionSnapshot s;
+    s.config.session_id = "7";
+    s.config.ai_name = "ada";
+    s.config.harness = Harness::Mock;
+    s.config.binary = "/bin/mock";
+    s.config.project_dir = "/srv/ada";
+    s.transcript = said();
+    s.next_turn = 3;
+    s.summary_owed = true;
+    return s;
+}
+
+void carried() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "summary", st::OpenOptions{}, store).is_ok());
+    CHECK(store->transact([](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(owing()),
+                      st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    std::vector<std::string> writes;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        writes.emplace_back(line);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-s", "/srv", mgr, {}, 1000).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+    CHECK(mgr->start_driver("7").is_ok());
+    const auto count = [&](const char* what) {
+        std::size_t n = 0;
+        for (const std::string& w : writes) n += w.find(what) != std::string::npos;
+        return n;
+    };
+    CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, 2000).is_ok());
+    CHECK(count("fresh harness session") == 1 && count("Beans by the wall.") == 1 && count("Water them.") == 1);
+    const SessionSnapshot* s = mgr->session("7");
+    CHECK(!s->summary_owed && s->transcript.back().text == "Water them.");  // shown as the person wrote it
+    proto::Done dn;
+    dn.turn = s->open_turn;
+    dn.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all(proto::encode_driver_message(dn));
+    CHECK(mgr->poll_session("7", 0, 3000).is_ok());
+    CHECK(mgr->submit_prompt("7", "And the peas.", nullptr, false, 4000).is_ok());
+    CHECK(count("fresh harness session") == 1 && count("And the peas.") == 1);
+    st::Record rec;
+    CHECK(store->get_into(std::string(DriverSessionManager::kSessionKind), "7", rec));
+    SessionSnapshot stored;
+    CHECK(decode_session_record(st::ByteSpan(rec.value), stored).is_ok() && !stored.summary_owed);
+}
+
+void lost(Harness harness, bool is_peer) {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "lost", st::OpenOptions{}, store).is_ok());
+    SessionSnapshot s = owing();
+    s.config.harness = harness;
+    s.config.binary = "/usr/bin/harness";
+    s.config.account_home = (std::filesystem::current_path() / "lost-home").string();
+    std::filesystem::create_directories(s.config.account_home);
+    s.summary_owed = false;
+    s.vendor_session_id = "019a53cc-3333-7ccc-8ccc-000000000003";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s),
+                      st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    std::vector<std::string> writes;
+    MockProcessHost host;
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        writes.emplace_back(line);
+        JsonValue doc;
+        CHECK(parse_json(line, doc).is_ok());
+        const std::string id = "{\"id\":" + std::to_string(doc.get_u64("id").value_or(0));
+        const std::string method = doc.get_str("method").value_or("");
+        if (method == "initialize") return {id + ",\"result\":{}}"};
+        if (method == "thread/resume" || method == "session/load" || method == "session/resume") {
+            return {id + ",\"error\":{\"code\":-32002,\"message\":\"Session not found: gone\"}}"};
+        }
+        if (method == "account/read") {
+            return {id + ",\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"made@up.test\",\"planType\":\"plus\"},"
+                    "\"state\":\"accountLogin\",\"credentialRequired\":true}}"};
+        }
+        if (method == "usage/refresh") return {id + ",\"result\":{\"subscriptionActive\":true,\"tierName\":\"Fixture\"}}"};
+        if (method == "_x.ai/billing") return {id + ",\"result\":{\"subscription_tier\":\"SuperGrok\"}}"};
+        if (method == "thread/start") return {id + ",\"result\":{\"thread\":{\"id\":\"new-one\"}}}"};
+        if (method == "session/new" || method == "session/start") {
+            return {id + ",\"result\":{\"sessionId\":\"new-one\",\"session\":{\"sessionId\":\"new-one\"}}}"};
+        }
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-l", "/srv", mgr, {}, 1000).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+    const auto count = [&](const char* what) {
+        std::size_t n = 0;
+        for (const std::string& w : writes) n += w.find(what) != std::string::npos;
+        return n;
+    };
+    std::uint64_t now = 2000;
+    const auto pump = [&]() {
+        for (int i = 0; i < 20; ++i) (void)mgr->poll_session("7", 0, now += 10);
+    };
+    // One prompt and one refusal, and no other call: it reaches the new conversation once, after the summary.
+    CHECK(mgr->submit_prompt("7", "Water them.", nullptr, is_peer, now).is_ok());
+    pump();
+    const SessionSnapshot* after = mgr->session("7");
+    if (after->vendor_session_id != "new-one" || after->summary_owed || after->driver_down) {
+        std::fprintf(stderr, "%s, %s: id %s owed %d down %d queue %zu: %s\n", std::string(harness_name(harness)).c_str(),
+                     is_peer ? "another AI's" : "the person's", after->vendor_session_id.c_str(), after->summary_owed,
+                     after->driver_down, after->queue.size(), after->last_error_message.c_str());
+        for (const std::string& w : writes) std::fprintf(stderr, "  wrote %s\n", w.substr(0, 200).c_str());
+    }
+    CHECK(after->vendor_session_id == "new-one" && !after->summary_owed && !after->driver_down);
+    CHECK(after->open_turn != 0 && after->open_turn_is_peer == is_peer && after->queue.empty() && after->return_owed == 0);
+    CHECK(count("session/new") + count("thread/start") + count("session/start") == 1);
+    CHECK(!writes.empty() && count("fresh harness session") == 1);
+    CHECK(std::any_of(writes.begin(), writes.end(), [](const std::string& w) {
+        const std::size_t summary = w.find("fresh harness session");
+        return summary != std::string::npos && w.find("Water them.") != std::string::npos && w.find("Water them.") > summary;
+    }));
+    CHECK(count("Water them.") == 1);
+    CHECK(std::count_if(after->transcript.begin(), after->transcript.end(),
+                        [](const Item& i) { return i.text == "Water them."; }) == 1);
+}
+
+// Claude says it only once it has been given the prompt, and here another AI's message steered in behind it: both go into the
+// new conversation, once each, the prompt first and after the summary.
+void lost_by_claude() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "lost-claude", st::OpenOptions{}, store).is_ok());
+    SessionSnapshot s = owing();
+    s.config.harness = Harness::Claude;
+    s.config.binary = "/usr/bin/claude";
+    s.config.account_home = (std::filesystem::current_path() / "lost-home").string();
+    std::filesystem::create_directories(s.config.account_home);
+    s.summary_owed = false;
+    s.vendor_session_id = "0a51aaaa-1111-4aaa-8aaa-000000000001";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s),
+                      st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    std::vector<std::string> writes;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        writes.emplace_back(line);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-c", "/srv", mgr, {}, 1000).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+    std::uint64_t now = 2000;
+    const auto pump = [&]() {
+        for (int i = 0; i < 20; ++i) (void)mgr->poll_session("7", 0, now += 10);
+    };
+    CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, now).is_ok());
+    CHECK(mgr->steer_open_turn("7", "And the kale.", false, nullptr, now).is_ok());
+    const std::size_t to_the_lost_one = writes.size();
+    host.enqueue_stderr_bytes_all("No conversation found with session ID: 0a51aaaa-1111-4aaa-8aaa-000000000001\n");
+    host.exit_all(1);
+    pump();
+    CHECK(host.spawned_specs().size() == 2 && !mgr->session("7")->driver_down);
+    for (int turn = 0; turn < 3; ++turn) {
+        host.enqueue_stdout_all(R"({"type":"system","subtype":"init","session_id":"new-one"})");
+        host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"new-one"})");
+        pump();
+    }
+    std::string after;
+    for (std::size_t i = to_the_lost_one; i < writes.size(); ++i) after += writes[i] + "\n";
+    const auto times = [&](const std::string& what) {
+        std::size_t n = 0;
+        for (std::size_t at = after.find(what); at != std::string::npos; at = after.find(what, at + 1)) ++n;
+        return n;
+    };
+    if (times("Water them.") != 1 || times("And the kale.") != 1) std::fprintf(stderr, "%s", after.c_str());
+    CHECK(times("Water them.") == 1 && times("And the kale.") == 1 && times("fresh harness session") == 1);
+    CHECK(after.find("fresh harness session") < after.find("Water them.") &&
+          after.find("Water them.") < after.find("And the kale."));
+    CHECK(mgr->session("7")->queue.empty() && mgr->session("7")->return_owed == 0);
+}
+
+void record() {
+    SessionSnapshot s = owing();
+    s.vendor_session_dir = "/srv/ada";
+    s.former_dirs = {"/srv/before"};
+    SessionSnapshot back;
+    CHECK(decode_session_record(st::ByteSpan(encode_session_record(s)), back).is_ok());
+    CHECK(back.summary_owed && back.vendor_session_dir == "/srv/ada" && back.former_dirs == s.former_dirs);
+    s.summary_owed = false;
+    s.vendor_session_dir.clear();
+    s.former_dirs.clear();
+    back = SessionSnapshot{};
+    const Bytes raw = encode_session_record(s);
+    const std::string text(raw.begin(), raw.end());
+    for (const char* key : {"summary_owed", "vendor_session_dir", "former_dirs"}) {
+        CHECK(text.find(key) == std::string::npos);
+    }
+    CHECK(decode_session_record(st::ByteSpan(raw), back).is_ok());
+    CHECK(!back.summary_owed && back.vendor_session_dir.empty() && back.former_dirs.empty());
+}
+
+}  // namespace
+
+int main() {
+    words();
+    bound();
+    carried();
+    for (const bool is_peer : {false, true}) {
+        for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) lost(h, is_peer);
+    }
+    lost_by_claude();
+    record();
+    std::printf("fresh_summary_test: all passed\n");
+    return 0;
+}

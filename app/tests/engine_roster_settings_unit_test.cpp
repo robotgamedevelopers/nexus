@@ -1,6 +1,7 @@
 // Unit test, row 1.16 part 1 (t-sp-instructions): the roster's per-AI settings as v1.0.80 reads them for a driver
 // (app/engine/roster_settings.h). No clock, no sockets, no processes; the files it reads and makes are under its own
 // working directory (ctest runs it in run/app_engine_roster_settings_unit_test).
+#include "app/engine/imported_memory.h"
 #include "app/engine/roster_settings.h"
 
 #include <cstdio>
@@ -8,6 +9,10 @@
 #include <fstream>
 #include <string>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 namespace engine = nexus::app::engine;
@@ -49,6 +54,22 @@ void limited_as_v1() {
     CHECK(engine::roster_ai_settings(reg, 0, "gone").limited);   // an account the files do not name: limited
     CHECK(!engine::roster_ai_settings(reg, 0, "").limited);      // no account: the AI's own "limit"
     CHECK(engine::roster_ai_settings(reg, 7, "sub").limited);    // an AI the registry does not hold: limited
+    // A session on another account than the AI's default is decided by its own.
+    const auto open = engine::roster_ai_settings(reg, 0, "sub");
+    CHECK(!engine::roster_limited(open, {"sub", "spare"}, "spare") && !engine::roster_limited(open, {"sub"}, ""));
+    CHECK(engine::roster_limited(open, {"sub", "spare"}, "api") && engine::roster_limited(open, {"sub"}, "gone"));
+    reg.ais[0].limit = true;
+    CHECK(engine::roster_limited(engine::roster_ai_settings(reg, 0, "sub"), {"sub"}, "sub"));
+}
+
+// v1's instanceOf (drivers.cpp:768-777; hub.cpp:3463-3495): the one named; the default when none is, or it is gone.
+void instances_as_v1() {
+    auto reg = registry();
+    CHECK(engine::instance_of(engine::roster_ai_settings(reg, 0, "sub"), "barn") == nullptr);
+    reg.ais[0].instances = {{"main", "studio", "/w/ivy"}, {"barn", "studio", "/w/barn"}};
+    const auto s = engine::roster_ai_settings(reg, 0, "sub");
+    CHECK(engine::instance_of(s, "barn")->dir == "/w/barn");
+    for (const char* name : {"", "main", "gone"}) CHECK(engine::instance_of(s, name)->dir == "/w/ivy");
 }
 
 // Registry::maxSubagents (registry.cpp:313-317): the AI's, else the file's, else 1024.
@@ -254,10 +275,162 @@ void apply_in_a_directory() {
     fs::remove_all(root, ec);
 }
 
+void imported_memory() {
+    const fs::path root = fs::canonical(fs::current_path()) / "imported";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const fs::path state = root / "state", home = root / "home", other = root / "other";
+    const fs::path brought = state / "ais/ivy/memory", place = home / "working-memory";
+    fs::create_directories(home, ec);
+    fs::create_directories(other, ec);
+    fs::create_directories(brought, ec);
+    const auto put = [](const fs::path& p, const char* t) { std::ofstream(p) << t; };
+    put(brought / "MEMORY.md", "one\n");
+    std::vector<std::string> notes, others;
+    const auto where = [&](const fs::path& h, bool may_move = true,
+                           engine::ImportedMemoryStop stop = engine::ImportedMemoryStop::None) {
+        notes.clear();
+        return engine::imported_memory_dir(state.string(), "ivy", h.string(), may_move, &notes, stop, others);
+    };
+    CHECK(where(home).empty() && fs::exists(brought));                      // no import left a mark: not ours to move
+    put(state / "ais/ivy" / engine::kImportedMemoryMark, "");
+    CHECK(where("") == brought.string() && notes.size() == 1);              // no home to itself
+    CHECK(where(home, false) == brought.string() && fs::exists(brought));   // a driver may be using it
+    fs::create_directories(place, ec);
+    put(place / "other.md", "theirs\n");
+    CHECK(where(home) == brought.string() && notes.size() == 1);            // never over what is there
+    CHECK(fs::exists(place / "other.md") && fs::exists(brought / "MEMORY.md"));
+    fs::remove_all(place, ec);
+    fs::create_directory_symlink(root / "state", place, ec);
+    CHECK(where(home) == brought.string());                                 // nor through a link
+    fs::remove(place, ec);
+    fs::create_directories(place, ec);
+    CHECK(where(home, true, engine::ImportedMemoryStop::Recorded).empty()); // the server ends between the two steps
+    CHECK(fs::exists(brought / "MEMORY.md"));
+    CHECK(where(home) == place.string() && notes.empty());                  // over an empty one
+    CHECK(fs::exists(place / "MEMORY.md") && !fs::exists(brought));
+    CHECK(where(home) == place.string() && where(home, false) == place.string());  // and stays there
+    fs::create_directories(brought, ec);                                    // made again, empty, by nobody's right
+    CHECK(where(home) == place.string());
+    CHECK(where(other) == place.string() && where("") == place.string());   // another home, or none: the same memory
+    fs::remove_all(place, ec);
+    CHECK(where(home) == place.string() && fs::is_directory(place) && notes.size() == 1);  // removed: made again
+    CHECK(fs::status(place).permissions() == fs::perms::owner_all);
+    CHECK(where(other) == place.string() && notes.empty());                 // nothing in either: where it was
+
+    // The person moves the home, and ais.json names the new place: before it does, and after.
+    put(place / "MEMORY.md", "two\n");
+    const fs::path moved = root / "moved", moved_to = moved / "working-memory";
+    fs::rename(home, moved, ec);
+    CHECK(where(home) == place.string() && notes.size() == 1 && !fs::exists(home));  // nowhere to make it
+    CHECK(where(moved) == moved_to.string() && notes.size() == 1);
+    CHECK(where(moved) == moved_to.string() && notes.empty());              // recorded
+    // Only what was in it moved, and an empty memory was made again in the old one meanwhile.
+    fs::create_directories(home, ec);
+    fs::rename(moved_to, place, ec);
+    CHECK(where(moved) == place.string() && notes.size() == 1 && !fs::exists(moved_to));  // back where it was before
+    CHECK(where(home) == place.string() && notes.empty() && fs::exists(place / "MEMORY.md"));
+    // On a disk that is away, the AI writes another meanwhile, and the disk comes back: nothing is put away, both are named.
+    const fs::path desk = root / "desk", off = root / "home.off";
+    fs::create_directories(desk, ec);
+    fs::rename(home, off, ec);
+    CHECK(where(desk) == (desk / "working-memory").string() && notes.size() == 1);
+    fs::rename(off, home, ec);
+    CHECK(where(desk) == place.string() && notes.size() == 1);              // nothing written: the old one again
+    fs::rename(home, off, ec);
+    CHECK(where(desk) == (desk / "working-memory").string());
+    put(desk / "working-memory/MEMORY.md", "three\n");
+    fs::rename(off, home, ec);
+    CHECK(where(home) == (desk / "working-memory").string() && notes.size() == 1 &&
+          notes[0].find(place.string()) != std::string::npos);
+    CHECK(fs::exists(place / "MEMORY.md"));
+    fs::remove_all(desk, ec);
+    CHECK(where(home) == place.string());
+    // Gone with its home, and not in the new one: an empty one there, and with no home the state's own.
+    fs::remove_all(home, ec);
+    CHECK(where(other) == (other / "working-memory").string() && notes.size() == 1);
+    CHECK(fs::is_directory(other / "working-memory"));
+    fs::remove_all(other, ec);
+    CHECK(where("") == brought.string() && fs::is_directory(brought) && notes.size() == 1);
+    // A link the AI left in its place is never taken for it.
+    fs::create_directories(other, ec);
+    fs::create_directory_symlink(moved, other / "working-memory", ec);
+    CHECK(where(moved) == (other / "working-memory").string());
+    // Nor is another AI's memory, or one that cannot be looked into; and with no mark to read there is none to use.
+    fs::remove(other / "working-memory", ec);
+    fs::create_directories(other / "working-memory", ec);
+    fs::create_directories(state / "ais/jan", ec);
+    fs::create_directories(moved_to, ec);
+    put(moved_to / "MEMORY.md", "jan's\n");
+    put(state / "ais/jan" / engine::kImportedMemoryMark, (moved_to.string() + "\n").c_str());
+    CHECK(where(moved) == (other / "working-memory").string());
+    // With her own home gone too, still not: jan's stays jan's, and this start is refused.
+    fs::rename(other, root / "other.off", ec);
+    CHECK(where(moved) == (other / "working-memory").string() && !fs::exists(other) && notes.size() == 1);
+    fs::rename(root / "other.off", other, ec);
+    // Where jan's was before is not jan's.
+    put(state / "ais/jan" / engine::kImportedMemoryMark, ((root / "jan").string() + "\n" + moved_to.string() + "\n").c_str());
+    // An earlier place of ivy's, in a home ais.json gives another AI now.
+    others = {moved.string()};
+    CHECK(where(other) == (other / "working-memory").string() && notes.empty());
+    others = {moved_to.string()};
+    CHECK(where(other) == (other / "working-memory").string() && notes.empty());
+    others = {(root / "move").string(), (moved_to / "deeper").string()};    // neither is that place, or holds it
+    fs::remove_all(state / "ais/jan", ec);
+#if !defined(_WIN32)
+    if (::geteuid() != 0) {
+        fs::permissions(moved_to, fs::perms::none, ec);
+        CHECK(where(moved) == (other / "working-memory").string());
+        fs::permissions(moved_to, fs::perms::owner_all, ec);
+        const fs::path mark = state / "ais/ivy" / engine::kImportedMemoryMark;
+        fs::permissions(mark, fs::perms::none, ec);
+        CHECK(where(moved) == mark.string() && notes.size() == 1);          // no directory: the start is refused
+        fs::permissions(mark, fs::perms::owner_read | fs::perms::owner_write, ec);
+    }
+#endif
+    CHECK(where(moved) == moved_to.string());
+    fs::remove_all(root, ec);
+}
+
+// A home reached through a link is the directory the link names.
+void linked_home() {
+    const fs::path root = fs::canonical(fs::current_path()) / "linked";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "real", ec);
+    fs::create_directory_symlink(root / "real", root / "link", ec);
+    auto reg = registry();
+    reg.ais[0].instances = {{"main", "bench", (root / "link").string()}};
+    engine::RosterContext ctx;
+    ctx.machine = "bench";
+    drv::SessionConfig cfg;
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
+    CHECK(cfg.project_dir == (root / "real").string());
+    // The memory named through that link is named by the home's real path; one beside it is as given.
+    reg.ais[0].memory_dir = (root / "link/working-memory").string();
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
+    CHECK(cfg.memory_dir == (root / "real/working-memory").string());
+    reg.ais[0].memory_dir = (root / "linked-notes").string();
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
+    CHECK(cfg.memory_dir == (root / "linked-notes").string());
+    // Spelled by another way in, the home and the memory in it are the same directories.
+    fs::create_directory_symlink(root, root / "way", ec);
+    reg.ais[0].instances = {{"main", "bench", (root / "way/real").string()}};
+    reg.ais[0].memory_dir = (root / "real/working-memory").string();
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
+    CHECK(cfg.project_dir == (root / "real").string() && cfg.memory_dir == (root / "real/working-memory").string());
+    reg.ais[0].instances = {{"main", "bench", (root / "real").string()}};
+    reg.ais[0].memory_dir = (root / "way/real/working-memory").string();
+    engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", ctx, cfg, nullptr);
+    CHECK(cfg.memory_dir == (root / "real/working-memory").string());
+    fs::remove_all(root, ec);
+}
+
 }  // namespace
 
 int main() {
     limited_as_v1();
+    instances_as_v1();
     max_subagents_as_v1();
     memory_as_v1();
     old_homes_granted_as_v1();
@@ -265,6 +438,8 @@ int main() {
     firmlink_spelling_folded();
     memory_dir_of_roster();
     apply_in_a_directory();
+    imported_memory();
+    linked_home();
     std::printf("app_engine_roster_settings_unit_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }
