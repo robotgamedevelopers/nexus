@@ -23,11 +23,68 @@ class HomeUnreadable(ValueError):
         self.errno = error.errno
 
 
+# What a command's own words may hold that a refusal never repeats: a URL's user and password, the value given to a
+# password, secret, token or key, an address, and any run long enough to be a token or key (as
+# drivers/rpc/nexus_rpc/driver.py redacted). A path keeps its words: '/' does not join a run here.
+_CREDENTIALS = (
+    (re.compile(r"(\b[a-z][a-z0-9+.-]*://)\S*@", re.I), r"\1[redacted]@"),
+    (re.compile(r"(\b\w*(?:password|passwd|pwd|secret|token|api_?key)\w*\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s;,&]+)", re.I),
+     r"\1[redacted]"),
+    (re.compile(r"[^\s\"'<>(),;:/\[\]]+@[^\s\"'<>(),;:/]+"), "[email]"),
+    (re.compile(r"[A-Za-z0-9_\-+=.~]{24,}"), "[redacted]"),
+)
+
+
+def redacted(text):
+    """A command's own words for a refusal: one line of at most 200 characters, every credential replaced."""
+    line = " ".join(str(text or "").split())
+    for pattern, instead in _CREDENTIALS:
+        line = pattern.sub(instead, line)
+    return line[:200]
+
+
+def first_line(stderr):
+    return next((line.strip() for line in stderr.decode("utf-8", "replace").splitlines() if line.strip()), "")
+
+
+def run_command(argv):
+    """The finished command. One that does not answer is said without its arguments, which can name a store."""
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"{Path(argv[0]).name} did not answer within 10 s") from None
+
+
 def output(argv):
-    run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    run = run_command(argv)
     if run.returncode:
-        raise ValueError(f"{Path(argv[0]).name} could not read the configured AI definition or home revision")
+        why = redacted(first_line(run.stderr))
+        raise ValueError(f"{Path(argv[0]).name} could not read the configured AI definition or home revision"
+                         + (f": {why}" if why else ""))
     return run.stdout
+
+
+# nova-config's refusals when its registry's database does not answer (its cmd/nova-config store errors):
+# "cannot reach postgres at HOST:PORT (SOURCE): REASON; ..." and "postgres refused the login for ROLE: ...".
+_REGISTRY_UNREACHED = re.compile(r"cannot reach postgres at ([A-Za-z0-9._:\[\]-]{1,200}) \([^)]*\): ([^;]{1,200})")
+_REGISTRY_LOGIN = re.compile(r"postgres refused the login for ([A-Za-z0-9._-]{1,63})\b")
+
+
+def registry_refusal(program, stderr):
+    """Why nova-config could not read the registry, and what mends it, from its stderr."""
+    line = first_line(stderr)
+    unreached = _REGISTRY_UNREACHED.search(line)
+    if unreached:
+        where, reason = unreached[1], unreached[2].strip()
+        if reason == "connection refused":
+            return f"the nova-config registry at {where} refused the connection: start PostgreSQL"
+        return (f"the nova-config registry at {where} cannot be reached ({redacted(reason)}): check that its machine "
+                "is up and PostgreSQL runs there")
+    login = _REGISTRY_LOGIN.search(line)
+    if login:
+        return f"the nova-config registry refused the login of {login[1]}: check the password nova-config is given"
+    why = redacted(line)
+    return f"{program} could not read the AI registry" + (f": {why}" if why else "")
 
 
 def readable_home(name, home):
@@ -69,7 +126,10 @@ def registry_items(config, *arguments):
     if not isinstance(command, list) or not command or not all(isinstance(v, str) and v for v in command):
         raise ValueError("nova_config must be a program and its arguments")
     # nova-config names its registry rows "friend"; the word stays only at this boundary.
-    response = json.loads(output([command[0], "friend", *arguments, "--json", *command[1:]]))
+    run = run_command([command[0], "friend", *arguments, "--json", *command[1:]])
+    if run.returncode:
+        raise ValueError(registry_refusal(Path(command[0]).name, run.stderr))
+    response = json.loads(run.stdout)
     if (not isinstance(response, dict) or not isinstance(response.get("result"), dict)
             or response["result"].get("status") != "ok" or not isinstance(response.get("items"), list)):
         raise ValueError("nova-config could not read the AI registry")

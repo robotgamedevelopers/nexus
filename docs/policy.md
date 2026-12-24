@@ -1202,6 +1202,12 @@ including local edits. It records the base commit and a digest of the exact star
 read-only registry connection. The optional arguments following the `nova_config` program can select
 its store. Keep credentials out of the profile.
 
+A start the registry refuses says why, in the server log and to the health check: `the nova-config registry at
+127.0.0.1:5432 refused the connection: start PostgreSQL` when nothing listens there, the same with the reason when its
+machine cannot be reached, and the role when the login is refused. Any other failure of `nova-config` or `git` ends
+with the first line it printed, at most 200 characters, with every password, URL login, address and token-like run
+redacted (`registry_refusal`, `redacted` in `policy/ai_identity.py`; `policy/test_ai_registry_refusal.py`).
+
 The server substitutes `{ai}` and `{harness}` when either occupies an entire driver argument.
 For example, one command can serve all AIs using an installed Claude adapter:
 
