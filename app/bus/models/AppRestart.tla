@@ -57,6 +57,10 @@
 (*   "SiblingKeepsHold" engine.cpp dispatch_window_prompts (:2916-2936): after  *)
 (*                    the person's prompt was accepted, a failure to write what *)
 (*                    another tab of the AI held leaves the bus stopped.         *)
+(*   "EnterKeepsRestart" sessions.cpp end_stop_by_person, as it first met a     *)
+(*                    pending restart: the person's empty Enter ended the stop  *)
+(*                    and not the restart, whose fresh driver, once seen, put    *)
+(*                    the AI back to waiting for the person.                     *)
 (*   "KillWithheld"   engine.cpp apply_slash_command (:2472-2478), sessions.cpp *)
 (*                    blank_slate: a /stop whose stop line cannot be written    *)
 (*                    leaves the turn running on its driver. (With NoSeenGate a *)
@@ -418,6 +422,14 @@ DoPrompt(C, t) ==
                     \* bus stopped when what the other tab held could not be written to its driver).
                     IN IF E.ok \/ ~Is("SiblingKeepsHold") THEN BusPrompted(E.c, a) ELSE E.c
 
+\* The person's empty Enter in a tab they stopped or restarted, with nothing of theirs queued (engine
+\* session_actions.cpp): it sends nothing, and ends the stop, and a restart still starting, as a prompt does.
+DoEnter(C, t) ==
+    LET a == AiOf[t]
+        C1 == IF Is("EnterKeepsRestart") THEN C ELSE ClearPending(C, a)
+        C2 == EndStopC([C1 EXCEPT !.o.took = TRUE], t)
+    IN BusPrompted(IF a = "a" THEN EndStopC(C2, Other(t)) ELSE C2, a)
+
 \* /stop in the tab: the blank slate of its AI. By the rule an open turn whose stop line cannot be written is ended
 \* with its driver (KillWithheld: the code leaves it running), and a restart still starting is taken back.
 DoStop(C, t) ==
@@ -526,7 +538,7 @@ DoWr(C, t, w) == [C EXCEPT !.s[t].wr = w]
 -----------------------------------------------------------------------------
 (* One step: the operation, then the engine's ticks.                          *)
 
-Ops == {"prompt", "stop", "restart", "mail", "out", "done", "exit", "bootok", "booterr", "timeout",
+Ops == {"prompt", "enter", "stop", "restart", "mail", "out", "done", "exit", "bootok", "booterr", "timeout",
         "stdinclose", "queuefull", "queuedrain"}
 
 \* What the outside world can do in a state. The walk offers an operation only when this holds.
@@ -534,6 +546,7 @@ Can(C, op, t) ==
     LET x == C.s[t]
         up == x.proc = "live"
     IN CASE op = "prompt"     -> Len(x.q) < QMax
+         [] op = "enter"      -> (x.stopped \/ x.awaitP) /\ PersonsIn(x.q) = 0
          [] op = "stop"       -> TRUE
          [] op = "restart"    -> TRUE
          [] op = "mail"       -> Len(x.q) < QMax /\ Cardinality(Live(x)) < MailMax
@@ -550,6 +563,7 @@ Can(C, op, t) ==
 
 Do(C, op, t) ==
     CASE op = "prompt"     -> DoPrompt(C, t)
+      [] op = "enter"      -> DoEnter(C, t)
       [] op = "stop"       -> DoStop(C, t)
       [] op = "restart"    -> DoRestart(C, t)
       [] op = "mail"       -> DoMail(C, t)
@@ -607,7 +621,7 @@ AnyWait(N, a) == \E u \in TabsOf(a) : N.s[u].wait
 \* g after the step (op, t) that took the state C to N.
 GhostNext(g, op, t, C, N) ==
     LET me == AiOf[t]
-        person == op \in {"prompt", "stop", "restart"}
+        person == op \in {"prompt", "enter", "stop", "restart"}
         Rs(a) ==
             IF person /\ a = me THEN
                 IF op = "restart" THEN N.o.answer
@@ -618,7 +632,7 @@ GhostNext(g, op, t, C, N) ==
             ELSE IF g.rs[a] = "waiting" /\ ~AnyWait(N, a) THEN "started"
             ELSE g.rs[a]
         Owed(a) ==
-            IF person /\ a = me THEN (IF op = "prompt" THEN g.owed[a] /\ ~N.o.took ELSE TRUE)
+            IF person /\ a = me THEN (IF op \in {"prompt", "enter"} THEN g.owed[a] /\ ~N.o.took ELSE TRUE)
             ELSE g.owed[a]
         StopOwed(a) ==
             IF person /\ a = me THEN
@@ -629,6 +643,7 @@ GhostNext(g, op, t, C, N) ==
         Early(a) ==
             /\ g.owed[a]
             /\ IF op = "prompt" /\ a = me THEN N.o.pre > 0 \/ (~N.o.took /\ GaveAi(N, a) > 0)
+               ELSE IF op = "enter" /\ a = me THEN ~N.o.took /\ GaveAi(N, a) > 0
                ELSE GaveAi(N, a) > 0
         Lost(a) ==
             OutstandingAi(C, a) + (IF op = "mail" /\ a = me THEN 1 ELSE 0) # OutstandingAi(N, a) + GaveAi(N, a)

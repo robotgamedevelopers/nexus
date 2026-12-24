@@ -2803,6 +2803,8 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
         rt.snap.await_person = was_await;
         return ps;
     }
+    // It is the end of a restart that was still starting, as the person's prompt is (AppRestart.tla DoEnter).
+    clear_pending_restart(rt.snap.config.ai_name);
     // What was held goes now, in order: the queue, then a held wake.
     Status ds = drain_queue_internal(rt, now_ms);
     if (!ds.is_ok()) return ds;
@@ -3061,9 +3063,10 @@ void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
         return;
     }
     if (!rt.snap.growing_text.empty()) {
-        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-            SessionSnapshot::TranscriptItem::Kind::AiText, rt.snap.open_turn, std::move(rt.snap.growing_text),
-            rt.snap.open_turn_is_peer, rt.snap.growing_continuing});
+        SessionSnapshot::TranscriptItem sealed{SessionSnapshot::TranscriptItem::Kind::AiText, rt.snap.open_turn,
+                                               std::move(rt.snap.growing_text), rt.snap.open_turn_is_peer};
+        sealed.continues = rt.snap.growing_continuing;
+        rt.snap.transcript.push_back(std::move(sealed));
         rt.snap.growing_text.clear();
         rt.snap.growing_continuing = cut;
     } else if (!cut) {
@@ -3246,6 +3249,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // failed commit leaves the turn open in memory, as the store has it, and the poll reports the failure.
         flush_turn_redactor(rt);
         TurnEndUndo undo(rt.snap, *rt.adapter);
+        const auto take = rt.take;
         std::optional<std::uint64_t> book_out;  // the account's book entry, committed with the session (as v1's batch)
         const auto failed_turn = rt.snap.open_turn;
         give_back_failed_turn(rt);
@@ -3328,6 +3332,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         });
         if (!ps.is_ok()) {
             undo.restore(rt.snap, *rt.adapter);
+            rt.take = take;
             return ps;
         }
         if (er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::RateLimit) {
@@ -3367,6 +3372,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // the store has it, and the poll reports the failure. The account's siblings are released after the commit.
         flush_turn_redactor(rt);
         TurnEndUndo undo(rt.snap, *rt.adapter);
+        const auto take = rt.take;
         bool answered = false;
         if (dn->outcome == proto::Outcome::Error) {
             rt.snap.last_turn_errored = true;
@@ -3421,6 +3427,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) {
             undo.restore(rt.snap, *rt.adapter);
+            rt.take = take;
             return ps;
         }
         // Stored: only now are the account's siblings released and woken (DRV-3).

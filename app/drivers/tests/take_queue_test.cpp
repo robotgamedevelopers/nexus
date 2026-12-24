@@ -50,13 +50,7 @@ struct Rig {
             return std::vector<std::string>{};
         });
         CHECK(st::Store::open(mem, "take", st::OpenOptions{}, store).is_ok());
-        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
-        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
-                                 std::vector<int>&) {
-            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
-            return Status::ok();
-        });
-        mgr->set_admin_authority([](const std::string&) { return true; });
+        reopen();
         SessionConfig cfg;
         cfg.session_id = "1";
         cfg.ai_name = "ada";
@@ -64,6 +58,15 @@ struct Rig {
         cfg.binary = "/bin/driver";
         cfg.account_home = "/srv/homes/ada";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    void reopen() {
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                 std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        mgr->set_admin_authority([](const std::string&) { return true; });
     }
 
     const SessionSnapshot& snap() const { return *mgr->session("1"); }
@@ -245,6 +248,55 @@ void test_no_write_lacks_them() {
     CHECK(r.shown().find("P:two|") != std::string::npos);
 }
 
+// A prompt whose entry is there already (the importer's) is given with the rest, and is not shown again: neither written
+// into a running turn, nor opening one, where it goes alone and the others joined after it.
+void test_one_shown_already_is_not_shown_again() {
+    for (const bool into_turn : {true, false}) {
+        Rig r;
+        SessionSnapshot imported = r.snap();
+        if (!into_turn) imported.queue.push_back({"peer", true, false});
+        imported.queue.push_back({"old", false, false, true});
+        imported.queue.push_back({"new", false, false});
+        imported.queue.push_back({"last", false, false});
+        CHECK(r.store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), "1", encode_session_record(imported),
+                          st::SchemaVersion{1, 1, 1});
+        }).is_ok());
+        r.mgr.reset();
+        r.reopen();
+        CHECK(r.snap().queue.size() == imported.queue.size());
+        if (into_turn) {
+            // A wake's turn runs before them.
+            auto queue = r.snap().queue.size();
+            CHECK(r.mgr->submit_prompt("1", "now", nullptr, false, ++r.now).is_ok());
+            CHECK(r.snap().open_turn == 1 && r.snap().queue.size() == queue);
+            CHECK(r.shown().empty());               // "old" opened it, shown before
+            CHECK(r.mgr->take_queue("1", "+", ++r.now).is_ok());
+            CHECK(r.shown() == "P:new+last+now|");
+        } else {
+            CHECK(r.mgr->start_driver("1").is_ok());
+            CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            CHECK(r.snap().open_turn == 1 && r.snap().open_turn_is_peer);
+            CHECK(r.mgr->take_queue("1", "+", ++r.now).is_ok());
+            CHECK(r.shown() == "P:peer|P:new+last|");
+            CHECK(r.count("old+new+last") == 1);
+        }
+    }
+}
+
+// The store fails as the queue is to be written in: nothing goes to the driver, no stop either, and the failure is said.
+void test_a_failed_commit_stops_nothing() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    const auto lines = r.lines.size();
+    r.mem.fail_next_write(4);
+    CHECK(!r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    CHECK(r.store->failed());
+    CHECK(r.lines.size() == lines);
+    CHECK(r.snap().queue.size() == 1);
+}
+
 // What one line cannot hold goes joined after it: nothing is lost, nothing refused.
 void test_a_join_past_the_line_limit() {
     Rig r;
@@ -370,6 +422,8 @@ int main() {
     test_given_back_is_shown_once();
     test_joined_next_turn();
     test_a_join_past_the_line_limit();
+    test_one_shown_already_is_not_shown_again();
+    test_a_failed_commit_stops_nothing();
     test_settings_say_nothing();
     std::printf("app_drivers_take_queue: %d checks passed\n", g_checks);
     return 0;

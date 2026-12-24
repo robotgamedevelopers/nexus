@@ -644,7 +644,10 @@ private:
     bool settings_answered(Runtime& rt, std::string_view line);
     // take_queue.cpp
     bool turn_stopping(const Runtime& rt) const;
-    std::size_t join_persons_prompts(const Runtime& rt, std::string_view join, std::string& out) const;
+    // `entry`: what the transcript has yet to show of them (QueuedPrompt::shown). Null: the joining stops before one that
+    // is shown already, which opens a turn of its own.
+    std::size_t join_persons_prompts(const Runtime& rt, std::string_view join, std::string& out,
+                                     std::string* entry = nullptr) const;
     Status queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join, std::uint64_t now_ms,
                            bool& written);
     // What the open turn was given by an empty Enter and the harness did not say it took in; forgotten here.
