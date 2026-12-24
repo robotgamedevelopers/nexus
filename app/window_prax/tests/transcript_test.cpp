@@ -368,6 +368,9 @@ void hide_mode_keeps_the_place() {
     check(!before.text.empty() && before.text != "answer 39", "scrolled up: " + before.text);
     r.set_hide(true);
     check(!shows("note "), "the notes hide");
+    const float hidden = need(before.text).at.top;
+    check(near(hidden, before.at.top, 1.5f), "the reply stands where it was with them hidden: " +
+                                                  std::to_string(before.at.top) + " then " + std::to_string(hidden));
     r.set_hide(false);
     check(near(need(before.text).at.top, before.at.top, 1.5f),
           "there and back, the reply stands where it was: " + std::to_string(before.at.top) + " then " +

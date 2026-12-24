@@ -827,8 +827,10 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
 
     const float viewport = std::max(f.height, 1.0f);
     const TranscriptPlace place = motion_->place(f, *this, scroller, viewport);
-    if (place.at_end) {
-        // It follows its end, and the items slide as entries arrive: anchoring would hold the view on what showed.
+    const bool stood_again = std::exchange(held_->stood_again, false);
+    if (place.at_end || stood_again) {
+        // It follows its end, and the items slide as entries arrive: anchoring would hold the view on what showed. And
+        // where the view was just stood on an entry, anchoring would move it by the same change a second time.
         f.restyle_box(scroller, [](PrLayoutBoxStyle& box) { box.overflowAnchor = PrLayoutOverflowAnchor_None; });
     }
     // Growing text that goes on the AI's block before it, with nothing shown between, draws in that block's item, as one
@@ -847,7 +849,6 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
         }
         return spans;
     };
-    const bool stood_again = std::exchange(held_->stood_again, false);
     const auto sight = items.in_sight(source(), place.at_end, place.offset, viewport, inset_, f.serial, cut,
                                       stood_again && !place.at_end);
     const auto spacer = [&](std::string_view name, float height) {
