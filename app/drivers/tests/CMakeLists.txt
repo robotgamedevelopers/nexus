@@ -17,6 +17,11 @@ add_executable(app_drivers_muse_approvals_walk muse_approvals_walk.cpp)
 target_link_libraries(app_drivers_muse_approvals_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_muse_approvals_walk PRIVATE ${app_drivers_test_warnings})
 
+# The sign-in walk (models/AppDriversSignInTrace.tla; row 2.5).
+add_executable(app_drivers_sign_in_walk sign_in_walk.cpp)
+target_link_libraries(app_drivers_sign_in_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_sign_in_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
@@ -185,8 +190,11 @@ if(APP_DRIVERS_TESTS)
         waiting_prompt_settles_the_go_on
         output_never_lifts_the_account_hold
         restart_forgets_the_hold
+        sign_in_while_out_of_credits_is_not_down
         admin_start_never_passes_a_sign_in_hold
         signin_command_does_not_lift_the_hold
+        sign_in_opens_its_turn_on_a_fresh_driver
+        a_fresh_drivers_answered_turn_signs_the_account_in
         unreachable_is_not_a_hold
         claude_authentication_failed
         claude_account_refusals
@@ -206,40 +214,16 @@ if(APP_DRIVERS_TESTS)
         antigravity_free_tier
         paid_tiers_are_signed_in
         antigravity_verification_is_not_sign_in)
-    # What v2 does not do yet, each case with why (audit 2026-12-22 02-drivers F-H7, fable M17 / drivers L10).
+    # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
-        # The held driver is left running; v1 ends it at the turn's done, or at once with no turn open.
+        # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
+        # running); ended now, other AIs' mail would be refused for good after the sign-in.
         held_driver_is_ended
-        # A person's prompt is refused while held: v1's hub branch, which v2 matches (person_prompt_on_the_held_primary_
-        # is_refused). v1's supervisor branch, for a non-primary session not on a Claude account with an email, starts
-        # a driver again; the driver layer has no input saying which branch applies (row 2.5 part 4, the engine).
-        person_prompt_after_hold_starts_again
-        # A wake refused for the hold clears driver_down first (send_automated_wake), so the held session is saved as
-        # not down.
-        wake_while_held_waits
-        # The hold is per session; v1's is the account's.
-        hold_covers_every_session_on_the_account
-        sign_in_releases_every_session_on_the_account
-        output_never_lifts_the_account_hold
-        # Nothing is owed for a turn the missing login cut.
-        cut_turn_gets_one_go_on_after_sign_in
-        # The hold is stored and outlives a server restart; v1 keeps it for the run only.
-        restart_forgets_the_hold
-        # v2's own /signin command lifts the hold with no login; v1 has no such command ("/signin" is a prompt).
-        signin_command_does_not_lift_the_hold
-        # No adapter makes NoCredential: Claude's typed auth errors are not read.
-        claude_authentication_failed
-        claude_account_refusals
-        # An ACP or Muse session refusal for auth is a harness failure.
-        rpc_session_refusal_grok
-        rpc_session_refusal_antigravity
-        rpc_session_refusal_muse
-        # Codex and Muse never send account/read (nor Muse usage/refresh), Grok never _x.ai/billing, and Antigravity's
-        # tier is not read.
+        # Codex and Muse never send account/read (nor Muse usage/refresh), and Grok never _x.ai/billing: the
+        # account checks v1 makes before a turn (backends.py:1736-1745, muse_account.py:444-457, backends.py:2250).
         codex_account_read_signed_out
         muse_account_read_signed_out
-        grok_free_tier
-        antigravity_free_tier)
+        grok_free_tier)
     foreach(case IN LISTS app_drivers_sign_in_cases)
         add_test(NAME app_drivers_sign_in_${case} COMMAND app_drivers_sign_in_test ${case})
         set_tests_properties(app_drivers_sign_in_${case} PROPERTIES LABELS unit TIMEOUT 60)

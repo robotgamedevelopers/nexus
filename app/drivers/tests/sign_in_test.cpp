@@ -220,7 +220,13 @@ struct Rig {
         e.turn = turn;
         say(id, e, now);
     }
+    // v1's driver writes done after the error and then exits; a driver the manager has already ended for the
+    // refused login (v2 closes the turn at the error) reads nothing more, so its done is not said.
     void done(const char* id, std::uint64_t turn, proto::Outcome outcome, std::uint64_t now) {
+        if (pid(id) <= 0) {
+            poll(id, now);
+            return;
+        }
         proto::Done d;
         d.turn = turn;
         d.outcome = outcome;
@@ -289,19 +295,32 @@ void held_driver_is_ended() {
 // needs a verified login, and "Sign in to <account> in nexus before sending a prompt." on the AI's primary chat when
 // its account signs in through nexus (hub.cpp:2770-2776; needsVerifiedLogin, hub.cpp:3830-3835). Otherwise the prompt
 // reaches the supervisor, which lifts the session's hold and starts a driver, which holds again if the login is still
-// missing (supervisor.cpp:927-932). The driver layer has no input saying which branch a session is in: this case is
-// the supervisor's branch, for a non-primary session whose account is not Claude-with-email; the next is the hub's.
-// v1 test: supervisor_test.cpp:1667 and :1675-1679 (prompt("again") -> Start).
+// missing (supervisor.cpp:927-932). Which branch a session is in is the engine's to say (set_held_prompt_branch,
+// answered by app/engine/sign_in_route.cpp from the account and the AI's primary chat): this case is the supervisor's
+// branch, for a non-primary session whose account is not Claude-with-email; the next is the hub's. The account stays
+// signed out: another AI's mail is still not taken. v1 test: supervisor_test.cpp:1667 and :1675-1679 (prompt("again")
+// -> Start).
 void person_prompt_after_hold_starts_again() {
     Rig r;
     r.add("s1", "ada", "acct-a");
     r.held("s1");
+    r.mgr->set_held_prompt_branch(
+        [](const SessionConfig&) { return DriverSessionManager::HeldPromptBranch::StartsAgain; });
+    const std::int64_t held_pid = r.pid("s1");
     const std::size_t spawns = r.host.spawns;
     std::uint64_t turn = 0;
     CHECK_V1(r.mgr->submit_prompt("s1", "q-again", &turn, false, 1300).is_ok());
     CHECK(!r.s("s1").sign_in_held);
     CHECK(r.host.spawns == spawns + 1);
     CHECK(r.host.wrote("q-again") == 1);
+    CHECK(turn == 2 && r.s("s1").open_turn == 2);
+    // The refused driver does not outlive the hold it was held for: a fresh one took the prompt.
+    CHECK(held_pid <= 0 || r.host.ended.count(held_pid) == 1);
+    CHECK(r.pid("s1") > 0 && r.pid("s1") != held_pid);
+    // The account is still signed out (v1's hub keeps refused_ until the login lands): mail waits with its sender.
+    CHECK(r.mgr->account_signed_out("acct-a"));
+    CHECK(!r.mgr->submit_prompt("s1", "mail-1", &turn, true, 1310).is_ok());
+    CHECK(r.host.wrote("mail-1") == 0);
 }
 
 // The hub's branch (hub.cpp:2770-2776, 3830-3835): on the primary chat of an account that signs in through nexus, or
@@ -314,6 +333,11 @@ void person_prompt_on_the_held_primary_is_refused() {
     const std::size_t spawns = r.host.spawns;
     std::uint64_t turn = 0;
     CHECK(!r.mgr->submit_prompt("s1", "q-refused", &turn, false, 1300).is_ok());
+    // Named so, as the engine names it, also when the engine says this session is the hub's branch.
+    r.mgr->set_held_prompt_branch(
+        [](const SessionConfig&) { return DriverSessionManager::HeldPromptBranch::Refused; });
+    const Status refused = r.mgr->submit_prompt("s1", "q-refused", &turn, false, 1300);
+    CHECK(!refused.is_ok() && refused.message() == DriverSessionManager::kSignedOutPersonRefused);
     CHECK(r.host.wrote("q-refused") == 0);
     CHECK(r.host.spawns == spawns);
     CHECK(r.s("s1").open_turn == 0);
@@ -537,6 +561,26 @@ void restart_forgets_the_hold() {
     CHECK(r.host.wrote("q-waits") + r.host.wrote("after-restart") >= 1);
 }
 
+// v1's sign-in lifts the supervisor's whole hold, the credits hold with it (Supervisor::signedIn clears held_,
+// creditsHold_ and signInHeld_, supervisor.cpp:961-971): a session that ran out of credits and then lost its login
+// is not left down by the sign-in, and the person's next prompt goes (a person's prompt is never refused for credits,
+// supervisor.cpp:927-932). v1 test: supervisor_test.cpp:649-659 (signedIn lifts held_ and starts).
+void sign_in_while_out_of_credits_is_not_down() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    REQUIRE(r.person("s1", "q-first", 1000) == 1);
+    r.error("s1", proto::ErrorCode::UsageLimit, 1, 1100);
+    REQUIRE(r.s("s1").credits.out());
+    r.error("s1", proto::ErrorCode::NoCredential, std::nullopt, 1200);
+    REQUIRE(r.s("s1").sign_in_held);
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1300);
+    CHECK(!r.s("s1").sign_in_held);
+    CHECK(!r.s("s1").driver_down);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s1", "q-after", &turn, false, 1400).is_ok());
+    CHECK(r.host.wrote("q-after") == 1);
+}
+
 // supervisor.cpp:999-1003 (adminStartable never past a sign-in hold), drivers.cpp:2984-2995 (refused: "needs a
 // sign-in, which only the person can give"). v1 tests: supervisor_test.cpp:543-647 (adminStart does nothing),
 // Supervisor.tla AdminNeverPastSignIn.
@@ -549,6 +593,51 @@ void admin_start_never_passes_a_sign_in_hold() {
     CHECK(r.s("s1").sign_in_held);
     CHECK(r.host.spawns == spawns);
     CHECK(r.host.wrote("q-waits") == 0);
+}
+
+// The driver that refused was started with the old login, so no turn opens on it once the login lands: v1 ends it at
+// the refusal and starts a fresh one (supervisor.cpp:1428-1442, 961-971). The waiting prompts keep their order.
+void sign_in_opens_its_turn_on_a_fresh_driver() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1", {"q-r", "q-s"});
+    const std::int64_t refused = r.pid("s1");
+    REQUIRE(refused > 0);
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
+    CHECK(r.host.ended.count(refused) == 1);
+    CHECK(r.pid("s1") > 0 && r.pid("s1") != refused);
+    CHECK(r.host.wrote("q-r", r.pid("s1")) == 1 && r.host.wrote("q-r", refused) == 0);
+    CHECK(r.s("s1").queue.size() == 1 && r.s("s1").queue.front().text == "q-s");
+    // The fresh one is kept: the next turn opens on it.
+    const std::int64_t fresh = r.pid("s1");
+    r.done("s1", 2, proto::Outcome::Ok, 1500);
+    CHECK(r.pid("s1") == fresh && r.host.wrote("q-s", fresh) == 1);
+}
+
+// The person's prompt starts a fresh driver on a signed-out account; a turn it answers proves the login, and the
+// account is signed in for every session on it. v1: the fresh driver reports its login (supervisor.cpp:1323), and
+// Hub::reportSignedIn clears refused_ (hub.cpp:4111-4122). A failed turn proves nothing.
+void a_fresh_drivers_answered_turn_signs_the_account_in() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.add("s2", "bo", "acct-a");
+    r.held("s1");
+    REQUIRE(r.person("s2", "bo-first", 1210) == 1);
+    r.error("s2", proto::ErrorCode::NoCredential, 1, 1220);
+    REQUIRE(r.s("s2").sign_in_held);
+    r.mgr->set_held_prompt_branch(
+        [](const SessionConfig&) { return DriverSessionManager::HeldPromptBranch::StartsAgain; });
+    std::uint64_t turn = 0;
+    REQUIRE(r.mgr->submit_prompt("s1", "q-again", &turn, false, 1300).is_ok() && turn == 2);
+    r.done("s1", 2, proto::Outcome::Error, 1400);
+    CHECK(r.mgr->account_signed_out("acct-a"));
+    REQUIRE(r.mgr->submit_prompt("s1", "q-more", &turn, false, 1500).is_ok() && turn == 3);
+    CHECK(r.mgr->account_signed_out("acct-a"));
+    r.done("s1", 3, proto::Outcome::Ok, 1600);
+    CHECK(!r.mgr->account_signed_out("acct-a"));
+    CHECK(!r.s("s2").sign_in_held);
+    CHECK(r.mgr->submit_prompt("s1", "mail-1", &turn, true, 1700).is_ok());
+    CHECK(r.host.wrote("mail-1") == 1);
 }
 
 // v1.0.80 has no /signin. A "/" line that is no command is a prompt (client/window.star:252-258; the server's
@@ -982,8 +1071,11 @@ const Case kCases[] = {
     {"waiting_prompt_settles_the_go_on", waiting_prompt_settles_the_go_on},
     {"output_never_lifts_the_account_hold", output_never_lifts_the_account_hold},
     {"restart_forgets_the_hold", restart_forgets_the_hold},
+    {"sign_in_while_out_of_credits_is_not_down", sign_in_while_out_of_credits_is_not_down},
     {"admin_start_never_passes_a_sign_in_hold", admin_start_never_passes_a_sign_in_hold},
     {"signin_command_does_not_lift_the_hold", signin_command_does_not_lift_the_hold},
+    {"sign_in_opens_its_turn_on_a_fresh_driver", sign_in_opens_its_turn_on_a_fresh_driver},
+    {"a_fresh_drivers_answered_turn_signs_the_account_in", a_fresh_drivers_answered_turn_signs_the_account_in},
     {"unreachable_is_not_a_hold", unreachable_is_not_a_hold},
     {"claude_authentication_failed", claude_authentication_failed},
     {"claude_account_refusals", claude_account_refusals},
