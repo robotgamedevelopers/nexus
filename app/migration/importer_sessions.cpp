@@ -25,6 +25,9 @@
 //                           one record of importer.h kV1PendingKind (schema 1.0.1: u64 open turn, str continuation
 //                           prompt, u64 n and n str waiting prompts, u64 m and m str queued prompts), written only when
 //                           there is one; the importer's gate gives them to the driver once v1 is confirmed stopped.
+//   the person's stop       an AI v1's store has stopped ("nexus:stopped:<ai>", v1 Hub::stopped: an odd count) is stopped
+//                           in v2 too, on the bus and in each of its sessions: nothing but the person's prompt opens a
+//                           turn of it, whatever the gate later gives it. v1's store does not say since when.
 //   not carried             the harness's own session id (the harness home v2 runs it in is not v1's, row 5.4); goals
 //                           and the driver's tags.
 #include "importer.h"
@@ -94,6 +97,11 @@ public:
     std::string_view name() const noexcept override { return kKind; }
 
     Status read(V1Source& v1) override {
+        records_.clear();  // a run may read v1 again (a v1 still running): each read starts over
+        pending_.clear();
+        bs_ = bus::BusState{};
+        sessions_ = 0;
+        epoch_.clear();
         if (const Status st = read_v1_session_store(v1, kKind, store_); !st.ok()) return st;
         if (!store_.present) return Status::Ok();
         V1NotesState notes;
@@ -108,6 +116,18 @@ public:
                 return Status::Refused(where + " has the harness \"" + s.info.harness + "\", which v2 has no driver for");
             }
         }
+        if (store_.sessions.empty()) return Status::Ok();
+        // Built here, before --to is touched, so that a session v2's store cannot hold refuses with nothing written.
+        build();
+        for (const auto& [key, bytes] : records_) {
+            if (bytes.size() > store::kMaxValueBytes) {
+                return Status::Refused("import: sessions: v1 session " + key + " is " + std::to_string(bytes.size()) +
+                                       " bytes as a v2 session record, over the " +
+                                       std::to_string(store::kMaxValueBytes) + " v2's store holds in one");
+            }
+        }
+        sessions_ = store_.sessions.size();
+        store_ = V1StoreState{};
         return Status::Ok();
     }
 
@@ -117,48 +137,47 @@ public:
         std::string summed;
         tally_ = KindTally{};
         notices_.clear();
-        if (!store_.present || store_.sessions.empty()) {
+        if (sessions_ == 0) {
             tally_.sha256 = sha256_hex_str(summed);
             return Status::Ok();
         }
+        std::string v1_id;
         if (!epoch_.empty()) {
-            v1_id_ = v1_server_id(epoch_);
+            v1_id = v1_server_id(epoch_);
         } else {
-            v1_id_ = mint_v1_server_id();
+            v1_id = mint_v1_server_id();
             notices_.push_back("v1 has no notes epoch (it writes one only with its first note or wake), so its server "
-                               "id was minted for this import: " + v1_id_);
+                               "id was minted for this import: " + v1_id);
         }
-        std::vector<std::pair<std::string, store::Bytes>> records, pending;
-        bus::BusState bs;
-        build(records, pending, bs);
-        const std::string meta = bus::encode_meta(bs);
+        bs_.predecessors.assign(1, bus::PredecessorServer{v1_id, bs_.next_session_id});
+        const std::string meta = bus::encode_meta(bs_);
 
         std::unique_ptr<store::Store> st;
         if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
         const auto committed = st->transact([&](store::Transaction& tx) {
-            for (auto& [key, bytes] : records) {
+            for (auto& [key, bytes] : records_) {
                 if (auto s = tx.put(std::string(drivers::DriverSessionManager::kSessionKind), key, bytes,
                                     store::SchemaVersion{1, 1, 1});
                     !s.is_ok()) {
                     return s;
                 }
             }
-            for (auto& [key, bytes] : pending) {
+            for (auto& [key, bytes] : pending_) {
                 if (auto s = tx.put(kV1PendingKind, key, bytes, kPendingSchema); !s.is_ok()) return s;
             }
             return tx.put("bus.meta", "state", store::Bytes(meta.begin(), meta.end()));
         });
         if (!committed.is_ok()) return Status::IoError("import: sessions: " + committed.message());
-        for (const auto& [key, bytes] : records) {
+        for (const auto& [key, bytes] : records_) {
             summed += std::string(drivers::DriverSessionManager::kSessionKind) + "\n" + key + "\n" +
                       std::to_string(bytes.size()) + "\n" + std::string(bytes.begin(), bytes.end());
         }
-        for (const auto& [key, bytes] : pending) {
+        for (const auto& [key, bytes] : pending_) {
             summed += std::string(kV1PendingKind) + "\n" + key + "\n" + std::to_string(bytes.size()) + "\n" +
                       std::string(bytes.begin(), bytes.end());
         }
         summed += "bus.meta\nstate\n" + std::to_string(meta.size()) + "\n" + meta;
-        tally_.count = store_.sessions.size();
+        tally_.count = sessions_;
         tally_.sha256 = sha256_hex_str(summed);
         return Status::Ok();
     }
@@ -181,8 +200,11 @@ private:
         return false;
     }
 
-    void build(std::vector<std::pair<std::string, store::Bytes>>& records,
-               std::vector<std::pair<std::string, store::Bytes>>& pending, bus::BusState& bs) const {
+    // What write() puts, from what read() read: the records, what v1 still owes, and the registry.
+    void build() {
+        auto& records = records_;
+        auto& pending = pending_;
+        bus::BusState& bs = bs_;
         std::map<std::string, std::uint64_t> uid_of;
         std::uint64_t last_id = 0;
         for (const auto& [id, s] : store_.sessions) {
@@ -197,6 +219,7 @@ private:
                                               [&ai](const V1Ai& a) { return a.name == ai; });
                 }
                 uid_of[s.info.ai_name] = ep.ai_uid;
+                if (stopped(s.info.ai_name)) bs.stopped[bus::ascii_lower(s.info.ai_name)] = 0;
                 bs.ais.push_back(std::move(ep));
             }
             const std::uint64_t uid = uid_of[s.info.ai_name];
@@ -226,6 +249,7 @@ private:
                 snap.config.account = account;
                 snap.config.harness = *drivers::parse_harness(provider);
             }
+            snap.stopped_by_person = stopped(s.info.ai_name);
             std::uint64_t turns = 0;
             snap.transcript = transcript_of(s.transcript, turns);
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
@@ -241,14 +265,21 @@ private:
             }
         }
         bs.next_session_id = std::max(store_.next_session, last_id + 1);
-        bs.predecessors.push_back(bus::PredecessorServer{v1_id_, bs.next_session_id});
+    }
+
+    // v1.0.80 src/sync/hub.cpp Hub::stopped.
+    bool stopped(const std::string& ai) const {
+        const auto it = store_.raw_applied.find("nexus:stopped:" + ai);
+        return it != store_.raw_applied.end() && it->second % 2 == 1;
     }
 
     V1StoreState store_;
     V1Registry roster_;
     bool has_roster_ = false;
     std::string epoch_;
-    std::string v1_id_;
+    std::size_t sessions_ = 0;
+    std::vector<std::pair<std::string, store::Bytes>> records_, pending_;
+    bus::BusState bs_;
     std::vector<std::string> notices_;
     KindTally tally_;
 };

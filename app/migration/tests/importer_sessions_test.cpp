@@ -16,9 +16,13 @@
 //   no_store                 a v1 with no session store: count 0 and no v2 store made
 //   bad_store_refuses        a torn snapshot, or a session whose harness v2 has no driver for, refuses before --to
 //                            exists
+//   stopped_stays_stopped    an AI the person stopped in v1 is stopped in v2, on the bus and in its session, also after
+//                            the gate gave the session what v1 owed it; one prompted since is not
+//   too_long_refuses         a session over what one record of v2's store holds refuses by name, before --to exists
 //
 // No real time, no network; everything lives under the test's own working directory.
 #include "../importer.h"
+#include "../importer_gate.h"
 #include "../importer_v1_state.h"
 #include "../v1_parsers.h"
 #include "importer_v1_fixture.h"
@@ -326,6 +330,63 @@ void no_store() {
     check(!fs::exists(to + "/store"), "no v2 store is made");
 }
 
+// An AI the person stopped in v1 is stopped in v2, on the bus and in its session, also once the gate has given that
+// session what v1 owed it: nothing of it may open a turn.
+void stopped_stays_stopped() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState st = fixture_store_for_gate();
+    st.raw_applied["nexus:stopped:birch"] = 3;  // stopped, prompted, stopped again
+    st.raw_applied["nexus:stopped:alder"] = 2;  // stopped, then prompted
+    make_v1_from(v1, st);
+    ImportReport rep;
+    const Status imported = import(v1, to, rep);
+    check(imported.ok(), "a v1 with a stopped AI imports: " + imported.message);
+    GateOptions g;
+    g.from = v1;
+    g.to = to;
+    g.now_ms = kT0 + kHourMs;
+    GateReport gate;
+    check(release_v1_gate(g, gate).ok() && gate.open_turns == 1, "and is released");
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> v2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    if (!store::Store::open(*os, to + "/store", opts, v2).is_ok()) {
+        check(false, "the v2 store opens");
+        return;
+    }
+    store::Record rec;
+    bus::BusState bs;
+    check(v2->get_into("bus.meta", "state", rec) &&
+              bus::decode_meta(std::string(rec.value.begin(), rec.value.end()), bs).ok,
+          "the registry decodes");
+    check(bs.stopped.count("birch") == 1 && bs.stopped["birch"] == 0, "birch is stopped, since when not known");
+    check(bs.stopped.count("alder") == 0, "alder, prompted since, is not");
+    for (const auto& [sid, want] : {std::pair<const char*, bool>{"1", false}, {"2", true}}) {
+        drivers::SessionSnapshot s;
+        check(v2->get_into(drivers::DriverSessionManager::kSessionKind, sid, rec) &&
+                  drivers::decode_session_record(store::ByteSpan(rec.value), s).is_ok() && !s.queue.empty(),
+              std::string("session ") + sid + " holds what v1 owed it");
+        check(s.stopped_by_person == want, std::string("session ") + sid + (want ? " is stopped" : " is not stopped"));
+    }
+}
+
+// A session longer than one record of v2's store holds: refused by name before --to is made, never cut off half way.
+void too_long_refuses() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState st = fixture_store();
+    st.sessions[3].transcript.push_back(
+        fixture_entry(1, std::string(static_cast<std::size_t>(store::kMaxValueBytes), 'x'), kT0));
+    make_v1_from(v1, st);
+    ImportReport rep;
+    const Status got = import(v1, to, rep);
+    check(got.code == StatusCode::Refused && got.message.find("v1 session 3 is ") != std::string::npos,
+          "a session over the store's record limit refuses by name: " + got.message);
+    check(!fs::exists(to), "and --to is never made");
+}
+
 void bad_store_refuses() {
     TempDir t;
     const std::string v1 = t.path + "/v1";
@@ -358,6 +419,8 @@ int main() {
     no_epoch_mints();
     no_store();
     bad_store_refuses();
+    stopped_stays_stopped();
+    too_long_refuses();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_sessions_test: %d check(s) failed\n", failures);
         return 1;
