@@ -731,15 +731,24 @@ int main() {
         events.insert(events.begin(), of_press.begin(), of_press.end());
         check(said(R"("kind":"pressed","key":"close")") == 1, "a click on it says it was pressed: " + all());
         check(!press('q', false, 16.25), "typing after a click on a button is not the button's: it goes to the page");
-        check(press(' ', false, 16.26), "Space is");
+        ci::Input space;
+        space.kind = Kind::key_down;
+        space.key_sym = ' ';
+        for (const auto held : {ci::mod::shift, ci::mod::control, ci::mod::alt, ci::mod::super}) {
+            space.modifiers = held;
+            events.clear();
+            check(!painter->input(space, 16.255, events) && !painter->focused_input(space, 16.255, events) && events.empty(),
+                  "nor is Space with a modifier, which presses no button in v1.0.80 either: it goes to the page");
+        }
+        space.modifiers = ci::mod::caps_lock;
+        check(!painter->input(space, 16.257, events) && painter->focused_input(space, 16.257, events) &&
+                  said(R"("kind":"pressed","key":"close")") == 1, "Caps Lock is no modifier here: " + all());
+        check(press(' ', false, 16.26) && painter->keeps_text(), "Space is, and types nothing (the host drops its text)");
         ci::Input typed;
         typed.kind = Kind::text;
-        typed.text = " ";
-        check(!painter->input(typed, 16.27, events) && painter->focused_input(typed, 16.27, events),
-              "and so is the space it types, which reaches no composer");
         typed.text = "q";
         check(!painter->input(typed, 16.28, events) && !painter->focused_input(typed, 16.28, events),
-              "but no other text");
+              "text no key of the button's typed is not the button's");
         check(!send(Kind::pointer_down, 400.0f, 150.0f, 16.3), "a press beside it is the page's");
         (void)send(Kind::pointer_up, 400.0f, 150.0f, 16.4);
 

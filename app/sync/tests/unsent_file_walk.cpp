@@ -31,7 +31,7 @@ struct File {
     store_ns::Bytes bytes;   // empty: none
     sync_ns::CommandCheckpointRange range;
     int line = 0;
-    std::vector<int> pend;
+    std::map<std::uint64_t, int> pend;   // number -> command
 };
 
 struct World {
@@ -135,9 +135,9 @@ void new_link(World& w) {
     for (const char* ch : {sync_ns::kChannelState, sync_ns::kChannelCmd, sync_ns::kChannelBlob}) w.link->drop_channel_queues(ch);
 }
 
-std::vector<int> waiting(const World& w) {
+std::vector<int> commands(const std::map<std::uint64_t, int>& pend) {
     std::vector<int> out;
-    for (const auto& [n, p] : w.pending) out.push_back(p);
+    for (const auto& [n, p] : pend) out.push_back(p);
     return out;
 }
 
@@ -148,15 +148,16 @@ bool save(World& w) {
     if (!w.win->save_handover(w.file.bytes, false).is_ok()) return false;
     w.file.range = w.win->command_checkpoint_range();
     w.file.line = line_of(w);
-    w.file.pend = waiting(w);
+    w.file.pend = w.pending;
     w.persisted = w.file.range;
     return true;
 }
 
 // The next window, from the file.
 bool crash(World& w) {
-    std::set<int> had(w.file.pend.begin(), w.file.pend.end());
-    for (const int p : waiting(w)) {
+    const auto in_file = commands(w.file.pend);
+    const std::set<int> had(in_file.begin(), in_file.end());
+    for (const int p : commands(w.pending)) {
         if (had.count(p) == 0 && w.ran[static_cast<std::size_t>(p) - 1] == 0) w.lost.insert(p);
     }
     new_link(w);
@@ -168,9 +169,7 @@ bool crash(World& w) {
     if (w.file.line == 0) return true;
     if (!w.win->restore_handover(w.file.bytes, true).is_ok()) return false;
     w.persisted = w.win->command_checkpoint_range();
-    // The unanswered are the last ones the file has, but for any answered out of turn: their numbers are in its order.
-    std::uint64_t n = w.file.range.acked_through;
-    for (const int p : w.file.pend) w.pending[++n] = p;
+    w.pending = w.file.pend;
     return true;
 }
 
@@ -200,10 +199,10 @@ std::string record(World& w, const char* op) {
     const int line = line_of(w);
     return std::string("[op |-> \"") + op + "\", line |-> " + std::to_string(line) + ", lines |-> " +
            std::to_string(w.lines.size()) + ", last |-> " + std::to_string(w.win->command_checkpoint_range().last_sequence) +
-           ", pend |-> " + list(waiting(w)) + ", kept |-> " + truth(w.kept) + ", broken |-> " + truth(w.broken) +
+           ", pend |-> " + list(commands(w.pending)) + ", kept |-> " + truth(w.kept) + ", broken |-> " + truth(w.broken) +
            ", unheard |-> " + truth(w.unheard) + ", pressed |-> " + std::to_string(w.pressed) + ", ran |-> " + list(w.ran) +
            ", lost |-> " + lost + "}, file |-> [line |-> " + std::to_string(w.file.line) + ", last |-> " +
-           std::to_string(w.file.range.last_sequence) + ", pend |-> " + list(w.file.pend) + "]]";
+           std::to_string(w.file.range.last_sequence) + ", pend |-> " + list(commands(w.file.pend)) + "]]";
 }
 
 }  // namespace

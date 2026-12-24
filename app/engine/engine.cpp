@@ -5348,9 +5348,10 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
             const auto moved = checkpoint->set_aside(now_at);
             usable = moved.ok();
             if (!usable) std::fprintf(stderr, "nexus window: composer checkpoint: not set aside: %s\n", moved.what.c_str());
-            window_notices_.push_back(usable
-                ? std::pair{std::string(commands_alone ? "unsent_commands_text" : "unsent_set_aside_text"), "[" + starlark::detail::json_escape(now_at) + "]"}
-                : std::pair{std::string("unsent_unreadable_text"), "[" + starlark::detail::json_escape(checkpoint->path()) + "]"});
+            window_notices_.emplace_back(commands_alone ? "unsent_commands_text"
+                                         : usable       ? "unsent_set_aside_text"
+                                                        : "unsent_unreadable_text",
+                                         "[" + starlark::detail::json_escape(usable ? now_at : checkpoint->path()) + "]");
         }
         if (!await_handover) {
             shell_.restore_composer_drafts(std::move(saved.drafts));
@@ -5693,6 +5694,11 @@ Status UnifiedWindowEngine::render_surface_rgba(
     const auto animation = cfg_.frame_time_override
         ? animation_clock_.sample(cfg_.frame_time_override(frame_seq))
         : animation_clock_.sample();
+    // The lock is asked for its time before anything of the frame is made: a window idle past it, with no input at all,
+    // draws the lock from this frame on (v1.0.80 src/main.cpp, the idle check before the frame is built).
+    const auto frame_at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+    const double now_sec = std::chrono::duration<double>(frame_at.time_since_epoch()).count();
+    shell_.tick_lock(now_sec);
     if (win_sync_) {
         (void)tick_window_sync();
         sync_dashboard_tabs();
@@ -5813,10 +5819,6 @@ Status UnifiedWindowEngine::render_surface_rgba(
             }
         }
     }
-    // An idle window locks by itself: the time is asked for on each frame, before anything is drawn.
-    const auto lock_at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
-    const double now_sec = std::chrono::duration<double>(lock_at.time_since_epoch()).count();
-    shell_.tick_lock(now_sec);
     follow_link(now_sec);
     const auto draw_by_hand = [&] {
         const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
@@ -6012,8 +6014,8 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         const auto* shown = shell_.tab_strip().active_tab();
         if (shown != nullptr && shown->group == window::TabGroup::Ai) shell_.problem_lines().person_acted(shown->session_id);
     }
-    // Before the window host: a drawn lock card takes every key there is.
-    if (input.kind == InputKind::key_down && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
+    // Before the window host: a drawn lock card takes every key there is. Never one that may be of a password.
+    if (input.kind == InputKind::key_down && !key_may_type(input) && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
         !input.repeated && overlay_.lock_key(*starlark_, window_layer(), key_chord(input))) return;
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_roster_selection();
@@ -6604,6 +6606,10 @@ public:
                 surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret,
                 /*follow_active_tab=*/true); !rs.ok()) return rs;
 
+        // Before the answer: a still picture says nothing of the overlay's settings, which may have changed.
+        win_.refresh_overlay(/*reload=*/false);
+        if (Status os = say_overlay(); !os.ok()) return os;
+
         // Nothing changed since the last frame core took: say so, and core keeps showing it (interface minor 1). No
         // surface is written, and none is shown again.
         const ShownFrame shown{w, h, scale, caret != nullptr ? *caret : core::window::TextCaret{}};
@@ -6649,8 +6655,6 @@ public:
         if (Status ss = host_.submit_surface(conn_, frame, std::move(handle)); !ss.ok()) return ss;
         shown_ = shown;
         shown_rgba_.swap(frame_rgba_);
-        win_.refresh_overlay(/*reload=*/false);
-        if (Status os = say_overlay(); !os.ok()) return os;
         return host_.send_heartbeat(conn_, tick.frame_number);
     }
 

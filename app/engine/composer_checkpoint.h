@@ -98,9 +98,10 @@ public:
     const std::string& path() const noexcept { return path_; }
 
     // A file that load() refused, under another name of its own beside it: never deleted, and never over an earlier one.
+    // It never waits: while another window writes it, it stays.
     [[nodiscard]] core::platform::Status set_aside(std::string& now_at) {
         core::platform::Lock lock;
-        if (auto status = acquire(lock); !status.ok()) return status;
+        if (auto status = core::platform::Lock::try_acquire(path_ + ".lock", lock); !status.ok()) return status;
         for (int n = 1; n < 10000; ++n) {
             const std::string name = path_ + ".unread-" + std::to_string(n);
             std::error_code error;
@@ -213,16 +214,6 @@ private:
                        [](char a, std::uint8_t b) { return static_cast<std::uint8_t>(a) == b; })) {
             std::fprintf(stderr, "nexus window: composer checkpoint: written, but: %s\n", status.what.c_str());
             return {};
-        }
-        return status;
-    }
-
-    // Another window's write holds it for a moment.
-    [[nodiscard]] core::platform::Status acquire(core::platform::Lock& lock) const {
-        auto status = core::platform::Lock::try_acquire(path_ + ".lock", lock);
-        for (int retry = 0; status.code == core::platform::Code::busy && retry < 8; ++retry) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            status = core::platform::Lock::try_acquire(path_ + ".lock", lock);
         }
         return status;
     }

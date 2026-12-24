@@ -32,6 +32,9 @@ bool read_frame(const std::string& json, std::string& theme_json, std::string& v
     return true;
 }
 
+constexpr const char* kLayerNotDrawn = "the settings layer is not drawn, the last good one is";
+constexpr const char* kLastGoodShown = "the last good window is shown";
+
 bool is_escape(const core::interface::Input& input) { return key_name(input) == "Escape"; }
 
 // Whether a card covers the whole window: the lock, the secret dialog, the archive question. The game draws each
@@ -60,11 +63,12 @@ bool WindowHost::draw_with(const Context& c, const std::string& layer, Good& out
     return read_frame(json, out.theme, out.view, why) && painter_->show(out.theme, out.view, why);
 }
 
-void WindowHost::say(const char* what, const std::string& why) {
-    std::string line = std::string(what) + ": " + why;
-    if (line == said_) return;
-    std::fprintf(stderr, "nexus window: %s\n", line.c_str());
-    said_ = std::move(line);
+void WindowHost::say(const char* cause, const char* what, const std::string& why) {
+    std::string& said = said_[cause];
+    if (said == why) return;
+    std::fprintf(stderr, "nexus window: %s: %s\n", what, why.c_str());
+    ++lines_said_;
+    said = why;
 }
 
 bool WindowHost::refresh(const Context& c, std::string& error) {
@@ -99,16 +103,23 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         std::string again;
         if (last != layer_ && draw_with(c, last, made, again)) {
             ok = true;
-            say("the settings layer is not drawn, the last good one is", failure);
+            say("layer", kLayerNotDrawn, failure);
         }
+    } else {
+        said_.erase("layer");
     }
-    if (ok && c.script_error.empty() && event_error_.empty() && failure.empty()) said_.clear();
+    if (ok) said_.erase("frame");
+    if (c.script_error.empty()) said_.erase("edit");
+    if (event_error_.empty()) said_.erase("event");
+    const char* const cause = !ok ? "frame" : !c.script_error.empty() ? "edit" : "event";
     const bool covered = hand_drawn_covers(c.shell);
     if (ok && covered && !event_error_.empty()) {
         // A card whose script cannot answer it would hold the window for good: the hand-drawn one answers instead.
         ok = false;
         failure = event_error_;
-        say("the open card is drawn by hand, its script failed", failure);
+        say("card", "the open card is drawn by hand, its script failed", failure);
+    } else {
+        said_.erase("card");
     }
     // Whose cards the person sees: the hand-drawn window's where the game has none to show, and the game's once it is
     // drawn (paint).
@@ -137,7 +148,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         error = failure_;
         return false;
     }
-    say("the last good window is shown", failure);
+    say(cause, kLastGoodShown, failure);
     drawn_layer_ = good_.layer;
     std::string shown, why;
     if (!call(c, "with_error", "[" + good_.view + "," + jl::json_escape(failure) + "," + good_.layer + "]", shown) ||
@@ -261,6 +272,12 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
     if (input.kind == InputKind::resize) return false;
+    // The text of a key that pressed a button goes nowhere, whatever that press opened, closed or gave the keyboard to.
+    // So do its repeats (kept_key.h).
+    if (input.kind == InputKind::key_down && kept_key_.down(input.key_sym, input.repeated)) return true;
+    if (input.kind == InputKind::text && kept_key_.text(input.text, input.composing)) return true;
+    if (input.kind == InputKind::key_up) kept_key_.up(input.key_sym);
+    if (input.kind == InputKind::focus) kept_key_.forget();
     if (input.kind == InputKind::focus) {
         // The window lost the focus: a press it held is cancelled (a drag goes back) and its hover leaves. The
         // hand-drawn window hears of it too.
@@ -321,6 +338,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     }
     if (!taken && !held && (input.kind == InputKind::key_down || input.kind == InputKind::text || input.kind == InputKind::paste)) {
         taken = painter_->focused_input(input, c.time_s, events);
+        if (taken && input.kind == InputKind::key_down && painter_->keeps_text()) kept_key_.pressed(input.key_sym);
     }
     if (!taken) {
         dispatch(c, events);

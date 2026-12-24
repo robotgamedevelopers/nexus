@@ -239,6 +239,23 @@ void run(const fs::path& repo_root) {
     require(!lock.draws_content(), "locked");
     require(one_hide(escape(desktop)), "Escape on the lock screen hides the overlay");
     require(!lock.draws_content(), "and unlocks nothing");
+    // A password typed blindly is told to no script: one that would hide the overlay on any key hides it on none of it.
+    auto greedy = text.str();
+    const std::string rule = "return chord == normal_chord(ui_keys(client_config(layer), platform).get(\"dismiss\", \"\"), platform)";
+    require(greedy.find(rule) != std::string::npos, "the lock's rule");
+    greedy.replace(greedy.find(rule), rule.size(), "return True");
+    greedy.resize(greedy.find("def test_settings_follow_the_layer"));
+    write(greedy, 8);
+    settle(desktop);
+    (void)said(desktop);
+    for (const std::uint32_t sym : {'h', 'U', '7', ' ', '!'}) {
+        ci::Input key;
+        key.kind = ci::InputKind::key_down;
+        key.key_sym = key.key_code = sym;
+        desktop.window().route_input(key);
+        require(said(desktop).empty(), "a key that types is told to no script while locked");
+    }
+    require(one_hide(escape(desktop)), "and Escape still is");
     heard(oc::FromCore::shown, "a show is heard over the lock screen");
 }
 
