@@ -185,7 +185,17 @@ public:
 
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
-    void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
+    using WallEnvWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
+                                                std::vector<std::string>&, std::vector<int>&,
+                                                std::map<std::string, std::string>&)>;
+    void set_wall_wrapper(WallWrapper fn) {
+        wall_wrapper_ = std::move(fn);
+        wall_env_wrapper_ = nullptr;
+    }
+    void set_wall_env_wrapper(WallEnvWrapper fn) {
+        wall_env_wrapper_ = std::move(fn);
+        wall_wrapper_ = nullptr;
+    }
 
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
@@ -518,6 +528,7 @@ private:
     std::uint64_t login_seq_ = 0;
     bool closed_ = false;
     WallWrapper wall_wrapper_;
+    WallEnvWrapper wall_env_wrapper_;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;

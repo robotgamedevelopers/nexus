@@ -84,6 +84,7 @@ struct AgentParentContext {
     std::vector<std::string> offered_models;
     std::map<std::string, std::vector<std::string>> model_efforts;
     std::map<std::string, std::string> default_efforts;
+    std::string account_home;
     std::string brain_dir;
 };
 
@@ -303,6 +304,7 @@ private:
     std::vector<std::string> offered_models_;
     std::map<std::string, std::vector<std::string>> model_efforts_;
     std::map<std::string, std::string> default_efforts_;
+    std::string account_home_;
     std::string brain_dir_;
     std::map<std::string, std::string> active_mcp_calls_;
     std::uint64_t reply_turn_ = 0;
