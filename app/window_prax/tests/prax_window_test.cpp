@@ -9,6 +9,8 @@
 #include "prax_window.h"
 #include "starlark.h"
 
+#include "json_lite.h"
+
 #include "core/interface/interface.h"
 
 #include <algorithm>
@@ -17,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -102,7 +105,7 @@ bool draw(Game& game, PraxWindow& window, const std::string& state, const std::s
           Pixels& pixels, std::string* view_out = nullptr) {
     std::string error;
     check(window.set_theme(game.must("kit_theme", "[" + layer + "]"), error), "the game's kit theme is taken: " + error);
-    const std::string view = game.must("tab_view", "[" + state + "," + layer + "]");
+    const std::string view = game.must("tab_view", R"([{"tabs":)" + state + "}," + layer + "]");
     if (view_out != nullptr) *view_out = view;
     if (!window.frame(view, time, 640.0f, 200.0f, error)) {
         check(false, "frame: " + error);
@@ -135,6 +138,185 @@ void refused(PraxWindow& window, const std::string& tree, const std::string& why
           "the engine refuses " + what + " (said: " + error + ")");
 }
 
+// The whole header (window_tabs.star view, elements/tab_row.h): a strip a group; the clock at the end, which gives a
+// wide selected tab its room; the selected tab scrolled into sight once and not again; a row split round a camera
+// housing; the control under the selected title; the focus on the selected tab alone; and no hover left behind by a
+// pointer that did not choose the tab.
+void header_row(const fs::path& repo) {
+    namespace ci = nexus::core::interface;
+    Game game;
+    const auto loaded = game.host.load_game_tree(repo.string());
+    check(loaded.ok, "the shipped game compiles: " + loaded.error);
+    auto window = std::make_unique<PraxWindow>(1.0f);
+    std::string error;
+    float width = 1000.0f;
+    double now = 100.0;
+    const auto show = [&](const std::string& state, const std::string& layer) {
+        const auto made = game.host.call("scripts/views/window.star", "frame", "[" + state + "," + layer + "]");
+        check(made.ok, "the game's frame: " + made.error);
+        // {"theme":..., "view":...}: taken apart by the engine's own reader in production (window_host.cpp).
+        nexus::starlark::detail::JsonValue frame;
+        if (!made.ok || !nexus::starlark::detail::parse_json(made.result_json, frame, error)) return;
+        const auto& parts = *frame.as_object();
+        now += 1.0;
+        check(window->set_theme(nexus::starlark::detail::json_dump(parts.at("theme")), error) &&
+                  window->frame(nexus::starlark::detail::json_dump(parts.at("view")), now, width, 300.0f, error),
+              "the header is drawn: " + error);
+    };
+    const auto state = [&](const std::string& tabs, const std::string& selected, const std::string& more = {},
+                           const std::string& of_window = {}) {
+        return R"({"window":{"width":)" + std::to_string(width) + R"(,"height":300,"platform":"linux")" + of_window +
+               R"(},"lock":{"locked":false},"link":{"ready":true},"modal":{"open":"","covers":false},)"
+               R"("clock":{"weekday":4,"day":24,"month":12,"year":2026,"hour":22,"minute":45,"second":7},)"
+               R"("tabs":{"tabs":[)" + tabs + R"(],"selected":")" + selected + "\"}" + more + "}";
+    };
+    const auto ai = [](const std::string& id, const std::string& name, const std::string& more = {}) {
+        return R"({"id":")" + id + R"(","kind":"ai","ai":")" + name + R"(","title":")" + name + "\"" + more + "}";
+    };
+    const std::string three = R"({"id":"1","kind":"dashboard","ai":"","title":"sprint"},)" + ai("2", "ada") + "," +
+                              ai("3", "bo") + R"(,{"id":"9","kind":"terminal","ai":"","title":"zsh"})";
+    const auto at = [&](const std::string& key) {
+        const auto box = window->box(key);
+        check(box.has_value(), key + " is laid out");
+        return box.value_or(NodeBox{});
+    };
+    const auto near = [](float a, float b) { return std::abs(a - b) <= 0.6f; };
+
+    show(state(three, "2"), "{}");
+    check(window->count("tab_strip") == 3 && at("tabs:dashboards").x < at("tabs:ais").x &&
+              at("tabs:ais").x < at("tabs:terminals").x,
+          "a strip for each group, in the groups' order");
+    check(near(at("tab:1").x, 22.4f), "the first tab stands at tab_style.leading: " + std::to_string(at("tab:1").x));
+    check(near(at("tab:2").x - (at("tab:1").x + at("tab:1").w), 8.0f) && near(at("tab:9").x - (at("tab:3").x + at("tab:3").w), 8.0f),
+          "and the rest tab_style.gap apart, across the strips too");
+    const auto clock = at("header_row:trailing");
+    check(clock.text == "Thu 24 Dec 10:45 PM", "the clock says the date and the time: " + clock.text);
+    check(near(clock.x + clock.w, 1000.0f - 22.4f) && near(clock.y + clock.h / 2.0f, 26.5f),
+          "at the row's end, in its middle: " + std::to_string(clock.x + clock.w) + ", " + std::to_string(clock.y + clock.h / 2));
+    const auto lane = at("header_row:lane");
+    check(near(lane.x + lane.w, clock.x - 16.0f), "the tabs have the room before it");
+    Pixels pixels;
+    check(window->render(pixels, error) && count_near(pixels, clock, 1.0f, Rgb{0xf3, 0xf3, 0xf3}, 24) > 20,
+          "it is drawn in ui_colors.clock_ink");
+
+    // Words, colour and size, live: the layer's own.
+    show(state(three, "2"), R"({"clock":{"format":"{hour24}:{minute}:{second}"},"ui_style":{"clock_size":14},)"
+                            R"("ui_colors":{"clock_ink":"#00ff00"},"tab_groups":[{"id":"terminals","types":["terminal"]}]})");
+    const auto small = at("header_row:trailing");
+    check(small.text == "22:45:07" && small.w < clock.w && window->render(pixels, error) &&
+              count_near(pixels, small, 1.0f, Rgb{0, 255, 0}, 40) > 5,
+          "a layer's format, size and ink are on the next frame: " + small.text);
+    check(near(at("tab:9").x, 22.4f) && at("tab:1").x > at("tab:9").x, "and its order of the groups");
+    show(state(three, "2"), R"({"clock":{"visible":false}})");
+    check(!window->box("header_row:trailing") && near(at("header_row:lane").w, 1000.0f), "no clock leaves the tabs the row");
+
+    // More tabs than the row holds: the selected one is in sight at the first layout, whole; one selected later is
+    // scrolled to; the person's own scrolling is then left alone.
+    std::string many;
+    for (int i = 1; i <= 20; ++i) many += (i == 1 ? "" : ",") + ai(std::to_string(i), "assistant " + std::to_string(i));
+    const auto in_sight = [&](const std::string& id) {
+        const auto tab = at("tab:" + id), row = at("header_row:lane");
+        return tab.x >= row.x - 0.6f && tab.x + tab.w <= row.x + row.w + 0.6f;
+    };
+    window = std::make_unique<PraxWindow>(1.0f);
+    show(state(many, "20"), "{}");
+    check(in_sight("20") && !in_sight("1"), "the last tab is in sight at once");
+    show(state(many, "1"), "{}");
+    check(in_sight("1"), "and the first, once selected");
+    show(state(many, "10"), "{}");
+    check(in_sight("10"), "and one between");
+    const auto held = at("tab:10").x;
+    {
+        ci::Input wheel;
+        wheel.kind = ci::InputKind::scroll;
+        wheel.x = 200.0f;
+        wheel.y = 20.0f;
+        wheel.dx = 160.0f;
+        (void)window->offer(wheel);
+        window->push(wheel);
+        check(window->refresh(now, error), "the wheel over the tabs: " + error);
+        const auto moved = at("tab:10").x;
+        show(state(many, "10"), "{}");
+        check(!near(moved, held) && near(at("tab:10").x, moved),
+              "the row scrolls and is not pulled back: " + std::to_string(held) + ", " + std::to_string(moved) + ", " +
+                  std::to_string(at("tab:10").x));
+    }
+    // With widths only the layout knows it is scrolled to as well.
+    show(state(many, "20"), R"({"tab_style":{"reserve_width":false}})");
+    check(in_sight("20"), "a tab of its own width is in sight");
+
+    // A narrow window: the selected tab has its whole width, and the clock what is left, cut.
+    width = 260.0f;
+    const std::string wide = ai("1", "a rather long name") + "," + ai("2", "bo");
+    show(state(wide, "1"), "{}");
+    const auto pill = at("tab:1");
+    const auto cut = window->box("header_row:trailing");
+    check(in_sight("1") && cut && cut->x + cut->w <= 260.6f && cut->w < clock.w,
+          "the clock yields to the selected tab: " + std::to_string(pill.w) + ", " + std::to_string(cut ? cut->w : -1.0f));
+    width = 1000.0f;
+
+    // A camera housing over the row: the tabs left of it, the clock right of it, and the row as tall as it.
+    show(state(three, "2", {}, R"(,"notch":{"left":400,"top":0,"right":600,"bottom":70})"), "{}");
+    check(near(at("header_row:lane").w, 388.0f) && near(at("header_row").h, 70.0f) &&
+              at("header_row:trailing").x > 612.0f && near(at("header_line").y, 70.0f),
+          "the row is split round the housing");
+    show(state(three, "2", {}, R"(,"notch":{"left":200,"top":0,"right":600,"bottom":70})"), "{}");
+    check(near(at("header_row").y, 70.0f) && near(at("header_row:lane").x, 0.0f), "or stands under it, with no room beside");
+
+    // The account's control, where the accounts are no card.
+    const std::string named = ai("2", "ada", R"(,"account":{"label":"the work account","auto":false})") + "," + ai("3", "bo");
+    show(state(named, "2"), R"({"centered_account_menu":false})");
+    const auto control = at("tab:2:caption");
+    check(control.text == "Account · the work account" && control.y > at("tab:2:label").y &&
+              control.x + control.w <= at("tab:2").x + at("tab:2").w + 0.6f && !window->box("tab:3:caption"),
+          "the control stands under the selected title, inside its tab: " + control.text);
+    const auto input = [&](ci::InputKind kind, float x, float y, std::uint32_t sym = 0) {
+        ci::Input e;
+        e.kind = kind;
+        e.x = x;
+        e.y = y;
+        e.key_sym = sym;
+        const bool taken = window->offer(e);
+        if (!taken) window->push(e);
+        check(window->refresh(now, error), "an input: " + error);
+    };
+    using Kind = ci::InputKind;
+    (void)window->take_events();
+    input(Kind::pointer_down, control.x + 5.0f, control.y + control.h / 2.0f);
+    input(Kind::pointer_up, control.x + 5.0f, control.y + control.h / 2.0f);
+    std::string said;
+    for (const auto& e : window->take_events()) said += e;
+    check(said == R"({"kind":"tab_caption","strip":"tabs:ais","id":"2"})", "a click on it is its own and not the tab's: " + said);
+
+    // The pointer rests on a tab a key then leaves alone: no hover is drawn until it moves.
+    show(state(three, "3"), "{}");
+    const auto rest = at("tab:1");
+    const auto lit = [&] {
+        check(window->render(pixels, error), "rendered: " + error);
+        return count_near(pixels, rest, 1.0f, Rgb{0x30, 0x30, 0x30}, 2) * 2 > area(rest, 1.0f);
+    };
+    input(Kind::pointer_move, rest.x + 3.0f, rest.y + 5.0f);
+    now += 2.0;
+    check(window->refresh(now, error) && lit(), "a hovered tab is lit in ui_colors.control_hover");
+    input(Kind::key_down, 0.0f, 0.0f, '2');
+    show(state(three, "2"), "{}");
+    check(!lit(), "not once a key chose another tab");
+    input(Kind::pointer_move, rest.x + 4.0f, rest.y + 5.0f);
+    now += 2.0;
+    check(window->refresh(now, error) && lit(), "and again when the pointer moves");
+
+    // A press on another tab, dragged off: the keyboard rests on the selected tab, whose Right then steps on.
+    (void)window->take_events();
+    input(Kind::pointer_down, rest.x + 4.0f, rest.y + 5.0f);
+    input(Kind::pointer_move, 500.0f, 200.0f);
+    input(Kind::pointer_up, 500.0f, 200.0f);
+    (void)window->take_events();
+    input(Kind::key_down, 0.0f, 0.0f, 0xFF53);
+    said.clear();
+    for (const auto& e : window->take_events()) said += e;
+    check(said == R"({"kind":"tab_chosen","strip":"tabs:ais","id":"3"})", "the focus stays on the selected tab: " + said);
+}
+
 }  // namespace
 
 int main() {
@@ -153,8 +335,10 @@ int main() {
     fs::remove_all(game_dir);
     fs::create_directories(game_dir / "scripts" / "views");
     const fs::path repo = NEXUS_REPO_ROOT;
-    for (const char* name : {"theme.star", "window_tabs.star"}) {
-        fs::copy_file(repo / "scripts" / "views" / name, game_dir / "scripts" / "views" / name);
+    for (const auto& entry : fs::directory_iterator(repo / "scripts" / "views")) {
+        if (entry.path().extension() == ".star") {
+            fs::copy_file(entry.path(), game_dir / "scripts" / "views" / entry.path().filename());
+        }
     }
     Game game;
     game.root = game_dir.string();
@@ -171,7 +355,7 @@ int main() {
     // 1. The tab strip as the game describes it: v1's strip, one tab per AI, the selected one filled.
     Pixels pixels;
     if (!draw(game, window, state, "{}", 1.0, pixels)) return 1;
-    const auto strip = window.box("ai_tabs");
+    const auto strip = window.box("tabs:ais");
     auto ada = window.box("tab:2");
     auto bo = window.box("tab:3");
     const auto ada_label = window.box("tab:2:label");
@@ -220,7 +404,7 @@ int main() {
     // rule is drawn (Prax keeps its own choice otherwise).
     if (!draw(game, window, state_none, "{}", 10.0, pixels)) return 1;
     const Rgb accent{0x86, 0xc5, 0xff};
-    const auto none_strip = window.box("ai_tabs");
+    const auto none_strip = window.box("tabs:ais");
     check(none_strip && count_near(pixels, *none_strip, kRatio, accent, 6) == 0,
           "with no tab of the tree selected, no tab is drawn chosen");
     check(window.take_events().empty(), "and the kit reports no choice of its own");
@@ -233,7 +417,7 @@ int main() {
     const auto bo_green = window.box("tab:3");
     check(bo_green && count_near(pixels, *bo_green, kRatio, Rgb{0, 255, 0}, 8) * 4 > area(*bo_green, kRatio),
           "a layer's tab_style.selected_fill is drawn on the next frame");
-    const auto taller = window.box("ai_tabs");
+    const auto taller = window.box("tabs:ais");
     check(taller && taller->h == 62.0f, "a layer's tab_style.height (52 to 60) is drawn on the next frame");
     // The person's palette overrides come last, over the strip's own fill (v1: windowTheme).
     const auto palette_first = game.must("kit_theme", R"([{"ui_palette":{"bg1":"#123456"}}])");
@@ -254,11 +438,11 @@ int main() {
     if (at == std::string::npos) return 1;
     source.replace(at, title.size(), upper);
     // The script's own test (run as it compiles) is edited with it, as its author would.
-    const std::string expected = R"(["Ada", "Bo", "Dashboard"])";
+    const std::string expected = R"(["Ada", "Bo"])";
     const auto expected_at = source.find(expected);
     check(expected_at != std::string::npos, "window_tabs.star's own test names v1's titles");
     if (expected_at == std::string::npos) return 1;
-    source.replace(expected_at, expected.size(), R"(["ADA", "BO", "Dashboard"])");
+    source.replace(expected_at, expected.size(), R"(["ADA", "BO"])");
     write_file(tabs_file, source);
     bool changed = false;
     const auto edited = game.host.reload_game_tree_if_changed(game.root, &changed);
@@ -294,7 +478,7 @@ int main() {
     const auto runs = game.host.reload_game_tree_if_changed(game.root, &changed);
     check(runs.ok && changed, "the edit that fails only when it runs compiles: " + runs.error);
     const auto failed =
-        game.call("tab_view", R"([{"tabs":[{"id":"4","kind":"ai","ai":"cy","title":"crash"}],"selected":"4"},{}])");
+        game.call("tab_view", R"([{"tabs":{"tabs":[{"id":"4","kind":"ai","ai":"cy","title":"crash"}],"selected":"4"}},{}])");
     check(!failed.ok && !failed.error.empty(), "the view fails when it runs");
     const std::string runtime = game.must("with_error", "[" + last_good + "," + json_string(failed.error) + ",{}]");
     check(window.frame(runtime, 14.0, 640.0f, 200.0f, error), "the last good view with the runtime error is drawn");
@@ -326,7 +510,7 @@ int main() {
         std::string paint_error;
         const auto window_of = [&](const std::string& of_state, const std::string& extra) {
             // window.star's frame: the header, and the hand-drawn page under it.
-            const std::string header = game.must("header", "[" + of_state + ",{}]");
+            const std::string header = game.must("header", R"([{"tabs":)" + of_state + "},{}]");
             return R"({"kind":"panel","key":"window","background":"app","overflow":"clip","width_percent":100,)"
                    R"("height_percent":100,"children":[)" +
                    header + R"(,{"kind":"legacy","key":"page","flex":"fill","min_height":0})" + extra + "]}";
@@ -402,7 +586,7 @@ int main() {
         WindowPainter::Events of_press = events;
         check(send(Kind::pointer_up, cx, cy, 8.2), "and its release");
         events.insert(events.begin(), of_press.begin(), of_press.end());
-        check(said(R"("kind":"tab_chosen","strip":"ai_tabs","id":"2")") == 1 && events.size() == 1,
+        check(said(R"("kind":"tab_chosen","strip":"tabs:ais","id":"2")") == 1 && events.size() == 1,
               "a click on the first tab chooses it, said once: " + all());
 
         check(!send(Kind::pointer_down, 10.0f, 150.0f, 8.3), "a press on the hand-drawn picture is not the window's");
@@ -435,7 +619,7 @@ int main() {
         // A click on the selected tab is said as such; dragged off, or on another tab, it is not.
         (void)send(Kind::pointer_down, bx, cy, 12.0);
         (void)send(Kind::pointer_up, bx, cy, 12.1);
-        check(said(R"("kind":"tab_clicked","strip":"ai_tabs","id":"3")") == 1 && events.size() == 1,
+        check(said(R"("kind":"tab_clicked","strip":"tabs:ais","id":"3")") == 1 && events.size() == 1,
               "a click on the selected tab is said as such: " + all());
         (void)send(Kind::pointer_down, bx, cy, 12.2);
         (void)send(Kind::pointer_move, bx, 150.0f, 12.3);
@@ -466,13 +650,13 @@ int main() {
         check(!press(kRight, false, 14.1), "before a click no tab has the keyboard");
         (void)send(Kind::pointer_down, cx, cy, 14.2);
         (void)send(Kind::pointer_up, cx, cy, 14.3);
-        check(press(kRight, false, 14.4) && said(R"("kind":"tab_chosen","strip":"ai_tabs","id":"3")") == 1,
+        check(press(kRight, false, 14.4) && said(R"("kind":"tab_chosen","strip":"tabs:ais","id":"3")") == 1,
               "Right on the first tab chooses the second: " + all());
         check(show(state) && paint(14.5), "the second selected: " + paint_error);
         check(press(kRight, true, 14.6) && events.empty(), "a held Right's repeat is taken and changes nothing: " + all());
-        check(press(kRight, false, 14.7) && said(R"("kind":"strip_end","strip":"ai_tabs","key":"right")") == 1,
+        check(press(kRight, false, 14.7) && said(R"("kind":"strip_end","strip":"tabs:ais","key":"right")") == 1,
               "Right on the last tab is the strip's end: " + all());
-        check(press(kLeft, false, 14.8) && said(R"("kind":"tab_chosen","strip":"ai_tabs","id":"2")") == 1,
+        check(press(kLeft, false, 14.8) && said(R"("kind":"tab_chosen","strip":"tabs:ais","id":"2")") == 1,
               "Left on the last chooses the first: " + all());
         check(!press('q', false, 15.0), "any other key is not the strip's");
         check(!press(kLeft, false, 15.1) && events.empty(), "and it took the keyboard from the strip");
@@ -541,6 +725,8 @@ int main() {
           "a theme with no variant is refused");
     check(!window.set_theme(R"({"variant":"dark","types":{"body":{"size":-3}}})", error),
           "a text size out of its range is refused");
+
+    header_row(repo);
 
     // 8. A strip the tree no longer declares is let go.
     const std::string two_strips =

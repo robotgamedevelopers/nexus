@@ -64,7 +64,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     facts_.set_source(c.sync, locked);
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
-    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_});
+    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch});
     if (called_ && layer_version == layer_version_ && c.scripts == scripts_ && c.script_error == script_error_ &&
         event_error_ == drawn_event_error_ && state == state_) {
         error = failure_;

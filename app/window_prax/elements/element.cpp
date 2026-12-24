@@ -162,12 +162,12 @@ float Frame::sides(PrLayoutNode node) {
     return inset(PrRectSide_Left) + inset(PrRectSide_Right);
 }
 
-float Frame::advance(std::string_view text, PrKitTextRole role) {
-    if (kit->fonts[role] == nullptr || shaper == nullptr) return 0.0f;
+float Frame::advance(std::string_view text, PrTextFont* font) {
+    if (font == nullptr || shaper == nullptr) return 0.0f;
     if (measure_ == nullptr) measure_ = prTextLayoutCreate();
     PrTextLayoutDesc desc{};
     desc.text = view_of(text);
-    desc.font = kit->fonts[role];
+    desc.font = font;
     desc.shaper = shaper;
     prTextLayoutSet(measure_, &desc);
     return std::ceil(prTextLayoutExtent(measure_).x);

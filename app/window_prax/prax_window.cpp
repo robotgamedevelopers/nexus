@@ -376,6 +376,8 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (w.stale && !refresh(w.time_s, error)) return false;
     PrAppEvent event{};
     if (!prax_event(input, event)) return false;
+    if (event.kind == PrAppEventKind_KeyDown) w.frame->keys_last = true;
+    if (event.kind == PrAppEventKind_PointerMove || event.kind == PrAppEventKind_PointerDown) w.frame->keys_last = false;
     const auto& elements = w.elements->elements();
     for (std::size_t i = elements.size(); i-- > 0;) {
         if (elements[i]->event(*w.frame, event)) return true;

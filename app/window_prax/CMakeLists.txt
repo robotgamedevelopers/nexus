@@ -47,6 +47,7 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/box.h elements/box.cpp
     elements/label.h elements/label.cpp
     elements/controls.h elements/controls.cpp
+    elements/tab_row.h elements/tab_row.cpp
     elements/tab_strip.h elements/tab_strip.cpp
     elements/legacy.h elements/legacy.cpp)
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is

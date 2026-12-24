@@ -4829,6 +4829,11 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     context.script_error = starlark_last_error();
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+    if (cfg_.window_date_override) {
+        context.calendar = local_calendar(cfg_.window_date_override());
+    } else if (!cfg_.frame_time_override) {
+        context.calendar = local_calendar(std::time(nullptr));
+    }
     return context;
 }
 

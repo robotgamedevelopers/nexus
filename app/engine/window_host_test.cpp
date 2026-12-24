@@ -301,6 +301,44 @@ void locked() {
     check(!rig.paint(&why) && has(why, "no lock"), "the hand-drawn lock screen is left: " + why);
 }
 
+// The clock moves by itself: the game is asked once when its second changes, and not between; the date and the camera
+// housing reach it as they are.
+void clock_and_notch() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    (void)rig.shell.select_tab(1, 0.0);
+    engine::WindowCalendar at{4, 24, 12, 2026, 22, 45, 7};
+    const auto paint = [&] {
+        auto c = rig.context();
+        c.calendar = at;
+        std::string error;
+        rig.rgba.assign(16 * 8 * 4, 0);
+        return rig.host.paint(c, 16, 8, 1.0f, rig.rgba, error);
+    };
+    check(paint(), "painted");
+    const auto frames = rig.host.frame_calls();
+    for (int tick = 0; tick < 60; ++tick) check(paint(), "a tick in the same second");
+    check(rig.host.frame_calls() == frames, "a second is one call");
+    at.second = 8;
+    check(paint() && paint() && rig.host.frame_calls() == frames + 1, "and the next second is one more");
+
+    engine::WindowStateInput in{rig.shell, nullptr, 10.0f, 10.0f};
+    std::string state = engine::window_state_json(in);
+    check(has(state, R"("clock":{})") && !has(state, "notch"), "with no date and no housing it says neither: " + state);
+    in.calendar = at;
+    in.notch = engine::WindowNotch{400.0f, 0.0f, 600.0f, 32.5f};
+    state = engine::window_state_json(in);
+    check(has(state, R"("clock":{"weekday":4,"day":24,"month":12,"year":2026,"hour":22,"minute":45,"second":8})") &&
+              has(state, R"("notch":{"left":400.000,"top":0.000,"right":600.000,"bottom":32.500})"),
+          "the date and the housing: " + state);
+    rig.shell.client_lock() = window::ClientLock(60.0, true);
+    check(!has(engine::window_state_json(in), "clock"), "a locked window has no header, and no clock to draw");
+    const auto now = engine::local_calendar(1766620000);
+    check(now && now->year == 2025 && now->month == 12 && now->minute < 60, "a time is a date in the person's zone");
+}
+
 void actions() {
     window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
     for (std::uint64_t id = 1; id <= 4; ++id) {
@@ -341,6 +379,7 @@ int main() {
     failures_keep_the_window();
     events_and_actions();
     locked();
+    clock_and_notch();
     actions();
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

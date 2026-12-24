@@ -15,6 +15,7 @@ constexpr Section kSections[] = {
     {"window", window_sections::window, true},
     {"lock", window_sections::lock, true},
     {"link", window_sections::link, true},
+    {"clock", window_sections::clock, false},
     {"tabs", window_sections::tabs, false},
     {"session", window_sections::session, false},
     {"prompt", window_sections::prompt, false},

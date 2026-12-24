@@ -136,7 +136,7 @@ _BUILTINS = [
     {"id": "terminals", "types": ["terminal"], "closable": True},
 ]
 
-def _tab_groups(config, plugins):
+def tab_groups(config, plugins):
     """The strip's groups in order: the layer's tab_groups, then a group for each type none of them takes."""
     groups = []
     by_id = {}
@@ -230,8 +230,8 @@ def _phone(window, state, config):
 
 # ---- What the settings become before the window draws with them -----------------------------------------------------
 
-def _clock(state, config):
-    clock = state.get("ui", {}).get("clock")
+def clock_text(clock, config):
+    """The header's clock for the person's calendar (app/engine/window_state.h, `clock`); "" shows none."""
     settings = config.get("clock", {})
     if not clock or not settings.get("visible", True):
         return ""
@@ -516,7 +516,7 @@ def window_answer(state, config):
     """Everything the window shows by rule for this state."""
     shortcuts = _tab_bindings(state, config)
     types = config.get("tab_types", [])
-    groups = _tab_groups(config, types)
+    groups = tab_groups(config, types)
     group, closable = _group_closable(state, groups)
     panels = _panels(state)
     caption = ""
@@ -567,7 +567,7 @@ def window_answer(state, config):
         "ui_flags": config.get("ui_flags", {}),
         "ui_fonts": config.get("ui_fonts", {}),
         "ui_scroll": config.get("ui_scroll", {}),
-        "clock_text": _clock(state, config),
+        "clock_text": clock_text(state.get("ui", {}).get("clock"), config),
         "clock": config.get("clock", {}),
         "message_card": config.get("message_card", {}),
         "transcript_style": _transcript_style(config),
@@ -751,7 +751,7 @@ def event(state, event, layer = {}):
     if action["do"] == "move_tab":
         # One place along its group; at the group's end it stays.
         front = tabs[rules["active_tab"]] if tabs else None
-        group = [t["id"] for t in tabs if t["kind"] == front["kind"]] if front != None else []
+        group = [t["id"] for t in tabs if t.get("group", t["kind"]) == front.get("group", front["kind"])] if front != None else []
         to = group.index(front["id"]) + action["by"] if group else -1
         if to < 0 or to >= len(group):
             return [{"do": "none"}]

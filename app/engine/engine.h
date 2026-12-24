@@ -114,6 +114,8 @@ struct EngineConfig {
     bus::Clock* clock_override = nullptr;
     // Deterministic frame time for pixel comparisons across independent renderers.
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
+    // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
+    std::time_t (*window_date_override)() = nullptr;
     // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
     // Empty: no grants. Nothing is implied for any seat name.
     std::vector<std::pair<std::string, std::string>> initial_grants;

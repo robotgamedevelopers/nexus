@@ -239,6 +239,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/modal.cpp
         engine/window_sections/prompt.cpp
         engine/window_sections/session.cpp
+        engine/window_sections/clock.cpp
         engine/window_sections/tabs.cpp
         engine/window_sections/terminal.cpp
         engine/window_sections/window.cpp
