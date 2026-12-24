@@ -1,5 +1,9 @@
 
+# The lines common/v1_check.h prints (this card is a script, so it writes them itself): one check per build kind.
 function(row70_parity passed failed)
+    math(EXPR checks "${passed} + ${failed}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E echo
+        "V1-CARD v1_parity_row70_signing checks=${checks} failed=${failed} cases=${checks} listed=0 list=no")
     execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "PARITY v1_parity_row70_signing passed=${passed} failed=${failed}")
     if(DEFINED ENV{NEXUS_PARITY_DIR})
         file(WRITE "$ENV{NEXUS_PARITY_DIR}/v1_parity_row70_signing" "PARITY v1_parity_row70_signing passed=${passed} failed=${failed}
@@ -152,11 +156,23 @@ if(DEFINED BUILD)
 endif()
 
 # ---- driver: one child per build kind in signing.tsv ----
+# A broken rig (common/v1_check.h's SETUP): one V1-SETUP-FAILED line and exit 2, never counted, no PARITY line.
+function(row70_setup_failed what)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "V1-SETUP-FAILED v1_parity_row70_signing ${what}")
+    if(CMAKE_VERSION VERSION_LESS 3.29)
+        message(FATAL_ERROR "row70: cmake ${CMAKE_VERSION} cannot exit 2 (needs 3.29): ${what}")
+    endif()
+    cmake_language(EXIT 2)
+endfunction()
+
 foreach(v ROOT FIXTURE)
     if(NOT DEFINED ${v} OR "${${v}}" STREQUAL "")
-        message(FATAL_ERROR "row70:FAIL ${v} is not set")
+        row70_setup_failed("${v} is not set")
     endif()
 endforeach()
+if(NOT EXISTS "${FIXTURE}/signing.tsv")
+    row70_setup_failed("${FIXTURE}/signing.tsv is missing")
+endif()
 file(STRINGS "${FIXTURE}/signing.tsv" lines)
 set(failed 0)
 set(count 0)
@@ -184,8 +200,7 @@ foreach(line IN LISTS lines)
 endforeach()
 math(EXPR row70_passed "${count} - ${failed}")
 if(NOT count EQUAL 3)
-    row70_parity(0 1)
-    message(FATAL_ERROR "row70:FAIL signing.tsv: expected 3 builds, read ${count}")
+    row70_setup_failed("signing.tsv: expected 3 builds, read ${count}")
 endif()
 if(failed)
     row70_parity("${row70_passed}" "${failed}")
