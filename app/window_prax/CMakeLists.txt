@@ -97,6 +97,14 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_test COMMAND app_window_prax_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     set_tests_properties(app_window_prax_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # The cards: the secret's, the question's and the lock's, by the game's own scripts.
+    add_executable(app_window_prax_card_test tests/card_test.cpp)
+    target_link_libraries(app_window_prax_card_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_compile_options(app_window_prax_card_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_card_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    add_test(NAME app_window_prax_card_test COMMAND app_window_prax_card_test)
+    set_tests_properties(app_window_prax_card_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable
