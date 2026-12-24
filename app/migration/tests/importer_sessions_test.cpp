@@ -18,7 +18,9 @@
 //                            exists
 //   stopped_stays_stopped    an AI the person stopped in v1 is stopped in v2, on the bus and in its session, also after
 //                            the gate gave the session what v1 owed it; one prompted since is not
-//   too_long_refuses         a session over what one record of v2's store holds refuses by name, before --to exists
+//   too_long_keeps_the_newest  a session over what v2 can go on with in one record arrives with its newest entries, and the
+//                            tab and the receipt say how many stayed behind
+//   cleared_stays_cleared    nothing from before a /clear is shown, held or counted as a reply
 //
 // No real time, no network; everything lives under the test's own working directory.
 #include "../importer.h"
@@ -33,6 +35,7 @@
 #include "../../store/schema.h"
 #include "../../store/store.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -429,14 +432,8 @@ void cleared_stays_cleared() {
     alder.insert(alder.begin() + 4, fixture_entry(4, "Context cleared.", kT0 + 3500));
     alder.insert(alder.begin() + 2, fixture_entry(4, "Context cleared.", kT0 + 2100));  // an earlier one
     const std::string held = "nx-2-99999999999999999999999999999999";
-    V1Entry before = fixture_entry(5, "nexus/birch
-Old seeds
-
-Forget these.", kT0 + 100);
-    before.bus_prompt = "Nexus message from birch (id " + held + ")
-Sent: 2026-09-21T13:40:00Z
-
-Old seeds";
+    V1Entry before = fixture_entry(5, "nexus/birch\nOld seeds\n\nForget these.", kT0 + 100);
+    before.bus_prompt = "Nexus message from birch (id " + held + ")\nSent: 2026-09-21T13:40:00Z\n\nOld seeds";
     alder.insert(alder.begin(), before);
     st.raw_applied["nexus:held:1:" + held] = 1;
     st.sessions[2].transcript.push_back(fixture_entry(4, "Context cleared.", kT0 + 9000));
