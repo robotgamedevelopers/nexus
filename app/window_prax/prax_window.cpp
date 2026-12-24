@@ -899,7 +899,14 @@ bool PraxWindow::frame(std::string_view view_json, double time_s, float width, f
     w.have_view = true;
     w.width = width;
     w.height = height;
-    return refresh(time_s, error);
+    if (!refresh(time_s, error)) return false;
+    // The keyboard never rests on a tab the tree does not select (v1.0.80 src/view.cpp keepFocusOnTheActiveTab): a
+    // step round the strip's end, or a selection the window made, takes it along, so the next key steps from there.
+    if (const auto focus = focused_tab()) {
+        const auto selected = std::find_if(w.tab_nodes.begin(), w.tab_nodes.end(), [](const auto& t) { return t.selected; });
+        if (selected != w.tab_nodes.end() && selected->id != *focus) prUiSetFocus(w.ui, selected->node);
+    }
+    return true;
 }
 
 bool PraxWindow::refresh(double time_s, std::string& error) {

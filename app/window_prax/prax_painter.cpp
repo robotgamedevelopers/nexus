@@ -103,10 +103,7 @@ public:
         result = {};
         if (!painted_ || !window_ || !window_->focused_tab()) return false;
         using Kind = engine::WindowKey::Kind;
-        if (e.kind == Kind::Other) {
-            window_->blur();
-            return false;
-        }
+        if (e.kind == Kind::Other) return false;
         if (e.repeated) return true;
         PraxWindow::Key key = PraxWindow::Key::Left;
         switch (e.kind) {
@@ -137,6 +134,10 @@ public:
         return true;
     }
 
+    void blur() override {
+        if (window_) window_->blur();
+    }
+
     void drop(double time_s) override {
         if (window_ && (owner_ == Owner::Painter || hovering_)) {
             window_->pointer(owner_ == Owner::Painter ? PraxWindow::Pointer::Cancel : PraxWindow::Pointer::Leave, -1.0f,
@@ -158,7 +159,9 @@ public:
             std::string error;
             (void)window_->refresh(time_s, error);
         }
-        if (owner_ == Owner::Painter) owner_ = Owner::None;
+        // A press of the window's own is forgotten too: its release may go to what opened over the band, and the band
+        // must take hovers again after that.
+        owner_ = Owner::None;
         hovering_ = false;
         press_tab_.reset();
         return held;
@@ -251,6 +254,7 @@ private:
             return false;
         }
         out = last_;
+        error = failure;   // the last good band is drawn, and the caller hears why
         with_error(f, out, failure, last_layer_.empty() ? "{}" : last_layer_);
         return true;
     }

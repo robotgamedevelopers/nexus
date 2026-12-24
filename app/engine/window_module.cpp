@@ -27,9 +27,16 @@ std::shared_ptr<WindowPainter> load_window_module(const std::string& path, const
     return nullptr;
 #else
     // The module itself, never a symbolic link to one.
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         error = errno == ELOOP ? "the window module " + path + " is a symbolic link" : "no window module at " + path;
+        return nullptr;
+    }
+    // A pipe or a device in its place would hold the window's start for ever, or never end.
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        error = "the window module " + path + " is not a regular file";
         return nullptr;
     }
     std::vector<std::uint8_t> bytes;

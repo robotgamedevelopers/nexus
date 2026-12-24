@@ -5263,9 +5263,17 @@ Status UnifiedWindowEngine::render_surface_rgba(
         const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
         const double paint_s = std::chrono::duration<double>(at.time_since_epoch()).count();
         std::string paint_error;
-        if (!paint_window_band(*cfg_.window_painter, shell_, *starlark_, win_sync_.get(), starlark_last_error(),
-                               paint_s, width_px, height_px, scale, out_rgba, paint_error)) {
-            std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", paint_error.c_str());
+        const bool drew = paint_window_band(*cfg_.window_painter, shell_, *starlark_, win_sync_.get(),
+                                            starlark_last_error(), paint_s, width_px, height_px, scale, out_rgba,
+                                            paint_error);
+        if (paint_error != window_paint_error_) {   // said once, not on every frame it lasts
+            if (!paint_error.empty()) {
+                std::fprintf(stderr, "nexus window: %s: %s\n",
+                             drew ? "the header's script failed, the last good header is shown"
+                                  : "the Prax window drew nothing",
+                             paint_error.c_str());
+            }
+            window_paint_error_ = paint_error;
         }
     }
     return Status{};
@@ -6201,13 +6209,13 @@ int run_unified_l6_side(
 
 namespace {
 
-// Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
-// An upload's chunk goes in one write, which the link refuses for ever when it is past its queue (link.cpp
+// An upload's chunk goes in one write, which the link refuses for ever when it is past its queue (session.cpp
 // write_channel): the chunk with its header (ids, session, name, sizes) must fit.
 static_assert(sync::kUploadChunkBytes + sync::kMaxUploadNameBytes + sync::kMaxUploadSessionBytes + 256u <=
-                  core::link::SessionOptions{}.tx_queue_limit,
+                  core::link::kDefaultTxQueueLimit,
               "an upload chunk must fit the link's send queue");
 
+// Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
 class SspSyncBridge final : public sync::ChannelTransport {
 public:
     explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
