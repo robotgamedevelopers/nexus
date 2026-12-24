@@ -1836,7 +1836,6 @@ Status DriverSessionManager::start_for_turn(Runtime& rt) {
         rt.finished_since_start = false;
         count_failed_start(rt);
     }
-    if (!ss.is_ok()) std::fprintf(stderr, "DBG start refused: %s\n", ss.message().c_str());
     rt.start_refused = !ss.is_ok() && !store_.failed();  // after a failed commit nothing more is kept: fail-stop
     return ss;
 }
