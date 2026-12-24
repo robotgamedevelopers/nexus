@@ -118,7 +118,7 @@ inline std::string bus_roster_v1(std::string roster) {
 }
 
 inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const PeerBusQuery& query) {
-    if (caller.is_child || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
+    if (!configured(caller.ai_name)) return {false, kDutyCallerRefusal};
     bus::BusState st;
     if (const auto loaded = bus_.snapshot_checked(st); !loaded.ok) return {false, loaded.message};
     const std::uint64_t session = session_of(caller.session_id);

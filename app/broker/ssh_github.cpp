@@ -1,8 +1,11 @@
 // nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "app/broker/ssh_login.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
 #include "app/broker/registry_tool.h"
+#include "app/broker/ssh_fleet.h"
+#include "app/broker/ssh_job.h"
 
 #include <algorithm>
 #include <climits>
@@ -28,6 +31,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <set>
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -128,16 +132,17 @@ std::string ssh_job_key(const std::string& ai, const std::string& host, const st
     return ai + "|" + host + "|" + job;
 }
 
-std::string extract_job_id(std::string_view out_text) {
-    const std::size_t at = out_text.find("JOB_ID:");
-    if (at == std::string_view::npos) return {};
-    std::string id;
-    for (std::size_t i = at + 7; i < out_text.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(out_text[i]);
-        if (std::isalnum(c) || c == '-' || c == '_') id.push_back(static_cast<char>(c));
-        else break;
+// nexus_ssh and nexus_github answer with at most v1's 131,072 bytes of output (src/server/ssh_call.h:52
+// kSshOutputLimit), and a cut answer ends "[output truncated]" as v1's does (nexus_rpc/broker_tools.py:156).
+constexpr std::size_t kV1OutputLimit = 131072;
+// v1 decodes the kept bytes with errors="replace": each maximal invalid subpart (a cut-off tail too) is one U+FFFD.
+void cut_as_v1(std::string& text, bool truncated) {
+    if (text.size() > kV1OutputLimit) {
+        text.resize(kV1OutputLimit);
+        truncated = true;
     }
-    return id;
+    text = ssh_job::utf8_replace(text);
+    if (truncated) text += "\n[output truncated]";
 }
 
 BrokerInfraResult make_ok(std::string action, std::string target, std::string cap, AccessDomain dom,
@@ -243,8 +248,7 @@ std::vector<std::string> clean_ssh_env(const std::vector<std::string>& inherited
     };
 }
 
-std::vector<std::string> clean_gh_env(const std::vector<std::string>& inherited, const BrokerDirectory& dir,
-                                      const std::string& cfg) {
+std::vector<std::string> clean_gh_env(const std::vector<std::string>& inherited, const std::string& cfg) {
     std::vector<std::string> env = minimal_safe_env(inherited);
     env.push_back("GH_CONFIG_DIR=" + cfg);
     env.push_back("XDG_DATA_HOME=" + cfg);
@@ -256,7 +260,7 @@ std::vector<std::string> clean_gh_env(const std::vector<std::string>& inherited,
     env.emplace_back("BROWSER=/usr/bin/false");
     env.emplace_back("GH_EDITOR=false");
     env.emplace_back("NO_COLOR=1");
-    if (!dir.github_secret_name.empty()) env.push_back("NEXUS_GITHUB_TOKEN_KEY=" + dir.github_secret_name);
+    env.emplace_back("GH_NO_UPDATE_NOTIFIER=1");
     return env;
 }
 
@@ -449,12 +453,14 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
     in_a.reset();
 
     constexpr std::size_t kMaxCapture = kHostRunnerMaxCapture;
-    auto read_chunk = [](const core::platform::Handle& h, std::string& dst, std::size_t cap, bool& open_f) {
+    auto read_chunk = [&out](const core::platform::Handle& h, std::string& dst, std::size_t cap, bool& open_f) {
         if (!open_f) return;
         char buf[4096]; std::size_t got = 0;
         const auto rs = core::platform::read_some(h, buf, std::min<std::size_t>(sizeof buf, cap), got);
         if (!rs.ok() || got == 0) { open_f = false; return; }
-        if (dst.size() < kMaxCapture) dst.append(buf, std::min<std::size_t>(got, kMaxCapture - dst.size()));
+        const std::size_t keep = dst.size() < kMaxCapture ? std::min<std::size_t>(got, kMaxCapture - dst.size()) : 0;
+        dst.append(buf, keep);
+        if (keep < got) out.truncated = true;
     };
     const bool has_deadline = (timeout_seconds > 0);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(has_deadline ? timeout_seconds : 0);
@@ -622,16 +628,17 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
 }
 
 #if !defined(_WIN32)
-struct ScpStageGuard {
+struct ScpStage {
     std::string dir;
     std::string file;
-    ~ScpStageGuard() {
+    SshCopyLocalTarget target;
+    ~ScpStage() {
         if (!file.empty()) ::unlink(file.c_str());
         if (!dir.empty()) ::rmdir(dir.c_str());
     }
 };
 
-bool create_scp_stage(ScpStageGuard& stage, std::string& err) {
+bool create_scp_stage(ScpStage& stage, std::string& err) {
     std::string tmpl = "/tmp/nexus-scp-stage-XXXXXX";
     char* created = ::mkdtemp(tmpl.data());
     if (created == nullptr) {
@@ -666,16 +673,17 @@ std::string win_w_to_u8(const std::wstring& w) {
     return u8;
 }
 
-struct ScpStageGuard {
+struct ScpStage {
     std::string dir;
     std::string file;
-    ~ScpStageGuard() {
+    SshCopyLocalTarget target;
+    ~ScpStage() {
         if (!file.empty()) DeleteFileW(win_u8_to_w(file).c_str());
         if (!dir.empty()) RemoveDirectoryW(win_u8_to_w(dir).c_str());
     }
 };
 
-bool create_scp_stage(ScpStageGuard& stage, std::string& err) {
+bool create_scp_stage(ScpStage& stage, std::string& err) {
     static std::atomic<std::uint64_t> seq{1};
     wchar_t tmp[MAX_PATH + 1];
     const DWORD tlen = GetTempPathW(MAX_PATH, tmp);
@@ -700,80 +708,244 @@ bool create_scp_stage(ScpStageGuard& stage, std::string& err) {
 
 #endif
 
-BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
-                             const BrokerDirectory& dir, ProcessRunner& runner, OwnedWorkLedger& ledger,
-                             const std::vector<std::string>& inherited_env) {
+namespace {
+
+// The seconds a call asked for: `fallback` when it names none, else a whole number from `lowest` up, of any size
+// (v1.0.80 served.seconds). False with the words the AI can act on for anything else.
+bool call_seconds(const JsonValue& args, std::int64_t fallback, std::int64_t lowest, std::int64_t& out,
+                  std::string& why) {
+    out = fallback;
+    const JsonValue* tv = args.find("timeoutSeconds");
+    if (tv == nullptr || tv->is_null()) return true;
+    if (!tv->is_int() || tv->int_val < lowest) {
+        why = "timeoutSeconds is a whole number of seconds, " + std::to_string(lowest) +
+              " or more (any length you want; there is no upper limit).";
+        return false;
+    }
+    out = tv->int_val;
+    return true;
+}
+
+// A deadline a clock can hold, in ms: `seconds` (plus `slack`), or FOREVER's when it is longer (v1 served.deadline).
+std::uint64_t deadline_ms(std::int64_t seconds, std::int64_t slack) {
+    const std::int64_t s = std::min<std::int64_t>(std::max<std::int64_t>(seconds, 0), kBrokerForeverSeconds);
+    return static_cast<std::uint64_t>(s + slack) * 1000ULL;
+}
+
+BrokerRunPlan refused_plan(BrokerInfraResult r) {
+    BrokerRunPlan p;
+    p.ready = false;
+    p.refusal = std::move(r);
+    return p;
+}
+
+// A run's own job id (v1 new_job: secrets.token_hex(8)); empty when the system gives no random bytes.
+std::string new_ssh_job_id() {
+    std::array<std::uint8_t, 8> bytes{};
+    if (!core::platform::random_bytes(bytes.data(), bytes.size()).ok()) return {};
+    return ssh_job::job_id_from_bytes(bytes);
+}
+
+// What the synchronous ProcessRunner takes: whole seconds, at most INT_MAX.
+int sync_seconds(std::uint64_t timeout_ms) {
+    const std::uint64_t s = (timeout_ms + 999ULL) / 1000ULL;
+    return s > 2147483647ULL ? 2147483647 : static_cast<int>(s);
+}
+
+std::string joined_output(const CommandOutput& out) {
+    std::string body = out.stdout_text;
+    if (!out.stderr_text.empty()) {
+        if (!body.empty() && body.back() != '\n') body.push_back('\n');
+        body += out.stderr_text;
+    }
+    return body;
+}
+
+}  // namespace
+
+std::string broker_timed_out_words(const std::string& what, std::int64_t seconds) {
+    return "Timed out after " + std::to_string(seconds) + " s (the limit), killed: " + what +
+           " was stopped when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds (any length; "
+           "there is no upper limit).";
+}
+
+std::string resolve_github_program(const BrokerDirectory& dir) {
+    if (!dir.github_program.empty()) return dir.github_program;
+#if !defined(_WIN32)
+    for (const char* cand : {"/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"}) {
+        struct stat st{};
+        if (::stat(cand, &st) == 0 && S_ISREG(st.st_mode)) return cand;
+    }
+#endif
+    return "/usr/bin/gh";
+}
+
+std::string copy_remote_folder(const std::string& remote) {
+    // v1 remote_folder: the folder a copy_to's remote path puts the file in, a leading ~/ dropped; none for "", ".",
+    // "/" and "~".
+    std::string folder;
+    if (!remote.empty() && remote.back() == '/') {
+        folder = remote;
+        while (!folder.empty() && folder.back() == '/') folder.pop_back();
+    } else {
+        const std::size_t slash = remote.rfind('/');
+        if (slash != std::string::npos) {
+            folder = remote.substr(0, slash);
+            // posixpath.dirname keeps a run of leading slashes whole and strips trailing ones from the head.
+            const bool all_slash = folder.find_first_not_of('/') == std::string::npos;
+            if (!all_slash) while (!folder.empty() && folder.back() == '/') folder.pop_back();
+            if (folder.empty()) folder = "/";
+        }
+    }
+    if (folder.rfind("~/", 0) == 0) folder = folder.substr(2);
+    if (folder.empty() || folder == "." || folder == "/" || folder == "~") return {};
+    return folder;
+}
+
+CommandSpec copy_to_making_folder(CommandSpec scp, const std::vector<std::string>& mkdir_argv) {
+    auto quoted = [](const std::vector<std::string>& argv) {
+        std::string out;
+        for (const std::string& a : argv) {
+            if (!out.empty()) out.push_back(' ');
+            out += ssh_job::shell_quote(a);
+        }
+        return out;
+    };
+    const std::string copy = quoted(scp.argv);
+    const std::string script =
+        "out=$(" + copy + " 2>&1); rc=$?\n"
+        "if [ \"$rc\" -ne 0 ]; then case $out in *'No such file or directory'*)\n"
+        "  made=$(" + quoted(mkdir_argv) + " 2>&1 </dev/null) || { printf '%s\\n%s' " + kCopyFolderFailed +
+        " \"$made\"; exit 1; }\n"
+        "  out=$(" + copy + " 2>&1); rc=$? ;;\nesac; fi\n"
+        "[ -z \"$out\" ] || printf '%s\\n' \"$out\"; exit \"$rc\"\n";
+    CommandSpec out;
+    out.program = "/bin/sh";
+    out.argv = {out.program, "-c", script, "nexus-ssh-copy"};
+    out.env = std::move(scp.env);
+    out.cwd = std::move(scp.cwd);
+    return out;
+}
+
+CommandSpec with_broker_key(CommandSpec inner) {
+    CommandSpec out;
+    out.program = "/bin/sh";
+    out.argv = {out.program, "-c", kBrokerKeyScript, "nexus-ssh-key", kBrokerKeyFileToken};
+    out.argv.insert(out.argv.end(), inner.argv.begin(), inner.argv.end());
+    out.env = std::move(inner.env);
+    out.cwd = std::move(inner.cwd);
+    return out;
+}
+
+bool valid_ai_login_name(std::string_view ai) {
+    // v1 policy/ai_login.py AI_LOGIN_NAME: [a-z][a-z0-9-]{0,62}. The broker puts it in a key's file name.
+    if (ai.empty() || ai.size() > 63 || ai.front() < 'a' || ai.front() > 'z') return false;
+    for (const char c : ai) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+    }
+    return true;
+}
+
+BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                       const BrokerDirectory& dir, const std::vector<std::string>& inherited_env,
+                       const std::set<std::string>& supported_key_types, bool copy_in_scratch) {
     static const std::set<std::string_view> allowed = {"action", "host", "command", "job", "timeoutSeconds", "path", "remote"};
     static const std::set<std::string_view> spoof = {"ai", "user", "login", "key", "identity", "identity_file",
                                                      "ssh_auth_sock", "as", "from"};
+    // action login: the caller's own forced-command deploy logins, a separate path (app/broker/ssh_login.h).
+    if (const JsonValue* av = args.is_object() ? args.find("action") : nullptr; av && av->is_string() &&
+                                                                                av->string_val == "login") {
+        return plan_ssh_login(caller, args, policy, dir);
+    }
+    if (args.is_object() && args.find("login") != nullptr) {
+        return refused_plan(make_refusal(
+            "", "", "ssh", caller.access_domain(), {},
+            "login is for action login only: run, wait, copy_to and copy_from reach fleet machines."));
+    }
     std::string why;
-    if (!check_unknown_keys(args, allowed, spoof, why)) return make_refusal("", "", "ssh", caller.access_domain(), {}, why);
+    if (!check_unknown_keys(args, allowed, spoof, why)) return refused_plan(make_refusal("", "", "ssh", caller.access_domain(), {}, why));
     std::string action, host, command, job, path, remote;
-    SshCopyLocalTarget local_target;
     if (!args.get_string("action", action) || !args.get_string("host", host)) {
-        return make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: action and host are required");
+        return refused_plan(make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: action and host are required"));
     }
     args.get_string("command", command);
     args.get_string("job", job);
     args.get_string("path", path);
     args.get_string("remote", remote);
-    std::int64_t timeout_s = (action == "copy_to" || action == "copy_from") ? 600 : 150;
-    if (const JsonValue* tv = args.find("timeoutSeconds")) {
-        if (!tv->is_int() || tv->int_val < 0 || tv->int_val > 3600) {
-            return make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: timeoutSeconds must be 0..3600");
-        }
-        timeout_s = tv->int_val;
+    const bool is_scp = (action == "copy_to" || action == "copy_from");
+    // v1.0.80: run and wait wait timeoutSeconds (0 only looks) and give ssh JOB_SLACK more; a copy is stopped when
+    // its timeoutSeconds (1 or more) runs out. No ceiling either way.
+    std::int64_t seconds = 0;
+    if (!call_seconds(args, is_scp ? kSshCopyDefaultSeconds : kSshJobDefaultSeconds, is_scp ? 1 : 0, seconds, why)) {
+        return refused_plan(make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: " + why));
     }
     if (has_nul(host) || has_nul(command) || has_nul(job) || has_nul(path) || has_nul(remote)) {
-        return make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: NUL byte rejected");
+        return refused_plan(make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: NUL byte rejected"));
     }
-    if (!valid_ssh_name(host)) return make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: invalid fleet host name");
+    if (!valid_ssh_name(host)) return refused_plan(make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: invalid fleet host name"));
+    auto stage = std::make_shared<ScpStage>();
     if (action == "run") {
-        if (command.empty()) return make_refusal(action, host, "ssh.run", caller.access_domain(), {}, "nexus_ssh: command required");
+        // v1 job_call: a run's job id is the broker's own (16 hex digits), whatever the arguments say.
+        bool blank = true;
+        for (const char c : command) blank = blank && std::isspace(static_cast<unsigned char>(c));
+        if (blank) return refused_plan(make_refusal(action, host, "ssh.run", caller.access_domain(), {}, "Give the command to run."));
+        job = dir.ssh_job_id ? dir.ssh_job_id() : new_ssh_job_id();
+        if (!ssh_job::valid_job_id(job)) return refused_plan(make_refusal(action, host, "ssh.run", caller.access_domain(), {}, "The run has no job id."));
     } else if (action == "wait") {
-        if (job.empty()) return make_refusal(action, host, "ssh.wait", caller.access_domain(), {}, "nexus_ssh: job required");
-    } else if (action == "copy_to" || action == "copy_from") {
-        if (path.empty() || remote.empty() || remote.front() == '-' || has_path_part(path, ".git") || has_path_part(path, "..")) {
-            return make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)");
+        if (!ssh_job::valid_job_id(job)) return refused_plan(make_refusal(action, host, "ssh.wait", caller.access_domain(), {}, "Give the job id a run returned (16 hex digits)."));
+    } else if (is_scp) {
+        if (path.empty() || remote.empty() || remote.front() == '-' || remote.find('\n') != std::string::npos || has_path_part(path, ".git") || has_path_part(path, "..")) {
+            return refused_plan(make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)"));
         }
-        if (!validate_ssh_copy_local_path(path, action == "copy_to", ssh_copy_roots_for(dir, caller), local_target, why,
+        if (!validate_ssh_copy_local_path(path, action == "copy_to", ssh_copy_roots_for(dir, caller), stage->target, why,
                                           ssh_copy_fence_for(dir, caller))) {
-            return make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, why);
+            return refused_plan(make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, why));
         }
-        path = local_target.resolved;
+        path = stage->target.resolved;
     } else {
-        return make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: action must be run, wait, copy_to, or copy_from");
+        return refused_plan(make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: action must be run, wait, copy_to, or copy_from"));
     }
 
     PolicyQuery pq{caller, "nexus_ssh", action, host, action == "copy_to" || action == "run", args};
     const PolicyDecision dec = policy.evaluate(pq);
-    if (!dec.allowed) return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, dec.reason);
+    if (!dec.allowed) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, dec.reason));
 
-    const auto it = dir.ssh_hosts.find(host);
-    if (it == dir.ssh_hosts.end()) return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: host '" + host + "' not registered");
-    const SshHostEntry& entry = it->second;
+    const SshHostEntry* found = find_ssh_host(dir.ssh_hosts, host);
+    if (found == nullptr) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, not_a_fleet_machine_words(host)));
+    const SshHostEntry& entry = *found;
+    // v1 _pq_options_for: a non-admin AI has no shell login on some machines (the server policy's lists).
+    if (!(caller.is_admin && !caller.is_child) && dir.ssh_login_refusal) {
+        const std::string name = entry.host.empty() ? host : entry.host;
+        const auto os = dir.ssh_host_os.find(name);
+        const std::string no_login = dir.ssh_login_refusal(name, os == dir.ssh_host_os.end() ? std::string() : os->second);
+        if (!no_login.empty()) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, no_login));
+    }
     const std::string login = entry.user_override.empty() ? caller.ai_name : entry.user_override;
     std::string path_err;
     if (!validate_broker_private_path(dir.known_hosts_path, "known_hosts_path", path_err)) {
-        return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: " + path_err);
+        return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: " + path_err));
     }
     if (!validate_broker_private_path(dir.broker_agent_socket, "broker_agent_socket", path_err)) {
-        return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: " + path_err);
+        return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: " + path_err));
     }
     const std::string& known_hosts = dir.known_hosts_path;
     const std::string& agent_sock = dir.broker_agent_socket;
+    // Part 5: the broker's run gives ssh the caller's v1 login key as an inherited key file (kBrokerKeyFileToken).
+    const bool with_key = copy_in_scratch && !dir.ai_login_key_dir.empty();
+    if (with_key && !valid_ai_login_name(caller.ai_name)) {
+        return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "The AI name is not a login name."));
+    }
 
-    CommandSpec spec;
-    const bool is_scp = (action == "copy_to" || action == "copy_from");
+    BrokerRunPlan plan;
+    plan.tool = "nexus_ssh";
+    CommandSpec& spec = plan.spec;
     spec.program = is_scp ? "/usr/bin/scp" : "/usr/bin/ssh";
     spec.argv.push_back(spec.program);
     if (is_scp) spec.argv.emplace_back("-q");
-    const std::set<std::string>& supported_keys =
-        dir.supported_ssh_key_algorithms.empty() ? cached_host_ssh_key_algorithms()
-                                                 : dir.supported_ssh_key_algorithms;
-    const std::string host_keys = select_ssh_key_algorithms(kPqSshHostKeys, supported_keys);
+    const std::string host_keys = select_ssh_key_algorithms(kPqSshHostKeys, supported_key_types);
     const std::vector<std::pair<const char*, std::string>> opts = {
-        {"IdentitiesOnly=", "yes"}, {"IdentityFile=", "none"}, {"IdentityAgent=", agent_sock}, {"BatchMode=", "yes"},
+        {"IdentitiesOnly=", "yes"}, {"IdentityFile=", with_key ? std::string(kBrokerKeyFileToken) : std::string("none")},
+        {"IdentityAgent=", with_key ? std::string("none") : agent_sock}, {"BatchMode=", "yes"},
         {"StrictHostKeyChecking=", "yes"}, {"UserKnownHostsFile=", known_hosts}, {"GlobalKnownHostsFile=", "/dev/null"},
         {"UpdateHostKeys=", "no"}, {"ClearAllForwardings=", "yes"}, {"ForwardAgent=", "no"},
         {"ForwardX11=", "no"}, {"PermitLocalCommand=", "no"}, {"ControlMaster=", "no"},
@@ -791,135 +963,427 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
         spec.argv.push_back("HostKeyAlias=" + entry.host_key_alias);
     }
     spec.argv.emplace_back("--");
-    const std::string dest = entry.address.empty() ? entry.host : entry.address;
-    ScpStageGuard scp_stage;
+    // v1: the record's address (its HostName), else the host as the AI named it.
+    const std::string dest = entry.address.empty() ? host : entry.address;
     std::string scp_local_arg = path;
-    if (is_scp) {
+    if (is_scp && copy_in_scratch) {
+        // The run's scratch directory is its working directory: scp names the file relative to it.
+        scp_local_arg = action == "copy_to"
+                            ? std::string(kScratchCopyDir) + "/" +
+                                  std::filesystem::path(stage->target.rel).filename().string()
+                            : std::string(kScratchCopyFile);
+        plan.stage = stage;
+        plan.copy_in_scratch = true;
+    } else if (is_scp) {
         std::string stage_err;
-        if (!create_scp_stage(scp_stage, stage_err)) {
-            return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, stage_err);
+        if (!create_scp_stage(*stage, stage_err)) {
+            return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, stage_err));
         }
         if (action == "copy_to" &&
-            !confined_stage_copy_to(local_target.root, local_target.rel, scp_stage.file, stage_err)) {
-            return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, stage_err);
+            !confined_stage_copy_to(stage->target.root, stage->target.rel, stage->file, stage_err)) {
+            return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, stage_err));
         }
-        scp_local_arg = scp_stage.file;
+        scp_local_arg = stage->file;
+        plan.stage = stage;
     }
-    if (action == "run") { spec.argv.push_back(dest); spec.argv.push_back(command); }
-    else if (action == "wait") { spec.argv.push_back(dest); spec.argv.push_back("nexus-ssh-wait --job " + job); }
+    // v1 job_command: the job script, run by the login shell ssh starts on the machine.
+    if (action == "run") { spec.argv.push_back(dest); spec.argv.push_back(ssh_job::job_command("run", job, seconds, command)); }
+    else if (action == "wait") { spec.argv.push_back(dest); spec.argv.push_back(ssh_job::job_command("wait", job, seconds)); }
     else if (action == "copy_to") { spec.argv.push_back(scp_local_arg); spec.argv.push_back(dest + ":" + remote); }
     else { spec.argv.push_back(dest + ":" + remote); spec.argv.push_back(scp_local_arg); }
 
-    if (!verify_pq_ssh_argv(spec.argv, why)) return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, why);
+    if (!verify_pq_ssh_argv(spec.argv, why)) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, why));
     spec.env = clean_ssh_env(inherited_env, agent_sock, dec.key_names);
-
-    const CommandOutput out = runner.run(spec, static_cast<int>(timeout_s), {});
-    if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, dec.capability, host, action, dec.domain, dec.key_names};
-    }
-    if (action == "copy_from" && !out.timed_out && out.exit_code == 0) {
-        std::string commit_err;
-        if (!confined_commit_copy_from(scp_stage.file, local_target.root, local_target.rel, commit_err)) {
-            return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, commit_err);
-        }
-    }
-
-    std::string body = out.stdout_text;
-    if (!out.stderr_text.empty()) {
-        if (!body.empty() && body.back() != '\n') body.push_back('\n');
-        body += out.stderr_text;
-    }
-
-    if (action == "run") {
-        std::string detected_job = extract_job_id(body);
-        if (out.timed_out && detected_job.empty()) detected_job = "ssh-" + host + "-bg";
-        if (!detected_job.empty()) {
-            std::string own_id, own_err;
-            if (ledger.declare(caller.ai_name, "ssh " + host + ": " + command.substr(0, 120), "+2h",
-                               "nexus_ssh wait/stop on " + host + " job " + detected_job, own_id, own_err)) {
-                ledger.link_ssh_job(caller.ai_name, host, detected_job, own_id);
-                if (!body.empty() && body.back() != '\n') body.push_back('\n');
-                body += "[nexus_own declared: " + own_id + " for ssh job " + detected_job + "]";
+    if (action == "copy_to" && copy_in_scratch) {
+        // v1: a copy_to whose remote folder is not there makes it (mkdir -p over the same ssh) and copies once more.
+        const std::string folder = copy_remote_folder(remote);
+        if (!folder.empty()) {
+            std::vector<std::string> mkdir_argv;
+            mkdir_argv.emplace_back("/usr/bin/ssh");
+            for (std::size_t i = 1; i + 2 < spec.argv.size(); ++i) {
+                if (i == 1 && spec.argv[i] == "-q") continue;
+                mkdir_argv.push_back(spec.argv[i]);
             }
-        }
-    } else if (action == "wait" && !out.timed_out && out.exit_code == 0) {
-        std::string linked_own, rel_err;
-        if (ledger.take_ssh_job_own_id(caller.ai_name, host, job, linked_own) &&
-            ledger.release(caller.ai_name, linked_own, rel_err)) {
-            if (!body.empty() && body.back() != '\n') body.push_back('\n');
-            body += "[nexus_own released: " + linked_own + "]";
+            mkdir_argv.push_back(dest);
+            mkdir_argv.push_back("mkdir -p -- " + ssh_job::shell_quote(folder));
+            if (!verify_pq_ssh_argv(mkdir_argv, why)) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, why));
+            spec = copy_to_making_folder(std::move(spec), mkdir_argv);
+            plan.ssh_remote = remote;
         }
     }
+    if (with_key) {
+        spec = with_broker_key(std::move(spec));
+        plan.login_key_root = dir.ai_login_key_dir;
+        plan.login_key_name = caller.ai_name + "-pq";
+    }
 
-    std::string text = body + (body.empty() || body.back() == '\n' ? "" : "\n") +
-                       "Exit " + std::to_string(out.exit_code) + (out.timed_out ? " (timed out)" : "");
-    return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false, std::move(text), dec.capability, host, action,
-                             dec.domain, dec.key_names};
+    plan.ready = true;
+    plan.timeout_seconds = seconds;
+    plan.timeout_ms = deadline_ms(seconds, is_scp ? 0 : kSshJobSlackSeconds);
+    plan.action = action;
+    plan.target = host;
+    plan.capability = dec.capability;
+    plan.what = "nexus_ssh " + action;
+    plan.ssh_command = command;
+    plan.ssh_job = job;
+    plan.domain = dec.domain;
+    plan.key_names = dec.key_names;
+    // The broker's wall: its known_hosts directory read-only, ssh's port out.
+    plan.grant_read_dirs = {std::filesystem::path(known_hosts).parent_path().string()};
+    plan.grant_net_tcp = {"22"};
+    return plan;
 }
 
-BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
-                                const BrokerDirectory& dir, ProcessRunner& runner,
-                                const std::vector<std::string>& inherited_env) {
+bool fleet_registry_read_spec(const CallerContext& caller, const BrokerDirectory& dir,
+                              const std::vector<std::string>& inherited_env, CommandSpec& spec, int& timeout_seconds,
+                              std::string& why) {
+    JsonValue args = JsonValue::make_object();
+    JsonValue list = JsonValue::make_array();
+    for (const char* a : {"machine", "list", "--json"}) list.array_val.push_back(JsonValue::make_string(a));
+    args.set("args", std::move(list));
+    // A read: every AI may make it, so no grant is ever looked up.
+    const GrantCheck no_grants = [](const std::string&, const std::string&) { return false; };
+    const NovaConfigPlan plan = plan_registry_call(caller, args, no_grants, std::string(), inherited_env);
+    if (!plan.ok) {
+        why = plan.refusal;
+        return false;
+    }
+    spec = CommandSpec{};
+    spec.program = resolve_nova_bin_dir(dir, inherited_env) + "/nova-config";
+    spec.argv.push_back(spec.program);
+    spec.argv.insert(spec.argv.end(), plan.args.begin(), plan.args.end());
+    spec.env = clean_nova_bridge_env(inherited_env, caller);
+    spec.env.insert(spec.env.end(), plan.env.begin(), plan.env.end());
+    timeout_seconds = plan.timeout_seconds;
+    return true;
+}
+
+bool stage_copy_into(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why,
+                     const std::atomic<bool>* cancel) {
+    if (!plan.copy_in_scratch || !plan.stage || plan.action != "copy_to") {
+        why = "SSH REFUSED: not a copy_to staged in the run's scratch directory";
+        return false;
+    }
+    const std::string folder = scratch_dir + "/" + kScratchCopyDir;
+    std::error_code ec;
+    if (!std::filesystem::create_directory(folder, ec)) {
+        why = "SSH REFUSED: the copy's staging folder could not be made";
+        return false;
+    }
+    return confined_stage_copy_to(plan.stage->target.root, plan.stage->target.rel,
+                                  folder + "/" + std::filesystem::path(plan.stage->target.rel).filename().string(), why,
+                                  cancel, /*keep_mode=*/true);
+}
+
+bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why,
+                      const std::atomic<bool>* cancel) {
+    if (!plan.copy_in_scratch || !plan.stage || plan.action != "copy_from") {
+        why = "SSH REFUSED: not a copy_from staged in the run's scratch directory";
+        return false;
+    }
+    return confined_commit_copy_from(scratch_dir + "/" + kScratchCopyFile, plan.stage->target.root,
+                                     plan.stage->target.rel, why, cancel);
+}
+
+BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& plan, const CommandOutput& out,
+                             OwnedWorkLedger& ledger) {
+    const std::string& action = plan.action;
+    const std::string& host = plan.target;
+    if (action == "login") return finish_ssh_login(plan, out);
+    if (!out.spawn_error.empty()) {
+        return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, plan.capability, host, action, plan.domain, plan.key_names};
+    }
+    if (action == "copy_from" && !out.timed_out && out.exit_code == 0 && plan.stage && !plan.copy_in_scratch) {
+        std::string commit_err;
+        if (!confined_commit_copy_from(plan.stage->file, plan.stage->target.root, plan.stage->target.rel, commit_err)) {
+            return make_refusal(action, host, plan.capability, plan.domain, plan.key_names, commit_err);
+        }
+    }
+    if (action == "copy_to" && !out.timed_out && out.exit_code != 0 && !plan.ssh_remote.empty() &&
+        out.stdout_text.rfind(std::string(kCopyFolderFailed) + "\n", 0) == 0) {
+        std::string said = out.stdout_text.substr(std::string(kCopyFolderFailed).size() + 1);
+        while (!said.empty() && std::isspace(static_cast<unsigned char>(said.back()))) said.pop_back();
+        while (!said.empty() && std::isspace(static_cast<unsigned char>(said.front()))) said.erase(0, 1);
+        return make_refusal(action, host, plan.capability, plan.domain, plan.key_names,
+                            "The folder for " + plan.ssh_remote + " does not exist on " + host +
+                                " and could not be made: " + (said.empty() ? std::string("mkdir -p failed") : said));
+    }
+    if (out.timed_out && (action == "copy_to" || action == "copy_from")) {
+        return make_refusal(action, host, plan.capability, plan.domain, plan.key_names,
+                            broker_timed_out_words(plan.what, plan.timeout_seconds));
+    }
+    std::string body = joined_output(out);
+    if (action == "run" || action == "wait") {
+        // v1 job_reply, and v1 _record_ssh_ledger: a run the machine may still be running is declared in the caller's
+        // ledger until a wait finds it ended.
+        const ssh_job::JobReply r = ssh_job::job_reply(
+            host, plan.ssh_job, plan.timeout_seconds,
+            out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
+        if (action == "run" && r.said == "running") {
+            std::string own_id, own_err;
+            if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
+                               "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err)) {
+                ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
+            }
+        } else if (action == "wait" && r.completed) {
+            std::string own_id, rel_err;
+            if (!ledger.take_ssh_job_own_id(caller.ai_name, host, plan.ssh_job, own_id)) {
+                const std::string prefix = "nexus_ssh job " + plan.ssh_job + " on " + host;
+                for (const OwnedWorkItem& item : ledger.list(caller.ai_name)) {
+                    if (item.what == prefix || item.what.rfind(prefix + ":", 0) == 0) {
+                        own_id = item.id;
+                        break;
+                    }
+                }
+            }
+            if (!own_id.empty()) (void)ledger.release(caller.ai_name, own_id, rel_err);
+        }
+        return BrokerInfraResult{!r.is_error, false, r.text, plan.capability, host, action, plan.domain, plan.key_names};
+    }
+
+    cut_as_v1(body, out.truncated);
+    std::string text = body + (body.empty() || body.back() == '\n' ? "" : "\n") +
+                       "Exit " + std::to_string(out.exit_code);
+    if (out.timed_out) {
+        text += " (timed out after " + std::to_string(plan.timeout_seconds + kSshJobSlackSeconds) +
+                " s, the limit: timeoutSeconds " + std::to_string(plan.timeout_seconds) + " and " +
+                std::to_string(kSshJobSlackSeconds) + " s for ssh; any length, there is no upper limit)";
+    }
+    return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false, std::move(text), plan.capability, host, action,
+                             plan.domain, plan.key_names};
+}
+
+BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                             const BrokerDirectory& dir, ProcessRunner& runner, OwnedWorkLedger& ledger,
+                             const std::vector<std::string>& inherited_env) {
+    if (const JsonValue* av = args.is_object() ? args.find("action") : nullptr;
+        av != nullptr && av->is_string() && av->string_val == "login") {
+        return handle_ssh_login(caller, args, policy, dir, runner);
+    }
+    BrokerRunPlan plan = plan_ssh(caller, args, policy, dir, inherited_env,
+                                  dir.supported_ssh_key_algorithms.empty() ? cached_host_ssh_key_algorithms()
+                                                                           : dir.supported_ssh_key_algorithms);
+    if (!plan.ready) return std::move(plan.refusal);
+    const CommandOutput out = runner.run(plan.spec, sync_seconds(plan.timeout_ms), {});
+    return finish_ssh(caller, plan, out, ledger);
+}
+
+BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                          const BrokerDirectory& dir, const std::vector<std::string>& inherited_env) {
     static const std::set<std::string_view> allowed = {"args", "timeoutSeconds"};
     static const std::set<std::string_view> spoof = {"ai", "token", "gh_token", "github_token", "as", "credential"};
     std::string why;
-    if (!check_unknown_keys(args, allowed, spoof, why)) return make_refusal("", "", "github", caller.access_domain(), {}, why);
+    if (!check_unknown_keys(args, allowed, spoof, why)) return refused_plan(make_refusal("", "", "github", caller.access_domain(), {}, why));
     const JsonValue* arr = args.find("args");
     if (arr == nullptr || !arr->is_array() || arr->array_val.empty()) {
-        return make_refusal("", "", "github", caller.access_domain(), {}, "nexus_github: non-empty args array required");
+        return refused_plan(make_refusal("", "", "github", caller.access_domain(), {}, "nexus_github: non-empty args array required"));
     }
     std::vector<std::string> gh_args;
     for (const auto& item : arr->array_val) {
         if (!item.is_string() || item.string_val.empty() || has_nul(item.string_val)) {
-            return make_refusal("", "", "github", caller.access_domain(), {}, "nexus_github: every arg must be a non-empty string");
+            return refused_plan(make_refusal("", "", "github", caller.access_domain(), {}, "nexus_github: every arg must be a non-empty string"));
         }
         gh_args.push_back(item.string_val);
     }
-    int timeout_s = 600;
-    if (const JsonValue* tv = args.find("timeoutSeconds")) {
-        if (!tv->is_int() || tv->int_val < 1 || tv->int_val > 3600) {
-            return make_refusal(gh_args[0], "", "github", caller.access_domain(), {}, "nexus_github: timeoutSeconds must be 1..3600");
-        }
-        timeout_s = static_cast<int>(tv->int_val);
+    std::int64_t seconds = 0;
+    if (!call_seconds(args, kGithubDefaultSeconds, 1, seconds, why)) {
+        return refused_plan(make_refusal(gh_args[0], "", "github", caller.access_domain(), {}, "nexus_github: " + why));
     }
 
     std::string repo;
     bool writes = false;
     if (const std::string floor_err = github_security_floor(gh_args, repo, writes); !floor_err.empty()) {
-        return make_refusal(gh_args[0], repo, "github." + gh_args[0], caller.access_domain(), {}, floor_err);
+        return refused_plan(make_refusal(gh_args[0], repo, "github." + gh_args[0], caller.access_domain(), {}, floor_err));
     }
 
     PolicyQuery pq{caller, "nexus_github", gh_args[0], repo, writes, args};
     const PolicyDecision dec = policy.evaluate(pq);
-    if (!dec.allowed) return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, dec.reason);
+    if (!dec.allowed) return refused_plan(make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, dec.reason));
 
     std::string cfg_err;
     if (!validate_broker_private_path(dir.github_config_dir, "github_config_dir", cfg_err)) {
-        return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, "GITHUB REFUSED: " + cfg_err);
+        return refused_plan(make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, "GITHUB REFUSED: " + cfg_err));
     }
 
     std::string cfg_why;
     if (!validate_gh_config_dir(dir.github_config_dir, cfg_why)) {
-        return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, cfg_why);
+        return refused_plan(make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, cfg_why));
     }
 
-    CommandSpec spec;
-    spec.program = "/usr/bin/gh";
-    spec.cwd = dir.github_config_dir;
-    spec.argv.emplace_back("gh");
-    spec.argv.insert(spec.argv.end(), gh_args.begin(), gh_args.end());
-    spec.env = clean_gh_env(inherited_env, dir, dir.github_config_dir);
+    BrokerRunPlan plan;
+    plan.tool = "nexus_github";
+    plan.spec.program = resolve_github_program(dir);
+    plan.spec.cwd = dir.github_config_dir;
+    plan.spec.argv.push_back(plan.spec.program);
+    plan.spec.argv.insert(plan.spec.argv.end(), gh_args.begin(), gh_args.end());
+    plan.spec.env = clean_gh_env(inherited_env, dir.github_config_dir);
+    // The token gh reads (GH_TOKEN), from the vault secret dir.github_secret_name: put in gh's environment by the
+    // runner after its plan, never in argv or in this plan, and redacted from what gh prints.
+    if (!dir.github_secret_name.empty()) plan.secret_env.emplace_back("GH_TOKEN", dir.github_secret_name);
+    // The broker's wall: gh's own config directory read-only, HTTPS out.
+    plan.grant_read_dirs = {dir.github_config_dir};
+    plan.grant_net_tcp = {"443"};
+    plan.ready = true;
+    plan.timeout_seconds = seconds;
+    plan.timeout_ms = deadline_ms(seconds, 0);
+    plan.action = gh_args[0];
+    plan.target = repo;
+    plan.capability = dec.capability;
+    plan.what = "nexus_github " + gh_args[0];
+    if (gh_args.size() > 1 && !gh_args[1].empty() && gh_args[1].front() != '-') plan.what += " " + gh_args[1];
+    plan.domain = dec.domain;
+    plan.key_names = dec.key_names;
+    return plan;
+}
 
-    const CommandOutput out = runner.run(spec, timeout_s, {});
+BrokerInfraResult finish_github(const BrokerRunPlan& plan, const CommandOutput& out) {
     if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "GITHUB ERROR: " + out.spawn_error, dec.capability, repo, gh_args[0],
-                                 dec.domain, dec.key_names};
+        return BrokerInfraResult{false, false, "GITHUB ERROR: " + out.spawn_error, plan.capability, plan.target,
+                                 plan.action, plan.domain, plan.key_names};
     }
-    std::string text = out.stdout_text;
-    if (!out.stderr_text.empty()) { if (!text.empty() && text.back() != '\n') text.push_back('\n'); text += out.stderr_text; }
-    return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,
+    if (out.timed_out) {
+        return make_refusal(plan.action, plan.target, plan.capability, plan.domain, plan.key_names,
+                            broker_timed_out_words(plan.what, plan.timeout_seconds));
+    }
+    std::string text = joined_output(out);
+    cut_as_v1(text, out.truncated);
+    return BrokerInfraResult{out.exit_code == 0, false,
                              text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
-                             dec.capability, repo, gh_args[0], dec.domain, dec.key_names};
+                             plan.capability, plan.target, plan.action, plan.domain, plan.key_names};
+}
+
+BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                                const BrokerDirectory& dir, ProcessRunner& runner,
+                                const std::vector<std::string>& inherited_env) {
+    BrokerRunPlan plan = plan_github(caller, args, policy, dir, inherited_env);
+    if (!plan.ready) return std::move(plan.refusal);
+    const CommandOutput out = runner.run(plan.spec, sync_seconds(plan.timeout_ms), {});
+    return finish_github(plan, out);
+}
+
+namespace {
+
+// What v1 starts the command from (store_exec.go serverHost): the login's plain environment, its system directories first, so
+// a program in the login's own folders never stands in for one a command handed a secret was meant to find.
+std::vector<std::string> secrets_exec_env(std::string& path) {
+    path = "/opt/nova/sdk/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+    const std::string home = ssh_login_server_home(), login = ssh_login_server_login();
+    if (!home.empty()) path += ":" + home + "/.local/bin:" + home + "/go/bin";
+    std::vector<std::string> env = {"PATH=" + path, "LANG=en_US.UTF-8"};
+    if (!home.empty()) env.push_back("HOME=" + home);
+    if (!login.empty()) {
+        env.push_back("USER=" + login);
+        env.push_back("LOGNAME=" + login);
+    }
+    return env;
+}
+
+// A bare program name as a shell finds it on `path`; a name with a "/" is itself. Empty: not found.
+std::string program_on_path(const std::string& name, const std::string& path) {
+    if (name.find('/') != std::string::npos) return name;
+#if !defined(_WIN32)
+    for (std::size_t at = 0; at <= path.size();) {
+        const std::size_t end = std::min(path.find(':', at), path.size());
+        const std::string file = path.substr(at, end - at) + "/" + name;
+        struct stat st{};
+        if (::stat(file.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(file.c_str(), X_OK) == 0) return file;
+        at = end + 1;
+    }
+#else
+    (void)path;
+#endif
+    return {};
+}
+
+}  // namespace
+
+BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy) {
+    static const std::set<std::string_view> allowed = {"action", "name", "seat", "publicKey", "names", "only",
+                                                       "command", "cwd", "timeoutSeconds"};
+    static const std::set<std::string_view> spoof = {"ai", "account", "owner", "session_id", "is_admin", "admin", "as"};
+    const std::string action = "exec";
+    std::string why;
+    if (!check_unknown_keys(args, allowed, spoof, why)) {
+        return refused_plan(make_refusal(action, "", "secrets.exec", caller.access_domain(), {}, why));
+    }
+    const PolicyDecision dec = policy.evaluate(PolicyQuery{caller, "nexus_secrets", action, "", true, args});
+    if (!dec.allowed) return refused_plan(make_refusal(action, "", dec.capability, dec.domain, dec.key_names, dec.reason));
+    const auto refuse = [&](const std::string& words) {
+        return refused_plan(make_refusal(action, "", dec.capability, dec.domain, {}, words));
+    };
+
+    BrokerRunPlan plan;
+    const JsonValue* cmd_val = args.find("command");
+    if (cmd_val == nullptr || !cmd_val->is_array() || cmd_val->array_val.empty()) {
+        return refuse("nexus_secrets exec: non-empty command array required");
+    }
+    for (const auto& item : cmd_val->array_val) {
+        // The program must be named; an argument may be empty, as in v1.
+        if (!item.is_string() || (item.string_val.empty() && plan.spec.argv.empty()) || has_nul(item.string_val)) {
+            return refuse("nexus_secrets exec: invalid command element");
+        }
+        plan.spec.argv.push_back(item.string_val);
+    }
+    const JsonValue* ov = args.find("only");
+    if (ov == nullptr || !ov->is_array() || ov->array_val.empty()) {
+        return refuse("nexus_secrets exec: non-empty only array of secret names required");
+    }
+    for (const auto& s : ov->array_val) {
+        if (!s.is_string() || !valid_secret_name(s.string_val)) {
+            return refuse("nexus_secrets exec: invalid secret name in only");
+        }
+        if (std::find(plan.key_names.begin(), plan.key_names.end(), s.string_val) != plan.key_names.end()) continue;
+        plan.key_names.push_back(s.string_val);
+        plan.secret_env.emplace_back(s.string_val, s.string_val);
+    }
+    if (!call_seconds(args, 120, 1, plan.timeout_seconds, why)) return refuse("nexus_secrets exec: " + why);
+    plan.timeout_ms = deadline_ms(plan.timeout_seconds, 0);
+
+    std::string path, raw_cwd;
+    plan.spec.env = secrets_exec_env(path);
+    args.get_string("cwd", raw_cwd);
+    // Any absolute directory and any program, as v1's: the admin's own shell has no wall, so a list here would keep out
+    // nothing. No cwd: the runner's, the directory the session works in.
+    if (!raw_cwd.empty()) {
+        std::error_code ec;
+        if (has_nul(raw_cwd) || !std::filesystem::path(raw_cwd).is_absolute() || !std::filesystem::is_directory(raw_cwd, ec)) {
+            return refuse("SECRETS EXEC REFUSED reason=other: the working directory \"" + raw_cwd +
+                          "\" is not an absolute directory");
+        }
+        plan.spec.cwd = raw_cwd;
+    }
+    const std::string program = program_on_path(plan.spec.argv[0], path);
+    if (program.empty()) {
+        return refuse("SECRETS EXEC REFUSED reason=no-command: no program " + plan.spec.argv[0] + " on the PATH " + path);
+    }
+    plan.spec.program = plan.spec.argv[0] = program;
+    plan.tool = "nexus_secrets";
+    plan.as_admin = true;
+    plan.ready = true;
+    plan.action = action;
+    plan.capability = dec.capability;
+    plan.domain = dec.domain;
+    plan.what = "nexus_secrets exec";
+    return plan;
+}
+
+BrokerInfraResult finish_secrets_exec(const BrokerRunPlan& plan, const CommandOutput& out) {
+    if (!out.spawn_error.empty()) {
+        const std::string why = "SECRETS EXEC ERROR: " + out.spawn_error;
+        return BrokerInfraResult{false, false, why, plan.capability, plan.target, plan.action, plan.domain, plan.key_names,
+                                 why};
+    }
+    std::string body = joined_output(out);
+    if (out.timed_out) {
+        body += "\nnexus_secrets exec: timed out after " + std::to_string(plan.timeout_seconds) +
+                " s (the limit, timeoutSeconds), killed";
+    }
+    if (!body.empty() && body.back() != '\n') body.push_back('\n');
+    // v1's status of a command its limit ended: killed by signal 9.
+    const int status = out.timed_out ? 137 : out.exit_code;
+    body += "SECRETS EXEC EXIT " + std::to_string(status);
+    return BrokerInfraResult{status == 0, false, body, plan.capability, plan.target, plan.action, plan.domain,
+                             plan.key_names, (out.timed_out ? "timed out, exit " : "exit ") + std::to_string(status)};
 }
 
 BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
@@ -950,71 +1414,15 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
     }
 
     if (action == "exec") {
-        const JsonValue* cmd_val = args.find("command");
-        if (cmd_val == nullptr || !cmd_val->is_array() || cmd_val->array_val.empty()) {
-            return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: non-empty command array required");
+        BrokerRunPlan plan = plan_secrets_exec(caller, args, policy);
+        if (!plan.ready) return std::move(plan.refusal);
+        for (const auto& [env_name, name] : plan.secret_env) {
+            const auto it = dir.raw_secrets_for_tests.find(name);
+            if (it == dir.raw_secrets_for_tests.end() || has_nul(it->second)) continue;
+            if (redactor != nullptr) redactor->register_secret(it->second);
+            plan.spec.env.push_back(env_name + "=" + it->second);
         }
-        std::vector<std::string> argv;
-        for (const auto& item : cmd_val->array_val) {
-            if (!item.is_string() || item.string_val.empty() || has_nul(item.string_val)) {
-                return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: invalid command element");
-            }
-            argv.push_back(item.string_val);
-        }
-        std::vector<std::string> only;
-        const JsonValue* ov = args.find("only");
-        if (ov == nullptr || !ov->is_array() || ov->array_val.empty()) {
-            return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: non-empty only array of secret names required");
-        }
-        for (const auto& s : ov->array_val) {
-            if (!s.is_string() || !valid_secret_name(s.string_val)) {
-                return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: invalid secret name in only");
-            }
-            only.push_back(s.string_val);
-        }
-        int timeout_s = 120;
-        if (const JsonValue* tv = args.find("timeoutSeconds")) {
-            if (!tv->is_int() || tv->int_val < 1 || tv->int_val > 3600) {
-                return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: timeoutSeconds must be 1..3600");
-            }
-            timeout_s = static_cast<int>(tv->int_val);
-        }
-
-        std::string raw_cwd, resolved_cwd;
-        args.get_string("cwd", raw_cwd);
-        if (!validate_secrets_exec_target(argv[0], raw_cwd, dir.allowed_workspace_roots, resolved_cwd, why)) {
-            return make_refusal(action, target, dec.capability, dec.domain, {}, why);
-        }
-
-        CommandSpec spec;
-        spec.program = argv[0];
-        spec.argv = std::move(argv);
-        spec.cwd = std::move(resolved_cwd);
-        // F9: Scrub inherited broker environment down to safe minimal PATH/HOME/LANG + ONLY secrets named in `only`.
-        spec.env = minimal_safe_env(inherited_env);
-        spec.env.push_back("NEXUS_SECRETS_ONLY=" + join_strings(only, ","));
-        for (const std::string& sec_name : only) {
-            const auto it = dir.raw_secrets_for_tests.find(sec_name);
-            if (it != dir.raw_secrets_for_tests.end() && !has_nul(it->second)) {
-                if (redactor != nullptr) redactor->register_secret(it->second);
-                spec.env.push_back(sec_name + "=" + it->second);
-            }
-        }
-
-        const CommandOutput out = runner.run(spec, timeout_s, {});
-        if (!out.spawn_error.empty()) {
-            return BrokerInfraResult{false, false, "SECRETS EXEC ERROR: " + out.spawn_error, dec.capability, target,
-                                     action, dec.domain, only};
-        }
-        std::string body = out.stdout_text;
-        if (!out.stderr_text.empty()) {
-            if (!body.empty() && body.back() != '\n') body.push_back('\n');
-            body += out.stderr_text;
-        }
-        if (!body.empty() && body.back() != '\n') body.push_back('\n');
-        body += "SECRETS EXEC EXIT " + std::to_string(out.exit_code);
-        return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false, body, dec.capability, target, action,
-                                 dec.domain, only};
+        return finish_secrets_exec(plan, runner.run(plan.spec, sync_seconds(plan.timeout_ms), {}));
     }
 
     if (action == "set") {

@@ -9,7 +9,7 @@
 //      verifying another seat's MCP socket and state_dir/vault are blocked while own MCP socket succeeds).
 #include "app/broker/json.h"
 #include "app/drivers/json.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/engine/engine.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/tests/claude_token_fixture.h"
@@ -1411,7 +1411,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                 eng.pump_seat_endpoints();
                 (void)try_read_line_nonblocking(sub_fd, rx, rep);
             }
-            CHECK(rep.find("child subagents cannot open or append session cairns") != std::string::npos);
+            CHECK(!rep.empty() && rep.find("child subagents") == std::string::npos);  // answered as its AI is
             ::close(sub_fd);
         }
     }

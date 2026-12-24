@@ -5,6 +5,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -19,6 +20,7 @@
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
+#include "app/broker/ssh_fleet.h"
 #include "app/broker/ssh_github.h"
 #include "app/broker/status_tools.h"
 #include "app/broker/timer_tools.h"
@@ -85,6 +87,16 @@ struct BrokerConfig {
     // Off-loop helper-bridge dispatcher (`WalledProcessRunner` `PinnedHelper`), invoked after native board/timer/bus
     // branches and synchronous validation/grant checks (`prepare_nova_bridge_call`).
     std::function<bool(const CallerContext&, const std::string&, NovaBridgePreparedCall, AsyncToolAnswer)> async_nova_bridge;
+    // Runs a planned nexus_ssh or nexus_github call off the loop (the engine's walled runner, row 1.12). True: `done`
+    // is called once, on the broker's owner thread, before the broker is destroyed. False: nothing ran, and `why`
+    // says what refused it. Unset: those tools take the synchronous process_runner path.
+    std::function<bool(const CallerContext&, const BrokerRunPlan&, BrokerRunDone, std::string& why)> broker_run;
+    // Reads nexus_ssh's fleet off the loop before the call plans (row 1.12 part 4; ssh_fleet.h read_fleet_for): the
+    // registry, whether `host` is this machine, the fleet's known_hosts and the host's ssh key types. True: `done` is
+    // called once with the snapshot, on the broker's owner thread, before the broker is destroyed. False: nothing ran,
+    // and `why` says what refused it. Unset: nexus_ssh plans with directory.ssh_hosts as configured.
+    using FleetReadDone = std::function<void(FleetSnapshot)>;
+    std::function<bool(const CallerContext&, const std::string& host, FleetReadDone, std::string& why)> ssh_fleet_read;
     ClockMsFn clock_ms;
     // nexus_asked and nexus_rough_edge keep their files here (v1's <server dir>/house). Empty: no house, and they say so.
     std::string house_dir;
@@ -138,6 +150,11 @@ private:
                                    const CallerContext& caller, std::uint64_t start_ms);
     void emit_audit(const CallerContext& caller, const std::string& tool, const BrokerInfraResult& res,
                     const std::string& outcome, std::uint64_t duration_ms);
+    // Row 1.12: plans a nexus_ssh or nexus_github call and hands it to broker_run; the reply goes out when it ends.
+    // Empty: deferred. Otherwise the reply now (a refusal).
+    std::string plan_and_run_broker_call(const CallerContext& caller, const std::string& tool_name,
+                                         const JsonValue& tool_args, const JsonValue& request_id, std::uint64_t start_ms,
+                                         std::shared_ptr<Reply> reply);
 
     BrokerConfig config_;
     DefaultPolicyEvaluator default_policy_;

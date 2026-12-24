@@ -59,7 +59,6 @@ BrokerInfraResult handle_duty(const CallerContext& caller, const JsonValue& args
         return duty_result(false, "", caller, kDutyNoStateRefusal);
     }
     // Presence is the AI's own, set from its own conversation, never by a child working for it.
-    if (caller.is_child) return duty_result(false, "", caller, kDutyCallerRefusal);
     DutyAsk ask;
     ask.ai = caller.ai_name;
     ask.session_id = caller.session_id;

@@ -157,7 +157,7 @@ public:
     DutyAnswer peer_send(const CallerContext& caller, const std::string& to,
                          const std::string& subject, const std::string& body, const std::string& reply_to) override {
         const std::uint64_t session = session_of(caller.session_id);
-        if (caller.is_child || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
+        if (!configured(caller.ai_name)) return {false, kDutyCallerRefusal};
         if (caller.session_id == "0") return {false, kSeatUnbound};
         bus::BusState gate_state;
         if (const auto loaded = bus_.snapshot_checked(gate_state); !loaded.ok) return {false, loaded.message};
@@ -187,7 +187,6 @@ public:
 
     DutyAnswer peer_query(const CallerContext& caller, const PeerBusQuery& query) override;
     DutyAnswer peer_ledger(const CallerContext& caller) override {
-        if (caller.is_child) return {false, kDutyCallerRefusal};
         bus::BusState state;
         if (const auto status = bus_.snapshot_checked(state); !status.ok) return {false, status.message};
         if (!configured(caller.ai_name, state)) return {false, kDutyCallerRefusal};

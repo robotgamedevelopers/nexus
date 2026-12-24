@@ -1,0 +1,395 @@
+#include "tab_strip.h"
+
+#include "kit_names.h"
+#include "label.h"
+
+#include <algorithm>
+#include <set>
+#include <utility>
+
+namespace nexus::app::window_prax {
+
+namespace {
+
+// A held tab no tree declares, selected while the tree selects none, so the kit never keeps a choice of its own
+// (v1: src/view.cpp kNoTab).
+constexpr std::uint64_t kNoTab = ~std::uint64_t(0);
+
+// A kit tab's id: nonzero and never the held empty tab, from the game's id for it.
+std::uint64_t kit_id_of(std::string_view id) {
+    std::uint64_t h = prHashString(view_of(id), 0x4e78546162u);
+    if (h == 0 || h == kNoTab) h = 1;
+    return h;
+}
+
+// A fill that breathes and flashes as v1's selected tab does (src/view.cpp highlight, the SDR branch): its alpha is
+// opacity * (1 + energy * (pulse * sin(2 pi t / period) + flash * exp(-age / flash_seconds))), at most 1, where age is
+// the time since the tab was selected.
+struct PulseSpec {
+    PrColor color{};
+    double opacity = 1, energy = 0, pulse = 0, flash = 0, period = 1, flash_seconds = 1;
+
+    bool read(Reader& r, const JsonValue& node, const std::string& at) {
+        std::optional<PrColor> ink;
+        std::optional<double> o, e, p, f, t, s;
+        if (!r.color(node, "color", ink, at) || !r.number(node, "opacity", 0, 1, o, at) ||
+            !r.number(node, "energy", 0, 100, e, at) || !r.number(node, "pulse", -10, 10, p, at) ||
+            !r.number(node, "flash", -10, 10, f, at) || !r.number(node, "period", 0.001, 3600, t, at) ||
+            !r.number(node, "flash_seconds", 0.001, 3600, s, at)) {
+            return false;
+        }
+        if (!ink || !o || !e || !p || !f || !t || !s) {
+            return r.fail(at + " needs color, opacity, energy, pulse, flash, period and flash_seconds");
+        }
+        *this = PulseSpec{*ink, *o, *e, *p, *f, *t, *s};
+        return true;
+    }
+
+    PrColor at(double now, double since) const {
+        PrColor fill = color;
+        const double age = std::max(0.0, now - since);
+        const double phase = now * 6.283185307179586 / period;
+        fill.a = static_cast<float>(std::clamp(
+            opacity * (1.0 + energy * (pulse * std::sin(phase) + flash * std::exp(-age / flash_seconds))), 0.0, 1.0));
+        return fill;
+    }
+};
+
+struct TabSpec {
+    std::string id;
+    std::uint64_t kit_id = 0;
+    bool selected = false;
+    std::optional<float> height, margin_left, radius;
+    std::optional<PrKitAlign> align;
+    std::optional<PrColor> background;
+    std::optional<PulseSpec> pulse;
+    bool bottom_rule = true;
+    std::optional<LabelSpec> label;
+    std::vector<PrKitTextRole> reserve;   // measure the label in each of these roles; the tab is as wide as the widest
+
+    bool read(Reader& r, const JsonValue& node, const std::string& where) {
+        if (!r.text(node, "id", id, where)) return false;
+        if (id.empty()) return r.fail(where + " has no id");
+        kit_id = kit_id_of(id);
+        std::optional<bool> chosen, rule;
+        if (!r.flag(node, "selected", chosen, where) || !r.flag(node, "bottom_rule", rule, where) ||
+            !r.length(node, "height", height, where) || !r.length(node, "margin_left", margin_left, where) ||
+            !r.length(node, "radius", radius, where) || !r.choice(node, "align", kAligns, align, where) ||
+            !r.color(node, "background", background, where)) {
+            return false;
+        }
+        selected = chosen.value_or(false);
+        bottom_rule = rule.value_or(true);
+        if (const auto* p = Reader::field(node, "pulse")) {
+            if (!pulse.emplace().read(r, *p, where + ".pulse")) return false;
+        }
+        if (const auto* l = Reader::field(node, "label")) {
+            if (!label.emplace().read(r, *l, where + ".label")) return false;
+        }
+        const auto* list = Reader::field(node, "reserve");
+        if (list == nullptr) return true;
+        const auto* roles = list->as_array();
+        if (roles == nullptr) return r.fail(where + ".reserve is not a list of roles");
+        for (const auto& name : *roles) {
+            const auto* s = name.as_string();
+            std::optional<PrKitTextRole> role;
+            for (const auto& [n, v] : kRoles) {
+                if (s != nullptr && n == *s) role = v;
+            }
+            if (!role) return r.fail(where + ".reserve names a role the kit does not have");
+            reserve.push_back(*role);
+        }
+        return true;
+    }
+};
+
+struct Spec {
+    std::optional<PrKitControlSize> size;
+    std::optional<PrKitDirection> direction;
+    std::optional<PrKitFlex> flex;
+    std::optional<bool> reorderable, grow, keys;
+    std::optional<float> height;
+    std::vector<TabSpec> tabs;
+
+    // The index of the selected tab, or the number of tabs for none.
+    std::size_t selected() const {
+        std::size_t at = tabs.size();
+        for (std::size_t i = 0; i < tabs.size(); ++i) {
+            if (tabs[i].selected) at = i;
+        }
+        return at;
+    }
+};
+
+class TabStrip final : public Element {
+public:
+    ~TabStrip() override { prKitTabsDestroy(tabs_); }
+
+    bool read(Reader& r, const JsonValue& node, const std::string& where) override {
+        next_ = {};
+        if (given_key().empty()) return r.fail(where + " has no key");
+        if (!r.choice(node, "size", kSizes, next_.size, where) ||
+            !r.choice(node, "direction", kDirections, next_.direction, where) ||
+            !r.choice(node, "flex", kFlexes, next_.flex, where) ||
+            !r.flag(node, "reorderable", next_.reorderable, where) || !r.flag(node, "grow", next_.grow, where) ||
+            !r.flag(node, "keys", next_.keys, where) ||
+            !r.length(node, "height", next_.height, where)) {
+            return false;
+        }
+        const auto* list = Reader::field(node, "tabs");
+        if (list == nullptr) return true;
+        const auto* tabs = list->as_array();
+        if (tabs == nullptr) return r.fail(where + ".tabs is not a list");
+        std::set<std::uint64_t> seen;
+        for (std::size_t i = 0; i < tabs->size(); ++i) {
+            TabSpec tab;
+            if (!tab.read(r, (*tabs)[i], where + ".tabs[" + std::to_string(i) + "]")) return false;
+            if (!seen.insert(tab.kit_id).second) return r.fail(where + " holds the tab id '" + tab.id + "' twice");
+            next_.tabs.push_back(std::move(tab));
+        }
+        return true;
+    }
+
+    void commit() override { spec_ = std::move(next_); }
+
+    void declare(Frame& f, PrLayoutNode parent) override {
+        const std::size_t at = spec_.selected();
+        const std::uint64_t selected = at < spec_.tabs.size() ? spec_.tabs[at].kit_id : 0;
+        const std::string& selected_id = at < spec_.tabs.size() ? spec_.tabs[at].id : key();
+        if (since_id_ != selected_id) {
+            since_id_ = selected_id;
+            since_s_ = f.time_s;
+        }
+        sync_tabs(selected);
+        PrKitChoiceStyle choice{};
+        if (spec_.size) choice.size = *spec_.size;
+        if (spec_.direction) choice.direction = *spec_.direction;
+        const PrLayoutNode strip = prKitTabStrip(f.kit, parent,
+            PrKitTabStrip{.key = ui_key(), .tabs = tabs_, .group = 0,
+                          .reorderable = spec_.reorderable.value_or(false), .collapsesSingle = false,
+                          .disabled = false},
+            choice);
+        report_move(f);
+        PrKitPlace place{};
+        if (spec_.height) place.height = prKitPx(*spec_.height);
+        if (spec_.flex) place.flex = *spec_.flex;
+        prKitPlace(f.kit, strip, place);
+        if (spec_.grow.value_or(false)) f.restyle_flex(strip, [](PrLayoutFlexStyle& flex) { flex.grow = 1; });
+        f.remember(given_key(), strip);
+        nodes_.clear();
+        for (const auto& tab : spec_.tabs) nodes_.push_back(declare_tab(f, strip, tab));
+        // A click on a tab, or Left or Right on a focused one, selects it in the kit as the strip is declared. The game
+        // hears of it, and the next round puts the tree's selection back until the game's next tree has the choice (v1:
+        // src/view.cpp strip, "made through the model's select_tab").
+        const std::uint64_t now = prKitTabsSelected(tabs_);
+        // The kit selects the tab it dropped too: the move says so (tab_moved), and is not said twice.
+        if (now == 0 || now == kNoTab || now == selected || moved_ == f.serial) return;
+        for (const auto& tab : spec_.tabs) {
+            if (tab.kit_id == now) say(f, "tab_chosen", tab.id);
+        }
+    }
+
+    void laid_out(Frame& f) override {
+        // A click on the selected tab chooses nothing in the kit; the game still hears of it (v1: the session menu
+        // opens there, src/view.cpp routeSessionMenu, anchored on the active tab).
+        const auto clicked = std::exchange(clicked_, {});
+        if (!clicked.empty() && said_ != f.serial) say(f, "tab_clicked", clicked);
+        // The keyboard never rests on a tab the tree does not select (v1: src/view.cpp keepFocusOnTheActiveTab), so the
+        // next key steps from the one it does; and on none, where the game says it is not the strip's (`keys`). Not
+        // while a press is held, nor in the frame that says a choice: the kit gives the pressed tab the keyboard before
+        // its release chooses it, and the game's next tree is what judges that.
+        const std::size_t focus = focused(f), at = spec_.selected();
+        if (focus >= nodes_.size() || !press_.empty() || said_ == f.serial) return;
+        if (!spec_.keys.value_or(true)) {
+            prUiSetFocus(f.ui, kPrLayoutNodeNone);
+        } else if (at < nodes_.size() && at != focus) {
+            // Prax takes a focus asked for at the end of its next round: run that round now, or the next key would still
+            // be routed from the tab before, and the next press's own focus replaced.
+            prUiSetFocus(f.ui, nodes_[at]);
+            f.again();
+        }
+    }
+
+    bool event(Frame& f, const PrAppEvent& e) override {
+        // Only the primary button presses a tab.
+        if ((e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp) && e.pointer.button != 0) {
+            return false;
+        }
+        switch (e.kind) {
+        case PrAppEventKind_PointerDown: {
+            const std::size_t at = tab_at(f, e.pointer.position);
+            press_ = at < spec_.tabs.size() ? spec_.tabs[at].id : std::string();
+            press_selected_ = at < spec_.tabs.size() && spec_.tabs[at].selected;
+            dragged_ = false;
+            // A press outside the strip takes the keyboard from it.
+            if (at == spec_.tabs.size() && focused(f) < nodes_.size()) prUiSetFocus(f.ui, kPrLayoutNodeNone);
+            return false;
+        }
+        case PrAppEventKind_PointerMove: {
+            const std::size_t at = tab_at(f, e.pointer.position);
+            if (at == spec_.tabs.size() || spec_.tabs[at].id != press_) dragged_ = true;
+            return false;
+        }
+        case PrAppEventKind_PointerUp: {
+            const std::size_t at = tab_at(f, e.pointer.position);
+            if (!press_.empty() && press_selected_ && !dragged_ && at < spec_.tabs.size() && spec_.tabs[at].id == press_) {
+                clicked_ = press_;
+            }
+            press_.clear();
+            return false;
+        }
+        case PrAppEventKind_PointerCancel: press_.clear(); return false;
+        case PrAppEventKind_KeyDown: return key_down(f, e);
+        default: return false;
+        }
+    }
+
+    // Left and Right alone, unmodified (caps lock aside): every other key goes on, and the strip keeps the keyboard.
+    bool keyboard(const Frame& f, const PrAppEvent& e) const override {
+        return e.kind == PrAppEventKind_KeyDown && has_keys(f) && arrow(e);
+    }
+
+    bool wants_frame(double) const override {
+        const std::size_t at = spec_.selected();
+        return at < spec_.tabs.size() && spec_.tabs[at].pulse.has_value();
+    }
+
+private:
+    // The kit tab with the keyboard, or their number for none.
+    std::size_t focused(const Frame& f) const {
+        const PrLayoutNode focus = prUiFocus(f.ui);
+        if (focus == kPrLayoutNodeNone) return nodes_.size();
+        return static_cast<std::size_t>(std::find(nodes_.begin(), nodes_.end(), focus) - nodes_.begin());
+    }
+
+    // Whether the arrows are the strip's now: the game gives them to it, and one of its tabs has the keyboard. Asked of
+    // each key, not only after a frame: a click gives a tab the keyboard whatever the game says.
+    bool has_keys(const Frame& f) const { return spec_.keys.value_or(true) && focused(f) < nodes_.size(); }
+
+    // The tab at a point, or their number for none, or where something lies over the strip.
+    std::size_t tab_at(const Frame& f, PrVec2 p) const {
+        const PrLayoutNode top = f.topmost(p);
+        for (std::size_t i = 0; i < nodes_.size() && i < spec_.tabs.size(); ++i) {
+            if (f.inside(top, nodes_[i])) return i;
+        }
+        return spec_.tabs.size();
+    }
+
+    static bool arrow(const PrAppEvent& e) {
+        const auto held = e.modifiers & static_cast<PrAppModifierFlags>(~PrAppModifierFlag_CapsLock);
+        return held == 0 && (e.keyboard.key == PrAppKey_Left || e.keyboard.key == PrAppKey_Right);
+    }
+
+    bool key_down(Frame& f, const PrAppEvent& e) {
+        if (!has_keys(f) || !arrow(e)) return false;
+        if (e.keyboard.repeat) return true;
+        // Where the kit stops, the game says where the key goes (window_tabs.star, tab_navigation_wrap).
+        const bool left = e.keyboard.key == PrAppKey_Left;
+        const std::size_t at = spec_.selected();
+        if (spec_.tabs.empty() || at != (left ? 0 : spec_.tabs.size() - 1)) return false;
+        f.emit("{\"kind\":\"strip_end\",\"strip\":" + jl::json_escape(given_key()) + ",\"key\":\"" +
+               (left ? "left" : "right") + "\"}");
+        return true;
+    }
+
+    void say(Frame& f, const char* kind, const std::string& id) {
+        f.emit(std::string("{\"kind\":\"") + kind + "\",\"strip\":" + jl::json_escape(given_key()) + ",\"id\":" +
+               jl::json_escape(id) + "}");
+        said_ = f.serial;
+    }
+
+    // The strip's kit tabs hold exactly the tree's, in its order, then the empty tab; the tree's selected tab is
+    // selected, or the empty tab when it selects none (v1: src/view.cpp syncTabs).
+    void sync_tabs(std::uint64_t selected) {
+        if (tabs_ == nullptr) tabs_ = prKitTabsCreate();
+        std::vector<std::uint64_t> ids;
+        for (const auto& t : spec_.tabs) ids.push_back(t.kit_id);
+        ids.push_back(kNoTab);
+        for (std::uint32_t i = prKitTabsCount(tabs_); i-- > 0;) {
+            const std::uint64_t id = prKitTabsAt(tabs_, i);
+            if (std::find(ids.begin(), ids.end(), id) == ids.end()) prKitTabsRemove(tabs_, id);
+        }
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            const auto at = static_cast<std::uint32_t>(i);
+            if (prKitTabsAt(tabs_, at) == ids[i]) continue;
+            if (prKitTabsIndex(tabs_, ids[i]) == prKitTabsCount(tabs_)) {
+                prKitTabsInsert(tabs_, ids[i], at);
+            } else {
+                prKitTabsMove(tabs_, tabs_, ids[i], at);
+            }
+        }
+        prKitTabsSelect(tabs_, selected != 0 ? selected : kNoTab);
+    }
+
+    // A drop within a reorderable strip is applied by the kit as the strip is declared and not reported: it is read
+    // back from the kit's order (v1: src/view.cpp mirrorMove). The next round puts the tree's order back until the
+    // game's next tree has the move.
+    void report_move(Frame& f) {
+        std::vector<std::uint64_t> shown;
+        for (std::uint32_t i = 0; i < prKitTabsCount(tabs_); ++i) {
+            if (prKitTabsAt(tabs_, i) != kNoTab) shown.push_back(prKitTabsAt(tabs_, i));
+        }
+        const std::size_t n = spec_.tabs.size();
+        if (shown.size() != n) return;
+        std::size_t lo = 0;
+        while (lo < n && shown[lo] == spec_.tabs[lo].kit_id) ++lo;
+        if (lo == n) return;
+        std::size_t hi = n - 1;
+        while (hi > lo && shown[hi] == spec_.tabs[hi].kit_id) --hi;
+        // One tab moved: from the first differing place to the last, or from the last to the first.
+        const bool down = shown[lo] != spec_.tabs[hi].kit_id;
+        const std::size_t from = down ? lo : hi, to = down ? hi : lo;
+        std::string order;
+        for (const auto& t : spec_.tabs) order += (order.empty() ? "" : ",") + jl::json_escape(t.id);
+        f.emit("{\"kind\":\"tab_moved\",\"strip\":" + jl::json_escape(given_key()) + ",\"id\":" +
+               jl::json_escape(spec_.tabs[from].id) + ",\"to\":" + std::to_string(to) + ",\"order\":[" + order + "]}");
+        said_ = moved_ = f.serial;
+        dragged_ = true;
+    }
+
+    PrLayoutNode declare_tab(Frame& f, PrLayoutNode strip, const TabSpec& spec) {
+        const PrLayoutNode tab = prKitTab(f.kit, strip, PrKitTab{.id = spec.kit_id, .disabled = false});
+        std::optional<PrColor> fill = spec.background;
+        if (spec.pulse) fill = spec.pulse->at(f.time_s, since_s_);
+        if (fill || spec.radius || !spec.bottom_rule) {
+            f.restyle_decoration(tab, [&](PrLayoutDecorationStyle& decoration) {
+                if (fill) decoration.background = prColor16FromColor(*fill);
+                if (spec.radius) {
+                    for (auto& corner : decoration.radii) corner = prLayoutLengthPx(*spec.radius);
+                }
+                if (!spec.bottom_rule) decoration.borderStyle[PrRectSide_Bottom] = PrDrawBorderStyle_None;
+            });
+        }
+        PrKitPlace place{};
+        if (spec.height) place.height = prKitPx(*spec.height);
+        if (spec.margin_left) place.margin.left = *spec.margin_left;
+        if (spec.align) place.align = *spec.align;
+        if (spec.label && !spec.reserve.empty()) {
+            float widest = 0.0f;
+            for (const auto role : spec.reserve) widest = std::max(widest, f.advance(spec.label->text, role));
+            place.width = prKitPx(widest + f.sides(tab));
+        }
+        prKitPlace(f.kit, tab, place);
+        f.remember("tab:" + spec.id, tab);
+        if (spec.label) (void)spec.label->declare(f, tab, key_of("label"), "tab:" + spec.id + ":label");
+        return tab;
+    }
+
+    Spec spec_, next_;
+    PrKitTabs* tabs_ = nullptr;
+    std::vector<PrLayoutNode> nodes_;   // the last round's tabs, in the tree's order
+    std::string since_id_;              // the selected tab, and since when
+    double since_s_ = 0.0;
+    std::string press_;                 // the tab a held press began on, empty for none
+    bool press_selected_ = false;
+    bool dragged_ = false;              // that press left its tab, or moved one
+    std::string clicked_;               // the selected tab, pressed and released with no drag, until laid_out
+    std::uint64_t said_ = 0;            // the frame that last reported a choice or a move
+    std::uint64_t moved_ = 0;           // the frame that last reported a move
+};
+
+}  // namespace
+
+std::unique_ptr<Element> make_tab_strip() { return std::make_unique<TabStrip>(); }
+
+}  // namespace nexus::app::window_prax

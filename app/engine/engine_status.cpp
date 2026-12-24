@@ -86,7 +86,7 @@ void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller)
         if (snap->meter.has_value()) health.meter = meter_of(*snap->meter);
     }
     // The bus's line is its own answer to `pending`, as in v1 (health.ts: the pending query). A child has no mail.
-    if (bus_ && bus_clock_ && !caller.is_child) {
+    if (bus_ && bus_clock_) {
         broker::PeerBusQuery query;
         query.action = "pending";
         const broker::DutyAnswer said = broker::BusDutyHost(*bus_, *bus_clock_).peer_query(caller, query);

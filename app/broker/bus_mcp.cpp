@@ -225,7 +225,7 @@ BrokerInfraResult handle_send(const CallerContext& caller, const JsonValue& args
         body = "In reply to message bus id " + reply + "\n\n" + body;
         reply.clear();
     }
-    if (caller.is_child || caller.ai_name.empty()) {
+    if (caller.ai_name.empty()) {
         return answer(caller, false, kDutyCallerRefusal, cap, to, "send");
     }
     if (peer == nullptr) return answer(caller, false, kNativeBusMissing, cap, to, "send");
@@ -270,7 +270,7 @@ BrokerInfraResult handle_status(const CallerContext& caller, const JsonValue& ar
         return answer(caller, false, kStatusRefusal, cap, "", action);
     }
     auto refuse = [&](const std::string& text) { return answer(caller, false, text, cap, "", action); };
-    if (caller.is_child || caller.ai_name.empty()) return refuse(kDutyCallerRefusal);
+    if (caller.ai_name.empty()) return refuse(kDutyCallerRefusal);
 
     const bool session_action =
         action == "name" || action == "show sessions" || action == "start" || action == "restart";

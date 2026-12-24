@@ -304,17 +304,31 @@ void test_caller_spoofing_and_secrets_exec_scope() {
     CHECK(exec_non_admin.find("v2-secrets-exec-scope") != std::string::npos);
     CHECK(runner.specs.empty());
 
-    // Admin CHILD must ALSO fail secrets.exec.
+    // A child of an ordinary AI is refused like its parent.
+    CallerContext plain_child = non_admin;
+    plain_child.is_child = true;
+    const std::string exec_plain_child = extract_text(
+        call_tool_json(srv, plain_child, 31, "nexus_secrets",
+                       R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","hi"]})"), is_err);
+    CHECK(is_err && exec_plain_child.find("v2-secrets-exec-scope") != std::string::npos && runner.specs.empty());
+
+    // A child of the admin is allowed, as in v1: no value comes back, and the audit record says it was a child.
     CallerContext admin_child = non_admin;
     admin_child.ai_name = "emma";
     admin_child.owner = "glenn";
     admin_child.is_admin = true;
     admin_child.is_child = true;
     const std::string exec_child = extract_text(
-        call_tool_json(srv, admin_child, 4, "nexus_secrets", R"({"action":"exec","command":["/bin/echo","hi"]})"), is_err);
-    CHECK(is_err && runner.specs.empty());
+        call_tool_json(srv, admin_child, 4, "nexus_secrets",
+                       R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","hi"]})"), is_err);
+    CHECK(!is_err && runner.specs.size() == 1);
+    CHECK(exec_child.find("SECRETS EXEC EXIT 0") != std::string::npos);
+    CHECK(exec_child.find("top-secret-demo-val") == std::string::npos);
+    CHECK(audit.snapshot().back().is_child && audit.snapshot().back().caller_ai == "emma" &&
+          audit.snapshot().back().action == "exec");
+    runner.specs.clear();
 
-    // Non-child admin succeeds AND output secret is redacted!
+    // The admin itself succeeds AND output secret is redacted!
     CallerContext admin = admin_child;
     admin.is_child = false;
     const std::string exec_ok = extract_text(
@@ -326,22 +340,24 @@ void test_caller_spoofing_and_secrets_exec_scope() {
     CHECK(exec_ok.find("<REDACTED>") != std::string::npos);
     CHECK(exec_ok.find("SECRETS EXEC EXIT 0") != std::string::npos);
 
-    // Every single one of those 5 calls was audited with true server caller identity.
+    // Every single one of those 6 calls was audited with true server caller identity.
     const auto recs = audit.snapshot();
-    CHECK(recs.size() == 5);
+    CHECK(recs.size() == 6);
     CHECK(recs[0].caller_ai == "muse" && recs[0].outcome == "refused");
     CHECK(recs[2].caller_ai == "muse" && recs[2].outcome == "refused");
-    CHECK(recs[4].caller_ai == "emma" && recs[4].outcome == "ok");
+    CHECK(recs[3].caller_ai == "muse" && recs[3].is_child && recs[3].outcome == "refused");
+    CHECK(recs[5].caller_ai == "emma" && !recs[5].is_child && recs[5].outcome == "ok");
 }
 
 void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     MemoryAuditSink audit;
     RecordingProcessRunner runner;
     runner.next_output.exit_code = 0;
-    runner.next_output.stdout_text = "JOB_ID:job-77 running\n";
+    runner.next_output.stdout_text = "nexus-job-started 00000000000000aa\nnexus-job-running 00000000000000aa 0\n";
 
     BrokerConfig cfg;
     cfg.directory = sample_directory();
+    cfg.directory.ssh_job_id = [] { return std::string("00000000000000aa"); };
     cfg.audit_sink = &audit;
     cfg.process_runner = &runner;
     cfg.inherited_env = {"PATH=/usr/bin", "SSH_AUTH_SOCK=/Users/person/.ssh/evil.sock", "SSH_AGENT_PID=123"};
@@ -360,12 +376,13 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
                        is_err);
     CHECK(is_err);  // mas host refused on mixed domain!
 
-    // Robot host succeeds with ONLY ID_EMMA + auto-declares own-1 for JOB_ID:job-77.
+    // Robot host succeeds with ONLY ID_EMMA; a job still running is declared (v1 _record_ssh_ledger).
     const std::string r_ok = extract_text(
         call_tool_json(srv, emma_mixed, 2, "nexus_ssh", R"({"action":"run","host":"vision","command":"make check"})"),
         is_err);
     CHECK(!is_err);
-    CHECK(r_ok.find("nexus_own declared: own-1") != std::string::npos);
+    CHECK(r_ok.find("Still running on vision as job 00000000000000aa") != std::string::npos);
+    CHECK(srv.ledger().list("emma").size() == 1);
     CHECK(runner.specs.size() == 1);
     std::string why;
     if (!runner.specs.empty()) {
@@ -379,12 +396,12 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
         CHECK(!saw_mas_key && !saw_bad_agent && saw_good_agent);
     }
 
-    // Wait finishes job-77 -> automatically releases own-1!
-    runner.next_output.stdout_text = "done\n";
+    // A wait that finds it ended releases the declaration.
+    runner.next_output.stdout_text = "nexus-job-exit 00000000000000aa 0 5\ndone\n";
     const std::string w_ok = extract_text(
-        call_tool_json(srv, emma_mixed, 3, "nexus_ssh", R"({"action":"wait","host":"vision","job":"job-77"})"),
+        call_tool_json(srv, emma_mixed, 3, "nexus_ssh", R"({"action":"wait","host":"vision","job":"00000000000000aa"})"),
         is_err);
-    CHECK(!is_err && w_ok.find("nexus_own released: own-1") != std::string::npos);
+    CHECK(!is_err && w_ok == "Exit 0\ndone\n");
     CHECK(srv.ledger().list("emma").empty());
 
     // 2. patrick AI in mas-bandwidth STILL only gets ID_MUSE (never _MAS) and cannot hit mas host.
@@ -485,6 +502,52 @@ void test_mas_owner_is_configured_never_built_in() {
         // A refusal names no owner: the rule is the config's, not a person's.
         CHECK(gh.find("glenn") == std::string::npos);
     }
+}
+
+// nexus_github answers with v1's 131,072 bytes at most, and says so: "[output truncated]" (v1 nexus_rpc/broker_tools.py
+// _call, text). A short answer the runner itself cut says so too. nexus_ssh's run brings home what the job script
+// printed (ssh_job_test.cpp); what is not the script's, ssh's own words, is v1's text too: bytes made whole, the cut said.
+void test_ssh_and_github_output_cut_as_v1() {
+    MemoryAuditSink audit;
+    RecordingProcessRunner runner;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.audit_sink = &audit;
+    cfg.process_runner = &runner;
+    cfg.inherited_env = {"PATH=/usr/bin"};
+    McpServer srv(std::move(cfg));
+    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s-cut", false, {}, {}, ""};
+    CallerContext emma_mas{"emma", "glenn", "mas-bandwidth", false, "s-cut-mas", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 0;
+    const auto gh = [&](std::string out, bool truncated) {
+        runner.next_output = CommandOutput{};
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = std::move(out);
+        runner.next_output.truncated = truncated;
+        const std::string text = extract_text(
+            call_tool_json(srv, emma_mas, ++id, "nexus_github",
+                           R"({"args":["pr","view","42","--repo","mas-bandwidth/nexus"]})"),
+            is_err);
+        CHECK(!is_err);
+        return text;
+    };
+    CHECK(gh(std::string(200000, 'a'), false) == std::string(131072, 'a') + "\n[output truncated]");
+    // The cut lands inside a character: its broken tail is one U+FFFD, as v1's errors="replace" gives.
+    CHECK(gh(std::string(131071, 'a') + "\xc3\xa9", false) ==
+          std::string(131071, 'a') + "\xef\xbf\xbd\n[output truncated]");
+    // An invalid byte inside the output is replaced too, and a whole character is kept.
+    CHECK(gh("x\xffy\xc3\xa9", false) == "x\xef\xbf\xbdy\xc3\xa9");
+    CHECK(gh("short", true) == "short\n[output truncated]");
+    CHECK(gh("short", false) == "short");
+
+    runner.next_output = CommandOutput{};
+    runner.next_output.exit_code = 255;
+    runner.next_output.stdout_text = "Connection\xff closed\n";
+    runner.next_output.truncated = true;
+    const std::string ssh = extract_text(
+        call_tool_json(srv, emma, ++id, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
+    CHECK(is_err && ssh == "Exit 255\nConnection\xef\xbf\xbd closed\n\n[output truncated]");
 }
 
 void test_github_sec02_and_social_pq_tls_enforcement() {
@@ -707,16 +770,12 @@ void test_r241_nexus_secrets_live_vault_prompt() {
     CHECK(text_fail.find("<REDACTED>") != std::string::npos);
     store.fail_next = false;
 
-    // 4. Rejects inline value arg, spoofing keys, bad secret names, and child callers.
+    // 4. Rejects inline value arg, spoofing keys, and bad secret names.
     (void)extract_text(
         call_tool_json(srv, emma, 103, "nexus_secrets", R"({"action":"set","name":"K","value":"INLINE_LEAK"})"),
         is_err);
     CHECK(is_err);
     (void)extract_text(call_tool_json(srv, emma, 104, "nexus_secrets", R"({"action":"set","name":"../bad"})"), is_err);
-    CHECK(is_err);
-    CallerContext child = emma;
-    child.is_child = true;
-    (void)extract_text(call_tool_json(srv, child, 105, "nexus_secrets", R"({"action":"set","name":"K"})"), is_err);
     CHECK(is_err);
 
     for (const AuditRecord& rec : audit.snapshot()) {
@@ -826,11 +885,11 @@ void test_nexus_duty_served_and_checked() {
                        is_err);
     CHECK(!is_err && host.asks.size() == 5 && host.asks.back().note.size() == 200);
 
-    // A child agent never sets its AI's presence.
+    // A sub-agent sets its AI's presence, as in v1, where the two share one connection.
     CallerContext child = rowan;
     child.is_child = true;
     text = extract_text(call_tool_json(srv, child, ++id, "nexus_duty", R"({"state":"off"})"), is_err);
-    CHECK(is_err && text == "Ask from a configured nexus AI's conversation." && host.asks.size() == 5);
+    CHECK(!is_err && host.asks.size() == 6);
 
     // A broker without a duty host keeps its original tool surface.
     BrokerConfig bare;
@@ -1028,7 +1087,7 @@ void test_f7_github_write_gate_and_unknown_tool_fail_closed() {
     }
     CHECK(runner.specs.size() == 1);
 
-    // Explicit repo write rule allows robotgamedevelopers/docs for non-child emma, but NEVER for child subagent!
+    // Explicit repo write rule allows robotgamedevelopers/docs for emma, and for a sub-agent of hers.
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
                                       R"({"args":["pr","create","--title","ok","--body","b","--repo","robotgamedevelopers/docs"]})"),
                        is_err);
@@ -1038,14 +1097,14 @@ void test_f7_github_write_gate_and_unknown_tool_fail_closed() {
     (void)extract_text(call_tool_json(srv, admin_child, 1, "nexus_github",
                                       R"({"args":["pr","merge","1091","--repo","robotgamedevelopers/docs"]})"),
                        is_err);
-    CHECK(is_err && runner.specs.size() == 2);
+    CHECK(!is_err && runner.specs.size() == 3);
 
-    // Non-child admin succeeds on mutating command.
+    // The admin itself.
     CallerContext admin{"emma", "glenn", "robotgamedevelopers", true, "sess-f7-adm", false, {}, {}, ""};
     (void)extract_text(call_tool_json(srv, admin, 1, "nexus_github",
                                       R"({"args":["pr","merge","1091","--repo","robotgamedevelopers/nexus"]})"),
                        is_err);
-    CHECK(!is_err && runner.specs.size() == 3);
+    CHECK(!is_err && runner.specs.size() == 4);
 
     // F12: PolicyEvaluator fails CLOSED on unknown tool names and unconfigured vault management actions.
     DefaultPolicyEvaluator pol(sample_directory());
@@ -1124,7 +1183,7 @@ void test_f8_authenticated_hmac_session_peer_uid_and_id_replay() {
 #endif
 }
 
-void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
+void test_secrets_exec_env_cwd_and_audit() {
     RecordingProcessRunner runner;
     runner.next_output.exit_code = 0;
     runner.next_output.stdout_text = "ok\n";
@@ -1134,22 +1193,16 @@ void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
     const std::string allowed_sub = base + "/work";
     const std::string outside_dir = "/tmp/nexus-f9-outside-" + std::to_string(::getpid());
     const std::string link_escape = base + "/escape_etc";
-    const std::string link_sudo = base + "/sneaky_helper";
     CHECK_OK(nexus::core::platform::durable_make_directory(base));
     CHECK_OK(nexus::core::platform::durable_make_directory(allowed_sub));
     CHECK_OK(nexus::core::platform::durable_make_directory(outside_dir));
     ::unlink(link_escape.c_str());
-    ::unlink(link_sudo.c_str());
     CHECK(::symlink("/etc", link_escape.c_str()) == 0);
-    CHECK(::symlink("/usr/bin/sudo", link_sudo.c_str()) == 0);
 #endif
 
     BrokerConfig cfg;
     cfg.directory = sample_directory();
     cfg.directory.raw_secrets_for_tests["UNREQUESTED_SECRET"] = "never-inject-this-999";
-#if !defined(_WIN32)
-    cfg.directory.allowed_workspace_roots = {base};
-#endif
     cfg.process_runner = &runner;
     cfg.inherited_env = {
         "PATH=/usr/bin:/bin",
@@ -1175,32 +1228,38 @@ void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
                        is_err);
     CHECK(is_err);
 
-    // 2. Privilege-escalation & broker binaries (including symlinks to sudo) are refused!
-    std::vector<std::string> bad_progs = {"sudo", "/usr/bin/sudo", "/bin/su", "pkexec", "chown", "chmod",
-                                          "launchctl", "nexus_broker_host", "nova-secrets"};
+    // 2. A cwd that is no absolute directory is refused, in v1's words.
 #if !defined(_WIN32)
-    bad_progs.push_back(link_sudo);
-#endif
-    for (const auto& prog : bad_progs) {
-        (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
-                                          "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"command\":[\"" + prog + "\",\"id\"]}"),
-                           is_err);
-        CHECK(is_err);
+    for (const std::string& bad_cwd : {std::string("work"), base + "/none"}) {
+        const std::string words = extract_text(
+            call_tool_json(srv, admin, id++, "nexus_secrets",
+                           "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + bad_cwd +
+                               "\",\"command\":[\"/bin/echo\",\"ok\"]}"),
+            is_err);
+        CHECK(is_err && words.find("SECRETS EXEC REFUSED reason=other: the working directory") != std::string::npos);
     }
     CHECK(runner.specs.empty());
 
-#if !defined(_WIN32)
-    // 3. Forbidden / outside / symlink cwds are refused!
-    for (const std::string& bad_cwd : {std::string("/"), std::string("/etc"), outside_dir, link_escape}) {
+    // 3. Any other is taken, and any program: the admin's own shell has no wall (v1 store_exec.go).
+    for (const std::string& cwd : {std::string("/"), std::string("/etc"), outside_dir, link_escape}) {
         (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
-                                          "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + bad_cwd +
-                                              "\",\"command\":[\"/bin/echo\",\"ok\"]}"),
+                                          "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + cwd +
+                                              "\",\"command\":[\"/bin/chmod\",\"ok\"]}"),
                            is_err);
-        CHECK(is_err);
+        CHECK(!is_err && !runner.specs.empty() && runner.specs.back().cwd == cwd);
     }
-    CHECK(runner.specs.empty());
+    // A failed command's output is in the answer and not in the audit record.
+    runner.next_output.exit_code = 3;
+    runner.next_output.stdout_text = "what the program printed\n";
+    const std::string failed = extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
+                                                           R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","x"]})"),
+                                            is_err);
+    CHECK(is_err && failed == "what the program printed\nSECRETS EXEC EXIT 3");
+    CHECK(srv.default_audit().snapshot().back().reason == "exit 3");
+    runner.next_output.exit_code = 0;
+    runner.specs.clear();
 
-    // 4. Allowed workspace subdirectory succeeds AND scrubs all inherited host env secrets!
+    // 4. The environment holds nothing of the host's but the named secret.
     (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
                                       "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + allowed_sub +
                                           "\",\"command\":[\"/bin/echo\",\"ok\"]}"),
@@ -1222,7 +1281,6 @@ void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
     }
 
     ::unlink(link_escape.c_str());
-    ::unlink(link_sudo.c_str());
     ::rmdir(allowed_sub.c_str());
     ::rmdir(outside_dir.c_str());
     ::rmdir(base.c_str());
@@ -2418,6 +2476,32 @@ void test_github_floor_h10_all_six_bypasses() {
         std::filesystem::remove_all(tmp_base, ec);
     }
 
+    // A switch of `pr review` or `pr merge` is no flag with a value there: the word after it is read, and refused, itself.
+    for (const char* args : {R"({"args":["pr","review","1","-R","robotgamedevelopers/nexus","--comment","--body-file=/x"]})",
+                             R"({"args":["pr","review","1","-R","robotgamedevelopers/nexus","-a","--body-file=/x"]})",
+                             R"({"args":["pr","-R","robotgamedevelopers/nexus","review","1","-r","--body-file=/x"]})",
+                             R"({"args":["pr","merge","1","-R","robotgamedevelopers/nexus","-s","--body-file=/x"]})"}) {
+        const std::string text = extract_text(call_tool_json(srv, admin, id++, "nexus_github", args), is_err);
+        CHECK(is_err && text.find("--body-file is not allowed") != std::string::npos && runner.specs.empty());
+    }
+
+    {
+        const std::string text = extract_text(
+            call_tool_json(srv, admin, id++, "nexus_github",
+                           R"({"args":["pr","--comment","--body-file=/x","review","1","-R","robotgamedevelopers/nexus"]})"),
+            is_err);
+        CHECK(is_err && text.find("give the gh pr subcommand before --comment") != std::string::npos && runner.specs.empty());
+    }
+    // A non-admin's write dressed as a read: gh takes the word after the flag for its value, and the next for the
+    // subcommand.
+    for (const char* args : {R"({"args":["issue","-c","view","close","5","-R","robotgamedevelopers/nexus"]})",
+                             R"({"args":["label","-f","list","create","-R","robotgamedevelopers/nexus"]})",
+                             R"({"args":["run","-v","view","cancel","5","-R","robotgamedevelopers/nexus"]})",
+                             R"({"args":["release","--draft","list","create","v1","-R","robotgamedevelopers/nexus"]})"}) {
+        const std::string text = extract_text(call_tool_json(srv, non_admin, id++, "nexus_github", args), is_err);
+        CHECK(is_err && text.find("subcommand before") != std::string::npos && runner.specs.empty());
+    }
+
     // Positive controls: safe allowlisted reads & admin writes in allowed org succeed cleanly,
     // and gh runs with private 0700 cwd!
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
@@ -2902,12 +2986,59 @@ static void test_owned_work_ledger_is_bounded_as_v1() {
     CHECK(ledger.list("ada").size() == 32u);
 }
 
+// In v1 an AI's sub-agents share its one connection, so what the AI may do they may. Each call below is answered to a
+// sub-agent as to its AI, starts the same program if any, and the audit says it was a sub-agent's. The one exception is
+// not here: a helper that needs a credential of the server's (row 1.5).
+void test_a_child_may_do_what_its_ai_may() {
+    const std::pair<const char*, const char*> calls[] = {
+        {"nexus_secrets", R"({"action":"set","name":"K"})"},
+        {"nexus_secrets", R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","x"]})"},
+        {"nexus_secrets", R"({"action":"init"})"},
+        {"nexus_secrets", R"({"action":"seat add","seat":"s1","publicKey":"age1x"})"},
+        {"nexus_secrets", R"({"action":"seat remove","seat":"s1"})"},
+        {"nexus_secrets", R"({"action":"grant","name":"K","seat":"s1"})"},
+        {"nexus_fleet", R"({"action":"plays","secrets":["NOT_STORED"]})"},
+        {"nexus_github", R"({"args":["pr","create","--title","t","--body","b","--repo","robotgamedevelopers/docs"]})"},
+        {"nexus_github", R"({"args":["pr","merge","7","--repo","robotgamedevelopers/nexus"]})"},
+        {"nexus_cairn", R"({"action":"open"})"},
+        {"nexus_cairn", R"({"action":"append","args":["note"]})"},
+    };
+    for (const bool admin : {true, false}) {
+        for (const auto& [tool, args] : calls) {
+            std::string said[2];
+            std::vector<std::vector<std::string>> ran[2];
+            for (const bool child : {false, true}) {
+                MemoryAuditSink audit;
+                RecordingProcessRunner runner;
+                BrokerConfig cfg;
+                cfg.directory = sample_directory();
+                cfg.audit_sink = &audit;
+                cfg.process_runner = &runner;
+                McpServer srv(std::move(cfg));
+                const CallerContext who{"emma", "glenn", "robotgamedevelopers", admin, "sess-parity", child, {}, {}, ""};
+                bool is_err = false;
+                said[child] = extract_text(call_tool_json(srv, who, 1, tool, args), is_err) + (is_err ? " [error]" : "");
+                for (const auto& spec : runner.specs) ran[child].push_back(spec.argv);
+                const auto recs = audit.snapshot();
+                CHECK(!recs.empty() && recs.back().is_child == child && recs.back().caller_ai == "emma");
+            }
+            if (said[0] != said[1] || ran[0] != ran[1]) {
+                std::fprintf(stderr, "%s %s, %s: the AI: %s; its sub-agent: %s\n", tool, args, admin ? "admin" : "not admin",
+                             said[0].c_str(), said[1].c_str());
+            }
+            CHECK(said[0] == said[1] && ran[0] == ran[1]);
+        }
+    }
+}
+
 int main() {
+    test_a_child_may_do_what_its_ai_may();
     test_owned_work_ledger_is_bounded_as_v1();
     test_json_and_mcp_stringified_args_re_fc59146b();
     test_caller_spoofing_and_secrets_exec_scope();
     test_ssh_owner_domains_pq_flags_and_auto_ledger();
     test_mas_owner_is_configured_never_built_in();
+    test_ssh_and_github_output_cut_as_v1();
     test_github_sec02_and_social_pq_tls_enforcement();
     test_dial_fd_socket_stream_parity();
     test_r241_nexus_secrets_live_vault_prompt();
@@ -2918,7 +3049,7 @@ int main() {
     test_f7_github_write_gate_and_unknown_tool_fail_closed();
     test_session_token_hmac_pinned();
     test_f8_authenticated_hmac_session_peer_uid_and_id_replay();
-    test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
+    test_secrets_exec_env_cwd_and_audit();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
     test_spot5_host_nova_bridge_real_mock_executables();
     test_h7_ssh_copy_local_path_confinement();
