@@ -15,7 +15,8 @@
 (* Of a session: the turn open (none, the person's p, another AI's m, the  *)
 (* go-on g), its queue, its driver (none, fresh, or stale: older than the  *)
 (* last renewal, replaced at the next turn), ref (its driver was refused), *)
-(* go (a cut turn is owed a go-on) and so (a driver that was to start).    *)
+(* go (a cut turn is owed a go-on), so (a driver that was to start) and    *)
+(* sp (stopped by the person: what is not theirs waits for their prompt).  *)
 (* A login that is lost is AppDriversSignIn.tla's; here all begins again   *)
 (* (Reset).                                                                *)
 (*                                                                         *)
@@ -38,7 +39,8 @@ VARIABLES
     bad     \* ghost: a turn opened while a run was out
 vars == <<st, up, bad>>
 
-Fresh == [open |-> "none", q |-> <<>>, drv |-> "none", ref |-> FALSE, go |-> FALSE, so |-> FALSE]
+Fresh == [open |-> "none", q |-> <<>>, drv |-> "none", ref |-> FALSE, go |-> FALSE, so |-> FALSE,
+          sp |-> FALSE]
 Start0 == [s1 |-> Fresh, s2 |-> Fresh, w |-> FALSE, o |-> FALSE, b |-> FALSE, tok |-> "live"]
 Init == st = Start0 /\ up = {} /\ bad = FALSE
 
@@ -52,10 +54,11 @@ May(z, s, person) == Allowed(z, s, person) /\ (Starting(z[s]) => z.tok = "live")
 Finds(z, s, person) == Allowed(z, s, person) /\ Starting(z[s]) /\ z.tok = "ended"
 Seen(z, s, person) == IF Finds(z, s, person) THEN [z EXCEPT !.b = TRUE, !.w = TRUE] ELSE z
 
-Open(z, s, k, q) == [z EXCEPT ![s] = [open |-> k, q |-> q, drv |-> "fresh", ref |-> FALSE, go |-> FALSE, so |-> FALSE]]
+Open(z, s, k, q) ==
+    [z EXCEPT ![s] = [open |-> k, q |-> q, drv |-> "fresh", ref |-> FALSE, go |-> FALSE, so |-> FALSE, sp |-> @.sp]]
 \* The queue's oldest goes, if it may (drain_queue_internal).
 Drain(z, s) ==
-    IF z[s].open # "none" \/ z[s].q = <<>> THEN z
+    IF z[s].open # "none" \/ z[s].q = <<>> \/ z[s].sp THEN z
     ELSE LET k == Head(z[s].q)
              person == k = "p"
          IN IF May(z, s, person) THEN Open(z, s, k, Tail(z[s].q)) ELSE Seen(z, s, person)
@@ -72,15 +75,16 @@ Set(z1, out) ==
     /\ up' = up \cup {s \in Sessions : z1[s].drv # "none"}
     /\ bad' = (bad \/ (out /\ \E s \in Sessions : st[s].open = "none" /\ z1[s].open # "none"))
 
-\* The person's prompt, or another AI's (submit_prompt).
+\* The person's prompt, or another AI's (submit_prompt). The person's ends their stop, and goes first after it.
 Submit(s, k) ==
     /\ Len(st[s].q) < MaxQueue
     /\ LET person == k = "p"
-           z == Seen(st, s, person)
-           queued == [z EXCEPT ![s].q = Append(@, k)]
-       IN Set(IF st[s].open # "none" THEN [st EXCEPT ![s].q = Append(@, k)]
-              ELSE IF May(st, s, person) /\ st[s].q = <<>> THEN Open(st, s, k, <<>>)
-              ELSE Drain(queued, s), st.w)
+           first == person /\ st[s].sp
+           x == IF person THEN [st EXCEPT ![s].sp = FALSE] ELSE st
+           In(y) == [y EXCEPT ![s].q = IF first THEN <<k>> \o @ ELSE Append(@, k)]
+       IN Set(IF st[s].open # "none" \/ x[s].sp THEN In(x)
+              ELSE IF May(x, s, person) /\ (x[s].q = <<>> \/ first) THEN Open(x, s, k, x[s].q)
+              ELSE Drain(In(Seen(x, s, person)), s), st.w)
 
 \* The provider refuses the token of the session's driver, and a renewal answers it (apply_driver_message). A driver
 \* older than the last renewal was refused on a token replaced since: nothing is asked.
@@ -94,16 +98,17 @@ Done(s) == st[s].open # "none" /\ Set(Drain([st EXCEPT ![s].open = "none"], s), 
 
 \* The timed check of the go-on a cut turn is owed.
 GoOn(s) ==
-    /\ st[s].go /\ st[s].open = "none" /\ st[s].q = <<>>
+    /\ st[s].go /\ st[s].open = "none" /\ st[s].q = <<>> /\ ~st[s].sp
     /\ Set(IF May(st, s, FALSE) THEN Open(st, s, "g", <<>>) ELSE Seen(st, s, FALSE), st.w)
 
-\* The person's /restart of an idle session: what waited is dropped, the driver ends and another starts, now or with the
-\* login's answer.
-Restart(s) ==
+\* The person's /restart of an idle session: their own waiting prompts are dropped, the driver ends and another starts,
+\* now or with the login's answer. sp1: whether it counts as their stop (stop_rule.h).
+Mail(q) == SelectSeq(q, LAMBDA k : k = "m")
+Restart(s, sp1) ==
     /\ st[s].open = "none"
-    /\ LET z == [st EXCEPT ![s].q = <<>>, ![s].drv = "none", ![s].ref = FALSE]
-       IN Set(IF May(z, s, FALSE) THEN [z EXCEPT ![s].drv = "fresh"]
-              ELSE [Seen(z, s, FALSE) EXCEPT ![s].so = (Fault # "forget-start")], FALSE)
+    /\ LET z == [st EXCEPT ![s].q = Mail(@), ![s].drv = "none", ![s].ref = FALSE, ![s].sp = sp1]
+       IN Set(IF May(z, s, FALSE) THEN Drain([z EXCEPT ![s].drv = "fresh"], s)
+              ELSE [Seen(z, s, FALSE) EXCEPT ![s].so = (Fault # "forget-start")], st.w)
 
 \* The minute's look, or a run that was asked for, starts.
 Look == st' = [st EXCEPT !.w = TRUE] /\ UNCHANGED <<up, bad>>
@@ -128,21 +133,22 @@ Reset == st' = Start0 /\ up' = {} /\ bad' = bad
 
 Next ==
     \/ \E s \in Sessions : \/ \E k \in {"p", "m"} : Submit(s, k)
-                           \/ Refused(s) \/ Done(s) \/ GoOn(s) \/ Restart(s)
+                           \/ Refused(s) \/ Done(s) \/ GoOn(s) \/ \E sp1 \in BOOLEAN : Restart(s, sp1)
     \/ Look \/ TokenEnds \/ Renewed \/ Live \/ Reset
     \/ \E w1, o1, b1 \in BOOLEAN : Free(w1, o1, b1)
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ \A s \in Sessions : /\ st[s].open \in Turns /\ Len(st[s].q) <= MaxQueue /\ st[s].drv \in {"none", "fresh", "stale"}
-                           /\ {st[s].ref, st[s].go, st[s].so} \subseteq BOOLEAN
+                           /\ {st[s].ref, st[s].go, st[s].so, st[s].sp} \subseteq BOOLEAN
     /\ {st.w, st.o, st.b, bad} \subseteq BOOLEAN /\ st.tok \in {"live", "ended"} /\ up \subseteq Sessions
 NeverWhileOut == ~bad
 \* Once nothing is owed and the token has life left, nothing waits, and an AI that had a driver has one: another AI's
 \* message finds it.
 Quiet == ~st.w /\ ~st.o /\ ~st.b /\ st.tok = "live"
-NothingLeft == \A s \in Sessions : Quiet /\ st[s].open = "none" => st[s].q = <<>> /\ (s \in up => st[s].drv # "none")
+NothingLeft == \A s \in Sessions : Quiet /\ st[s].open = "none" => (st[s].q = <<>> \/ st[s].sp) /\ (s \in up => st[s].drv # "none")
 \* A session whose own token was not refused goes on once no run is out, whatever another is owed.
 OthersGoOn ==
-    \A s \in Sessions : ~st.w /\ st[s].open = "none" /\ st[s].drv = "fresh" /\ ~st[s].ref /\ ~st[s].go => st[s].q = <<>>
+    \A s \in Sessions : ~st.w /\ st[s].open = "none" /\ st[s].drv = "fresh" /\ ~st[s].ref /\ ~st[s].go /\ ~st[s].sp
+                      => st[s].q = <<>>
 =============================================================================

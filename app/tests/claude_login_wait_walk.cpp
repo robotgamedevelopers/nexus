@@ -120,7 +120,8 @@ std::string shown(const World& w, const std::string& id) {
     const char* open = s.open_turn == 0 ? "none" : s.open_turn_is_wake ? "g" : s.open_turn_is_peer ? "m" : "p";
     std::string q;
     for (const auto& p : s.queue) q += (q.empty() ? "" : ", ") + std::string(p.is_peer ? "\"m\"" : "\"p\"");
-    return std::string("[open |-> \"") + open + "\", q |-> <<" + q + ">>, alive |-> " + walk::boolean(s.driver_alive) + "]";
+    return std::string("[open |-> \"") + open + "\", q |-> <<" + q + ">>, alive |-> " + walk::boolean(s.driver_alive) + ", stopped |-> " +
+           walk::boolean(s.stopped_by_person) + "]";
 }
 
 }  // namespace
@@ -192,7 +193,7 @@ int main(int argc, char** argv) {
                     if (snap.open_turn != 0 || random.below(3) != 0) break;
                     std::string answer;
                     if (!w->mgr->restart_driver(s, true, w->now, &answer).is_ok()) throw std::runtime_error("no restart");
-                    emit("restart", on);
+                    emit("restart", on + ", sp1 |-> " + walk::boolean(w->snap(s).stopped_by_person));
                     break;
                 }
                 case 8: {
