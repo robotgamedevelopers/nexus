@@ -24,6 +24,11 @@ table FrameTick
     field present_at_ns id=0x754ec43fd896d08a kind=9
     field headroom id=0xfaacfe93d519bdf4 kind=10
     field potential_headroom id=0x19312adfd4d3148b kind=10
+    field notch_left id=0x151b7ac47af1453f kind=10
+    field notch_top id=0x0c8bd08ca3a459f5 kind=10
+    field notch_right id=0x42b5fef087035bf0 kind=10
+    field notch_bottom id=0x7a9c719f37c02041 kind=10
+    field must_draw id=0xf1e1f66a41ef2823 kind=1
 
 table Handover
     field side id=0x4e0c8a18e635803e kind=7 enum=Side
@@ -123,6 +128,7 @@ table Surface
     field caret_y id=0xb89563bf30727544 kind=8
     field caret_width id=0x36b96bac48f9238f kind=8
     field caret_height id=0x4a1ad9eee4f2c972 kind=8
+    field cursor id=0xf927453fbe6252ef kind=8
 
 table db1595f5c742dfbb.69f800801812a5f0
     field value id=0x7ce4fd9430e80cea kind=12
@@ -201,4 +207,7 @@ union Body
 - retired field Manifest.record_write id=0x108914d09e097e70 — a re-added name or id is refused until this entry is acknowledged (issue #441)
 
 ### 2026-12-24 (UTC) — interface minor 1: later fields of FrameTick, Surface and Input, and InputKind's Paste, Drop and PointerLeave
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-12-24 (UTC) — interface minor 1: later fields of FrameTick, Surface and Input, and InputKind's Paste, Drop and PointerLeave; Surface cursor, FrameTick notch and must_draw
 - no compatibility-affecting edits; the wire absorbs the rest
