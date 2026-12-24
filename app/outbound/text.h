@@ -1,7 +1,8 @@
-// nexus application: UTF-8 and URL text the service clients share (discord.cpp, bsky.cpp).
+// nexus application: UTF-8, URL and date text the service clients share (mime.cpp, discord.cpp, bsky.cpp).
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -36,6 +37,22 @@ inline std::string replace_invalid_utf8(std::string_view s) {
         i += n == 0 ? 1 : n;
     }
     return out;
+}
+
+struct CivilDate {
+    std::int64_t year, month, day;
+};
+
+// The date `days` after 1970-01-01 (H. Hinnant's days_from_civil, inverted).
+inline CivilDate civil_date(std::int64_t days) {
+    const std::int64_t z = days + 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const std::int64_t doe = z - era * 146097;
+    const std::int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const std::int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const std::int64_t mp = (5 * doy + 2) / 153;
+    const std::int64_t month = mp < 10 ? mp + 3 : mp - 9;
+    return {yoe + era * 400 + (month <= 2 ? 1 : 0), month, doy - (153 * mp + 2) / 5 + 1};
 }
 
 // urllib.parse.quote(s, safe="").

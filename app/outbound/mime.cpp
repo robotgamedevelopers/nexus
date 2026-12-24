@@ -1,5 +1,6 @@
 // nexus application: reading and writing Internet mail for nexus_mail (mime.h).
 #include "app/outbound/mime.h"
+#include "app/outbound/text.h"
 
 #include <algorithm>
 #include <array>
@@ -601,17 +602,7 @@ std::string rfc5322_date(std::int64_t unix_seconds) {
         --days;
     }
     const std::int64_t weekday = ((days % 7) + 7) % 7;
-    // Civil date from days since 1970-01-01 (H. Hinnant's days_from_civil, inverted).
-    const std::int64_t z = days + 719468;
-    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-    const std::int64_t doe = z - era * 146097;
-    const std::int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    std::int64_t y = yoe + era * 400;
-    const std::int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    const std::int64_t mp = (5 * doy + 2) / 153;
-    const std::int64_t d = doy - (153 * mp + 2) / 5 + 1;
-    const std::int64_t mo = mp < 10 ? mp + 3 : mp - 9;
-    if (mo <= 2) ++y;
+    const auto [y, mo, d] = civil_date(days);
     char buf[64];
     std::snprintf(buf, sizeof buf, "%s, %02d %s %04d %02d:%02d:%02d -0000", kDays[static_cast<std::size_t>(weekday)],
                   static_cast<int>(d), kMonths[static_cast<std::size_t>(mo - 1)], static_cast<int>(y),

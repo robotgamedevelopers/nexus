@@ -2,7 +2,6 @@
 #include "app/outbound/bsky.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <optional>
 #include <vector>
@@ -319,14 +318,14 @@ private:
 
 // v1's now_utc: 2026-12-24T19:00:00.123Z.
 std::string iso_time(std::int64_t unix_ms) {
-    const std::chrono::sys_time<std::chrono::milliseconds> at{std::chrono::milliseconds(unix_ms)};
-    const auto day = std::chrono::floor<std::chrono::days>(at);
-    const std::chrono::year_month_day date{day};
-    const long long ms = static_cast<long long>((at - day).count());
-    char buf[80];
-    std::snprintf(buf, sizeof buf, "%04d-%02u-%02uT%02lld:%02lld:%02lld.%03lldZ", static_cast<int>(date.year()),
-                  static_cast<unsigned>(date.month()), static_cast<unsigned>(date.day()), ms / 3600000,
-                  ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
+    constexpr std::int64_t kDay = 86400000;
+    const std::int64_t days = unix_ms / kDay - (unix_ms % kDay < 0 ? 1 : 0);
+    const int ms = static_cast<int>(unix_ms - days * kDay);
+    const CivilDate date = civil_date(days);
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", static_cast<int>(date.year),
+                  static_cast<int>(date.month), static_cast<int>(date.day), ms / 3600000, ms / 60000 % 60,
+                  ms / 1000 % 60, ms % 1000);
     return buf;
 }
 
