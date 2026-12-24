@@ -2565,6 +2565,10 @@ Status UnifiedServerEngine::open_components(
         spec.make_timeout_reply = [tool_name, said = std::move(plan->timed_out)]() {
             return said.empty() ? "TIMEOUT: async tool '" + tool_name + "' exceeded deadline" : said;
         };
+        spec.make_never_started_reply = [tool_name]() {
+            return "TIMEOUT: async tool '" + tool_name + "' waited its whole deadline for a free connection and never "
+                   "started: nothing was sent, so it is safe to call it again";
+        };
         spec.make_cancel_reply = [tool_name]() {
             return "CANCELLED: async tool '" + tool_name + "' was cancelled";
         };
