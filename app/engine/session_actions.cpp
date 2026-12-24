@@ -102,7 +102,7 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(
         command, sync::encode_session_action_payload({std::to_string(session_id), text}), &seq);
-    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command, shown_session()});
+    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command, std::string_view(command) == "session.load" ? shown_session() : session_id});
     return sent;
 }
 

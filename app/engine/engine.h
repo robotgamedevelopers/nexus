@@ -678,7 +678,7 @@ private:
     struct SentAction {
         std::uint64_t session_id;
         std::string command;
-        std::uint64_t asked_in = 0;   // the session shown when it was asked: a refusal is said there
+        std::uint64_t asked_in = 0;   // where a refusal is said: the session itself, but for a load the one then shown
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
