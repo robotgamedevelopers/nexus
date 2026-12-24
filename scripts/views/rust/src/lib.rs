@@ -388,6 +388,32 @@ fn invoke_cap<'v>(eval: &mut Evaluator<'v, '_, '_>, cap: &str, args: JsonValue) 
     Ok(alloc_json(eval.heap(), &json_resp))
 }
 
+// The host's answer to an act (a bus send, a reservation claim or release) as {"ok", "why"}, for a script that goes
+// on when the act itself is refused (run_tick). The host is asked for the answer as a value ("as_value": true).
+// Every other failure raises, as in the engine's runtime: a host that is not wired, a capability switched off, a
+// missing grant, a seat that is not the caller, an answer that is neither true nor {"ok", "why"}, and a call during
+// top-level load.
+fn invoke_cap_answer<'v>(eval: &mut Evaluator<'v, '_, '_>, cap: &str, mut args: JsonValue) -> starlark::Result<Value<'v>> {
+    if let Some(o) = args.as_object_mut() {
+        o.insert("as_value".to_owned(), JsonValue::Bool(true));
+    }
+    let answer = {
+        let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
+        let v = ctx.invoke_host(cap, &args).map_err(starlark::Error::new_other)?;
+        if v.as_bool() == Some(true) {
+            json!({"ok": true, "why": ""})
+        } else if let Some(ok) = v.get("ok").and_then(JsonValue::as_bool) {
+            let why = v.get("why").and_then(JsonValue::as_str).unwrap_or_default();
+            json!({"ok": ok, "why": if ok { "" } else { why }})
+        } else {
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "host capability '{cap}' gave no answer to the act: {v}"
+            )));
+        }
+    };
+    Ok(alloc_json(eval.heap(), &answer))
+}
+
 #[starlark_module]
 fn register_builtins(globals: &mut GlobalsBuilder) {
     fn assert_true(cond: bool, msg: &str) -> anyhow::Result<bool> {
@@ -522,6 +548,14 @@ fn register_builtins(globals: &mut GlobalsBuilder) {
         invoke_cap(eval, "jobs_reserve_claim", json!({"seat": seat, "card_id": card_id}))
     }
 
+    fn jobs_try_reserve_claim<'v>(seat: &str, card_id: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        invoke_cap_answer(eval, "jobs_reserve_claim", json!({"seat": seat, "card_id": card_id}))
+    }
+
+    fn jobs_try_reserve_release<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        invoke_cap_answer(eval, "jobs_reserve_release", json!({"seat": seat}))
+    }
+
     fn jobs_reserve_release<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         invoke_cap(eval, "jobs_reserve_release", json!({"seat": seat}))
     }
@@ -538,13 +572,14 @@ fn register_builtins(globals: &mut GlobalsBuilder) {
         invoke_cap(eval, "bus_who", json!({"seat": seat}))
     }
 
-    fn bus_refuses<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
-        invoke_cap(eval, "bus_refuses", json!({"seat": seat}))
-    }
-
     fn bus_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         let bj = to_json(body).map_err(starlark::Error::new_other)?;
         invoke_cap(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}))
+    }
+
+    fn bus_try_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        let bj = to_json(body).map_err(starlark::Error::new_other)?;
+        invoke_cap_answer(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}))
     }
 
     fn bus_messages<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {

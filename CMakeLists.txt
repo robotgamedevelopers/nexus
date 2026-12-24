@@ -69,6 +69,12 @@ if(NOT NEXUS_V1_LEGACY)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/vendor_provenance_test.cmake")
     set_tests_properties(v2_vendor_provenance_check PROPERTIES LABELS check)
 
+    # vendor/crates holds exactly the locked crates, with licences that allow it (cmake/cargo_vendor.cmake).
+    add_test(NAME cargo_vendor_manifest_test
+        COMMAND "${CMAKE_COMMAND}" "-DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/cargo_vendor_manifest_test.cmake")
+    set_tests_properties(cargo_vendor_manifest_test PROPERTIES LABELS check)
+
     # Tier 2 & Tier 3: Engine (app/ A1-A13 + nexus-engine + application.{dylib,so} + Nexus.app)
     # and Scripts (scripts/ S1-S9) on macOS client + macOS/Linux server cutover targets.
     if(_nexus_v2_mode STREQUAL "UNIFIED")
@@ -119,6 +125,25 @@ if(NOT NEXUS_V1_LEGACY)
         set_tests_properties(v2_full_stack_e2e_test PROPERTIES
             LABELS "e2e;functional;nightly"
             TIMEOUT 180)
+
+        # The live cutover is refused in every ordinary build (NEXUS_ENABLE_CUTOVER, app/migration/CMakeLists.txt), so
+        # the engine's own path through it ran nowhere. The same file's cutover phase alone, about a second, with the
+        # cutover built in: a made-up v1 directory, a stand-in service control, a commit and a rollback. The live
+        # library stands before the engine, so its handover.cpp is the one linked; the test checks that it is.
+        if(NOT WIN32)
+            add_executable(v2_live_cutover_test tests/v2_full_stack_e2e_test.cpp)
+            target_link_libraries(v2_live_cutover_test PRIVATE nexus_app_migration_live nexus_app_engine)
+            target_compile_options(v2_live_cutover_test PRIVATE ${v2_e2e_warnings})
+            target_compile_definitions(v2_live_cutover_test PRIVATE
+                NEXUS_E2E_LIVE_CUTOVER=1
+                NEXUS_E2E_ENGINE_BIN="$<TARGET_FILE:nexus-engine>"
+                NEXUS_E2E_APP_MODULE="$<TARGET_FILE:application>"
+                NEXUS_E2E_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+            set_target_properties(v2_live_cutover_test PROPERTIES
+                RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+            add_test(NAME v2_live_cutover_test COMMAND $<TARGET_FILE:v2_live_cutover_test>)
+            set_tests_properties(v2_live_cutover_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        endif()
     else()
         message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and scripts/ skipped by explicit request)")
     endif()

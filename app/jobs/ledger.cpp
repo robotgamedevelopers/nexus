@@ -120,14 +120,26 @@ OwnedLedger::OwnedLedger(Clock& clock, AuditLog& audit, OwnedStore* store)
 
 Status OwnedLedger::load() { return store_->load(next_id_, entries_); }
 
-Status OwnedLedger::declare(const std::string& owner, const std::string& what, const std::string& until_spec,
-                            const std::string& how_to_stop, OwnedEntry& out) {
+Status OwnedLedger::check_release() const {
+    if (!refuse_writes_for_test_.empty()) return Status{Code::busy, 0, refuse_writes_for_test_};
+    return Status{};
+}
+
+Status OwnedLedger::check_declare(const std::string& owner, const std::string& what,
+                                  const std::string& how_to_stop) const {
+    if (Status rs = check_release(); !rs.ok()) return rs;
     if (owner.empty() || what.empty() || what.size() > kMaxOwnedWhatBytes || !single_line(what)) {
         return Status{Code::invalid, 0, "nexus_own declare: invalid what (1 line, 1..200 bytes)"};
     }
     if (how_to_stop.size() > kMaxOwnedHowToStopBytes || !single_line(how_to_stop)) {
         return Status{Code::invalid, 0, "nexus_own declare: invalid how_to_stop (1 line, <=400 bytes)"};
     }
+    return Status{};
+}
+
+Status OwnedLedger::declare(const std::string& owner, const std::string& what, const std::string& until_spec,
+                            const std::string& how_to_stop, OwnedEntry& out, const std::string& origin) {
+    if (Status cs = check_declare(owner, what, how_to_stop); !cs.ok()) return cs;
     const std::int64_t now = clock_.now_seconds();
     std::int64_t until_unix = 0;
     Status ps = parse_until_spec(until_spec, now, until_unix);
@@ -145,6 +157,7 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     entry.until_unix = until_unix;
     entry.how_to_stop = how_to_stop;
     entry.past_until = (until_unix > 0 && now >= until_unix);
+    entry.origin = origin;
     if (!(ss = store_->upsert(entry)).ok()) return ss;
     entries_.push_back(entry);
     out = entry;
@@ -152,6 +165,7 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
 }
 
 Status OwnedLedger::release(const std::string& owner, const std::string& id) {
+    if (!refuse_writes_for_test_.empty()) return Status{Code::busy, 0, refuse_writes_for_test_};
     for (auto it = entries_.begin(); it != entries_.end(); ++it) {
         if (it->owner == owner && it->id == id) {
             Status ss = store_->remove(owner, id);

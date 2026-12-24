@@ -1,0 +1,110 @@
+#include "input_events.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace nexus::app::window_prax {
+
+namespace {
+
+// X11 keysyms on Linux, AppKit's function-key characters on macOS, virtual keys on Windows.
+PrAppKey key_of_symbol(std::uint32_t sym) {
+    switch (sym) {
+#if defined(_WIN32)
+    case 0x25u: return PrAppKey_Left;
+    case 0x26u: return PrAppKey_Up;
+    case 0x27u: return PrAppKey_Right;
+    case 0x28u: return PrAppKey_Down;
+    case 0x24u: return PrAppKey_Home;
+    case 0x23u: return PrAppKey_End;
+    case 0x2eu: return PrAppKey_Delete;
+#endif
+    case 0xFF51u: case 0xF702u: return PrAppKey_Left;
+    case 0xFF52u: case 0xF700u: return PrAppKey_Up;
+    case 0xFF53u: case 0xF703u: return PrAppKey_Right;
+    case 0xFF54u: case 0xF701u: return PrAppKey_Down;
+    case 0xFF50u: case 0xF729u: return PrAppKey_Home;
+    case 0xFF57u: case 0xF72Bu: return PrAppKey_End;
+    case 0xFF55u: case 0xF72Cu: return PrAppKey_PageUp;
+    case 0xFF56u: case 0xF72Du: return PrAppKey_PageDown;
+    case 0xFF0Du: case '\n': case '\r': return PrAppKey_Enter;
+    case 0xFF1Bu: case 27u: return PrAppKey_Escape;
+    case 0xFF08u: case 8u: case 127u: return PrAppKey_Backspace;
+    case 0xFFFFu: case 0xF728u: return PrAppKey_Delete;
+    case 0xFF09u: case '\t': return PrAppKey_Tab;
+    default: break;
+    }
+    // A printable key is its ASCII character, uppercase for letters.
+    if (sym >= 'a' && sym <= 'z') return static_cast<PrAppKey>(sym - 'a' + 'A');
+    if (sym >= 32u && sym < 127u) return static_cast<PrAppKey>(sym);
+    return PrAppKey_Unknown;
+}
+
+PrAppModifierFlags modifiers_of(std::uint32_t held) {
+    namespace mod = core::interface::mod;
+    unsigned out = 0;
+    if ((held & mod::shift) != 0) out |= PrAppModifierFlag_Shift;
+    if ((held & mod::control) != 0) out |= PrAppModifierFlag_Control;
+    if ((held & mod::alt) != 0) out |= PrAppModifierFlag_Alt;
+    if ((held & mod::super) != 0) out |= PrAppModifierFlag_Super;
+    if ((held & mod::caps_lock) != 0) out |= PrAppModifierFlag_CapsLock;
+    return static_cast<PrAppModifierFlags>(out);
+}
+
+}  // namespace
+
+bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
+    using core::interface::InputKind;
+    out = PrAppEvent{};
+    out.modifiers = modifiers_of(input.modifiers);
+    const auto pointer = [&](PrAppEventKind kind) {
+        if (!std::isfinite(input.x) || !std::isfinite(input.y)) return false;
+        out.kind = kind;
+        out.pointer.position = PrVec2{input.x, input.y};
+        out.pointer.button = static_cast<std::uint8_t>(std::min(input.button, 255u));
+        out.pointer.primary = true;
+        out.pointer.type = PrAppPointerType_Mouse;
+        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? 1u : 0u;
+        return true;
+    };
+    const PrStringView text(input.text.data(), input.text.size());
+    switch (input.kind) {
+    case InputKind::pointer_move: return pointer(PrAppEventKind_PointerMove);
+    case InputKind::pointer_down: return pointer(PrAppEventKind_PointerDown);
+    case InputKind::pointer_up: return pointer(PrAppEventKind_PointerUp);
+    case InputKind::pointer_cancel: return pointer(PrAppEventKind_PointerCancel);
+    case InputKind::scroll:
+        if (!std::isfinite(input.x) || !std::isfinite(input.y) || !std::isfinite(input.dx) || !std::isfinite(input.dy)) {
+            return false;
+        }
+        out.kind = PrAppEventKind_Scroll;
+        out.scroll.position = PrVec2{input.x, input.y};
+        // The window's deltas move the content; Prax's move the view of it.
+        out.scroll.delta = PrVec2{-input.dx, -input.dy};
+        out.scroll.unit = PrAppScrollUnit_Pixel;
+        return true;
+    case InputKind::key_down:
+    case InputKind::key_up:
+        out.kind = input.kind == InputKind::key_down ? PrAppEventKind_KeyDown : PrAppEventKind_KeyUp;
+        out.keyboard.key = key_of_symbol(input.key_sym);
+        out.keyboard.repeat = input.repeated;
+        out.keyboard.composing = input.composing;
+        out.keyboard.text = text;
+        return true;
+    case InputKind::text:
+        out.kind = input.composing ? PrAppEventKind_CompositionUpdate : PrAppEventKind_Text;
+        out.input.text = text;
+        if (input.composing) {
+            // The composition's selection: its start and its caret, in bytes (engine.cpp route_input).
+            const auto end = static_cast<std::uint32_t>(input.text.size());
+            const std::uint32_t a = std::min(input.key_code, end), b = std::min(input.key_sym, end);
+            out.input.selection = PrAppTextRange{std::min(a, b), std::max(a, b)};
+        }
+        return true;
+    case InputKind::focus:
+    case InputKind::resize: return false;
+    }
+    return false;
+}
+
+}  // namespace nexus::app::window_prax

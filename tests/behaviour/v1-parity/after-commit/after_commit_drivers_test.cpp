@@ -13,7 +13,7 @@
 
 #include "check.h"
 
-#include "../../../../app/drivers/process.h"
+#include "../../../../app/drivers/child_process.h"
 #include "../../../../app/drivers/protocol.h"
 #include "../../../../app/drivers/sessions.h"
 #include "../../../../app/store/fs.h"

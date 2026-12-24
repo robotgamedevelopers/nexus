@@ -129,7 +129,9 @@ bool fill(engine::UnifiedServerEngine& eng, int seats, int cards) {
         }).is_ok();
     };
     for (int i = 0; i < seats; ++i) {
-        if (!eng.bus().add_ai("w" + std::to_string(1000 + i)).ok) return false;
+        std::uint64_t sid = 0;
+        const std::string name = "w" + std::to_string(1000 + i);
+        if (!eng.bus().add_ai(name).ok || !eng.bus().open_session(name, sid).ok) return false;
     }
     return copies("sprint/row/", "emma", "w", seats) && copies("sprint/card/", "c1", "x", cards);
 }
@@ -274,15 +276,13 @@ int main() {
         CHECK(s.eng->store().list("sprint_outbox_aside").size() == 1u);
     }
 
-    // A seat the bus refuses is dealt nothing, is named, and holds up nobody; so is a coordinator the bus refuses,
-    // whose STREAM DONE stays owed.
+    // A seat the bus no longer has is dealt nothing, and holds up nobody.
     {
         Server s;
         CHECK(make_home(dir + "/gone") && s.open(dir + "/gone") && s.make_sprint());
         CHECK(verb(*s.eng, "stella", R"(["hook",{"role":"worker"}])"));
         CHECK(s.eng->bus().remove_ai("emma").ok);
         CHECK(tick(*s.eng, answer));
-        CHECK(answer.find("\"unreachable\":[{\"seat\":\"emma\"") != std::string::npos);
         const std::string after = state_of(*s.eng);
         CHECK(count_of(after, "message rowan > stella DEAL ") == 1u);
         CHECK(count_of(after, " STREAM DONE ") == 1u);

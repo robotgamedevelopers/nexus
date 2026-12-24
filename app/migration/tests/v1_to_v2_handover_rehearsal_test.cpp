@@ -1397,6 +1397,20 @@ void run_functional_rehearsal_for_host(HostKind host) {
         CHECK(!HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
         fs::rename(key + ".aside", key);
         CHECK(HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        // Once the configured mas_owner's seat holds a _MAS key, the handover opens the vault as the server does, with
+        // that owner; told of no mas_owner it is refused.
+        {
+            namespace nv = nexus::app::vault;
+            nv::VaultStore v(fx.opts.v2_root_dir + "/vault",
+                             std::make_shared<nv::FileWrapKeyStore>(fx.opts.v2_root_dir + "-vault-wrap"), "quill");
+            nv::PqIdentity id;
+            CHECK(v.load().ok() && v.load_local_identity("server", id).ok());
+            CHECK(v.mint_identity_keys("server", id).ok());
+        }
+        CHECK(!HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        HandoverOptions with_mas_owner = fx.opts;
+        with_mas_owner.mas_owner = "quill";
+        CHECK(HandoverEngine::verify_v2_parity(no_secrets, with_mas_owner).ok());
     }
 
     // Verify staged v2 service unit contents

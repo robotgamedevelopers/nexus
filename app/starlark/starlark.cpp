@@ -605,8 +605,7 @@ bool CapabilityHost::dispatch(
                    capability == "jobs_active_reserves" || capability == "jobs_now_ms" ||
                    capability == "host_clock_now") {
             if (!policy_.job_request) return deny("capability '" + capability + "' is disabled");
-        } else if (capability == "bus_send" || capability == "bus_who" ||
-                   capability == "bus_refuses") {
+        } else if (capability == "bus_send" || capability == "bus_who") {
             if (!policy_.bus_access) return deny("capability '" + capability + "' is disabled");
         } else if (capability == "host_has_grant" || capability == "host_caller") {
             if (!policy_.host_grants) return deny("capability '" + capability + "' is disabled");

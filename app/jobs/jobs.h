@@ -519,6 +519,10 @@ struct OwnedEntry {
     std::string ssh_host;
     std::string ssh_job;
     bool past_until = false;
+    // Who made the entry: empty for the AI's own declaration (nexus_own declare), else the part of nexus that made
+    // it for the AI (a sprint reservation claim). Only that part takes its entries back; what and how_to_stop are
+    // the AI's words and never identify an entry.
+    std::string origin;
 };
 
 class OwnedStore {
@@ -550,16 +554,25 @@ public:
     OwnedLedger(Clock& clock, AuditLog& audit, OwnedStore* store = nullptr);
     Status load();
     [[nodiscard]] Status declare(const std::string& owner, const std::string& what, const std::string& until_spec,
-                   const std::string& how_to_stop, OwnedEntry& out);
+                   const std::string& how_to_stop, OwnedEntry& out, const std::string& origin = {});
     [[nodiscard]] Status release(const std::string& owner, const std::string& id);
+    // Whether declare (without an until) or a release would be refused now. Nothing is written: for a caller that must
+    // commit work of its own first.
+    [[nodiscard]] Status check_declare(const std::string& owner, const std::string& what,
+                                       const std::string& how_to_stop) const;
+    [[nodiscard]] Status check_release() const;
     std::vector<OwnedEntry> list(const std::string& owner) const;
     // Automatic hooks for nexus_ssh in-flight jobs (docs/coming-back.md "Jobs on other machines").
     Status note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
                                 const std::string& command_preview, OwnedEntry& out);
     Status note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id);
     std::string format_summary_section(const std::string& owner) const;
+    // Tests only: every declare and release is refused with these words (empty: none is), as a ledger whose
+    // store refuses the write would refuse it. No production caller sets it.
+    void refuse_writes_for_test(std::string why) { refuse_writes_for_test_ = std::move(why); }
 
 private:
+    std::string refuse_writes_for_test_;
     Clock& clock_;
     AuditLog& audit_;
     MemoryOwnedStore fallback_store_;
@@ -667,6 +680,7 @@ struct HkFacts {
     bool go_cache = false;
     bool is_git = false;
     bool keep_mark = false;
+    bool keep_inside = false;  // deep facts only: a .nexus-keep anywhere below, links not followed, or a part unreadable
     bool lock_beside = false;
     bool clean_git = false;
     bool pushed_git = false;

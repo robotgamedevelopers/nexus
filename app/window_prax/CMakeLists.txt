@@ -37,14 +37,29 @@ endif()
 # The Prax side: C++20, as Prax's headers are. Its header has no Prax in it, so C++17 code holds a PraxWindow.
 # The painter (prax_painter.h) is what the window engine holds (app/engine/window_painter.h): only the window child's
 # application module links this layer (app/CMakeLists.txt, app_window_prax_module_checks).
-add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_painter.h prax_painter.cpp)
+# One file pair a kind of node under elements/, and its line in elements/registry.cpp (elements/element.h).
+add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_painter.h prax_painter.cpp
+    input_events.h input_events.cpp
+    elements/element.h elements/element.cpp
+    elements/registry.cpp
+    elements/kit_names.h
+    elements/place.h elements/place.cpp
+    elements/box.h elements/box.cpp
+    elements/label.h elements/label.cpp
+    elements/controls.h elements/controls.cpp
+    elements/tab_strip.h elements/tab_strip.cpp
+    elements/legacy.h elements/legacy.cpp)
+# app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
+# linked, so the window module holds no second copy of the engine.
 target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../starlark)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../core ${CMAKE_CURRENT_SOURCE_DIR}/../starlark ${CMAKE_CURRENT_SOURCE_DIR}/../sync
+    ${CMAKE_CURRENT_SOURCE_DIR}/../store)
 set_target_properties(nexus_app_window_prax PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
 target_link_libraries(nexus_app_window_prax PRIVATE
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
-    prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::core_cpp)
+    prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::texture prax::image prax::image_select
+    prax::compress prax::compress_select prax::svg prax::core_cpp)
 # Prax builds Release with LTO (its CMakeLists.txt), so its static libraries hold LLVM bitcode, which GNU ld cannot read:
 # on Linux, what links this layer links with lld, as v1's Linux window did (CMakeLists.txt, "Clang on Linux links with
 # lld").
