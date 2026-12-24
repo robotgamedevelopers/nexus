@@ -195,6 +195,50 @@ void refusals() {
 #endif
 }
 
+// A fake clock for the stop waits: each sleep moves it step ms (0: it never moves) and is counted. No real time passes.
+class CountingClock : public boot::Clock {
+public:
+    explicit CountingClock(std::int64_t step) : step_(step) {}
+    int sleeps = 0;
+    std::int64_t now_ms() override { return now_; }
+    void sleep_ms(int) override { ++sleeps; now_ += step_; }
+private:
+    std::int64_t step_;
+    std::int64_t now_ = 1000;
+};
+
+// Asks the launcher to stop as soon as the first start is spawned: the next thing it does is its graceful stop.
+class StopAtSpawn : public boot::Observer {
+public:
+    bool saw_termstop = false;
+    void seen(boot::Step step, const std::string&, const char*) override {
+        if (step == boot::Step::spawnfirst) boot::request_stop();
+        if (step == boot::Step::termstop) saw_termstop = true;
+    }
+};
+
+// A graceful stop waits 2 s of the launcher's clock for the build to end, not 200 counted sleeps: under a clock whose
+// 10 ms sleep lasts a 16 ms Windows timer tick it gives up after 125 sleeps (counted, it took 200, about 3.1 s). A
+// clock that never moves still ends, at the 200 tries. The build here ignores its lifeline, so each stop waits its
+// whole time and then kills it.
+void stop_waits() {
+    std::printf("-- stop waits\n");
+    platform::ExitStatus ended;
+    const std::string id = install_new();
+    CHECK(boot_core::set_plan(root, "deaf"));
+    CountingClock tick(16), frozen(0);
+    StopAtSpawn tick_stop, frozen_stop;
+    CHECK_OK(boot::launch(root, tick, options, ended, &tick_stop));
+    boot::clear_stop_signal();
+    CHECK(tick_stop.saw_termstop);
+    CHECK(tick.sleeps == 125);
+    CHECK_OK(boot::launch(root, frozen, options, ended, &frozen_stop));
+    boot::clear_stop_signal();
+    CHECK(frozen_stop.saw_termstop);
+    CHECK(frozen.sleeps == 200);
+    CHECK(!has(id, "refused") && !has(id, "good"));
+}
+
 // The lifeline: a launcher that dies (here killed, its group with it) takes its build with it, though the build
 // leads a group of its own: the build's input ends and it exits (Windows: the launcher's job holds the build's).
 void lifeline(const std::string& self) {
@@ -246,6 +290,7 @@ int main(int argc, char** argv) {
     first_starts();
     deaths();
     refusals();
+    stop_waits();
     lifeline(self);
     return check::finish("core_launch_test");
 }
