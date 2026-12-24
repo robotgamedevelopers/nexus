@@ -187,6 +187,8 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
     };
     h.pastes_sign_in = env_.login_reaches_drivers;
     h.signed_in = [this](const std::string& account) {
+        const auto a = std::find_if(accounts_.begin(), accounts_.end(), [&](const auto& x) { return x.facts.name == account; });
+        if (env_.stored && env_.stored(account, a != accounts_.end() && a->facts.provider == "claude")) return;
         // A session goes on only with a login its next driver is started with: without one it would be refused again at
         // once.
         if (env_.login_reaches_drivers && env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);

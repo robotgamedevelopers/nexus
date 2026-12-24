@@ -91,6 +91,7 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     state += std::string(",\"busy\":") + json_bool(busy) + ",\"queued\":" + std::to_string(queued);
     state += std::string(",\"waits\":") + json_bool(waits);
     state += std::string(",\"uploading\":") + json_bool(uploading) + ",\"not_loaded\":" + jl::json_escape(image_not_loaded(draft));
+    state += std::string(",\"sign_in\":") + json_bool(sign_in_takes_send());
     state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft)) + "}";
     const auto said = call_view(kPromptModule, "prompt_actions", "[" + state + "," + window_layer_json(win_sync_.get()) + "]");
     if (!said.ok) {

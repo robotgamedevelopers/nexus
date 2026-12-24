@@ -2358,7 +2358,11 @@ Status UnifiedServerEngine::open_components(
                                return *value.as_string();
                            },
                            [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; },
-                           {}, {}, cfg_.login_reaches_drivers},
+                           {}, {}, cfg_.login_reaches_drivers,
+                           [this](const std::string& account, bool) {
+                               if (ai_facts_) ai_facts_->signed_in(account);
+                               return false;
+                           }},
         cfg_.state_dir);
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
@@ -6460,6 +6464,20 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     return status;
 }
 
+namespace {
+// Shift, Control, Caps Lock, Meta, Alt, Super and Hyper, left and right, as key_sym names them: X11's names, and on
+// Windows its own key codes.
+bool modifier_key(std::uint32_t key_sym) {
+#if defined(_WIN32)
+    if ((key_sym >= 0x10 && key_sym <= 0x12) || key_sym == 0x14 || key_sym == 0x5B || key_sym == 0x5C ||
+        (key_sym >= 0xA0 && key_sym <= 0xA5)) {
+        return true;
+    }
+#endif
+    return key_sym >= 0xFFE1 && key_sym <= 0xFFEE;
+}
+}  // namespace
+
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
     // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
@@ -6468,6 +6486,11 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
     shell_.archive_lit_session(0);
+    // What the person does in a tab, a card over it included, ends its sign-in's notice; one that answers the same press comes
+    // after. A modifier alone is no act: the code to type on a page stays while its browser is brought up.
+    const bool acts = (input.kind == InputKind::key_down && !input.repeated && !modifier_key(input.key_sym)) ||
+                      input.kind == InputKind::text || input.kind == InputKind::paste;
+    if (secrets_ && acts && shown_session() != 0) secrets_->person_acted(shown_session());
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_roster_selection();
         return;

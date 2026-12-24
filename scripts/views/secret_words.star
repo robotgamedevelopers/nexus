@@ -93,6 +93,9 @@ def notice_text(notice, device_code = ""):
         return "Waiting for the " + provider + " sign-in page from the server. If none opens, open nexus on the server machine to sign in."
     if code == "cannot-paste":
         return notice["account"] + " signs in with a code pasted into nexus, which this window cannot take. Update this nexus window, or press Sign in in an updated one."
+    if code == "code-not-finished":
+        page = "Google" if notice["provider"] == "antigravity" else provider
+        return provider + " did not complete sign-in after you submitted the code. Press Enter to open a fresh " + page + " sign-in page."
     if code == "gate-failed":
         return notice["detail"]
     return _NOTICES.get(code, "")
@@ -117,7 +120,7 @@ def test_every_shape_and_notice_is_worded():
             fail("no words for " + cause)
     codes = ["reconnect", "other-tab", "opening", "bad-address", "server-machine", "callback-gone", "no-browser",
              "no-code-wanted", "code-sent", "code-not-yet", "not-a-code", "session-changed", "offer-changed", "no-sign-in",
-             "other-window", "device-code", "device-wait", "cannot-paste"]
+             "other-window", "device-code", "device-wait", "cannot-paste", "code-not-finished"]
     for code in codes:
         if notice_text({"code": code, "account": "acct-a", "provider": "grok", "detail": ""}, "WXYZ-1234") == "":
             fail("no words for " + code)

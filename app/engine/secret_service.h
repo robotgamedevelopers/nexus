@@ -84,6 +84,9 @@ public:
         std::function<bool(const std::string& account)> probe;
         // A driver is started with the login the vault holds for its account.
         bool login_reaches_drivers = false;
+        // A login of `account` was stored just now: whatever else keeps a word on the account hears it. True when that let
+        // the account's sessions go on too.
+        std::function<bool(const std::string& account, bool claude)> stored{};
     };
     // Reads accounts.json and ais.json of `state_dir`; with neither there, no account is known and nothing is asked.
     SecretService(Env env, const std::string& state_dir);
