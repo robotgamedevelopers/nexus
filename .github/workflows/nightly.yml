@@ -258,8 +258,8 @@ jobs:
 
   # v2's nightly tier (label nightly; per-commit CI runs -LE '^nightly$'): core's torture, chaos and load runs, the
   # packaging cutover, the full-stack end to end and the wall-clock benches (ui_kit's, the window's frame time, the A13,
-  # scripts and fleet Starlark reloads', and app/cutover's T1 live-edit round trip), with no time limit, on Linux and
-  # macOS.
+  # scripts, fleet, views and sprint Starlark reloads', and app/cutover's T1 live-edit round trip), with no time limit,
+  # on Linux and macOS.
   v2-nightly-tier:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-nightly-tier '))
     strategy:

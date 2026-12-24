@@ -1,4 +1,4 @@
-# v1 (main 01058c7a) expected outputs for /stop and stay-stopped. Columns are tab-separated; in `expected`,
+# v1 (release v1.0.80; lines at main 01058c7a) expected outputs for /stop and stay-stopped. Columns are tab-separated; in `expected`,
 # \t and \n are a tab and a newline, and {UTC} {SENT} {AT} {ANY} {N} {SINCE} {FOR} {STATE} are the placeholders README.md defines.
 id	driven	surface	caller	input	match	expected	source
 who-stopped-head	yes	nexus_bus_status	bo	action=who (ada stopped, its stopped turn done, 0 s since the stop)	line	ada\tstopped\tpips 0\tfor 0s	src/sync/hub.cpp:1118-1119,1416-1424; tests/store/durable_test.cpp:1129-1130
