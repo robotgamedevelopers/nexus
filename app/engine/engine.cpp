@@ -5287,7 +5287,12 @@ bool UnifiedServerEngine::dispatch_script_capability(
             out_json = "REFUSED: forbidden: reservation seat '" + payload_seat + "' is not the caller";
             return false;
         }
-        const Status rs = owned_ledger_->check_release();
+        // Nothing to give back is nothing the ledger can refuse.
+        const auto held = owned_ledger_->list(payload_seat);
+        const bool claims = std::any_of(held.begin(), held.end(), [](const jobs::OwnedEntry& e) {
+            return e.origin == kSprintClaimOrigin;
+        });
+        const Status rs = claims ? owned_ledger_->check_release() : Status{};
         if (rs.ok()) script.add(ScriptEffect{ScriptEffect::Op::Release, payload_seat, "", "", "", ""});
         return act_answer(wants_value(obj), rs.ok(), "reservation release failed: " + rs.what, out_json);
     }
