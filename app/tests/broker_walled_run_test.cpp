@@ -1195,7 +1195,11 @@ void test_job_words_as_v1() {
 // runner's own capture holds the script's line as well.
 void test_job_reply_keeps_the_last_byte() {
     Rig rig([](Rig&, BrokerConfig& cfg) { cfg.directory.ssh_job_id = [] { return std::string("00000000000000cd"); }; });
-    const std::string tail = std::string(131071, 's') + "E";
+    // Lines of words, as a build prints them: one 131072-byte word is what a redactor takes for a key.
+    std::string tail;
+    while (tail.size() < 131072) tail += "compiled one more file\n";
+    tail.resize(131071);
+    tail += "E";
     rig.backend->next.chunks = {{WalledStreamKind::Stdout,
                                  "nexus-job-started 00000000000000cd\nnexus-job-exit 00000000000000cd 0 900000\n" + tail}};
     bool deferred = false, is_err = true;
@@ -1203,6 +1207,8 @@ void test_job_reply_keeps_the_last_byte() {
         rig.call(caller_named("ada"), 1, "nexus_ssh", R"({"action":"run","host":"bench1","command":"make"})", deferred),
         is_err);
     CHECK(deferred && !is_err);
+    if (text.size() < 1000) std::fprintf(stderr, "reply: %s\n", text.c_str());
+    CHECK(!text.empty() && text.back() == 'E');
     CHECK(text == "Exit 0\n[earlier output cut: 900000 bytes in all, the whole in ~/.nexus-jobs/00000000000000cd/out on "
                   "bench1]\n" + tail);
 }

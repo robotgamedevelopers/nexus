@@ -3,8 +3,8 @@
 // its own processes read: on Linux a sealed 0600 memfd it inherits, opened again by ssh as /proc/<shell>/fd/<n> (ssh
 // closes every inherited descriptor above 2 when it starts); elsewhere a 0600 file in the run's scratch directory.
 // ssh-keygen -y reads the key twice through that path, as ssh does (its public half, then the private key), and
-// passes OpenSSH's key-file permission check; ssh -v is given it as its identity file, then fails to connect (the
-// wall gives the run no network). The key is made here with ssh-keygen in the test's own directory; every wait is bounded.
+// passes OpenSSH's key-file permission check; ssh -v is given it as its identity file over a
+// connection that says nothing (the wall gives the run no network). The key is made here with ssh-keygen in the test's own directory; every wait is bounded.
 // POSIX only (registered so in CMake). Names and paths are made up.
 #include "app/broker/ssh_github.h"
 #include "app/engine/engine.h"
@@ -192,13 +192,14 @@ void run_suite() {
             res.stderr_text.find("PRIVATE KEY") == std::string::npos);
     CHECK_F(res.stderr_text.find("UNPROTECTED") == std::string::npos);
 
-    // 2. ssh itself, past its own close of inherited descriptors, is given it as its identity file (then the wall's
-    //    closed network stops the connection).
+    // 2. ssh itself, past its own close of inherited descriptors, is given it as its identity file. The wall gives the
+    //    run no network, and newer OpenSSH names its identity files only once it is connected, so the connection is a
+    //    program that says nothing and ends.
     res = run_with_key(eng, conn, key_text,
                        {"/usr/bin/ssh", "-v", "-F", "/dev/null", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
                         "-o", "IdentityFile=" + token, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o",
-                        "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/dev/null", "-p", "1", "127.0.0.1",
-                        "true"});
+                        "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/dev/null", "-o",
+                        "ProxyCommand=/bin/sleep 1", "fixture.invalid", "true"});
     const std::size_t id_at = res.stderr_text.find("identity file ");
     if (id_at == std::string::npos) dump("ssh", res);
     CHECK_F(id_at != std::string::npos);
