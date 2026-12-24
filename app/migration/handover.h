@@ -3,6 +3,7 @@
 // Re-Verification, macOS launchd / Linux systemd ServiceController, and Instant Rollback.
 #pragma once
 
+#include "v1_json.h"
 #include "v1_parsers.h"
 #include "v1_types.h"
 #if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
