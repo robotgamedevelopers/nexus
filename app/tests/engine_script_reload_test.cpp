@@ -393,14 +393,15 @@ void test_failed_keep_is_a_fail_stop() {
     engine::EngineConfig cfg = Server::config(root);
     cfg.store_fs_override = &mem;
     {
+        std::size_t ran = 0;  // each call that runs emits one trace (outlives the engine, whose sink counts here)
         engine::UnifiedServerEngine eng(cfg);
         CHECK(eng.open().ok());
+        eng.starlark_caps().set_trace_sink([&ran](const sl::TraceRecord&) { ++ran; });
         const auto conn = eng.open_async_connection(41);
         std::vector<std::string> replies;
         const auto keep = [&replies](std::string r) { replies.push_back(std::move(r)); };
         CHECK(has(eng.handle_rpc_async("emma", kCall, conn, keep), "k1"));
-        const std::size_t ran = eng.starlark_caps().trace_records().size();
-        CHECK(ran >= 1);  // a call that runs is seen here
+        CHECK(ran == 1);  // a call that runs is seen here
 
         write_script(file, traced("k2"));
         CHECK(eng.handle_rpc_async("emma", kCall, conn, keep).empty());
@@ -410,7 +411,7 @@ void test_failed_keep_is_a_fail_stop() {
         CHECK(mem.refused == 1);  // the fault fired, on the keep
         CHECK(!eng.fail_stop().ok());
         CHECK(replies.empty());
-        CHECK(eng.starlark_caps().trace_records().size() == ran);  // and the waiting call did not run
+        CHECK(ran == 1);  // and the waiting call did not run
     }
     {
         engine::UnifiedServerEngine eng(cfg);
