@@ -52,8 +52,9 @@ TypeOK ==
     /\ (turn # "none" \/ kids) => alive
 
 Init ==
-    /\ ~alive /\ turn = "none" /\ ~kids /\ queue = <<>> /\ ~stopped /\ fails = 0 /\ ~held /\ ~owed
-    /\ ~missed /\ ~broke /\ ~untold
+    /\ alive = FALSE /\ turn = "none" /\ kids = FALSE /\ queue = <<>> /\ stopped = FALSE
+    /\ fails = 0 /\ held = FALSE /\ owed = FALSE
+    /\ missed = FALSE /\ broke = FALSE /\ untold = FALSE
 
 \* The person's prompt. Behind an open turn it waits, first if it ends a stop; at rest it opens a turn, or what waited
 \* before it does.
