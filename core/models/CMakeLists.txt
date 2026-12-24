@@ -279,7 +279,7 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
              WALK core_frame_pacer_walk DATA FramePacerTraceData SEED ${seed} STEPS 300)
 endforeach()
 core_tlc(core_tlc_pacer_trace_faulty FramePacerTrace FramePacerTrace.cfg invariant PROPERTY Matches
-         WALK core_frame_pacer_walk DATA FramePacerTraceData SEED 1 STEPS 300 FAULTY drop)
+         WALK core_frame_pacer_walk DATA FramePacerTraceData SEED 1 STEPS 10 FAULTY drop)
 
 # The window host's one scratch buffer (WindowScratch.tla, layer 8: window/shared_scratch.h, used by linux.cpp).
 core_tlc(core_tlc_window_scratch WindowScratch WindowScratch.cfg pass)

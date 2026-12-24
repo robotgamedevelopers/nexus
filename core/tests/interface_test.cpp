@@ -290,7 +290,7 @@ void func_handshake_and_version_refusals() {
         t.join();
         CHECK_REFUSED(core_s, platform::Code::invalid);
         CHECK_REFUSED(app_s, platform::Code::invalid);
-        CHECK(core_s.what.find("2.0") != std::string::npos && core_s.what.find("1.0") != std::string::npos);
+        CHECK(core_s.what.find("2.0") != std::string::npos && core_s.what.find("1.1") != std::string::npos);
         CHECK(app_s.what.find("2.0") != std::string::npos && core.phase() == Phase::refused && app.phase() == Phase::refused);
     }
     // Newer min_minor refused, naming both versions and upgrade fix.
@@ -298,7 +298,7 @@ void func_handshake_and_version_refusals() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Session core(Role::core), app(Role::application);
-        Hello newer{Side::server, 1, 1, 1, schema_build(), 0, 0};
+        Hello newer{Side::server, 1, 2, 2, schema_build(), 0, 0};
         platform::Status app_s;
         std::thread t([&] { app_s = app.client_handshake(a, newer); });
         Hello out;
@@ -306,7 +306,7 @@ void func_handshake_and_version_refusals() {
         t.join();
         CHECK_REFUSED(core_s, platform::Code::invalid);
         CHECK_REFUSED(app_s, platform::Code::invalid);
-        CHECK(app_s.what.find("1.1") != std::string::npos && app_s.what.find("1.0") != std::string::npos);
+        CHECK(app_s.what.find("1.2") != std::string::npos && app_s.what.find("1.1") != std::string::npos);
         CHECK(app_s.what.find("upgrade core") != std::string::npos);
     }
 }
