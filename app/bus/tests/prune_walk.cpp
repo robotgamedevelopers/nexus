@@ -2,10 +2,12 @@
 // dispatch_all, confirm_vendor_turn, archive_session, schedule, tick over a keyed MemoryStoreBackend), written as
 // AppBusPruneTraceData.tla for TLC to check against app/bus/models/AppBusPrune.tla through AppBusPruneTrace.tla.
 //
-//   app_bus_prune_walk <seed> <steps> <out.tla> [--faulty-prunelive | --faulty-prunecurrent]
+//   app_bus_prune_walk <seed> <steps> <out.tla> [--faulty-prunelive | --faulty-prunecurrent |
+//                                              --faulty-pruneaside]
 //
 // prunelive: BusFault::PruneLive (a prune also takes the taken mail of an archived session). prunecurrent:
-// BusFault::PruneCurrent (a prune drops the fired mark a waiting wake holds, so it fires again). Each faulty walk
+// BusFault::PruneCurrent (a prune drops the fired mark a waiting wake holds, so it fires again). pruneaside:
+// BusFault::PruneAsideMark (a prune drops the mark of a wake set aside). Each faulty walk
 // must be rejected (Matches is violated: the code's state leaves the model's).
 //
 // How the code's state reads as the model's. Two AIs, "a" and "b", open three sessions each: model sessions 1 to 3
@@ -21,7 +23,11 @@
 // tout that occurrence's stage while it waits ("none" once given or pruned). The sink leaves every delivery waiting
 // for confirmation, so taking and delivering are separate steps.
 //
-// An unfaulted walk that never prunes a message or a mark, or never gives a timer occurrence, proves nothing; it
+// Twice, a fired wake's record is rewritten as a newer build's (the header's version raised), and the bus's next load
+// sets it aside; some ticks later its own bytes are put back and it is revived. A wake set aside reads as before it,
+// its record found in bus.quarantine instead (the model's `aside`).
+//
+// An unfaulted walk that never sets a fired wake aside across a tick, never prunes a message or a mark, or never gives a timer occurrence, proves nothing; it
 // exits 3.
 #include "bus.h"
 #include "walk.h"
@@ -110,6 +116,7 @@ struct View {
     std::vector<std::string> stage = std::vector<std::string>(kMaxMsgs, "unused");
     std::vector<std::string> wake = std::vector<std::string>(kWakes, "none");
     std::vector<bool> mark = std::vector<bool>(kWakes, false);
+    std::set<int> aside;
     std::vector<bool> tset = std::vector<bool>(kTimers, false);
     std::vector<int> tdue = std::vector<int>(kTimers, 1);
     std::vector<std::string> tout = std::vector<std::string>(kTimers, "none");
@@ -122,8 +129,9 @@ struct View {
 int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
-    if (!args.faulty.empty() && args.faulty != "prunelive" && args.faulty != "prunecurrent") {
-        std::fprintf(stderr, "unknown fault %s (prunelive, prunecurrent)\n", args.faulty.c_str());
+    if (!args.faulty.empty() && args.faulty != "prunelive" && args.faulty != "prunecurrent" &&
+        args.faulty != "pruneaside") {
+        std::fprintf(stderr, "unknown fault %s (prunelive, prunecurrent, pruneaside)\n", args.faulty.c_str());
         return 2;
     }
 
@@ -134,6 +142,7 @@ int main(int argc, char** argv) {
     BusEngine bus(store, clock, scanner, sink);
     if (args.faulty == "prunelive") bus.set_fault_for_test(BusFault::PruneLive);
     if (args.faulty == "prunecurrent") bus.set_fault_for_test(BusFault::PruneCurrent);
+    if (args.faulty == "pruneaside") bus.set_fault_for_test(BusFault::PruneAsideMark);
     if (!bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok || !bus.add_ai("a").ok || !bus.add_ai("b").ok) {
         return 1;
     }
@@ -151,6 +160,9 @@ int main(int argc, char** argv) {
     std::vector<int> last_to;           // the recipient last seen, kept once the message is pruned
     std::vector<int> msg_from;          // the model's sender: a session, or 0 for none
     std::vector<std::string> wake_ids;  // model wake - 1 -> wake id
+    // Each wake's last state, for one whose occurrence was given and then pruned with its closed conversation while the
+    // wake itself was set aside (and so not swept).
+    std::vector<std::string> last_wake(kWakes, "none");
     struct Timer {
         std::string id;
         std::uint64_t start = 0;
@@ -188,6 +200,11 @@ int main(int argc, char** argv) {
             const std::string prefix = wake_ids[w] + "@";
             bool stored = false;
             for (const auto& wk : st.wakes) stored = stored || wk.id == wake_ids[w];
+            for (const auto& q : st.quarantined) {
+                if (q.kind != "wake" || q.key != wake_ids[w]) continue;
+                stored = true;
+                v.aside.insert(static_cast<int>(w + 1));
+            }
             for (const auto& occ : st.fired_occurrences) {
                 if (occ.compare(0, prefix.size(), prefix) == 0) v.mark[w] = true;
             }
@@ -195,10 +212,11 @@ int main(int argc, char** argv) {
                 v.wake[w] = "gone";
                 continue;
             }
-            v.wake[w] = "set";
+            v.wake[w] = v.mark[w] ? last_wake[w] : "set";
             for (const auto& m : st.messages) {
                 if (m.from_timer && m.id.compare(0, prefix.size(), prefix) == 0) v.wake[w] = wake_name(m.stage);
             }
+            last_wake[w] = v.wake[w];
         }
         for (std::size_t t = 0; t < timers.size(); ++t) {
             Timer& tm = timers[t];
@@ -252,6 +270,7 @@ int main(int argc, char** argv) {
             ", stage |-> " + tuple(v.stage, quoted) +
             ", wake |-> " + tuple(v.wake, quoted) +
             ", mark |-> " + tuple(v.mark, [](bool b) { return walk::boolean(b); }) +
+            ", aside |-> " + int_set(v.aside) +
             ", fired |-> " + std::to_string(fired) +
             ", tset |-> " + tuple(v.tset, [](bool b) { return walk::boolean(b); }) +
             ", tdue |-> " + tuple(v.tdue, [](int d) { return std::to_string(d); }) +
@@ -276,6 +295,11 @@ int main(int argc, char** argv) {
         }
     };
 
+    // The wake set aside now (model number, its own bytes, ticks since), and how many were.
+    int aside_num = 0;
+    std::string aside_bytes;
+    int aside_ticks = 0;
+    int asides_done = 0;
     View now = observe();
     record("op |-> \"none\"", now, 0);
     walk::Random rng(args.seed);
@@ -288,6 +312,42 @@ int main(int argc, char** argv) {
         }
         std::string head = "op |-> \"none\"";
         std::size_t fired = 0;
+        if (aside_num == 0 && asides_done < 2) {
+            for (int w = 1; w <= static_cast<int>(wake_ids.size()) && aside_num == 0; ++w) {
+                const std::string& at = before.wake[static_cast<std::size_t>(w - 1)];
+                if (at == "waiting" || at == "pending" || at == "given") aside_num = w;
+            }
+            if (aside_num != 0) {
+                const std::string& id = wake_ids[static_cast<std::size_t>(aside_num - 1)];
+                KeyedSnapshot snap;
+                if (!store.load_keyed(snap).ok || snap.wakes.count(id) == 0) return 1;
+                aside_bytes = snap.wakes.at(id);
+                if (aside_bytes.rfind("NXBUS\t2\n", 0) != 0) return 1;
+                std::string newer = aside_bytes;
+                newer.replace(6, 1, "3");
+                KeyedDelta plant;
+                plant.meta_bytes = snap.meta_bytes;
+                plant.wake_puts[id] = newer;
+                if (!store.commit_keyed(snap.meta_version, plant).ok || !bus.settle_set_aside().ok) return 1;
+                aside_ticks = 0;
+                now = observe();
+                record("op |-> \"aside\", wnum |-> " + std::to_string(aside_num), now, 0);
+                continue;
+            }
+        } else if (aside_num != 0 && aside_ticks >= 2) {
+            const std::string key = "wake/" + wake_ids[static_cast<std::size_t>(aside_num - 1)];
+            KeyedSnapshot snap;
+            if (!store.load_keyed(snap).ok || snap.quarantine.count(key) == 0) return 1;
+            KeyedDelta readable;
+            readable.meta_bytes = snap.meta_bytes;
+            readable.quarantine_puts[key] = aside_bytes;
+            if (!store.commit_keyed(snap.meta_version, readable).ok || !bus.settle_set_aside().ok) return 1;
+            now = observe();
+            record("op |-> \"revive\", wnum |-> " + std::to_string(aside_num), now, 0);
+            aside_num = 0;
+            ++asides_done;
+            continue;
+        }
         if (pick < 6 && msg_ids.size() < kMaxMsgs) {
             // One send in four comes from no session (nexus or a bridge names only its AI): model sender 0.
             const bool from_none = rng.below(4) == 0;
@@ -401,6 +461,7 @@ int main(int argc, char** argv) {
             for (const auto& m : pre.messages) msgs_pruned += post_ids.count(m.id) ? 0 : 1;
             for (const auto& occ : pre.fired_occurrences) marks_pruned += post.fired_occurrences.count(occ) ? 0 : 1;
             head = "op |-> \"tick\"";
+            if (aside_num != 0) ++aside_ticks;
         }
         now = observe();
         record(head, now, fired);
@@ -408,8 +469,8 @@ int main(int argc, char** argv) {
     std::printf("pruned %zu messages and %zu fired marks, gave %zu timer occurrences, over %d steps\n", msgs_pruned,
                 marks_pruned, timers_given, args.steps);
     if (!walk::write(args.out, "AppBusPruneTraceData", records, "")) return 1;
-    if (args.faulty.empty() && (msgs_pruned == 0 || marks_pruned == 0 || timers_given == 0)) {
-        std::fprintf(stderr, "the walk never pruned a message or a mark, or never gave a timer occurrence: it binds "
+    if (args.faulty.empty() && (msgs_pruned == 0 || marks_pruned == 0 || timers_given == 0 || asides_done == 0)) {
+        std::fprintf(stderr, "the walk never pruned a message or a mark, gave a timer occurrence or set a wake aside: it binds "
                              "nothing\n");
         return 3;
     }

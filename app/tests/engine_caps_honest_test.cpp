@@ -119,6 +119,10 @@ void check_bus_who(engine::UnifiedServerEngine& eng) {
     CHECK(eng.bus().set_duty("stella", bus::Duty::Off).ok);
     CHECK(call(eng, "emma", false, "bus_who", R"({"seat":"stella"})", out));
     CHECK(out == "\"\"");
+    // Available is live: the bus delivers to it whenever no turn is open, so a DEAL reaches it.
+    CHECK(eng.bus().set_duty("stella", bus::Duty::Available).ok);
+    CHECK(call(eng, "emma", false, "bus_who", R"({"seat":"stella"})", out));
+    CHECK(out == "\"live-stella\"");
     CHECK(eng.bus().set_duty("stella", bus::Duty::On).ok);
     CHECK(call(eng, "emma", false, "bus_who", R"({"seat":"stella"})", out));
     CHECK(out == "\"live-stella\"");
