@@ -89,6 +89,8 @@ private:
     // The game's frame for the state, over `layer`, given to the painter; false with why, from either.
     bool draw_with(const Context& context, const std::string& layer, Good& out, std::string& why);
     bool refresh(const Context& context, std::string& error);
+    // Says a failure on stderr, once for as long as it lasts, not on each change of the state meanwhile.
+    void say(const char* what, const std::string& why);
     bool call(const Context& context, const char* fn, const std::string& args, std::string& out) const;
     // Gives the game each event and carries out its actions; `asked` counts them.
     void dispatch(const Context& context, const WindowPainter::Events& events);
@@ -112,6 +114,7 @@ private:
     bool painted_ = false;      // the last frame drawn is the window's, not the hand-drawn picture alone
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
+    std::string said_;          // what say() last said, empty once it is over
     std::vector<std::uint8_t> frame_;
 
     // What the last frame drawn was drawn from: with all of it the same, and no animation running, the next is the same.
