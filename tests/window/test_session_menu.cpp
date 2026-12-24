@@ -2226,9 +2226,17 @@ void slashTerminalOpensATerminal() {
 // session for that AI tab, /close becomes /clear OK?"): with two sessions, the shown one (with prompts in it) gets the
 // close /close always made (a final Close, then an ensure of the AI) with the close cue once, no question, and /close
 // is sent to no one; with the AI's last session, /clear goes up as typed and nothing is closed. Command-W on the same
-// dirty session still asks (archiveAsksFirst, cleanArchivesWithoutAsking). Plants: put back the /close confirm draft in
-// window.star prompt_key (nothing closes); ask in closeShownSession with no key (a modal shows).
+// dirty session still asks (archiveAsksFirst, cleanArchivesWithoutAsking).
 void slashCloseClosesAtOnce() {
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        w.pick(0);
+        const auto sent = w.link.sent.size();
+        w.names.clear();
+        enterTyped(w, "/close confirm");
+        CHECK(!w.view.modal && w.mirrorSession() == 2 && w.link.sent.size() == sent);
+        CHECK(w.ai().draft == "/close confirm" && w.heardOf("close") == 0);
+    }
     {
         Window w({{1, "first"}, {2, "second"}});
         w.pick(0);                                // "second", the newest
