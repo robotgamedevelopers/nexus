@@ -6,6 +6,7 @@
 #include "chrome.h"
 #include "client_lock.h"
 #include "codec.h"
+#include "pressed_prompts.h"
 #include "secret_dialog.h"
 #include "sound_events.h"
 #include "terminal_audio.h"
@@ -202,6 +203,8 @@ public:
     ChromeConfig& chrome_config() noexcept { return chrome_; }
     const ChromeConfig& chrome_config() const noexcept { return chrome_; }
     TabStrip& tab_strip() noexcept { return tabs_; }
+    // The session menu as the last frame laid it out.
+    const SessionMenuOverlay& session_menu() const noexcept { return session_menu_overlay_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
@@ -254,6 +257,22 @@ public:
     void clear_account_credits(std::string_view account);
 
     KnightRiderBar& cursor_for_session(std::uint64_t session_id);
+    // The prompts the person sent that the state heard does not hold yet (pressed_prompts.h): while there is one, the AI
+    // is shown at work, never stopped.
+    PressedPrompts& pressed_for_session(std::uint64_t session_id) { return pressed_[session_id]; }
+    // The person sent a prompt, as the command `id`: at work from this press on.
+    void press_prompt(std::uint64_t session_id, std::uint64_t id);
+    const KnightRiderBar* find_cursor(std::uint64_t session_id) const noexcept {
+        const auto it = cursors_.find(session_id);
+        return it == cursors_.end() ? nullptr : &it->second;
+    }
+    // The nudge: the session's strip flashes, goes dark and sweeps from the left again (scanner_strip.h). Counted, so
+    // that the window's state changes with each.
+    void nudge_scanner(std::uint64_t session_id) { ++nudges_[session_id]; }
+    std::uint64_t scanner_nudges(std::uint64_t session_id) const noexcept {
+        const auto it = nudges_.find(session_id);
+        return it == nudges_.end() ? 0 : it->second;
+    }
     TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
     const TerminalTabView* find_terminal_for_tab(std::uint64_t tab_id) const noexcept;
     DraftState& draft_for_session(std::uint64_t session_id);
@@ -319,6 +338,8 @@ private:
     std::uint32_t prompt_drag_widget_ = kInvalidNode;
 
     std::map<std::uint64_t, KnightRiderBar> cursors_;
+    std::map<std::uint64_t, PressedPrompts> pressed_;
+    std::map<std::uint64_t, std::uint64_t> nudges_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;

@@ -45,6 +45,9 @@ add_library(nexus_app_window STATIC
     terminal_audio.h
     terminal_audio.cpp
     prompt_lines.h
+    scanner_glow.h
+    scanner_strip.h
+    scanner_strip.cpp
     widget_renderer.h
     widget_renderer.cpp
     window_shell.h

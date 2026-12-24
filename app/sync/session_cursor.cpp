@@ -288,17 +288,10 @@ CursorState cursor_from(LinkPhase phase, std::uint64_t heard_ms_ago, const Activ
     return CursorState::Idle;
 }
 
+// Out of credits at rest is grey, as any stop: the bubble says why (v1.0.80 src/sync/client.cpp withCredits, the owner,
+// 2026-12-10; until then it drew no cursor).
 CursorState with_credits(CursorState state, bool credits_out) noexcept {
-    if (!credits_out) return state;
-    switch (state) {
-        case CursorState::Idle: return CursorState::None;
-        case CursorState::None:
-        case CursorState::Busy:
-        case CursorState::Working:
-        case CursorState::Down:
-        case CursorState::Lost:
-            return state;
-    }
+    (void)credits_out;
     return state;
 }
 
@@ -878,6 +871,8 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
         if (!di.is_ok()) return di;
         auto dcr = tx.erase(kKindSessionCredits, std::to_string(session_id));
         if (!dcr.is_ok()) return dcr;
+        auto dap = tx.erase(kKindSessionPromptsApplied, std::to_string(session_id));
+        if (!dap.is_ok()) return dap;
         return flush_ai_cursors_unlocked(tx, ai);
     });
     if (!st.is_ok()) {

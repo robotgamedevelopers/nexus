@@ -26,6 +26,7 @@ struct SyncedTranscriptEntry;
 
 inline constexpr const char* kKindPromptOutbox = "__sync_prompt_outbox";
 inline constexpr const char* kKindSessionPromptQueue = "session_prompt_queue";
+inline constexpr const char* kKindSessionPromptsApplied = "session_prompts_applied";
 inline constexpr const char* kKindSessionName = "session_name";
 inline constexpr const char* kKindSessionStatus = "session_status";
 inline constexpr const char* kCmdSessionSubmitPrompt = "session.submit_prompt";
@@ -55,6 +56,7 @@ struct SubmitPromptRequest {
 
 struct SubmitPromptAck {
     std::string request_id;
+    std::uint64_t enqueue_seq = 0;      // its place in the outbox, which only grows
 };
 
 struct PromptValidationLimits {
@@ -125,6 +127,10 @@ struct SessionStatusRecord {
                                                       std::uint64_t& out_open_turn_id,
                                                       std::vector<SyncedTranscriptEntry>& out_entries);
 
+// The newest prompt of a session's that the state the window holds has applied, by its place in the outbox (the ack's
+// enqueue_seq): taken, queued or failed, what came of it was published before this said so (v1.0.80's nextAction). 0: none.
+[[nodiscard]] std::uint64_t read_prompts_applied(const WindowSync& win, std::uint64_t session_id);
+
 // Crash-safe prompt outbox state machine:
 //   1. CommandHandler (inside ServerSync's atomic A2 tx): writes state = Queued.
 //   2. Drain step A (A2 tx BEFORE external submit_prompt): transitions Queued -> Dispatching.
@@ -171,7 +177,8 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
 [[nodiscard]] store::Status enqueue_prompt_in_tx(store::Transaction& tx,
                                                  const SyncCommand& cmd,
                                                  const SubmitPromptRequest& req,
-                                                 std::string& out_request_id);
+                                                 std::string& out_request_id,
+                                                 std::uint64_t* out_enqueue_seq = nullptr);
 
 // Builds a ServerSync::CommandHandler for kCmdSessionSubmitPrompt.
 // Fails closed (Code::Refused) if `validator` is empty.

@@ -238,7 +238,8 @@ struct ServerOptions {
     std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
     SyncObserver* observer = nullptr;
     // If supplied, only these Store kinds are visible to the window. Sync internals
-    // stay private regardless of this filter.
+    // stay private regardless of this filter. session_prompts_applied is visible where the
+    // transcript is; the filter is asked about the transcript in its place.
     std::function<bool(std::string_view)> expose_kind;
     // Optional dedicated text listener, scoped by the server to one conversation.
     std::string text_session;

@@ -156,7 +156,7 @@ void test_session_menu_renders_and_selects_visible_rows() {
     CHECK(has_color_in_row(menu, work->rect, 0x86C5FFFFu));
     CHECK(has_color_in_row(menu, broke->rect, 0xEA3D38FFu));
     CHECK(has_color_in_row(menu, idle->rect, 0x777777FFu));
-    CHECK(has_color_in_row(menu, credits->rect, 0xEA3D38FFu));
+    CHECK(has_color_in_row(menu, credits->rect, 0x777777FFu));     // out of credits at rest is grey, as any stop (v1.0.80)
     const auto work_point = work->rect;
     const auto broken_point = broke->rect;
     shell.move_session_menu_pointer(broken_point.x + 2, broken_point.y + 3);
@@ -2784,25 +2784,50 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
     const OutOfCreditsStatus out_status{true, 1796090400u, "person@example.test"};
     shell.set_session_credits_out(101, out_status);
     shell.set_session_credits_out(102, out_status);
-    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
-    shell.cursor_for_session(102).apply_sync_cursor(sync_ns::CursorState::None, 0);
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::Idle, 0);
+    shell.cursor_for_session(102).apply_sync_cursor(sync_ns::CursorState::Idle, 0);
 
-    // At rest while out of credits: no cursor, bubble shown on both siblings.
-    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::None);
+    // At rest while out of credits: grey, as any stop (v1.0.80 withCredits), and the bubble shown on both siblings.
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Grey);
     CHECK(shell.out_of_credits_for_session(101).has_value());
     CHECK(shell.out_of_credits_for_session(102).has_value());
 
-    // Frame 1 on optimistic prompt send: pulsing blue immediately, bubble hidden (while raw credits preserved).
-    shell.cursor_for_session(101).on_optimistic_prompt_send();
-    CHECK(shell.cursor_for_session(101).state().cursor_state == sync_ns::CursorState::Busy);
-    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
-    CHECK(!shell.out_of_credits_for_session(101).has_value());
-    CHECK(shell.raw_credits_for_session(101).has_value());
+    {
+        // The server's answer: a place to wait for, a refusal, or an answer with no place (another version's, or a
+        // command that was no prompt), which nothing would ever end.
+        sync_ns::SubmitPromptAck ack;
+        ack.request_id = "r";
+        ack.enqueue_seq = 5;
+        PressedPrompts p;
+        for (std::uint64_t id = 1; id <= 3; ++id) p.press(id);
+        p.answered({1, true, 0, sync_ns::encode_submit_prompt_ack(ack)});
+        p.answered({2, false, 0, {}});
+        p.answered({3, true, 0, {}});
+        CHECK(p.outgoing() == std::vector<std::uint64_t>{1});
+        p.hear(4);
+        CHECK(!p.empty());
+        p.hear(5);
+        CHECK(p.empty());
+        // Files on their way: no state ends it, only their arrival, as a command's, or their failure.
+        CHECK(!p.sent(6));
+        p.press(PressedPrompts::kUnsent);
+        p.hear(100);
+        CHECK(p.shown(sync_ns::CursorState::Idle) == sync_ns::CursorState::Busy);
+        CHECK(p.sent(6) && p.outgoing() == std::vector<std::uint64_t>{6});
+        p.drop(6);
+        CHECK(p.empty());
+    }
 
-    // Even if a pre-turn sync snapshot reports None before the server accepts the send, Frame 1 stays blue!
-    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
-    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
-    CHECK(!shell.out_of_credits_for_session(101).has_value());
+    // On the press of a prompt: at work at once, the bubble hidden (the raw credits kept), over any idle heard since.
+    auto& pressed = shell.pressed_for_session(101);
+    pressed.press(1);
+    for (int heard = 0; heard < 2; ++heard) {
+        shell.cursor_for_session(101).apply_sync_cursor(pressed.shown(sync_ns::CursorState::Idle), 0);
+        CHECK(shell.cursor_for_session(101).state().cursor_state == sync_ns::CursorState::Busy);
+        CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
+        CHECK(!shell.out_of_credits_for_session(101).has_value());
+        CHECK(shell.raw_credits_for_session(101).has_value());
+    }
 
     // While server runs (Busy or Working; CreditsCheck retired in v1.0.43), cursor pulses blue and bubble stays hidden.
     for (sync_ns::CursorState st : {sync_ns::CursorState::Busy, sync_ns::CursorState::Working}) {
@@ -2811,9 +2836,9 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
         CHECK(!shell.out_of_credits_for_session(101).has_value());
     }
 
-    // If the turn finishes still out of credits, cursor settles to None and Out-of-credits bubble returns immediately.
+    // If the turn finishes still out of credits, cursor settles to grey and Out-of-credits bubble returns immediately.
     shell.on_ai_turn_finished(101);
-    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Grey);
     CHECK(shell.out_of_credits_for_session(101).has_value());
 
     // Down / Lost while out of credits preserve Red / Outline and keep bubble visible.
@@ -2823,7 +2848,7 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
     shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::Lost, 0);
     CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Outline);
     CHECK(shell.out_of_credits_for_session(101).has_value());
-    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::Idle, 0);
 
     // Sibling recovery: clearing account credits clears BOTH sibling sessions 101 & 102 and settles them to Idle (Grey).
     shell.clear_account_credits("person@example.test");
@@ -3036,24 +3061,25 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
     CHECK(shell.tab_strip().find_tab(1)->working_agents == 1u);
     CHECK(!shell.out_of_credits_for_session(501).has_value());
 
-    // 2. Out of credits via CreditsBook yields passive waits to None + Out-of-credits bubble + tab working_agents=0.
+    // 2. Out of credits via CreditsBook yields passive waits to grey + Out-of-credits bubble + tab working_agents=0.
     CHECK(cur.set_account_credits_out("acct-alpha", 1796090400u).is_ok());
     shell.set_session_credits_out(501, OutOfCreditsStatus{true, 1796090400u, "user@example.test"});
     pump();
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
-    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Grey);
     CHECK(shell.tab_strip().find_tab(1)->working_agents == 0u);
     CHECK(shell.out_of_credits_for_session(501).has_value());
     CHECK(shell.out_of_credits_for_session(501)->account == "user@example.test");
 
-    // 3. Optimistic prompt + active turn (`open_turn = true`) pulses blue & hides bubble; turn end returns to bubble
+    // 3. A prompt sent + active turn (`open_turn = true`) pulses blue & hides bubble; turn end returns to bubble
     // even while passive waits (wake/own/ssh) remain!
-    shell.cursor_for_session(501).on_optimistic_prompt_send();
+    shell.press_prompt(501, 1);
     CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
     CHECK(!shell.out_of_credits_for_session(501).has_value());
     s1.open_turn = true;
     CHECK(cur.set_session_state(s1).is_ok());
     pump();
+    shell.pressed_for_session(501).drop(1);     // no server took it in this test: the turn is its own
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
     CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
     CHECK(!shell.out_of_credits_for_session(501).has_value());
@@ -3062,7 +3088,7 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
     CHECK(cur.set_session_state(s1).is_ok());
     pump();
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
-    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Grey);
     CHECK(shell.tab_strip().find_tab(1)->working_agents == 0u);
     CHECK(shell.out_of_credits_for_session(501).has_value());
 

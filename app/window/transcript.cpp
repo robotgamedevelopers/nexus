@@ -2225,35 +2225,10 @@ void KnightRiderBar::apply_sync_cursor(sync::CursorState state,
                                        bool suppressed_reset) noexcept {
     raw_state_ = state;
     agents_ = std::min(active_agents, kMaxActiveAgents);
-    if (state != sync::CursorState::Idle && state != sync::CursorState::None) {
-        optimistic_working_ = false;
-    }
-    if (!suppressed_reset && raw_state_ == sync::CursorState::None && !optimistic_working_) {
-        phase_sec_ = 0.0;
-    }
-    const bool keep_optimistic =
-        optimistic_working_ && (state == sync::CursorState::Idle || state == sync::CursorState::None);
-    state_.cursor_state = keep_optimistic ? sync::CursorState::Busy : raw_state_;
+    if (!suppressed_reset && raw_state_ == sync::CursorState::None) phase_sec_ = 0.0;
+    state_.cursor_state = raw_state_;
     state_.look = sync::cursor_look(state_.cursor_state);
     recompute_layout();
-}
-
-void KnightRiderBar::apply_window_sync(const sync::WindowSync& win,
-                                       std::uint64_t session_id,
-                                       sync::LinkPhase phase,
-                                       std::uint64_t heard_ms_ago) noexcept {
-    std::uint32_t agents = 0;
-    const sync::CursorState cs = sync::replicated_cursor_of(win, session_id, phase, heard_ms_ago, &agents);
-    apply_sync_cursor(cs, agents);
-}
-
-void KnightRiderBar::on_optimistic_prompt_send() noexcept {
-    optimistic_working_ = true;
-    if (raw_state_ == sync::CursorState::Idle || raw_state_ == sync::CursorState::None) {
-        state_.cursor_state = sync::CursorState::Busy;
-        state_.look = sync::CursorLook::Pulse;
-        recompute_layout();
-    }
 }
 
 bool KnightRiderBar::on_nudge(bool has_queued_prompts) noexcept {

@@ -478,6 +478,7 @@ store_ns::Bytes make_raw_submit_ack(std::uint16_t version, std::string_view requ
     store_ns::Writer w;
     w.u16(version);
     w.str(request_id);
+    w.u64(1u);
     return w.take();
 }
 

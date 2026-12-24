@@ -59,3 +59,18 @@ app_window_tlc(app_window_tlc_lock_trace_faulty AppClientLockTrace AppClientLock
                WALK app_window_walk DATA AppClientLockTraceData SEED 1 STEPS 1 FAULTY contentleak MODE --lock)
 app_window_tlc(app_window_tlc_ho_trace_faulty AppWindowHandoverTrace AppWindowHandoverTrace.cfg invariant PROPERTY Matches NODEADLOCK
                WALK app_window_walk DATA AppWindowHandoverTraceData SEED 1 STEPS 1 FAULTY dropdraft MODE --handover)
+
+# What a press shows ahead of the server (pressed_prompts.h): PressedLook.tla, its reversed witnesses, and the traces of
+# the real shell over the real sync and outbox (tests/pressed_look_walk.cpp).
+app_window_tlc(app_window_tlc_pressed PressedLook PressedLook.cfg pass)
+app_window_tlc(app_window_tlc_pressed_stopgrey PressedLook witnesses/WPressedStopGrey.cfg invariant PROPERTY GreyFromServerIdle)
+app_window_tlc(app_window_tlc_pressed_stays PressedLook witnesses/WPressedSendStays.cfg invariant PROPERTY PressEndsWhenHeld)
+app_window_tlc(app_window_tlc_pressed_gone PressedLook witnesses/WPressedGoneStays.cfg invariant PROPERTY PressEndsWhenHeld)
+app_window_tlc(app_window_tlc_pressed_late PressedLook witnesses/WPressedSendLate.cfg invariant PROPERTY PressedIsNeverGrey)
+app_window_tlc(app_window_tlc_pressed_ack PressedLook witnesses/WPressedAckEnds.cfg invariant PROPERTY PressEndsNoSooner)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_pressed_trace_${seed} PressedLookTrace PressedLookTrace.cfg pass
+                   WALK app_window_pressed_look_walk DATA PressedLookTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_window_tlc(app_window_tlc_pressed_trace_faulty PressedLookTrace PressedLookTrace.cfg deadlock
+               WALK app_window_pressed_look_walk DATA PressedLookTraceData SEED 1 STEPS 300 FAULTY ackends)

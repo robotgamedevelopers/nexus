@@ -512,8 +512,7 @@ void WindowShell::on_ai_turn_finished(std::uint64_t session_id) {
     if (session_id == 0) return;
     auto it = cursors_.find(session_id);
     if (it != cursors_.end()) {
-        it->second.clear_optimistic_send();
-        it->second.apply_sync_cursor(sync::CursorState::None, 0, true);
+        it->second.apply_sync_cursor(sync::CursorState::Idle, 0, true);
     }
     for (const TabState& t : tabs_.tabs()) {
         if (t.session_id == session_id) {
@@ -936,7 +935,12 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             KnightRiderBar& bar = cursor_for_session(t.session_id);
             bar.set_layout_policy(metrics.scanner_share_percent, metrics.person_bubble_max_percent);
             bar.set_row_width(metrics.panel_width, metrics.zoom_k);
-            bar.apply_window_sync(win, t.session_id, link_phase, heard_ms_ago);
+            // What the state heard says, and over its idle a prompt just sent (v1.0.80 cursorShown).
+            auto& pressed = pressed_[t.session_id];
+            if (!pressed.empty()) pressed.hear(sync::read_prompts_applied(win, t.session_id));
+            std::uint32_t agents = 0;
+            const auto served = sync::replicated_cursor_of(win, t.session_id, link_phase, heard_ms_ago, &agents);
+            bar.apply_sync_cursor(pressed.shown(served), agents);
             bar.tick(dt_sec, anim);
             (void)tabs_.set_tab_activity(t.tab_id,
                                          bar.state().look == sync::CursorLook::Pulse ? bar.state().requested_agents : 0u,
@@ -1038,6 +1042,15 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
         }
     }
     images_.sync_with_window(win, ++frame_counter_);
+}
+
+void WindowShell::press_prompt(std::uint64_t session_id, std::uint64_t id) {
+    auto& pressed = pressed_[session_id];
+    pressed.press(id);
+    // On the press, not at the next state heard.
+    auto& bar = cursor_for_session(session_id);
+    const auto& state = bar.state();
+    bar.apply_sync_cursor(pressed.shown(state.cursor_state), std::max(1u, state.requested_agents), true);
 }
 
 std::uint64_t WindowShell::request_unlock(double now_sec) {
@@ -1185,12 +1198,14 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
         row.highlighted = row.session_id == pending;
         row.cursor = sync::CursorLook::Grey;
         if (replica) {
-            row.cursor = sync::cursor_look(sync::replicated_cursor_of(
-                *replica, row.session_id, session_menu_link_phase_, session_menu_heard_ms_ago_));
-            if (row.cursor == sync::CursorLook::None) {
-                const auto record = sync::read_replicated_session_cursor(*replica, row.session_id);
-                row.cursor = record && record->credits_out ? sync::CursorLook::Red : sync::CursorLook::Grey;
-            }
+            auto state = sync::replicated_cursor_of(
+                *replica, row.session_id, session_menu_link_phase_, session_menu_heard_ms_ago_);
+            // The shown session's light is the one its cursor shows now, a prompt just pressed with it (v1.0.80
+            // src/frame_host.cpp sessionList).
+            const auto pressed = pressed_.find(row.session_id);
+            if (row.selected && pressed != pressed_.end()) state = pressed->second.shown(state);
+            row.cursor = sync::cursor_look(state);
+            if (row.cursor == sync::CursorLook::None) row.cursor = sync::CursorLook::Grey;
         }
     }
 
@@ -2228,10 +2243,6 @@ void WindowShell::clear_account_credits(std::string_view account) {
         if (kv.second.account == account && kv.second.out) {
             kv.second.out = false;
             kv.second.reset_at = 0;
-            auto cit = cursors_.find(kv.first);
-            if (cit != cursors_.end() && cit->second.state().cursor_state == sync::CursorState::None) {
-                cit->second.apply_sync_cursor(sync::CursorState::Idle, 0, true);
-            }
         }
     }
 }

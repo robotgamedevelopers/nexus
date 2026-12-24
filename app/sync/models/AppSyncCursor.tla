@@ -46,7 +46,7 @@ VARIABLES
     link,            \* "live" | "lost"
     restarts,
     srvAct,          \* "idle" | "busy" | "working" | "down"
-    winLook          \* "grey" | "pulse" | "red" | "outline" | "none"
+    winLook          \* "grey" | "pulse" | "red" | "outline"
 
 vars == <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus,
           secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, notesLoaded,
@@ -84,11 +84,11 @@ ComputeSrvAct(ot, st, ro, hb, ca, qp, qc, qb, swp, wr, ownp, ss, ga, nl, br, co)
             \/ (ga /\ Bug # "drop_goal")) THEN "working"
     ELSE "idle"
 
-ComputeWinLook(act, cr, lk) ==
+\* Out of credits at rest is grey, as any stop (v1.0.80 withCredits): the bubble says why.
+ComputeWinLook(act, lk) ==
     IF lk = "lost" THEN "outline"
     ELSE IF act = "down" THEN "red"
     ELSE IF act \in {"busy", "working"} THEN "pulse"
-    ELSE IF cr THEN "none"
     ELSE "grey"
 
 SyncViews ==
@@ -98,7 +98,7 @@ SyncViews ==
                                wakeRetry',
                                TP(ownHeld', secOpen', priOpen', primary'),
                                sshState', goalActive', notesLoaded', broken', creditsOut')
-    /\ winLook' = ComputeWinLook(srvAct', creditsOut', link')
+    /\ winLook' = ComputeWinLook(srvAct', link')
 
 TypeOK ==
     /\ openTurn \in BOOLEAN /\ starting \in BOOLEAN /\ recoveryOwed \in BOOLEAN /\ harnessBusy \in BOOLEAN
@@ -114,7 +114,7 @@ TypeOK ==
     /\ link \in {"live", "lost"}
     /\ restarts \in 0..MaxRestarts
     /\ srvAct \in {"idle", "busy", "working", "down"}
-    /\ winLook \in {"grey", "pulse", "red", "outline", "none"}
+    /\ winLook \in {"grey", "pulse", "red", "outline"}
 
 Init ==
     /\ openTurn = FALSE /\ starting = FALSE /\ recoveryOwed = FALSE /\ harnessBusy = FALSE
@@ -218,9 +218,9 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* Grey literally means stopped and waiting on nothing (R032, R239).
+\* Grey literally means stopped and waiting on nothing (R032, R239), or out of credits and running nothing.
 GreyMeansStopped ==
-    (winLook = "grey") => (~PendingWaitActive /\ ~broken /\ ~creditsOut /\ link = "live")
+    (winLook = "grey") => (~ActiveTrying /\ (~PendingWaitActive \/ creditsOut) /\ ~broken /\ link = "live")
 
 \* Every pending wait keeps pulsing blue unless broken/credits/lost (R239).
 WaitingNeverGrey ==
@@ -238,7 +238,7 @@ TryingIsBlue ==
 
 PassiveWaitYieldsToOutOfCredits ==
     (creditsOut /\ ~ActiveTrying /\ ~broken /\ link = "live") =>
-        (srvAct = "idle" /\ winLook = "none")
+        (srvAct = "idle" /\ winLook = "grey")
 
 \* A closed session stays closed unless explicitly opened (no late update, no close, reopens it).
 ClosedStaysClosed == \A x \in closed : ~IsOpenIn(x, priOpen, secOpen)
@@ -249,6 +249,6 @@ PrimaryIsOpen == primary # "none" => IsOpenIn(primary, priOpen, secOpen)
 \* Memory and the store agree on which sessions are open, after any close, failed or not.
 MemoryMatchesDisk == priOpen = priDisk /\ secOpen = secDisk
 
-CreditsHidesNonBroken ==
-    (creditsOut /\ link = "live" /\ srvAct = "idle") => (winLook = "none")
+CreditsAtRestIsGrey ==
+    (creditsOut /\ link = "live" /\ srvAct = "idle") => (winLook = "grey")
 =============================================================================
