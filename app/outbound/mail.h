@@ -72,8 +72,8 @@ struct MailEnv {
     std::function<std::int64_t()> unix_seconds;
     std::function<std::string()> unique_token;
     std::size_t session_bytes = 0;  // a bound on what one session keeps; 0: none, as v1 (the walk sets one)
-    AnswerRoom* room = nullptr;  // where a large mail waits its turn for memory; null: nothing waits (tests)
     std::uint64_t timeout_ms = kMailTimeoutMs;  // the whole call's deadline; a session has what is left of it
+    AnswerRoom* room = nullptr;  // where a large mail waits its turn for memory; null: nothing waits (tests)
 };
 
 struct MailAnswer {
