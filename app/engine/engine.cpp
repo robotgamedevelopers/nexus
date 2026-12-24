@@ -1158,6 +1158,12 @@ bus::Status A2StoreBusBackend::load_keyed_message(const std::string& message_id,
 }
 
 bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) {
+    return commit_keyed(expected_meta_version, delta, {});
+}
+
+bus::Status A2StoreBusBackend::commit_keyed(
+    std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+    const std::function<store::Status(store::Transaction&)>& stage) {
     const store::Status st = store_.transact([&](store::Transaction& tx) {
         if (const auto s = tx.put_if_version(
                 "bus.meta", "state", str_to_bytes(delta.meta_bytes), expected_meta_version);
@@ -1197,7 +1203,7 @@ bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version,
         if (delta.delete_legacy) {
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
         }
-        return store::Status::ok();
+        return stage ? stage(tx) : store::Status::ok();
     });
     return bus_status_from_store(st);
 }

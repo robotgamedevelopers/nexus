@@ -217,6 +217,9 @@ public:
     [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status load_keyed_message(const std::string& message_id, bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
+    // The delta and what `stage` adds to it, in one store transaction.
+    [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+                                          const std::function<store::Status(store::Transaction&)>& stage);
 
 private:
     store::Store& store_;

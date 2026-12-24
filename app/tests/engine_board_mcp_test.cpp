@@ -835,6 +835,9 @@ void test_damaged_file_is_not_given() {
 }  // namespace
 
 // Every block this program asks for goes by here, so a file held in memory whole is seen.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"  // the pair below is malloc and free
+#endif
 void* operator new(std::size_t size) {
     std::size_t was = g_largest.load();
     while (size > was && !g_largest.compare_exchange_weak(was, size)) {}
