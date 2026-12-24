@@ -1212,8 +1212,12 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
                     target.canonical_address = req.to;
                 } else if (target.error.code == "unknown_recipient") {
                     // v1's words (src/sync/hub.cpp sendBus); the nearest names stay the fix.
+                    const std::string_view name = std::string_view(req.to).substr(local_prefix ? 6 : 0);
                     target.error.message =
-                        local_prefix
+                        !bus_peer_name(name) || name.front() == '-'
+                            ? "Name the recipient as an AI is named: letters, digits, '.', '_' and '-'. A name never "
+                              "holds '/', but for nexus/<name>, an AI of this nexus."
+                        : local_prefix
                             ? "No nexus AI here is named " + req.to.substr(6) +
                                   ". Check the name with nexus_bus_status who."
                             : req.to + " is not an AI of this nexus and not in your message bus roster, so nothing "

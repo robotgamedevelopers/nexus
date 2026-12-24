@@ -323,6 +323,7 @@ void refusals() {
           "nobody is not an AI of this nexus and not in your message bus roster, so nothing would read it. Check the "
           "name with nexus_bus_status who; an AI outside nexus is reachable once it is enabled in the fleet's "
           "nova-config.");
+    CHECK(r.send("beta", "no body", "x").rfind("Name the recipient as an AI is named: letters, digits", 0) == 0);
     CHECK(r.send("beta", "nexus/walnut", "x") ==
           "No nexus AI here is named walnut. Check the name with nexus_bus_status who.");
     CHECK(r.send("beta", "walnut", "x", "nx-1-0123456789abcdef0123456789abcdef") ==
