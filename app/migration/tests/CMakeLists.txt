@@ -251,3 +251,9 @@ add_test(NAME app_migration_shipped_seam_planted
                  "-DEXPECT=the shipped migration library is built with the test fault seam" -P ${mig_expect_script})
 set_tests_properties(app_migration_test_seam_planted app_migration_shipped_seam_planted PROPERTIES
                      LABELS check TIMEOUT 120 RESOURCE_LOCK nexus_build_dir)
+
+add_executable(app_migration_tab_layout_test tab_layout_test.cpp)
+target_link_libraries(app_migration_tab_layout_test PRIVATE nexus_app_migration_v1)
+target_compile_options(app_migration_tab_layout_test PRIVATE ${app_migration_warnings})
+add_test(NAME app_migration_tab_layout_test COMMAND app_migration_tab_layout_test)
+set_tests_properties(app_migration_tab_layout_test PROPERTIES LABELS unit TIMEOUT 10)
