@@ -971,6 +971,29 @@ void test_a_start_refused_at_once_is_tried_once() {
     std::printf("  PASS test_a_start_refused_at_once_is_tried_once\n");
 }
 
+// The same for a queue that no prompt tries: the driver exits after its turn and the next one is refused. Said once,
+// and a login that lands on the account tries what waited again.
+void test_a_queue_refused_after_an_exit_says_so() {
+    Gated r;
+    r.mgr->set_definition_required(nullptr);
+    r.login["account-w1"] = DriverSessionManager::StartAnswer::Ready;
+    CHECK(r.mgr->submit_prompt("w1", "first").is_ok());
+    CHECK(r.spawns() == 1 && r.mgr->session("w1")->open_turn != 0);
+    CHECK(r.mgr->submit_prompt("w1", "second").is_ok());
+    r.mgr->set_start_refusal([](const SessionConfig&) { return std::string("not logged in, made up"); });
+    r.host.enqueue_stdout_all(R"({"type":"result","is_error":false,"result":"done"})");
+    r.host.exit_all(0);
+    for (std::uint64_t now = 1001; now < 1012; ++now) (void)r.mgr->poll_session("w1", 0, now);
+    std::size_t said = 0;
+    for (const auto& t : r.mgr->session("w1")->transcript) said += t.text.find("made up") != std::string::npos ? 1 : 0;
+    CHECK(said == 1 && r.mgr->session("w1")->failed_starts == 1 && r.mgr->session("w1")->driver_down);
+    CHECK(r.mgr->session("w1")->queue.size() == 1);
+    r.mgr->set_start_refusal(nullptr);
+    (void)r.mgr->clear_account_sign_in_hold("account-w1", 1020);
+    CHECK(r.spawns() == 2 && r.mgr->session("w1")->open_turn != 0 && r.mgr->session("w1")->queue.empty());
+    std::printf("  PASS test_a_queue_refused_after_an_exit_says_so\n");
+}
+
 // A tab closed while its start waits has no driver from it, and its refusal is not its AI's.
 void test_a_closed_tab_waits_for_nothing() {
     Gated r;
@@ -1040,6 +1063,7 @@ int main() {
     test_a_prompt_waits_with_its_start();
     test_a_refusal_ends_the_start_the_other_tab_is_owed();
     test_a_start_refused_at_once_is_tried_once();
+    test_a_queue_refused_after_an_exit_says_so();
     test_a_closed_tab_waits_for_nothing();
     test_one_commit_for_many_sessions();
     std::printf("app_drivers_restart: %d checks passed\n", g_checks);
