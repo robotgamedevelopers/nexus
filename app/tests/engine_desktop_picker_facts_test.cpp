@@ -86,7 +86,26 @@ void test_picker_facts(const char* repo_root) {
                     !sync::read_replicated_model_catalog(*desktop.window_sync(), "claude", "other").has_value(),
                 "a session finds the catalog of its own harness and account");
 
-        // 2. Archived sessions: listed once archived, by the name each has or its first prompt gives; none for one that
+        // 2. A typed /model or /effort is judged by it: a choice is set without a word, anything else says the choices.
+        const auto snap = [&] { return server.drivers().session(std::to_string(alpha.session_id)); };
+        const auto entries = [&] { return snap()->transcript.size(); };
+        const auto quiet = entries();
+        desktop.type_and_submit(alpha, "/model claude-fable-5-2");
+        require(snap()->config.model == "fable" && entries() == quiet, "a full id sets the name it stands for, unsaid");
+        desktop.type_and_submit(alpha, "/model opus low");
+        require(snap()->config.model == "opus" && snap()->config.effort == "low" && entries() == quiet, "both at once");
+        desktop.type_and_submit(alpha, "/effort medium");
+        require(snap()->config.effort == "low" && entries() == quiet + 1 &&
+                    snap()->transcript.back().text.find("Unknown effort level for opus") == 0,
+                "a level the model does not have changes nothing and is answered with the choices");
+        desktop.type_and_submit(alpha, "/model banana");
+        require(snap()->config.model == "opus" && snap()->transcript.back().text.find("Unknown model") == 0, "nor a model");
+        desktop.type_and_submit(alpha, "/model");
+        require(snap()->transcript.back().text.find("**Models**") == 0 &&
+                    snap()->transcript.back().text.find("(current)") != std::string::npos,
+                "alone, it names the choices");
+
+        // 3. Archived sessions: listed once archived, by the name each has or its first prompt gives; none for one that
         //    has neither.
         named = alpha.session_id;
         require(server.bus().archive_session(alpha.session_id).ok, "archive alpha's session");
@@ -106,7 +125,7 @@ void test_picker_facts(const char* repo_root) {
         require(before != 0 && version() == before, "idle ticks write nothing");
         server.close();
     }
-    // 3. A restarted server shows both, with no driver started.
+    // 4. A restarted server shows both, with no driver started.
     {
         engine::UnifiedServerEngine server(config);
         const auto opening = server.open();
@@ -124,7 +143,7 @@ int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_picker_facts(argv[1]);
-        std::cout << "desktop picker facts: the catalog and the archived sessions reach the window: 3/3 phases passed\n";
+        std::cout << "desktop picker facts: the catalog and the archived sessions reach the window: 4/4 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

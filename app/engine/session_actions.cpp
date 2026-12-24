@@ -7,7 +7,9 @@
 // (scripts/policy/session_settings.star). A script that fails does nothing to the session, and the log says so.
 #include "app/engine/engine.h"
 #include "app/starlark/json_lite.h"
+#include "app/sync/picker_info.h"
 #include "app/sync/session_action.h"
+#include "app/sync/sync_facts.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -63,6 +65,35 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
         return drivers::Status::refused("unknown act on a session: " + row.action);
     if (const auto words = setting_refusal(sid, model, row.prompt)) return drivers_->append_mid_turn_notice(sid, *words);
     return drivers_->set_model_or_effort(sid, model, row.prompt);
+}
+
+std::optional<drivers::Status> UnifiedServerEngine::typed_setting(const std::string& sid, const std::string& op,
+                                                                  const std::vector<std::string>& args) {
+    const auto* snap = drivers_->session(sid);
+    if (!snap) return std::nullopt;
+    const std::string harness(drivers::harness_name(snap->config.harness));
+    const auto record = store_->get(sync::kKindModelCatalog, sync::model_catalog_key(harness, snap->config.account));
+    const auto catalog = record ? sync::record_facts_json(sync::kKindModelCatalog, *record) : std::nullopt;
+    if (!catalog) return std::nullopt;
+    std::string words;
+    for (const auto& arg : args) words += (words.empty() ? "" : ",") + jl::json_escape(arg);
+    const auto answer = ask_game(starlark_.get(), "scripts/policy/setting_commands.star", "setting_command",
+                                 "[" + jl::json_escape(op) + ",[" + words + "]," + jl::json_escape(harness) + "," +
+                                     jl::json_escape(snap->config.model) + "," + jl::json_escape(snap->config.effort) +
+                                     "," + *catalog + "]");
+    const auto* fields = answer ? answer->as_object() : nullptr;
+    if (!fields) return std::nullopt;
+    const auto text = [&](const char* name) -> const std::string* {
+        const auto it = fields->find(name);
+        return it == fields->end() ? nullptr : it->second.as_string();
+    };
+    if (const auto* notice = text("notice")) return drivers_->append_mid_turn_notice(sid, *notice);
+    for (const bool model : {true, false}) {
+        const auto* value = text(model ? "model" : "effort");
+        if (value == nullptr) continue;
+        if (const auto set = drivers_->set_model_or_effort(sid, model, *value); !set.is_ok()) return set;
+    }
+    return drivers::Status::ok();
 }
 
 std::optional<std::string> UnifiedServerEngine::setting_refusal(const std::string& sid, bool model,

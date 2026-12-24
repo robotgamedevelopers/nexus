@@ -1082,6 +1082,26 @@ void test_all_five_harness_wall_and_launch_specs() {
     std::printf("  PASS test_all_five_harness_wall_and_launch_specs\n");
 }
 
+// What the conversation holds is the AI's own last message's usage (v1 driver.ts meterContextUsed), which Claude's result
+// leaves out: a sub-agent's message is not it, and the result changes nothing in it.
+void test_claude_context_is_its_last_messages() {
+    HarnessAdapter a(Harness::Claude);
+    const auto held = [&](std::string_view line) {
+        std::vector<proto::DriverMessage> out;
+        CHECK(a.feed_vendor_line(line, 1, out, 1).is_ok());
+        std::string all;
+        for (const auto& m : out) {
+            if (const auto* mu = std::get_if<proto::MeterUpdate>(&m)) all += std::to_string(mu->context_used.value_or(0)) + ";";
+            if (const auto* dn = std::get_if<proto::Done>(&m)) all += dn->usage && dn->usage->context_used ? "done with it;" : "done;";
+        }
+        return all;
+    };
+    CHECK(held(R"({"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":30,"cache_creation_input_tokens":10}}})") == "160;");
+    CHECK(held(R"({"type":"assistant","parent_tool_use_id":"t1","message":{"id":"m2","content":[],"usage":{"input_tokens":999}}})").empty());
+    CHECK(held(R"({"type":"assistant","message":{"id":"m3","content":[]}})").empty());
+    CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"input_tokens":100,"output_tokens":20}})") == "done;");
+}
+
 void test_harness_adapters_and_catalog_sweep() {
     // 1. Claude adapter: init, stream delta, child Task start/end, rate_limit_event, result cost/usage.
     HarnessAdapter claude(Harness::Claude);
@@ -9092,6 +9112,7 @@ int main(int argc, char** argv) {
         test_antigravity_settings_and_worker_eager_fix();
         test_all_five_harness_wall_and_launch_specs();
         test_harness_adapters_and_catalog_sweep();
+        test_claude_context_is_its_last_messages();
         test_session_meter_and_nexus_health();
         test_credits_reset_at_hold_and_auto_wake();
         test_poll_session_reaps_eof_on_a_later_poll_without_sleeping();

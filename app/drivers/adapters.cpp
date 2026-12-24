@@ -2734,6 +2734,22 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 return Status::ok();
             }
             if (const JsonValue* msg = doc.get("message")) {
+                // What the conversation holds, by the AI's own last message (v1 driver.ts meterContextUsed): Claude's
+                // result does not say it.
+                if (const JsonValue* u = msg->get("usage"); u && u->is_object() && active_turn && !doc.get("error")) {
+                    std::uint64_t held = 0;
+                    bool told = false;
+                    for (const char* part : {"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"}) {
+                        const auto n = u->get_u64(part);
+                        told = told || n.has_value();
+                        held += n.value_or(0);
+                    }
+                    if (told) {
+                        proto::MeterUpdate meter;
+                        meter.context_used = held;
+                        events_out.push_back(std::move(meter));
+                    }
+                }
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {
                     const auto mid = msg->get_str("id").value_or("");
                     const bool fallback = active_turn && !doc.get("error") &&

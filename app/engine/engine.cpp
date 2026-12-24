@@ -3455,12 +3455,17 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             if (route && ((route->op == "effort" && route->args.size() == 1) ||
                           (route->op == "model" && route->args.size() == 2)))
                 refusal = setting_refusal(row.session_id, false, route->args.back());
+            std::optional<drivers::Status> typed;
+            if (route && !is_action && (route->op == "model" || route->op == "effort"))
+                typed = typed_setting(row.session_id, route->op, route->args);
             const auto* pre_sess = drivers_->session(row.session_id);
             const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
+                : typed
+                ? *typed
                 : refusal
                 ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
