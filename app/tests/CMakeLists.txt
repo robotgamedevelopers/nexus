@@ -154,7 +154,8 @@ add_test(NAME app_walled_runner_unit_test COMMAND app_walled_runner_unit_test)
 set_tests_properties(app_walled_runner_unit_test PROPERTIES LABELS unit TIMEOUT 60)
 
 add_executable(app_helper_bridge_unit_test helper_bridge_unit_test.cpp)
-target_compile_definitions(app_helper_bridge_unit_test PRIVATE ${test_definitions})
+target_compile_definitions(app_helper_bridge_unit_test PRIVATE ${test_definitions}
+                           NEXUS_REPO_ROOT="${PROJECT_SOURCE_DIR}/..")
 target_link_libraries(app_helper_bridge_unit_test PRIVATE nexus_app_broker nexus_app_walled_runner)
 if(TARGET nexus_app_engine)
     target_link_libraries(app_helper_bridge_unit_test PRIVATE nexus_app_engine)

@@ -8,6 +8,7 @@
 //   4. 10800 s default timeout with no upper cap (0 unbounded), v1 grants (`admin` or `fleet.run` / `reserve.set`).
 //   5. Server-derived `pinned_helper_net_tcp` ports & post-plan `vault::SecretBytes`
 //      (`NOVA_PG_DSN`, `NOVA_PG_PASSWORD`, `NOVA_BUS_PASSWORD`), refused on `SeatWorkspace`.
+#include "app/tests/v1_tool_fields.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/ssh_github.h"
 #include "app/engine/walled_runner.h"
@@ -304,6 +305,7 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
         HB_CHECK(!cr_app.has_immediate && cr_app.helper_name == "nova-cairn", "nexus_cairn append prepared");
         HB_CHECK(!vec_has(cr_app.argv_after_bin, "--as") && cr_app.stdin_data == "kept words",
                  "nova-cairn omits --as and pipes note text via stdin_data");
+        HB_CHECK(cr_app.first_argv.size() == 5u && cr_app.first_argv.front() == "open", "the store is opened before a note");
         HB_CHECK(cr_app.timeout_seconds == 21600ULL && cr_app.net_tcp_ports.empty(),
                  "nova-cairn uncapped timeout & 0 TCP ports");
 
@@ -382,6 +384,66 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
                          v[7] == "d.md" && v[9] == "/e.md",
                      "the admin's relative paths are its own directory's, and only paths change");
         }
+
+        // Every field v1.0.80 gave a helper's tool changes what the helper is started with, or is refused by name.
+        const std::vector<nexus::app::test::ToolField> rows = {
+            {"nexus_cairn", "action", "{}", R"("stats")"},
+            {"nexus_cairn", "entry", R"({"action":"receipt"})", R"("e1")"},
+            {"nexus_cairn", "text", R"({"action":"append","entry":"e1"})", R"("hello")"},
+            {"nexus_cairn", "query", R"({"action":"search"})", R"("hello")"},
+            {"nexus_cairn", "limit", R"({"action":"index"})", "1"},
+            {"nexus_cairn", "links", R"({"action":"verify"})", R"("info")"},
+            {"nexus_cairn", "coverage", R"({"action":"verify"})", R"(["a"])"},
+            {"nexus_cairn", "frontmatter", R"({"action":"verify"})", R"(["a"])"},
+            {"nexus_cairn", "exclude", R"({"action":"stats"})", R"(["a"])"},
+            {"nexus_cairn", "exempt", R"({"action":"verify"})", R"(["a"])"},
+            {"nexus_cairn", "files", R"({"action":"verify"})", R"({"a.md":"text"})"},
+            {"nexus_roadmap", "action", "{}", R"("version")"},
+            {"nexus_roadmap", "topic", R"({"action":"help"})", R"("render")"},
+            {"nexus_roadmap", "data", R"({"action":"check"})", R"("roadmap")"},
+            {"nexus_roadmap", "page", R"({"action":"check"})", R"("page")"},
+            {"nexus_roadmap", "dataPath", R"({"action":"check"})", R"("docs/roadmap.sexp")"},
+            {"nexus_roadmap", "pagePath", R"({"action":"check"})", R"("ROADMAP.md")"},
+            {"nexus_roadmap", "source", R"({"action":"check"})", R"("docs")"},
+            {"nexus_roadmap", "evidence", R"({"action":"check"})", R"({"a":"b"})"},
+            {"nexus_registry", "args", "{}", R"(["machine","list"])"},
+            {"nexus_registry", "timeoutSeconds", R"({"args":["machine","list"]})", "7"},
+            {"nexus_sprint", "action", "{}", R"("show")"},
+            {"nexus_sprint", "args", R"({"action":"show"})", R"(["c1"])"},
+            {"nexus_sprint", "stdin", R"({"action":"wake"})", R"("message")"},
+            {"nexus_fleet", "action", "{}", R"("plays")"},
+            {"nexus_fleet", "args", R"({"action":"show"})", R"(["health"])"},
+            {"nexus_fleet", "secrets", R"({"action":"health"})", R"(["NOT_A_REAL_NAME"])"},
+            {"nexus_fleet", "timeoutSeconds", R"({"action":"plays"})", "7"},
+            {"nexus_sandbox", "action", "{}", R"("check")"},
+            {"nexus_sandbox", "topic", R"({"action":"help"})", R"("run")"},
+            {"nexus_sandbox", "argv", R"({"action":"run"})", R"(["uname"])"},
+            {"nexus_sandbox", "read", R"({"action":"run","argv":["uname"]})", R"(["/usr"])"},
+            {"nexus_sandbox", "write", R"({"action":"run","argv":["uname"]})", R"(["/usr"])"},
+            {"nexus_sandbox", "netDeny", R"({"action":"run","argv":["uname"]})", "true"},
+            {"nexus_sandbox", "netAllow", R"({"action":"run","argv":["uname"],"netDeny":true})", R"(["127.0.0.1:80"])"},
+            {"nexus_sandbox", "gpu", R"({"action":"run","argv":["uname"]})", "true"},
+            {"nexus_sandbox", "env", R"({"action":"run","argv":["uname"]})", R"(["LANG"])"},
+            {"nexus_sandbox", "timeoutSeconds", R"({"action":"run","argv":["uname"]})", "7"},
+            {"nexus_go_cache_clean", "action", R"({"cache":"/c"})", R"("dry-run")"},
+            {"nexus_go_cache_clean", "cache", R"({"action":"clean"})", R"("/c")"},
+            {"nexus_go_cache_clean", "ageMinutes", R"({"action":"clean","cache":"/c"})", "7"},
+            {"nexus_go_cache_clean", "pressedMinutes", R"({"action":"clean","cache":"/c"})", "7"},
+            {"nexus_go_cache_clean", "warnPercent", R"({"action":"clean","cache":"/c"})", "7"},
+            {"nexus_go_cache_clean", "timeoutSeconds", R"({"action":"clean","cache":"/c"})", "7"},
+        };
+        const auto prepared = [&](const std::string& tool, const std::string& call) {
+            const auto p = broker::prepare_nova_bridge_call(admin_seat, tool, parse_obj(call), policy, dir, env);
+            std::string all = p.immediate.text + "|" + p.helper_name + "|" + p.stdin_data + "|" + std::to_string(p.timeout_seconds);
+            for (const auto& a : p.argv_after_bin) all += "|" + a;
+            for (const auto& e : p.clean_env) all += "|" + e;
+            return all;
+        };
+        HB_CHECK(nexus::app::test::check_tool_fields(
+                     std::string(NEXUS_REPO_ROOT) + "/tests/fixtures/v1-parity/tool-schemas/tools.json", rows,
+                     {"nexus_cairn", "nexus_roadmap", "nexus_registry", "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean"},
+                     prepared) == 0,
+                 "every field v1 gave a helper's tool is used");
 
         const std::string admin_dir = fs::path(sp_admin.working_directory).lexically_normal().generic_string();
         const auto prepared_argv = [&](const char* tool, const char* call) {
@@ -570,7 +632,14 @@ void test_off_loop_mcp_and_walled_runner(const fs::path& base) {
             econn,
             [&](std::string r) { late_cairn = std::move(r); });
         HB_CHECK(imm_cairn.empty() && !late_cairn.has_value(), "handle_rpc_async defers cairn off-loop");
+        // v1 opened the store before it kept a note; an AI's first one has none yet.
+        HB_CHECK(eng.shared_async_jobs()->run_next_manual_work(), "the store is opened first");
+        HB_CHECK(vec_has(eng_backend->last_prepared.argv, "open") && !vec_has(eng_backend->last_prepared.argv, "append"),
+                 "the first run is nova-cairn open");
+        (void)eng.drain_async_completions();
+        HB_CHECK(!late_cairn.has_value(), "opening it is no answer");
         HB_CHECK(eng.shared_async_jobs()->run_next_manual_work(), "engine manual worker runs cairn");
+        HB_CHECK(vec_has(eng_backend->last_prepared.argv, "append"), "the second run keeps the note");
         HB_CHECK(eng.drain_async_completions() == 1 && late_cairn.has_value(), "engine drains cairn reply");
         HB_CHECK(late_cairn->find("cairn-saved") != std::string::npos, "cairn output delivered");
         HB_CHECK(eng_backend->last_prepared.stdin_data == "hello-stdin-note" &&

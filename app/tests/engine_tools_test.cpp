@@ -5,6 +5,7 @@
 //
 // Unit test: no real time (the bus clock is the test's), no sockets (synthetic seat endpoints), no processes.
 #include "app/tests/claude_token_fixture.h"
+#include "app/tests/v1_tool_fields.h"
 #include "app/broker/house.h"
 #include "app/broker/json.h"
 #include "app/engine/engine.h"
@@ -114,6 +115,7 @@ struct Rig {
             s.session_id = std::to_string(*id);
             s.ai_name = ai;
             s.harness = drivers::Harness::Claude;
+            s.account = "fixture";
             s.binary = "/bin/sh";
             s.model = std::string("model-of-") + ai;
             s.account_home = (root / "state" / "harness" / "claude" / ai).string();  // where a walled seat's is
@@ -304,9 +306,131 @@ void test_a_build_that_stops_an_ai_is_asked_about() {
     eng.close();
 }
 
+// v1.0.80's whole list of tools (tests/fixtures/v1-parity/tool-schemas): each one a seat is offered has v1's schema, and
+// each field of the ones this server answers itself is known to the code that acts on it.
+void test_every_field_v1_had_reaches_its_handler() {
+    const std::string v1 = std::string(NEXUS_REPO_ROOT) + "/tests/fixtures/v1-parity/tool-schemas/tools.json";
+    Rig rig;
+    rig.place("build-7", "");
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    broker::JsonValue list, had;
+    std::string why;
+    CHECK(broker::parse_json(read_file(v1), had, why));
+    CHECK(broker::parse_json(eng.seat_endpoints()->send_virtual_request(
+              std::to_string(rig.emma), false, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})"), list, why, false, 4u << 20));
+    std::set<std::string> offered;
+    if (const auto* result = list.find("result"); result != nullptr && result->find("tools") != nullptr) {
+        for (const auto& tool : result->find("tools")->array_val) {
+            std::string name;
+            (void)tool.get_string("name", name);
+            offered.insert(name);
+            const auto* old = had.find(name);
+            if (old == nullptr || tool.find("inputSchema") == nullptr) {
+                std::fprintf(stderr, "%s is not in v1's list\n", name.c_str());
+                CHECK(false);
+                continue;
+            }
+            // nexus_ssh's vaultJob, secret and login come with their handler (row 5.4).
+            const bool same = broker::dump_json(*tool.find("inputSchema")) == broker::dump_json(*old->find("inputSchema"));
+            if (!same && name != "nexus_ssh") {
+                std::fprintf(stderr, "%s has another schema than v1's\n", name.c_str());
+                CHECK(false);
+            }
+        }
+    }
+    // Not offered yet, each a row of its own: v1's shell, the secret dialog, the Grok batch. The last two were never
+    // tools of their own (tools.json's forms for a peer and the board).
+    const std::set<std::string> absent = {"project_shell", "nexus_ask_secret", "nexus_child_batch", "nexus_bus_send.peer",
+                                          "nexus_board"};
+    for (const auto& tool : had.object_val) {
+        if (offered.count(tool.first) + absent.count(tool.first) != 1u) {
+            std::fprintf(stderr, "%s: offered %zu\n", tool.first.c_str(), offered.count(tool.first));
+            CHECK(false);
+        }
+    }
+    const char* const mail = R"({"to":"rowan","subject":"s","body":"b"})";
+    const std::vector<nexus::app::test::ToolField> rows = {
+        {"nexus_own", "action", "{}", R"("list")"},
+        {"nexus_own", "id", R"({"action":"release"})", R"("own-9")"},
+        {"nexus_own", "what", R"({"action":"declare"})", R"("a bench")"},
+        {"nexus_own", "until", R"({"action":"declare","what":"w"})", R"("soon")"},
+        {"nexus_own", "how_to_stop", R"({"action":"declare","what":"w"})", R"("")"},
+        {"nexus_duty", "state", "{}", R"("away")"},
+        {"nexus_duty", "until", R"({"state":"available"})", R"("soon")"},
+        {"nexus_duty", "note", R"({"state":"available"})", R"("")"},
+        {"nexus_tools", "action", "{}", R"("catalog")"},
+        {"nexus_tools", "tool", R"({"action":"catalog"})", R"("cairn")"},
+        {"nexus_tools", "name", R"({"action":"help","tool":"cairn"})", R"("append")"},
+        {"nexus_tools", "full", R"({"action":"catalog"})", "true"},
+        {"nexus_source", "action", "{}", R"("about")"},
+        {"nexus_source", "path", R"({"action":"list"})", R"("docs")"},
+        {"nexus_source", "offset", R"({"action":"read","path":"NEXUS-SOURCE"})", "3"},
+        {"nexus_source", "limit", R"({"action":"read","path":"NEXUS-SOURCE"})", "1"},
+        {"nexus_source", "pattern", R"({"action":"grep"})", R"("commit")"},
+        {"nexus_rough_edge", "action", "{}", R"("mine")"},
+        {"nexus_rough_edge", "did", R"({"happened":"h","expected":"e"})", R"("d")"},
+        {"nexus_rough_edge", "happened", R"({"did":"d","expected":"e"})", R"("h")"},
+        {"nexus_rough_edge", "expected", R"({"did":"d","happened":"h"})", R"("e")"},
+        {"nexus_rough_edge", "how_often", R"({"did":"d","happened":"h","expected":"e"})", R"("never")"},
+        {"nexus_asked", "action", "{}", R"("show")"},
+        {"nexus_asked", "round", R"({"action":"answer","good":"yes"})", R"("2026-01-01")"},
+        {"nexus_asked", "good", R"({"action":"answer","round":"2026-01-01"})", R"("yes")"},
+        {"nexus_asked", "comfortable", R"({"action":"answer","round":"2026-01-01"})", R"("yes")"},
+        {"nexus_asked", "love", R"({"action":"answer","round":"2026-01-01"})", R"("yes")"},
+        {"nexus_ui", "action", "{}", R"("show")"},
+        {"nexus_ui", "key", R"({"action":"show"})", R"("no.such.key")"},
+        {"nexus_ui", "value", R"({"action":"set","key":"no.such.key","who":"pat"})", R"("1")"},
+        {"nexus_ui", "who", R"({"action":"undo"})", R"("pat")"},
+        {"nexus_bus_send", "to", R"({"subject":"s","body":"b"})", R"("rowan")"},
+        {"nexus_bus_send", "subject", R"({"to":"rowan","body":"b"})", R"("s")"},
+        {"nexus_bus_send", "body", R"({"to":"rowan","subject":"s"})", R"("b")"},
+        {"nexus_bus_send", "reply_to", mail, R"("no id")"},
+        {"nexus_bus_send", "at", mail, R"("noon")"},
+        {"nexus_bus_send", "in", mail, R"("later")"},
+        {"nexus_bus_send", "every", mail, R"("often")"},
+        {"nexus_bus_send", "key", R"({"to":"rowan","subject":"s","body":"b","in":"40m"})", R"("NOT A SLUG")"},
+        {"nexus_bus_status", "action", "{}", R"("pending")"},
+        {"nexus_bus_status", "id", R"({"action":"delivery"})", R"("nx-9-ffffffffffffffffffffffffffffffff")"},
+        {"nexus_bus_status", "name", R"({"action":"who"})", R"("rowan")"},
+        {"nexus_bus_status", "text", R"({"action":"status"})", R"("reading")"},
+        {"nexus_bus_status", "taking", R"({"action":"status"})", R"("busy")"},
+        {"nexus_bus_status", "on", R"({"action":"notify"})", R"("no-such-kind")"},
+        {"nexus_bus_status", "off", R"({"action":"notify"})", R"("no-such-kind")"},
+        {"nexus_bus_status", "to", R"({"action":"board post","text":"t"})", R"("nobody")"},
+        {"nexus_bus_status", "attach", R"({"action":"board post","text":"t"})", R"(["/no/such/file"])"},
+        {"nexus_bus_status", "after", R"({"action":"show sessions"})", R"("1")"},
+    };
+    const int failed = nexus::app::test::check_tool_fields(
+        v1, rows,
+        {"nexus_own", "nexus_duty", "nexus_tools", "nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui",
+         "nexus_bus_send", "nexus_bus_status"},
+        [&](const std::string& tool, const std::string& args) {
+            std::string late;
+            std::string now = eng.seat_endpoints()->send_virtual_request(
+                std::to_string(rig.emma), false,
+                R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":")" + tool + R"(","arguments":)" + args + "}}",
+                [&late](std::string r) { late = std::move(r); });
+            if (now.empty()) {
+                (void)eng.async_jobs().run_next_manual_work();
+                (void)eng.drain_async_completions();
+                now = late;
+            }
+            std::string said;
+            for (const char ch : text_of(now)) {
+                if ((ch < '0' || ch > '9') && (ch < 'a' || ch > 'f')) said.push_back(ch);  // ids and times differ by call
+            }
+            return said;
+        });
+    CHECK(failed == 0);
+    eng.close();
+}
+
 }  // namespace
 
 int main() {
+    test_every_field_v1_had_reaches_its_handler();
     test_tools_from_a_session();
     test_a_fixed_rough_edge_is_told_once();
     test_a_build_that_stops_an_ai_is_asked_about();

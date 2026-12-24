@@ -172,6 +172,7 @@ void test_held_driver_keeps_its_tools_across_a_swap() {
         s_emma.session_id = "61";
         s_emma.ai_name = "emma";  // non-admin: walled, Claude reads its tools from --mcp-config
         s_emma.harness = drivers::Harness::Claude;
+        s_emma.account = "fixture";
         s_emma.binary = "/bin/sh";
         s_emma.account_home = acct_emma.string();
         s_emma.project_dir = work_emma.string();

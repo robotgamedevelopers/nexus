@@ -95,6 +95,9 @@ struct NovaBridgePreparedCall {
     std::string explicit_program_path;
     std::string working_directory;
     std::vector<std::string> argv_after_bin;
+    // The same helper run once before it, in the same place, its answer dropped: a cairn store is opened before a note
+    // is kept in it, as v1 opened it. Holds no secret.
+    std::vector<std::string> first_argv;
     std::vector<std::string> clean_env;
     std::vector<std::pair<std::string, std::string>> secret_env;
     std::vector<std::string> net_tcp_ports;

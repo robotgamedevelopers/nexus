@@ -1770,6 +1770,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     std::vector<std::pair<std::string, std::string>> secret_env;
     std::vector<std::string> net_tcp_ports;
     std::string working_dir;
+    std::vector<std::string> first_argv;
     std::string stdin_payload;
     std::function<std::string()> check_before_start;
     std::string policy_action = action;
@@ -2067,6 +2068,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             if (action == "open") {
                 cli_argv = {"open", "--store", store_dir, "--session", sess_id};
             } else if (action == "append") {
+                first_argv = {"open", "--store", store_dir, "--session", sess_id};
                 cli_argv = {"append", "--store", store_dir, "--session", sess_id, "--entry", entry, "--file", "-"};
                 stdin_payload = text;
             } else if (action == "receipt") {
@@ -2517,6 +2519,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     prep.explicit_program_path = resolved_bin_dir + "/" + bin_name;
     prep.working_directory = std::move(working_dir);
     prep.argv_after_bin = std::move(cli_argv);
+    prep.first_argv = std::move(first_argv);
     // As v1's sandboxEnv (tools/nova/main.go): a sandbox run is the AI's own command, so it gets no NOVA_* setting.
     prep.clean_env = tool_name == "nexus_sandbox" ? minimal_safe_env(inherited_env)
                                                   : clean_nova_bridge_env(inherited_env, caller);
@@ -2708,6 +2711,13 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     CommandSpec spec;
     spec.program = prep.explicit_program_path;
     spec.cwd = prep.working_directory;
+    if (!prep.first_argv.empty()) {
+        CommandSpec first = spec;
+        first.argv.push_back(first.program);
+        first.argv.insert(first.argv.end(), prep.first_argv.begin(), prep.first_argv.end());
+        first.env = prep.clean_env;
+        (void)runner.run(first, 60, {});
+    }
     spec.argv.push_back(spec.program);
     spec.argv.insert(spec.argv.end(), prep.argv_after_bin.begin(), prep.argv_after_bin.end());
     spec.env = prep.clean_env;
