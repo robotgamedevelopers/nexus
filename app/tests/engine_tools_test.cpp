@@ -73,7 +73,7 @@ struct Rig {
     TestClock clock;
     drivers::MockProcessHost host;
     engine::EngineConfig cfg;
-    std::uint64_t emma = 0, rowan = 0;
+    std::uint64_t emma = 0, rowan = 0;  // each AI's conversation
 
     Rig() {
         (void)cp::remove_tree(root.string());
@@ -103,7 +103,11 @@ struct Rig {
 
     void sessions(engine::UnifiedServerEngine& eng) {
         for (auto [ai, id] : {std::pair<const char*, std::uint64_t*>{"emma", &emma}, {"rowan", &rowan}}) {
-            CHECK(eng.bus().open_session(ai, *id).ok);
+            // The engine opened each AI's first conversation; its driver is started here.
+            for (const auto& tab : eng.bus().snapshot().sessions) {
+                if (tab.ai_name == ai && *id == 0) *id = tab.id;
+            }
+            CHECK(*id != 0);
             drivers::SessionConfig s;
             s.session_id = std::to_string(*id);
             s.ai_name = ai;
@@ -139,17 +143,21 @@ void test_tools_from_a_session() {
     CHECK(eng.open().ok());
     rig.sessions(eng);
 
-    // A message from one AI to another, its receipt, the reply and where it is.
+    // A message from one AI to another, its receipt, the reply and where it is. An idle AI is given it at once.
     const std::string sent = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "plan"}, {"body", "ready?"}});
     const std::string id = sent.substr(0, sent.find('\n'));
     CHECK(id.rfind("nx-" + std::to_string(rig.emma) + "-", 0) == 0);
-    CHECK(has(sent, "\nQUEUED "));
-    CHECK(has(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}), "Waiting 1\nNexus message from emma  plan"));
-    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 0");
+    CHECK(has(sent, "\nDELIVERED at ") && has(sent, ": rowan was given it in a turn."));
+    CHECK(eng.drivers().session(std::to_string(rig.rowan))->open_turn_is_peer);
     const std::string reply =
         rig.call(eng, rig.rowan, "nexus_bus_send", {{"to", "emma"}, {"subject", "re"}, {"body", "yes"}, {"reply_to", id}});
-    CHECK(reply.rfind("nx-", 0) == 0);
-    CHECK(has(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id}}), "QUEUED "));
+    CHECK(reply.rfind("nx-" + std::to_string(rig.rowan) + "-", 0) == 0);
+    // A second one waits for rowan's open turn, and rowan's own pending and health say so.
+    const std::string next = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "more"}, {"body", "and?"}});
+    CHECK(has(next, "\nQUEUED "));
+    CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 1\nNexus message from emma  more");
+    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 0");
+    CHECK(has(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id}}), "DELIVERED at "));
     CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "delivery"}, {"id", id}}) ==
           "No message with that id was sent from this conversation's AI.");
     CHECK(has(rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "x"}, {"body", "y"}}, true),
