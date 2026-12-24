@@ -3,8 +3,8 @@
 //   mail       every message v1 sent is in v2 with its id, sender, session, recipient, time, what it answers, subject and words,
 //              its real frame round them, before and after the release; in the bus when v1 had given it, returned when v1 gave it
 //              back, held back when v1 held it or its AI had gone off duty before its driver read it
-//   the rest   the off-duty AI's presence and note, the own work, both timers, the note with its file; the notice of ended work
-//              is none here, v1's drivers having ended in its sight; every session, the archived ones archived
+//   the rest   the off-duty AI's presence and note, the own work, both timers, the note with its file; the notices of ended
+//              work of the drivers v1 did not see end; every session, the archived ones archived
 #include "../importer.h"
 #include "../importer_gate.h"
 #include "importer_v1_fixture.h"
@@ -145,7 +145,14 @@ int main(int argc, char** argv) {
             check(v2.st->list(kV1GatedWakeKind).size() == 2 && v2.st->list("bus.board").size() == 2 &&
                       v2.st->list("bus.board_attachment").size() == 1,
                   "the timers, the notes and the file");
-            check(v2.st->list(kV1GatedEndedWorkKind).empty(), "no notice of ended work: v1 owed none");
+            // v1 went without ending its drivers, as in a loss of power: its next start would tell each open conversation whose
+            // driver ran that nobody saw it end.
+            const auto ended = v2.st->list(kV1GatedEndedWorkKind);
+            check(ended.size() == 9, "each running driver's notice of ended work is held back (" + std::to_string(ended.size()) + ")");
+            for (const auto& r : ended) {
+                check(std::string(r.value.begin(), r.value.end()).find("nexus did not see that driver end") != std::string::npos,
+                      "session " + r.key + "'s says so");
+            }
         }
         GateOptions g;
         g.from = v1;
