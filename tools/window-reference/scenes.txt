@@ -1,0 +1,61 @@
+# The driven scenes: a name, the state it begins from (scene_states.cpp), and what the person does (shot.cpp lists the
+# steps), split by " | ". v1.0.80 and v2 are given the same (record.sh; the referee).
+#
+# The bar and the page
+blank                | blank
+no-sessions          | no-sessions
+bar-idle             | talk
+bar-busy             | busy-1
+bar-working-1        | working-1
+bar-working-9        | working-9
+bar-working-40       | working-40
+bar-down             | down
+compacting           | compacting
+goal                 | goal
+growing              | growing
+credits              | credits
+queued               | queued
+markdown             | markdown
+disconnected         | talk | lost
+hide-mode            | talk | hide
+dashboard            | dashboard
+long                 | long
+long-scrolled        | long | scroll:500,400,-900
+#
+# The composer
+prompt-typed         | talk | text:Is the nightly green yet?
+prompt-wrapped       | talk | text:This is a prompt that a person would type when they have quite a lot to say about the nightly build and what it did last night, so it goes on.
+prompt-lines         | talk | text:one | key:Shift+Enter | text:two | key:Shift+Enter | text:three
+prompt-tall          | talk | text:1 | key:Shift+Enter | text:2 | key:Shift+Enter | text:3 | key:Shift+Enter | text:4 | key:Shift+Enter | text:5 | key:Shift+Enter | text:6 | key:Shift+Enter | text:7 | key:Shift+Enter | text:8 | key:Shift+Enter | text:9 | key:Shift+Enter | text:10
+prompt-markdown      | talk | text:**bold** and *lean* and `code` here
+prompt-quote         | talk | text:> a quoted line
+prompt-selected      | talk | text:select all of this | key:Command+Shift+ArrowLeft
+prompt-home          | talk | text:the caret goes home | key:Command+A
+prompt-command       | talk | text:/model
+prompt-sent          | talk | text:Send this one. | key:Enter
+prompt-queued        | busy-1 | text:Queue this one. | key:Command+Enter
+prompt-busy-typed    | busy-1 | text:typed while it works
+#
+# Find, and a selection
+find-open            | talk | key:Command+F
+find-match           | talk | key:Command+F | text:green
+find-next            | long | key:Command+F | text:Answer 3 | key:Enter
+find-none            | talk | key:Command+F | text:zebra
+select-text          | talk | down:40,501 | move:300,501 | up:300,501
+#
+# Menus and pickers
+menu-sessions        | sessions | click:65,26
+menu-sessions-hover  | sessions | click:65,26 | move:120,118
+menu-sessions-keys   | sessions | key:Command+ArrowDown
+picker-model         | talk | key:Command+M
+picker-model-down    | talk | key:Command+M | key:ArrowDown
+picker-effort        | talk | key:Command+E
+load                 | sessions | key:Command+L
+other-tab            | sessions | click:170,26
+#
+# Cards, lock and help
+help                 | talk | text:/help | key:Enter
+close-ask            | sessions | key:Command+W
+limit                | limit
+secret               | secret
+info-error           | talk | text:/restart now | key:Enter

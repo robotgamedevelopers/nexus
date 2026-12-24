@@ -39,6 +39,54 @@ SessionRef session(SessionId id, const std::string& ai, const std::string& name,
     return s;
 }
 
+// Entries that carry a mark (v1.0.80 SessionEntry).
+EntryRef marked(std::string text, void (*mark)(SessionEntry&)) {
+    auto e = std::make_shared<SessionEntry>();
+    e->kind = EntryKind::Notice;
+    e->text = std::move(text);
+    mark(*e);
+    return e;
+}
+
+std::string quoted(const std::string& text) {
+    std::string out = "\"";
+    for (const char c : text) {
+        if (c == '\n') out += "\\n";
+        else if (c == '"' || c == '\\') out += std::string("\\") + c;
+        else out += c;
+    }
+    return out + "\"";
+}
+
+const char* kind_name(EntryKind kind) {
+    switch (kind) {
+        case EntryKind::Person: return "person";
+        case EntryKind::AI: return "ai";
+        case EntryKind::Tool: return "tool";
+        case EntryKind::Bus: return "bus";
+        case EntryKind::Notice: break;
+    }
+    return "notice";
+}
+
+// The first session's facts: its entries as v2's sync has them, and what its state says beside them.
+std::string facts_of(const SessionView& s, bool hide) {
+    std::string out = "\"session\": {\"id\": \"" + std::to_string(s.id) + "\", \"hide\": " + (hide ? "true" : "false") +
+                      ", \"compacting\": " + (s.compacting ? "true" : "false");
+    if (s.credits.out) {
+        out += ", \"credits\": {\"account\": " + quoted(s.credits.account) +
+               ", \"reset_at\": " + std::to_string(s.credits.resetAt) + "}";
+    }
+    out += "}, \"entries\": [";
+    for (std::size_t i = 0; i < s.entries.size(); ++i) {
+        const auto& e = *s.entries[i];
+        out += std::string(i == 0 ? "" : ", ") + "{\"kind\": \"" + kind_name(e.kind) + "\", \"text\": " + quoted(e.text) +
+               ", \"account_email_end\": " + std::to_string(e.accountEmailEnd) + ", \"detail_start\": " +
+               std::to_string(e.detailStart) + ", \"compaction\": " + (e.compaction ? "true" : "false") + "}";
+    }
+    return out + "], ";
+}
+
 const char* const kReply = "Yes. The build is green: every check passed, and the page is up.";
 
 std::vector<EntryRef> talk() {
@@ -47,7 +95,8 @@ std::vector<EntryRef> talk() {
 
 // `frames`: how many v1.0.80 draws before it takes the picture (src/main.cpp screenshot), 60 a second from 1000 s on.
 void write(const std::string& dir, const std::string& name, std::vector<SessionRef> sessions,
-           const std::vector<std::string>& ais, int frames = 4, std::size_t selected = 1) {
+           const std::vector<std::string>& ais, int frames = 4, bool hide = false) {
+    const std::string facts = sessions.empty() ? std::string() : facts_of(*sessions.front(), hide);
     Sessions state(std::move(sessions));
     std::vector<ServerAI> known;
     for (const auto& ai : ais) {
@@ -59,12 +108,12 @@ void write(const std::string& dir, const std::string& name, std::vector<SessionR
     state.setAIs(std::move(known));
     std::ofstream(dir + "/" + name + ".state", std::ios::binary) << stateFile(state);
     std::ofstream json(dir + "/" + name + ".json", std::ios::binary);
-    json << "{\"frames\": " << frames << ", \"tabs\": {\"tabs\": [";
+    json << "{\"frames\": " << frames << ", " << facts << "\"tabs\": {\"tabs\": [";
     for (std::size_t i = 0; i < ais.size(); ++i) {
         json << (i == 0 ? "" : ", ") << "{\"id\": \"" << i + 1 << "\", \"kind\": \"ai\", \"ai\": \"" << ais[i]
              << "\", \"title\": \"" << ais[i] << "\"}";
     }
-    json << "], \"selected\": \"" << (ais.empty() ? std::string() : std::to_string(selected)) << "\"}}\n";
+    json << "], \"selected\": \"" << (ais.empty() ? "" : "1") << "\"}}\n";
 }
 
 }  // namespace
@@ -99,9 +148,46 @@ int main(int argc, char** argv) {
           {session(1, "ada", "the nightly build", talk()), session(2, "ada", "a second look", talk()),
            session(3, "ada", "release notes", talk(), Activity::Busy)},
           ais, 8);
-    // Another tab selected, and names of other widths: the rest of the header is where that puts it.
-    const std::vector<std::string> others{"ada", "margaret-the-second", "io"};
-    write(dir, "other-tab", {session(1, "ada", "", talk()), session(2, "margaret-the-second", "", talk())}, others, 4, 2);
+    // Every kind of entry, and what stands under them.
+    const auto account = [](SessionEntry& e) { e.accountEmailEnd = std::uint32_t(e.text.find(" (")); };
+    const auto compacted = [](SessionEntry& e) { e.compaction = true; };
+    const auto detailed = [](SessionEntry& e) { e.detailStart = std::uint32_t(e.text.find('\n') + 1); };
+    write(dir, "messages",
+          {session(1, "ada", "",
+                   {entry(EntryKind::Person, "Please look at the ring test on the second machine and tell me what you find there "
+                                             "when you have the time today."),
+                    entry(EntryKind::Bus, "emma\nThe ring test **passes** here. See https://example.com/run/7 for the log."),
+                    entry(EntryKind::Notice, "The model is now opus.")})},
+          ais);
+    write(dir, "work",
+          {session(1, "ada", "",
+                   {entry(EntryKind::Tool, "Bash: ls"), entry(EntryKind::Tool, "Read: /src/window/view.cpp"),
+                    entry(EntryKind::Tool, "Bash: curl https://example.com/a/long/path/that/goes/on/past/the/edge/of/the/group"),
+                    entry(EntryKind::Tool, "Edit: /src/window/window_app.h"),
+                    marked("Switched to ada@example.com (work)", account), entry(EntryKind::Person, "carry on"),
+                    marked("Compacted.", compacted)})},
+          ais);
+    write(dir, "details",
+          {session(1, "ada", "",
+                   {marked("The harness stopped before it answered.\nexit status 7", detailed),
+                    entry(EntryKind::Notice, "**Usage**\nWeekly 12% used\nFable 7% used")})},
+          ais);
+    write(dir, "info",
+          {session(1, "ada", "",
+                   {entry(EntryKind::Notice, "**Session info**\n- **AI:** ada\n- **Model:** `opus`\n- **Session:** 1\n\n"
+                                             "**Working directories**\n- `/work/ada`\n- `/work/shared`")})},
+          ais);
+    {
+        auto out = std::make_shared<SessionView>(*session(1, "ada", "", talk()));
+        out->credits = Credits{true, 1764561600, "ada@example.com"};   // 1 December 2025, 04:00 UTC
+        write(dir, "credits", {out}, ais);
+    }
+    write(dir, "hidden",
+          {session(1, "ada", "",
+                   {entry(EntryKind::Person, "Is the build green?"), entry(EntryKind::AI, "I will ask emma."),
+                    entry(EntryKind::Tool, "Bash: make"), entry(EntryKind::Bus, "emma\nIt is green."),
+                    entry(EntryKind::AI, "It is, emma says.")})},
+          ais, 4, true);
     write(dir, "help-sheet", {session(1, "ada", "", talk())}, ais);
     return 0;
 }
