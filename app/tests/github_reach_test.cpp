@@ -19,7 +19,6 @@
 
 #if !defined(_WIN32)
 #include <atomic>
-#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <poll.h>
@@ -190,7 +189,7 @@ const std::vector<Case>& cases() {
         {{"api", "search/issues?q=crash+owner:acme"}, nullptr},
         {{"api", "-X", "GET", "search/issues", "-f", "q=crash -\"a\\\" user:acme \\\"b\""}, nullptr},
         {{"api", "repos/acme/open/pulls", "-f", "title=t", "-f", "base=main", "-f", "head[=mas-bandwidth:x"}, nullptr},
-        {{"api", "repos/acme/open/issues", "-f", "title=t", "-f", "labels[]=bug", "-f", "labels[]=x"}, nullptr},  // given twice
+        {{"api", "repos/acme/open/issues", "-f", "title=t", "-f", "labels[]=bug", "-f", "labels[]=x"}, "acme/open"},
         {{"api", "repos/acme/open/issues", "-f", "title=t", "-f", "labels[]=bug"}, "acme/open"},
         {{"pr", "list", "-R", "acme/open", "--search", "x", "--head", "a:b\" user:mas-bandwidth \"c"}, nullptr},
         {{"pr", "list", "-R", "acme/open", "--search", "x", "--head", "a:b\xc2\xa0user:mas-bandwidth"}, nullptr},

@@ -1629,6 +1629,7 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             if (cmd0 == "api") {
                 const std::string key = val.substr(0, eq);
                 if (!plain_field_name(key)) return "SEC-02 REFUSED: gh api: '" + key + "' is no field's name";
+                if (api_fields.count(key) != 0 && key.back() == ']') return {};  // one more of a list
                 if (api_fields.count(key) != 0) return "SEC-02 REFUSED: gh api: give " + key + " once";
                 api_fields[key] = eq == std::string::npos ? std::string() : val.substr(eq + 1);
             }

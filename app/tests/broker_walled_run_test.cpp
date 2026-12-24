@@ -696,9 +696,24 @@ public:
     std::string key_types = "ssh-ed25519\nssh-mldsa44-ed25519\n";
     std::vector<CommandSpec> seen;
     std::vector<int> seen_timeouts;
+    std::string password_path, password_file, registry_password;  // libpq's file, as the program would read it
+    unsigned password_mode = 0;
     CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view) override {
         seen.push_back(spec);
         seen_timeouts.push_back(timeout_seconds);
+        password_file.clear();
+        password_mode = 0;
+        for (const std::string& kv : spec.env) {
+            if (kv.rfind("PGPASSFILE=", 0) != 0) continue;
+            password_path = kv.substr(11);
+            std::ifstream in(password_path, std::ios::binary);
+            password_file.assign(std::istreambuf_iterator<char>(in), {});
+#if !defined(_WIN32)
+            struct stat st {};
+            if (::stat(password_path.c_str(), &st) == 0) password_mode = st.st_mode & 0777;
+#endif
+        }
+        if (spec.argv.size() >= 2 && spec.argv[1] == "machine") registry_password = password_file;
         if (spec.argv.size() >= 2 && spec.argv[1] == "-Q") {
             CommandOutput o;
             o.exit_code = 0;
@@ -886,10 +901,10 @@ struct FleetRig {
     std::string known_src;
     std::string known_dest;
     std::unique_ptr<Rig> rig;
-    FleetRig() {
+    explicit FleetRig(const std::string& password = {}) {
         fleet->registry.exit_code = 0;
         fleet->registry.stdout_text = kFleetJson;
-        rig = std::make_unique<Rig>([this](Rig& r, BrokerConfig& cfg) {
+        rig = std::make_unique<Rig>([this, &password](Rig& r, BrokerConfig& cfg) {
             const fs::path home_ssh = r.tmp.path / "home" / ".ssh";
             std::error_code ec;
             fs::create_directories(home_ssh, ec);
@@ -914,6 +929,11 @@ struct FleetRig {
             with.key_types = std::make_shared<std::set<std::string>>();
             with.key_types_mu = std::make_shared<std::mutex>();
             with.now_ms = [&r]() { return r.now_ms; };
+            if (!password.empty()) {
+                with.password = std::make_shared<nexus::app::vault::SecretBytes>();
+                with.password->assign_utf8(password);
+                with.private_dir = (r.tmp.path / "registry").string();
+            }
             cfg.ssh_fleet_read = [&r, with, dir = cfg.directory, env = cfg.inherited_env](
                                      const CallerContext& caller, const std::string& host,
                                      BrokerConfig::FleetReadDone done, std::string& why) {
@@ -929,6 +949,27 @@ std::string argv_after_dashdash(const std::vector<std::string>& argv) {
     }
     return {};
 }
+
+#if !defined(_WIN32)
+// The registry's password reaches nova-config by a file of the server's own for that run alone, and stands in no
+// environment, which another program of this login can read on macOS.
+void test_registry_password_by_a_file() {
+    FleetRig f("made:up\\pass");
+    bool deferred = false, is_err = false;
+    const char* call = R"({"action":"run","host":"bench2.tailfake.ts.net","command":"uptime"})";
+    (void)reply_text(f.rig->call(admin_named("ada"), 1, "nexus_ssh", call, deferred), is_err);
+    CHECK(f.fleet->registry_reads() == 1 && f.rig->backend->calls == 1);
+    CHECK(f.fleet->registry_password == "*:*:*:*:made\\:up\\\\pass\n");
+    CHECK(f.fleet->password_mode == 0600 || f.fleet->seen.back().argv[1] == "-Q");
+    for (const CommandSpec& c : f.fleet->seen) CHECK(!any_holds(c.env, "made:up") && !any_holds(c.argv, "made:up"));
+    CHECK(!f.fleet->password_path.empty() && !fs::exists(f.fleet->password_path));
+    // What the program says with it in is not the AI's to read.
+    f.fleet->registry.exit_code = 2;
+    f.fleet->registry.stderr_text = "refused made:up\\pass";
+    const std::string text = reply_text(f.rig->call(admin_named("ada"), 2, "nexus_ssh", call, deferred), is_err);
+    CHECK(is_err && contains(text, "refused <password>") && !contains(text, "made:up"));
+}
+#endif
 
 void test_ssh_hosts_from_registry() {
     FleetRig f;
@@ -1477,6 +1518,9 @@ void test_deploy_login_refusals_run_nothing() {
 }  // namespace
 
 int main() {
+#if !defined(_WIN32)
+    test_registry_password_by_a_file();
+#endif
     test_github_admin_token_injected_redacted_no_cap();
     test_github_timeout_bounds_as_v1();
     test_github_timed_out_words();
