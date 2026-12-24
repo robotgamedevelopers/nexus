@@ -1,7 +1,5 @@
 """Enter on an empty prompt while the AI works with prompts queued (v1.0.80 policy/rules/server.star take_queue)."""
 
-__exports__ = ("take_queue",)
-
 # Between two queued prompts given as one message.
 JOIN = "\n\n"
 

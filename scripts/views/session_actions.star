@@ -1,7 +1,5 @@
 """What the person's keys do to the session the tab shows (v1.0.80 policy/rules/client/window.star prompt_key)."""
 
-__exports__ = ("empty_enter",)
-
 def empty_enter(key, busy, queued):
     """Enter on an empty prompt: "take_queue" gives the AI every queued prompt as one message; None sends nothing.
 
