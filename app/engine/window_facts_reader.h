@@ -38,11 +38,12 @@ private:
         std::uint64_t revision = 0;
         std::uint64_t open_turn_id = 0;
         std::vector<sync::SyncedTranscriptEntry> entries;
-        std::uint64_t sealed_revision = 0;           // one more each time they are read whole
+        std::uint64_t sealed_revision = 0;           // another each time they are read whole
         std::size_t sealed = 0;                      // how many of them are sealed, before the head's tail
         std::optional<sync::TranscriptHead> head;    // none for a transcript kept whole in one record
     };
     bool read_tail(const sync::TranscriptHead& head, Decoded& held) const;
+    mutable std::uint64_t whole_reads_ = 0;             // never starts again: who reads outlives a lock, and compares
     const sync::WindowSync* sync_ = nullptr;            // null while locked
     window::WindowShell* shell_ = nullptr;              // null while locked
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes

@@ -25,6 +25,19 @@ bool ItemSizes::operator==(const ItemSizes& o) const {
            tool_gap == o.tool_gap && tool_padding_y == o.tool_padding_y && work_lines == o.work_lines;
 }
 
+std::vector<std::uint64_t> unchanged_entries(const std::vector<EntrySign>& was, const std::vector<Entry>& now,
+                                             std::size_t count) {
+    std::vector<std::uint64_t> seqs;
+    seqs.reserve(was.size());
+    count = std::min(count, now.size());
+    std::size_t next = 0;
+    for (const EntrySign& sign : was) {
+        while (next < count && now[next].entry_seq < sign.seq) ++next;
+        seqs.push_back(next < count && entry_sign(now[next]) == sign ? sign.seq : 0);
+    }
+    return seqs;
+}
+
 void TranscriptItems::clear() {
     const float width = width_;
     *this = TranscriptItems{};

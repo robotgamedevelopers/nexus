@@ -263,6 +263,22 @@ void heights_survive_a_regrouping() {
     CHECK(t.all[2].height == 0 && std::abs(t.all.height(3, source) - (50 + 44.8f)) < 0.01f && t.all[4].height == 0);
 }
 
+// Which entries still are what they were.
+void what_changed() {
+    std::vector<Entry> now{person("a"), ai("one"), ai("two")};
+    for (std::size_t i = 0; i < now.size(); ++i) now[i].entry_seq = 10 * (i + 1);
+    std::vector<EntrySign> was;
+    for (const auto& e : now) was.push_back(entry_sign(e));
+    using Seqs = std::vector<std::uint64_t>;
+    CHECK((unchanged_entries(was, now, 3) == Seqs{10, 20, 30}));
+    now[1].text = "one and more";                                      // changed
+    CHECK((unchanged_entries(was, now, 3) == Seqs{10, 0, 30}));
+    CHECK((unchanged_entries(was, now, 2) == Seqs{10, 0, 0}));         // the last is growing again: not whole
+    now.erase(now.begin());                                            // gone
+    CHECK((unchanged_entries(was, now, 2) == Seqs{0, 0, 30}));
+    CHECK((unchanged_entries(was, {}, 0) == Seqs{0, 0, 0}));
+}
+
 // What a guess is made of before there is a layout, and what is guessed again.
 void guesses() {
     Table t;
@@ -379,6 +395,7 @@ int main() {
     heights_go_with_the_mode();
     heights_survive_a_regrouping();
     guesses();
+    what_changed();
     only_what_is_in_sight();
     the_overscan_fills_over_frames();
     a_long_reply_is_cut_in_sight();
