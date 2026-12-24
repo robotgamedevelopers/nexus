@@ -150,6 +150,7 @@ struct Spec {
     CaretLook caret;
     SelectionLook selection;
     std::vector<std::string> copy, cut;
+    std::vector<std::string> select_start, select_end;     // chords: the selection goes on to an end of the text
 };
 
 // The kit's styles of the area's text, by PrTextEditStyle: its own, a quote's lines, and the faces of the person's
@@ -328,7 +329,8 @@ bool Prompt::read(Reader& r, const JsonValue& node, const std::string& where) {
         !number(node, "normal_weight", 1, 1000, s.normal_weight, where) ||
         !number(node, "markup_opacity", 0, 1, s.markup_opacity, where) ||
         !number(node, "text_peak", 1, 100, s.text_peak, where) || !read_chords(r, node, "copy", s.copy, where) ||
-        !read_chords(r, node, "cut", s.cut, where)) {
+        !read_chords(r, node, "cut", s.cut, where) || !read_chords(r, node, "select_start", s.select_start, where) ||
+        !read_chords(r, node, "select_end", s.select_end, where)) {
         return false;
     }
     if (!limit) return r.fail(where + ".limit is missing");
@@ -1123,6 +1125,16 @@ std::string letter_chord(const PrAppEvent& e) {
 bool Prompt::event(Frame& f, const PrAppEvent& e) {
     if (!spec_.active || !node_known(f, edit_) || !node_known(f, box_)) return false;
     if (e.kind == PrAppEventKind_KeyDown && f.has_keyboard(edit_) && !prUiTextEditIsComposing(f.ui, edit_)) {
+        const auto names = [&](const std::vector<std::string>& chords) {
+            return !f.chord.empty() && std::find(chords.begin(), chords.end(), f.chord) != chords.end();
+        };
+        if (const bool start = names(spec_.select_start); start || names(spec_.select_end)) {
+            auto to = prUiTextEditSelection(f.ui, edit_);
+            to.caret = start ? 0 : static_cast<std::uint32_t>(shown_.text.size());
+            prUiTextEditSetSelection(f.ui, edit_, to);
+            prUiRequestFrame(f.ui);
+            return true;
+        }
         const auto chord = letter_chord(e);
         const bool copy = !chord.empty() && std::find(spec_.copy.begin(), spec_.copy.end(), chord) != spec_.copy.end();
         const bool cut = !copy && !chord.empty() && std::find(spec_.cut.begin(), spec_.cut.end(), chord) != spec_.cut.end();

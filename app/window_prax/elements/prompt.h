@@ -9,7 +9,7 @@
 //   {"kind": "prompt", "key", "session": "7", "active": true, "focus": true, "animate": true, "limit": 32768,
 //    "width_percent", "height", "padding_x", "line_pitch", "max_lines", "fill", "border", "border_width", "radius",
 //    "bold", "bold_weight", "strong_weight", "normal_weight", "spans", "markup_opacity", "text_peak",
-//    "text": <reply_look>,  "copy": ["Command+C"], "cut": ["Command+X"],
+//    "text": <reply_look>,  "copy": ["Command+C"], "cut": ["Command+X"],  "select_start": [...],  "select_end": [...],
 //    "caret": {...}, "selection": {...}}
 //
 //   active      false while a menu, a card or a dialog has the keys: no caret and no selection show, and both come back
