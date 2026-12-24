@@ -5,6 +5,8 @@
 //     releases. No turn opens on it all the same: it was started with the old login, so the next turn ends it and
 //     starts a fresh one (end_refused_driver); so for every driver of the account older than the refusal, but one
 //     with sub-agents running, which did not refuse itself;
+//   - a start that finds no login for its account at all holds the same way (login_missing): the person's prompt that asked
+//     for it waits at the front of the queue, and goes when the account signs in;
 //   - the account is signed out for this run (v1 Hub::reportSignedIn, hub.cpp:4111-4158, refused_): no session on it
 //     takes another AI's prompt or a wake, so their senders keep them (holdReason, hub.cpp:2091-2095; deliverNote,
 //     hub.cpp:1900-1912), and none queued before the refusal opens a turn; the person's own queued prompts go first;

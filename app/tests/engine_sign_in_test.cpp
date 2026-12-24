@@ -75,7 +75,7 @@ struct Rig {
 
     // `accounts`: accounts.json's rows; alpha is on the first, and beta too when `both`.
     Rig(const std::string& name, std::string provider_name, const std::string& signs_in, const std::string& repo_root,
-        const std::string& email = {})
+        const std::string& email = {}, bool real_driver = false)
         : provider(std::move(provider_name)) {
         base = fs::canonical(fs::current_path()) / name;
         fs::remove_all(base);
@@ -126,6 +126,7 @@ struct Rig {
         const auto opened = server->open();
         if (!opened.ok()) throw std::runtime_error("server: " + opened.what);
         for (const std::string& sid : server->drivers().session_ids()) {
+            if (real_driver) break;
             auto cfg = server->drivers().session(sid)->config;
             cfg.harness = drivers::Harness::Mock;
             require(server->drivers().create_or_update_session(std::move(cfg)).is_ok(), "a mock driver");
@@ -344,6 +345,24 @@ void claude_token(const std::string& root) {
     r.nothing_left({});
 }
 
+// An account whose login is not in the vault at all: no driver ever starts to be refused. It is signed out all the same;
+// the prompt that finds it waits, the sign-in is offered, and the prompt goes to a driver that has the login.
+void claude_missing(const std::string& root) {
+    Rig r("engine-sign-in-missing", "claude", "open '" + kCallback + "' || no opener\nprintf '%s\\r\\n' '" + kToken + "'", root, {}, true);
+    const auto tab = r.desktop->tab("alpha");
+    r.desktop->type_and_submit(tab, "hello there");
+    r.until([&] { return r.session("alpha").sign_in_held && r.server->drivers().account_signed_out("acct-one"); }, "the hold");
+    require(r.host.spawned_specs().empty(), "no driver started without a login");
+    require(r.session("alpha").queue.size() == 1 && r.session("alpha").next_turn == 1, "the prompt waits");
+    r.until([&] { return r.offered(); }, "the offer");
+    r.press();
+    r.until([&] { return r.session("alpha").open_turn == 1; }, "the prompt's turn");
+    require(r.session("alpha").queue.empty() && r.host.spawned_specs().size() == 1, "one driver, one prompt");
+    require(!r.server->drivers().account_signed_out("acct-one"), "and the account is signed in");
+    require(r.vault("server", "acct-one", "oauth-token") == kToken, "by the login that was made");
+    r.nothing_left({});
+}
+
 // A Claude account with an email signs in as whoever the browser says: kept under the account whose email that is.
 void claude_verified(const std::string& root, const std::string& who) {
     Rig r("engine-sign-in-claude-as", "claude",
@@ -430,6 +449,7 @@ int main(int argc, char** argv) {
     run("typed", [&] { typed(root); });
     run("muse", [&] { muse(root); });
     run("claude token", [&] { claude_token(root); });
+    run("claude, no login at all", [&] { claude_missing(root); });
     run("claude, its own email", [&] { claude_verified(root, "Pat@Example.com"); });
     run("claude, another account's", [&] { claude_verified(root, "ada@example.com"); });
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });

@@ -1535,6 +1535,12 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     } token_fd;
     if (rt.snap.config.harness == Harness::Claude && claude_token_source_) {
         Status ts = claude_token_source_(rt.snap.config, token_fd.fd);
+        if (login_missing(ts)) {
+            // There is no login to be refused: the account is signed out all the same, and says so (sign_in.cpp).
+            hold_for_sign_in(rt, 0, last_now_ms_);
+            rt.snap.last_error_code = "no_credential";
+            (void)persist_session(rt.snap);
+        }
         if (!ts.is_ok()) return ts;
         if (token_fd.fd >= 0) {
             lopts.claude_token_fd = token_fd.fd;
@@ -2198,14 +2204,23 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         // Queued, so accepted: the drain is this event's one try, and its failure leaves the prompts queued for
         // the next event, not refused.
         Status ds = drain_queue_internal(rt, effective_now);
-        if (!ds.is_ok() && cleared_down) {
+        if (!ds.is_ok() && (cleared_down || login_missing(ds))) {
             rt.snap.driver_down = true;
         }
         return Status::ok();
     }
     const auto previous_turn = rt.snap.next_turn;
     if (person_first) rt.snap.stopped_by_person = false;
+    std::string waits = is_peer ? std::string() : prompt;
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer);
+    if (!is_peer && login_missing(os) && rt.snap.sign_in_held && rt.snap.open_turn == 0) {
+        // The person's prompt found that the account has no login: it is taken, and goes when the account signs in.
+        rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{scrub_text(waits), false, false});
+        if (turn_out) *turn_out = 0;
+        Status ps = persist_session(rt.snap);
+        if (!ps.is_ok()) rt.snap.queue.pop_front();
+        return ps;
+    }
     if (person_first && !os.is_ok() && rt.snap.next_turn == previous_turn) {
         rt.snap.stopped_by_person = true;
         if (cleared_down) rt.snap.driver_down = true;

@@ -42,7 +42,7 @@ using ClaudeAccountRosterLookup = std::function<ClaudeAccountRoster(std::string_
 // work.1 and work-1 share one): a start on either is refused while both are named, as the migration refuses them.
 std::vector<std::string> colliding_accounts(std::string_view account, const std::vector<std::string>& accounts);
 
-// Where the token is, in the order the seats are asked: the session's AI's own seat, the server's, then the seats of
+// Where the token is, in the order the seats are asked: the server's, the session's AI's own seat, then the seats of
 // the other AIs the roster assigns this account to (the migration puts an account's secrets in the seat of the first
 // AI that lists it, else the server's). No other seat is asked: a token another AI's seat holds under this name is
 // never handed to an AI the roster does not give that account. A seat that is not there or does not hold the name is

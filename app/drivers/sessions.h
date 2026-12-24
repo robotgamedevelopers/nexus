@@ -533,6 +533,8 @@ private:
     Status mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false, bool release_account = true);
     // sign_in.cpp: the refusal of a login (ErrorCode::NoCredential), whether a session is held for its login or its
     // account's, the person's queued prompt going ahead of held mail, and the timed "go on".
+    // The start found no login at all for the account (ClaudeTokenSource): its refusal starts with "no-credential".
+    static bool login_missing(const Status& st) { return !st.is_ok() && st.message().rfind("no-credential", 0) == 0; }
     void hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool held_for_sign_in(const Runtime& rt) const;
     bool person_first_while_signed_out(Runtime& rt);

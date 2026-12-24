@@ -76,8 +76,9 @@ vault::Status find_claude_token(vault::VaultStore& vault, std::string_view ai_na
     found = false;
     const std::string name = claude_token_secret_name(account);
     std::vector<std::string> order;
-    if (!ai_name.empty()) order.emplace_back(ai_name);
-    if (ai_name != "server") order.emplace_back("server");
+    // The server's first: a sign-in here is stored there, and an older one left in an AI's seat must not hide it.
+    order.emplace_back("server");
+    if (!ai_name.empty() && ai_name != "server") order.emplace_back(ai_name);
     for (const std::string& holder : holders) {
         if (std::find(order.begin(), order.end(), holder) == order.end()) order.push_back(holder);
     }
