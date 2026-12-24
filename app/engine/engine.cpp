@@ -5779,7 +5779,9 @@ Status UnifiedWindowEngine::render_surface_rgba(
     }
     // An idle window locks by itself: the time is asked for on each frame, before anything is drawn.
     const auto lock_at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
-    shell_.tick_lock(std::chrono::duration<double>(lock_at.time_since_epoch()).count());
+    const double now_sec = std::chrono::duration<double>(lock_at.time_since_epoch()).count();
+    shell_.tick_lock(now_sec);
+    follow_link(now_sec);
     const auto draw_by_hand = [&] {
         const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
                                                                      unnamed_session_, true);
@@ -5823,7 +5825,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     }
     const bool menu_open = shell_.active_tab_menu() == window::TabMenuKind::SessionMenu;
     const auto action = key_rules_.session_key(*starlark_, win_sync_.get(), key_chord(input), input.repeated, menu_open,
-                                               !menu_open && shell_.is_prompt_suppressed());
+                                               !menu_open && !shell_.disconnected_holds() && shell_.is_prompt_suppressed());
     using Do = SessionKeyAction::Do;
     if (action.what == Do::NotTheirs) return false;
     // The painted window's session menu took its own keys before this (app/window_prax/elements/drop_menu.cpp): one that
@@ -5885,6 +5887,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
         if (tab.group == window::TabGroup::Ai && tab.session_id != 0) win_sync_->want_history(tab.session_id);
     }
     const auto status = win_sync_->tick();
+    link_status_ = status;
     if (secrets_) {
         secrets_->tick();
         show_secret_ask();
@@ -5909,6 +5912,20 @@ void UnifiedWindowEngine::refresh_overlay(bool reload) {
         (void)reload_starlark_if_changed();
     }
     overlay_.refresh(*starlark_, win_sync_.get());
+}
+
+// v1.0.80 src/frame_host.cpp stepDisconnect. Lost, as this window can tell today: its link gives no state, or what it
+// gives cannot be read (another wire version). A server that only goes silent is not seen: nothing says when the link
+// was last heard yet.
+void UnifiedWindowEngine::follow_link(double now_sec) {
+    if (!win_sync_ || awaiting_window_handover_) return;
+    const bool lost = !link_status_.is_ok() || !win_sync_->ready();
+    // A wire neither end can read says so in its own words, at once, whether a server was ever heard or not (v1.0.80
+    // src/frame_host.cpp, View::refusal).
+    shell_.set_link_refusal(link_status_.code == sync::Code::VersionMismatch ? link_status_.message : std::string());
+    link_heard_ = link_heard_ || !lost;
+    shell_.disconnect_notice().observe(link_heard_ && lost, static_cast<std::uint64_t>(std::max(0.0, now_sec) * 1000.0));
+    if (shell_.disconnected_holds()) shell_.end_held_tab_input();
 }
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
@@ -6234,6 +6251,11 @@ public:
         return Status{};
     }
 
+    // Forgets what came on the sync's own channels and nobody will read.
+    void drop_sync_incoming() {
+        for (const char* channel : {sync::kChannelState, sync::kChannelCmd, sync::kChannelBlob}) incoming_.erase(wire_name(channel));
+    }
+
     sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
         const auto name = wire_name(channel);
         const auto id = wire_id(name);
@@ -6482,7 +6504,7 @@ public:
         win_.refresh_overlay(/*reload=*/true);
         if (Status os = say_overlay(); !os.ok()) return os;
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
-        return l6_sync_status(win_.tick_window_sync());
+        return tick_link();
     }
 
     Status on_frame_tick(const core::interface::FrameTick& tick) override {
@@ -6554,7 +6576,7 @@ public:
     Status on_channel(const core::interface::Channel& ch) override {
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
-            return l6_sync_status(win_.tick_window_sync());
+            return tick_link();
         }
         if (win_.overlay_heard(ch)) {
             win_.refresh_overlay(/*reload=*/false);
@@ -6598,6 +6620,14 @@ public:
     }
 
 private:
+    // A server whose wire this window cannot read does not end the window: it stays, and says which end to update
+    // (v1.0.80 View::refusal). Any other fault of the link ends it, and core starts another.
+    Status tick_link() {
+        const auto status = win_.tick_window_sync();
+        if (status.code != sync::Code::VersionMismatch) return l6_sync_status(status);
+        transport_.drop_sync_incoming();   // the refused link is read no more, and must not fill
+        return Status{};
+    }
     runtime::AppHost& host_;
     const Handle& conn_;
     UnifiedWindowEngine& win_;

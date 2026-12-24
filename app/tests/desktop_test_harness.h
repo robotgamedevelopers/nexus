@@ -248,6 +248,8 @@ public:
     }
     ~Desktop() { server_.stop_sync_channel(); }
 
+    sync::MemoryChannelPair& link() { return link_; }
+
     void render_once() {
         require(window_.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
                                             "", ++frame_, 640, 360, rgba_, 1.0f, nullptr, true)
@@ -320,7 +322,6 @@ public:
     const window::WindowShell& shell() const { return window_.shell(); }
     engine::UnifiedWindowEngine& window() { return window_; }
     sync::WindowSync* window_sync() { return window_.window_sync(); }
-    sync::MemoryChannelPair& link() { return link_; }
     void verify_render_clean() {
         const auto frame = window_.shell().render_active_frame(++frame_, window_.window_sync());
         require(!frame.arena_overflow, "render_active_frame must not overflow arena");

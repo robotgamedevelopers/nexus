@@ -100,12 +100,18 @@ int main() {
         event.key_sym = 7;
         CHECK(!translate_mac_command_key(0x38, NSEventModifierFlagShift, event) && event.key_sym == 7);
 
-        // Every number is a cursor, and one core does not know is the arrow.
+        // Every number is a cursor, and one core does not know is the arrow. A login with no desktop session (a CI runner's)
+        // is given no arrow and no I-beam by AppKit, and has no window to show one in: there, a missing cursor is the
+        // missing arrow, and nothing else.
+        NSCursor* const arrow = NSCursor.arrowCursor;
+        if (arrow == nil) NSLog(@"apple_pointer_test: AppKit gives this login no arrow");
         namespace shapes = nexus::core::interface::cursor;
         for (std::uint32_t shape = shapes::arrow; shape <= shapes::zoom_out; ++shape) {
-            CHECK(nexus::core::window::mac_cursor(shape) != nil);
-            // Named, not failed: which ones depends on the login the test runs in.
-            if (nexus::core::window::mac_cursor_or_nil(shape) == nil) NSLog(@"apple_pointer_test: AppKit gave no cursor for shape %u here", shape);
+            NSCursor* const given = nexus::core::window::mac_cursor_or_nil(shape);
+            NSCursor* const shown = nexus::core::window::mac_cursor(shape);
+            CHECK(given != nil ? shown != nil : shown == arrow);
+            CHECK(shown != nil || arrow == nil);
+            if (arrow != nil) CHECK(given != nil);  // in a desktop session every shape has a cursor of its own
         }
         CHECK(nexus::core::window::mac_cursor(shapes::hand) == NSCursor.pointingHandCursor);
         CHECK(nexus::core::window::mac_cursor(shapes::text) == NSCursor.IBeamCursor);
