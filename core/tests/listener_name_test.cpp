@@ -41,7 +41,8 @@ int __wrap_listen(int fd, int backlog) { swap_name(); return __real_listen(fd, b
 int main() {
     ::umask(0);
     (void)::mkdir("swap", 0700);
-    for (const char* old : {kName, "swap/aside", "swap/victim"}) (void)::unlink(old);
+    // The lock file made under the narrow umask below cannot be opened again: it goes too.
+    for (const char* old : {kName, "swap/aside", "swap/victim", "swap/narrow.socket", "swap/narrow.socket.lock"}) (void)::unlink(old);
     std::ofstream("swap/victim") << "made up";
     CHECK(__real_chmod("swap/victim", 0644) == 0);
     {

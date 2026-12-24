@@ -360,7 +360,7 @@ Status Aes256OcbCipher::open(const std::uint8_t* pkt, std::size_t len, std::uint
     if (!ready_) return Status{Code::invalid, 0, "Aes256OcbCipher: not initialized"};
     if (!pkt || len < kWireHeaderBytes + kWireTagBytes ||
         std::all_of(pkt, pkt + kWireSessionBytes, [](std::uint8_t b) { return b == 0; }))
-        return Status{Code::invalid, 0, "invalid link v2 packet"};
+        return Status{Code::invalid, 0, "invalid link packet"};
     // A packet under another id is tried under that id's key, and only one that opens makes it the peer's: anybody can
     // send a made-up id.
     const bool known = have_peer_ && std::memcmp(peer_id_.data(), pkt, kWireSessionBytes) == 0;
