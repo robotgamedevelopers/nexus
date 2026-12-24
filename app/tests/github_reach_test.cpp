@@ -464,6 +464,8 @@ void test_what_reaches_github() {
                 CHECK(at != std::string::npos);
                 if (at != std::string::npos) asked.replace(at, out_of_it.size(), everywhere ? "[left out: acme]" : "");
             }
+            // A flag newer than this gh: it asks nobody.
+            if (plan.ready && asked.empty() && out.stderr_text.find("unknown ") == 0) continue;
             const bool nobody = plan.ready && c.target != nullptr && *c.target == '\0' && !everywhere;  // the account's own, or templates
             if (nobody) asked += " [acme]";
             const bool guarded = asked.find("mas-bandwidth") != std::string::npos;

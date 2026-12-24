@@ -1478,6 +1478,7 @@ bool read_gh_flag(std::string_view cmd, std::string_view sub, const std::string&
         if (letter == 'w' || letter == 'e' || letter == 'F' || (letter == 'T' && pr_create)) return false;
         const bool takes = gh_short_takes_value(letter, cmd, sub);
         const char* name = letter == 'R' ? "--repo" : letter == 'S' ? "--search" : letter == 'q' ? "--jq"
+                         : letter == 'H' && cmd == "pr" ? "--head"
                          : letter == 't' && cmd != "release" && sub != "create" && sub != "edit" ? "--template"
                          : letter == 'o' && cmd == "status" ? "--org" : letter == 'f' ? "--raw-field" : nullptr;
         const bool known = find_gh_flag(cmd, sub, {}, letter, out) ||
