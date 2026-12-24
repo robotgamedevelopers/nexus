@@ -27,12 +27,15 @@ inline constexpr const char* kKindArchivedSession = "archived_session";
 
 struct CatalogModel {
     std::string id;               // the name the picker offers and a session is set to
-    std::string label;            // shown in its place where the name alone would not tell two apart; empty: the name
+    // One model offered with two contexts: its family, and this row's context (empty: the standard one). The script
+    // makes the label (scripts/views/model_names.star). No family: the name is enough.
+    std::string family;
+    std::string context;
     std::string resolved;         // the harness's own id for it, when that is told; empty otherwise
     std::string default_effort;   // the level it runs at with none chosen, when that is told
     std::vector<std::string> efforts;
     bool operator==(const CatalogModel& o) const noexcept {
-        return id == o.id && label == o.label && resolved == o.resolved && default_effort == o.default_effort &&
+        return id == o.id && family == o.family && context == o.context && resolved == o.resolved && default_effort == o.default_effort &&
                efforts == o.efforts;
     }
 };
@@ -40,7 +43,7 @@ struct CatalogModel {
 struct ModelCatalogRecord {
     std::string harness;
     std::string account;                 // empty: the harness's own login
-    std::vector<CatalogModel> models;    // in the harness's order; the first is its default
+    std::vector<CatalogModel> models;    // in the harness's order; a session with none chosen runs on the first
     bool operator==(const ModelCatalogRecord& o) const noexcept {
         return harness == o.harness && account == o.account && models == o.models;
     }

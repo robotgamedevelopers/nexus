@@ -425,6 +425,7 @@ private:
             std::string effort;
             std::map<std::string, Asked> asked;
             std::optional<Asked> turn_changed;  // the model the open turn changed to
+            std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
         };
         Settings settings;
         // The question for the harness's models that is not answered yet (model_catalog.cpp), and the pages so far.

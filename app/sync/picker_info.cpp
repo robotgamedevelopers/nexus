@@ -17,7 +17,8 @@ store::Bytes encode_model_catalog_record(const ModelCatalogRecord& rec) {
     w.u32(static_cast<std::uint32_t>(rec.models.size()));
     for (const CatalogModel& m : rec.models) {
         w.str(m.id);
-        w.str(m.label);
+        w.str(m.family);
+        w.str(m.context);
         w.str(m.resolved);
         w.str(m.default_effort);
         w.u32(static_cast<std::uint32_t>(m.efforts.size()));
@@ -37,7 +38,8 @@ bool decode_model_catalog_record(store::ByteSpan data, ModelCatalogRecord& out) 
     for (std::uint32_t i = 0; i < models; ++i) {
         CatalogModel m;
         m.id = r.str();
-        m.label = r.str();
+        m.family = r.str();
+        m.context = r.str();
         m.resolved = r.str();
         m.default_effort = r.str();
         const std::uint32_t efforts = r.u32();

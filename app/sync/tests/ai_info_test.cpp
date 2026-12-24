@@ -44,7 +44,7 @@ AiInfoRecord sample() {
 // an empty one refused.
 static void test_picker_records() {
     const ModelCatalogRecord catalog{"claude", "main",
-                                     {{"opus", "", "claude-opus-5-6", "high", {"low", "high"}}, {"fable", "fable (1M)", "", "", {}}}};
+                                     {{"opus", "", "", "claude-opus-5-6", "high", {"low", "high"}}, {"fable", "fable", "1m", "", "", {}}}};
     const ArchivedSessionRecord archived{7, "alpha", "tidy up"};
     ModelCatalogRecord c;
     ArchivedSessionRecord a;
