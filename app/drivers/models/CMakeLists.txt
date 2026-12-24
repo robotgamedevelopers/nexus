@@ -98,3 +98,38 @@ foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted)
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.
+app_drivers_tlc(app_drivers_tlc_take_queue AppTakeQueue AppTakeQueue.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_take_queue_drop AppTakeQueue witnesses/WAppTakeQueueDrop.cfg invariant PROPERTY OnceInOrder)
+app_drivers_tlc(app_drivers_tlc_take_queue_single AppTakeQueue witnesses/WAppTakeQueueSingle.cfg invariant PROPERTY JoinTakesAll)
+app_drivers_tlc(app_drivers_tlc_take_queue_stop_agents AppTakeQueue witnesses/WAppTakeQueueStopAgents.cfg invariant PROPERTY KeepsAgents)
+app_drivers_tlc(app_drivers_tlc_take_queue_lose AppTakeQueue witnesses/WAppTakeQueueLose.cfg invariant PROPERTY OnceInOrder)
+app_drivers_tlc(app_drivers_tlc_take_queue_keep_join AppTakeQueue witnesses/WAppTakeQueueKeepJoin.cfg invariant PROPERTY JoinOnlyIfAsked)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_take_queue_trace_${seed} AppTakeQueueTrace AppTakeQueueTrace.cfg pass
+                    WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED ${seed} STEPS 120)
+endforeach()
+# Faulty walks: the empty Enter as a plain stop (to each kind of driver), and as a stop whatever runs.
+foreach(seed 1 2)
+    app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_${seed} AppTakeQueueTrace AppTakeQueueTrace.cfg deadlock
+                    WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED ${seed} STEPS 120 FAULTY stop)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_agents AppTakeQueueTrace AppTakeQueueTrace.cfg invariant
+                PROPERTY TraceKeepsAgents
+                WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED 1 STEPS 120 FAULTY stop-agents)
+
+# A session put on another account (app/drivers/session_account.cpp).
+app_drivers_tlc(app_drivers_tlc_session_account AppSessionAccount AppSessionAccount.cfg pass)
+app_drivers_tlc(app_drivers_tlc_session_account_cut AppSessionAccount witnesses/WAppSessionAccountCut.cfg invariant PROPERTY NothingCut)
+app_drivers_tlc(app_drivers_tlc_session_account_relabel AppSessionAccount witnesses/WAppSessionAccountRelabel.cfg invariant PROPERTY LimitIsItsAccounts)
+app_drivers_tlc(app_drivers_tlc_session_account_forget AppSessionAccount witnesses/WAppSessionAccountForget.cfg invariant PROPERTY ChoiceKept)
+app_drivers_tlc(app_drivers_tlc_session_account_stuck AppSessionAccount witnesses/WAppSessionAccountStuck.cfg invariant PROPERTY TakenWhenIdle)
+app_drivers_tlc(app_drivers_tlc_session_account_stuck_turn AppSessionAccount witnesses/WAppSessionAccountStuckTurn.cfg invariant PROPERTY NextTurnOnChoice)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_session_account_trace_${seed} AppSessionAccountTrace AppSessionAccountTrace.cfg pass
+                    WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED ${seed} STEPS 120)
+endforeach()
+# A faulty walk: the session's record changes account under its running driver.
+app_drivers_tlc(app_drivers_tlc_session_account_trace_faulty_relabel AppSessionAccountTrace AppSessionAccountTrace.cfg deadlock
+                WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED 1 STEPS 120 FAULTY relabel)

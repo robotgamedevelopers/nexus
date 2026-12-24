@@ -78,9 +78,12 @@ public:
                         const SessionCommit& commit = {});
     Status set_session_slug(std::uint64_t session_id, std::string slug);
     Status mark_session_replied(std::uint64_t session_id);
-    // Archiving is one way: no BusEngine call sets archived back to false. A restore, if one is ever
-    // wanted, is its own named call outside every close/archive path (AppBus.tla ArchivedStaysArchived).
+    // Archiving is undone by restore_session alone, the person's named load; no close or archive path reaches it
+    // (AppBus.tla ArchivedStaysArchived).
     Status archive_session(std::uint64_t session_id);
+    // An archived session of this AI's, on this machine, open again under its own ID; Ok, changing nothing, when it is
+    // open. Mail its close moved to another session stays there. A short address taken meanwhile stays with its taker.
+    Status restore_session(std::uint64_t session_id, std::string_view ai_name);
 
     // Messaging & bridge (#1016 §3, bridge spec, secret scan)
     SendReceipt send(const SendRequest& req);
