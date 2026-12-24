@@ -425,6 +425,10 @@ private:
     std::unique_ptr<bus::BusEngine> bus_;
     bool set_aside_words_missing_ = false;
     bool pending_failed_login_seeds_ = true;
+    std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
+    bool legacy_account_homes_left_ = false;
+    void retry_failed_login_seed_notice();
+    bool move_legacy_account_homes();
     std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;

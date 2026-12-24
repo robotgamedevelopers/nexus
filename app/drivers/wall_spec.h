@@ -4,6 +4,7 @@
 #include "status.h"
 
 #include <array>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <optional>
@@ -210,7 +211,12 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
 Status write_grok_room(std::string_view account_home, bool include_project_tools);
 // v1.0.43 (re-f1cfac82): Acquires .session.lock (LOCK_EX | LOCK_NB) and appends + fsyncs
 // subagent.control.status_updated ("closed") for unfinished children before Muse session/resume.
-std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id);
+// The tree and the log are in the AI's own home, so their size is the AI's to choose: `give_up` is asked between
+// steps, and once it answers true nothing is written and none are closed (Muse then resumes with them as it left
+// them). start_driver gives it kMuseSettleBudget; v1 needed none, as it settled in the AI's own driver process.
+std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id,
+                                                       const std::function<bool()>& give_up = {});
+inline constexpr std::chrono::milliseconds kMuseSettleBudget{1000};
 
 // Wraps vendor CLI argv with platform process wall (`nexus-sandbox` with `--read-dir`/`--write`/`--deny-write`/
 // `--keep-out`/`--dial-fd` on Linux, `/usr/bin/sandbox-exec` on macOS).

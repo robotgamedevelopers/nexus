@@ -3943,6 +3943,21 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
             jf << R"({"sequence":2,"recorded_at":101,"payload_type":"subagent.control.result_ready","payload":{"record":{"subagent_id":"sub-done"}}})" << "\n";
             jf << R"({"sequence":3,"recorded_at":102,"payload_type":"subagent.control.recovery_available","payload":{"record":{"subagent_id":"sub-ghost"}}})" << "\n";
         }
+        // Told to give up at any step (the tree and the log are the AI's to grow): nothing closed, nothing written.
+        {
+            const auto log_size = fs::file_size(sdir / "session.jsonl");
+            unsigned steps = 0;
+            (void)settle_muse_session_subagents(mhome.path.string(), "11111111-89ab-4cde-8f01-23456789abcd",
+                                                [&steps] { ++steps; return false; });
+            CHECK(steps > 3);  // asked while it walks, not once
+            for (unsigned at = 0; at < 12; ++at) {
+                unsigned asked = 0;
+                const auto none = settle_muse_session_subagents(mhome.path.string(), msid,
+                                                                [&asked, at] { return asked++ >= at; });
+                CHECK(none.empty());
+                CHECK(fs::file_size(sdir / "session.jsonl") == log_size);
+            }
+        }
         const auto settled = settle_muse_session_subagents(mhome.path.string(), msid);
         CHECK(settled.size() == 1 && settled[0] == "sub-ghost");
         // Idempotent on second call (already closed!):

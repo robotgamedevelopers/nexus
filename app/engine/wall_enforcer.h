@@ -47,6 +47,10 @@ public:
     using SiblingHomesProvider = std::function<std::vector<std::string>(std::string_view seat_name)>;
     void set_sibling_homes_provider(SiblingHomesProvider fn);
 
+    // `outer` is `inner` or holds it, links resolved only down to each path's parent (a link at the end is not
+    // followed). The engine leaves another AI's work directory off a seat's sibling list when it holds the seat's own.
+    [[nodiscard]] static bool directory_holds(const std::string& outer, const std::string& inner);
+
     // Decides whether `ai_name` is the single designated v1 login recipient for `account` (F2) and populates
     // `out_all_ais` with all configured AI names so another AI's harness home is never read as a source (F1).
     using LoginSeedPolicy =

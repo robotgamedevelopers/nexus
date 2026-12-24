@@ -1322,8 +1322,14 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
 }
 
 
-std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id) {
+std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id,
+                                                       const std::function<bool()>& give_up) {
     std::vector<std::string> closed_ids;
+    bool gave_up = false;
+    auto stop = [&]() -> bool {
+        if (!gave_up && give_up && give_up()) gave_up = true;
+        return gave_up;
+    };
     auto is_uuid_lower = [](std::string_view s) -> bool {
         if (s.size() != 36) return false;
         for (std::size_t i = 0; i < s.size(); ++i) {
@@ -1359,6 +1365,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
                                                   ? std::string_view(content).substr(pos)
                                                   : std::string_view(content).substr(pos, nl - pos);
             pos = (nl == std::string::npos) ? content.size() : (nl + 1);
+            if (stop()) return {};
             const std::string trimmed = trim_copy(raw_line);
             if (trimmed.empty()) continue;
             JsonValue obj;
@@ -1399,6 +1406,10 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         std::uint64_t now_us = std::max(now_sys_us, last_ts);
         std::string append_buf;
         for (std::size_t idx = 0; idx < closed_ids.size(); ++idx) {
+            if (stop()) {
+                closed_ids.clear();
+                return {};
+            }
             ++last_seq;
             ++now_us;
             char id_hex[37]{};
@@ -1464,6 +1475,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         DIR* dp = ::fdopendir(dup_fd);
         if (!dp) { ::close(dup_fd); return out; }
         while (struct dirent* de = ::readdir(dp)) {
+            if (stop()) break;
             const std::string nm(de->d_name);
             if (is_ndigits(nm, digits)) out.push_back(nm);
         }
@@ -1474,12 +1486,15 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 
     int session_fd = -1;
     for (const auto& yr : list_matching(cur_fd, 4)) {
+        if (stop()) break;
         const int yfd = open_owned_sub(cur_fd, yr.c_str());
         if (yfd < 0) continue;
         for (const auto& mo : list_matching(yfd, 2)) {
+            if (stop()) break;
             const int mfd = open_owned_sub(yfd, mo.c_str());
             if (mfd < 0) continue;
             for (const auto& dy : list_matching(mfd, 2)) {
+                if (stop()) break;
                 const int dfd = open_owned_sub(mfd, dy.c_str());
                 if (dfd < 0) continue;
                 session_fd = open_owned_sub(dfd, sid_str.c_str());
@@ -1494,6 +1509,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
     }
     ::close(cur_fd);
     if (session_fd < 0) return closed_ids;
+    if (stop()) { ::close(session_fd); return closed_ids; }
 
     const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
     if (lock_fd < 0) { ::close(session_fd); return closed_ids; }
@@ -1518,7 +1534,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 
     std::string content(static_cast<std::size_t>(lgst.st_size), '\0');
     std::size_t rd_off = 0;
-    while (rd_off < content.size()) {
+    while (rd_off < content.size() && !stop()) {
         const ssize_t nr = ::pread(log_fd, content.data() + rd_off, content.size() - rd_off,
                                    static_cast<off_t>(rd_off));
         if (nr <= 0) break;
