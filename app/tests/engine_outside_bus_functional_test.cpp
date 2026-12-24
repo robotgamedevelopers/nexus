@@ -65,6 +65,9 @@ until mkdir "$B/holds.$name" 2>/dev/null; do
     [ -n "$waited" ] || { waited=1; echo "HOOK WAIT name=$name held_since=1 ttl=30s budget=40s" >&2; : > "$B/waits.$name"; }
     sleep 0.05
 done
+# As nova-bus: it lets the name go before it writes anything. A shell writes "Terminated" for its sleep first, to a
+# reader that has gone.
+trap '' PIPE
 trap 'rmdir "$B/holds.$name"; : > "$B/freed.$name"; exit 0' TERM
 echo "HOOK OK name=$name waiting=0" >&2
 while :; do
@@ -78,6 +81,7 @@ done
 
 constexpr const char* kNovaConfig = R"SH(#!/bin/sh
 [ "$*" = "friend list --json" ] || exit 2
+: > "$(dirname "$0")/bus/asked"; sleep 1; : > "$(dirname "$0")/bus/answered"
 row() { printf '{"kind":"friend","fields":{"name":"%s","harness":"%s","enabled":true,"startup":{"bus_owner":"nexus-server","bus_listener":"127.0.0.1:6400"}}}' "$1" "$2"; }
 printf '{"result":{"status":"ok"},"items":['
 row beta mock; printf ,; row gamma mock; printf ,; row walnut claude
@@ -191,6 +195,10 @@ void run() {
     Rig r;
     // Another server's hook (v1's, say) holds gamma's inbox from before.
     fs::create_directory(r.at("holds.gamma"));
+    // The registry's answer is nobody's to wait for: while it is asked, an upgrade is not refused.
+    CHECK(r.until([&] { return fs::exists(r.at("asked")); }));
+    CHECK(r.eng->async_drain_refusal().empty());
+    CHECK(!fs::exists(r.at("answered")));
     CHECK(r.until([&] { return fs::exists(r.at("holds.beta")) && fs::exists(r.at("waits.gamma")); }));
 
     // In: a turn, whole, and only then dropped by the outside bus.

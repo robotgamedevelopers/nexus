@@ -1397,11 +1397,26 @@ void test_server_helper_is_the_servers_alone() {
     for (const std::string& kv : backend->last_prepared.base_environment) {
         CHECK_TRUE(kv.find("made-up-bus-word-7") == std::string::npos);
         named = named || kv == "NEXUS_RUN_DIR=" + scratch;
+        if (kv.rfind("PATH=", 0) == 0) CHECK_TRUE(kv == "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
     }
     CHECK_TRUE(named && !scratch.empty() && !fs::exists(scratch));
     // One that is not standing is work in flight, as any run.
     CHECK_TRUE(runner.submit(request(), [](WalledRunResult) {}).ok());
     CHECK_TRUE(coord.has_active_work() && !coord.format_drain_refusal(0).empty());
+    CHECK_TRUE(coord.run_next_manual_work() && coord.drain_completions() == 1);
+
+    // They have a room of their own: AIs' runs that keep every worker busy hold none of them up, nor they them.
+    coord.set_max_workers_for_test(1);
+    AsyncJobSpec tool;
+    tool.ai_name = "ada";
+    tool.conn = coord.ensure_connection(9);
+    tool.work = [](const std::atomic<bool>&) { return std::string("x"); };
+    CHECK_TRUE(coord.submit(tool).ok() && coord.submit(tool).ok());
+    CHECK_TRUE(coord.queued_job_count() == 1);
+    CHECK_TRUE(runner.submit(request(), [](WalledRunResult) {}).ok());
+    CHECK_TRUE(coord.queued_job_count() == 1 && coord.active_worker_count() == 2);
+    CHECK_TRUE(runner.submit(request(), [](WalledRunResult) {}).ok());
+    CHECK_TRUE(coord.queued_job_count() == 2);
     coord.shutdown();
 }
 #endif
