@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -543,6 +544,54 @@ void codec() {
     CHECK(nexus::test::LeakScan(kPasted).find(describe(a)).empty());
 }
 
+// v1 Hub::signInEnrolledAs: the browser signed in as another of the accounts here. Its login is kept there: that account is
+// signed in, what waited moves to it, and nothing failed.
+void enrolled_as() {
+    Server s;
+    s.sessions[1].account = "v1";
+    s.sessions[3] = {"f", "a2", false};
+    s.hub->report_signed_in("v1", false);
+    CHECK(s.hub->act(kOne, claim(1, "v1", 1)).empty() && s.started.size() == 1);
+    s.hub->sign_in_enrolled_as("v1", "a1", "claude", 1);        // the provider's word is missing: no sign-in, and asked again
+    CHECK(s.hub->signed_in().empty() && s.hub->sign_ins().flowOf("v1")->first == 2);
+    CHECK(s.hub->act(kOne, claim(1, "v1", 2)).empty());
+    s.probe["a1"] = true;
+    s.hub->sign_in_enrolled_as("v1", "a1", "claude", 1);        // an ended flow's
+    s.hub->sign_in_enrolled_as("v1", "g1", "claude", 2);        // another provider's account: that is no login of it
+    CHECK(s.hub->signed_in().empty());
+    CHECK(s.hub->act(kOne, claim(1, "v1", s.hub->sign_ins().flowOf("v1")->first)).empty());
+    s.lines.clear();
+    s.hub->sign_in_enrolled_as("v1", "a1", "claude", s.hub->sign_ins().flowOf("v1")->first);
+    CHECK(s.hub->signed_in() == std::set<std::string>{"a1"} && s.signed_in == std::vector<std::string>{"a1"});
+    CHECK(s.moved == std::vector<std::string>{"1>a1"} && s.sessions[3].account == "a2");
+    for (const std::string& l : s.lines) CHECK(l.find("ended without a login") == std::string::npos);
+    s.clean();
+}
+
+// A login finished after its flow had ended is there all the same: the account is signed in, and no offer is left.
+void finished_late() {
+    Server s;
+    s.hub->report_signed_in("c1", false);
+    CHECK(s.hub->act(kOne, act(PrivateActionKind::SignInClaim, 1)).empty());
+    s.now += kSignInDeadlineMs;
+    s.hub->tick();
+    CHECK(s.hub->sign_ins().flowOf("c1")->first == 2);
+    s.hub->sign_in_late("c1");
+    CHECK(s.hub->signed_in().count("c1") == 1 && !s.hub->sign_ins().live("c1") && s.signed_in == std::vector<std::string>{"c1"});
+}
+
+// A provider this server has no program for is not signed in here: its login is asked for by a paste, where it has one.
+void no_program() {
+    Server s;
+    SignInHub::Runner r;
+    r.signs_in = [](const std::string& provider) { return provider == "codex"; };
+    s.hub->set_runner(std::move(r), "studio");
+    s.hub->report_signed_in("a1", false);
+    CHECK(!s.hub->sign_ins().live("a1") && s.hub->state_for(kOne).requests.size() == 1);
+    s.hub->report_signed_in("c1", false);
+    CHECK(s.hub->sign_ins().live("c1"));
+}
+
 }  // namespace
 
 int main() {
@@ -556,6 +605,9 @@ int main() {
     pasted_code();
     device();
     enrolled();
+    enrolled_as();
+    finished_late();
+    no_program();
     no_card_unasked();
     older_windows();
     late();

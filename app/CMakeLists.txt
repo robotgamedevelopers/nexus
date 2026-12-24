@@ -985,7 +985,7 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_sign_in_run_deaf SignInRun witnesses/WSignInRunDeaf.cfg invariant PROPERTY LoginTold NODEADLOCK)
             foreach(seed 1 2 3)
                 engine_tlc(app_engine_tlc_sign_in_run_trace_${seed} SignInRunTrace SignInRunTrace.cfg pass
-                           WALK app_engine_sign_in_run_walk DATA SignInRunTraceData SEED ${seed} STEPS 300)
+                           WALK app_engine_sign_in_run_walk DATA SignInRunTraceData SEED ${seed} STEPS 600)
             endforeach()
             engine_tlc(app_engine_tlc_sign_in_run_trace_faulty SignInRunTrace SignInRunTrace.cfg deadlock
                        WALK app_engine_sign_in_run_walk DATA SignInRunTraceData SEED 1 STEPS 300 FAULTY deaf)

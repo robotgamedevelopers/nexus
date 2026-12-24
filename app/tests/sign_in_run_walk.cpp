@@ -43,7 +43,7 @@ struct Keeper final : signin::SecretKeeper {
     }
 };
 
-constexpr int kMaxFlow = 200;
+constexpr int kMaxFlow = 400;
 const std::vector<std::string> kAccounts{"a", "b"};
 
 struct Walk {
