@@ -18,6 +18,8 @@
 //   agent ...   (internal) the probe driver real-wall starts: it reads the two start lines, probes, and exits.
 #include "app/engine/engine.h"
 #include "app/wall/wall.h"
+#include "app/drivers/memory_loader.h"
+#include "app/drivers/startup_text.h"
 
 #include <chrono>
 #include <cstdio>
@@ -507,6 +509,117 @@ void acp_model() {
     eng.close();
 }
 
+// Row 1.16 part 2: the standing instructions and memory index reach each harness as v1 hands them over
+// (app/drivers/startup_text.h): the project's AGENTS.md block for all five; the memory and its MEMORY.md index for
+// Codex, Grok, Antigravity and Muse (Claude reads its own from its auto-memory directory); Claude on initialize's
+// appendSystemPrompt, Codex on thread/start's developerInstructions, Antigravity on session/new's
+// _meta.antigravity.systemPrompt.append, Grok as a nexus://ai/startup resource and Muse as a text part, first in the
+// first prompt only.
+void startup_text_handed_over() {
+    Scratch s;
+    write_roster(s, true_binary(), 7);
+    RecordingHost host;
+    std::vector<std::string> written;
+    host.inner.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        written.emplace_back(line);
+        // Codex answers initialize, so its boot goes on to thread/start.
+        drv::JsonValue doc;
+        if (drv::parse_json(line, doc).is_ok() && doc.get_str("method").value_or("") == "initialize" &&
+            doc.get_u64("id").has_value()) {
+            return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":{}}"};
+        }
+        return {};
+    });
+    bus::ManualClock clock;
+    const auto config = config_for(s, clock, &host, fake_wall_exec(s));
+    engine::UnifiedServerEngine eng(config);
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) return;
+    const std::string rules = "Never say FIXTURE-RULE-WORD.";
+    std::uint64_t now = 1000;
+    for (const char* name : {"cl1", "cx1", "gk1", "ag1", "mu1"}) {
+        const std::string id = session_of(eng, name);
+        CHECK(!id.empty());
+        if (id.empty()) continue;
+        const auto& cfg = eng.drivers().session(id)->config;
+        const std::string harness(drv::harness_name(cfg.harness));
+        write_file(fs::path(cfg.project_dir) / "AGENTS.md", rules + "\n");
+        write_file(fs::path(cfg.memory_dir) / "MEMORY.md", std::string("- [note](note.md) ") + name + " remembers\n");
+        written.clear();
+        const auto started = eng.drivers().start_driver(id);
+        CHECK(started.is_ok());
+        if (!started.is_ok()) {
+            std::fprintf(stderr, "%s start: %s\n", name, started.message().c_str());
+            continue;
+        }
+        for (int i = 0; i < 4; ++i) (void)eng.drivers().poll_session(id, 0, now += 10);
+        CHECK(eng.drivers().submit_prompt(id, "first").is_ok());
+        for (int i = 0; i < 4; ++i) (void)eng.drivers().poll_session(id, 0, now += 10);
+        const std::string agents_block = std::string(drv::kProjectAgentsBegin) + "\nThe project's rules, from " +
+                                         cfg.project_dir + "/AGENTS.md:\n\n" + rules + "\n\n" +
+                                         std::string(drv::kProjectAgentsEnd);
+        std::string memory_real = cfg.memory_dir;
+        (void)drv::posix_realpath(cfg.memory_dir, memory_real);
+        const std::string memory = std::string("Your memory is the directory ") + memory_real + ".";
+        const std::string index = std::string("as it stood when this conversation began:\n\n- [note](note.md) ") +
+                                  name + " remembers";
+        // The one line that carries the instructions, by harness, and that it carries them whole.
+        auto carrier = [&](const char* method) -> std::string {
+            for (const auto& l : written) {
+                if (l.find(method) != std::string::npos) return l;
+            }
+            return {};
+        };
+        drv::JsonValue doc;
+        std::string carried;
+        if (harness == "claude") {
+            const std::string l = carrier("\"initialize\"");
+            if (drv::parse_json(l, doc).is_ok() && doc.get("request") != nullptr)
+                carried = doc.get("request")->get_str("appendSystemPrompt").value_or("");
+        } else if (harness == "codex") {
+            const std::string l = carrier("\"thread/start\"");
+            if (drv::parse_json(l, doc).is_ok() && doc.get("params") != nullptr)
+                carried = doc.get("params")->get_str("developerInstructions").value_or("");
+        } else if (harness == "antigravity") {
+            const std::string l = carrier("\"session/new\"");
+            if (drv::parse_json(l, doc).is_ok() && doc.get("params") != nullptr) {
+                const auto* meta = doc.get("params")->get("_meta");
+                const auto* agy = meta != nullptr ? meta->get("antigravity") : nullptr;
+                const auto* sp = agy != nullptr ? agy->get("systemPrompt") : nullptr;
+                carried = sp != nullptr ? sp->get_str("append").value_or("") : "";
+            }
+        } else {
+            const char* method = harness == "grok" ? "\"session/prompt\"" : "\"turn/start\"";
+            const std::string l = carrier(method);
+            if (drv::parse_json(l, doc).is_ok() && doc.get("params") != nullptr) {
+                const auto* parts = doc.get("params")->get(harness == "grok" ? "prompt" : "input");
+                const auto* arr = parts != nullptr ? parts->as_array() : nullptr;
+                if (arr != nullptr && !arr->empty()) {
+                    const auto& first = arr->front();
+                    if (harness == "grok" && first.get_str("type").value_or("") == "resource" &&
+                        first.get("resource") != nullptr &&
+                        first.get("resource")->get_str("uri").value_or("") == "nexus://ai/startup") {
+                        carried = first.get("resource")->get_str("text").value_or("");
+                    } else if (harness == "muse" && first.get_str("type").value_or("") == "text") {
+                        carried = first.get_str("text").value_or("");
+                        CHECK(carried.size() >= 2 && carried.compare(carried.size() - 2, 2, "\n\n") == 0);
+                    }
+                }
+            }
+        }
+        CHECK(carried.find(agents_block) != std::string::npos);
+        if (carried.find(agents_block) == std::string::npos) std::fprintf(stderr, "%s carried:\n%s\n", name, carried.c_str());
+        if (harness == "claude") {
+            CHECK(carried.find("Your memory is the directory") == std::string::npos);  // Claude reads its own
+        } else {
+            CHECK(carried.find(memory) != std::string::npos);
+            CHECK(carried.find(index) != std::string::npos);
+        }
+    }
+    eng.close();
+}
+
 #if defined(__linux__)
 std::string g_self_exe;
 
@@ -625,6 +738,8 @@ int main(int argc, char** argv) {
 #endif
     if (mode == "acp-model") {
         acp_model();
+    } else if (mode == "startup-text") {
+        startup_text_handed_over();
     } else if (mode == "real-wall") {
 #if defined(__linux__)
         real_wall_keep_out();

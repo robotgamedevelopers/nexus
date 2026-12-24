@@ -1,0 +1,236 @@
+// Unit test, row 1.16 part 2 (t-sp-instructions): app/drivers/startup_text.h against v1.0.80's own tests of the same
+// text (drivers/rpc/test_ai_dirs.py StartupText; policy/test_policy.py, the AGENTS.md block;
+// tests/driver/agents_md_cases.json). Files only under its own working directory; no clock, sockets or processes.
+#include "../startup_text.h"
+#include "../json.h"
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+namespace drv = nexus::app::drivers;
+
+namespace {
+
+int g_checks = 0;
+int g_fails = 0;
+
+void check(bool cond, const char* expr, int line) {
+    ++g_checks;
+    if (!cond) {
+        ++g_fails;
+        std::fprintf(stderr, "FAIL line %d: %s\n", line, expr);
+    }
+}
+#define CHECK(x) check(static_cast<bool>(x), #x, __LINE__)
+
+void write_file(const fs::path& p, const std::string& data) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out << data;
+}
+
+bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
+
+#if !defined(_WIN32)
+// test_ai_dirs.py StartupText, case by case, and the whole text byte for byte where it is fixed.
+void memory_text_as_v1(const fs::path& root) {
+    const fs::path own = root / "me" / ".nexus/server/ais/stella/memory";
+    fs::create_directories(own);
+    const std::string dir = own.string();
+
+    // No index yet: says so and how to keep one; the whole text, byte for byte.
+    std::string text = drv::memory_text(dir, true);
+    CHECK(text == "\n\nYour memory is the directory " + dir +
+                      ". It is yours: the same on every account you run on and in every conversation, and nexus keeps "
+                      "no other copy. Read and write it by its full path with your shell and file tools; keep its "
+                      "index in MEMORY.md there, one line per note, and it is given to you here at the start of "
+                      "every conversation. It has no MEMORY.md yet.");
+
+    // The index carried whole when it fits.
+    write_file(own / "MEMORY.md", "- [one](one.md) the first\n- [two](two.md) the second\n");
+    text = drv::memory_text(dir, true);
+    const std::string tail = "as it stood when this conversation began:\n\n- [one](one.md) the first\n- [two](two.md) the second";
+    CHECK(text.size() >= tail.size() && text.compare(text.size() - tail.size(), tail.size(), tail) == 0);
+    CHECK(!contains(text, "cut"));
+
+    // A long index is cut at a line end and says where the rest is.
+    std::string all;
+    for (int n = 0; n < 1000; ++n) {
+        char head[32];
+        std::snprintf(head, sizeof head, "- note %04d ", n);
+        all += std::string(head) + std::string(40, 'x') + "\n";
+    }
+    write_file(own / "MEMORY.md", all);
+    text = drv::memory_text(dir, true, drv::kMemoryIndexCap);
+    const auto began = text.find("began:\n\n");
+    const auto cut = text.find("\n\n[MEMORY.md was cut");
+    CHECK(began != std::string::npos && cut != std::string::npos);
+    if (began != std::string::npos && cut != std::string::npos) {
+        const std::string shown = text.substr(began + 8, cut - began - 8);
+        CHECK(shown.size() + 1 <= drv::kMemoryIndexCap);
+        CHECK(all.rfind(shown + "\n", 0) == 0);
+        CHECK(contains(text, "[MEMORY.md was cut here at " + std::to_string(shown.size() + 1) + " of its " +
+                                 std::to_string(all.size()) + " bytes; read the rest in " + dir + "/MEMORY.md.]"));
+    }
+
+    // A link is never read through; a binary index is not shown.
+    fs::remove(own / "MEMORY.md");
+    write_file(root / "me" / "secret", "never shown\n");
+    fs::create_symlink(root / "me" / "secret", own / "MEMORY.md");
+    text = drv::memory_text(dir, true);
+    CHECK(!contains(text, "never shown") && contains(text, "It has no MEMORY.md yet."));
+    fs::remove(own / "MEMORY.md");
+    write_file(own / "MEMORY.md", std::string("a\0b\n", 4));
+    CHECK(contains(drv::memory_text(dir, true), "Its MEMORY.md is not text, so it is not shown."));
+
+    // With no tool that reaches it, the index is all the AI has.
+    text = drv::memory_text(dir, false);
+    CHECK(contains(text, "No tool of yours reaches it in this conversation, so its index below is all of it you have."));
+    CHECK(!contains(text, "Read and write it"));
+
+    // Who reaches it (driver.py:1652).
+    CHECK(drv::memory_reachable(drv::Harness::Codex, false, false));
+    CHECK(drv::memory_reachable(drv::Harness::Grok, true, false));
+    CHECK(drv::memory_reachable(drv::Harness::Muse, false, true));
+    CHECK(!drv::memory_reachable(drv::Harness::Antigravity, false, false));
+}
+
+// test_policy.py test_an_agents_md_that_cannot_be_given_is_named_never_read_through, and the block's marks.
+void agents_block_as_v1(const fs::path& root) {
+    const fs::path project = root / "project";
+    fs::create_directories(project);
+    const std::string p = project.string();
+    CHECK(drv::kProjectAgentsBegin == "<<< nexus: the project's AGENTS.md >>>");
+    CHECK(drv::kProjectAgentsEnd == "<<< nexus: end of the project's AGENTS.md >>>");
+
+    // Absent: nothing is added.
+    CHECK(drv::project_agents_block(p, 100000).empty());
+
+    // Present: the block, byte for byte.
+    write_file(project / "AGENTS.md", "NEVER-SAY-FRIEND-RULE\n");
+    CHECK(drv::project_agents_block(p, 100000) ==
+          "\n\n<<< nexus: the project's AGENTS.md >>>\nThe project's rules, from " + p +
+              "/AGENTS.md:\n\nNEVER-SAY-FRIEND-RULE\n\n<<< nexus: end of the project's AGENTS.md >>>\n");
+    fs::remove(project / "AGENTS.md");
+
+    // A link, a hard link, a folder: named, never read through.
+    write_file(root / "secret", "TOKEN-VALUE\n");
+    fs::create_symlink(root / "secret", project / "AGENTS.md");
+    std::string block = drv::project_agents_block(p, 100000);
+    CHECK(!contains(block, "TOKEN-VALUE") && contains(block, p + "/AGENTS.md was not read ("));
+    CHECK(contains(block, "): it must be a regular file, not a link."));
+    fs::remove(project / "AGENTS.md");
+    fs::create_hard_link(root / "secret", project / "AGENTS.md");
+    block = drv::project_agents_block(p, 100000);
+    CHECK(!contains(block, "TOKEN-VALUE") &&
+          contains(block, p + "/AGENTS.md was not read: it must be a regular file with one link."));
+    fs::remove(project / "AGENTS.md");
+    fs::create_directory(project / "AGENTS.md");
+    block = drv::project_agents_block(p, 100000);
+    CHECK(contains(block, p + "/AGENTS.md was not read: it must be a regular file with one link."));
+    fs::remove(project / "AGENTS.md");
+
+    // Past the cap: named with its size, never cut.
+    write_file(project / "AGENTS.md", std::string(drv::kMaxProjectAgents + 1, 'x'));
+    block = drv::project_agents_block(p, drv::kMaxStartupContext);
+    CHECK(contains(block, p + "/AGENTS.md is too large to give here whole (" +
+                              std::to_string(drv::kMaxProjectAgents + 1) +
+                              " bytes): read it there, with your file tools, before working in the project."));
+    CHECK(!contains(block, "xxxx"));
+    // Under the cap but past the room: named too.
+    write_file(project / "AGENTS.md", std::string(2000, 'y'));
+    CHECK(contains(drv::project_agents_block(p, 1000), "too large"));
+    CHECK(contains(drv::project_agents_block(p, 100000), std::string(2000, 'y')));
+    // Not UTF-8: named.
+    write_file(project / "AGENTS.md", "\xff\xfe bad\n");
+    CHECK(contains(drv::project_agents_block(p, 100000), p + "/AGENTS.md was not read: it is not UTF-8 text."));
+
+    // The launcher's text: the committed definition, then the block; with none, no leading blank lines.
+    write_file(project / "AGENTS.md", "R\n");
+    CHECK(drv::launcher_startup_text("PREFIX\n\n", p) ==
+          "PREFIX\n\n<<< nexus: the project's AGENTS.md >>>\nThe project's rules, from " + p +
+              "/AGENTS.md:\n\nR\n\n<<< nexus: end of the project's AGENTS.md >>>\n");
+    CHECK(drv::launcher_startup_text("", p).rfind("<<< nexus: the project's AGENTS.md >>>", 0) == 0);
+    CHECK(drv::launcher_startup_text("ONLY", (root / "no-such").string()) == "ONLY");
+}
+#endif
+
+// backends.py: where each harness takes the instructions.
+void handed_over_as_v1() {
+    const std::string ins = "STANDING";
+    drv::JsonValue doc;
+
+    std::string line = drv::with_session_open_instructions(
+        drv::Harness::Codex, R"({"jsonrpc":"2.0","id":3,"method":"thread/start","params":{"cwd":"/w"}})", ins);
+    CHECK(drv::parse_json(line, doc).is_ok() && doc.get("params")->get_str("developerInstructions") == ins);
+    line = drv::with_session_open_instructions(
+        drv::Harness::Codex, R"({"jsonrpc":"2.0","id":3,"method":"thread/resume","params":{"threadId":"t"}})", ins);
+    CHECK(drv::parse_json(line, doc).is_ok() && doc.get("params")->get_str("developerInstructions") == ins);
+
+    for (const char* method : {"session/new", "session/load"}) {
+        line = drv::with_session_open_instructions(
+            drv::Harness::Antigravity,
+            std::string(R"({"jsonrpc":"2.0","id":2,"method":")") + method + R"(","params":{"cwd":"/w"}})", ins);
+        CHECK(drv::parse_json(line, doc).is_ok());
+        const auto* meta = doc.get("params") ? doc.get("params")->get("_meta") : nullptr;
+        const auto* sp = meta && meta->get("antigravity") ? meta->get("antigravity")->get("systemPrompt") : nullptr;
+        CHECK(sp != nullptr && sp->get_str("append") == ins);
+    }
+    // Grok's session open carries nothing; its first prompt carries the resource, first.
+    const std::string grok_open = R"({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w"}})";
+    CHECK(drv::with_session_open_instructions(drv::Harness::Grok, grok_open, ins) == grok_open);
+    line = drv::with_first_prompt_instructions(
+        drv::Harness::Grok,
+        R"({"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}})",
+        ins);
+    CHECK(drv::parse_json(line, doc).is_ok());
+    const auto* parts = doc.get("params") ? doc.get("params")->get("prompt")->as_array() : nullptr;
+    CHECK(parts != nullptr && parts->size() == 2);
+    if (parts != nullptr && parts->size() == 2) {
+        const auto& r = (*parts)[0];
+        CHECK(r.get_str("type") == std::string("resource"));
+        CHECK(r.get("resource")->get_str("uri") == std::string("nexus://ai/startup"));
+        CHECK(r.get("resource")->get_str("mimeType") == std::string("text/plain"));
+        CHECK(r.get("resource")->get_str("text") == ins);
+        CHECK((*parts)[1].get_str("text") == std::string("hi"));
+    }
+    // Muse: a text part, the instructions and a blank line, first in the first prompt.
+    line = drv::with_first_prompt_instructions(
+        drv::Harness::Muse,
+        R"({"jsonrpc":"2.0","id":4,"method":"turn/start","params":{"sessionId":"s","input":[{"type":"text","text":"hi"}]}})",
+        ins);
+    CHECK(drv::parse_json(line, doc).is_ok());
+    parts = doc.get("params") ? doc.get("params")->get("input")->as_array() : nullptr;
+    CHECK(parts != nullptr && parts->size() == 2 && (*parts)[0].get_str("text") == ins + "\n\n");
+    // Nothing changes for an empty text, another harness or another method.
+    const std::string codex_turn = R"({"jsonrpc":"2.0","id":4,"method":"turn/start","params":{"input":[]}})";
+    CHECK(drv::with_first_prompt_instructions(drv::Harness::Codex, codex_turn, ins) == codex_turn);
+    CHECK(drv::with_session_open_instructions(drv::Harness::Codex, codex_turn, ins) == codex_turn);
+    CHECK(drv::with_session_open_instructions(drv::Harness::Codex, grok_open, "") == grok_open);
+    CHECK(drv::instructions_ride_first_prompt(drv::Harness::Grok) && drv::instructions_ride_first_prompt(drv::Harness::Muse));
+    CHECK(!drv::instructions_ride_first_prompt(drv::Harness::Claude) && !drv::instructions_ride_first_prompt(drv::Harness::Codex));
+}
+
+}  // namespace
+
+int main() {
+#if !defined(_WIN32)
+    const fs::path root = fs::canonical(fs::current_path()) / "startup-text";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+    memory_text_as_v1(root);
+    agents_block_as_v1(root);
+    fs::remove_all(root, ec);
+#endif
+    handed_over_as_v1();
+    std::printf("app_drivers_startup_text_test: %d checks, %d failed\n", g_checks, g_fails);
+    return g_fails == 0 ? 0 : 1;
+}

@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <cstdio>
 #include "sessions.h"
+#include "startup_text.h"
 #if !defined(_WIN32)
 #include <signal.h>
 #include <unistd.h>
@@ -1134,16 +1135,8 @@ Status DriverSessionManager::load_instructions_and_room(const std::string& sessi
     Status rs = read_committed_instructions(req, res, git, realpath_fn);
     if (!rs.is_ok()) return rs;
 
-    std::string memory_md;
-    if (!rt.snap.config.memory_dir.empty() && !server_home_.empty()) {
-        Status ms = read_memory_markdown(rt.snap.config.memory_dir, server_home_, rt.snap.config.keep_out, memory_md);
-        if (!ms.is_ok()) return ms;
-    }
-
-    rt.startup_context = compose_startup_context(rt.snap.config.harness, res.prompt_text, memory_md,
-                                                 rt.snap.config.project_dir,
-                                                 rt.snap.config.include_project_tools,
-                                                 rt.snap.config.native_bus_sender);
+    rt.committed_prompt = res.prompt_text;
+    rt.startup_context = compose_startup_text(rt, seat_is_admin(rt.snap.config.ai_name));
     rt.snap.instructions_commit_sha = res.commit_sha;
     rt.snap.instructions_sha256 = res.sha256_hex;
     rt.snap.loaded_from_dirty_tree = false;
@@ -1247,6 +1240,13 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
             (void)settle_muse_session_subagents(rt.snap.config.account_home, rt.snap.vendor_session_id);
         }
     }
+    // Row 1.16: the AI's memory must be one it may have (v1 refuses the start otherwise: memory.ts openMemoryDir,
+    // memory.py open_memory_dir), checked against the person's login home; then its startup text, as v1 composes it.
+    if (!admin && !rt.snap.config.memory_dir.empty() && !rt.snap.config.memory_off) {
+        Status mv = validate_memory_dir(rt.snap.config.memory_dir, server_home_, rt.snap.config.keep_out);
+        if (!mv.is_ok()) return Status::refused("the AI's memory directory cannot be used: " + mv.message());
+    }
+    rt.startup_context = compose_startup_text(rt, admin);
     HarnessLaunchSpec spec;
     Status ls = build_launch_spec(lopts, spec);
     if (!ls.is_ok()) return ls;
@@ -1324,9 +1324,16 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
             Status ws = rt.proc->write_line(init_msg);
             if (!ws.is_ok()) return ws;
         }
-        const std::string open_msg = rt.adapter->encode_session_open(
-            rt.next_req_id++, rt.snap.config.project_dir, rt.snap.vendor_session_id,
-            rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort);
+        // Row 1.16: Antigravity's instructions on the session it opens or loads; Grok's and Muse's owed to the first
+        // prompt of a conversation the driver begins (none for one it resumes, which has them).
+        const std::string open_msg = with_session_open_instructions(
+            rt.snap.config.harness,
+            rt.adapter->encode_session_open(rt.next_req_id++, rt.snap.config.project_dir, rt.snap.vendor_session_id,
+                                            rt.snap.config.include_project_tools, rt.snap.config.model,
+                                            rt.snap.config.effort),
+            rt.startup_context);
+        rt.instructions_owed = instructions_ride_first_prompt(rt.snap.config.harness) &&
+                               rt.snap.vendor_session_id.empty() && !rt.startup_context.empty();
         if (!open_msg.empty()) {
             Status ws = rt.proc->write_line(open_msg);
             if (!ws.is_ok()) return ws;
@@ -1377,9 +1384,13 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         rt.codex_boot = Runtime::CodexBoot::OpenThread;
         rt.codex_boot_started_ms = now_ms;
         rt.codex_boot_req_id = rt.next_req_id++;
-        ws = rt.proc->write_line(rt.adapter->encode_session_open(
-            rt.codex_boot_req_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
-            rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort));
+        // Row 1.16: Codex's standing instructions are the thread's developerInstructions, new or resumed.
+        ws = rt.proc->write_line(with_session_open_instructions(
+            Harness::Codex,
+            rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir,
+                                            rt.snap.vendor_session_id, rt.snap.config.include_project_tools,
+                                            rt.snap.config.model, rt.snap.config.effort),
+            rt.startup_context));
         if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
         return Status::ok();
     }
@@ -1415,8 +1426,10 @@ std::string DriverSessionManager::turn_line(const Runtime& rt, const std::string
     if (rt.snap.config.harness == Harness::Mock) {
         return proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
     }
-    return rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id, full_prompt,
-                                         rt.snap.config.model, rt.snap.config.effort);
+    const std::string line = rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id, full_prompt,
+                                                           rt.snap.config.model, rt.snap.config.effort);
+    return rt.instructions_owed ? with_first_prompt_instructions(rt.snap.config.harness, line, rt.startup_context)
+                                : line;
 }
 
 bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const {
@@ -1579,6 +1592,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     } catch (...) {
         uncertain_write = "The driver threw while submitting this turn.";
     }
+    if (ws.is_ok() && uncertain_write.empty()) rt.instructions_owed = false;  // they rode this prompt
     if (!uncertain_write.empty()) {
         // The frame may have reached the process. Consume the turn and stop that process so
         // it cannot answer this prompt after a new one has opened.
@@ -2720,6 +2734,20 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         return drain_queue_internal(rt, now_ms);
     }
     return Status::ok();
+}
+
+std::string DriverSessionManager::compose_startup_text(const Runtime& rt, bool admin) const {
+    const SessionConfig& c = rt.snap.config;
+    if (c.harness == Harness::Mock) return rt.committed_prompt;
+    std::string text = compose_startup_context(c.harness, launcher_startup_text(rt.committed_prompt, c.project_dir),
+                                               {}, c.project_dir, c.include_project_tools, c.native_bus_sender);
+    if (c.harness != Harness::Claude && !c.memory_dir.empty() && !c.memory_off) {
+        // The memory by its real path, as v1's driver names it once it has opened it (memory.py open_memory_dir).
+        std::string real = c.memory_dir;
+        (void)posix_realpath(c.memory_dir, real);
+        text += memory_text(real, memory_reachable(c.harness, admin, c.include_project_tools));
+    }
+    return text;
 }
 
 std::string DriverSessionManager::launch_key(const SessionConfig& c) const {
