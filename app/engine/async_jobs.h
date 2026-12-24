@@ -119,6 +119,10 @@ struct AsyncJobSpec {
     std::function<std::string(const std::string& error)> make_error_reply;
 };
 
+// The seat a job of the server's own runs under when it is done for `ai`: an AI's stop ends that AI's jobs and refuses
+// new ones, and must not end what the server does to start the AI again. ':' is in no AI's name, so none is this seat.
+inline std::string server_job_owner(std::string_view ai) { return "nexus-server:" + std::string(ai); }
+
 class AsyncJobCoordinator {
 public:
     explicit AsyncJobCoordinator(bool manual_executor = false);

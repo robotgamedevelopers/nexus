@@ -372,6 +372,33 @@ public:
     Status apply_committed_instructions(const std::string& session_id, const CommittedInstructionsResult& res);
 
 
+    // Row 1.16: v1 resolves an AI's definition at every driver start and refuses the start when it cannot. With a
+    // requirement set, start_driver for an AI it names only marks the start as wanting its definition and returns ok
+    // with no driver; prompts wait in the session's queue, as for Codex's boot. The engine takes the wanting sessions
+    // on its next pass (take_wanted_definitions: never inside the start, since a /restart stops the AI's jobs after
+    // its start), reads each definition off the loop, and lands it: the driver then starts on it and the queue goes,
+    // or the start is refused with the reason and the queue stays. One landing is good for one start. A person's stop
+    // ends the wait. The state machine is app/engine/models/StartDefinition.tla.
+    using DefinitionRequired = std::function<bool(const std::string& ai_name)>;
+    void set_definition_required(DefinitionRequired fn) { definition_required_ = std::move(fn); }
+    std::vector<std::string> take_wanted_definitions();
+    Status definition_landed(const std::string& session_id, const Status& read, const CommittedInstructionsResult& result,
+                             std::uint64_t now_ms);
+    enum class DefinitionWait : std::uint8_t { None = 0, Wanted = 1, Loading = 2, Fresh = 3 };
+    DefinitionWait definition_wait(const std::string& session_id) const;
+    // The start's second need, its account's login: asked at each start once its definition is there, and again when
+    // login_answered says that something of the account has changed. Ready launches; Waits keeps the start waiting, the
+    // asked one having to call login_answered(account) when it knows; Refused, with why, ends the start (start_gate.cpp).
+    // It must not block: it says what is known now. Mock has no login. With no gate set, nothing is waited for.
+    enum class StartAnswer : std::uint8_t { Ready, Waits, Refused };
+    using LoginGate = std::function<StartAnswer(const SessionConfig& cfg, std::string& why)>;
+    void set_login_gate(LoginGate fn) { login_gate_ = std::move(fn); }
+    Status login_answered(const std::string& account, std::uint64_t now_ms);
+    // Whether the session's start waits for one of its needs now, with no driver.
+    bool start_waits(const std::string& session_id) const;
+    // Whether a driver started for it now is not ready for a prompt at once: it boots, or its start may have to wait.
+    bool starts_before_prompt(const std::string& session_id) const;
+
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
     // dial_fd: the MCP project bridge's descriptor (v1's --dial-fd); kept across the spawn and the wall.
     Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {},
@@ -546,6 +573,9 @@ private:
         std::string committed_prompt;
         // startup_context without the lines on the AI's own tools: what Antigravity's nexus-worker definition carries.
         std::string standing_text;
+        // Where a start that waits for something stands (start_gate.cpp).
+        DefinitionWait definition = DefinitionWait::None;
+        bool login_wait = false;
         // Initialize, then ReadAccount (v1 backends.py:1736-1745: account/read before the thread; sign_in.cpp), then
         // OpenThread. models/CodexBoot.tla.
         enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread };
@@ -682,6 +712,26 @@ private:
     Status take_driver_wake(Runtime& rt, std::string prompt, std::uint64_t now_ms);
     // A held_wake goes once nothing holds it (v1 Supervisor::tick, supervisor.cpp:1962-1975).
     Status send_held_wake(Runtime& rt, std::uint64_t now_ms);
+    // start_gate.cpp: the ONE place a start waits, and its one way on and one way out.
+    // The start's needs, asked in order: the AI's definition, then its account's login. ready: all are there, launch now.
+    // Ok and not ready: the start waits, with no driver; start_arrived goes on from there. Not ok: refused, with the reason.
+    Status pass_start_gate(Runtime& rt, bool& ready);
+    // What a start waited for is there: the start again, which launches or waits for its next need.
+    Status start_arrived(Runtime& rt, std::uint64_t now_ms);
+    // A start that waited is refused: what waited in the queue stays, and the reason is said once.
+    Status refuse_start(Runtime& rt, std::string reason);
+    // The wait is over, whatever for: launched, refused, or the person's stop. A late answer then starts nothing.
+    static void end_start_wait(Runtime& rt) {
+        rt.definition = DefinitionWait::None;
+        rt.login_wait = false;
+    }
+    static bool waits_to_start(const Runtime& rt) {
+        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading || rt.login_wait;
+    }
+    bool needs_definition(const Runtime& rt) const;
+    // A running driver whose instructions ride its first prompt (Grok, Muse) and are not in this process: it was
+    // handed over between its start and that prompt. Nothing was said to it yet, so it is started again.
+    bool owes_unread_definition(const Runtime& rt) const;
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
     // A driver that ended before it finished a turn (v1 supervisor.cpp:1893-1929; peer_start.h).
@@ -817,6 +867,8 @@ private:
     AdminAuthority admin_authority_;
     StartRefusal start_refusal_;
     bool start_refused(const SessionConfig& cfg) const { return start_refusal_ && !start_refusal_(cfg).empty(); }
+    DefinitionRequired definition_required_;
+    LoginGate login_gate_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     LiveSession live_session_;

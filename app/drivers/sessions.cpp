@@ -580,7 +580,8 @@ struct DriverContinuation {
 
 bool DriverSessionManager::driver_not_ready(const std::string& session_id) const {
     const auto it = sessions_.find(session_id);
-    if (it == sessions_.end() || !it->second.proc) return false;
+    if (it == sessions_.end()) return false;
+    if (!it->second.proc) return waits_to_start(it->second);
     return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.closing_since_ms.has_value();
 }
 
@@ -606,6 +607,8 @@ void DriverSessionManager::shutdown() {
     set_claude_token_source(nullptr);
     set_admin_authority(nullptr);
     set_start_refusal(nullptr);
+    set_definition_required(nullptr);
+    set_login_gate(nullptr);
     set_turn_redactor_factory(nullptr);
     live_session_ = nullptr;
     sessions_.clear();
@@ -1482,8 +1485,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     const auto decision = launch_key(rt.snap.config, admin);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
-        if (decision == rt.started_key && !start_refused(rt.snap.config)) return Status::ok();
-        // Running under a decision that no longer holds (the authority demoted its AI, say): stop it, start again.
+        if (decision == rt.started_key && !start_refused(rt.snap.config) && !owes_unread_definition(rt)) return Status::ok();
+        // Running under a decision that no longer holds (the authority demoted its AI, say), or handed over before its
+        // first prompt with its definition left in the process before this one: stop it, start again.
         stop_for_wall_change(rt);
     }
     if (start_refusal_) {
@@ -1506,6 +1510,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
                                ": no wall is set (the engine is not open, or is closing), and a non-admin driver "
                                "never runs unwalled");
     }
+
+    // What the start needs first, before anything is written or spawned: it may wait for it, or be refused (start_gate.cpp).
+    bool ready = false;
+    if (Status gs = pass_start_gate(rt, ready); !gs.is_ok() || !ready) return gs;
 
     HarnessLaunchOptions lopts;
     lopts.harness = rt.snap.config.harness;
@@ -2097,7 +2105,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
     // One that runs and may not start any more (tab_start.h) gets no other turn: start_driver stops it and says why.
     if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key ||
-        start_refused(rt.snap.config)) {
+        start_refused(rt.snap.config) || owes_unread_definition(rt)) {
         // The harness's own turn is gone with the driver that ran it: there is nothing to adopt in a fresh one.
         if (adopt) return Status::refused("the harness's own turn ended with its driver");
         // After kMaxFailedStarts in a row nothing starts it until a prompt (submit_prompt) tries again.
@@ -2109,7 +2117,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (!ss.is_ok()) return ss;
     }
 
-    if (rt.codex_boot != Runtime::CodexBoot::Ready) {
+    if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
         // A wake goes ahead of what waits, as where nothing boots (v1 Supervisor::putFirst, supervisor.cpp:2760).
@@ -2357,7 +2365,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             end_refused_driver(rt);
             Status ss = start_for_turn(rt);
             if (!ss.is_ok()) return ss;
-            if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
+            if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) return Status::ok();
         }
         // Pop in memory BEFORE open_turn_internal's single persist_session() so open_turn and the
         // popped queue commit atomically (zero duplicate-send crash window); restore on failure.
@@ -2487,7 +2495,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         rt.snap.driver_down = false;
         cleared_down = true;
     }
-    if (!rt.snap.queue.empty() && (!person_first || boots_before_prompt(rt.snap.config.harness))) {
+    if (!rt.snap.queue.empty() && (!person_first || boots_before_prompt(rt.snap.config.harness) || !rt.proc)) {
         // A Codex bootstrap may need to queue this prompt until the thread is ready. Put the
         // person who resumed a stopped session ahead of held work even across that wait.
         std::string scrubbed = scrub_text(prompt);
@@ -2860,6 +2868,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     rt.start_owed = false;
     rt.snap.stopped_by_person = true;
     rt.snap.await_person = false;
+    end_start_wait(rt);  // and one that still waits for what it needs
     // What waits: another AI's prompt is kept (held); the person's queued prompts, wakes and the driver's own wake
     // are dropped (stop_rule.h keptByStop). Steers not yet written into the stopped turn: the person's are dropped,
     // another AI's are kept as its prompts, behind the queue.
@@ -2962,6 +2971,10 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.snap.credits = current.snap.credits;
     // Nothing that waited goes on: no prompt, another AI's included, no steer and no wake (v1 Supervisor::resetContext,
     // supervisor.cpp:597-611). What the bus still holds is the bus's.
+    // A new conversation of the same AI: its committed definition is still what its next start is composed from.
+    fresh.committed_prompt = current.committed_prompt;
+    fresh.snap.instructions_commit_sha = current.snap.instructions_commit_sha;
+    fresh.snap.instructions_sha256 = current.snap.instructions_sha256;
     fresh.adapter = std::make_unique<HarnessAdapter>(fresh.snap.config.harness);
     configure_adapter_context(fresh);
 
@@ -3737,10 +3750,15 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         return Status::ok();
     }
     if (start_after_old_driver(rt, session_id, now_ms)) return Status::ok();
+    if (waits_to_start(rt)) return Status::ok();  // it goes on when what it waits for comes (start_gate.cpp)
     (void)go_on_if_due(rt, now_ms);  // sign_in.cpp: the timed check of the one "go on" a refused login owed
     if (!rt.proc) {
         // The fresh driver of a restart was ended by something else, and none took its place.
         if (rt.restart) fail_pending_restart(rt.snap.config.ai_name, "the fresh driver did not start");
+        // Prompts queued for a start that waited when the server before this one ended.
+        if (!rt.snap.queue.empty() && !rt.snap.driver_down && starts_before_prompt(session_id)) {
+            return drain_queue_internal(rt, now_ms);
+        }
         return Status::ok();
     }
 
