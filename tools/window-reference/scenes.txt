@@ -41,6 +41,7 @@ table-code           | table-code
 person-long          | person-long
 #
 # The header
+strip-as-opened      | talk | as-opened
 many-ais             | many-ais
 two-dashboards       | two-dashboards
 tab-next             | sessions | key:Command+ArrowRight

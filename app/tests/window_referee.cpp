@@ -175,7 +175,7 @@ struct Window {
     float scale = 1.0f;
     int drawn = 0;
 
-    bool open(const std::string& repo, const jl::JsonValue& facts, float at_scale) {
+    bool open(const std::string& repo, const jl::JsonValue& facts, float at_scale, bool as_opened) {
         scale = at_scale;
         g_time = 1000.0;
         if (!store::Store::open(disk, "referee", store::OpenOptions{}, held).is_ok()) return false;
@@ -210,6 +210,9 @@ struct Window {
             (void)engine->shell().select_tab(tab.tab_id, g_time);
             break;
         }
+        // The engine opens a tab of its own, "Dashboard", that v1.0.80 has not: the scene strip-as-opened holds it to that.
+        // Every other scene goes without, or each header and each click in it would be judged by that one difference.
+        if (!as_opened) (void)engine->shell().close_tab(1, g_time);
         return true;
     }
     void draw() {
@@ -329,6 +332,7 @@ struct Window {
             e.y = y;
             e.dy = -dy;   // the window's deltas move the content, v1's the view of it
             engine->route_input(e);
+        } else if (s == "as-opened") {   // done when the window opened
         } else if (s == "hide") {
             return step("key:Command+H");
         } else if (s == "lost") {
@@ -451,7 +455,7 @@ int main(int argc, char** argv) {
             ++drawn;
             const std::string what = parts[0] + "\t" + std::to_string(scale) + "x\t";
             Window w;
-            if (!w.open(repo, facts, static_cast<float>(scale))) {
+            if (!w.open(repo, facts, static_cast<float>(scale), std::count(parts.begin(), parts.end(), "as-opened") != 0)) {
                 std::printf("%sthe window did not open\n", what.c_str());
                 ++failed;
                 continue;

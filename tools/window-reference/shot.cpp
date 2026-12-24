@@ -16,6 +16,7 @@
 //   lock:WHY        the client lock's screen: launch, prompting, idle, sleep, failed or cancelled
 //   attach:NAME,N   a file of N bytes held for the prompt
 //   double:X,Y      a double click
+//   as-opened       nothing: v2's referee leaves its strip as the engine opened it
 //   say:PATH        the state becomes the file's
 #include <cstdio>
 #include <cstdlib>
@@ -166,6 +167,7 @@ struct Window {
             e.scroll.delta = {0, dy};
             e.scroll.unit = PrAppScrollUnit_Pixel;
             send(e);
+        } else if (s == "as-opened") {
         } else if (s == "hide") {
             return step("key:Command+H", why);
         } else if (s == "lost") {
