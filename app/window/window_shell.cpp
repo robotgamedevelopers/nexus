@@ -14,7 +14,7 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
-inline constexpr std::uint16_t kHandoverVersion = 6u;
+inline constexpr std::uint16_t kHandoverVersion = 7u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -81,8 +81,11 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     store::Writer w;
     const bool has_text_quotes = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.quoted_text_blocks.empty(); });
+    const bool has_held = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
+        [](const auto& draft) { return !draft.second.held_text.empty(); });
     w.u32(kHandoverMagic);
-    w.u16(has_text_quotes ? kHandoverVersion : 5u);
+    // The oldest version that holds it all, so that an older window takes it over.
+    w.u16(has_held ? kHandoverVersion : has_text_quotes ? 6u : 5u);
     w.u8(st.lock_enabled ? 1 : 0);
     w.u8(st.locked ? 1 : 0);
     w.u64(st.active_tab_id);
@@ -117,6 +120,7 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     for (const auto& kv : st.session_drafts) {
         w.u64(kv.first);
         w.str(kv.second.text);
+        if (has_held) w.str(kv.second.held_text);
         w.u64(kv.second.caret);
         w.u64(kv.second.selection_anchor);
         w.u32(static_cast<std::uint32_t>(kv.second.quoted_images.size()));
@@ -129,7 +133,7 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
             w.u32(img.header.height_px);
             w.bytes(store::ByteSpan(img.original_bytes));
         }
-        if (has_text_quotes) {
+        if (has_text_quotes || has_held) {
             w.u32(static_cast<std::uint32_t>(kv.second.quoted_text_blocks.size()));
             for (const auto& quote : kv.second.quoted_text_blocks) w.str(quote);
         }
@@ -285,6 +289,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         const std::uint64_t sid = r.u64();
         DraftState d;
         d.text = r.str();
+        if (version >= 7u) d.held_text = r.str();
         d.caret = static_cast<std::size_t>(r.u64());
         d.selection_anchor = static_cast<std::size_t>(r.u64());
         const std::uint32_t qcnt = r.u32();
@@ -703,7 +708,7 @@ UiAction WindowShell::request_session_archive(const TabState& tab, double now_se
     const auto draft = drafts_.find(target->session_id);
     const bool shown_dirty = tab.session_id == target->session_id &&
                              (tab.dirty || !tab.draft_text.empty());
-    if (!target->dirty && !shown_dirty && (draft == drafts_.end() || draft->second.text.empty())) {
+    if (!target->dirty && !shown_dirty && (draft == drafts_.end() || (draft->second.text.empty() && draft->second.held_text.empty()))) {
         return submit_session_archive(tab.tab_id, target->session_id, CueSlot::Close, now_sec);
     }
 

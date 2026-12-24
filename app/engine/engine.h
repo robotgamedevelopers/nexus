@@ -32,6 +32,7 @@
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/vault.h"
 #include "app/wall/wall.h"
+#include "app/window/composer.h"
 #include "app/window/window_shell.h"
 #include "core/held/held.h"
 #include "core/interface/interface.h"
@@ -486,6 +487,9 @@ private:
 class ComposerCheckpoint;
 class RosterSelection;
 
+// v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
+[[nodiscard]] std::string goal_set_text(const std::string& text);
+
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
 public:
@@ -507,11 +511,24 @@ public:
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
     [[nodiscard]] bool active_draft_is_slash_command();
-    void submit_active_draft();
+    // The shown session's prompt (app/engine/prompt_keys.cpp). prompt_key is a press of one of its keys, by the game's
+    // name for it; the rest are the actions the game answers with (app/engine/window_actions.cpp).
+    bool prompt_key(const std::string& key, double now_sec);
+    void nudge_shown();
+    void hold_draft();
+    void submit_active_draft(bool interrupt = false);
+    void send_draft();
+    void take_queue();
+    void clear_prompt();
+    void prompt_notice(const std::string& text);
+    // What this window sent and the state heard does not show yet.
+    const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
+    // The session's sending bubbles, oldest first, the one whose files are still going last.
+    [[nodiscard]] std::vector<std::string> sending_bubbles(std::uint64_t session_id) const;
     void apply_draft_submission_results();
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
-    // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. While
-    // that runs the session's draft stays as it is; a failed upload leaves it so and says why.
+    // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. A message
+    // that cannot go comes back to the prompt, held.
     [[nodiscard]] bool draft_upload_pending(std::uint64_t session_id) const;
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
@@ -557,7 +574,6 @@ private:
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
     // session_actions.cpp
     void apply_session_action_results();
-    bool take_queue_on_empty_enter(bool command_key);
     std::set<std::uint64_t> session_action_commands_;   // sent, their results not read yet
     void sync_roster_tabs();
     bool dispatch_view_capability(
@@ -576,22 +592,27 @@ private:
     sync::CommandCheckpointRange checkpoint_commands_;
     bool checkpoint_blocked_ = false;
     bool awaiting_window_handover_ = false;
-    struct DraftSubmission {
-        std::uint64_t command_seq;
-        std::string text;
-        std::optional<std::size_t> slash_position;
-        // A draft with quotes sends other text than it holds: what it held (its typed text) clears it on accept.
-        std::optional<std::string> took_draft;
-    };
-    std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    window::SentPrompts sent_prompts_;
+    // prompt_keys.cpp
+    std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
+    std::string prompt_key_name(const std::string& chord);
+    bool send_prompt(std::uint64_t session_id, std::string text, std::optional<std::size_t> slash_position);
+    void settle_sent_prompts();
+    void cancel_uploads();                   // the shown session's AI was stopped: what is still going is never sent
+    std::map<std::uint64_t, window::DraftState> kept_drafts() const;
+    std::map<std::string, std::string> prompt_chords_;       // chord to the game's name for it
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> prompt_chords_seen_;   // the scripts and layer they are of
     struct DraftUploadFile {
         std::string marker;
         std::string name;
         std::vector<std::uint8_t> bytes;
     };
     struct DraftUpload {
-        std::string typed;   // the draft's own text, as it was on Enter
+        std::string typed;   // the person's own text, held again if the message cannot go
+        std::vector<window::QuotedImageRef> images;     // and his images
+        std::string shown;   // its bubble
         std::string text;    // the prompt to send, its markers made paths as each upload lands
+        bool take_after = false;     // a full send: the AI is woken to read it once it is sent
         std::vector<DraftUploadFile> files;
         std::size_t next = 0;
         std::uint64_t upload_id = 0;
@@ -599,9 +620,9 @@ private:
     std::map<std::uint64_t, DraftUpload> draft_uploads_;
     std::uint64_t next_attachment_number_ = 0;
     // attachment_send.cpp
-    bool begin_draft_send_with_quotes(std::uint64_t session_id);
+    bool begin_draft_send_with_images(std::uint64_t session_id, bool interrupt);
+    void take_back_upload(std::uint64_t session_id, DraftUpload upload);
     void advance_draft_uploads();
-    void send_composed_draft(std::uint64_t session_id, const std::string& typed, const std::string& text);
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;

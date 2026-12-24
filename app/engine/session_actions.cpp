@@ -2,7 +2,7 @@
 // which carries out each after its commit, in its place among the person's prompts (dispatch_window_prompts). As
 // v1.0.80 src/sync/hub.cpp Hub::apply, takeQueueAction and set. A stop is not here: it is the /stop path itself.
 //
-// What an act does is asked of the game: when an empty Enter takes the queue (scripts/views/session_actions.star), how
+// What an act does is asked of the game: when a key takes the queue (scripts/views/window_prompt.star), how
 // the queued prompts are joined (scripts/policy/take_queue.star), and what a setting may be, with the words of a refusal
 // (scripts/policy/session_settings.star). A script that fails does nothing to the session, and the log says so.
 #include "app/engine/engine.h"
@@ -110,35 +110,6 @@ void UnifiedWindowEngine::apply_session_action_results() {
         }
         it = session_action_commands_.erase(it);
     }
-}
-
-bool UnifiedWindowEngine::take_queue_on_empty_enter(bool command_key) {
-    const auto* tab = shell_.tab_strip().active_tab();
-    if (!shell_.client_lock().draws_content() || !tab || tab->group != window::TabGroup::Ai || tab->session_id == 0 ||
-        !win_sync_) return false;
-    const auto sid = tab->session_id;
-    auto& draft = shell_.draft_for_session(sid);
-    if (draft.text.find_first_not_of(" \t\n\r\f\v") != std::string::npos || !draft.quoted_images.empty() ||
-        !draft.quoted_text_blocks.empty() || draft_upload_pending(sid)) return false;
-
-    std::size_t queued = 0;
-    std::vector<std::string> prompts;
-    if (const auto held = win_sync_->get(sync::kKindSessionPromptQueue, std::to_string(sid));
-        held && sync::decode_session_prompt_queue(held->value, prompts)) queued = prompts.size();
-    // A full send counts a prompt still on the link too (v1 src/view.cpp promptKey).
-    if (command_key && draft_submissions_.count(sid) != 0) ++queued;
-    const bool busy = shell_.cursor_for_session(sid).state().look == sync::CursorLook::Pulse;
-    const auto act = ask_game(starlark_.get(), "scripts/views/session_actions.star", "empty_enter",
-                              std::string("[\"") + (command_key ? "Command+Enter" : "Enter") + "\"," +
-                                  (busy ? "true," : "false,") + std::to_string(queued) + "]");
-    if (!act || !act->as_string() || *act->as_string() != "take_queue") return false;
-    const auto sent = send_session_action(sync::kCmdSessionTakeQueue, sid);
-    if (!sent.is_ok()) {
-        std::fprintf(stderr, "nexus window: could not take the queue: %s\n", sent.message.c_str());
-        return true;
-    }
-    draft = window::DraftState{};
-    return true;
 }
 
 } // namespace nexus::app::engine

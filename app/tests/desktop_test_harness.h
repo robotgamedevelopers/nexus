@@ -2,6 +2,7 @@
 
 #include "app/engine/engine.h"
 #include "app/engine/window_record_kinds.h"
+#include "desktop_send.h"
 #include "desktop_stream_wait.h"
 
 #include <atomic>
@@ -297,10 +298,9 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13;
-        window_.route_input(enter);
-        // The window sends a command only once its composer checkpoint thread has written it: wait for that write
-        // (through the test hook) before each round, rather than on how fast eight rounds run.
-        for (int round = 0; round < 8 && !shell.draft_for_session(t.session_id).text.empty(); ++round) {
+        send_with_enter(window_, enter);
+        // Wait for each write (through the test hook) before each round, rather than on how fast eight rounds run.
+        for (int round = 0; round < 8 && window_.window_sync()->pending_command_count() != 0; ++round) {
             require(window_.flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
             pump(1);
         }

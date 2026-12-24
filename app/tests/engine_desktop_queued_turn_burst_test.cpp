@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "desktop_send.h"
 #include "desktop_stream_wait.h"
 
 #include <cerrno>
@@ -240,7 +241,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
         require(pump_until([&] { return window_.shell().draft_for_session(t.session_id).text.empty(); }),
                 "accepted prompt cleared selected session draft");
     }

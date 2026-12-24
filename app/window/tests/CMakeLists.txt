@@ -91,3 +91,13 @@ endforeach()
 add_executable(app_window_pressed_look_walk pressed_look_walk.cpp)
 target_link_libraries(app_window_pressed_look_walk PRIVATE nexus_app_window)
 target_compile_options(app_window_pressed_look_walk PRIVATE ${app_window_warnings})
+
+# The prompt's texts, held and sent (composer.h), and its walk for models/AppComposerTrace.tla.
+add_executable(app_window_composer_test composer_test.cpp)
+target_link_libraries(app_window_composer_test PRIVATE nexus_app_window)
+target_compile_options(app_window_composer_test PRIVATE ${app_window_warnings})
+add_test(NAME app_window_composer_test COMMAND app_window_composer_test)
+set_tests_properties(app_window_composer_test PROPERTIES LABELS "unit" TIMEOUT 30)
+add_executable(app_window_composer_walk composer_walk.cpp)
+target_link_libraries(app_window_composer_walk PRIVATE nexus_app_window)
+target_compile_options(app_window_composer_walk PRIVATE ${app_window_warnings})

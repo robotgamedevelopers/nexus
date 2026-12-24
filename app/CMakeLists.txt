@@ -217,6 +217,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/session_facts.h
         engine/session_facts.cpp
         engine/session_actions.cpp
+        engine/prompt_keys.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/window_facts.h
@@ -662,7 +663,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
                 crash_loop_recovery fault_isolation error_codes bus_fanout
-                midturn_stop session_actions bus_reply_thread queued_stop_clear session_clear headless_attach
+                midturn_stop session_actions composer bus_reply_thread queued_stop_clear session_clear headless_attach
                 non_admin_peer_bus headless_streaming_attach rapid_tab_cycle empty_reply_turn
                 tool_call_crash two_windows_diff_tabs tool_call_stop multi_ai_config_isolation
                 multi_tool_calls two_windows_failover mid_tool_reconnect tool_call_redaction

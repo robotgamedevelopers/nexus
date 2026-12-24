@@ -52,7 +52,7 @@ void press_enter(Desktop& desktop) {
     ci::Input enter;
     enter.kind = ci::InputKind::key_down;
     enter.key_sym = 13;
-    desktop.window().route_input(enter);
+    nexus::app::test::send_with_enter(desktop.window(), enter);
 }
 
 bool notice_says(Desktop& desktop, std::uint64_t sid, const std::string& words) {
@@ -116,6 +116,8 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::pat
         draft.text = "what is this?";
         press_enter(desktop);
         require(desktop.window().draft_upload_pending(alpha), "the image is uploading");
+        require(desktop.shell().draft_for_session(alpha).text.empty() &&
+                    desktop.window().sending_bubbles(alpha).size() == 1, "the message left the prompt on the press");
         require(!notice_says(desktop, alpha, "plain-text draft"), "the draft is not refused");
         run_placement(desktop, server);
         require(desktop.pump_until([&] { return !desktop.window().draft_upload_pending(alpha); }),
@@ -165,7 +167,9 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::pat
         require(notice_says(desktop, alpha, "Attachment upload failed for shot.png. The file could not be written"),
                 "the window says the upload failed, in the attachments' words");
         const auto& kept = desktop.shell().draft_for_session(alpha);
-        require(kept.text == "and this?" && kept.quoted_images.size() == 1, "the draft is kept as it was");
+        require(kept.text.empty() && kept.held_text == "and this?" && kept.quoted_images.size() == 1,
+                "its words are held again and its image waits");
+        require(desktop.window().sending_bubbles(alpha).empty(), "and it is no longer on its way");
         desktop.pump();
         require(alpha_lines.size() == lines_before, "no prompt went to alpha's driver");
         require(entries(elsewhere) == 0, "nothing was written where the symlink points");

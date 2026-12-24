@@ -411,7 +411,8 @@ void test_window_prompt_turn(bool recover_uncertain) {
     CHECK(window.submit_session_prompt("43", "other tab", &refused).is_ok());
     window.submit_active_draft();
     window.submit_active_draft();
-    CHECK(draft.text == "window question");
+    // Out of the prompt on the press, its bubble shown; the second press had nothing to send.
+    CHECK(draft.text.empty() && window.sending_bubbles(42) == std::vector<std::string>{"window question"});
     CHECK(replica->pending_command_count() == 2);
     // Check every durable version, including transient states between dispatch and
     // projection that a latest-state assertion would miss.
@@ -452,8 +453,7 @@ void test_window_prompt_turn(bool recover_uncertain) {
     replica = candidate.window_sync();
     CHECK(replica->pending_command_count() == 2);
     auto& restored = candidate.shell().draft_for_session(42);
-    CHECK(restored.text == "window question");
-    CHECK(restored.caret == restored.text.size());
+    CHECK(restored.text.empty() && candidate.sending_bubbles(42) == std::vector<std::string>{"window question"});
     auto& restored_quote = candidate.shell().draft_for_session(43);
     CHECK(restored_quote.text == "separate draft");
     CHECK(restored_quote.caret == 3 && restored_quote.selection_anchor == 1);
@@ -471,6 +471,7 @@ void test_window_prompt_turn(bool recover_uncertain) {
     denied_draft.quoted_text_blocks.clear();
     candidate.apply_draft_submission_results();
     CHECK(restored.text.empty() && restored.caret == 0);
+    CHECK(candidate.sent_prompts().unanswered().empty());
     CHECK(denied_draft.text == "denied question");
     const auto results = replica->take_command_results();
     CHECK(results.size() == 1);
@@ -483,7 +484,9 @@ void test_window_prompt_turn(bool recover_uncertain) {
     engine::UnifiedWindowEngine next(cfg);
     CHECK(next.open(&link.window_side(), true).ok());
     CHECK(next.restore_handover(handover).ok());
-    CHECK(next.shell().draft_for_session(43).text == "denied question");
+    // The server refused it: held again, and by the next window too.
+    CHECK(next.shell().draft_for_session(43).text.empty());
+    CHECK(next.shell().draft_for_session(43).held_text == "denied question");
     CHECK(next.window_sync()->pending_command_count() == 0);
     CHECK(replica->pending_command_count() == 0);
     // Only the replacement owns the restored sequence after handover.
@@ -612,7 +615,8 @@ void test_cold_window_prompt_receipt() {
         CHECK(recovered.open(&link.window_side()).ok());
         CHECK(recovered.window_sync()->client_id() == client_id);
         CHECK(recovered.window_sync()->client_epoch() == epoch);
-        CHECK(recovered.shell().draft_for_session(42).text == "send once");
+        CHECK(recovered.shell().draft_for_session(42).text.empty());
+        CHECK(recovered.sending_bubbles(42) == std::vector<std::string>{"send once"});
         CHECK(recovered.tick_window_sync().is_ok());
         CHECK(server.tick().is_ok());
         CHECK(recovered.tick_window_sync().is_ok());

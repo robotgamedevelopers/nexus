@@ -3,14 +3,17 @@
 // as a pasted image is); a quoted text is a Markdown quote ahead of the typed text (v1 quoteForPrompt). Each
 // attachment is named in the prompt by a line of its own, `[<name> (<n> bytes) #<k>]`, ahead of the text; each is
 // uploaded to the server in turn (WindowSync::send_upload, placed by the server in the session's incoming/), and
-// its line becomes the path the server gives. When every one has landed the prompt is sent. While that runs the
-// draft stays as it is; a failed upload leaves it so and says why, and nothing is sent.
+// its line becomes the path the server gives. When every one has landed the prompt is sent. The message leaves the
+// prompt on the press; one that cannot go comes back, its text held and its images waiting, and the window says why.
 //
 // Every word the person reads here is the window's Starlark's (scripts/views/attachments.star).
 #include "app/engine/engine.h"
 #include "app/starlark/json_lite.h"
+#include "app/sync/session_action.h"
 
 #include <cstdio>
+#include <iterator>
+#include <utility>
 
 namespace nexus::app::engine {
 namespace {
@@ -39,28 +42,7 @@ std::string image_file_name(const window::QuotedImageRef& image, const std::vect
     return "image";
 }
 
-// v1 quoteForPrompt (src/chat_selection.cpp): `> ` lines, then a blank line, after a blank line from `before`.
-std::string quote_for_prompt(std::string_view selected, std::string_view before) {
-    while (!selected.empty() && (selected.back() == '\n' || selected.back() == '\r' || selected.back() == ' ' ||
-                                 selected.back() == '\t')) {
-        selected.remove_suffix(1);
-    }
-    while (!selected.empty() && (selected.front() == '\n' || selected.front() == '\r')) selected.remove_prefix(1);
-    if (selected.empty()) return {};
-    const bool ends_blank = before.size() >= 2 && before.substr(before.size() - 2) == "\n\n";
-    std::string out = before.empty() || ends_blank ? "" : before.back() == '\n' ? "\n" : "\n\n";
-    for (;;) {
-        const auto end = selected.find('\n');
-        auto line = selected.substr(0, end);
-        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        out += line.empty() ? ">" : "> ";
-        out += line;
-        out += '\n';
-        if (end == std::string_view::npos) break;
-        selected.remove_prefix(end + 1);
-    }
-    return out + "\n";
-}
+}  // namespace
 
 // v1 View::goalSetText: the goal of a `/goal <text>` line, else empty.
 std::string goal_set_text(const std::string& text) {
@@ -69,8 +51,6 @@ std::string goal_set_text(const std::string& text) {
     const auto start = text.find_first_not_of(" \t", kGoal.size());
     return start == std::string::npos ? std::string() : text.substr(start);
 }
-
-}  // namespace
 
 std::string UnifiedWindowEngine::attachment_words(const char* fn, const std::string& args_json) const {
     const auto said = call_view("scripts/views/attachments.star", fn, args_json);
@@ -87,19 +67,20 @@ bool UnifiedWindowEngine::draft_upload_pending(std::uint64_t session_id) const {
     return draft_uploads_.count(session_id) != 0;
 }
 
-bool UnifiedWindowEngine::begin_draft_send_with_quotes(std::uint64_t sid) {
+// Takes the message out of the prompt and starts its first file. `interrupt`: the AI is woken to read it once it is sent.
+bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool interrupt) {
     if (draft_uploads_.count(sid) != 0) {
         shell_.append_session_command_notice(sid, attachment_words("attachment_uploading_text", "[]"));
         return false;
     }
-    const auto& draft = shell_.draft_for_session(sid);
-    const std::string typed = draft.text;
+    if (!win_sync_) return false;
+    auto& draft = shell_.draft_for_session(sid);
 
-    std::vector<DraftUploadFile> files;
+    DraftUpload upload;
     std::string markers;
     for (const auto& image : draft.quoted_images) {
         std::vector<std::uint8_t> bytes = image.original_bytes;
-        if (bytes.empty() && win_sync_ && !image.blob_id.empty()) {
+        if (bytes.empty() && !image.blob_id.empty()) {
             if (auto held = win_sync_->get_blob(image.blob_id)) bytes.assign(held->begin(), held->end());
         }
         const std::string name = image_file_name(image, bytes);
@@ -114,36 +95,41 @@ bool UnifiedWindowEngine::begin_draft_send_with_quotes(std::uint64_t sid) {
                       std::to_string(++next_attachment_number_) + "]";
         file.bytes = std::move(bytes);
         markers += file.marker + "\n";
-        files.push_back(std::move(file));
+        upload.files.push_back(std::move(file));
     }
 
-    std::string quotes;
-    for (const auto& block : draft.quoted_text_blocks) quotes += quote_for_prompt(block, quotes);
-    const std::string body = quotes + typed;
-    if (files.empty() && body.find_first_not_of(" \t\n\r\f\v") == std::string::npos) return false;
-
-    std::string text = body.empty() && !markers.empty() ? markers.substr(0, markers.size() - 1) : markers + body;
-    const std::string goal = goal_set_text(body);
-    if (!files.empty() && !goal.empty()) text = "/goal " + markers + goal;
-    if (files.empty()) {
-        send_composed_draft(sid, typed, text);
-        return true;
+    // A goal set with files goes alone, as any command; what is held waits.
+    const std::string goal = goal_set_text(draft.text);
+    if (goal.empty()) {
+        upload.typed = window::composer::take(draft);
+    } else {
+        upload.typed = draft.text;
+        window::composer::clear_text(draft);
     }
-    if (!win_sync_) return false;
-
-    DraftUpload upload;
-    upload.typed = typed;
-    upload.text = std::move(text);
-    upload.files = std::move(files);
+    upload.text = upload.typed.empty() ? markers.substr(0, markers.size() - 1) : markers + upload.typed;
+    if (!goal.empty()) upload.text = "/goal " + markers + goal;
+    upload.shown = upload.text;
+    upload.take_after = interrupt;
+    upload.images = std::exchange(draft.quoted_images, {});
     const auto& first = upload.files.front();
     if (!win_sync_->send_upload(std::to_string(sid), first.name, first.bytes, &upload.upload_id).is_ok()) {
+        const std::string name = first.name;
+        take_back_upload(sid, std::move(upload));
         shell_.append_session_command_notice(
             sid, attachment_words("attachment_upload_failed_text",
-                                  "[" + jl::json_escape(first.name) + "," + jl::json_escape("malformed-upload") + "]"));
+                                  "[" + jl::json_escape(name) + "," + jl::json_escape("malformed-upload") + "]"));
         return false;
     }
     draft_uploads_.emplace(sid, std::move(upload));
     return true;
+}
+
+// A message whose files did not all land: the person's again, before what he held or quoted since.
+void UnifiedWindowEngine::take_back_upload(std::uint64_t sid, DraftUpload upload) {
+    auto& draft = shell_.draft_for_session(sid);
+    window::composer::hold_again(draft, std::move(upload.typed));
+    draft.quoted_images.insert(draft.quoted_images.begin(), std::make_move_iterator(upload.images.begin()),
+                               std::make_move_iterator(upload.images.end()));
 }
 
 void UnifiedWindowEngine::advance_draft_uploads() {
@@ -161,6 +147,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
             shell_.append_session_command_notice(
                 sid, attachment_words("attachment_upload_failed_text",
                                       "[" + jl::json_escape(file.name) + "," + jl::json_escape(answer->text) + "]"));
+            take_back_upload(sid, std::move(up));
             it = draft_uploads_.erase(it);
             continue;
         }
@@ -176,34 +163,36 @@ void UnifiedWindowEngine::advance_draft_uploads() {
                     sid, attachment_words("attachment_upload_failed_text",
                                           "[" + jl::json_escape(next.name) + "," +
                                               jl::json_escape("malformed-upload") + "]"));
+                take_back_upload(sid, std::move(up));
                 it = draft_uploads_.erase(it);
                 continue;
             }
             ++it;
             continue;
         }
-        const std::string typed = std::move(up.typed);
-        const std::string text = std::move(up.text);
-        it = draft_uploads_.erase(it);
-        if (text.size() > sync::kMaxPromptBytes) {
+        if (up.text.size() > sync::kMaxPromptBytes) {
             shell_.append_session_command_notice(sid, attachment_words("attachment_paths_too_long_text", "[]"));
+            take_back_upload(sid, std::move(up));
+            it = draft_uploads_.erase(it);
             continue;
         }
-        send_composed_draft(sid, typed, text);
+        const bool take_after = up.take_after;
+        std::uint64_t seq = 0;
+        const auto result = submit_session_prompt(std::to_string(sid), up.text, &seq);
+        if (!result.is_ok()) {
+            shell_.append_session_command_notice(
+                sid, attachment_words("attachment_prompt_failed_text", "[" + jl::json_escape(result.message) + "]"));
+            take_back_upload(sid, std::move(up));
+            it = draft_uploads_.erase(it);
+            continue;
+        }
+        shell_.press_prompt(sid, seq);
+        sent_prompts_.sent({seq, sid, std::move(up.shown), std::nullopt, false});
+        it = draft_uploads_.erase(it);
+        // The session it went to, whichever shows now.
+        if (take_after) (void)send_session_action(sync::kCmdSessionTakeQueue, sid);
+        checkpoint_composers();
     }
-}
-
-void UnifiedWindowEngine::send_composed_draft(std::uint64_t sid, const std::string& typed, const std::string& text) {
-    std::uint64_t seq = 0;
-    const auto result = submit_session_prompt(std::to_string(sid), text, &seq);
-    if (!result.is_ok()) {
-        shell_.append_session_command_notice(
-            sid, attachment_words("attachment_prompt_failed_text", "[" + jl::json_escape(result.message) + "]"));
-        return;
-    }
-    shell_.press_prompt(sid, seq);
-    draft_submissions_.emplace(sid, DraftSubmission{seq, text, std::nullopt, typed});
-    checkpoint_composers();
 }
 
 }  // namespace nexus::app::engine

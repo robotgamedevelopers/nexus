@@ -1,0 +1,296 @@
+// The prompt, from the key to the driver, through the real window and server (rows 4.4 and 4.5, piece W3): the LOCKED
+// table of docs/ui-configuration.md ("In the composer | Press | Result") row by row, with its sound; then what is held
+// and sent across a tab switch, a refusal, a reopened window and a handover; then a rule and a key changed live.
+#include "desktop_test_harness.h"
+#include "app/drivers/json.h"
+#include "app/engine/ui_layer_store.h"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app;
+using namespace nexus::app::test;
+namespace fs = std::filesystem;
+namespace ci = nexus::core::interface;
+using Texts = std::vector<std::string>;
+
+#if defined(__APPLE__)
+constexpr auto kCommand = ci::mod::super;
+#else
+constexpr auto kCommand = ci::mod::alt;     // the key beside the space bar (app/engine/window_keys.h)
+#endif
+constexpr auto kForce = kCommand | ci::mod::shift;
+constexpr std::uint32_t kEnter = 13, kBackspace = 8;
+
+constexpr char kResult[] = R"({"type":"result","subtype":"success","is_error":false,"result":"done"})";
+constexpr char kStart[] =
+    R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m"}}})";
+
+void edit(const fs::path& file, const std::string& from, const std::string& to) {
+    std::ifstream in(file);
+    std::string text{std::istreambuf_iterator<char>(in), {}};
+    in.close();
+    const auto at = text.find(from);
+    require(at != std::string::npos, "the text to edit is in the script");
+    text.replace(at, from.size(), to);
+    const auto before = fs::last_write_time(file);
+    write_fixture(file, text);
+    fs::last_write_time(file, before + std::chrono::seconds(5));
+}
+
+// One window's person: his keys, and what they sounded.
+class Person {
+public:
+    Person(engine::UnifiedServerEngine& server, const engine::EngineConfig& config, const std::vector<std::uint8_t>* handover = nullptr)
+        : desk(server, config, handover) {
+        desk.shell().audio().set_sink([this](window::CueSlot slot, const window::SynthesizedCue&) { cues.push_back(slot); });
+    }
+    void type(const std::string& text) {
+        ci::Input input;
+        input.kind = ci::InputKind::text;
+        input.text = text;
+        desk.window().route_input(input);
+    }
+    // One press, and the sounds it made there and then.
+    std::vector<window::CueSlot> press(std::uint32_t key, std::uint32_t modifiers = 0, bool repeat = false) {
+        cues.clear();
+        ci::Input input;
+        input.kind = ci::InputKind::key_down;
+        input.key_sym = key;
+        input.modifiers = modifiers;
+        input.repeated = repeat;
+        desk.window().route_input(input);
+        const auto heard = cues;
+        require(desk.window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+        return heard;
+    }
+
+    Desktop desk;
+    std::vector<window::CueSlot> cues;
+};
+
+void run(const char* repo_root) {
+    using Cue = window::CueSlot;
+    const std::vector<Cue> silent, send{Cue::Send}, nudge{Cue::Nudge}, discard{Cue::Discard};
+    Scratch state("nexus-composer");
+    write_roster_fixtures(state.path,
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"],"admin":true}]})");
+    const fs::path game = state.path / "game";
+    fs::create_directories(game);
+    fs::copy(fs::path(repo_root) / "scripts", game / "scripts", fs::copy_options::recursive);
+
+    Texts said;     // what the AI was given, in order, its exact words
+    unsigned interrupts = 0;
+    PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        drivers::JsonValue frame;
+        require(drivers::parse_json(line, frame).is_ok(), "the driver wrote a malformed frame");
+        if (frame.get_str("type") == "control_request" && line.find("interrupt") != std::string_view::npos) ++interrupts;
+        if (frame.get_str("type") != "user") return {};
+        const auto* message = frame.get("message");
+        require(message != nullptr && message->get_str("content").has_value(), "a prompt with no words");
+        require(seat == "alpha", "a prompt went to the wrong AI");
+        said.push_back(*message->get_str("content"));
+        if (said.size() > 1 && frame.get_str("uuid"))
+            return {R"({"type":"command_lifecycle","state":"completed","command_uuid":")" + *frame.get_str("uuid") + R"("})",
+                    kStart, make_text_delta("working ")};
+        return {kStart, make_text_delta("working ")};
+    });
+
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.composer_checkpoint_path = (state.path / "composers.bin").string();
+    config.game_dir = game.string();
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8d4";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    engine::UnifiedServerEngine server(config);
+    require(server.open().ok(), "open the server");
+
+    std::vector<std::uint8_t> handover;
+    std::uint64_t sid = 0;
+    const auto snap = [&] { return server.drivers().session(std::to_string(sid)); };
+    {
+        Person p(server, config);
+        auto& desk = p.desk;
+        const auto alpha = desk.tab("alpha");
+        sid = alpha.session_id;
+        desk.select(alpha);
+        const auto draft = [&]() -> const window::DraftState& { return desk.shell().draft_for_session(sid); };
+        const auto bubbles = [&] { return desk.window().sending_bubbles(sid); };
+        const auto settled = [&] { return bubbles().empty() && desk.window_sync()->pending_command_count() == 0; };
+        const auto flash = [&] { return desk.shell().cursor_for_session(sid).state().nudge_flash; };
+        const auto idle = [&] {
+            host.enqueue_stdout("alpha", kResult);
+            require(desk.pump_until([&] { return snap()->open_turn == 0 && settled(); }), "the turn ends");
+        };
+
+        // Empty, nothing waiting, idle: Enter and Command-Enter are the nudge alone.
+        require(p.press(kEnter) == nudge && flash() > 0, "an empty Enter nudges");
+        p.type("  ");
+        require(p.press(kEnter, kCommand) == nudge && draft().text.empty(), "spaces are nothing typed");
+        desk.pump();
+        require(desk.window_sync()->pending_command_count() == 0 && said.empty(), "and a nudge sends nothing");
+
+        // Ordinary text, Enter: held, a paragraph each, exactly as typed. A held key's repeats do nothing.
+        p.type("one");
+        p.press(kEnter, ci::mod::shift);
+        p.type("two");
+        require(p.press(kEnter) == silent && draft().held_text == "one\ntwo" && draft().text.empty(), "Enter holds");
+        require(p.press(kEnter, 0, true) == silent && draft().held_text == "one\ntwo", "a repeat is no press");
+        p.type("/usr/three");
+        p.press(kEnter);
+        require(draft().held_text == "one\ntwo\n\n/usr/three" && desk.window_sync()->pending_command_count() == 0,
+                "a second message is its own paragraph, and nothing was sent");
+
+        // Another tab's prompt is its own; this one's is there on coming back.
+        const auto beta = desk.tab("beta");
+        desk.select(beta);
+        require(desk.shell().draft_for_session(beta.session_id).held_text.empty(), "beta holds nothing");
+        desk.select(alpha);
+
+        // Empty, text held, Enter: released. Its bubble stands from the press until the transcript has it.
+        require(p.press(kEnter) == send && draft().held_text.empty() && bubbles() == Texts{"one\ntwo\n\n/usr/three"},
+                "an empty Enter sends what is held, on the press");
+        for (unsigned round = 0; round < 48 && !settled(); ++round) {
+            const auto* seen = desk.transcript(sid);
+            const bool in_transcript = seen != nullptr && !seen->committed_entries().empty();
+            require(in_transcript || !bubbles().empty(), "the message never leaves the screen");
+            desk.pump(1);
+        }
+        require(settled() && said == Texts{"one\ntwo\n\n/usr/three"} && snap()->open_turn != 0, "sent once, word for word");
+        require(desk.transcript(sid)->committed_entries().front().text == said.front(), "and in the transcript");
+
+        // Empty, the AI works, nothing unread: the nudge alone.
+        require(p.press(kEnter) == nudge, "a cosmetic nudge");
+        desk.pump();
+        require(said.size() == 1 && interrupts == 0, "it sends and stops nothing");
+
+        // A draft, nothing waiting, Command-Enter: sent normally, no interrupt; the AI reads it in its own time.
+        p.type("second");
+        require(p.press(kEnter, kCommand) == send && desk.pump_until(settled), "Command-Enter sends the draft");
+        require(snap()->queue.size() == 1 && said.size() == 1, "and it waits for the AI");
+
+        // Empty, the AI works with something unread, Enter: taken.
+        require(p.press(kEnter) == nudge && desk.pump_until([&] { return said.size() == 2; }), "the nudge takes the queue");
+        require(said.back() == "second" && snap()->queue.empty(), "the AI is given it");
+
+        // Something unread, a draft, Command-Enter: the draft goes last and the AI is woken to read both.
+        p.type("third");
+        p.press(kEnter);
+        p.press(kEnter);
+        require(desk.pump_until(settled) && snap()->queue.size() == 1, "one waits");
+        p.type("fourth");
+        require(p.press(kEnter, kCommand) == nudge && desk.pump_until([&] { return said.size() == 3; }), "the full send");
+        require(said.back() == "third\n\nfourth", "both, the draft last");
+
+        // The same with the first still on its way: the take goes after it.
+        p.type("fifth");
+        p.press(kEnter);
+        p.press(kEnter);
+        require(p.press(kEnter, kCommand) == nudge && desk.pump_until([&] { return said.size() == 4; }), "before its echo");
+        require(said.back() == "fifth", "the AI is given it");
+
+        // Text held, with a new draft, Command-Enter: the full send.
+        p.type("sixth");
+        p.press(kEnter);
+        p.type("seventh");
+        require(p.press(kEnter, kCommand) == nudge && desk.pump_until([&] { return said.size() == 5; }), "held and drafted");
+        require(said.back() == "sixth\n\nseventh", "as one message");
+
+        // A draft for immediate attention, Command-Shift-Enter; then with nothing to send, the nudge alone.
+        p.type("eighth");
+        require(p.press(kEnter, kForce) == nudge && desk.pump_until([&] { return said.size() == 6; }), "the force full send");
+        require(p.press(kEnter, kForce) == nudge, "and with nothing to send, the nudge");
+        desk.pump();
+        require(said.size() == 6 && said.back() == "eighth" && interrupts == 0, "nothing more was sent, or stopped");
+
+        // Idle: a full send is sent, with nothing to interrupt.
+        idle();
+        p.type("ninth");
+        require(p.press(kEnter, kForce) == nudge && desk.pump_until([&] { return said.size() == 7; }), "idle, forced");
+        idle();
+        p.type("tenth");
+        p.press(kEnter);
+        require(p.press(kEnter, kCommand) == nudge && desk.pump_until([&] { return said.size() == 8; }), "idle, held");
+        idle();
+        require(said.back() == "tenth" && interrupts == 0, "sent");
+
+        // A command runs on every send key, with no sound, and leaves what is held.
+        p.type("kept");
+        p.press(kEnter);
+        p.type("/model opus");
+        require(p.press(kEnter, kForce) == silent && draft().text.empty() && draft().held_text == "kept" && bubbles().empty(),
+                "a command is no message");
+        require(desk.pump_until([&] { return snap()->config.model == "opus"; }) && said.size() == 8, "it was done");
+
+        // Too long together: refused with a line, and both stay.
+        p.type(std::string(window::kPromptBytes, 'x'));
+        require(p.press(kEnter) == silent && draft().held_text == "kept" && draft().text.size() == window::kPromptBytes,
+                "the draft and the held text stay");
+        const auto& entries = desk.transcript(sid)->committed_entries();
+        require(!entries.empty() && entries.back().text.find("The combined message exceeds 32 KB.") == 0, "and why is said");
+
+        // Command-Delete clears it all, once; then there is nothing to clear.
+        require(p.press(kBackspace, kCommand) == discard && draft().held_text.empty() && draft().text.empty(), "cleared");
+        require(p.press(kBackspace, kCommand) == silent, "silent with nothing to clear");
+
+        // A window closed with text held and a draft typed.
+        p.type("held over");
+        p.press(kEnter);
+        p.type("half typed");
+        desk.pump();
+        require(desk.window().flush_composer_checkpoint_for_test().ok(), "written");
+    }
+    {
+        // A cold window has both. It sends the held text and is replaced before the server answers.
+        Person p(server, config);
+        p.desk.select(p.desk.tab("alpha"));
+        const auto& draft = p.desk.shell().draft_for_session(sid);
+        require(draft.held_text == "held over" && draft.text == "half typed", "a reopened window has the prompt as it was");
+        require(p.press(kEnter, kForce) == nudge, "sent with the draft");
+        p.type("typed since");
+        p.press(kEnter);
+        require(p.desk.window().save_handover(handover).ok(), "hand the window over");
+    }
+    {
+        Person p(server, config, &handover);
+        auto& desk = p.desk;
+        require(desk.pump_until([&] { return said.size() == 9 && desk.window().sending_bubbles(sid).empty(); }),
+                "the next window sees it through");
+        require(said.back() == "held over\n\nhalf typed" && desk.shell().draft_for_session(sid).held_text == "typed since",
+                "once, and what was held since is still held");
+
+        // A rule changed in its script while nexus runs: Enter holds with another sound, and Command-J is Enter.
+        edit(game / "scripts/views/window_prompt.star", R"(HOLD_CUE = "hold")", R"(HOLD_CUE = "nudge")");
+        edit(game / "scripts/views/window_config.star", R"("submit": "Enter")", R"("submit": "Command+J")");
+        bool changed = false;
+        require(desk.window().reload_starlark_if_changed(&changed).ok && changed, "the edited scripts are taken");
+        p.type("live");
+        require(p.press('j', kCommand) == nudge, "the edited key and sound, on the next press");
+        require(desk.shell().draft_for_session(sid).held_text == "typed since\n\nlive", "held");
+    }
+    require(interrupts == 0 && host.spawned_specs().size() == 1, "no driver was stopped or started again");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 2, "expected the Nexus source root");
+        run(argv[1]);
+        std::cout << "desktop composer: the locked table, reopen, handover and live edits passed\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

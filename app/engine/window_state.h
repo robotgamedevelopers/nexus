@@ -30,7 +30,7 @@ std::string lock(const WindowStateInput& in);       // {"locked"}
 std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai"}, {} for none
-std::string prompt(const WindowStateInput& in);     // {"empty", "focused"}
+std::string prompt(const WindowStateInput& in);     // {"empty", "held", "focused"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}
 std::string modal(const WindowStateInput& in);      // {"open": "" | "secret" | "archive", "covers": it is hand-drawn and covers all}
 std::string find(const WindowStateInput& in);       // {"open"}

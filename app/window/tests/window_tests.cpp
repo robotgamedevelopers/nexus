@@ -2725,6 +2725,15 @@ void test_handover_preserves_terminal_bytes_and_session_transcript() {
     CHECK(v5.draft_for_session(101).quoted_text_blocks.empty());
     CHECK(std::abs(v5.transcript_for_session(101).scroll_y() - 245.5f) < 0.01f);
 
+    // Text held above the prompt goes over with it, and only then does the blob need v7.
+    draft.held_text = "one\n\ntwo";
+    const auto held_blob = a.save_handover();
+    CHECK(held_blob[4] == 7);
+    WindowShell v7(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(v7.restore_handover(held_blob).is_ok());
+    CHECK(v7.draft_for_session(101).held_text == "one\n\ntwo" && v7.draft_for_session(101).text == draft.text);
+    draft.held_text.clear();
+
     draft.quoted_text_blocks = {"quoted context"};
     const auto blob = a.save_handover();
     CHECK(blob[4] == 6);

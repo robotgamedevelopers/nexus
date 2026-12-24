@@ -3,6 +3,7 @@
 
 #include "chrome.h"
 #include "client_lock.h"
+#include "composer.h"
 #include "secret_dialog.h"
 #include "terminal_audio.h"
 #include "transcript.h"

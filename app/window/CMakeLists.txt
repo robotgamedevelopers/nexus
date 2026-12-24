@@ -37,6 +37,7 @@ add_library(nexus_app_window STATIC
     chrome.cpp
     client_lock.h
     client_lock.cpp
+    composer.h
     transcript.h
     transcript.cpp
     secret_dialog.h
