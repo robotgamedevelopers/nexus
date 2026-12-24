@@ -13,7 +13,15 @@ std::vector<std::unique_ptr<ImportKind>> default_import_kinds() {
     kinds.push_back(make_board_kind());
     kinds.push_back(make_timers_kind());
     kinds.push_back(make_dashboards_kind());
+    kinds.push_back(make_duty_kind());
+    kinds.push_back(make_ended_work_kind());
+    kinds.push_back(make_own_work_kind());
+    kinds.push_back(make_credits_kind());
+    kinds.push_back(make_session_facts_kind());
+    kinds.push_back(make_ui_layer_kind());
+    kinds.push_back(make_window_kind());
     kinds.push_back(make_registry_kind());
+    kinds.push_back(make_secrets_kind());
     return kinds;
 }
 

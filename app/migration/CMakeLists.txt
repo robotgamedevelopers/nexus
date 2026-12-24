@@ -69,6 +69,19 @@ if(NOT TARGET nexus_app_bus)
     add_subdirectory(../bus bus_build EXCLUDE_FROM_ALL)
 endif()
 
+if(NOT TARGET nexus_app_jobs)
+    set(NEXUS_APP_JOBS_TESTS OFF CACHE BOOL "" FORCE)
+    set(NEXUS_APP_JOBS_MODELS OFF CACHE BOOL "" FORCE)
+    set(NEXUS_APP_JOBS_FUZZ OFF CACHE BOOL "" FORCE)
+    add_subdirectory(../jobs jobs_build EXCLUDE_FROM_ALL)
+endif()
+
+# The jobs layer's records in the v2 store (app/engine/jobs_store.h), as the engine and the importer both write them.
+add_library(nexus_app_jobs_store STATIC ../engine/jobs_store.h ../engine/jobs_store.cpp)
+target_include_directories(nexus_app_jobs_store PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+target_link_libraries(nexus_app_jobs_store PUBLIC nexus_app_jobs nexus_app_store)
+target_compile_options(nexus_app_jobs_store PRIVATE ${app_migration_warnings})
+
 # v1's formats, read only: the JSON and the v1 file readers. The importer and the retired cutover both build on it.
 add_library(nexus_app_migration_v1 STATIC
     v1_types.h
@@ -160,7 +173,15 @@ add_library(nexus_app_importer STATIC
     importer_board.cpp
     importer_timers.cpp
     importer_dashboards.cpp
+    importer_duty.cpp
+    importer_ended_work.cpp
+    importer_own_work.cpp
+    importer_credits.cpp
+    importer_session_facts.cpp
+    importer_ui_layer.cpp
+    importer_window.cpp
     importer_registry.cpp
+    importer_secrets.cpp
     importer_gate.h
     importer_gate.cpp
 )
@@ -171,6 +192,7 @@ target_link_libraries(nexus_app_importer PUBLIC
     nexus_app_migration_v1
     nexus_app_drivers
     nexus_app_bus
+    nexus_app_jobs_store
     nexus_app_store
     nexus_core_crypto
     nexus_core_platform

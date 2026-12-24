@@ -23,6 +23,8 @@
 //                        back by one: v1 Hub::readHeld) is not in the bus at all while v1, running beside v2, may give it
 //                        itself: its record waits under importer.h kV1GatedMailKind, Queued, and the gate puts it in the
 //                        bus once v1 is stopped, which then gives it as any other mail.
+//   off duty             a message that waited in the driver of an AI that then went off duty, or was in the turn v1 cut, waits
+//                        the same way, given (with v1's words for one given again) once the AI is back.
 //   several copies       a message to several of an AI's tabs (nexus-<ai>-*), or one a merge moved, has one id and an
 //                        entry in each session. The bus's record is the copy a session was given (the lowest-numbered),
 //                        else the one still held. Each other copy v1 still holds is a message of its own with a bus
@@ -31,6 +33,7 @@
 //   not carried          a bus entry with no prompt (written before v1 kept one) has no id: it stays in its
 //                        transcript only.
 #include "importer.h"
+#include "importer_gate.h"
 #include "importer_v1_state.h"
 #include "importer_v2_bus.h"
 
@@ -144,7 +147,23 @@ struct Found {
     Header header;
     const V1Entry* entry = nullptr;
     std::string ai;
+    std::string prompt;  // what it is given by
 };
+
+// v1.0.80 src/sync/hub.cpp Hub::deliverBus and deliverHeld (nexus:held with the entry, nexus:mail once given),
+// Hub::readHeld and src/sync/merge.h movedKey, mailBackKey (a held copy that is another session's now).
+Copy copy_of(const V1StoreState& store, const Header& h, std::uint64_t session) {
+    const std::string s = std::to_string(session) + ":" + h.id;
+    const std::string head = "nexus:mail-returned:" + h.id + ":" + std::to_string(session) + ":";
+    const auto it = store.raw_applied.lower_bound(head);
+    if (it != store.raw_applied.end() && starts_with(it->first, head)) return Copy::Returned;
+    if (!h.native || v1_applied(store, "nexus:held:" + s) == 0 || v1_applied(store, "nexus:mail:" + s) != 0) {
+        return Copy::Given;
+    }
+    const bool gone = v1_applied(store, "nexus:merge-moved:" + s) % 2 == 1 ||
+                      v1_applied(store, "nexus:merge-mail-back:" + s) != 0;
+    return gone ? Copy::Gone : Copy::Held;
+}
 
 class BusMessagesKind final : public ImportKind {
 public:
@@ -159,8 +178,19 @@ public:
         V1NotesState notes;
         if (const Status st = read_v1_notes(v1, kKind, notes); !st.ok()) return st;
         epoch_ = notes.epoch;
+        V1Registry roster;
+        bool has_roster = false;
+        if (const Status st = read_v1_roster(v1, kKind, roster, has_roster); !st.ok()) return st;
+        returned_.clear();
         std::map<std::string, std::vector<Found>> natives;
         for (const auto& [sid, s] : store_.sessions) {
+            const bool gone = v1_ai_gone(roster, has_roster, s.info.ai_name);
+            const std::map<std::size_t, std::string> off_duty = v1_mail_off_duty(store_, sid, s, gone);
+            std::set<std::string> back;  // written into a turn of an AI that is gone: its sender's again
+            if (gone && !s.info.closed && !s.info.archived) {  // v1's next start looks at the open ones
+                for (const auto& [mail, prompt] : v1_cut_mail(store_, sid, s)) back.insert(mail);
+            }
+            if (!back.empty()) returned_[s.info.ai_name] += back.size();
             for (std::size_t i = 0; i < s.transcript.size(); ++i) {
                 const V1Entry& e = s.transcript[i];
                 if (e.kind != 5u || e.bus_prompt.empty()) continue;
@@ -171,7 +201,13 @@ public:
                 f.index = i;
                 f.entry = &e;
                 f.ai = s.info.ai_name;
-                f.copy = copy_of(f.header, sid);
+                f.prompt = e.bus_prompt;
+                f.copy = copy_of(store_, f.header, sid);
+                if (f.header.native && back.count(f.header.id) != 0) f.copy = Copy::Returned;
+                if (const auto waits = off_duty.find(i); waits != off_duty.end()) {
+                    f.copy = Copy::Held;
+                    f.prompt = waits->second;
+                }
                 if (f.header.native) natives[f.header.id].push_back(std::move(f));
                 else found_.push_back(std::move(f));
             }
@@ -199,6 +235,12 @@ public:
 
     Status write(V1Source&, ImportSink& v2) override {
         notices_.clear();
+        for (const auto& [ai, n] : returned_) {
+            notices_.push_back(std::to_string(n) + (n == 1 ? " message" : " messages") + " in a turn of " + ai + ", an AI no "
+                               "longer on v1's roster, " + (n == 1 ? "is" : "are") + " returned, as v1's next start would have it: "
+                               "nobody tells the sender, who finds it where the message is asked after (nexus_bus_status "
+                               "delivery)");
+        }
         // Checksum: SHA-256 over "<kind>\n<id>\n<length>\n<bytes>" for each message written, in seq order, then the
         // registry rewritten with the next seq (commit_v2_bus). Count: the messages.
         std::string summed;
@@ -234,7 +276,7 @@ public:
             m.origin_session = f.session;
             m.reply_to = f.header.reply_to;
             split_display(f.entry->text, m.subject, m.body);
-            m.prompt = f.entry->bus_prompt;
+            m.prompt = f.prompt;
             const bool held = f.copy == Copy::Held;
             m.stage = held ? bus::MessageStage::Queued
                            : f.copy == Copy::Returned ? bus::MessageStage::Returned : bus::MessageStage::Delivered;
@@ -259,34 +301,37 @@ public:
     std::vector<std::string> notices() const override { return notices_; }
 
 private:
-    // v1.0.80 src/sync/hub.cpp Hub::deliverBus and deliverHeld (nexus:held with the entry, nexus:mail once given),
-    // Hub::readHeld and src/sync/merge.h movedKey, mailBackKey (a held copy that is another session's now).
-    Copy copy_of(const Header& h, std::uint64_t session) const {
-        const std::string s = std::to_string(session) + ":" + h.id;
-        if (returned(h.id, session)) return Copy::Returned;
-        if (!h.native || v1_applied(store_, "nexus:held:" + s) == 0 || v1_applied(store_, "nexus:mail:" + s) != 0) {
-            return Copy::Given;
-        }
-        const bool gone = v1_applied(store_, "nexus:merge-moved:" + s) % 2 == 1 ||
-                          v1_applied(store_, "nexus:merge-mail-back:" + s) != 0;
-        return gone ? Copy::Gone : Copy::Held;
-    }
-
-    bool returned(const std::string& id, std::uint64_t session) const {
-        const std::string head = "nexus:mail-returned:" + id + ":" + std::to_string(session) + ":";
-        const auto it = store_.raw_applied.lower_bound(head);
-        return it != store_.raw_applied.end() && starts_with(it->first, head);
-    }
-
     V1StoreState store_;
     std::string epoch_;
     std::vector<Found> found_;
+    std::map<std::string, std::size_t> returned_;  // by the AI that is gone: the messages its cut turn gives back
     std::size_t other_tabs_ = 0;  // sessions that have a message whose record is another session's
     std::vector<std::string> notices_;
     KindTally tally_;
 };
 
 }  // namespace
+
+std::map<std::size_t, std::string> v1_mail_off_duty(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone) {
+    std::map<std::size_t, std::string> out;
+    if (s.info.closed || s.info.archived || !v1_off_duty(store, s.info.ai_name)) return out;
+    const std::vector<std::string> waiting = v1_waiting_prompts(store, id, s, gone);
+    std::set<std::string> taken;  // an outside message is given once, though two entries show it
+    for (std::size_t i = 0; i < s.transcript.size(); ++i) {
+        const V1Entry& e = s.transcript[i];
+        Header h;
+        if (e.kind != 5u || e.bus_prompt.empty() || !parse_header(e.bus_prompt, h) ||
+            copy_of(store, h, id) != Copy::Given) {
+            continue;
+        }
+        for (const std::string& p : {e.bus_prompt, e.bus_prompt + std::string(kV1ReplayNote)}) {
+            if (std::find(waiting.begin(), waiting.end(), p) == waiting.end()) continue;
+            if (taken.insert(h.id).second || h.native) out.emplace(i, p);
+            break;
+        }
+    }
+    return out;
+}
 
 std::unique_ptr<ImportKind> make_bus_messages_kind() { return std::make_unique<BusMessagesKind>(); }
 
