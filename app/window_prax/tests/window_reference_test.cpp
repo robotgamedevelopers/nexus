@@ -47,8 +47,7 @@ struct Except {
     const char* why;
 };
 constexpr Except kExcept[] = {
-    // Under every AI's conversation.
-    {"", 0, 643, kWidth, kHeight, "the prompt is drawn by hand still (piece W3)"},
+    // Under every AI's last message.
     {"", 25, 580, 60, 630, "the state's lights are piece W4's; their room is kept (kLights)"},
     // Pages that are not a conversation at rest.
     {"empty", 0, 0, kWidth, kHeight, "a window with no tab has no header, and its page is drawn by hand still"},
