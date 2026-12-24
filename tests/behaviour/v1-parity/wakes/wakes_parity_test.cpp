@@ -167,7 +167,7 @@ struct Rig {
     // An AI with one session tab, its driver started (or not: a driver that is not running, as after a server start).
     void add(const std::string& ai, bool start = true) {
         vault::PqIdentity id;
-        (void)eng->vault().create_seat_identity(ai, ai, vault::Owner::glenn, id, /*is_admin=*/true, /*is_server=*/false);
+        (void)eng->vault().create_seat_identity(ai, ai, vault::Owner{"made-up-owner"}, id, /*is_admin=*/true, /*is_server=*/false);
         SETUP(eng->bus().add_ai(ai).ok, "add_ai " + ai);
         std::uint64_t s = 0;
         SETUP(eng->bus().open_session(ai, s, "main", "local", true).ok, "open_session " + ai);
