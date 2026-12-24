@@ -249,6 +249,22 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), window);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
     std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view);
+    // A whole value across that point (its end may be the start of another, or of itself: "7Q7") is not cut: the point goes
+    // back to its start, and again if that is inside one more.
+    for (bool moved = true; moved && emit_len > 0;) {
+        moved = false;
+        for (const auto& rule : tbl->rules) {
+            const std::size_t n = rule.needle.size();
+            if (n < 2) continue;
+            const std::size_t from = emit_len >= n ? emit_len - n + 1 : 0;
+            const std::size_t to = std::min(buffer_.size(), emit_len + n - 1);
+            const std::size_t at = std::string_view(buffer_).substr(from, to - from).find(rule.needle);
+            if (at == std::string_view::npos) continue;
+            emit_len = from + at;
+            moved = true;
+            break;
+        }
+    }
     bool forced = false;
     if (emit_len == 0) {
         if (buffer_.size() < window) return {};

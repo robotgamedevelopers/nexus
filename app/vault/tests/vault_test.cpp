@@ -665,6 +665,22 @@ void test_compat_import_and_redactor() {
         got += by_chunk.feed("Qghi");
         got += by_chunk.finish();
         CHECK(got == "x <SHORT_PIN> abcdef <SHORT_PIN>ghi");
+
+        // A value whose end is its own start, or another's, at the end of a read.
+        Redactor again(exact_only);
+        again.add_exact("PIN", SecretBytes(std::string_view("7Q7")));
+        again.add_exact("CODE", SecretBytes(std::string_view("12345")));
+        again.add_exact("ZIP", SecretBytes(std::string_view("4590")));
+        const auto fed = [&](std::initializer_list<std::string_view> chunks) {
+            StreamRedactor by(again);
+            std::string all;
+            for (const std::string_view c : chunks) all += by.feed(c);
+            return all + by.finish();
+        };
+        CHECK(fed({"pin 7Q7"}) == "pin <PIN>");
+        CHECK(fed({"pin 7Q7", " and on"}) == "pin <PIN> and on");
+        CHECK(fed({"7Q", "7Q7"}) == "<PIN>Q7");
+        CHECK(fed({"code 12345", "."}) == "code <CODE>.");
     }
 
     // StreamRedactor fed in tiny 5-byte chunks must leak zero fragments across chunk splits

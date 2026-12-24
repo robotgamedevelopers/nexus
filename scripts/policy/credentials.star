@@ -78,8 +78,9 @@ def resolve_credentials(ask, config = {}):
     ai_tag = _upper_ai(ai)
 
     if op == "secrets.exec":
-        if not is_admin or is_child:
-            return _fail_msg("v2-secrets-exec-scope: nexus_secrets exec requires non-child admin seat; use brokered tools")
+        # The seat's admin mark decides, for its children too, as in v1.
+        if not is_admin:
+            return _fail_msg("v2-secrets-exec-scope: nexus_secrets exec requires the admin seat; use brokered tools")
         return _ok_msg([], domain, secret = "*", service = "secrets.exec")
 
     if op == "secrets.set":
@@ -152,12 +153,14 @@ def test_credentials_policy():
     if r5["keys"] != ["ID_MUSE"]:
         fail("patrick SSH must load ID_MUSE only")
 
-    # secrets.exec admin-only non-child enforcement
+    # secrets.exec: the admin seat only, its children included; a child of another AI is refused like its parent
     e1 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": False, "is_child": False, "op": "secrets.exec"})
     e2 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": True, "is_child": True, "op": "secrets.exec"})
     e3 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": True, "is_child": False, "op": "secrets.exec"})
-    if e1["outcome"] != "refused" or e2["outcome"] != "refused" or e3["outcome"] != "allowed":
-        fail("secrets.exec must allow non-child admin only")
+    e4 = resolve_credentials({"ai": "emma", "owner": "glenn", "is_admin": False, "is_child": True, "op": "secrets.exec"})
+    if (e1["outcome"] != "refused" or e2["outcome"] != "allowed" or e3["outcome"] != "allowed" or
+        e4["outcome"] != "refused"):
+        fail("secrets.exec must allow the admin seat and its children only")
 
     # Service keys + cross-AI refusal
     s1 = resolve_credentials({"ai": "emma", "owner": "glenn", "op": "bsky"})
