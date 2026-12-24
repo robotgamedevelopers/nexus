@@ -2108,29 +2108,18 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
-    // The goal their stop ended is cleared in the harness first, as its own command.
-    if (!is_peer && rt.snap.goal_clear_owed && !rt.snap.driver_down && !rt.snap.sign_in_held) {
-        if (rt.sending.command) {
-            rt.snap.goal_clear_owed = false;    // the goal they set now takes its place
-        } else {
-            std::string scrubbed = scrub_text(prompt);
-            if (!queued_prompt_fits(rt, scrubbed, false)) return Status::refused(std::string(kPromptLineTooLarge));
-            const bool stopped = std::exchange(rt.snap.stopped_by_person, false);
-            rt.snap.goal_clear_owed = false;
-            rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), false, false});
-            rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{"/goal clear", false, false, true, true});
-            if (turn_out) *turn_out = 0;
-            if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
-                rt.snap.queue.pop_front();
-                rt.snap.queue.pop_front();
-                rt.snap.stopped_by_person = stopped;
-                rt.snap.goal_clear_owed = true;
-                return ps;
-            }
-            const Status opened = drain_queue_internal(rt, effective_now);      // queued, so accepted
-            return store_.failed() ? opened : Status::ok();
-        }
-    }
+    // The goal their stop ended is cleared in the harness right before this prompt, as its own command; a goal they set now
+    // takes its place.
+    const bool clear_first = !is_peer && rt.snap.goal_clear_owed && !rt.sending.command;
+    const auto clear_goal_first = [&] {
+        if (clear_first) rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{"/goal clear", false, false, true, true});
+        if (!is_peer) rt.snap.goal_clear_owed = false;
+    };
+    const auto undo_clear = [&] {
+        if (!clear_first) return;
+        rt.snap.queue.pop_front();
+        rt.snap.goal_clear_owed = true;
+    };
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
@@ -2156,9 +2145,11 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
             rt.snap.stopped_by_person = false;
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), false, false, rt.sending.shown,
                                                                    rt.sending.command});
+            clear_goal_first();
             if (turn_out) *turn_out = 0;
             Status ps = persist_session(rt.snap);
             if (!ps.is_ok()) {
+                undo_clear();
                 rt.snap.queue.pop_front();
                 rt.snap.stopped_by_person = true;
             }
@@ -2202,7 +2193,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         rt.snap.driver_down = false;
         cleared_down = true;
     }
-    if (!rt.snap.queue.empty() && (!person_first || rt.snap.config.harness == Harness::Codex)) {
+    if (clear_first || (!rt.snap.queue.empty() && (!person_first || rt.snap.config.harness == Harness::Codex))) {
         // A Codex bootstrap may need to queue this prompt until the thread is ready. Put the
         // person who resumed a stopped session ahead of held work even across that wait.
         std::string scrubbed = scrub_text(prompt);
@@ -2217,9 +2208,11 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         } else {
             rt.snap.queue.push_back(std::move(queued));
         }
+        clear_goal_first();
         if (turn_out) *turn_out = 0;
         Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
         if (!ps.is_ok()) {
+            undo_clear();
             if (person_first) {
                 rt.snap.queue.pop_front();
                 rt.snap.stopped_by_person = true;
@@ -2239,6 +2232,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     }
     const auto previous_turn = rt.snap.next_turn;
     if (person_first) rt.snap.stopped_by_person = false;
+    if (!is_peer) rt.snap.goal_clear_owed = false;
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer, rt.sending.shown,
                                    rt.sending.command);
     if (person_first && !os.is_ok() && rt.snap.next_turn == previous_turn) {
