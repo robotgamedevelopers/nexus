@@ -575,8 +575,8 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
-<<<<<<< HEAD
-        set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "unit;functional" TIMEOUT 30)
+        # Functional: it forks real tools and drivers and reads the real clock.
+        set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "functional" TIMEOUT 30)
         if(NOT WIN32)
             # Functional: the server child's loop pushes a driver's words with no message from its parent (piece D1).
             add_executable(app_engine_server_pace_test tests/engine_server_pace_test.cpp)
@@ -585,10 +585,6 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_server_pace_test COMMAND app_engine_server_pace_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_server_pace_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
-=======
-        # Functional: it forks real tools and drivers and reads the real clock.
-        set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "functional" TIMEOUT 30)
->>>>>>> gh/v2
         add_executable(app_engine_starlark_reload_test engine/engine_starlark_reload_test.cpp)
         target_link_libraries(app_engine_starlark_reload_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
