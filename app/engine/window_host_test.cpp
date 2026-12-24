@@ -698,7 +698,9 @@ void clock_and_notch() {
               has(state, R"("notch":{"left":400.000,"top":0.000,"right":600.000,"bottom":32.500})"),
           "the date and the housing: " + state);
     rig.shell.client_lock() = window::ClientLock(60.0, true);
+    rig.shell.text_steps() = 3;
     check(!has(engine::window_state_json(in), "clock"), "a locked window has no header, and no clock to draw");
+    check(has(engine::window_state_json(in), R"("text":{"steps":3})"), "but its card is at the person's text scale");
     const auto now = engine::local_calendar(1766620000);
     check(now && now->year == 2025 && now->month == 12 && now->minute < 60, "a time is a date in the person's zone");
 }

@@ -1248,6 +1248,7 @@ void test_window_handover_roundtrip_and_crc_corruption() {
     a.selection_for_session(20) = TranscriptSelection{true, 1, 2, 4, 8};
 
     a.text_steps() = -3;
+    a.draft_for_session(20).held_text = "held, not sent";
     a.tab_places() = {{"ai:Emma", "boards"}, {"tab:7", ""}};
     const auto blob = a.save_handover();
 
@@ -1265,6 +1266,7 @@ void test_window_handover_roundtrip_and_crc_corruption() {
     CHECK(b.tab_strip().active_tab_id() == 2);
     CHECK(std::abs(b.tab_strip().find_tab(2)->scroll_y - 312.5f) < 0.02f);
     CHECK(b.text_steps() == -3 && b.tab_places() == a.tab_places());
+    CHECK(b.draft_for_session(20).held_text == "held, not sent");
     CHECK(b.draft_for_session(20).text == "unsent prompt with image");
     CHECK(b.draft_for_session(20).quoted_images.size() == 1);
     CHECK(b.selection_for_session(20).active && b.selection_for_session(20).end_block == 4);

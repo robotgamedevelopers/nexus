@@ -126,13 +126,14 @@ def find_bar(state, layer = {}):
         return []
     config = client_config(layer)
     inset = config["ui_style"]["column_inset"]
+    scale = config["ui_style"].get("text_scale", 1)   # the person's (window_zoom.star)
     return [{
         "kind": "row",
         "key": "find-bar",
         "align": "center",
-        "gap": BAR_GAP,
-        "padding_top": BAR_PADDING,
-        "padding_bottom": BAR_PADDING,
+        "gap": BAR_GAP * scale,
+        "padding_top": BAR_PADDING * scale,
+        "padding_bottom": BAR_PADDING * scale,
         "padding_left": inset,
         "padding_right": inset,
         "children": [

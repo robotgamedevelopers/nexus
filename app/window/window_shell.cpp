@@ -81,9 +81,8 @@ bool read_term_rows(store::Reader& r,
 
 store::Bytes encode_window_handover(const WindowHandoverState& st) {
     store::Writer w;
-    // Version 8 has the text scale and the tabs' places, 7 what the prompt holds, 6 the quoted text: each written only
-    // where there is some, with every one below it, so that
-    // an older window can take the rest over.
+    // Version 8 has the text scale and the tabs' places, 7 the held text, 6 the quoted: each with all before it, and only
+    // where there is some.
     const bool has_chosen = st.text_steps.has_value() || !st.tab_places.empty();
     const bool has_text_quotes = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.quoted_text_blocks.empty(); });
