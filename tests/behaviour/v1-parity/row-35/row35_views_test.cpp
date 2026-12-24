@@ -18,9 +18,6 @@
 //   prompt_history_step(index, key, history) -> new index, -1 the empty prompt (v1 PromptHistory::key)
 // Names follow v1's (port, don't redesign). If the port lands under other names, change only kCommands* below.
 //
-// Expected on v2 at 2542e007f: scripts/views/commands.star does not exist, so every prompt_key, help-row and history
-// case FAILs as "missing"; the no-help-chord cases PASS (workspace.star binds no help key).
-//
 // Pure: no clock, no sockets, no network. Exit 0 only when every case passes.
 
 #include "../../../../scripts/views/host/views_host.h"
