@@ -20,7 +20,7 @@ limit | 0,0,1000,780 | D2/W7: the limit's offer is not in the facts, so its card
 signed-out | 0,0,1000,780 | D2/W6: an AI's readiness and accounts are not in the facts, so the sign-in's card does not show
 account | 0,0,1000,780 | D2/W6: the AI's accounts are not in the facts, so the account card does not show
 logout | 0,0,1000,780 | D2/W7: the same, for the sign-out's card
-disconnected | 0,0,1000,780 | W7: the Disconnected card does not show 1.5 s after the server is last heard, on the frames' clock
+disconnected | 0,0,1000,780 | D2: a server that only goes silent is not noticed: nothing tells the window when the link was last heard (engine.cpp follow_link)
 secret secret-typed | 0,0,1000,780 | D5: a request comes over the sealed channel, which the referee does not speak yet
 
 # Not drawn, or not as v1.0.80's
@@ -30,7 +30,7 @@ zoom-in zoom-out | 0,0,1000,780 | G/S: Command and + or - change no size
 prompt-attachment prompt-attachments | 0,250,1000,660 | W3/P2: a pasted file is not taken, so no tray shows over the prompt
 info-error | 0,170,1000,565 | W3/G: what is wrong with a command ("/restart takes nothing after it...") is not said over the prompt
 account-unknown | 0,130,1000,740 | W3/G: the same, and the refused command stays in the prompt
-close-ask | 0,0,1000,780 | W7/D3: Command-W on a session with words in it asks nothing
+close-ask | 0,0,1000,780 | D3: Command-W on an AI's session does nothing: only tests call set_session_archive_handlers
 find-open find-match find-next find-none | 10,55,410,95 | W2: the find field's focus ring has one line, not the kit's two
 help help-end | 238,19,262,43 | W7: a corner of the help sheet's card
 help help-end | 738,19,762,43 | W7: a corner of the help sheet's card
