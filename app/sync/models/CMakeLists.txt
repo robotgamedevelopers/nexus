@@ -34,7 +34,8 @@ function(app_sync_tlc name module cfg expect)
     set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT ${timeout})
 endfunction()
 
-# Per PR, two configurations within the usual limit: AppSync.cfg checks the command half (three
+# No pull-request job runs these (app-sync.yml builds with APP_SYNC_MODELS=OFF); the nightly's v2-models does,
+# uncapped. A run by hand is capped at 120 s each, which two configurations are sized for: AppSync.cfg checks the command half (three
 # seqs, two epochs, a failure, a restart, a take, one held command, the queues toward the window
 # filling once) with no store transactions, and
 # AppSyncStore.cfg the store half at the full store dimensions (two keys, three transactions, a
@@ -42,24 +43,29 @@ endfunction()
 # In the nightly: AppSyncFullStore.cfg, the store half at the old AppSyncFull's store dimensions with
 # the wire-1 window (two keys, three transactions, a compaction, a swap, dedup-only transactions), and
 # AppSyncLiveCmdFull.cfg (liveness with three seqs, so a command held and one stalled). The old
-# AppSyncFull's command half (two seqs, the outbox) is inside AppSync.cfg's (three seqs), per PR.
+# AppSyncFull's command half (two seqs, the outbox) is inside AppSync.cfg's (three seqs).
 # Both halves at once at those dimensions is their product (5.6 million store-half states times 118,000
 # command-half ones). It never finished (61 minutes, 13 GB, the queue growing 12 GB an hour,
 # 2026-12-22). Each half checked alone is the same check. The reasons are in AppSync.tla, which composes
 # AppSyncStoreHalf.tla and AppSyncCmdHalf.tla:
-# - Each half's module declares only its own variables, so SANY refuses a guard or an update that
-#   reaches the other half.
+# - Each half's module declares only its own variables, so SANY refuses a guard or an update there that
+#   reaches the other half. AppSyncStoreOnly.cfg and AppSyncCmdOnly.cfg check those two modules on their own,
+#   so a guard written in the composing module cannot hide a step from them.
 # - Separable (every step changes one half, or clears the stream with a command step) is checked by
 #   AppSync.cfg, AppSyncStore.cfg, AppSyncFullStore.cfg and AppSyncFull.cfg. StoreAlone and CmdAlone (each
 #   half moves as it does alone, the composition's new-link steps included) are checked where their half
-#   moves: CmdAlone by AppSync.cfg, StoreAlone by AppSyncFullStore.cfg, both by AppSyncStore.cfg. Each
+#   moves: CmdAlone by AppSync.cfg, StoreAlone by AppSyncFullStore.cfg, both by AppSyncStore.cfg;
+#   and all three by AppSyncBoth.cfg with both halves moving, at the size of their witnesses. Each
 #   costs a check per step (both on AppSyncFull.cfg: 446 s became 1,190 s at 2 workers), so not there.
 # AppSyncFull.cfg checks both halves at once at a size that finishes, with every action on. The reversed
 # witnesses are WAppSyncCoupledHalves.cfg (Separable), WAppSyncStoreNotAlone.cfg (StoreAlone) and
 # WAppSyncCmdNotAlone.cfg (CmdAlone).
 app_sync_tlc(app_sync_tlc_model AppSync AppSync.cfg pass)
 app_sync_tlc(app_sync_tlc_model_store AppSync AppSyncStore.cfg pass)
-# Liveness under fairness (FairSpec), per PR at small dimensions, with the invariants: every
+app_sync_tlc(app_sync_tlc_model_both AppSync AppSyncBoth.cfg pass)
+app_sync_tlc(app_sync_tlc_store_only AppSyncStoreHalf AppSyncStoreOnly.cfg pass)
+app_sync_tlc(app_sync_tlc_cmd_only AppSyncCmdHalf AppSyncCmdOnly.cfg pass)
+# Liveness under fairness (FairSpec) at small dimensions, with the invariants: every
 # command is answered with the queues toward the window filling up (two seqs), and both windows
 # (wire 2, and wire 1 with dedup-only transactions in the store) converge.
 app_sync_tlc(app_sync_tlc_live_cmd AppSync AppSyncLiveCmd.cfg pass)

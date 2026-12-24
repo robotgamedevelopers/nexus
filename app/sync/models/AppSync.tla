@@ -122,13 +122,18 @@ FairSpec ==
 \* (1) every step is a step of one half with the other unchanged, or a new link's (SessionTaken,
 \*     ServerRestart, Drop, and SHello past the outbox cap): the command half's step with the store
 \*     half's ClearStream. The composition above is written so; Separable checks it on the steps
-\*     TLC explores, and StoreAlone and CmdAlone check that each half moves as it does alone.
-\* (2) no guard of one half reads the other: each half's module declares only its own variables,
-\*     so SANY refuses such a guard.
+\*     TLC explores, and StoreAlone and CmdAlone check that each half moves as it does alone. Where
+\*     one half is empty they cannot see a step that couples the two, so AppSyncBoth.cfg checks all
+\*     three with both halves moving, at the size of their reversed witnesses.
+\* (2) no guard of one half reads the other. Inside each half's module SANY refuses such a guard:
+\*     the module declares only its own variables. This module sees both halves, and no property here
+\*     can see a guard added to a step (it only removes steps); so AppSyncStoreOnly.cfg and
+\*     AppSyncCmdOnly.cfg check StoreSpec and CmdSpec in the halves' own modules, where nothing
+\*     written here can hide a step.
 \* (3) ClearStream has no guard, and Drop (a link drop) has none on the command half either: the
 \*     store half's stream can be cleared at any time, so the new-link steps guarded by the command
 \*     half (SessionTaken, ServerRestart) add nothing to what the store half reaches. Drop must
-\*     stay unguarded.
+\*     stay unguarded (checked by reading it).
 \* Given these, every state reachable with both halves at once is a pair of states each half reaches
 \* alone, and every invariant reads one half: checking each half alone at given dimensions is
 \* checking both at once at those dimensions, without the product of their states.

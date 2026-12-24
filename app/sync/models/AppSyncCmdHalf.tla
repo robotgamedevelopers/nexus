@@ -283,7 +283,8 @@ ServerRestartCmd ==
     /\ UNCHANGED <<winNextCmd, winPendingCmds, cmdExecCount, durVars, fails, takes, clientEpoch, connClient>>
 
 \* A window restart without handover: a new epoch, starting at seq 1; the old one never returns.
-\* The stream is not touched: the window keeps its replica.
+\* The stream is not touched here. In the code the new window also starts with an empty replica; the store half
+\* reaches that pair (nothing applied, the stream clear) at any store state without this step.
 WindowRestart ==
     /\ clientEpoch < 2
     /\ clientEpoch' = clientEpoch + 1
