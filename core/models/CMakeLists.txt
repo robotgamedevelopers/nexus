@@ -200,6 +200,7 @@ core_tlc(core_tlc_interface_duphello CoreInterface witnesses/WInterfaceDupHello.
 core_tlc(core_tlc_interface_rescueleak CoreInterface witnesses/WInterfaceRescueLeak.cfg invariant PROPERTY RescueNeverDelivered)
 core_tlc(core_tlc_interface_badframe CoreInterface witnesses/WInterfaceBadFrame.cfg invariant PROPERTY FramesBounded)
 core_tlc(core_tlc_interface_badhandle CoreInterface witnesses/WInterfaceBadHandle.cfg invariant PROPERTY FramesBounded)
+core_tlc(core_tlc_interface_oldpeer CoreInterface witnesses/WInterfaceNewToOld.cfg invariant PROPERTY NewOnlyToNew)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_interface_trace_${seed} CoreInterfaceTrace CoreInterfaceTrace.cfg pass
              WALK core_interface_walk DATA CoreInterfaceTraceData SEED ${seed} STEPS 300)
@@ -265,6 +266,20 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
 endforeach()
 core_tlc(core_tlc_window_trace_faulty WindowPresenterTrace WindowPresenterTrace.cfg invariant PROPERTY Matches NODEADLOCK
          WALK core_window_walk DATA WindowPresenterTraceData SEED 1 STEPS 10 FAULTY blankswap)
+
+# When the window is asked for a frame (FramePacer.tla, layer 8: window/frame_pacer.h).
+core_tlc(core_tlc_pacer FramePacer FramePacer.cfg pass)
+core_tlc(core_tlc_pacer_twoinflight FramePacer witnesses/WPacerTwoInFlight.cfg invariant PROPERTY OneInFlight)
+core_tlc(core_tlc_pacer_lostdue FramePacer witnesses/WPacerLostDue.cfg invariant PROPERTY TickKept)
+core_tlc(core_tlc_pacer_freerun FramePacer witnesses/WPacerFreeRun.cfg invariant PROPERTY NoMoreThanTicks)
+core_tlc(core_tlc_pacer_stale FramePacer witnesses/WPacerStale.cfg invariant PROPERTY AnswersInFlight)
+core_tlc(core_tlc_pacer_blank FramePacer witnesses/WPacerBlank.cfg invariant PROPERTY NeverBlank)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_pacer_trace_${seed} FramePacerTrace FramePacerTrace.cfg pass
+             WALK core_frame_pacer_walk DATA FramePacerTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_pacer_trace_faulty FramePacerTrace FramePacerTrace.cfg invariant PROPERTY Matches
+         WALK core_frame_pacer_walk DATA FramePacerTraceData SEED 1 STEPS 10 FAULTY drop)
 
 # The overlay (CoreOverlay.tla: window/overlay_rules.h and window/overlay.h; CoreToggleMotion.tla:
 # window/toggle_motion.h). One walk of the real Overlay writes both traces.

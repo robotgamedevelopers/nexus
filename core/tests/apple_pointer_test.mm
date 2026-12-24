@@ -1,4 +1,6 @@
 #include "check.h"
+#include "window/apple_clipboard.h"
+#include "window/apple_cursor.h"
 #include "window/apple_pointer.h"
 
 @interface NexusFlippedTestView : NSView
@@ -18,10 +20,10 @@ int main() {
         NSView* view = [[NSView alloc] initWithFrame:frame];
         [view setBoundsOrigin:NSMakePoint(9, 11)];
 
-        bool left_pressed = false;
+        nexus::core::window::MacButtons buttons;
         WindowEvent event{};
-        const auto translate = [&](NSView* content, NSEventType type, CGFloat x, CGFloat y) {
-            return translate_mac_pointer(content, type, NSMakePoint(x, y), left_pressed, event);
+        const auto translate = [&](NSView* content, NSEventType type, CGFloat x, CGFloat y, std::uint32_t button = 0) {
+            return translate_mac_pointer(content, type, NSMakePoint(x, y), button, buttons, event);
         };
 
         // Title-bar click, orphaned drag/up, and exclusive right/bottom edges.
@@ -34,13 +36,13 @@ int main() {
         CHECK(!translate(view, NSEventTypeMouseMoved, 40, 155));
 
         CHECK(translate(view, NSEventTypeLeftMouseDown, 40.5, 140.25));
-        CHECK(event.kind == InputKind::pointer_down && left_pressed);
+        CHECK(event.kind == InputKind::pointer_down && buttons.is_held(0));
         CHECK(event.x == 20.5f && event.y == 9.75f);
         CHECK(translate(view, NSEventTypeLeftMouseDragged, 19, 160));
-        CHECK(event.kind == InputKind::pointer_move && left_pressed);
+        CHECK(event.kind == InputKind::pointer_move && buttons.is_held(0));
         CHECK(event.x == -1.0f && event.y == -10.0f);
         CHECK(translate(view, NSEventTypeLeftMouseUp, 230, 20));
-        CHECK(event.kind == InputKind::pointer_up && !left_pressed);
+        CHECK(event.kind == InputKind::pointer_up && !buttons.is_held(0));
         CHECK(event.x == 210.0f && event.y == 130.0f);
         CHECK(!translate(view, NSEventTypeLeftMouseUp, 230, 20));
 
@@ -49,6 +51,83 @@ int main() {
         CHECK(event.kind == InputKind::pointer_move && event.x == 0.0f && event.y == 0.0f);
         CHECK(translate(flipped, NSEventTypeLeftMouseDown, 40.5, 140.25));
         CHECK(event.kind == InputKind::pointer_down && event.x == 20.5f && event.y == 9.75f);
+        // The pointer leaves only with no button held; the right button is told from the left, each with its own press.
+        CHECK(!translate(flipped, NSEventTypeMouseExited, 300, 300));
+        CHECK(translate(flipped, NSEventTypeRightMouseDown, 40.5, 140.25, 1) && event.button == 1);
+        CHECK(translate(flipped, NSEventTypeLeftMouseUp, 40.5, 140.25) && event.button == 0);
+        CHECK(!translate(flipped, NSEventTypeMouseExited, 300, 300));
+        CHECK(translate(flipped, NSEventTypeRightMouseUp, 300, 300, 1) && event.kind == InputKind::pointer_up && event.button == 1);
+        CHECK(!translate(flipped, NSEventTypeRightMouseUp, 40.5, 140.25, 1));
+        CHECK(translate(flipped, NSEventTypeMouseExited, 300, 300));
+        CHECK(event.kind == InputKind::pointer_leave && event.x == -1.0f && event.y == -1.0f);
+
+        // A wheel's lines and a trackpad's points; a gesture is followed out of the content, a wheel is not.
+        namespace sp = nexus::core::interface::scroll_phase;
+        using nexus::core::window::mac_scroll_phase;
+        using nexus::core::window::translate_mac_scroll;
+        bool began_inside = false;
+        CHECK(!translate_mac_scroll(flipped, began_inside, NSMakePoint(300, 300), 0, 1, true, sp::begin, event));
+        CHECK(!translate_mac_scroll(flipped, began_inside, NSMakePoint(40, 140), 0, 1, true, sp::change, event));
+        CHECK(translate_mac_scroll(flipped, began_inside, NSMakePoint(40, 140), 0, -2, false, sp::none, event));
+        CHECK(event.kind == InputKind::scroll && event.scroll_lines && event.dy == -40.0f && event.scroll_phase == sp::none);
+        event = {};
+        CHECK(translate_mac_scroll(flipped, began_inside, NSMakePoint(300, 300), 1, -2, true, sp::change, event));
+        CHECK(!event.scroll_lines && event.dx == 1.0f && event.dy == -2.0f && event.scroll_phase == sp::change);
+        CHECK(!translate_mac_scroll(flipped, began_inside, NSMakePoint(300, 300), 0, 1, false, sp::none, event));
+        CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseNone) == sp::none);
+        CHECK(mac_scroll_phase(NSEventPhaseMayBegin, NSEventPhaseNone) == sp::begin);
+        CHECK(mac_scroll_phase(NSEventPhaseBegan, NSEventPhaseNone) == sp::begin);
+        CHECK(mac_scroll_phase(NSEventPhaseChanged, NSEventPhaseNone) == sp::change);
+        CHECK(mac_scroll_phase(NSEventPhaseStationary, NSEventPhaseNone) == sp::none);
+        CHECK(mac_scroll_phase(NSEventPhaseEnded, NSEventPhaseNone) == sp::end);
+        CHECK(mac_scroll_phase(NSEventPhaseCancelled, NSEventPhaseNone) == sp::end);
+        CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseBegan) == sp::momentum);
+        CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseChanged) == sp::momentum);
+        CHECK(mac_scroll_phase(NSEventPhaseNone, NSEventPhaseEnded) == sp::end);
+
+        // Every number is a cursor, and one core does not know is the arrow.
+        namespace shapes = nexus::core::interface::cursor;
+        for (std::uint32_t shape = shapes::arrow; shape <= shapes::zoom_out; ++shape) {
+            CHECK(nexus::core::window::mac_cursor(shape) != nil);
+        }
+        CHECK(nexus::core::window::mac_cursor(shapes::hand) == NSCursor.pointingHandCursor);
+        CHECK(nexus::core::window::mac_cursor(shapes::text) == NSCursor.IBeamCursor);
+        CHECK(nexus::core::window::mac_cursor(9999) == NSCursor.arrowCursor);
+
+        // A paste: the files alone, or the text with the image's PNG in a file of its own; too long a text is said, and
+        // an empty clipboard is no event.
+        using nexus::core::window::MacClipboard;
+        using nexus::core::window::clipboard_event_holds_anything;
+        using nexus::core::window::make_clipboard_event;
+        MacClipboard held;
+        CHECK(!clipboard_event_holds_anything(make_clipboard_event(InputKind::paste, held)));
+        held.text = @"日本 words";
+        WindowEvent paste = make_clipboard_event(InputKind::paste, held);
+        CHECK(paste.kind == InputKind::paste && paste.paste_text == "日本 words" && !paste.image && !paste.read_failed);
+        const unsigned char pixels[4] = {'P', 'N', 'G', 0};
+        held.png = [NSData dataWithBytes:pixels length:4];
+        paste = make_clipboard_event(InputKind::drop, held);
+        CHECK(paste.kind == InputKind::drop && paste.paste_text == "日本 words" && paste.image && paste.image_bytes == 4);
+        unsigned char back[8] = {};
+        CHECK(paste.image && ::pread(static_cast<int>(paste.image->get()), back, sizeof back, 0) == 4 && back[2] == 'G');
+        held = {};
+        held.files = @[@"/tmp/one.png", @"/tmp/two words.txt"];
+        paste = make_clipboard_event(InputKind::paste, held);
+        CHECK(paste.files.size() == 2 && paste.files[1] == "/tmp/two words.txt");
+        NSString* long_path = [@"/" stringByPaddingToLength:1000 withString:@"f" startingAtIndex:0];
+        NSMutableArray<NSString*>* many = [NSMutableArray array];
+        for (int i = 0; i < 9000; ++i) [many addObject:long_path];
+        held.files = many;
+        paste = make_clipboard_event(InputKind::paste, held);
+        CHECK(paste.read_failed && paste.files.empty());
+        held = {};
+        held.other_image = [@"no image" dataUsingEncoding:NSUTF8StringEncoding];
+        paste = make_clipboard_event(InputKind::paste, held);
+        CHECK(paste.read_failed && !paste.image && clipboard_event_holds_anything(paste));
+        held = {};
+        held.text = [@"" stringByPaddingToLength:(1u << 20) + 1 withString:@"x" startingAtIndex:0];
+        paste = make_clipboard_event(InputKind::paste, held);
+        CHECK(paste.read_failed && paste.paste_text.empty());
     }
     return check::finish("apple_pointer_test");
 }

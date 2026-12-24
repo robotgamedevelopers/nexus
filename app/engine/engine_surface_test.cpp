@@ -203,6 +203,40 @@ bool present_tick(ci::Session& session, const cp::Handle& connection, cw::Presen
            expect(message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == sequence,
                   "acknowledge frame tick");
 }
+// A tick that finds nothing changed is answered so, with no surface, and core goes on showing the last one.
+bool unchanged_tick(ci::Session& session, const cp::Handle& connection, cw::Presenter& presenter, std::uint64_t sequence,
+                    std::uint32_t width, std::uint32_t height, float scale) {
+    std::uint32_t w = 0, h = 0;
+    std::vector<std::uint8_t> before, after;
+    ci::Message tick{}, message{};
+    tick.kind = ci::MessageKind::frame_tick;
+    tick.frame_tick = {sequence, width, height, width / scale, height / scale, scale};
+    ci::FrameTick presenter_tick{};
+    return expect(presenter.readback_presented(w, h, before).ok(), "read the shown frame") &&
+           expect(session.send(connection, tick).ok(), "send a tick with nothing changed") &&
+           receive(session, connection, message) &&
+           expect(message.kind == ci::MessageKind::surface && message.surface.unchanged &&
+                      message.surface.frame_number == sequence && !message.handle.valid(), "answered unchanged") &&
+           receive(session, connection, message) &&
+           expect(message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == sequence, "and beaten") &&
+           expect(presenter.tick_frame(presenter_tick).ok() && presenter.readback_presented(w, h, after).ok() &&
+                      before == after, "the last frame stays up");
+}
+
+// Core could not take the last surface: the window is told so, and answers with a whole one though nothing changed.
+bool must_draw_tick(ci::Session& session, const cp::Handle& connection, std::uint64_t sequence, std::uint32_t width,
+                    std::uint32_t height, float scale) {
+    ci::Message tick{}, message{};
+    tick.kind = ci::MessageKind::frame_tick;
+    tick.frame_tick = {sequence, width, height, width / scale, height / scale, scale};
+    tick.frame_tick.must_draw = true;
+    return expect(session.send(connection, tick).ok(), "send a tick that must be drawn") &&
+           receive(session, connection, message) &&
+           expect(message.kind == ci::MessageKind::surface && !message.surface.unchanged && message.handle.valid() &&
+                      message.surface.frame_number == sequence, "answered with a surface") &&
+           receive(session, connection, message) &&
+           expect(message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == sequence, "and beaten");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -248,7 +282,10 @@ int main(int argc, char** argv) {
         present_tick(session, core_end, presenter, reference, 1, 320, 200, 1.0f) &&
         present_tick(session, core_end, presenter, reference, 2, 640, 400, 2.0f) &&
         present_tick(session, core_end, presenter, reference, 3, 640, 400, 1.0f) &&
-        present_tick(session, core_end, presenter, reference, 4, 481, 300, 2.0f);
+        present_tick(session, core_end, presenter, reference, 4, 481, 300, 2.0f) &&
+        unchanged_tick(session, core_end, presenter, 5, 481, 300, 2.0f) &&
+        must_draw_tick(session, core_end, 6, 481, 300, 2.0f) &&
+        present_tick(session, core_end, presenter, reference, 7, 640, 400, 2.0f);
     core_end.reset();
     app.join();
     if (!passed && app_options.error_buf[0] != '\0') std::fprintf(stderr, "%s\n", app_options.error_buf);

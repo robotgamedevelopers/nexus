@@ -40,7 +40,7 @@ const char* phase_name(win::TogglePhase p) {
     return "?";
 }
 
-struct Reached { int reveals = 0, stale = 0, fades = 0, cancelled = 0, reversed = 0, refused = 0, restored = 0, lost = 0, switched = 0; };
+struct Reached { int reveals = 0, stale = 0, fades = 0, cancelled = 0, reversed = 0, refused = 0, restored = 0, lost = 0, switched = 0, stayed = 0; };
 
 }  // namespace
 
@@ -92,6 +92,7 @@ int main(int argc, char** argv) {
         reached.fades += s.ended;
         reached.reveals += s.op == OverlayOp::reveal;
         reached.refused += s.op == OverlayOp::key_check && hides;
+        reached.stayed += s.op == OverlayOp::key_check && !overlay.active() && overlay.visible();
         reached.restored += s.op == OverlayOp::restore;
         reached.lost += s.op == OverlayOp::observe && hides;
         reached.switched += s.op == OverlayOp::switched && hides;
@@ -169,6 +170,14 @@ int main(int argc, char** argv) {
     }
     if (records.size() < want) {
         std::fprintf(stderr, "overlay_walk: only %zu records\n", records.size());
+        return 1;
+    }
+    // With no hotkey nothing fades or is cancelled, and a refused show stays.
+    if (args.faulty.empty() && !has_hotkey && (reached.reveals == 0 || reached.stale == 0 || reached.stayed == 0 ||
+                                               reached.restored == 0 || reached.lost == 0 || reached.switched == 0)) {
+        std::fprintf(stderr, "overlay_walk: seed %u (no hotkey) reached too little: reveals %d, stale frames %d, stayed %d, "
+                     "restored %d, lost %d, switched %d\n", args.seed, reached.reveals, reached.stale, reached.stayed,
+                     reached.restored, reached.lost, reached.switched);
         return 1;
     }
     // A walk that never did one of these checks too little, and a planted fault must have fired.

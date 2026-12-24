@@ -23,7 +23,14 @@ inline constexpr OwnerId kRescueOwner = 0;
 inline constexpr std::size_t kSurfaceRingCapacity = 3, kInputQueueCapacity = 256, kInputTextMaxBytes = 64, kMaxSurfaceDimension = 16384;
 
 enum class BackendKind : std::uint8_t { headless = 0, apple_cocoa, apple_uikit, linux_wayland, linux_shm, win32_dxgi, win32_gdi };
-enum class PixelFormat : std::uint8_t { rgba8 = 1, bgra8 = 2 };
+enum class PixelFormat : std::uint8_t { rgba8 = 1, bgra8 = 2, rgba16f = 3 };
+// The surface format a peer named (interface::surface_format); a number of no format is rgba8, as it always was.
+constexpr PixelFormat pixel_format(std::uint32_t format) noexcept {
+    return format == interface::surface_format::bgra8     ? PixelFormat::bgra8
+           : format == interface::surface_format::rgba16f ? PixelFormat::rgba16f
+                                                          : PixelFormat::rgba8;
+}
+constexpr std::uint32_t bytes_per_pixel(PixelFormat format) noexcept { return format == PixelFormat::rgba16f ? 8u : 4u; }
 enum class SlotState : std::uint8_t { free = 0, ready = 1, presented = 2 };
 enum class InputTarget : std::uint8_t { none = 0, application = 1, rescue = 2 };
 enum class TraceOp : std::uint8_t { init = 1, submit_surface, request_swap, commit_frame, owner_crash, rollback_owner, resize, input_event, exit_rescue };
@@ -35,6 +42,16 @@ struct WindowGeometry {
     float scale = 1.0f;
     SafeAreaInsets safe_area{};
     bool focused = true;
+    // How many times brighter than white the display shows now, and could: 1 for one that cannot, 0 not known.
+    float headroom = 0.0f, potential_headroom = 0.0f;
+    // Where the display's camera housing lies over the window, in points from its top left; all 0: nowhere.
+    struct Notch { float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f; } notch{};
+};
+
+// Why Presenter::wait returned.
+struct FrameWake {
+    bool display_ticked = false;     // the display is ready for another frame
+    std::uint64_t present_at_ns = 0; // when it shows it, in nanoseconds of std::chrono::steady_clock; 0: not known
 };
 
 struct WindowOptions {
@@ -63,8 +80,18 @@ struct WindowEvent {
     bool focused = false;
     std::uint32_t width_px = 0, height_px = 0;
     float scale = 1.0f;
-    // Owned text for a paste larger than the inline keystroke buffer.
+    // Interface minor 1's: see interface::Input.
+    std::uint32_t clicks = 0;
+    bool scroll_lines = false;
+    std::uint32_t selection_start = 0, selection_end = 0;
+    // A paste's or a drop's text, longer than the inline keystroke buffer holds, and the rest of what it carries.
     std::string paste_text;
+    std::vector<std::string> files = {};
+    std::uint64_t image_bytes = 0;
+    std::shared_ptr<platform::Handle> image;  // the file the PNG is in; sent with the event
+    bool read_failed = false;
+    // Not whole yet: its place among the input is kept, and nothing after it is taken, until it is (0: whole). Never sent.
+    std::uint64_t pending = 0;
 };
 
 // The prompt caret in top-left coordinates of the surface, in pixels.
@@ -84,6 +111,8 @@ struct SurfaceDesc {
     std::uint32_t stride = 0;
     PixelFormat format = PixelFormat::rgba8;
     TextCaret text_caret{};
+    std::uint32_t cursor = interface::cursor::arrow;
+    std::uint32_t color_space = interface::color_space::unspecified;
     // The presenter's tick this frame answers (FrameTick::frame_number); 0 when its owner numbers frames on its own.
     std::uint64_t answers_tick = 0;
 };
@@ -114,7 +143,7 @@ const char* backend_name(BackendKind kind) noexcept;
 Status validate_geometry(const WindowGeometry& geom) noexcept;
 bool is_platform_rescue_chord(const WindowEvent& ev, const interface::RescueChord& custom = interface::RescueChord{},
                               bool intercept_platform = true) noexcept;
-// Transfers any owned paste payload into dst.
+// Transfers any owned paste payload into dst. The event's image file goes with the message, not the input (pop_input).
 void to_interface_input(WindowEvent& src, interface::Input& dst);
 std::uint32_t mac_keycode_for_ascii(char ch) noexcept;
 
@@ -158,6 +187,13 @@ public: explicit Presenter(TraceObserver* observer = nullptr);
     Status exit_rescue(OwnerId recovered_owner);
 
     Status tick_frame(interface::FrameTick& out_tick);
+    // The owner answered tick `tick` with "unchanged": the surface it last gave is its frame for that tick too.
+    Status frame_unchanged(OwnerId owner, std::uint64_t tick);
+    // Waits, on the window's thread, until there is something to do: the display ticked, the person did something, or
+    // one of `connections` has something to read (they stay the caller's: unwatch() before closing them). In place of a sleep between frames. A window the display does not tick (hidden, covered, headless)
+    // is still woken, more slowly. Only a host with a window's events of its own has it (macOS).
+    Status wait(const std::vector<platform::native_handle>& connections, FrameWake& out);
+    void unwatch() noexcept;
     Status inject_event(const WindowEvent& ev);
     bool pop_input(interface::Message& scratch_msg, OwnerId& out_target, bool& out_is_rescue_toggle);
     Status readback_presented(std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba);
