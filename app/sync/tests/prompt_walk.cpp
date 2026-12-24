@@ -87,6 +87,40 @@ struct Walk {
         return status.is_ok();
     }
 
+    // The engine's drainer over every waiting row: each row it gives out is a claim (after the first, the end of the
+    // row before it too), and its return is the end of the last. With `refuse`, the outcome of the second row it gives
+    // out (or the only one) cannot be stored: the drainer must stop there and leave that row for recovery.
+    bool drain(std::ostream& out, bool refuse, int& records) {
+        std::size_t waiting = 0;
+        for (const auto& row : store->list(kKindPromptOutbox, "p/")) {
+            PromptOutboxRecord r;
+            if (!decode_prompt_outbox_record(row.value, r)) return false;
+            waiting += r.state == PromptOutboxState::Queued ? 1u : 0u;
+        }
+        const std::size_t refused = !refuse ? 0 : waiting < 2 ? waiting : 2;
+        std::size_t given = 0;
+        bool good = true;
+        const auto record = [&](const char* op) {
+            out << ",\n";
+            ++records;
+            return observe(out, op, {});
+        };
+        const auto status = drain_prompt_outbox(*store, [&](const PromptOutboxRecord& r) {
+            good = good && valid(r);
+            claims.push_back(r.cmd_seq);
+            good = record(given++ == 0 ? "claim" : "next") && good;
+            return PromptDispatchOutcome{};
+        }, [&](const PromptOutboxRecord& r, const PromptDispatchOutcome&) {
+            if (given != refused) return db::Status::ok();
+            claimed = r;
+            return db::Status::failed("the outcome was not stored");
+        });
+        if (!good || status.is_ok() != (refused == 0)) return false;
+        if (given == 0) return true;
+        retry = refused != 0;
+        return record(retry ? "fail" : "complete");
+    }
+
     bool observe(std::ostream& out, const std::string& op, const Prompts& input) const {
         std::vector<Id> pending;
         Id active = 0;
@@ -133,24 +167,31 @@ int main(int argc, char** argv) {
     const std::vector<std::string> prefix{"enqueue", "enqueue", "claim", "publish", "fail", "recover",
                                           "claim", "complete", "publish", "claim"};
     const std::vector<Prompts> snapshots{{}, {"1"}, {"1", "2"}, {"2", "1"}, {"1", "1", "2"}};
-    for (int n = 0; n < steps; ++n) {
+    int records = 1;
+    for (int n = 0; records <= steps; ++n) {
+        if (n > steps * 10) return 1;
         const auto i = static_cast<std::size_t>(n);
         std::vector<std::string> choices{"enqueue", "enqueue", "publish", "recover"};
         if (w.retry) choices = {"recover", "fail"};
         else if (w.claimed) choices.insert(choices.end(), {"complete", "fail"});
-        else choices.insert(choices.end(), {"claim", "claim"});
+        else choices.insert(choices.end(), {"claim", "claim", "drain", "drain_refused"});
         auto op = i < prefix.size() ? prefix[i] : choices[rng() % choices.size()];
         // Negative trace only: use the stale key to erase the uncertain row.
         if (early && w.retry) op = "complete";
         if (!early && w.retry && op != "recover" && op != "fail") return 1;
+        if (op == "drain" || op == "drain_refused") {
+            if (!w.drain(out, op == "drain_refused", records)) return 1;
+            continue;
+        }
         Prompts input;
         if (op == "publish") input = snapshots[i == 3 ? 4 : i == 8 ? 0 : rng() % snapshots.size()];
         out << ",\n";
         if (!w.apply(op, input, silent) || !w.observe(out, op, input)) return 1;
+        ++records;
     }
     out << "\n>>\n====\n";
     out.close();
     if (!out) return 1;
-    std::printf("prompt_walk: records %d\n", steps + 1);
+    std::printf("prompt_walk: records %d\n", records);
     return 0;
 }

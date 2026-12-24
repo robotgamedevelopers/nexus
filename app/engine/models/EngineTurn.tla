@@ -5,6 +5,8 @@ CONSTANTS Bound, Fault
 \* One live driver. Each input ends in tick_bus. A peer on duty can steer,
 \* while an available seat takes mail only between turns. At most one deferred
 \* message here so dispatch never batches. Bound limits exploration only.
+\* Not here: a person's prompt during an open turn, neither the steer that takes a peer's turn over nor one queued
+\* behind it. The person prompts between turns only, so this model says nothing of a turn changing its owner.
 VARIABLES active, owners, replies, waiting, delivered, steers
 vars == <<active, owners, replies, waiting, delivered, steers>>
 Init == /\ active = 0 /\ owners = <<>> /\ replies = <<>>

@@ -267,8 +267,36 @@ int main(int argc, char** argv) {
             const int idx = l.owner == "o1" ? 0 : (l.owner == "o2" ? 1 : -1);
             if (idx >= 0) { rh[idx] = l.exclusive ? 2 : l.slots; rx[idx] = l.exclusive; }
         }
+        // Ended-work lines owed: the store's (read back from disk) and the tracker's memory.
         EndedSessionState est;
-        const std::size_t owed = ds.ended->inspect("s1", est) ? est.pending_lines.size() : 0;
+        const std::size_t owed_mem = ds.ended->inspect("s1", est) ? est.pending_lines.size() : 0;
+        std::size_t owed = 0;
+        {
+            std::vector<EndedSessionState> all;
+            if (ds.ended_store->load_all(all).ok()) {
+                for (const auto& st : all) if (st.session_id == "s1") owed = st.pending_lines.size();
+            }
+        }
+        // The current job as the code holds it: its row in memory, its row in the store, its held exit.
+        auto terminal = [](JobState js) {
+            return js == JobState::exited || js == JobState::cancelled || js == JobState::lost;
+        };
+        bool mem_ended = false, dur_ended = false, exit_retired = false;
+        if (env.cur_job_id != 0) {
+            JobRecord mr;
+            if (ds.jobs->get(env.cur_job_id, mr).ok()) mem_ended = terminal(mr.state);
+            std::uint64_t nid = 0;
+            std::vector<JobRecord> rows;
+            std::uint64_t held_id = 0;
+            if (ds.job_store->load(nid, rows).ok()) {
+                for (const auto& r : rows) {
+                    if (r.id == env.cur_job_id) { dur_ended = terminal(r.state); held_id = r.held_id; }
+                }
+            }
+            nexus::core::held::HeldInfo hi;
+            exit_retired = held_id != 0 && env.held.get(held_id, hi).ok() &&
+                           hi.record.state == nexus::core::held::State::retired;
+        }
         const bool own_now = !ds.ledger->list("walk-owner").empty();
         const int tc = 8;
         std::string td = "<<";
@@ -290,6 +318,11 @@ int main(int argc, char** argv) {
                               ", up |-> " + walk::boolean(env.up) +
                               ", jobState |-> \"" + env.job_state + "\"" +
                               ", endedOwed |-> " + std::to_string(owed) +
+                              ", endedMem |-> " + std::to_string(owed_mem) +
+                              ", storeOk |-> TRUE" +  // no store fault is injected here (app/jobs/tests/jobs_walk.cpp has those)
+                              ", memEnded |-> " + walk::boolean(mem_ended) +
+                              ", durEnded |-> " + walk::boolean(dur_ended) +
+                              ", exitRetired |-> " + walk::boolean(exit_retired) +
                               ", timerDue |-> " + td +
                               ", resHeld |-> <<" + std::to_string(rh[0]) + ", " + std::to_string(rh[1]) + ">>" +
                               ", resExcl |-> <<" + walk::boolean(rx[0]) + ", " + walk::boolean(rx[1]) + ">>" +

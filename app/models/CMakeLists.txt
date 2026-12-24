@@ -69,8 +69,8 @@ endforeach()
 app_tlc(app_tlc_broker_trace_faulty AppBrokerTrace AppBrokerTrace.cfg invariant PROPERTY Matches
         WALK app_broker_walk DATA AppBrokerTraceData SEED 1 STEPS 400 FAULTY unaudited)
 
-# Replay the engine's own process and restart observations. The standalone jobs walk
-# exercises a different caller. Each replay has its own working directory and data file.
+# Replay the job managers over the engine's A2 store adapters (app/engine/jobs_store.h), closed and opened again at
+# every restart. The standalone jobs walk has stores of its own. Each replay has its own working directory and data file.
 if(TARGET app_engine_jobs_walk)
     set(engine_jobs_trace MODELS "${CMAKE_CURRENT_SOURCE_DIR}/../jobs/models"
                           WALK app_engine_jobs_walk DATA AppJobsTraceData)

@@ -159,7 +159,7 @@ app_sync_tlc(app_sync_upload_trace_faulty_by_id AppUploadTrace AppUploadTrace.cf
 
 # Durable prompt rows and the separately projected person prompt queue.
 app_sync_tlc(app_sync_prompt_model AppPrompt AppPrompt.cfg pass)
-foreach(prop Fifo NoReplay Projection Accounted)
+foreach(prop Fifo NoReplay Projection Accounted Reports)
     app_sync_tlc(app_sync_prompt_witness_${prop} AppPrompt witnesses/WAppPrompt${prop}.cfg invariant PROPERTY ${prop})
 endforeach()
 foreach(seed 1 2 3)

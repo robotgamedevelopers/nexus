@@ -3,6 +3,9 @@ EXTENDS Naturals, Sequences
 
 \* One serial drainer, consecutive command ids, one session. Queue
 \* projection is an independent input from the driver, not a claim.
+\* The walk (app/sync/tests/prompt_walk.cpp) takes the steps one by one and through the
+\* engine's drainer, drain_prompt_outbox. That the engine recovers before it drains again is
+\* the walk's own rule here (dispatch_window_prompts keeps it).
 CONSTANT Fault
 Empty == [pending |-> <<>>, active |-> 0, retry |-> FALSE, claims |-> <<>>, reports |-> <<>>, queue |-> <<>>]
 
@@ -30,7 +33,9 @@ Step(s, op, id, prompts) ==
       [] op = "recover" ->
            IF s.active = 0 THEN s
            ELSE [s EXCEPT !.active = 0, !.retry = FALSE,
-                          !.reports = IF Fault = "silent" THEN @ ELSE Append(@, s.active),
+                          !.reports = CASE Fault = "silent" -> @
+                                         [] Fault = "twice" -> @ \o <<s.active, s.active>>
+                                         [] OTHER -> Append(@, s.active),
                           !.pending = IF Fault = "replay" THEN <<s.active>> \o @ ELSE @]
       [] op = "publish" ->
            IF Fault = "stale" /\ prompts = <<>> THEN s ELSE [s EXCEPT !.queue = prompts]
