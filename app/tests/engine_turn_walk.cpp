@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
     engine::UnifiedServerEngine server(cfg);
     REQUIRE(server.open().ok());
     vault::PqIdentity identity;
-    REQUIRE(server.vault().create_seat_identity("beta", "beta", vault::Owner::glenn, identity, true, false).ok());
+    REQUIRE(server.vault().create_seat_identity("beta", "beta", vault::Owner{"made-up-owner"}, identity, true, false).ok());
     auto& bus_engine = server.bus();
     std::uint64_t from = 0, to = 0;
     REQUIRE(bus_engine.add_ai("alpha").ok);

@@ -2,6 +2,7 @@
 // Run with ctest -V -R '^app_migration_shadow_run$' for the two fixture receipts.
 #include "../importer.h"
 #include "../../store/store.h"
+#include "importer_v1_fixture.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -77,13 +78,16 @@ void run(bool with_roster) {
     const auto old = fixture.root / ".nexus";
     const auto from = old / "server";
     const auto next = fixture.root / ".nexus-v2";
-    const std::string accounts = R"({"version":3,"owner":"casey","accounts":[{"name":"acct-north","provider":"claude","billing":"subscription"}]})";
-    const std::string ais = R"({"version":2,"ais":[{"name":"alder","accounts":["acct-north"],"admin":true},{"name":"birch","accounts":["acct-north"],"admin":false}]})";
+    const auto& accounts = migration::testing::fixture_accounts();
+    const auto& ais = migration::testing::fixture_ais();
     if (with_roster) {
-        write_file(from / "nexus-config/accounts.json", accounts);
-        write_file(from / "nexus-config/ais.json", ais);
+        // The importer's own v1: two AIs, their conversations, notes and a note's file.
+        migration::testing::make_v1_data(from.string(), migration::testing::fixture_store());
+    } else {
+        // A v1 that was started and never given an AI: a store with nothing in it.
+        const auto empty = migration::encode_v1_snapshot_file(1, migration::encode_v1_snapshot_payload({}));
+        write_file(from / "store/snapshot", std::string(empty.begin(), empty.end()));
     }
-    write_file(from / "store/snapshot", "original");
     const auto before = snapshot(old);
     const auto unchanged = [&] { return before == snapshot(old); };
 
@@ -151,7 +155,9 @@ void run(bool with_roster) {
     const auto baseline = snapshot(control);
     const auto file = control / "server/store/snapshot";
     const auto stamp = fs::last_write_time(file);
-    write_file(file, "modified");
+    auto bytes = read_file(file);
+    bytes.back() = static_cast<char>(bytes.back() ^ 1);
+    write_file(file, bytes);
     fs::last_write_time(file, stamp);
     require(snapshot(control) != baseline, "missed equal-length overwrite");
     std::printf("offline shadow roster=%s compact_requested=%s transactions=%d records_verified=%d "
