@@ -711,7 +711,9 @@ void the_lights_stand_on_the_last_line() {
     const std::string sending = R"({"kind":"bubble","key":"sending","look":{"side":"end","fill":"#333333"},"text":"more"})";
     r.under = sending;
     r.look();
-    check(bar.at.top < need("more").bubble.bottom && bar.at.bottom > need("more").bubble.top, "beside a message being sent");
+    check(bar.at.top < need("more").bubble.bottom && bar.at.bottom > need("more").bubble.top, "beside a message being sent: the lights " + std::to_string(bar.at.top) + " to " +
+              std::to_string(bar.at.bottom) + ", it " + std::to_string(need("more").bubble.top) + " to " +
+              std::to_string(need("more").bubble.bottom));
     r.extra = R"(,"problem":"Not sent.")";
     r.look();
     check(bar.at.top >= need("more").bubble.bottom, "under it when the AI's side has its own line above");

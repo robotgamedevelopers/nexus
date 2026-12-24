@@ -250,8 +250,9 @@ int main() {
     const fs::path game = fs::current_path() / "game";
     fs::remove_all(game);
     fs::create_directories(game / "scripts" / "views");
-    for (const char* name : {"theme.star", "window_config.star", "window_tabs.star", "window_scanner.star"}) {
-        fs::copy_file(fs::path(NEXUS_REPO_ROOT) / "scripts" / "views" / name, game / "scripts" / "views" / name);
+    // The window's own modules, all of them: which of the others the bar's and the tabs' load is theirs to say.
+    for (const auto& module : fs::directory_iterator(fs::path(NEXUS_REPO_ROOT) / "scripts" / "views")) {
+        if (module.path().extension() == ".star") fs::copy_file(module.path(), game / "scripts" / "views" / module.path().filename());
     }
     looks(game);
     work(game);
