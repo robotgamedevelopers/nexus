@@ -83,7 +83,7 @@ using Clock = nexus::app::engine::AwakeClock;
 using nexus::app::engine::RescueTime;
 constexpr auto kFrameBudget = RescueTime::budget;
 
-std::uint64_t steady_ns(Clock::time_point at) {
+std::uint64_t awake_ns(Clock::time_point at) {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count());
 }
 
@@ -294,7 +294,7 @@ public:
         ci::Message frame;
         frame.kind = ci::MessageKind::frame_tick;
         frame.frame_tick = tick;
-        if (!pacer_.take(tick.frame_number, steady_ns(now), frame.frame_tick.present_at_ns)) return {};
+        if (!pacer_.take(tick.frame_number, awake_ns(now), frame.frame_tick.present_at_ns)) return {};
         timers_.arm_frame(now);
         return window_.send(frame);
     }
