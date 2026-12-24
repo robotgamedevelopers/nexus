@@ -10,8 +10,10 @@
 (* beside this module; it starts once the server has read the version      *)
 (* installed (a harness's first step). Each record names the step and the  *)
 (* state after it: the world's (the clock, the newest version, the version *)
-(* installed, each AI's open turn by the version it runs) and the book's   *)
+(* installed, each AI's open turn by the version it runs, the version each  *)
+(* version's file holds) and the book's                                    *)
 (* (its phase, the target, the last check, the refused versions, the hold, *)
+(* whether the harness installs beside running turns,                      *)
 (* the too-old start, the version before the update). Each step is the     *)
 (* spec's, by the branch that ends in the code's state; a step that no     *)
 (* branch of the spec takes there is a deadlock. TraceMatches holds on     *)
@@ -20,12 +22,12 @@
 EXTENDS Naturals, Sequences, TLC, HarnessUpdateTraceData
 
 VARIABLES now, latest, installed, phase, target, lastCheck, never, refused, held, tooOld, tooOldSeen, keep, turns,
-          installs, cut, early, i
+          disk, installs, cut, early, i
 
 H == INSTANCE HarnessUpdate WITH MaxVersion <- TraceMaxVersion, Initial <- TraceInitial, Breaks <- TraceBreaks,
                                  Ceiling <- TraceCeiling, Interval <- TraceInterval, MaxTime <- TraceMaxTime,
                                  AIs <- TraceAIs, CanCheck <- TraceCanCheck, PersonPin <- TracePersonPin,
-                                 Fault <- "none"
+                                 Beside <- TraceBeside, Fault <- "none"
 
 ASSUME Len(Trace) >= 1
 
@@ -39,6 +41,7 @@ Step(r) ==
       [] r.op = "look"    -> H!Look
       [] r.op = "checked" -> H!Checked
       [] r.op = "begin"   -> H!Begin
+      [] r.op = "begin-beside" -> H!BeginBeside
       [] r.op = "install" -> H!Install
       [] r.op = "canary"  -> H!Canary
       [] OTHER            -> FALSE
@@ -47,19 +50,19 @@ Step(r) ==
 Is(r) ==
     /\ now = r.now /\ latest = r.latest /\ installed = r.installed /\ phase = r.phase /\ target = r.target
     /\ lastCheck = r.lastCheck /\ never = r.never /\ refused = r.refused /\ held = r.held /\ tooOld = r.tooOld
-    /\ tooOldSeen = r.tooOldSeen /\ keep = r.keep /\ turns = r.turns
+    /\ tooOldSeen = r.tooOldSeen /\ keep = r.keep /\ turns = r.turns /\ disk = r.disk
 
 \* The same, of the state after a step.
 IsNext(r) ==
     /\ now' = r.now /\ latest' = r.latest /\ installed' = r.installed /\ phase' = r.phase /\ target' = r.target
     /\ lastCheck' = r.lastCheck /\ never' = r.never /\ refused' = r.refused /\ held' = r.held /\ tooOld' = r.tooOld
-    /\ tooOldSeen' = r.tooOldSeen /\ keep' = r.keep /\ turns' = r.turns
+    /\ tooOldSeen' = r.tooOldSeen /\ keep' = r.keep /\ turns' = r.turns /\ disk' = r.disk
 
 \* The code's state after record i - 1 (none before the first).
 TraceMatches == i > 1 => Is(Trace[i - 1])
 
 traceVars == <<now, latest, installed, phase, target, lastCheck, never, refused, held, tooOld, tooOldSeen, keep, turns,
-               installs, cut, early, i>>
+               disk, installs, cut, early, i>>
 
 TraceInit == H!Init /\ i = 1
 
@@ -78,4 +81,5 @@ BrokenOnce == H!BrokenOnce
 NotEarly == H!NotEarly
 UnderCeiling == H!UnderCeiling
 PinHolds == H!PinHolds
+TurnBinaryUnchanged == H!TurnBinaryUnchanged
 =============================================================================
