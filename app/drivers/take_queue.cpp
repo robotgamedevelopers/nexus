@@ -164,18 +164,22 @@ void DriverSessionManager::settle_take(Runtime& rt) {
     rt.take.returned.clear();
 }
 
+void DriverSessionManager::settle_ended_turn(Runtime& rt) {
+    // What the harness did not take in is first in the queue again (Done put it there), its entry shown already. What it
+    // did is done with: a later turn's failure is not this one's.
+    const auto& refused = rt.adapter->refused_steers();
+    for (auto& s : rt.take.steered) {
+        const bool back = refused.count(s.steer_id) != 0 &&
+                          std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(),
+                                      [&](const auto& p) { return is_persons(p) && p.text == s.text; });
+        if (back) rt.take.returned.push_back(std::move(s.text));
+    }
+    rt.take.steered.clear();
+}
+
 void DriverSessionManager::before_queued_open(Runtime& rt) {
     auto& take = rt.take;
     auto& queue = rt.snap.queue;
-    // The turn that was written into has ended. What the harness did not take in is first in the queue again, and its
-    // entry is in the transcript already.
-    for (auto& s : take.steered) {
-        const bool back = rt.adapter->refused_steers().count(s.steer_id) != 0 &&
-                          std::any_of(queue.begin(), queue.end(),
-                                      [&](const auto& p) { return is_persons(p) && p.text == s.text; });
-        if (back) take.returned.push_back(std::move(s.text));
-    }
-    take.steered.clear();
     take.entry_shown = false;
     if (queue.empty() || !is_persons(queue.front())) return;
     if (!take.returned.empty() && take.returned.front() == queue.front().text) {

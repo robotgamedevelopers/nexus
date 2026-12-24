@@ -175,6 +175,51 @@ void test_a_cut_turn_says_so() {
     CHECK(r.count("two") == 1);
 }
 
+// Read and answered in its own turn, it is done with: a later turn that fails, or a driver that goes under one, neither
+// sends it again nor says it may not have been read.
+void test_a_later_turn_leaves_it_alone() {
+    for (const bool exits : {false, true}) {
+        Rig r;
+        r.send("one");
+        r.send("two");
+        CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+        std::string uuid = r.lines.back().substr(r.lines.back().find("\"uuid\":\"") + 8);
+        uuid = uuid.substr(0, uuid.find('"'));
+        r.say(R"({"type":"command_lifecycle","state":"completed","command_uuid":")" + uuid + R"("})");
+        r.say(kResult);
+        CHECK(r.snap().open_turn == 0);
+        r.send("three");
+        CHECK(r.snap().open_turn == 2);
+        if (exits) {
+            r.host.exit_all(1);
+            CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        } else {
+            r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+        }
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.empty());
+        CHECK(r.count("two") == 1);
+        CHECK(r.shown().find("may not have reached") == std::string::npos);
+    }
+}
+
+// Given back at its turn's end and sent as the next turn, it is that turn's own prompt: a failure then queues nothing.
+void test_given_back_then_failed_is_not_queued_twice() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    r.say(kResult);
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 2);
+    const std::string limit = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
+    r.say(limit);
+    r.say(limit);       // once more, with no turn open
+    CHECK(r.snap().queue.empty());
+    CHECK(r.count("two") == 2);
+    CHECK(r.shown() == "P:one|P:two|");
+}
+
 // No record the store ever holds lacks them: each write has them queued or shown, so a crash after any one loses none.
 void test_no_write_lacks_them() {
     Rig r;
@@ -257,6 +302,8 @@ int main(int argc, char** argv) {
     if (argc != 1) return 2;
     test_a_failed_turn_gives_it_back();
     test_a_cut_turn_says_so();
+    test_a_later_turn_leaves_it_alone();
+    test_given_back_then_failed_is_not_queued_twice();
     test_no_write_lacks_them();
     test_written_into_the_turn();
     test_given_back_is_shown_once();

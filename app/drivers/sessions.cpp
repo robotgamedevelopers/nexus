@@ -2583,6 +2583,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         for (auto uit = untaken.rbegin(); uit != untaken.rend(); ++uit) {
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(*uit), false, false});
         }
+        settle_ended_turn(rt);
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
 

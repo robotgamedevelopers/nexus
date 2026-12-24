@@ -1,6 +1,7 @@
 // The person's choice of a session's model or effort (v1.0.80 src/sync/hub.cpp Hub::set, the SetModel and SetEffort
 // actions). v1's driver uses it from the next turn on. Here Codex's and Muse's next turn carries it; a running Claude,
-// Grok or Antigravity learns it only when its driver next starts, as after a typed /model
+// Grok or Antigravity learns it only when its driver next starts, and none is told to go back to its default, as after
+// a typed /model
 // (tests/take_queue_test.cpp --running-claude, expected to fail until the driver is told). It prints nothing in the conversation (Glenn, 2026-11-30: "I don't want the model
 // change stuff printing"), and an empty one is the harness's default. Whether the text is one a setting may have is the
 // game's (scripts/policy/session_settings.star), asked before this.

@@ -391,7 +391,7 @@ private:
             bool join_next = false;             // the person's next queued open takes every one of theirs, joined
             std::string join;
             std::uint64_t stopped_turn = 0;     // the turn it stopped: once
-            std::vector<Steered> steered;       // written into the open turn, each with its entry
+            std::vector<Steered> steered;       // written into the open turn, each with its entry; none once it ends
             std::deque<std::string> returned;   // not taken in: queued again, first, their entries shown already
             bool entry_shown = false;           // the open under way has its entry in the transcript already
         };
@@ -439,6 +439,7 @@ private:
                            bool& written);
     // What the open turn was given by an empty Enter and the harness did not say it took in; forgotten here.
     std::vector<std::string> untaken_of_turn(Runtime& rt) const;
+    void settle_ended_turn(Runtime& rt);        // at a turn's done, what it did not take in queued again
     void give_back_failed_turn(Runtime& rt);    // before the turn's steers are cleared
     void say_cut_with_turn(Runtime& rt);        // before a dead driver's adapter is replaced
     void settle_take(Runtime& rt);              // with nothing of the person's queued, nothing is joined later
