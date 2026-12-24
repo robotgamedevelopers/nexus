@@ -62,7 +62,8 @@ void the_accounts() {
     drivers::SessionSnapshot refused;
     refused.config.ai_name = "ada";
     refused.config.account = "two";
-    refused.sign_in_held = true;
+    facts.session_seen(refused, 1, true);
+    refused.sign_in_held = true;    // its provider refuses it in this run
     facts.session_seen(refused, 1, true);
     check(facts.usable_subscriptions("ada", "claude") == Names{"one"} && !facts.usable("ada", "two"), "a refused login is not");
     facts.signed_in("two");
