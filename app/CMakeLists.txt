@@ -571,6 +571,19 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        add_executable(app_engine_desktop_quoted_picture_test tests/engine_desktop_quoted_picture_test.cpp)
+        target_link_libraries(app_engine_desktop_quoted_picture_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_desktop_quoted_picture_test PRIVATE ${app_warnings})
+        set(picture_cases draft)
+        if(NOT WIN32) # Windows does not place uploads.
+            list(APPEND picture_cases caption)
+        endif()
+        foreach(picture_case IN LISTS picture_cases)
+            add_test(NAME app_engine_desktop_quoted_picture_${picture_case}
+                     COMMAND app_engine_desktop_quoted_picture_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${picture_case})
+            set_tests_properties(app_engine_desktop_quoted_picture_${picture_case} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        endforeach()
+        unset(picture_cases)
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
         # directory under one working directory. rig proves the harness. Every case fails on a sanitizer report.
