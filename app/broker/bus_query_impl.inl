@@ -16,36 +16,44 @@ inline std::uint64_t bus_parse_u64(std::string_view text, bool& ok) {
     return n;
 }
 
-inline std::string bus_pending_list(const bus::BusState& st, std::uint64_t session) {
-    struct Item {
-        std::uint64_t sent = 0;
-        std::uint64_t seq = 0;
-        std::string line;
-    };
-    std::vector<Item> items;
+// v1 busAge (src/sync/hub.cpp).
+inline std::string bus_age(std::uint64_t ms) {
+    const std::uint64_t s = ms / 1000;
+    if (s < 60) return std::to_string(s) + "s";
+    if (s < 3600) return std::to_string(s / 60) + "m";
+    return std::to_string(s / 3600) + "h " + std::to_string(s % 3600 / 60) + "m";
+}
+
+// v1 Hub's pending: what the driver holds and has not confirmed first, with how long it has held it, so that pending
+// never says 0 while mail is held; then what waits here, one whose driver did not start among it.
+inline std::string bus_pending_list(const bus::BusState& st, std::uint64_t session, std::uint64_t now) {
+    std::vector<const bus::BusMessage*> held, waiting;
     for (const auto& m : st.messages) {
         if (m.to_session != session) continue;
-        if (m.stage != bus::MessageStage::Queued && m.stage != bus::MessageStage::TakenPending) continue;
-        Item item;
-        item.sent = m.sent_at_ms;
-        item.seq = m.seq;
-        item.line = "Nexus message from " + m.from_ai + "  " + bus_one_cell(m.subject);
-        items.push_back(std::move(item));
+        if (m.stage == bus::MessageStage::TakenPending) held.push_back(&m);
+        if (m.stage == bus::MessageStage::Queued || m.stage == bus::MessageStage::WakeFailed) waiting.push_back(&m);
     }
-    std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
-        return a.sent != b.sent ? a.sent < b.sent : a.seq < b.seq;
-    });
-    std::string out = "Waiting " + std::to_string(items.size());
-    const std::size_t shown = std::min<std::size_t>(items.size(), 100);
-    for (std::size_t i = 0; i < shown; ++i) {
-        out.push_back('\n');
-        out += items[i].line;
+    const auto by_time = [](const bus::BusMessage* a, const bus::BusMessage* b) {
+        return a->sent_at_ms != b->sent_at_ms ? a->sent_at_ms < b->sent_at_ms : a->seq < b->seq;
+    };
+    std::stable_sort(held.begin(), held.end(), by_time);
+    std::stable_sort(waiting.begin(), waiting.end(), by_time);
+    const std::size_t count = held.size() + waiting.size();
+    std::string out = "Waiting " + std::to_string(count), items;
+    std::uint64_t oldest = 0;
+    std::size_t shown = 0;
+    const auto show = [&](const bus::BusMessage& m, const std::string& where) {
+        if (++shown <= 100) items += "\nNexus message from " + m.from_ai + "  " + bus_one_cell(m.subject) + where;
+    };
+    for (const auto* m : held) {
+        const std::uint64_t age = now > m->given_at_ms ? now - m->given_at_ms : 0;
+        oldest = std::max(oldest, age);
+        show(*m, "  (held in the driver, " + bus_age(age) + ")");
     }
-    if (items.size() > 100) {
-        out.push_back('\n');
-        out += "Showing the first 100.";
-    }
-    return out;
+    for (const auto* m : waiting) show(*m, {});
+    if (!held.empty()) out += " (" + std::to_string(held.size()) + " in driver, oldest " + bus_age(oldest) + ")";
+    if (count > 100) items += "\nShowing the first 100.";
+    return out + items;
 }
 
 inline std::string bus_kind_list() {
@@ -150,7 +158,7 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
     if (query.action == "pending") {
         if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
         if (mine == nullptr) return not_live();
-        return {true, bus_pending_list(st, mine->id)};
+        return {true, bus_pending_list(st, mine->id, clock_.now_ms())};
     }
     if (query.action == "show agents" || query.action == "show codex-agents") {
         if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
@@ -173,7 +181,7 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
         }
         std::string line = reported->turn_open ? "Active turn" : "Idle";
         line.push_back('\n');
-        line += bus_pending_list(st, mine->id);
+        line += bus_pending_list(st, mine->id, clock_.now_ms());
         return {true, line};
     }
     if (query.action == "status") {
