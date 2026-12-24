@@ -12,6 +12,11 @@ add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 
+# The Muse approvals' trace walk (models/MuseApprovalsTrace.tla).
+add_executable(app_drivers_muse_approvals_walk muse_approvals_walk.cpp)
+target_link_libraries(app_drivers_muse_approvals_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_muse_approvals_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
@@ -26,7 +31,39 @@ add_executable(app_drivers_hook_calls_walk hook_calls_walk.cpp)
 target_link_libraries(app_drivers_hook_calls_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_hook_calls_walk PRIVATE ${app_drivers_test_warnings})
 
+# Muse's spawn calls' trace walk (models/MuseSpawnsTrace.tla).
+add_executable(app_drivers_muse_spawns_walk muse_spawns_walk.cpp)
+target_link_libraries(app_drivers_muse_spawns_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_muse_spawns_walk PRIVATE ${app_drivers_test_warnings})
+
 if(APP_DRIVERS_TESTS)
+    # Muse's spawn calls (muse_spawns.h): a failed spawn's child, tied calls, the stuck line, through the adapter.
+    add_executable(app_drivers_muse_spawns_test muse_spawns_test.cpp)
+    target_link_libraries(app_drivers_muse_spawns_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_spawns_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_muse_spawns COMMAND app_drivers_muse_spawns_test)
+    set_tests_properties(app_drivers_muse_spawns PROPERTIES LABELS unit TIMEOUT 60)
+    # The read of a Muse session's log before a resume (muse_resume_read.h): the driver's log alone. It writes only
+    # under its own working directory.
+    add_executable(app_drivers_muse_resume_read_test muse_resume_read_test.cpp)
+    target_link_libraries(app_drivers_muse_resume_read_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_resume_read_test PRIVATE ${app_drivers_test_warnings})
+    set(resume_read_dir ${CMAKE_CURRENT_BINARY_DIR}/muse_resume_read)
+    file(MAKE_DIRECTORY ${resume_read_dir})
+    add_test(NAME app_drivers_muse_resume_read COMMAND app_drivers_muse_resume_read_test
+             WORKING_DIRECTORY ${resume_read_dir})
+    set_tests_properties(app_drivers_muse_resume_read PROPERTIES LABELS unit TIMEOUT 60)
+    # Each seed the trace checks run (models/CMakeLists.txt) reaches every case the passing trace must hold. Each runs
+    # in a directory of its own, where it writes its trace.
+    foreach(seed 1 2 3)
+        set(walk_dir ${CMAKE_CURRENT_BINARY_DIR}/muse_spawns_walk_reach_${seed})
+        file(MAKE_DIRECTORY ${walk_dir})
+        add_test(NAME app_drivers_muse_spawns_walk_reach_${seed}
+                 COMMAND app_drivers_muse_spawns_walk ${seed} 600 MuseSpawnsTraceData.tla --reach
+                 WORKING_DIRECTORY ${walk_dir})
+        set_tests_properties(app_drivers_muse_spawns_walk_reach_${seed} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
+
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
     target_compile_options(muse_terminal_test PRIVATE ${app_drivers_test_warnings})
@@ -39,6 +76,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_session_open_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_session_open COMMAND app_drivers_session_open_test)
     set_tests_properties(app_drivers_session_open PROPERTIES LABELS unit TIMEOUT 60)
+
+    # A Muse turn's completed agentMessage is its reply text, and no other turn's ever is (v1 backends.py:2962-2965).
+    add_executable(muse_reply_test muse_reply_test.cpp)
+    target_link_libraries(muse_reply_test PRIVATE nexus_app_drivers)
+    target_compile_options(muse_reply_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME muse_reply_unit COMMAND muse_reply_test)
+    set_tests_properties(muse_reply_unit PROPERTIES LABELS unit TIMEOUT 60)
 
     add_executable(fake_vendor_cli fake_vendor_cli.cpp)
     target_link_libraries(fake_vendor_cli PRIVATE nexus_app_drivers)
@@ -126,6 +170,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_pq_sign_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_pq_sign COMMAND app_drivers_pq_sign_test)
     set_tests_properties(app_drivers_pq_sign PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Muse approvals left unasked (row 2.4 part 2): decided once from whichever way Muse tells of them, and swept.
+    add_executable(app_drivers_muse_approvals_test muse_approvals_test.cpp)
+    target_link_libraries(app_drivers_muse_approvals_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_approvals_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_muse_approvals COMMAND app_drivers_muse_approvals_test)
+    set_tests_properties(app_drivers_muse_approvals PROPERTIES LABELS unit TIMEOUT 60)
 
     # Renewing a Claude sign-in, part one (claude_renewal.cpp): the CLI's OAuth settings read as v1 #2140 reads them
     # (Claude Code 2.1.353), when a renewal is due, the endpoint's answer classified, and the harness update's check.

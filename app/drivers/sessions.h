@@ -375,6 +375,11 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give);
     BusGiven bus_given(std::uint64_t bus_session) const;
 
+    // A Muse session's stuck line (muse_spawns.h, muse_stuck_line.cpp): when its host owes the line and a turn is open,
+    // steers `text` into that turn as no person's; Muse's answer marks it said on this host. Returns whether it was written; a line
+    // owed with no turn open, or one the turn refused, stays owed for the next turn on the same host.
+    bool say_muse_stuck_line(const std::string& session_id, std::string text, std::uint64_t now_ms = 0);
+
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
     Status clear_session_context(const std::string& session_id);
@@ -577,16 +582,23 @@ private:
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
     void log_line(std::string_view line) const;
-    // Row 1.15, as v1 (drivers/rpc/nexus_rpc/driver.py:383-384): a stdout line that passed the reader's limit is
+    // Row 1.15, as v1 (Rpc.read in drivers/rpc/nexus_rpc/driver.py): a stdout line that passed the reader's limit is
     // logged (the harness, the bytes read of it, its first bytes). If `turn_at_read`, the turn open when that read
     // began, is still the open turn and the driver is not already stopping or restarting, it ends that turn with
     // v1's sentence (code harness) and stops the driver: terminate(true), stopped_for_oversized_line set so no later
     // line of it is applied, and the exit path in poll_session reaps it and closes the turn as for any driver that
     // dies mid-turn (AppDrivers.tla CrashOrCutDriver). Otherwise (no turn then, or that turn already ended by a line
     // of the same read, or the driver already stopping) it is only logged: a turn opened since never pays for it.
+    // Row 2.18: with fault named, `over` are vendor lines that could not be read at all (not JSON, not a JSON object,
+    // or more than proto::kMaxVendorLineValues values); they take the same rule, as v1's Rpc.read fails the turn on a
+    // line it cannot read, so a turn whose last line is one of them is ended, never left open.
     Status handle_oversized_lines(Runtime& rt, const std::string& session_id, std::size_t limit,
                                   const std::vector<proto::OversizedLine>& over, std::uint64_t turn_at_read,
-                                  std::uint64_t now_ms);
+                                  std::uint64_t now_ms, VendorLineFault fault = VendorLineFault::None);
+    // One vendor line that could not be read (fault, from HarnessAdapter::last_line_fault), through
+    // handle_oversized_lines (row 2.18).
+    Status handle_unreadable_line(Runtime& rt, const std::string& session_id, std::string_view line,
+                                  VendorLineFault fault, std::uint64_t turn_at_read, std::uint64_t now_ms);
     // Row 2.12 (stderr_tail.cpp): the stderr lines the driver's handle read since the last call, each redacted by the
     // session's stream redactor before it is logged and kept in rt.stderr_tail; one past kMaxStderrLineBytes is
     // logged by its length only. With `finish`, the driver is gone: the redactor gives up what it still holds.

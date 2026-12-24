@@ -2,6 +2,7 @@
 #include <cstdio>
 #include "sessions.h"
 #include "startup_text.h"
+#include "muse_resume_read.h"
 #if !defined(_WIN32)
 #include <signal.h>
 #include <unistd.h>
@@ -725,7 +726,8 @@ void DriverSessionManager::log_line(std::string_view line) const {
 
 Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::string& session_id, std::size_t limit,
                                                    const std::vector<proto::OversizedLine>& over,
-                                                   std::uint64_t turn_at_read, std::uint64_t now_ms) {
+                                                   std::uint64_t turn_at_read, std::uint64_t now_ms,
+                                                   VendorLineFault fault) {
     if (over.empty()) return Status::ok();
     const bool stopping = rt.closing_since_ms.has_value() || rt.stopped_for_oversized_line;
     // Only the turn that was open when the read began: every byte of that read was written before any turn opened
@@ -734,7 +736,10 @@ Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::stri
     const bool end_turn = same_turn && !stopping;
     for (std::size_t i = 0; i < over.size(); ++i) {
         // The first bytes go through the turn redactor, then every byte outside printable ASCII is shown as '.'.
+        // The redactor reads the whole of what was kept of the line's start (up to kOversizedRedactBytes) before the
+        // log quotes its first kOversizedHeadBytes, so a secret that runs past the quoted bytes is matched whole.
         std::string head = scrub_text(over[i].head);
+        if (head.size() > proto::kOversizedHeadBytes) head.resize(proto::kOversizedHeadBytes);
         for (char& c : head) {
             const auto u = static_cast<unsigned char>(c);
             if (u < 0x20 || u > 0x7e) c = '.';
@@ -750,14 +755,45 @@ Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::stri
         } else {
             what = "no turn is open, so nothing else is done";
         }
+        const std::string len = " (" + std::to_string(over[i].bytes) + " bytes long)";
+        std::string passed;
+        switch (fault) {
+        case VendorLineFault::None:
+            passed = "passed the " + std::to_string(limit) + "-byte limit (" + std::to_string(over[i].bytes) +
+                     " bytes of it read)";
+            break;
+        case VendorLineFault::TooManyValues:
+            passed = "held more than the " + std::to_string(proto::kMaxVendorLineValues) +
+                     " JSON values nexus parses in one line" + len;
+            break;
+        case VendorLineFault::NotJson:
+            passed = "is not JSON" + len;
+            break;
+        case VendorLineFault::NotObject:
+            passed = "is not a JSON object" + len;
+            break;
+        }
         log_line("nexus drivers[" + session_id + "]: a " + std::string(harness_name(rt.snap.config.harness)) +
-                 " stdout line passed the " + std::to_string(limit) + "-byte limit (" + std::to_string(over[i].bytes) +
-                 " bytes of it read); " + what + ". It began: " + head);
+                 " stdout line " + passed + "; " + what + ". It began: " + head);
     }
     if (!end_turn) return Status::ok();
     // v1's sentence and the failed-turn code (driver_turn_failed, as a Harness error), shown as the turn's notice.
-    const std::string cause =
-        "The harness sent an RPC line longer than the " + std::to_string(limit) + " bytes nexus reads.";
+    std::string cause;
+    switch (fault) {
+    case VendorLineFault::None:
+        cause = "The harness sent an RPC line longer than the " + std::to_string(limit) + " bytes nexus reads.";
+        break;
+    case VendorLineFault::TooManyValues:
+        cause = "The harness sent an RPC line of more than the " + std::to_string(proto::kMaxVendorLineValues) +
+                " JSON values nexus parses.";
+        break;
+    case VendorLineFault::NotJson:
+        cause = "The harness sent an RPC line that is not JSON.";  // v1's sentence (Rpc.read)
+        break;
+    case VendorLineFault::NotObject:
+        cause = "The harness sent an RPC line that is not a JSON object.";
+        break;
+    }
     seal_growing_internal(rt, false);
     rt.snap.last_turn_errored = true;
     rt.snap.last_error_code = terminal_error_code(proto::ErrorCode::Harness);
@@ -772,6 +808,15 @@ Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::stri
     rt.closing_since_ms = now_ms;
     rt.stopped_for_oversized_line = true;
     return persist_session(rt.snap);
+}
+
+Status DriverSessionManager::handle_unreadable_line(Runtime& rt, const std::string& session_id, std::string_view line,
+                                                   VendorLineFault fault, std::uint64_t turn_at_read,
+                                                   std::uint64_t now_ms) {
+    const std::vector<proto::OversizedLine> one{
+        proto::OversizedLine{line.size(), std::string(line.substr(0, proto::kOversizedRedactBytes))}};
+    return handle_oversized_lines(rt, session_id, rt.proc ? rt.proc->stdout_line_limit() : proto::kMaxVendorLineBytes,
+                                  one, turn_at_read, now_ms, fault);
 }
 
 std::string DriverSessionManager::scrub_text(std::string_view in) const {
@@ -1106,6 +1151,11 @@ Status DriverSessionManager::recover_from_store(
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
         configure_adapter_context(rt);
         if (rt.proc) begin_hook_launch(rt);
+        // A driver taken over live was started by start_driver under the launch decision it is kept for: as admin,
+        // or (any other seat) walled by the engine, which a Claude launch is refused without. Either way a Claude
+        // driver has its permission bypass, so its can_use_tool is answered as start_driver's would be (row 2.4).
+        // A continuation installed below brings the old adapter, with the same answer in it.
+        if (rt.proc) rt.adapter->set_claude_permission_bypass(rt.snap.config.harness == Harness::Claude);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
     if (live_handovers) {
@@ -1536,11 +1586,15 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         if (!rt.snap.vendor_session_id.empty()) {
             const auto settle_until = std::chrono::steady_clock::now() + kMuseSettleBudget;
             bool gave_up = false;
+            // What the same read saw (a turn count gone down, admissions never started) is the driver's log's
+            // alone: neither is a spawn seen to fail (muse_resume_read.h).
+            MuseResumeRead seen;
             (void)settle_muse_session_subagents(rt.snap.config.account_home, rt.snap.vendor_session_id,
                                                 [settle_until, &gave_up] {
                                                     gave_up = std::chrono::steady_clock::now() >= settle_until;
                                                     return gave_up;
-                                                });
+                                                }, &seen);
+            for (const auto& line : muse_resume_log_lines(rt.snap.vendor_session_id, seen)) log_line(line);
             if (gave_up) {
                 std::fprintf(stderr, "nexus-server: %s's Muse session tree is too large to settle; it resumes as it is\n",
                              rt.snap.config.ai_name.c_str());
@@ -1790,7 +1844,10 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         // notification of a new Muse session goes to the adapter as ever. The open's own answer ends the boot, with the session id the adapter bound from it, or as a
         // failed boot; a session the harness lost is opened anew.
         JsonValue doc;
-        if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || !doc.is_object()) return Status::ok();
+        if (!parse_vendor_json(line, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues).is_ok() ||
+            !doc.is_object()) {
+            return Status::ok();
+        }
         const std::string asked = doc.get_str("method").value_or("");
         const bool loading = !rt.snap.vendor_session_id.empty();
         if (!asked.empty() && !doc.get("id") && (loading || rt.snap.config.harness != Harness::Muse) &&
@@ -1838,7 +1895,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         return Status::ok();
     }
     JsonValue doc;
-    if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || doc.get("method") ||
+    if (!parse_vendor_json(line, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues).is_ok() ||
+        doc.get("method") ||
         doc.get_u64("id") != rt.codex_boot_req_id) {
         return Status::ok();
     }
@@ -3333,6 +3391,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if ((eof || ex.exited) && !rt.closing_since_ms) rt.closing_since_ms = now_ms;
 
     bool says_up = false;
+    // The answers to the harness's requests go to the process these lines came from, and to no other: a line applied
+    // below may end it or start another in its place (row 2.4).
+    const ProcessHandle* const read_from = rt.proc.get();
+    const std::int64_t read_from_pid = rt.proc->pid();
+    const auto same_process = [&]() -> ProcessHandle* {
+        return (rt.proc && rt.proc.get() == read_from && rt.proc->pid() == read_from_pid) ? rt.proc.get() : nullptr;
+    };
     for (const auto& ln : lines) {
         if (rt.restart && !says_up) says_up = line_says_up(rt.snap.config.harness, ln);
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
@@ -3343,7 +3408,15 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
         dispatch_hook_calls(session_id, rt);
-        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(session_id, *rt.adapter, same_process());
+        if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
+            // Row 2.18: a vendor line that could not be read takes the over-limit line's rule, as v1's Rpc.read
+            // fails the turn on it (handle_oversized_lines).
+            Status vs = handle_unreadable_line(rt, session_id, ln, rt.adapter->last_line_fault(), turn_at_read, now_ms);
+            if (!vs.is_ok()) return vs;
+            if (!rt.proc || rt.stopped_for_oversized_line) break;
+            continue;
+        }
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
@@ -3359,6 +3432,11 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
     }
     if (!rt.proc) return Status::ok();
+    // Each poll is a tick of the injected clock for the harness's requests: Muse's approval sweep (row 2.4).
+    if (!rt.closing_since_ms && same_process()) {
+        rt.adapter->tick_agent_requests(now_ms);
+        write_agent_replies(session_id, *rt.adapter, same_process());
+    }
     if (!rt.closing_since_ms && rt.codex_boot != Runtime::CodexBoot::Ready &&
         rt.codex_boot_started_ms && now_ms >= *rt.codex_boot_started_ms &&
         now_ms - *rt.codex_boot_started_ms >= kCodexBootStepTimeoutMs) {
@@ -3945,6 +4023,13 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     evs.reserve(4);
     Status cb_err = Status::ok();
     const std::uint64_t turn_at_read = rt.snap.open_turn;
+    bool ended_by_unreadable = false;
+    // The answers to the harness's requests go to the process this chunk came from, and to no other (row 2.4).
+    const ProcessHandle* const read_from = rt.proc.get();
+    const std::int64_t read_from_pid = rt.proc ? rt.proc->pid() : -1;
+    const auto same_process = [&]() -> ProcessHandle* {
+        return (rt.proc && rt.proc.get() == read_from && rt.proc->pid() == read_from_pid) ? rt.proc.get() : nullptr;
+    };
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
         if (rt.stopped_for_oversized_line) return Status::ok();
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
@@ -3954,10 +4039,25 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             if (!bs.is_ok()) cb_err = bs;
             return bs;
         }
+        if (ended_by_unreadable) return Status::ok();
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
         dispatch_hook_calls(session_id, rt);
-        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(session_id, *rt.adapter, same_process());
+        if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
+            // As poll_session does (row 2.18): the over-limit line's rule. Nothing after it is applied only when it
+            // ended the turn (the driver stopped, or with no process the turn failed as a crash).
+            const bool had_proc = rt.proc != nullptr;
+            const std::uint64_t open_before = rt.snap.open_turn;
+            Status vs = handle_unreadable_line(rt, session_id, line, rt.adapter->last_line_fault(), turn_at_read,
+                                               now_ms);
+            if (!vs.is_ok()) {
+                cb_err = vs;
+                return vs;
+            }
+            if (!had_proc && open_before != 0 && rt.snap.open_turn != open_before) ended_by_unreadable = true;
+            return Status::ok();
+        }
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());

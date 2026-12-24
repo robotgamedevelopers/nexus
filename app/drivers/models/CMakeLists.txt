@@ -130,3 +130,45 @@ foreach(fault anylaunch keepold twice resetcount)
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_hook_calls_walk DATA HookCallsTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# Muse approvals left unasked (app/drivers/agent_requests.h MuseApprovals; v1.0.80 #2092; swap row 2.4 part 2).
+app_drivers_tlc(app_drivers_tlc_muse_approvals MuseApprovals MuseApprovals.cfg pass)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_cap MuseApprovals MuseApprovalsCap.cfg pass)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_no_sweep MuseApprovals witnesses/WMuseApprovalsNoSweep.cfg invariant PROPERTY BoundedWait)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_no_forget MuseApprovals witnesses/WMuseApprovalsNoForget.cfg invariant PROPERTY BoundedWait)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_no_dedupe MuseApprovals witnesses/WMuseApprovalsNoDedupe.cfg invariant PROPERTY NoRepeat)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_evict_late MuseApprovals witnesses/WMuseApprovalsEvictLate.cfg invariant PROPERTY CapRespected)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_muse_approvals_trace_${seed} MuseApprovalsTrace MuseApprovalsTrace.cfg pass
+                    WALK app_drivers_muse_approvals_walk DATA MuseApprovalsTraceData SEED ${seed} STEPS 300)
+endforeach()
+# Faulty C++ walks: the model as shipped must reject each.
+foreach(fault no-dedupe no-forget evict-late no-sweep)
+    app_drivers_tlc(app_drivers_tlc_muse_approvals_trace_faulty_${fault} MuseApprovalsTrace MuseApprovalsTrace.cfg
+                    invariant PROPERTY TraceMatches
+                    WALK app_drivers_muse_approvals_walk DATA MuseApprovalsTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()
+
+# Muse's spawn calls (app/drivers/muse_spawns.h), ported with v1's models (main e83970d9a, #2149): a failed spawn's
+# child is no running child, a failed call stalls only its own, and the stuck line is said once a host on a failure seen.
+app_drivers_tlc(app_drivers_tlc_muse_spawns MuseSpawns MuseSpawns.cfg pass)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_pair MuseSpawns MuseSpawnsPair.cfg pass)
+# 29,674,680 states, 8 min 36 s on eight workers (hulk, 2026-12-22): the nightly's.
+set_property(TEST app_drivers_tlc_muse_spawns_pair APPEND PROPERTY LABELS nightly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_untied MuseSpawns witnesses/WMuseSpawnsUntied.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_forgot MuseSpawns witnesses/WMuseSpawnsForgot.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_noopen MuseSpawns witnesses/WMuseSpawnsNoOpen.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_crossed MuseSpawns witnesses/WMuseSpawnsCrossed.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_twice MuseSpawns witnesses/WMuseSpawnsTwice.cfg invariant PROPERTY SaidOnce)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_unseen MuseSpawns witnesses/WMuseSpawnsUnseen.cfg invariant PROPERTY SaidOnSight)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_untaken MuseSpawns witnesses/WMuseSpawnsUntaken.cfg invariant PROPERTY StuckKnown)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_muse_spawns_trace_${seed} MuseSpawnsTrace MuseSpawnsTrace.cfg pass
+                    WALK app_drivers_muse_spawns_walk DATA MuseSpawnsTraceData SEED ${seed} STEPS 600)
+endforeach()
+# Faulty C++ walks: the un-faulted model must reject each (TraceMatches).
+foreach(fault untied forgot crossed twice unseen untaken)
+    app_drivers_tlc(app_drivers_tlc_muse_spawns_trace_faulty_${fault} MuseSpawnsTrace MuseSpawnsTrace.cfg
+                    invariant PROPERTY TraceMatches
+                    WALK app_drivers_muse_spawns_walk DATA MuseSpawnsTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()

@@ -229,9 +229,12 @@ Status write_grok_room(std::string_view account_home, bool include_project_tools
 // subagent.control.status_updated ("closed") for unfinished children before Muse session/resume.
 // The tree and the log are in the AI's own home, so their size is the AI's to choose: `give_up` is asked between
 // steps, and once it answers true nothing is written and none are closed (Muse then resumes with them as it left
-// them). start_driver gives it kMuseSettleBudget; v1 needed none, as it settled in the AI's own driver process.
+// them). `seen`, when given, is filled from the same pass, under the same budget: the turn count gone down and the
+// admissions never started (muse_resume_read.h), for the driver's log alone. start_driver gives it kMuseSettleBudget; v1 needed none, as it settled in the AI's own driver process.
+struct MuseResumeRead;
 std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id,
-                                                       const std::function<bool()>& give_up = {});
+                                                       const std::function<bool()>& give_up = {},
+                                                       MuseResumeRead* seen = nullptr);
 inline constexpr std::chrono::milliseconds kMuseSettleBudget{500};
 
 // Wraps vendor CLI argv with platform process wall (`nexus-sandbox` with `--read-dir`/`--write`/`--deny-write`/
