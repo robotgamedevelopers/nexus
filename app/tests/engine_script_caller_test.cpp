@@ -803,7 +803,9 @@ int main() {
         // Hold stella so run_tick deals c1.w1 deterministically to emma.
         CHECK(verb_succeeded(rpc_starlark(
             eng, "rowan", kVerbs, "dispatch", R"(["hold",{"kind":"row","target":"stella","reason":"pin"}])")));
-        CHECK(!engine_refused(rpc_starlark(eng, "rowan", kRun, "run_tick", "[1000]")));
+        const std::string r_tick = rpc_starlark(eng, "rowan", kRun, "run_tick", "[1000]");
+        if (engine_refused(r_tick)) std::fprintf(stderr, "run_tick refused: %s\n", r_tick.c_str());
+        CHECK(!engine_refused(r_tick));
         CHECK(sprint_val(eng, "sprint/consumer/c1.w1").find(R"("seat":"emma")") != std::string::npos);
 
         clock.set(1'796'000'042'000ULL);
