@@ -9,16 +9,30 @@ Run by .github/workflows/cancel-stale.yml, on one of two events:
   push to v2            cancels every queued push run on v2 whose commit is an ancestor of the pushed one: a later merge
                         supersedes it. Runs on the pushed commit, and runs already in progress, are left alone. main is
                         never touched (the workflow runs on no push to main, and only v2 runs are listed).
+  pull_request ready_for_review
+                        deletes the superseded runs on the pull request's head: a pull_request run of a workflow, on
+                        that very head, that ended cancelled while a newer run of the same workflow on the same head
+                        exists. The per-PR concurrency group cancels the older run the moment the newer one is queued
+                        (the draft's run when the draft is marked ready, or a second run GitHub starts for the one
+                        event, as on #2339). Jobs cancelled before they were evaluated keep their name as written, with
+                        the expressions unexpanded ("core (${{ matrix.target }})", "core-everywhere${{ ... }}"), so no
+                        job of the newer run has that name and GitHub reads the cancelled row as the check's latest
+                        result: the pull request reads red for a run nobody needs. Deleting the run takes its check
+                        rows off the pull request. A run in which any job ended other than success, skipped, neutral or
+                        cancelled is kept, so a real failure is never removed; a run not yet completed is looked at
+                        again (six passes, ten seconds apart) and then left alone.
 
 This run never cancels itself. A run that finishes or starts between listing and cancelling answers 409, which is fine.
 
   python3 .github/cancel-stale.py closed BRANCH HEAD_REPO
   python3 .github/cancel-stale.py push SHA
+  python3 .github/cancel-stale.py superseded SHA
 Environment: GITHUB_TOKEN (actions: write), GITHUB_REPOSITORY, GITHUB_RUN_ID; GITHUB_API_URL optional.
 """
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -109,10 +123,73 @@ def push(sha):
     print(f"{n} cancelled for v2 at {sha[:12]}")
 
 
+# A job that ended so told nothing against the newer run on the same head; any other end (failure, timed_out,
+# action_required, stale, startup_failure) is a result someone may need, and keeps its run.
+NOTHING_TOLD = {None, "success", "skipped", "neutral", "cancelled"}
+
+
+def paged(path, key, query):
+    page = 1
+    while True:
+        got = call("GET", path, dict(query, per_page=100, page=page))[key]
+        yield from got
+        if len(got) < 100:
+            return
+        page += 1
+
+
+def superseded(sha, passes=6, pause=10):
+    deleted, kept = set(), set()
+    for n in range(passes):
+        if n:
+            time.sleep(pause)
+        newest, older = {}, []
+        for run in paged("actions/runs", "workflow_runs", {"event": "pull_request", "head_sha": sha}):
+            wf = run["workflow_id"]
+            if wf not in newest or run["id"] > newest[wf]["id"]:
+                if wf in newest:
+                    older.append(newest[wf])
+                newest[wf] = run
+            else:
+                older.append(run)
+        waiting = 0
+        for run in older:
+            rid = run["id"]
+            if rid == OWN or rid in deleted or rid in kept:
+                continue
+            if run["status"] != "completed":
+                waiting += 1
+                continue
+            if run["conclusion"] != "cancelled":
+                kept.add(rid)
+                continue
+            told = sorted({j["conclusion"] for j in paged(f"actions/runs/{rid}/jobs", "jobs", {"filter": "all"})}
+                          - NOTHING_TOLD)
+            if told:
+                print(f"kept {rid} {run['name']}: a job in it ended {', '.join(told)}")
+                kept.add(rid)
+                continue
+            try:
+                call("DELETE", f"actions/runs/{rid}")
+                by = newest[run["workflow_id"]]["id"]
+                print(f"deleted {rid} {run['name']} {sha[:12]}: cancelled, superseded by run {by} on the same head")
+            except urllib.error.HTTPError as e:
+                if e.code == 403:  # a fork's pull request: the run's token cannot write actions
+                    print(f"not deleted {rid} {run['name']}: {e.code} {e.reason}")
+                elif e.code not in (404, 409):  # gone, or busy, since it was listed
+                    raise
+            deleted.add(rid)
+        if not waiting:
+            break
+    print(f"{len(deleted)} superseded runs deleted on {sha[:12]}")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "closed":
         closed(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 3 and sys.argv[1] == "push":
         push(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "superseded":
+        superseded(sys.argv[2])
     else:
         sys.exit(__doc__)

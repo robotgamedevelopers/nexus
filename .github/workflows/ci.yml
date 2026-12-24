@@ -146,6 +146,10 @@ jobs:
       # planted leg results (timed out, no runner, cancelled, missing, optional), no network.
       - name: The everywhere verdict, as planted
         run: python3 -I .github/everywhere_test.py
+      # cancel-stale deletes a cancelled run on a ready pull request's head only when a newer run of the same workflow on
+      # that head superseded it and no job in it failed: planted runs, no network.
+      - name: The superseded-run sweep, as planted
+        run: python3 -I .github/cancel_stale_test.py
       # Each per-area workflow's legs start on a pull request only when it changes a path the area builds from
       # (.github/areas.txt): the answer for planted changed files (tests/ci/area-paths), and every pattern names a
       # tracked file (git's index, so this runs after the v2 trees are removed from the working tree as well).

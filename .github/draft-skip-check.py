@@ -3,7 +3,8 @@
 start one, or that would leave a draft without its "not verified: draft" verdict.
 
 A workflow is in scope when its `on:` has pull_request with any of the types that start a run on a pushed head
-(opened, synchronize, reopened; no `types:` at all means those three). cancel-stale.yml's `types: [closed]` is not.
+(opened, synchronize, reopened; no `types:` at all means those three). cancel-stale.yml's
+`types: [closed, ready_for_review]` is not.
 In each workflow in scope:
   - pull_request's types are exactly [opened, synchronize, reopened, ready_for_review]: GitHub starts no run when a draft
     is marked ready for review unless ready_for_review is listed, and that run is the one that runs the legs.
