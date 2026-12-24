@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -45,7 +46,11 @@ struct Bench {
         cfg.ai_name = "emma";
         cfg.harness = harness;
         cfg.binary = "/bin/fixture";
-        cfg.account_home = "/srv/fixture-account";
+        // Grok's and Antigravity's room is written there at each start (rooms.h), inside the test's own directory.
+        const auto home = std::filesystem::current_path() / "transcript-entries-homes" / std::string(harness_name(harness));
+        std::filesystem::create_directories(home);
+        std::filesystem::permissions(home, std::filesystem::perms::owner_all);
+        cfg.account_home = home.string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }

@@ -172,7 +172,7 @@ void test_a_cut_turn_says_so() {
     CHECK(r.snap().queue.empty());
     CHECK(r.shown().find("N:1 message written into the turn may not have reached ada; send again what you still want "
                          "it to have.|") != std::string::npos);
-    CHECK(r.count("two") == 1);
+    CHECK(r.count(R"("content":"two")") == 1);   // the prompt; the standing instructions have the word too
 }
 
 // Read and answered in its own turn, it is done with: a later turn that fails, or a driver that goes under one, neither

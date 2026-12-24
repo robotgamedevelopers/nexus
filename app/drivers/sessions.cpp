@@ -2672,10 +2672,11 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         return Status::refused(std::string(kSteerLineTooLarge));
     }
     // The steer is in the driver (or waits behind the one in flight, as before). Its dispatch changes the record only
-    // when a person's steer ends a peer's part of the turn (the reply sealed before it): that is committed, and a
-    // failed commit is a fail-stop, returned as it is.
-    if (rt.snap.open_turn_is_peer == peer_before_dispatch) return Status::ok();
-    if (bus_shown && !bus_shown->empty()) {
+    // when a person's steer ends a peer's part of the turn (the reply sealed before it), or when it is another AI's
+    // message the person sees: that is committed, and a failed commit is a fail-stop, returned as it is.
+    const bool shows = bus_shown && !bus_shown->empty();
+    if (!shows && rt.snap.open_turn_is_peer == peer_before_dispatch) return Status::ok();
+    if (shows) {
         // Another AI's message taken into the turn stands below what the AI had said (v1 Hub::deliverBus).
         std::vector<SessionSnapshot::TranscriptItem> items;
         for (const auto& shown : *bus_shown) {

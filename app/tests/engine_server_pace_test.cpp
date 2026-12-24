@@ -2,6 +2,7 @@
 // though its parent sends nothing, no heartbeat among it (audit 03-window M1: it came on the one-second heartbeat).
 // Every wait has a bound; what is checked is that the words come at all without a message, never how fast.
 #include "app/engine/engine.h"
+#include "app/tests/claude_token_fixture.h"
 #include "app/runtime/abi.h"
 #include "app/sync/transcript_log.h"
 
@@ -137,6 +138,7 @@ const char* run(const fs::path& state, const char* repo_root) {
         !write_file(state / "nexus-config/driver-launch.json",
                     R"({"version":1,"binaries":{"claude":"/fixture/bin/claude"}})"))
         return "write the fixtures";
+    nexus::app::test::store_claude_fixture_tokens(state / "nexus-config");   // no Claude starts without its login
 
     SharedHost host;
     ae::EngineConfig config;
