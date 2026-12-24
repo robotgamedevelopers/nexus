@@ -679,6 +679,53 @@ void test_wrapped_vault_keeps_the_mas_owner_rule() {
     CHECK_REFUSED(nobody.load(), ErrorCode::owner_scope_denied);
 }
 
+// load(false), a job's worker beside the engine's store: it writes nothing at any marker state (no marker, no wrapping
+// key, no seat key wrapped), it opens wrapped seat keys once the engine wrapped them, and it refuses a missing key.
+void test_load_without_recover_changes_nothing() {
+    const fs_std::path dir = fresh_dir("read-only");
+    const std::string root = (dir / "vault").string();
+    const fs_std::path key_b = dir / "vault" / "keys" / "bravo.nxkey";
+    PqIdentity a, b, got;
+    make_unwrapped_vault(root, a, b);
+    auto store = std::make_shared<MemoryWrapKeyStore>();
+    const std::string plain = read_bytes(key_b);
+    for (const bool pending : {false, true}) {
+        if (pending) {
+            WrapMarker m;
+            CHECK_OK(new_wrap_id(m.id));
+            m.state = WrapMarker::State::pending;
+            CHECK_OK(write_wrap_marker(root, m));
+        }
+        VaultStore v(root, store);
+        CHECK_OK(v.load(/*recover=*/false));
+        CHECK(!v.wraps_seat_keys());
+        CHECK(store->reads == 0 && store->adds == 0);
+        CHECK(fs_std::exists(wrap_marker_path(root)) == pending);
+        CHECK(read_bytes(key_b) == plain);
+        CHECK_OK(v.load_local_identity("bravo", got));
+        CHECK(identity_equal(got, b));
+    }
+    {
+        VaultStore engine_store(root, store);
+        CHECK_OK(engine_store.load());
+    }
+    // A seat key put back in plaintext is the engine's to wrap at its next open, not this one's.
+    {
+        std::ofstream out(key_b, std::ios::binary | std::ios::trunc);
+        out << plain;
+    }
+    VaultStore v(root, store);
+    CHECK_OK(v.load(/*recover=*/false));
+    CHECK(v.wraps_seat_keys());
+    CHECK(read_bytes(key_b) == plain);
+    CHECK_OK(v.load_local_identity("alpha", got));
+    CHECK(identity_equal(got, a));
+    store->items.clear();
+    VaultStore lost(root, store);
+    CHECK_REFUSED(lost.load(/*recover=*/false), ErrorCode::missing_key);
+    CHECK(store->items.empty() && store->adds == 1);
+}
+
 } // namespace
 
 int main() {
@@ -696,6 +743,7 @@ int main() {
     test_resolve_wrap_location();
     test_unreadable_seat_key_marks_only_that_seat();
     test_wrapped_vault_keeps_the_mas_owner_rule();
+    test_load_without_recover_changes_nothing();
 #if !defined(_WIN32)
     test_server_store_follows_env();
     test_key_is_durable_before_the_marker_names_it();

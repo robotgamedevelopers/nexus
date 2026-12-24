@@ -421,13 +421,16 @@ Status VaultStore::seat_key_files(std::vector<std::string>& seats) const {
     return Status::success();
 }
 
-Status VaultStore::open_wrap() {
+Status VaultStore::open_wrap(bool may_change) {
     wrap_key_.clear();
     wrap_id_.clear();
     if (!wrap_store_) return Status::success();
 
     WrapMarker marker;
     if (Status ms = read_wrap_marker(root_dir_, marker); !ms.ok()) return ms;
+    // Not yet wrapped, and this open may not wrap it: a plaintext seat key opens as it is, a wrapped one is refused
+    // (from_seat_key_file).
+    if (!may_change && marker.state != WrapMarker::State::active) return Status::success();
     if (marker.state != WrapMarker::State::active) {
         // Refuse: wrapped seat keys with no active marker means the marker was lost (a partial restore, a deleted
         // file). A new id and key would leave those seat keys under a key the vault no longer names.
@@ -506,6 +509,7 @@ Status VaultStore::open_wrap() {
     }
     wrap_key_ = std::move(key);
     wrap_id_ = marker.id;
+    if (!may_change) return Status::success();
 
     // WrapOne, for each seat key still in plaintext: the migration of a vault made before keys were wrapped.
     std::vector<std::string> seats;

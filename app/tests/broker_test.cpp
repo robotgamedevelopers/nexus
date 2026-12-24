@@ -51,7 +51,7 @@ public:
 
 class MockPqTlsTransport final : public PqTlsTransport {
 public:
-    PqTlsSessionInfo next_tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+    PqTlsSessionInfo next_tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true, ""};
     std::vector<HttpRequest> http_calls;
     std::vector<std::string> mail_protos;
     std::vector<std::vector<std::string>> mail_cmds;
@@ -535,13 +535,13 @@ void test_github_sec02_and_social_pq_tls_enforcement() {
     }
 
     // PQ-TLS enforcement: classical X25519 or 128-bit cipher REFUSES BEFORE any credential crosses HTTP/IMAP!
-    tls.next_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+    tls.next_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true, ""};
     const std::string cls_bsky = extract_text(
         call_tool_json(srv, emma_mas, 5, "nexus_bsky", R"({"action":"timeline"})"), is_err);
     CHECK(is_err && cls_bsky.find("PQ-TLS refused") != std::string::npos);
     CHECK(tls.http_calls.empty());
 
-    tls.next_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_128_GCM_SHA256", true};
+    tls.next_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_128_GCM_SHA256", true, ""};
     const std::string cls_mail = extract_text(
         call_tool_json(srv, emma_mas, 6, "nexus_mail", R"({"action":"list"})"), is_err);
     CHECK(is_err && cls_mail.find("PQ-TLS refused") != std::string::npos);
@@ -553,7 +553,7 @@ void test_github_sec02_and_social_pq_tls_enforcement() {
     CHECK(tls.http_calls.empty());
 
     // Valid PQ-TLS succeeds for Bluesky, Mail, and Discord with untrusted banners, AI mail disclosure, & redaction!
-    tls.next_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+    tls.next_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true, ""};
     const std::string bsky_tl = extract_text(
         call_tool_json(srv, emma_mas, 8, "nexus_bsky", R"({"action":"timeline","limit":5})"), is_err);
     CHECK(!is_err);
@@ -1236,14 +1236,14 @@ public:
 
     bool check_pq_tls(const std::string&, std::uint16_t, PqTlsSessionInfo& out_tls, std::string&) override {
         // Preflight claims PQ-TLS is supported...
-        out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+        out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true, ""};
         return true;
     }
 
     HttpResponse http_request(const HttpRequest& req) override {
         HttpResponse r;
         // ...but the live connection downgrades to classical X25519!
-        r.tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+        r.tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true, ""};
         if (req.on_handshake_verify && !req.on_handshake_verify(r.tls, r.error)) {
             return r;  // Aborted after TLS handshake BEFORE sending req.headers / req.body!
         }
@@ -1254,7 +1254,7 @@ public:
 
     bool mail_session(const std::string&, const std::string&, std::uint16_t, const std::vector<std::string>& cmds,
                       PqTlsSessionInfo& out_tls, std::vector<std::string>&, std::string&) override {
-        out_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+        out_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true, ""};
         mail_cmds.push_back(cmds);
         payload_transmitted_on_wire = true;
         return true;
@@ -1263,7 +1263,7 @@ public:
     bool mail_session_verified(const std::string&, const std::string&, std::uint16_t,
                                const std::vector<std::string>& cmds, const PqVerifyFn& on_handshake_verify,
                                PqTlsSessionInfo& out_tls, std::vector<std::string>&, std::string& out_err) override {
-        out_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+        out_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true, ""};
         if (on_handshake_verify && !on_handshake_verify(out_tls, out_err)) {
             return false;  // Aborted BEFORE transmitting IMAP LOGIN / SMTP AUTH PLAIN!
         }

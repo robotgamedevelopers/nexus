@@ -74,7 +74,11 @@ public:
     bool holds_mas(const Owner& owner) const noexcept { return !mas_owner_.empty() && owner == mas_owner_; }
 
     // Initializes or loads registry from <root_dir> safely.
-    Status load();
+    // With `recover` false it replays nothing: a change another store has in progress is left to it, and the registry and
+    // seat files are read as they were before that change (for a lease on a job's worker beside the engine's store).
+    // Nor does it make a wrapping key or a marker, or wrap a seat key: it takes the wrapping key an active marker names,
+    // refused if that key is missing or wrong, and with no active marker it opens as with no wrapping-key store.
+    Status load(bool recover = true);
 
     // Sets an optional PQ-only recovery recipient (refuses classical/invalid recipients loudly).
     Status set_recovery_recipient(std::string_view pq_recipient);
@@ -177,7 +181,8 @@ private:
     Status upsert_seat_payload(std::string_view seat, std::string_view name, const SecretBytes& value,
                                bool is_key_seed, const PqIdentity& identity, std::size_t symmetric_bits);
     void record_audit(AuditEvent ev);
-    Status open_wrap();
+    // With `may_change` false it writes nothing (load without recover).
+    Status open_wrap(bool may_change);
     // Seats with a keys/<seat>.nxkey, sorted; a vault with no keys directory yet has none. Refused when the
     // directory is there but cannot be listed (a seat key left unread would be left unwrapped).
     Status seat_key_files(std::vector<std::string>& seats) const;

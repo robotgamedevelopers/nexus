@@ -1596,6 +1596,18 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
             return dec;
         }
+        // A play handed secrets runs a command with them, as nexus_secrets exec does: the same scope as exec
+        // (v1 076cbed36 asks secrets.exec besides the fleet's grant; v2 grants exec to no other seat yet, row 5.7).
+        if (query.tool == "nexus_fleet" && query.arguments.is_object()) {
+            const JsonValue* sv = query.arguments.find("secrets");
+            if (sv != nullptr && sv->is_array() && !sv->array_val.empty() &&
+                (!query.caller.is_admin || query.caller.is_child)) {
+                dec.allowed = false;
+                dec.reason = "SEC REFUSED (v2-secrets-exec-scope): a play handed secrets runs a command with them, "
+                             "as nexus_secrets exec does, which is allowed only for non-child admin AIs";
+                return dec;
+            }
+        }
         dec.allowed = true;
     } else {
         dec.capability = "unknown." + query.tool;
@@ -1628,7 +1640,61 @@ void DefaultSecretRedactor::register_secret(std::string value) {
         secrets_.push_back(std::move(value));
         std::sort(secrets_.begin(), secrets_.end(),
                   [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
+    } else {
+        // Already held: this copy is not kept, so it is wiped before its memory goes back.
+        wipe_str(value);
     }
+}
+
+std::string replace_values_one_pass(std::string_view text,
+                                    const std::vector<std::pair<std::string_view, std::string_view>>& values,
+                                    std::string_view spanning_mark) {
+    // next[i]: values[i]'s next occurrence not yet covered (npos: none). Every occurrence is visited, overlapping ones
+    // too (the next search starts one byte after the last occurrence), and each joins the run it overlaps.
+    constexpr std::size_t npos = std::string_view::npos;
+    std::vector<std::size_t> next(values.size(), npos);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (!values[i].first.empty()) next[i] = text.find(values[i].first);
+    }
+    std::string out;
+    out.reserve(text.size());
+    std::size_t at = 0;
+    while (true) {
+        std::size_t first = npos;
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if (next[i] == npos) continue;
+            if (first == npos || next[i] < next[first] ||
+                (next[i] == next[first] && values[i].first.size() > values[first].first.size())) {
+                first = i;
+            }
+        }
+        if (first == npos) break;
+        // The run [start, end): grown by every occurrence that starts inside it, of any value.
+        const std::size_t start = next[first];
+        std::size_t end = start + values[first].first.size();
+        bool spans = false;
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                while (next[i] != npos && next[i] < end) {
+                    const std::size_t occ_end = next[i] + values[i].first.size();
+                    if (occ_end > end) {
+                        // Another value reaching past the run makes it span values; the same value (self-overlap)
+                        // keeps its name.
+                        if (i != first) spans = true;
+                        end = occ_end;
+                        grew = true;
+                    }
+                    next[i] = text.find(values[i].first, next[i] + 1);
+                }
+            }
+        }
+        out.append(text.substr(at, start - at));
+        out.append(spans ? spanning_mark : values[first].second);
+        at = end;
+    }
+    out.append(text.substr(at));
+    return out;
 }
 
 void strip_control_and_bidi(std::string& text) { strip_control_and_bidi_impl(text); }
@@ -1644,13 +1710,13 @@ std::string DefaultSecretRedactor::redact(std::string_view input) const {
     {
         std::lock_guard<std::mutex> lock(mu_);
         ext = scrubber_;
-        for (const std::string& sec : secrets_) {
-            if (sec.empty()) continue;
-            std::size_t pos = 0;
-            while ((pos = out.find(sec, pos)) != std::string::npos) {
-                out.replace(pos, sec.size(), "<REDACTED>");
-                pos += 10;
-            }
+        if (!secrets_.empty()) {
+            std::vector<std::pair<std::string_view, std::string_view>> marks;
+            marks.reserve(secrets_.size());
+            for (const std::string& sec : secrets_) marks.emplace_back(sec, "<REDACTED>");
+            std::string masked = replace_values_one_pass(out, marks, "<REDACTED>");
+            wipe_str(out);
+            out = std::move(masked);
         }
     }
     if (ext) {

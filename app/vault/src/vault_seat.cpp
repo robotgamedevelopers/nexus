@@ -74,7 +74,7 @@ void VaultStore::record_audit(AuditEvent ev) {
     audit_.push_back(std::move(ev));
 }
 
-Status VaultStore::load() {
+Status VaultStore::load(bool recover) {
     Status s = fs::ensure_private_dir(root_dir_);
     if (!s.ok()) return s;
     s = fs::ensure_private_dir(root_dir_ + "/seats");
@@ -84,7 +84,7 @@ Status VaultStore::load() {
 
     std::string raw;
     Status rs = fs::secure_read_public_file(registry_path(), 1024u * 1024u, raw);
-    if (rs.code == ErrorCode::missing_key) return open_wrap();
+    if (rs.code == ErrorCode::missing_key) return open_wrap(/*may_change=*/recover);
     if (!rs.ok()) return rs;
 
     std::map<std::string, SeatRecord, std::less<>> loaded_seats;
@@ -176,8 +176,10 @@ Status VaultStore::load() {
     }
     seats_ = std::move(loaded_seats);
     recovery_recipient_ = std::move(loaded_rec);
-    if (Status ri = recover_intents(); !ri.ok()) return ri;
-    return open_wrap();
+    if (recover) {
+        if (Status ri = recover_intents(); !ri.ok()) return ri;
+    }
+    return open_wrap(/*may_change=*/recover);
 }
 
 Status VaultStore::save_registry_unlocked() {

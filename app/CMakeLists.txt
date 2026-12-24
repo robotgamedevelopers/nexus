@@ -261,6 +261,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
     add_subdirectory(application)
+    # The outbound HTTPS client of nexus_mail, nexus_bsky and nexus_discord (row 1.11).
+    add_subdirectory(outbound)
 
     # The board's BoardHost over the A9 bus and the A2 store (app/broker/board_bus_host.h): the engine hands it to the
     # broker as BrokerConfig::board_host.
@@ -310,7 +312,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/attachment_receive.h
         engine/attachment_receive.cpp
         engine/attachment_engine.cpp
-        engine/attachment_send.cpp)
+        engine/attachment_send.cpp
+        engine/outbound_tools.h
+        engine/outbound_tools.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -331,6 +335,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_async_jobs
         nexus_app_walled_runner
         nexus_app_committed_definition
+        nexus_app_outbound
         nexus_app_bridge
         nexus_app_runtime
         nexus_app_broker
@@ -1339,6 +1344,18 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_bus_deliver_restart_test COMMAND app_engine_bus_deliver_restart_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_bus_deliver_restart_test)
         set_tests_properties(app_engine_bus_deliver_restart_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # nexus_mail's wiring: v1's argument checks, the credentials file, the account from the real Starlark policy,
+        # and the plan over app/outbound's in-process fake backend (row 1.11, part 2b).
+        add_executable(app_engine_outbound_tools_test tests/engine_outbound_tools_test.cpp)
+        target_link_libraries(app_engine_outbound_tools_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_outbound_tools_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/outbound/tests)
+        target_compile_definitions(app_engine_outbound_tools_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_outbound_tools_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_outbound_tools_test)
+        add_test(NAME app_engine_outbound_tools_test COMMAND app_engine_outbound_tools_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_outbound_tools_test)
+        set_tests_properties(app_engine_outbound_tools_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_copy_roots_test tests/engine_copy_roots_test.cpp)
         target_link_libraries(app_engine_copy_roots_test PRIVATE nexus_app_engine)
