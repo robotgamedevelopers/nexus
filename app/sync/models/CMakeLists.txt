@@ -138,6 +138,27 @@ app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invar
 app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
 
+# Row 3.7, the transcript's append-only layout and its record-by-record sync (AppTranscript.tla):
+# capacity 3, two transactions, both views; each reversed witness refused by its invariant; the
+# trace walk over the real TranscriptLog, Store, ServerSync and WindowSync at capacity 4. These run
+# wherever APP_SYNC_MODELS is ON (the nightly); app-sync.yml's pull-request legs pass it OFF, so a
+# pull request that changes them names its own run in its body.
+app_sync_tlc(app_transcript_tlc_model AppTranscript AppTranscript.cfg pass)
+app_sync_tlc(app_transcript_tlc_noerase AppTranscript witnesses/WAppTranscriptNoErase.cfg invariant
+             PROPERTY StoreHoldsPublished)
+app_sync_tlc(app_transcript_tlc_skiphidden AppTranscript witnesses/WAppTranscriptSkipHidden.cfg invariant
+             PROPERTY Converged)
+app_sync_tlc(app_transcript_tlc_stalecache AppTranscript witnesses/WAppTranscriptStaleCache.cfg invariant
+             PROPERTY CacheTruth)
+app_sync_tlc(app_transcript_tlc_rewriteall AppTranscript witnesses/WAppTranscriptRewriteAll.cfg invariant
+             PROPERTY MinimalWrites)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_transcript_trace_${seed} AppTranscriptTrace AppTranscriptTrace.cfg pass
+                 WALK app_transcript_walk DATA AppTranscriptTraceData SEED ${seed} STEPS 120)
+endforeach()
+app_sync_tlc(app_transcript_trace_faulty AppTranscriptTrace AppTranscriptTrace.cfg invariant PROPERTY Matches
+             NODEADLOCK WALK app_transcript_walk DATA AppTranscriptTraceData SEED 1 STEPS 1 FAULTY stale)
+
 # A blob the server does not hold, answered by the engine's resolver now or later (reply images): the model at two
 # ids and two asks each, its two reversed witnesses, and the trace walk over the real ServerSync and WindowSync.
 app_sync_tlc(app_sync_blob_tlc_model AppBlobResolve AppBlobResolve.cfg pass NODEADLOCK)
@@ -165,27 +186,6 @@ app_sync_tlc(app_sync_upload_trace_faulty AppUploadTrace AppUploadTrace.cfg inva
              WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY twice)
 app_sync_tlc(app_sync_upload_trace_faulty_by_id AppUploadTrace AppUploadTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY byid)
-
-# Row 3.7, the transcript's append-only layout and its record-by-record sync (AppTranscript.tla):
-# capacity 3, two transactions, both views; each reversed witness refused by its invariant; the
-# trace walk over the real TranscriptLog, Store, ServerSync and WindowSync at capacity 4. These run
-# wherever APP_SYNC_MODELS is ON (the nightly); app-sync.yml's pull-request legs pass it OFF, so a
-# pull request that changes them names its own run in its body.
-app_sync_tlc(app_transcript_tlc_model AppTranscript AppTranscript.cfg pass)
-app_sync_tlc(app_transcript_tlc_noerase AppTranscript witnesses/WAppTranscriptNoErase.cfg invariant
-             PROPERTY StoreHoldsPublished)
-app_sync_tlc(app_transcript_tlc_skiphidden AppTranscript witnesses/WAppTranscriptSkipHidden.cfg invariant
-             PROPERTY Converged)
-app_sync_tlc(app_transcript_tlc_stalecache AppTranscript witnesses/WAppTranscriptStaleCache.cfg invariant
-             PROPERTY CacheTruth)
-app_sync_tlc(app_transcript_tlc_rewriteall AppTranscript witnesses/WAppTranscriptRewriteAll.cfg invariant
-             PROPERTY MinimalWrites)
-foreach(seed 1 2 3)
-    app_sync_tlc(app_transcript_trace_${seed} AppTranscriptTrace AppTranscriptTrace.cfg pass
-                 WALK app_transcript_walk DATA AppTranscriptTraceData SEED ${seed} STEPS 120)
-endforeach()
-app_sync_tlc(app_transcript_trace_faulty AppTranscriptTrace AppTranscriptTrace.cfg invariant PROPERTY Matches
-             NODEADLOCK WALK app_transcript_walk DATA AppTranscriptTraceData SEED 1 STEPS 1 FAULTY stale)
 
 # Port piece D1, the growing reply in pieces (AppTranscriptGrowth.tla), both views: capacity 3 over two transactions,
 # and capacity 2 over three (a piece left by one reply, hidden growth over it, then another reply). Both at 3 pass the
