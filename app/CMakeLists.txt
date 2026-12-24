@@ -630,7 +630,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts dashboards
                 session_name reply_image attachment
                 three_ai_concurrent window_handover resize_keyboard session_waits
-                secret_dialog multiline_composer transcript_scroll client_lock
+                secret_dialog secrets multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
                 crash_loop_recovery fault_isolation error_codes bus_fanout
                 midturn_stop bus_reply_thread queued_stop_clear session_clear headless_attach
