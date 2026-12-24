@@ -421,7 +421,7 @@ void evidence_taken_back_only_with_its_prompt() {
     drivers::proto::Done done;
     done.turn = turn;
     host.says.push_back(drivers::proto::encode_driver_message(done));
-    (void)s.mgr->poll_session(sid, 0);
+    (void)s.mgr->poll_session(sid, 0, s.clock.now_ms());
     const drivers::SessionSnapshot* snap = s.mgr->session(sid);
     CHECK(snap != nullptr && snap->open_turn == 0 && snap->queue.size() == 1);
     const int failed_before = host.failed_writes;
