@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generates cases.json: v1's nexus_ui behaviour as data (README.md says where each rule comes from).
 
-A line-for-line model of main 01058c7a's nexus_ui path, run over a synthetic scenario:
+A line-for-line model of v1.0.80's nexus_ui path (the same as main 01058c7a's), run over a synthetic scenario:
   drivers/claude/src/house.ts uiFields (= drivers/rpc/nexus_rpc/house_tool.py ui_fields): the argument shape;
   src/server/ui_call.cpp uiCall: the verb checks, the request to the layer and the receipt / error wording;
   policy/native/src/lib.rs ui_call + ui_layer.rs: show, history, plan (set, unset, undo), files written.
@@ -10,7 +10,7 @@ indexmap): object keys sorted, compact; ui-layer.json pretty with two spaces and
 The window's validator (src/window_app.cpp windowPolicyProblem) is not modelled: the two values it refuses here are
 listed in WINDOW_REFUSES with the message window_app.cpp gives; every other value in the scenario is one it takes.
 
-Usage: gen_fixture.py <nexus checkout> <main rev> > cases.json
+Usage: gen_fixture.py <nexus checkout> <v1 rev, 6f6b54693 for v1.0.80> > cases.json
 Synthetic data only: the AI "quill", the person "sam", no host or path of any real machine.
 """
 import copy

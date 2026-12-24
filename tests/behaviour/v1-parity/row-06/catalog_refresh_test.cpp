@@ -13,6 +13,7 @@
 
 #include "adapters.h"
 #include "json.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -54,21 +55,15 @@ std::string missing_inputs(const Case& c) {
 
 } // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row06");
     const std::string path = argc > 1 ? argv[1] : NEXUS_ROW06_FIXTURE;
     std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        std::fprintf(stderr, "row-06: cannot read fixture %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(static_cast<bool>(in), "row-06: cannot read fixture " + path);
     std::stringstream buf;
     buf << in.rdbuf();
     JsonValue doc;
-    if (!parse_json(buf.str(), doc).is_ok()) {
-        std::fprintf(stderr, "row-06: fixture is not JSON\n");
-        return 2;
-    }
+    SETUP(parse_json(buf.str(), doc).is_ok(), "row-06: fixture is not JSON");
     const std::uint64_t seed_ms = doc.get_u64("seed_ms").value_or(0);
     const std::string seed_model = doc.get_str("seed_model").value_or("");
     const std::string want_model = doc.get_str("model_returned").value_or("");
@@ -78,10 +73,7 @@ int main(int argc, char** argv) {
         for (const auto& h : *hs->as_array()) {
             const auto* s = h.as_string();
             auto parsed = s ? parse_harness(*s) : std::nullopt;
-            if (!parsed) {
-                std::fprintf(stderr, "row-06: unknown harness in fixture\n");
-                return 2;
-            }
+            SETUP(parsed.has_value(), "row-06: unknown harness in fixture");
             harnesses.push_back(*parsed);
         }
     }
@@ -98,10 +90,8 @@ int main(int argc, char** argv) {
             cases.push_back(std::move(c));
         }
     }
-    if (harnesses.size() != 5 || cases.size() != 7 || seed_ms < 1000000) {
-        std::fprintf(stderr, "row-06: fixture shape changed (want 5 harnesses, 7 cases)\n");
-        return 2;
-    }
+    SETUP(harnesses.size() == 5 && cases.size() == 7 && seed_ms >= 1000000,
+          "row-06: fixture shape changed (want 5 harnesses, 7 cases)");
 
     int passed = 0, failed = 0;
     for (Harness h : harnesses) {
@@ -109,10 +99,7 @@ int main(int argc, char** argv) {
             // Seed: account "one" discovered seed_model at seed_ms (v2: one row per harness).
             st::MemFs mem;
             std::unique_ptr<st::Store> store;
-            if (!st::Store::open(mem, "row06", st::OpenOptions{}, store).is_ok()) {
-                std::fprintf(stderr, "row-06: store open failed\n");
-                return 2;
-            }
+            SETUP(st::Store::open(mem, "row06", st::OpenOptions{}, store).is_ok(), "row-06: store open failed");
             HarnessCatalog seed;
             seed.harness = h;
             seed.refreshed_at_ms = seed_ms;
@@ -120,37 +107,33 @@ int main(int argc, char** argv) {
             m.id = seed_model;
             m.is_default = true;
             seed.models.push_back(m);
-            if (!ModelCatalogStore::save(*store, seed).is_ok()) {
-                std::fprintf(stderr, "row-06: seed save failed\n");
-                return 2;
-            }
+            SETUP(ModelCatalogStore::save(*store, seed).is_ok(), "row-06: seed save failed");
             // oldFormat: v1 strips the row's format stamp here; a v2 row has none to strip.
             // update before/during: v1 writes the refresh-generation marker around the capture; v2 takes no generation.
             // otherAccount: v1 starts on account "two"; v2 loads by harness alone.
             const std::uint64_t now_ms = static_cast<std::uint64_t>(static_cast<std::int64_t>(seed_ms) + c.age_s * 1000);
             std::optional<HarnessCatalog> current;
-            if (!ModelCatalogStore::load(*store, h, current).is_ok()) {
-                std::fprintf(stderr, "row-06: load failed\n");
-                return 2;
-            }
+            SETUP(ModelCatalogStore::load(*store, h, current).is_ok(), "row-06: load failed");
             const bool v2_refresh = ModelCatalogStore::needs_refresh(current, now_ms);
             // v1 returns the seeded model whether or not it refreshes (discovery returns the same list).
             const bool model_ok = current && !current->models.empty() && current->models.front().id == want_model;
             const bool ok = v2_refresh == c.refresh && model_ok;
             const std::string name(harness_name(h));
-            if (ok) {
+            std::string case_name = name + "/" + c.name;
+            for (char& ch : case_name)
+                if (ch == ' ') ch = '-';
+            v1p::Case in_case(case_name);
+            const std::string why = missing_inputs(c);
+            if (CHECK_V1(ok, "v1 refresh=" + std::to_string(c.refresh ? 1 : 0) + ", v2 refresh=" +
+                                 std::to_string(v2_refresh ? 1 : 0) + (model_ok ? "" : ", model differs") +
+                                 (why.empty() ? "" : "; v2 lacks: ") + why)) {
                 ++passed;
                 std::printf("PASS %-11s %-20s refresh=%d\n", name.c_str(), c.name.c_str(), c.refresh ? 1 : 0);
             } else {
                 ++failed;
-                const std::string why = missing_inputs(c);
-                std::printf("FAIL %-11s %-20s v1 refresh=%d, v2 refresh=%d%s%s%s\n", name.c_str(), c.name.c_str(),
-                            c.refresh ? 1 : 0, v2_refresh ? 1 : 0, model_ok ? "" : ", model differs",
-                            why.empty() ? "" : "; v2 lacks: ", why.c_str());
             }
         }
     }
     std::printf("row-06: %d passed, %d failed of %d\n", passed, failed, passed + failed);
-    parity_line("v1_parity_row06", passed, failed);
-    return failed == 0 ? 0 : 1;
+    return v1p::finish();
 }
