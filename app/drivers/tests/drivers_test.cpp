@@ -2409,6 +2409,9 @@ void test_codex_failed_turn_keeps_driver_and_child() {
         if (method == "initialize") {
             return {"{\"id\":" + std::to_string(id) + R"(,"result":{}})"};
         }
+        if (method == "account/read") {
+            return {"{\"id\":" + std::to_string(id) + R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})"};
+        }
         if (method == "thread/start") {
             return {"{\"id\":" + std::to_string(id) + R"(,"result":{"thread":{"id":"root"}}})"};
         }
@@ -2431,6 +2434,7 @@ void test_codex_failed_turn_keeps_driver_and_child() {
     const auto poll = [&](std::uint64_t now) { CHECK(mgr->poll_session(cfg.session_id, 0, now).is_ok()); };
     poll(1000);
     poll(1001);
+    poll(1001);  // initialize, account/read, thread/start: one answer a poll
     CHECK(mgr->session(cfg.session_id)->open_turn == 1);
     const auto pid = mgr->driver_pid(cfg.session_id);
     CHECK(pid > 0);
@@ -2472,8 +2476,8 @@ void test_codex_failed_turn_keeps_driver_and_child() {
     CHECK(recovered->transcript.back().text == "Recovered");
     CHECK(mgr->driver_pid(cfg.session_id) == pid);
     CHECK(host.spawned_specs().size() == 1);
-    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "thread/start", "thread/goal/get", "turn/start",
-                                                "turn/start"}));
+    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "account/read", "thread/start",
+                                                "thread/goal/get", "turn/start", "turn/start"}));
 }
 
 void test_codex_boot_waits_for_thread_before_first_prompt() {
@@ -2520,9 +2524,23 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     CHECK(writes.size() == 3);
     CHECK(writes[1].get_str("method") == "initialized");
     CHECK(writes[1].get("id") == nullptr);
+    // The account before the thread (v1 backends.py:1736-1745).
+    CHECK(writes[2].get_str("method") == "account/read");
+    CHECK(writes[2].get("params")->get_bool("refreshToken") == false);
+    const auto account_id = writes[2].get_u64("id");
+    CHECK(account_id.has_value() && account_id != init_id);
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*init_id) + ",\"result\":{\"account\":null}}");
+    pump(12);
+    CHECK(writes.size() == 3);
+    CHECK(!mgr->session("42")->sign_in_held);
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*account_id) +
+                            R"(,"result":{"account":{"type":"chatgpt","email":"beta@example.com","planType":"pro"}}})");
+    pump(12);
+    CHECK(writes.size() == 4);
+    writes.erase(writes.begin() + 2);  // the indices below are the boot's without its account step
     CHECK(writes[2].get_str("method") == "thread/start");
     const auto start_id = writes[2].get_u64("id");
-    CHECK(start_id.has_value() && start_id != init_id);
+    CHECK(start_id.has_value() && start_id != init_id && start_id != account_id);
     host.enqueue_stdout_all(R"({"method":"thread/started","params":{"thread":{"id":"wrong"}}})");
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*init_id) + ",\"result\":{\"thread\":{\"id\":\"wrong\"}}}");
     pump(12);
@@ -2560,6 +2578,12 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     pump(15);
     CHECK(writes.size() == 8);
     CHECK(writes[6].get_str("method") == "initialized");
+    CHECK(writes[7].get_str("method") == "account/read");
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(*writes[7].get_u64("id")) +
+                            R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})");
+    pump(15);
+    CHECK(writes.size() == 9);
+    writes.erase(writes.begin() + 7);
     CHECK(writes[7].get_str("method") == "thread/resume");
     CHECK(writes[7].get("params")->get_str("threadId") == "th-42");
     const auto resume_id = writes[7].get_u64("id");
@@ -2622,7 +2646,9 @@ void test_codex_boot_timeout_preserves_queued_prompt() {
         bool exit_ready = false;
     };
 
-    for (bool wait_for_thread : {false, true}) {
+    // The step the boot waits at: 0 initialize, 1 account/read, 2 the thread.
+    for (int step : {0, 1, 2}) {
+        const bool wait_for_thread = step == 2;
         const TempDir tmp("codex-timeout");
         st::MemFs fs;
         std::unique_ptr<st::Store> store;
@@ -2643,12 +2669,17 @@ void test_codex_boot_timeout_preserves_queued_prompt() {
         CHECK(mgr->submit_prompt("42", "exactly once", nullptr, false, 100).is_ok());
         CHECK(mgr->poll_session("42", 5000, 100).is_ok());
         std::uint64_t phase_start = 100;
-        if (wait_for_thread) {
+        if (step >= 1) {
             host.answer(R"({"userAgent":"fixture"})");
             phase_start += 44'999;
             CHECK(mgr->poll_session("42", 5000, phase_start).is_ok());
         }
-        CHECK(host.writes.size() == (wait_for_thread ? 3u : 1u));
+        if (step >= 2) {
+            host.answer(R"({"account":{"type":"chatgpt","planType":"plus"}})");
+            phase_start += 44'999;
+            CHECK(mgr->poll_session("42", 5000, phase_start).is_ok());
+        }
+        CHECK(host.writes.size() == (step == 0 ? 1u : step == 1 ? 3u : 4u));
         CHECK(mgr->poll_session("42", 5000, phase_start + 44'999).is_ok());
         CHECK(host.terminated == 0);
         CHECK(!mgr->poll_session("42", 5000, phase_start + 45'000).is_ok());
@@ -2659,8 +2690,9 @@ void test_codex_boot_timeout_preserves_queued_prompt() {
         CHECK(snap->vendor_session_id.empty());
         CHECK(snap->queue.size() == 1);
         CHECK(snap->queue.front().text == "exactly once");
-        CHECK(snap->last_error_message.find(wait_for_thread ? "thread open timed out" : "initialize timed out") !=
-              std::string::npos);
+        CHECK(snap->last_error_message.find(wait_for_thread ? "thread open timed out"
+                                            : step == 1     ? "account check timed out"
+                                                            : "initialize timed out") != std::string::npos);
 
         CHECK(host.destroyed == 0);
         const auto reads_at_timeout = host.read_timeouts.size();
@@ -2672,6 +2704,8 @@ void test_codex_boot_timeout_preserves_queued_prompt() {
         CHECK(host.destroyed == 1);
         CHECK(mgr->admin_start("42", true, phase_start + 45'001).is_ok());
         host.answer(R"({"userAgent":"fixture"})");
+        CHECK(mgr->poll_session("42", 5000, phase_start + 45'002).is_ok());
+        host.answer(R"({"account":{"type":"chatgpt","planType":"plus"}})");
         CHECK(mgr->poll_session("42", 5000, phase_start + 45'002).is_ok());
         host.answer(R"({"thread":{"id":"retry-th"}})");
         CHECK(mgr->poll_session("42", 5000, phase_start + 45'003).is_ok());
@@ -3028,8 +3062,11 @@ void test_codex_generated_image_staging_and_adapter() {
         if (req.get_str("method") == "initialize") {
             return {R"({"id":1,"result":{"userAgent":"fixture"}})"};
         }
+        if (req.get_str("method") == "account/read") {
+            return {R"({"id":2,"result":{"account":{"type":"chatgpt","planType":"plus"}}})"};
+        }
         if (req.get_str("method") == "thread/start") {
-            return {R"({"id":2,"result":{"thread":{"id":"thr-mgr"}}})"};
+            return {R"({"id":3,"result":{"thread":{"id":"thr-mgr"}}})"};
         }
         if (line.find("\"turn/start\"") != std::string_view::npos) {
             JsonValue item = JsonValue::object();
@@ -3067,7 +3104,7 @@ void test_codex_generated_image_staging_and_adapter() {
     sc.include_project_tools = false;
     CHECK(mgr->create_or_update_session(sc).is_ok());
     CHECK(mgr->submit_prompt("codex-1", "make a poster", nullptr, false).is_ok());
-    for (std::uint64_t i = 0; i < 3; ++i) CHECK(mgr->poll_session("codex-1", 0, 1000 + i).is_ok());
+    for (std::uint64_t i = 0; i < 4; ++i) CHECK(mgr->poll_session("codex-1", 0, 1000 + i).is_ok());
     CHECK(mgr->session("codex-1")->open_turn == 0);
     const fs::path expected_mgr_staged = fs::path(real_cwd) / "incoming" / "generated" / "mgr-exec.png";
     CHECK(fs::exists(expected_mgr_staged));

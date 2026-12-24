@@ -1431,7 +1431,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
-    if (!reap_failed_codex_boot(rt)) return Status::refused("Codex driver is still stopping. Retry after it exits.");
+    if (!reap_failed_codex_boot(rt)) return Status::refused("The driver is still stopping. Retry after it exits.");
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     const auto decision = launch_key(rt.snap.config, admin);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
@@ -1767,7 +1767,7 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     rt.snap.last_turn_errored = true;
     // v1 reports a failed boot as the harness error (driver.py:1888-1899); Codex keeps its own code.
     rt.snap.last_error_code = rt.snap.config.harness == Harness::Codex ? "codex_startup" : "harness";
-    rt.snap.last_error_message = reason;
+    rt.snap.last_error_message = scrub_text(reason);  // it may quote the harness
     Status ps = persist_session(rt.snap);
     if (rt.restart) fail_pending_restart(rt.snap.config.ai_name, reason);
     return ps.is_ok() ? Status::failed(std::move(reason)) : ps;
@@ -1879,6 +1879,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
                 if (!as.is_ok()) return as;
             }
         }
+        // An account check that failed while the session opened ended this driver (sign_in.cpp end_unchecked_driver).
+        if (!rt.proc || rt.codex_boot_reaping) return Status::ok();
         if (!open_answer) {
             // An earlier call's answer: the open's own time starts now, as each of v1's calls has its own.
             if (asked.empty()) rt.codex_boot_started_ms = now_ms;
@@ -1903,6 +1905,23 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     }
     const auto* result = doc.get("result");
     const bool initializing = rt.codex_boot == Runtime::CodexBoot::Initialize;
+    if (rt.codex_boot == Runtime::CodexBoot::ReadAccount) {
+        Status as = codex_account_answered(rt, doc, now_ms);  // sign_in.cpp
+        if (!as.is_ok() || rt.codex_boot != Runtime::CodexBoot::ReadAccount) return as;
+        rt.codex_boot = Runtime::CodexBoot::OpenThread;
+        rt.codex_boot_started_ms = now_ms;
+        rt.codex_boot_req_id = rt.next_req_id++;
+        const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
+        // Row 1.16: Codex's standing instructions are the thread's developerInstructions, new or resumed.
+        Status ws = rt.proc->write_line(with_session_open_instructions(
+            Harness::Codex,
+            rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir,
+                                            rt.snap.vendor_session_id, rt.snap.config.include_project_tools,
+                                            rt.snap.config.model, rt.snap.config.effort, mcp_cmd),
+            rt.startup_context));
+        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
+        return Status::ok();
+    }
     if (doc.get("error") || !result || !result->is_object()) {
         const JsonValue* err = doc.get("error");
         if (!initializing && !rt.snap.vendor_session_id.empty() && err &&
@@ -1916,18 +1935,11 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     if (initializing) {
         Status ws = rt.proc->write_line(rt.adapter->encode_initialized());
         if (!ws.is_ok()) return fail_codex_boot(rt, "Could not send Codex initialized. Restart the driver to retry.");
-        rt.codex_boot = Runtime::CodexBoot::OpenThread;
+        rt.codex_boot = Runtime::CodexBoot::ReadAccount;
         rt.codex_boot_started_ms = now_ms;
         rt.codex_boot_req_id = rt.next_req_id++;
-        const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
-        // Row 1.16: Codex's standing instructions are the thread's developerInstructions, new or resumed.
-        ws = rt.proc->write_line(with_session_open_instructions(
-            Harness::Codex,
-            rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir,
-                                            rt.snap.vendor_session_id, rt.snap.config.include_project_tools,
-                                            rt.snap.config.model, rt.snap.config.effort, mcp_cmd),
-            rt.startup_context));
-        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not open a Codex thread. Restart the driver to retry.");
+        ws = rt.proc->write_line(rt.adapter->encode_account_read(rt.codex_boot_req_id));
+        if (!ws.is_ok()) return fail_codex_boot(rt, "Could not read the Codex account. Restart the driver to retry.");
         return Status::ok();
     }
     const auto* thread = result->get("thread");
@@ -3275,6 +3287,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             undo.restore(rt.snap, *rt.adapter);
             return ps;
         }
+        if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
         if (er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::RateLimit) {
             return drain_queue_internal(rt, now_ms);
         }
@@ -3433,6 +3446,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, ln, now_ms);
             if (!bs.is_ok()) return bs;
+            if (!rt.proc || rt.codex_boot_reaping) return Status::ok();  // its account was refused: it was ended
             continue;
         }
         std::vector<proto::DriverMessage> evs;
@@ -3456,6 +3470,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
         }
+        // Its account check failed and it was ended (end_unchecked_driver): nothing it wrote after is read.
+        if (!rt.proc || rt.codex_boot_reaping) return Status::ok();
         // The turn's end may have opened the next on a fresh driver (end_refused_driver): what the old one wrote after
         // it, and its exit, are none of the new one's.
         if (rt.proc && !same_process()) return Status::ok();
@@ -3482,8 +3498,11 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         return fail_codex_boot(rt, rt.codex_boot == Runtime::CodexBoot::Initialize
             ? "Codex initialize timed out. Restart the driver to retry."
+            : rt.codex_boot == Runtime::CodexBoot::ReadAccount
+            ? "Codex account check timed out (no answer to account/read). Restart the driver to retry."
             : "Codex thread open timed out. Restart the driver to retry.");
     }
+    if (account_check_overdue(rt, now_ms)) return Status::ok();
     {
         std::vector<proto::OversizedLine> over;
         rt.proc->take_oversized_lines(over);
@@ -3766,6 +3785,8 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.stopped_for_oversized_line = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
+    rt.account_check = 0;   // the next driver's checks count their own time, by the same ids
+    rt.account_check_since_ms = 0;
     rt.refused_login = false;
     seal_growing_internal(rt, false);
     rt.snap.driver_alive = false;

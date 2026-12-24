@@ -901,8 +901,14 @@ void rpc_turn(Rig& r, Harness h, Answers answers) {
     r.host.respond = [h, answers](const std::string& method, std::uint64_t id) -> std::vector<std::string> {
         if (auto it = answers.find(method); it != answers.end()) {
             std::string line = it->second(id);
-            if (line.empty()) return {};
-            return {std::move(line)};
+            // One answer, and what follows it in the same read, a line each.
+            std::vector<std::string> out;
+            for (std::size_t at = 0; at < line.size();) {
+                const std::size_t end = std::min(line.find('\n', at), line.size());
+                out.push_back(line.substr(at, end - at));
+                at = end + 1;
+            }
+            return out;
         }
         if (method == "initialize") {
             if (h == Harness::Codex || h == Harness::Muse) return {rpc_result(id, R"({"userAgent":"fixture"})")};
@@ -1077,17 +1083,32 @@ void muse_account_read_signed_out() {
     }
 }
 
+// The turn failed for a harness failure with the login kept: not held, the account not signed out, the turn closed
+// with the check's own words, and the next prompt goes (v1: the failure is the turn's, its receipt kept).
+void failed_keeping_the_login(Rig& r, std::string_view words) {
+    CHECK(!r.s("v1").sign_in_held);
+    CHECK(!r.mgr->account_signed_out("acct-a"));
+    CHECK(r.s("v1").open_turn == 0);
+    CHECK(r.s("v1").last_turn_errored);
+    if (r.s("v1").last_error_message.find(words) == std::string::npos) {
+        std::fprintf(stderr, "said: %s\n", r.s("v1").last_error_message.c_str());
+    }
+    CHECK(r.s("v1").last_error_message.find(words) != std::string::npos);
+}
+
 // muse_account.py:450-457 (an uncertain answer is a harness failure: the login is kept). v1 test:
-// test_muse_account.py:63 (test_uncertain_subscription_preserves_login: revoked False).
+// test_muse_account.py:63 (test_uncertain_subscription_preserves_login: revoked False). v1 raises before session/start,
+// so its prompt is never sent; v2 writes the session's open and the first prompt while the checks are answered (until
+// row 2.3 holds it back), so the check fails that turn and ends its driver: the same failure, said in v1's words.
 void muse_uncertain_subscription_keeps_the_login() {
     Rig r;
     rpc_turn(r, Harness::Muse,
              Answers{{"usage/refresh", [](std::uint64_t id) { return rpc_result(id, R"({"tierName":"old observation"})"); }}});
-    CHECK(prompt_written(r, Harness::Muse));
-    CHECK(!r.s("v1").sign_in_held);
+    CHECK(r.host.wrote("\"usage/refresh\"") == 1);
+    failed_keeping_the_login(r, "Muse could not verify an active subscription.");
 }
 
-// backends.py:2250-2253 and :380-392 (Grok: _x.ai/billing after session/new; a free tier is no-credential, revoked).
+// backends.py:2252-2253 and :380-392 (Grok: _x.ai/billing after session/new; a free tier is no-credential, revoked).
 // v1 test: test_driver.py:607 (grok: subscription_tier "free").
 void grok_free_tier() {
     Rig r;
@@ -1135,6 +1156,334 @@ void antigravity_verification_is_not_sign_in() {
     rpc_turn(r, Harness::Antigravity, a);
     CHECK(prompt_written(r, Harness::Antigravity));
     CHECK(!r.s("v1").sign_in_held);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Each further branch of v1's account checks (row 2.5 part 3).
+// ---------------------------------------------------------------------------------------------------------------
+
+// The Codex session's boot failed with its login kept: not held, the driver down for the boot, no prompt sent, the
+// person's prompt still queued (v1: a harness failure; the turn's prompt was never sent).
+void codex_boot_failed_keeping_the_login(Rig& r, std::string_view words) {
+    CHECK(!r.s("v1").sign_in_held);
+    CHECK(!r.mgr->account_signed_out("acct-a"));
+    CHECK(r.host.wrote("\"turn/start\"") == 0);
+    CHECK(r.host.wrote("\"thread/start\"") == 0);
+    CHECK(r.s("v1").last_error_code == "codex_startup");
+    if (r.s("v1").last_error_message.find(words) == std::string::npos) {
+        std::fprintf(stderr, "said: %s\n", r.s("v1").last_error_message.c_str());
+    }
+    CHECK(r.s("v1").last_error_message.find(words) != std::string::npos);
+    CHECK(r.s("v1").queue.size() == 1 && r.s("v1").queue.front().text == "hi");
+}
+
+// backends.py:1736 with driver.py:553-576 (account/read's error: a login refusal only for -32000/-32001 and one of the
+// seven words; any other error is "harness", in refused()'s words, driver.py:272-276). v1 test: test_driver.py:1394
+// (test_temporary_provider_failure_keeps_enrollment: an error that is no refusal keeps the receipt).
+void codex_account_read_error_keeps_the_login() {
+    Rig r;
+    rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t id) {
+                 return rpc_error(id, -32603, "internal   error\nreading auth");
+             }}});
+    codex_boot_failed_keeping_the_login(r, "The harness refused account/read: internal error reading auth");
+}
+
+// reach.py:41-50 and :172-189 on account/read: a refusal whose data says the network failed is unreachable, the login
+// kept. v1 test: drivers/rpc/test_reach.py RefusalCut.test_the_refusals_data_is_read.
+void codex_account_read_unreachable_keeps_the_login() {
+    Rig r;
+    rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t id) {
+                 return rpc_error(id, -32000, "Authentication required",
+                                  R"({"cause":"dial tcp: lookup auth.openai.com: no such host"})");
+             }}});
+    codex_boot_failed_keeping_the_login(r, "could not be checked");
+}
+
+// backends.py:1739-1740 (an account whose type is not "chatgpt": "Codex did not confirm a ChatGPT account.", a harness
+// failure) and :392 (a ChatGPT plan v1 does not know: "The provider did not identify a supported paid
+// subscription", a harness failure); :387-388 (an unpaid plan: no-credential, revoked). v1 tests: test_driver.py:607
+// states only the apiKey and chatgpt answers; these branches are stated from the code.
+void codex_account_kinds() {
+    {
+        Rig r;
+        rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t id) {
+                     return rpc_result(id, R"({"account":{"type":"enterprise","email":"person@example.com"}})");
+                 }}});
+        codex_boot_failed_keeping_the_login(r, "Codex did not confirm a ChatGPT account.");
+    }
+    {
+        Rig r;
+        rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t id) {
+                     return rpc_result(id, R"({"account":{"type":"chatgpt","planType":"mystery"}})");
+                 }}});
+        codex_boot_failed_keeping_the_login(r, "did not identify a supported paid subscription");
+    }
+    {
+        Rig r;
+        rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t id) {
+                     return rpc_result(id, R"({"account":{"type":"chatgpt","planType":"free"}})");
+                 }}});
+        CHECK(r.s("v1").sign_in_held);
+        CHECK(r.mgr->account_signed_out("acct-a"));
+        CHECK(r.host.wrote("\"thread/start\"") == 0);
+    }
+    for (const char* plan : {"Plus", "pro_lite", "business", "edu-plus"}) {
+        Rig r;
+        const std::string body = std::string(R"({"account":{"type":"chatgpt","planType":")") + plan + "\"}}";
+        rpc_turn(r, Harness::Codex, Answers{{"account/read", [body](std::uint64_t id) { return rpc_result(id, body); }}});
+        CHECK(!r.s("v1").sign_in_held);
+        CHECK(r.host.wrote("\"turn/start\"") == 1);
+    }
+}
+
+// driver.py:518-529 (account/read waits its answer up to 45 s, then TimeoutError: "harness", :1888-1898). v2 bounds
+// each step of the Codex boot at 30 s (sessions.cpp kCodexBootStepTimeoutMs, as initialize and the thread): no answer
+// fails the boot with the login kept and the prompt queued.
+void codex_account_read_never_answered() {
+    Rig r;
+    rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t) { return std::string(); }}});
+    CHECK(r.host.wrote("\"account/read\"") == 1);
+    r.poll("v1", 1004 + 29'000);
+    CHECK(r.s("v1").last_error_code.empty());
+    CHECK(r.s("v1").queue.size() == 1);
+    r.poll("v1", 1004 + 31'000);
+    codex_boot_failed_keeping_the_login(r, "account check timed out");
+}
+
+// A check that fails ends the driver it was made on: the prompts after it, one that waited and one given later, go only to
+// a driver that passed its own (v1 raises before each prompt).
+void failed_check_ends_the_driver() {
+    for (const Harness h : {Harness::Grok, Harness::Muse}) {
+        Rig r;
+        bool good = false;
+        const std::string method = h == Harness::Grok ? "_x.ai/billing" : "usage/refresh";
+        rpc_turn(r, h, Answers{{method, [&good, h](std::uint64_t id) {
+                     if (h == Harness::Grok) return rpc_result(id, good ? R"({"subscription_tier":"SuperGrok"})" : R"({"subscription_tier":"Basic"})");
+                     return rpc_result(id, good ? R"({"subscriptionActive":true})" : R"({})");
+                 }}});
+        CHECK(r.s("v1").last_turn_errored && !r.s("v1").sign_in_held && !r.s("v1").driver_alive);
+        CHECK(r.host.wrote("\"" + method + "\"") == 1);
+        good = true;
+        // A minute later: the new driver's check has its own 45 s, whatever became of the old one's.
+        const std::uint64_t turn = r.person("v1", "again", 62'000);
+        for (std::uint64_t t = 62'001; t < 62'006; ++t) r.poll("v1", t);
+        CHECK(turn != 0 || r.s("v1").open_turn != 0);
+        CHECK(r.host.wrote("\"" + method + "\"") == 2);     // the new driver is checked by itself
+        CHECK(r.s("v1").driver_alive && r.s("v1").open_turn != 0);
+    }
+}
+
+// Muse and Grok: a check that is never answered fails the turn at v1's 45 s, and its driver ends.
+void account_check_never_answered() {
+    for (const Harness h : {Harness::Grok, Harness::Muse}) {
+        Rig r;
+        const std::string method = h == Harness::Grok ? "_x.ai/billing" : "account/read";
+        rpc_turn(r, h, Answers{{method, [](std::uint64_t) { return std::string(); }}});
+        CHECK(r.host.wrote("\"" + method + "\"") == 1 && r.s("v1").open_turn != 0);
+        r.poll("v1", 1001 + 44'000);
+        CHECK(r.s("v1").open_turn != 0);
+        r.poll("v1", 1004 + 46'000);
+        failed_keeping_the_login(r, "The harness did not answer " + method);
+        CHECK(!r.s("v1").driver_alive);
+    }
+}
+
+// A /restart that waits for the turn is done by the check that ends it, and is over then: it never cuts a later turn.
+void restart_waits_for_an_unanswered_check() {
+    Rig r;
+    rpc_turn(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t) { return std::string(); }}});
+    REQUIRE(r.s("v1").open_turn != 0);
+    const std::int64_t old = r.pid("v1");
+    REQUIRE(r.mgr->restart_driver("v1", true, 45'500).is_ok());
+    r.poll("v1", 1004 + 46'000);
+    CHECK(r.s("v1").open_turn == 0 && r.pid("v1") != old && r.s("v1").driver_alive);   // the restart's own new driver
+    (void)r.person("v1", "after", 48'000);
+    for (std::uint64_t t = 48'001; t < 48'004; ++t) r.poll("v1", t);
+    const std::uint64_t turn = r.s("v1").open_turn;
+    CHECK(turn != 0);
+    r.poll("v1", 90'000);       // long past the restart's own deadline, and inside the new check's
+    CHECK(r.s("v1").open_turn == turn);
+}
+
+// What a refused driver wrote after its check is nobody's: no child of it is counted on a session with no driver.
+void nothing_is_read_after_a_failed_check() {
+    Rig r;
+    rpc_turn(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t id) {
+                 return rpc_result(id, R"({"subscription_tier":"Basic"})") + "\n" +
+                        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"vend-1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","kind":"subagent","title":"late","status":"in_progress"}}})";
+             }}});
+    CHECK(!r.s("v1").driver_alive && r.s("v1").child_count == 0 && r.s("v1").last_turn_errored);
+}
+
+// driver.py:541-542 (only the answer with the request's own id is its answer; v1 fails the turn on another). v2 reads
+// a Codex boot answer by its id alone (advance_codex_boot), so a signed-out answer under another id is not taken for
+// the account's, and the account's own answer then lets the turn go.
+void codex_account_answer_by_its_id_only() {
+    Rig r;
+    std::uint64_t asked = 0;
+    rpc_turn(r, Harness::Codex, Answers{{"account/read", [&asked](std::uint64_t id) {
+                 asked = id;
+                 return rpc_result(id + 100, R"({"account":null})");
+             }}});
+    REQUIRE(asked != 0);
+    CHECK(!r.s("v1").sign_in_held);
+    CHECK(r.host.wrote("\"turn/start\"") == 0);
+    r.host.say(r.pid("v1"), rpc_result(asked, R"({"account":{"type":"chatgpt","planType":"plus"}})"));
+    r.poll("v1", 1005);
+    r.poll("v1", 1006);
+    CHECK(!r.s("v1").sign_in_held);
+    CHECK(r.host.wrote("\"turn/start\"") == 1);
+}
+
+// drivers.cpp:1678-1688 (signedIn) and backends.py:1736 (every turn's driver reads the account): after the login
+// lands the session's new driver reads the account again, and its oldest waiting prompt, and only it, goes first.
+// v1 test: supervisor_test.cpp:1653-1668 with test_driver.py:607 (the good receipt's turn is ok).
+void codex_sign_in_reads_the_account_again() {
+    Rig r;
+    bool signed_in = false;
+    rpc_turn(r, Harness::Codex, Answers{{"account/read", [&signed_in](std::uint64_t id) {
+                 return signed_in ? rpc_result(id, R"({"account":{"type":"chatgpt","planType":"plus"}})")
+                                  : rpc_result(id, R"({"account":null})");
+             }}});
+    REQUIRE(r.s("v1").sign_in_held);
+    // Signed out: the driver was ended (no thread, no prompt), the person's prompt kept.
+    CHECK(r.host.ended.size() == 1);
+    CHECK(!r.s("v1").driver_alive);
+    CHECK(r.s("v1").last_error_code == "no_credential");
+    CHECK(r.s("v1").queue.size() == 1 && r.s("v1").queue.front().text == "hi");
+    const std::size_t spawns = r.host.spawns;
+    signed_in = true;
+    const std::vector<std::string> released = r.mgr->clear_account_sign_in_hold("acct-a", 1020);
+    CHECK(released.size() == 1);
+    for (std::uint64_t t : {1021ULL, 1022ULL, 1023ULL, 1024ULL}) r.poll("v1", t);
+    CHECK(r.host.spawns == spawns + 1);
+    CHECK(r.host.wrote("\"account/read\"") == 2);
+    CHECK(!r.s("v1").sign_in_held);
+    CHECK(r.host.wrote("\"turn/start\"") == 1);
+    CHECK(r.s("v1").open_turn != 0);
+    CHECK(r.s("v1").queue.empty());
+}
+
+// The same, with two prompts waiting: the login landing sends the oldest, and only it; the other keeps its place
+// (v1 writeNext, supervisor.cpp:2378-2379: the queue's front). A Codex driver boots first, so the prompt is taken
+// only once its thread is ready (a prompt taken out at the sign-in would go back behind the other).
+void codex_sign_in_sends_the_oldest_prompt() {
+    Rig r;
+    bool signed_in = false;
+    r.host.respond = [&signed_in](const std::string& method, std::uint64_t id) -> std::vector<std::string> {
+        if (method == "initialize") return {rpc_result(id, R"({"userAgent":"fixture"})")};
+        if (method == "account/read") {
+            return {signed_in ? rpc_result(id, R"({"account":{"type":"chatgpt","planType":"plus"}})")
+                              : rpc_result(id, R"({"account":null})")};
+        }
+        if (method == "thread/start") return {rpc_result(id, R"({"thread":{"id":"th-1"}})")};
+        return {};
+    };
+    r.add("v1", "ada", "acct-a", Harness::Codex);
+    REQUIRE(r.person("v1", "q-one", 1000) == 0);
+    REQUIRE(r.person("v1", "q-two", 1000) == 0);
+    REQUIRE(r.s("v1").queue.size() == 2);
+    r.poll("v1", 1001);
+    r.poll("v1", 1002);
+    REQUIRE(r.s("v1").sign_in_held);
+    signed_in = true;
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1010);
+    for (std::uint64_t t : {1011ULL, 1012ULL, 1013ULL, 1014ULL}) r.poll("v1", t);
+    CHECK(r.host.wrote("\"turn/start\"") == 1);
+    CHECK(r.host.wrote("q-one") == 1);
+    CHECK(r.host.wrote("q-two") == 0);
+    CHECK(r.s("v1").queue.size() == 1 && r.s("v1").queue.front().text == "q-two");
+}
+
+// muse_account.py:444-447 (account/read's own error: a refusal is no-credential, driver.py:553-558; any other a harness
+// failure), :450-451 (an account login that does not say its credential is required: a harness failure, the login
+// kept), and usage/refresh is never asked once account/read refused (it is v1's next call). v1 tests:
+// test_driver.py:1222 (the refusal) and :1394 (any other error keeps the receipt).
+void muse_account_read_answers() {
+    {
+        Rig r;
+        rpc_turn(r, Harness::Muse, Answers{{"account/read", [](std::uint64_t id) {
+                     return rpc_error(id, -32001, "Not authenticated.");
+                 }}});
+        CHECK(r.s("v1").sign_in_held);
+        CHECK(r.host.wrote("\"usage/refresh\"") == 0);
+    }
+    {
+        Rig r;
+        rpc_turn(r, Harness::Muse, Answers{{"account/read", [](std::uint64_t id) {
+                     return rpc_result(id, R"({"state":"loggedOut"})");
+                 }}});
+        CHECK(r.s("v1").sign_in_held);
+        CHECK(r.host.wrote("\"usage/refresh\"") == 0);
+    }
+    {
+        Rig r;
+        rpc_turn(r, Harness::Muse, Answers{{"account/read", [](std::uint64_t id) {
+                     return rpc_error(id, -32603, "backend unavailable");
+                 }}});
+        failed_keeping_the_login(r, "The harness refused account/read: backend unavailable");
+        CHECK(r.host.wrote("\"usage/refresh\"") == 0);
+    }
+    {
+        Rig r;
+        rpc_turn(r, Harness::Muse, Answers{{"account/read", [](std::uint64_t id) {
+                     return rpc_result(id, R"({"state":"accountLogin","credentialRequired":false})");
+                 }}});
+        failed_keeping_the_login(r, "Muse could not verify the browser-linked account.");
+        CHECK(r.host.wrote("\"usage/refresh\"") == 0);
+    }
+    {
+        // Signed in: usage/refresh follows account/read's answer, and the turn goes on.
+        Rig r;
+        rpc_turn(r, Harness::Muse, {});
+        CHECK(r.host.wrote("\"account/read\"") == 1);
+        CHECK(r.host.wrote("\"usage/refresh\"") == 1);
+        CHECK(!r.s("v1").sign_in_held);
+        CHECK(!r.s("v1").last_turn_errored);
+        CHECK(r.s("v1").open_turn != 0);
+    }
+}
+
+// backends.py:2252-2253 with :380-392 (:392, a tier Grok names that v1 does not know, or none: a harness failure, the login
+// kept), driver.py:553-558 (_x.ai/billing's refusal: no-credential), and the billing asked only once the session is
+// answered (v1: after session/new or session/load returns; a failed open asks nothing). v1 test: test_driver.py:607
+// (grok "free" and "SuperGrok"), :1222 (the refusal).
+void grok_billing_answers() {
+    {
+        Rig r;
+        rpc_turn(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t id) {
+                     return rpc_result(id, R"({"subscription_tier":"Basic"})");
+                 }}});
+        failed_keeping_the_login(r, "did not identify a supported paid subscription");
+    }
+    {
+        Rig r;
+        rpc_turn(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t id) {
+                     return rpc_result(id, R"({"on_demand_enabled":true})");
+                 }}});
+        failed_keeping_the_login(r, "did not identify a supported paid subscription");
+    }
+    {
+        Rig r;
+        rpc_turn(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t id) {
+                     return rpc_error(id, -32000, "Unauthorized");
+                 }}});
+        CHECK(r.s("v1").sign_in_held);
+    }
+    {
+        Rig r;
+        rpc_turn(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t id) {
+                     return rpc_result(id, R"({"subscription_tier":"SuperGrok Heavy"})");
+                 }}});
+        CHECK(!r.s("v1").sign_in_held);
+        CHECK(!r.s("v1").last_turn_errored);
+        CHECK(r.host.wrote("\"_x.ai/billing\"") == 1);
+    }
+    {
+        Rig r;
+        rpc_turn(r, Harness::Grok, open_answered_by(Harness::Grok, error_body(-32603, "no session"), true));
+        CHECK(r.host.wrote("\"_x.ai/billing\"") == 0);
+    }
 }
 
 struct Case {
@@ -1186,6 +1535,19 @@ const Case kCases[] = {
     {"antigravity_free_tier", antigravity_free_tier},
     {"paid_tiers_are_signed_in", paid_tiers_are_signed_in},
     {"antigravity_verification_is_not_sign_in", antigravity_verification_is_not_sign_in},
+    {"codex_account_read_error_keeps_the_login", codex_account_read_error_keeps_the_login},
+    {"codex_account_read_unreachable_keeps_the_login", codex_account_read_unreachable_keeps_the_login},
+    {"codex_account_kinds", codex_account_kinds},
+    {"codex_account_read_never_answered", codex_account_read_never_answered},
+    {"codex_account_answer_by_its_id_only", codex_account_answer_by_its_id_only},
+    {"codex_sign_in_reads_the_account_again", codex_sign_in_reads_the_account_again},
+    {"codex_sign_in_sends_the_oldest_prompt", codex_sign_in_sends_the_oldest_prompt},
+    {"muse_account_read_answers", muse_account_read_answers},
+    {"grok_billing_answers", grok_billing_answers},
+    {"failed_check_ends_the_driver", failed_check_ends_the_driver},
+    {"account_check_never_answered", account_check_never_answered},
+    {"restart_waits_for_an_unanswered_check", restart_waits_for_an_unanswered_check},
+    {"nothing_is_read_after_a_failed_check", nothing_is_read_after_a_failed_check},
 };
 
 } // namespace

@@ -734,6 +734,9 @@ void test_session_codex() {
     for (int i = 0; i < 2; ++i) CHECK(r.mgr->poll_session("cx", 0, 11).is_ok());
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + r.id_of("initialize").dump() + R"(,"result":{}})");
     for (int i = 0; i < 2; ++i) CHECK(r.mgr->poll_session("cx", 0, 12).is_ok());
+    r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + r.id_of("account/read").dump() +
+                              R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})");
+    for (int i = 0; i < 2; ++i) CHECK(r.mgr->poll_session("cx", 0, 12).is_ok());
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + r.id_of("thread/start").dump() +
                               R"(,"result":{"thread":{"id":"th-1"}}})");
     for (int i = 0; i < 2; ++i) CHECK(r.mgr->poll_session("cx", 0, 13).is_ok());

@@ -248,6 +248,15 @@ struct Vendor {
                 out.push_back(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":)" + js(session) +
                               R"(,"turnId":")" + tid + R"(","terminal":"completed"}})");
             }
+        } else if (method == "account/read") {
+            // A signed-in, paid account, as each harness says it (v1's fake_harness.py answers its checks so).
+            out.push_back(result(*id, h == Harness::Codex
+                ? R"({"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"},"requiresOpenaiAuth":true})"
+                : R"({"state":"accountLogin","credentialRequired":true})"));
+        } else if (method == "usage/refresh") {
+            out.push_back(result(*id, R"({"subscriptionActive":true,"tierName":"Fixture"})"));
+        } else if (method == "_x.ai/billing") {
+            out.push_back(result(*id, R"({"subscription_tier":"SuperGrok","on_demand_enabled":false})"));
         } else {
             out.push_back(result(*id, "{}"));
         }

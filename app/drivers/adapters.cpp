@@ -1995,6 +1995,8 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
             JsonValue::Object p;
             p["clientInfo"] = JsonValue(std::move(ci));
             p["capabilities"] = JsonValue(std::move(caps));
+            // Muse reads its account once initialize is answered (account_check_answered).
+            if (harness_ == Harness::Muse) account_checks_[req_id] = "initialize";
             return build_jsonrpc_req(req_id, "initialize", JsonValue(std::move(p)));
         }
         case Harness::Mock:
@@ -2011,6 +2013,71 @@ void HarnessAdapter::bind_codex_thread(const std::string& id) {
     vendor_sid_ = id;
     goal_.thread_id = id;
     codex_thread_bound_ = true;
+}
+
+std::string HarnessAdapter::encode_account_read(std::uint64_t req_id) const {
+    JsonValue::Object p;
+    p["refreshToken"] = false;
+    return build_jsonrpc_req(req_id, "account/read", JsonValue(std::move(p)));
+}
+
+void HarnessAdapter::send_account_check(std::string_view method) {
+    const std::uint64_t id = next_account_check_id_++;
+    account_checks_[id] = std::string(method);
+    agent_replies_.push_back(build_jsonrpc_req(id, method, JsonValue::object()));
+}
+
+// One answer to a request account_checks_ waits on. The answer to initialize (Muse) or the session's (Grok) sends the
+// first check and is read on as before (false); a check's own answer is consumed here (true): signed in sends the next
+// check (Muse's usage/refresh) or none, anything else is the turn's Error (login_words.h: NoCredential holds the
+// login, the rest fail the turn and keep it).
+bool HarnessAdapter::account_check_answered(const JsonValue& doc, std::uint64_t active_turn,
+                                            std::vector<proto::DriverMessage>& events_out) {
+    const auto id = doc.get_u64("id");
+    if (!id || doc.get("method")) return false;
+    const auto it = account_checks_.find(*id);
+    if (it == account_checks_.end()) return false;
+    const std::string step = it->second;
+    account_checks_.erase(it);
+    const bool answered = doc.get("result") != nullptr;
+    if (step == "initialize") {
+        if (answered) {
+            agent_replies_.push_back(encode_initialized());  // as v1 (muse_account.py check_grant, backends.py muse)
+            send_account_check("account/read");
+        }
+        return false;
+    }
+    if (step == "session/new" || step == "session/load") {
+        if (answered) send_account_check("_x.ai/billing");
+        return false;
+    }
+    login_requests_.erase(*id);
+    const std::optional<std::uint64_t> turn = active_turn > 0 ? std::optional<std::uint64_t>(active_turn)
+                                                              : std::nullopt;
+    auto failed = harness_ == Harness::Grok ? grok_billing_answer(doc, turn) : muse_account_answer(step, doc, turn);
+    if (failed) {
+        account_check_failed_ = true;
+        events_out.push_back(std::move(*failed));
+    } else if (step == "account/read") {
+        send_account_check("usage/refresh");
+    }
+    return true;
+}
+
+std::uint64_t HarnessAdapter::open_account_check() const {
+    const auto it = account_checks_.lower_bound(kAccountCheckFirstId);
+    return it == account_checks_.end() ? 0 : it->first;
+}
+
+proto::Error HarnessAdapter::account_check_unanswered(std::optional<std::uint64_t> turn) {
+    const auto it = account_checks_.lower_bound(kAccountCheckFirstId);
+    proto::Error out;
+    out.turn = turn;
+    out.code = proto::ErrorCode::Harness;
+    out.cause = "The harness did not answer " + (it == account_checks_.end() ? std::string("its account check") : it->second) + ".";
+    if (it != account_checks_.end()) account_checks_.erase(it);
+    account_check_failed_ = true;
+    return out;
 }
 
 std::string HarnessAdapter::encode_initialized() const {
@@ -2031,12 +2098,15 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         open_loaded_id_ = std::string(resume_id);
         open_recorded_ = true;
         auto params = grok_batch::acp_session_params(cwd, include_mcp ? project_tools : nullptr);
+        // Grok reads its billing once the session is answered (account_check_answered).
         if (!resume_id.empty()) {
             (*params.as_object_mut())["sessionId"] = std::string(resume_id);
             login_requests_[req_id] = "session/load";
+            if (harness_ == Harness::Grok) account_checks_[req_id] = "session/load";
             return build_jsonrpc_req(req_id, "session/load", std::move(params));
         }
         login_requests_[req_id] = "session/new";
+        if (harness_ == Harness::Grok) account_checks_[req_id] = "session/new";
         return build_jsonrpc_req(req_id, "session/new", std::move(params));
     }
     if (harness_ == Harness::Codex) {
@@ -2961,6 +3031,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         // as at any time (v1 driver.py Rpc.read 393-414); answer_agent_request above answers it.
         return Status::ok();
     }
+
+    // The account checks (v1 backends.py:2252-2253, muse_account.py:444-457).
+    if (account_check_answered(doc, active_turn, events_out)) return Status::ok();
 
     if (error_obj && error_obj->is_object()) {
         const auto cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
