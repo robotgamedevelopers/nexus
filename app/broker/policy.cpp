@@ -2,6 +2,7 @@
 #include "app/broker/policy.h"
 
 #include "app/broker/board_tools.h"
+#include "app/broker/ssh_fleet.h"
 
 #include "app/common/ai_name.h"
 
@@ -1567,13 +1568,13 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = why;
             return dec;
         }
-        const auto it = dir_.ssh_hosts.find(query.target);
-        if (it == dir_.ssh_hosts.end()) {
+        const SshHostEntry* host_entry = find_ssh_host(dir_.ssh_hosts, query.target);
+        if (host_entry == nullptr) {
             dec.allowed = false;
-            dec.reason = "SSH REFUSED: unknown fleet host '" + query.target + "'";
+            dec.reason = not_a_fleet_machine_words(query.target);
             return dec;
         }
-        if (it->second.domain == AccessDomain::mas_bandwidth &&
+        if (host_entry->domain == AccessDomain::mas_bandwidth &&
             (dec.domain != AccessDomain::mas_bandwidth || to_lower(query.caller.owner) != "glenn")) {
             dec.allowed = false;
             dec.reason = "SSH REFUSED: host '" + query.target + "' requires owner glenn in mas-bandwidth domain "

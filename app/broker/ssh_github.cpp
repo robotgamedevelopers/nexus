@@ -3,6 +3,7 @@
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
 #include "app/broker/registry_tool.h"
+#include "app/broker/ssh_fleet.h"
 
 #include <algorithm>
 #include <atomic>
@@ -758,9 +759,16 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     const PolicyDecision dec = policy.evaluate(pq);
     if (!dec.allowed) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, dec.reason));
 
-    const auto it = dir.ssh_hosts.find(host);
-    if (it == dir.ssh_hosts.end()) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: host '" + host + "' not registered"));
-    const SshHostEntry& entry = it->second;
+    const SshHostEntry* found = find_ssh_host(dir.ssh_hosts, host);
+    if (found == nullptr) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, not_a_fleet_machine_words(host)));
+    const SshHostEntry& entry = *found;
+    // v1 _pq_options_for: a non-admin AI has no shell login on some machines (the server policy's lists).
+    if (!(caller.is_admin && !caller.is_child) && dir.ssh_login_refusal) {
+        const std::string name = entry.host.empty() ? host : entry.host;
+        const auto os = dir.ssh_host_os.find(name);
+        const std::string no_login = dir.ssh_login_refusal(name, os == dir.ssh_host_os.end() ? std::string() : os->second);
+        if (!no_login.empty()) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, no_login));
+    }
     const std::string login = entry.user_override.empty() ? caller.ai_name : entry.user_override;
     std::string path_err;
     if (!validate_broker_private_path(dir.known_hosts_path, "known_hosts_path", path_err)) {
@@ -798,7 +806,8 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
         spec.argv.push_back("HostKeyAlias=" + entry.host_key_alias);
     }
     spec.argv.emplace_back("--");
-    const std::string dest = entry.address.empty() ? entry.host : entry.address;
+    // v1: the record's address (its HostName), else the host as the AI named it.
+    const std::string dest = entry.address.empty() ? host : entry.address;
     std::string scp_local_arg = path;
     if (is_scp && copy_in_scratch) {
         // The run's scratch directory is its working directory: scp names the file relative to it.
@@ -840,6 +849,30 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     plan.grant_read_dirs = {std::filesystem::path(known_hosts).parent_path().string()};
     plan.grant_net_tcp = {"22"};
     return plan;
+}
+
+bool fleet_registry_read_spec(const CallerContext& caller, const BrokerDirectory& dir,
+                              const std::vector<std::string>& inherited_env, CommandSpec& spec, int& timeout_seconds,
+                              std::string& why) {
+    JsonValue args = JsonValue::make_object();
+    JsonValue list = JsonValue::make_array();
+    for (const char* a : {"machine", "list", "--json"}) list.array_val.push_back(JsonValue::make_string(a));
+    args.set("args", std::move(list));
+    // A read: every AI may make it, so no grant is ever looked up.
+    const GrantCheck no_grants = [](const std::string&, const std::string&) { return false; };
+    const NovaConfigPlan plan = plan_registry_call(caller, args, no_grants, std::string(), inherited_env);
+    if (!plan.ok) {
+        why = plan.refusal;
+        return false;
+    }
+    spec = CommandSpec{};
+    spec.program = resolve_nova_bin_dir(dir, inherited_env) + "/nova-config";
+    spec.argv.push_back(spec.program);
+    spec.argv.insert(spec.argv.end(), plan.args.begin(), plan.args.end());
+    spec.env = clean_nova_bridge_env(inherited_env, caller);
+    spec.env.insert(spec.env.end(), plan.env.begin(), plan.env.end());
+    timeout_seconds = plan.timeout_seconds;
+    return true;
 }
 
 bool stage_copy_into(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why) {

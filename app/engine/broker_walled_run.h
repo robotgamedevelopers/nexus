@@ -14,11 +14,16 @@
 // runner resolves the seat from the server's own records, and refuses a caller it does not know.
 #pragma once
 
+#include "app/broker/ssh_fleet.h"
 #include "app/broker/ssh_github.h"
+#include "app/engine/async_jobs.h"
 #include "app/engine/walled_runner.h"
 #include "nexus/vault/types.h"
 
 #include <functional>
+#include <memory>
+#include <set>
+#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -40,5 +45,24 @@ using BrokerSecretLookup = std::function<bool(std::string_view vault_name, vault
 bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, const broker::CallerContext& caller,
                        const broker::BrokerRunPlan& plan, const BrokerSecretLookup& secrets,
                        broker::BrokerRunDone done, std::string& why);
+
+// nexus_ssh's fleet read (row 1.12 part 4), the step before its plan: one job on the coordinator whose worker runs
+// broker::read_fleet_for (the registry through `registry_runner`, the this-machine probe, the known_hosts copy and,
+// while `key_types` is empty, `ssh -Q key`, whose answer it keeps there for later calls). The registry read is the
+// server's own fixed `nova-config machine list --json` (fleet_registry_read_spec: nothing of the call's arguments is
+// in it), as v1's fleet_rows runs it outside any AI's sandbox. `done` is called once on the loop thread with the
+// snapshot; a read the coordinator ended (its deadline, a stop, a cancel) answers a snapshot that is not ok, with
+// the coordinator's words. False: nothing was submitted, `done` is never called, and `why` says why.
+struct BrokerFleetRead {
+    std::shared_ptr<broker::ProcessRunner> registry_runner;
+    broker::HereProbe probe;
+    std::shared_ptr<std::set<std::string>> key_types;
+    std::shared_ptr<std::mutex> key_types_mu;
+    std::function<std::uint64_t()> now_ms;
+};
+bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const broker::CallerContext& caller,
+                       const std::string& host, const broker::BrokerDirectory& dir,
+                       const std::vector<std::string>& inherited_env, const BrokerFleetRead& with,
+                       std::function<void(broker::FleetSnapshot)> done, std::string& why);
 
 }  // namespace nexus::app::engine

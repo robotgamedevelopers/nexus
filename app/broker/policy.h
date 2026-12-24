@@ -33,6 +33,10 @@ struct SshHostEntry {
     AccessDomain domain = AccessDomain::robotgamedevelopers;
 };
 
+// The entry `host` names (v1 fleet_endpoint, row 1.12): the key itself, else an entry's name, `<name>.<tailnet>.ts.net`
+// or its address, compared without case and a trailing dot dropped. Null: none. Defined in ssh_fleet.cpp.
+const SshHostEntry* find_ssh_host(const std::map<std::string, SshHostEntry>& hosts, std::string_view host);
+
 struct BskyAccountEntry {
     std::string handle;
     std::string pds_url = "https://bsky.social";
@@ -56,6 +60,10 @@ struct DiscordAccountEntry {
 struct BrokerDirectory {
     std::string owner = "glenn";
     std::string known_hosts_path;
+    // The fleet's known_hosts as the ssh-names play keeps it for the server login (v1 policy/ai_login.py
+    // fleet_known_hosts: <home>/.ssh/nova-fleet.known_hosts). Copied to known_hosts_path, off the loop, before each
+    // nexus_ssh call plans (ssh_fleet.h read_fleet_for). Empty: no copy.
+    std::string fleet_known_hosts_source;
     std::string broker_agent_socket;
     std::string github_config_dir;
     std::string github_secret_name = "GH_TOKEN";
@@ -81,6 +89,12 @@ struct BrokerDirectory {
     std::string config_sidecar;
     bool enable_host_nova_bridge = true;
     std::map<std::string, SshHostEntry> ssh_hosts;
+    // Each ssh_hosts entry's registry os, by its name (row 1.12: a non-admin AI has no login on a Darwin machine).
+    std::map<std::string, std::string> ssh_host_os;
+    // Why a non-admin AI has no shell login on a fleet machine (its name and registry os), or "": the server policy's
+    // ai_shell_login_refusal (scripts/policy/ssh_github.star; v1 policy/ai_login.py), its lists and its words. Unset:
+    // no machine is refused for its login.
+    std::function<std::string(const std::string& name, const std::string& os)> ssh_login_refusal;
     // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).
     std::set<std::string> supported_ssh_key_algorithms;
     std::map<std::string, BskyAccountEntry> bsky_accounts;
@@ -174,6 +188,8 @@ public:
 
     const BrokerDirectory& directory() const { return dir_; }
     void set_hook(const PolicyEvaluator* starlark_hook) { hook_ = starlark_hook; }
+    // The fleet as the registry last gave it (row 1.12: read off the loop before each nexus_ssh call plans).
+    void set_ssh_hosts(std::map<std::string, SshHostEntry> hosts) { dir_.ssh_hosts = std::move(hosts); }
 
     PolicyDecision evaluate(const PolicyQuery& query) const override;
 
