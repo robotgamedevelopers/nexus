@@ -898,7 +898,8 @@ void ReplyDrawer::begin(Frame& f) {
         sizings_.clear();
     }
     if (serial_ == f.serial) return;
-    // One that nothing but its own picture holds is gone from the window.
+    // One that nothing but its own picture holds is gone from the window. (One drawer draws them all: a second would hold
+    // each for the first.)
     for (auto it = own_pictures_.begin(); it != own_pictures_.end();) {
         it = !it->second || it->second->bytes.use_count() == 1 ? own_pictures_.erase(it) : std::next(it);
     }

@@ -722,6 +722,13 @@ void the_images_sent_stand_above_the_message() {
               pictures[2].right - pictures[2].left < 480 && near(pictures[2].right, kRight),
           "as wide as a message may be, its shape kept");
 
+    // Let go by the window, a picture's bytes go too.
+    std::weak_ptr<const std::string> wide = r.facts.sent["incoming/4/wide.png"].bytes;
+    r.facts.sent["incoming/4/wide.png"].bytes = std::make_shared<const std::string>(pixel);
+    check(!wide.expired(), "what is drawn holds its bytes");
+    r.facts.sent.erase("incoming/4/wide.png");
+    r.look();
+    check(wide.expired() && shows("incoming/4/wide.png"), "and lets them go");
     // One that did not decode, and one the window does not hold: their lines stay.
     r.facts.sent["incoming/5/bad.png"] = {std::make_shared<const std::string>("not an image"), 10, 10};
     r.add(Kind::Person, "incoming/5/bad.png\nincoming/6/gone.png\nand these?");
@@ -741,7 +748,7 @@ void the_images_sent_stand_above_the_message() {
     check(look.ok, "the look: " + look.error);
     r.look();
     check(r.refused.empty(), "a bubble with a session: " + r.refused);
-    if (loaded(pictures.size() > 3 ? pictures.size() : 4)) {
+    if (loaded(3)) {
         check(shows("Sent now") && !shows("C.png"), "a message on its way has its image");
     }
 }

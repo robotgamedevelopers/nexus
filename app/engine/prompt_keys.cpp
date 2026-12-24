@@ -185,6 +185,7 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
         AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt};
         if (with_images && !(next.upload = take_draft_with_images(sid))) return;
         composer::clear_text(draft);
+        next.pressed = ++after_upload_presses_;
         after_uploads_[sid].push_back(std::move(next));
         checkpoint_composers();
         return;
@@ -261,9 +262,15 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
 
 // The bubbles of what the state heard now shows itself, after the shell has read that state.
 void UnifiedWindowEngine::settle_sent_prompts() {
+    if (sent_prompts_.all().empty()) return;
+    // Their words alone: an unanswered message holds its images' bytes, and this runs in every frame.
+    struct Bubble { std::uint64_t id, session; std::string text; };
+    std::vector<Bubble> before;
     std::set<std::uint64_t> sessions;
-    const auto before = sent_prompts_.all();
-    for (const auto& sent : before) sessions.insert(sent.session);
+    for (const auto& sent : sent_prompts_.all()) {
+        before.push_back({sent.id, sent.session, sent.text});
+        sessions.insert(sent.session);
+    }
     for (const auto sid : sessions) sent_prompts_.settle(sid, shell_.pressed_for_session(sid).outgoing());
     const auto& after = sent_prompts_.all();
     for (const auto& sent : before) {

@@ -179,21 +179,23 @@ std::uint64_t UnifiedWindowEngine::pressed_now() const {
 }
 
 // The commands that waited for files, once none are on their way, whether or not they landed (v1 pollUpload).
-// A goal with files of its own is the next upload, and the rest wait for that.
+// In the order they were pressed, whichever sessions they are for. A goal with files of its own is the next upload, and
+// the rest wait for that.
 void UnifiedWindowEngine::send_after_uploads() {
-    for (auto it = after_uploads_.begin(); it != after_uploads_.end();) {
-        const auto sid = it->first;
-        while (!it->second.empty() && draft_uploads_.empty()) {
-            auto next = std::move(it->second.front());
-            it->second.pop_front();
-            if (next.upload) {
-                (void)start_upload(sid, std::move(*next.upload));
-            } else if (!send_prompt(sid, next.text, next.position)) {
-                window::composer::type_again(shell_.draft_for_session(sid), std::move(next.text));
-            }
-            checkpoint_composers();
+    while (draft_uploads_.empty() && !after_uploads_.empty()) {
+        const auto first = std::min_element(after_uploads_.begin(), after_uploads_.end(), [](const auto& a, const auto& b) {
+            return a.second.front().pressed < b.second.front().pressed;
+        });
+        const auto sid = first->first;
+        auto next = std::move(first->second.front());
+        first->second.pop_front();
+        if (first->second.empty()) after_uploads_.erase(first);   // none is kept empty
+        if (next.upload) {
+            (void)start_upload(sid, std::move(*next.upload));
+        } else if (!send_prompt(sid, next.text, next.position)) {
+            window::composer::type_again(shell_.draft_for_session(sid), std::move(next.text));
         }
-        it = it->second.empty() ? after_uploads_.erase(it) : std::next(it);
+        checkpoint_composers();
     }
 }
 
