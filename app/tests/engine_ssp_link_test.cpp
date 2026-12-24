@@ -145,7 +145,7 @@ void spoilt(const char* repo_root) {
     window_config.game_dir = window_config.repo_root = repo_root;
     window_config.state_dir = away.path.string();
     engine::UnifiedServerEngine server(config);
-    require(server.open().ok(), "a server");
+    require(server.open().ok() && server.grant_capability("pat", "registry.machine.add").ok(), "a server");
 
     const std::vector<std::uint8_t> key(link::kAes256KeyBytes, 9);
     const std::string ready = (state.path / "connect").string();

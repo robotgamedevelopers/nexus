@@ -198,6 +198,18 @@ private:
     std::map<std::string, std::deque<std::uint8_t>> in_;
 };
 
+// What the window holds of the session's transcript and its queue.
+std::string words_in(sync::WindowSync& window, const std::string& session) {
+    std::uint64_t open = 0;
+    std::vector<sync::SyncedTranscriptEntry> entries;
+    std::string said;
+    if (sync::read_replicated_session_transcript(window, std::stoull(session), open, entries)) {
+        for (const auto& entry : entries) said += entry.text + "\n";
+    }
+    for (const auto& row : window.list("session_prompt_queue")) said.append(row.value.begin(), row.value.end()).push_back('\n');
+    return said;
+}
+
 void good_window(Child& server, const char* what) {
     Relay relay(server);
     sync::WindowSync window(relay);
@@ -213,10 +225,7 @@ void good_window(Child& server, const char* what) {
     std::string shown;
     if (!server.until([&] {
             (void)window.tick();
-            shown.clear();
-            for (const char* kind : {"session_transcript", "session_prompt_queue", "session_info"}) {
-                for (const auto& row : window.list(kind)) shown.append(row.value.begin(), row.value.end()).push_back('\n');
-            }
+            shown = words_in(window, session);
             return shown.find("The AI goes on.") != std::string::npos;
         })) {
         for (const auto& answer : window.take_command_results()) {
@@ -227,8 +236,7 @@ void good_window(Child& server, const char* what) {
     }
 }
 
-std::size_t count(const store::Bytes& bytes, const std::string& words) {
-    const std::string text(bytes.begin(), bytes.end());
+std::size_t count(const std::string& text, const std::string& words) {
     std::size_t n = 0;
     for (auto at = text.find(words); at != std::string::npos; at = text.find(words, at + 1)) ++n;
     return n;
@@ -413,9 +421,7 @@ void once(const char* repo_root) {
     std::size_t said = 0;
     require(server.until([&] {
                 tick();
-                said = 0;
-                for (const auto& row : window.list("session_prompt_queue")) said += count(row.value, "say this once");
-                for (const auto& row : window.list("session_transcript")) said += count(row.value, "say this once");
+                said = count(words_in(window, session), "say this once");
                 return said >= 3;
             }),
             "each is there");
