@@ -473,7 +473,7 @@ void entries_that_come_between_move_nothing() {
 // A page of history that comes in the frame a scroll leaves the end: only the scroll moves the view, though the page's
 // heights are guesses, and whatever stands at the view's top: short replies, a long one cut into pieces, one still growing.
 void history_as_a_scroll_leaves_the_end_moves_nothing() {
-    enum class Last { Short, Long, Growing };
+    enum class Last { Short, Long, Growing, Closing };
     const auto top_after = [&](bool wheel, Last last, bool with_history) {
         Rig r;
         for (int i = 0; i < 60; ++i) r.add(i == 59 ? Kind::Person : Kind::Ai, "answer " + std::to_string(i));
@@ -497,6 +497,10 @@ void history_as_a_scroll_leaves_the_end_moves_nothing() {
         up.dy = wheel ? 3 * core::interface::kScrollLinePoints : 90;
         up.scroll_lines = wheel;
         r.window.push(up);
+        if (last == Last::Closing) {
+            r.facts.sessions[7].back().sealed = true;
+            ++r.facts.revision;
+        }
         if (with_history) {
             std::vector<Entry> page(40);
             for (std::size_t i = 0; i < page.size(); ++i) {
@@ -511,11 +515,12 @@ void history_as_a_scroll_leaves_the_end_moves_nothing() {
         return need(mark).at.top - from;
     };
     for (const bool wheel : {false, true}) {
-        for (const Last last : {Last::Short, Last::Long, Last::Growing}) {
+        for (const Last last : {Last::Short, Last::Long, Last::Growing, Last::Closing}) {
             const float alone = top_after(wheel, last, false), with = top_after(wheel, last, true);
             check(near(alone, with, 1.5f) && alone > 50,
                   std::string(wheel ? "a wheel" : "a trackpad") + " over " +
-                      (last == Last::Short ? "short replies" : last == Last::Long ? "a long reply" : "a growing reply") +
+                      (last == Last::Short ? "short replies" : last == Last::Long ? "a long reply"
+                                                                        : last == Last::Growing ? "a growing reply" : "a closing reply") +
                       " moves the view " + std::to_string(with) + ", without history " + std::to_string(alone));
         }
     }
