@@ -5149,9 +5149,11 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
         CHECK(open_test_mgr(*store2, host2, "g-h10", "/srv", mgr2).is_ok());
         const auto* snap = mgr2->session("s-atom");
         CHECK(snap != nullptr);
-        CHECK(snap->queue.size() == 1);
-        CHECK(snap->queue.front().text == "person-C");
-        CHECK(!snap->queue.front().is_peer);
+        // The turn the crash cut is told to go on, ahead of what waits; peer-B itself never comes back.
+        CHECK(snap->queue.size() == 2);
+        CHECK(snap->queue[0].is_wake && snap->queue[0].text == "The session was interrupted. Please continue");
+        CHECK(snap->queue[1].text == "person-C");
+        CHECK(!snap->queue[1].is_peer);
     }
 
     std::printf("  PASS test_h10_ratelimit_drain_wake_preserve_and_peer_flag\n");
@@ -5718,7 +5720,8 @@ struct Rig {
         CHECK(open_test_mgr(*store, reload_host, "srv-1280", "/state", reloaded).is_ok());
         CHECK(reloaded->session("s") != nullptr);
         std::deque<std::string> texts;
-        for (const auto& q : reloaded->session("s")->queue) texts.push_back(q.text);
+        // Less the reopened manager's own word to go on, for a turn the store has open.
+        for (const auto& q : reloaded->session("s")->queue) if (!q.is_wake) texts.push_back(q.text);
         return texts;
     }
 };
@@ -8419,17 +8422,23 @@ void test_swap_recovers_lost_or_refused_driver() {
         const auto* snap = mgr->session(cfg.session_id);
         CHECK(snap != nullptr);
         CHECK(snap->open_turn == 0 && snap->driver_down && !snap->durable_live);
-        CHECK(snap->return_owed == 1 && snap->queue.size() == 1);
-        CHECK(snap->queue.front().text == "queued work" && writes.empty());
+        // The cut turn is told to go on, once, ahead of what waits.
+        CHECK(snap->return_owed == 1 && snap->queue.size() == 2 && snap->queue.front().is_wake);
+        CHECK(snap->queue.back().text == "queued work" && writes.empty());
 
         mgr.reset();
         CHECK(open_swap_test_mgr(*store, host, "g", "/srv", {}, mgr).is_ok());
-        CHECK(mgr->session(cfg.session_id)->return_owed == 1);
+        CHECK(mgr->session(cfg.session_id)->return_owed == 1 && mgr->session(cfg.session_id)->queue.size() == 2);
         CHECK(mgr->admin_start(cfg.session_id, true, 1000).is_ok());
         CHECK(writes.size() == 1);
         CHECK(writes.front().find("RETURNED:") != std::string::npos);
-        CHECK(writes.front().find("queued work") != std::string::npos);
-        CHECK(writes.front().find("interrupted work") == std::string::npos);
+        CHECK(writes.front().find("The session was interrupted. Please continue") != std::string::npos);
+        proto::Done done;
+        done.turn = mgr->session(cfg.session_id)->open_turn;
+        host.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(mgr->poll_session(cfg.session_id, 0, 2000).is_ok());
+        CHECK(writes.size() == 2 && writes.back().find("queued work") != std::string::npos);
+        for (const auto& w : writes) CHECK(w.find("interrupted work") == std::string::npos);
     }
 }
 
