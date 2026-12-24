@@ -123,6 +123,8 @@ void test_conversation(const char* repo_root) {
     layer(R"({"transcript_style":{"caption_padding_y":40}})");
     require(near(0x14, 0x79, 0xb0) > blue * 3 / 2, "and a layout");
     layer("{}");
+    desktop.type_and_submit(alpha, "hello again");     // a person's message in view, below the long reply
+    desktop.pump();
     const auto file = game.path / "scripts" / "views" / "window_transcript.star";
     std::string source;
     {
@@ -143,8 +145,6 @@ void test_conversation(const char* repo_root) {
     edited.replace(at, from.size(), "    message = {\n        \"raised\": True,\n        \"fill\": \"#aa2200\",\n");
     save(edited);
     require(desktop.window().starlark_last_error().empty(), desktop.window().starlark_last_error().c_str());
-    std::fprintf(stderr, "W3 %zu %zu\n", near(0xaa, 0x22, 0x00), near(0x25, 0x25, 0x25));
-    { std::ofstream o("/srv/v2p/w/w3.ppm", std::ios::binary); o << "P6\n" << kW << " " << kH << "\n255\n"; for (std::size_t i = 0; i < rgba.size(); i += 4) o.write(reinterpret_cast<const char*>(&rgba[i]), 3); }
     require(near(0xaa, 0x22, 0x00) > 8000, "a colour edited in Starlark is drawn on the next frame");
     save(edited + "\ndef broken(:\n");
     require(!desktop.window().starlark_last_error().empty() && near(0xaa, 0x22, 0x00) > 8000,
