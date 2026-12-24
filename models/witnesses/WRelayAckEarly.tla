@@ -6,7 +6,7 @@ EXTENDS RelayLife
 BrokenAck ==
     /\ phase = "running"
     /\ \E m \in base .. written : m >= ackHigh /\ ackHigh' = m
-    /\ UNCHANGED <<phase, procs, gen, left, backoff, sent, written, base, cut, told, wr, ap>>
+    /\ UNCHANGED <<phase, procs, gen, age, left, backoff, sent, written, base, cut, told, wr, ap>>
 BrokenNext == (Next /\ ~Ack) \/ BrokenAck
 BrokenSpec == Init /\ [][BrokenNext]_vars
 =============================================================================

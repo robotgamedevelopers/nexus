@@ -25,7 +25,7 @@ endif()
 # actions written again to the next relay, lost silently, two relays at once, no backoff, a backoff with no cap, an
 # acknowledgement of what was only delivered, actions written before the relay's Hello is read and swallowed by a
 # relay that ends before it, the cut never told, a backoff that never ends); and the code's walks
-# (relay_walk) checked against it, with three faulty walks rejected.
+# (relay_walk) checked against it, with five faulty walks rejected.
 if(NEXUS_SERVER_PARTS)
     add_executable(relay_walk relay_walk.cpp)
     target_link_libraries(relay_walk PRIVATE nexus_relay_wire)
@@ -44,10 +44,11 @@ tlc_test(tlc_relay_witness_swallow   WRelaySwallow   WRelaySwallow.cfg   action 
 tlc_test(tlc_relay_witness_early_write WRelaySwallow WRelayEarlyWrite.cfg invariant PROPERTY HeldUntilHello)
 tlc_test(tlc_relay_witness_untold    WRelayUntold    WRelayUntold.cfg    liveness)
 tlc_test(tlc_relay_witness_stuck     WRelayStuck     WRelayStuck.cfg     liveness)
-foreach(seed 1 2 3 4)
+tlc_test(tlc_relay_witness_repeat WRelayRepeat WRelayRepeat.cfg invariant PROPERTY NoRepeat)
+foreach(seed 1 2 3 4 5 6 7 8)
     tlc_test(tlc_relay_trace_seed_${seed} RelayLifeTrace RelayLifeTrace.cfg pass RELAYWALK SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault resend early-end ack-delivered)
+foreach(fault resend early-end ack-delivered age repeat)
     tlc_test(tlc_relay_trace_faulty_${fault}_rejected RelayLifeTrace RelayLifeTrace.cfg deadlock
              RELAYWALK SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
