@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
     };
     const auto take = [&](const std::string& op, const std::string& key, const char* whose) {
         int asks = 0;
+        const bool had = holder.held();
         const Took took = holder.take({key, 1}, [&](const win::OverlayHotkey& want) {
             registered.clear();
             if (taken.count(want.code) != 0 || (args.faulty == "losesold" && ++asks == 2)) return false;
@@ -59,7 +60,7 @@ int main(int argc, char** argv) {
             return true;
         });
         if (from == "none") from = whose;
-        kept += took == Took::kept;
+        kept += took == Took::kept && had;
         record(op, key, name(took));
     };
     record("init", "none", "nothing");
@@ -105,7 +106,7 @@ int main(int argc, char** argv) {
         }
     }
     if (from == "none" || kept == 0) {
-        std::fprintf(stderr, "overlay_launch_walk: seed %u never came by settings, or met no refused change\n", args.seed);
+        std::fprintf(stderr, "overlay_launch_walk: seed %u never came by settings, or had no hotkey through a refused change\n", args.seed);
         return 1;
     }
     return walk::write(args.out, "CoreOverlayLaunchTraceData", records, "") ? 0 : 1;

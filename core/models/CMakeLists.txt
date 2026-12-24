@@ -312,10 +312,10 @@ core_tlc(core_tlc_overlay_launch_no_wait WCoreOverlayLaunchNoWait witnesses/WCor
 core_tlc(core_tlc_overlay_launch_loses_old WCoreOverlayLaunchLosesOld witnesses/WCoreOverlayLaunchLosesOld.cfg action PROPERTY RefusalKeepsTheOld NODEADLOCK)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_overlay_launch_trace_${seed} CoreOverlayLaunchTrace CoreOverlayLaunchTrace.cfg pass
-             WALK core_overlay_launch_walk DATA CoreOverlayLaunchTraceData SEED ${seed} STEPS 200)
+             WALK core_overlay_launch_walk DATA CoreOverlayLaunchTraceData SEED ${seed} STEPS 500)
 endforeach()
 core_tlc(core_tlc_overlay_launch_trace_losesold CoreOverlayLaunchTrace CoreOverlayLaunchTrace.cfg invariant PROPERTY Matches
-         WALK core_overlay_launch_walk DATA CoreOverlayLaunchTraceData SEED 1 STEPS 200 FAULTY losesold)
+         WALK core_overlay_launch_walk DATA CoreOverlayLaunchTraceData SEED 1 STEPS 500 FAULTY losesold)
 
 # The window host's one scratch buffer (WindowScratch.tla, layer 8: window/shared_scratch.h, used by linux.cpp).
 core_tlc(core_tlc_window_scratch WindowScratch WindowScratch.cfg pass)
