@@ -104,6 +104,7 @@ struct Rig {
     void open() {
         engine::EngineConfig cfg;
         cfg.state_dir = base.string();
+        cfg.repo_root = NEXUS_TEST_REPO_ROOT;  // the scripts' words
         cfg.driver_process_host_override = &host;
         cfg.clock_override = &clock;
         cfg.async_jobs_manual_executor = true;
