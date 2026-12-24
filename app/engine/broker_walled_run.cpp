@@ -40,8 +40,15 @@ WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncCo
             return core::platform::Status{core::platform::Code::invalid, 0, why};
         };
     }
+    if (plan.before_run) {
+        req.broker_before = [plan](const std::string& scratch) -> core::platform::Status {
+            if (plan.before_run(scratch)) return {};
+            return core::platform::Status{core::platform::Code::invalid, 0,
+                                          plan.refused_before ? *plan.refused_before : std::string("the run was refused")};
+        };
+    }
     if (!plan.login_key_name.empty()) {
-        // Part 5: the caller's v1 login key, read here on the runner's worker (never on the loop), from beneath its
+        // Part 5 (and row 1.19's deploy key for action login): the caller's v1 login key, read here on the runner's worker (never on the loop), from beneath its
         // directory with no link followed, and given to ssh only as the run's key file
         // (WalledRunRequest::broker_key_secret). Its name is the connection's caller's (plan_ssh); nothing in the
         // call's arguments names it.

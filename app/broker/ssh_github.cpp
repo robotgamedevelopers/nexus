@@ -1,5 +1,6 @@
 // nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "app/broker/ssh_login.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
 #include "app/broker/registry_tool.h"
@@ -794,6 +795,16 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     static const std::set<std::string_view> allowed = {"action", "host", "command", "job", "timeoutSeconds", "path", "remote"};
     static const std::set<std::string_view> spoof = {"ai", "user", "login", "key", "identity", "identity_file",
                                                      "ssh_auth_sock", "as", "from"};
+    // action login: the caller's own forced-command deploy logins, a separate path (app/broker/ssh_login.h).
+    if (const JsonValue* av = args.is_object() ? args.find("action") : nullptr; av && av->is_string() &&
+                                                                                av->string_val == "login") {
+        return plan_ssh_login(caller, args, policy, dir);
+    }
+    if (args.is_object() && args.find("login") != nullptr) {
+        return refused_plan(make_refusal(
+            "", "", "ssh", caller.access_domain(), {},
+            "login is for action login only: run, wait, copy_to and copy_from reach fleet machines."));
+    }
     std::string why;
     if (!check_unknown_keys(args, allowed, spoof, why)) return refused_plan(make_refusal("", "", "ssh", caller.access_domain(), {}, why));
     std::string action, host, command, job, path, remote;
@@ -1009,6 +1020,7 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
                              OwnedWorkLedger& ledger) {
     const std::string& action = plan.action;
     const std::string& host = plan.target;
+    if (action == "login") return finish_ssh_login(plan, out);
     if (!out.spawn_error.empty()) {
         return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, plan.capability, host, action, plan.domain, plan.key_names};
     }
@@ -1075,6 +1087,10 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
 BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                              const BrokerDirectory& dir, ProcessRunner& runner, OwnedWorkLedger& ledger,
                              const std::vector<std::string>& inherited_env) {
+    if (const JsonValue* av = args.is_object() ? args.find("action") : nullptr;
+        av != nullptr && av->is_string() && av->string_val == "login") {
+        return handle_ssh_login(caller, args, policy, dir, runner);
+    }
     BrokerRunPlan plan = plan_ssh(caller, args, policy, dir, inherited_env,
                                   dir.supported_ssh_key_algorithms.empty() ? cached_host_ssh_key_algorithms()
                                                                            : dir.supported_ssh_key_algorithms);

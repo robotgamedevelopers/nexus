@@ -4,6 +4,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/engine/broker_walled_run.h"
 #include "app/broker/ssh_job.h"
+#include "app/broker/ssh_login.h"
 
 #include <atomic>
 #include <cstdio>
@@ -1233,6 +1234,115 @@ void test_copy_to_makes_missing_folder() {
     CHECK(rig.backend->last.argv.size() > 1 && rig.backend->last.argv[1] == "/usr/bin/scp");
 }
 
+#if !defined(_WIN32)
+// ---- Row 1.19: action login (a forced-command deploy login) as the broker's own walled run ----
+
+const char* const kBoDeployKey = "fixture-deploy-key-of-bo-91c4\n";
+
+struct LoginRig {
+    ScopedTempDir home;
+    int fleet_reads = 0;
+    std::vector<std::string> asked_here;
+    std::unique_ptr<Rig> rig;
+    LoginRig() {
+        const fs::path root = fs::canonical(home.path);
+        const fs::path keys = root / ".ssh" / "nexus-git-mas";
+        fs::create_directories(keys);
+        std::ofstream(keys / "bo", std::ios::binary) << kBoDeployKey;
+        (void)::chmod((keys / "bo").c_str(), 0600);
+        std::ofstream(root / ".ssh" / "known_hosts") << "gate.fixture.test ssh-ed25519 AAAAfixture\n";
+        rig = std::make_unique<Rig>([this, root](Rig&, BrokerConfig& cfg) {
+            SshLoginEntry site;
+            site.name = "site";
+            site.host = "gate.fixture.test";
+            site.host_key = "gate.fixture.test";
+            site.user = "site-deploy";
+            site.port = 2222;
+            site.enabled = true;
+            site.ais = {"bo"};
+            SshLoginEntry self = site;
+            self.name = "self";
+            self.host = "here.fixture.test";
+            cfg.directory.ssh_logins = {self, site};
+            cfg.directory.ssh_login_home = root.string();
+            cfg.directory.ssh_login_host_is_here = [this](const std::string& h) {
+                asked_here.push_back(h);
+                return h == "here.fixture.test";
+            };
+            // A deploy login reads no fleet: this fails the call if it is ever asked.
+            cfg.ssh_fleet_read = [this](const CallerContext&, const std::string&, BrokerConfig::FleetReadDone,
+                                        std::string& why) {
+                ++fleet_reads;
+                why = "no fleet read is due";
+                return false;
+            };
+        });
+    }
+};
+
+void test_deploy_login_is_a_walled_run() {
+    LoginRig l;
+    Rig& rig = *l.rig;
+    std::ofstream(fs::path(rig.work_root) / "bo" / "site.tgz") << "archive bytes\n";
+    rig.backend->next.chunks = {{WalledStreamKind::Stdout, std::string("deployed ") + kBoDeployKey}};
+    bool deferred = false, is_err = true;
+    std::string text = reply_text(
+        rig.call(caller_named("bo"), 1, "nexus_ssh",
+                 R"({"action":"login","host":"site","login":"site-deploy","command":"deploy --staging v1","path":"site.tgz"})",
+                 deferred),
+        is_err);
+    CHECK(deferred && !is_err && text.rfind("Exit 0\ndeployed ", 0) == 0 && l.fleet_reads == 0);
+    CHECK(rig.backend->calls == 1 && l.asked_here == std::vector<std::string>{"gate.fixture.test"});
+    // The wall opens the login's one port and grants no directory; the key is the run's own key file, never in argv,
+    // in the environment or in the answer; the file for standard input is staged in scratch.
+    CHECK(rig.wall.last_broker.net_tcp == std::vector<std::string>{"2222"} && rig.wall.last_broker.read_dirs.empty());
+    CHECK(rig.backend->key_seen == kBoDeployKey && rig.backend->staged_seen == "archive bytes");
+    const auto& argv = rig.backend->last.argv;
+    CHECK(!any_holds(argv, "fixture-deploy-key") && !any_holds(rig.backend->last.base_environment, "fixture-deploy-key"));
+    CHECK(!contains(text, "fixture-deploy-key"));
+    CHECK(argv.size() > 12 && argv[3] == kBrokerKeyScript && argv[6] == "/bin/sh" && argv[10] == kScratchCopyFile &&
+          argv[11] == "/usr/bin/ssh" && argv.back() == "deploy --staging v1" &&
+          argv[argv.size() - 2] == "site-deploy@gate.fixture.test");
+    CHECK(any_holds(argv, std::string("IdentityFile=") + kBrokerKeyFileToken) &&
+          any_holds(argv, "-oUserKnownHostsFile=known_hosts") && any_holds(argv, "-oHostKeyAlias=gate.fixture.test") &&
+          any_holds(argv, "-oIdentityAgent=none"));
+    for (const std::string& a : argv) CHECK(a != "-i" && !contains(a, ".ssh/"));
+    // No deadline of its own: v1's FOREVER.
+    CHECK(rig.backend->last_deadline_ms == rig.now_ms + static_cast<std::uint64_t>(kBrokerForeverSeconds) * 1000ULL);
+
+    // With no file for standard input ssh runs directly.
+    text = reply_text(rig.call(caller_named("bo"), 2, "nexus_ssh",
+                               R"({"action":"login","host":"site","login":"site-deploy","command":"sites","timeoutSeconds":30})",
+                               deferred),
+                      is_err);
+    CHECK(deferred && !is_err && rig.backend->calls == 2 && rig.backend->last.argv[6] == "/usr/bin/ssh");
+}
+
+void test_deploy_login_refusals_run_nothing() {
+    LoginRig l;
+    Rig& rig = *l.rig;
+    bool deferred = false, is_err = false;
+    int id = 0;
+    const auto said = [&](const std::string& who, const std::string& args) {
+        return reply_text(rig.call(caller_named(who), ++id, "nexus_ssh", args, deferred), is_err);
+    };
+    // Found on the worker: this machine, and a file over the limit. v1's words, with nothing in front.
+    std::string text = said("bo", R"({"action":"login","host":"self","login":"site-deploy","command":"sites"})");
+    CHECK(deferred && is_err &&
+          text == "The deploy login site-deploy@self is on this machine: a deploy login is always another machine's.");
+    std::error_code ec;
+    const fs::path big = fs::path(rig.work_root) / "bo" / "big";
+    std::ofstream(big).flush();
+    fs::resize_file(big, kSshLoginStdinMost + 1, ec);  // sparse
+    text = said("bo", R"({"action":"login","host":"site","login":"site-deploy","command":"sites","path":"big"})");
+    CHECK(!ec && deferred && is_err && text == "The file for standard input is over 512 MiB, the most a deploy login takes.");
+    // Found at once: another AI's route, and a run that names a login.
+    text = said("ada", R"({"action":"login","host":"site","login":"site-deploy","command":"sites"})");
+    CHECK(!deferred && is_err && contains(text, "No deploy login"));
+    CHECK(rig.backend->calls == 0 && l.fleet_reads == 0);
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -1259,6 +1369,10 @@ int main() {
     test_job_words_as_v1();
     test_job_reply_keeps_the_last_byte();
     test_copy_to_makes_missing_folder();
+#if !defined(_WIN32)
+    test_deploy_login_is_a_walled_run();
+    test_deploy_login_refusals_run_nothing();
+#endif
     if (g_failures != 0) {
         std::fprintf(stderr, "broker_walled_run_test: %d check(s) failed\n", g_failures);
         return 1;

@@ -75,6 +75,8 @@ add_library(nexus_app_broker STATIC
     broker/ssh_fleet.cpp
     broker/ssh_job.h
     broker/ssh_job.cpp
+    broker/ssh_login.h
+    broker/ssh_login.cpp
     broker/registry_tool.h
     broker/registry_tool.cpp
     broker/social_services.h

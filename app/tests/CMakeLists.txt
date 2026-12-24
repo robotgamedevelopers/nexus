@@ -57,6 +57,16 @@ target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
+# nexus_ssh action login (app/broker/ssh_login.h): v1.0.80's test_ssh_login.py, ported. Files under its own working
+# directory, ssh a recording runner: no clock, socket or network.
+add_executable(app_broker_ssh_login_test broker_ssh_login_test.cpp)
+target_compile_definitions(app_broker_ssh_login_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_ssh_login_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_ssh_login_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_ssh_login_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_ssh_login_test COMMAND app_broker_ssh_login_test)
+set_tests_properties(app_broker_ssh_login_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_ui_tool_test ui_tool_test.cpp)
 target_compile_definitions(app_ui_tool_test PRIVATE ${test_definitions})
 target_link_libraries(app_ui_tool_test PRIVATE nexus_app_broker)

@@ -108,6 +108,11 @@ struct BrokerRunPlan {
     // given to ssh as the inherited key file kBrokerKeyFileToken stands for. Empty: no key (IdentityFile=none).
     std::string login_key_root;
     std::string login_key_name;
+    // Row 1.19, action login (ssh_login.h): what is checked and put in the run's scratch directory first, off the loop
+    // on the runner's worker (a name lookup, known_hosts, the file for standard input). False: nothing is run, and
+    // `refused_before` holds the words for the AI.
+    std::function<bool(const std::string& scratch_dir)> before_run;
+    std::shared_ptr<std::string> refused_before;
 };
 
 inline constexpr const char* kScratchCopyFile = "payload";

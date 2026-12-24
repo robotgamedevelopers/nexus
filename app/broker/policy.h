@@ -39,6 +39,18 @@ struct SshHostEntry {
 // The entry `host` names (v1 fleet_endpoint, row 1.12): the key itself, else an entry's name, `<name>.<tailnet>.ts.net`
 // or its address, compared without case and a trailing dot dropped. Null: none. Defined in ssh_fleet.cpp.
 const SshHostEntry* find_ssh_host(const std::map<std::string, SshHostEntry>& hosts, std::string_view host);
+// One deploy login (nexus_ssh action login; v1.0.80 docs/policy.md "Deploy logins"): an entry of the server profile's
+// config.json ssh_logins, read by parse_ssh_logins (app/broker/ssh_login.h). The key and known_hosts are never an
+// entry's: both derive from the calling AI's name and the server login's home alone (ssh_login_files).
+struct SshLoginEntry {
+    std::string name;      // what the AI calls the login's host
+    std::string host;      // the machine's ssh name, connected to as it is
+    std::string host_key;  // the name its host key is pinned under in known_hosts
+    std::string user;      // the forced-command deploy login there
+    int port = 22;
+    bool enabled = false;
+    std::vector<std::string> ais;  // the AIs that may use it
+};
 
 struct BskyAccountEntry {
     std::string handle;
@@ -104,6 +116,14 @@ struct BrokerDirectory {
     // ai_shell_login_refusal (scripts/policy/ssh_github.star; v1 policy/ai_login.py), its lists and its words. Unset:
     // no machine is refused for its login.
     std::function<std::string(const std::string& name, const std::string& os)> ssh_login_refusal;
+    // Deploy logins (nexus_ssh action login): the closed list from configuration, never from a call. A caller uses
+    // only the enabled entries that list it (own_ssh_logins).
+    std::vector<SshLoginEntry> ssh_logins;
+    // The server login's home, which holds each AI's deploy key (.ssh/nexus-git-mas/<ai>) and the pinned known_hosts.
+    // Empty: the home the kernel names for this process's uid, never HOME.
+    std::string ssh_login_home;
+    // Whether a host is this machine (a deploy login is always another machine's). Empty: ssh_login_reaches_here.
+    std::function<bool(const std::string&)> ssh_login_host_is_here;
     // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).
     std::set<std::string> supported_ssh_key_algorithms;
     std::map<std::string, BskyAccountEntry> bsky_accounts;
