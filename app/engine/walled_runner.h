@@ -125,6 +125,9 @@ struct WalledSeatConfig {
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
     std::vector<std::string> net_tcp{"443"};
+    // Every directory any session of this AI writes, this one's and its other tabs', account homes with them: where a
+    // link may be the AI's own (WalledRunRequest::server_ro_roots). Grants nothing.
+    std::vector<std::string> ai_writes;
 };
 
 // Resolves the seat and session strictly from the server-side connection tag (never caller arguments).
@@ -204,7 +207,7 @@ struct WalledRunRequest {
     // Directories the SERVER names for this one run, read only, beside the seat's own (never from a caller's request):
     // an AI's home checkout as nova-config names it, when it is not where the AI works. The grant is its real path and
     // passes the same checks as the seat's own read roots; one reached through a link the AI could have made (in a
-    // directory it writes) that leads out of its directories is refused.
+    // directory any of its sessions writes) that leads out of its directories is refused.
     std::vector<std::string> server_ro_roots;
     // The server's own run, behind the seat's wall but not among the AI's jobs (server_job_owner): a stop of the AI
     // neither ends nor refuses it. Never set from a caller's request.

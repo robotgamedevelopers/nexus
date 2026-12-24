@@ -291,42 +291,41 @@ struct VerifiedRoot {
     std::string canonical;
 };
 
-// Whether resolving `named` follows a symbolic link that lies in one of `roots`: one the AI may have made or moved.
-// A path of more links than any system follows counts as one.
-bool goes_through_link_in(const std::string& named, const std::vector<VerifiedRoot>& roots) {
+// Walks `named` as the system resolves it, one link at a time. False when it follows a symbolic link that lies in one of
+// `writes` (one the AI may have made or moved), or more links than any system follows; else true, with where it ends.
+bool resolve_past(const std::string& named, const std::vector<std::string>& writes, fs::path& end) {
     std::vector<fs::path> rest;  // the components still to walk, the next one last
     const auto push = [&rest](const fs::path& p) {
         std::vector<fs::path> parts;
         for (const fs::path& c : p.relative_path()) parts.push_back(c);
         rest.insert(rest.end(), parts.rbegin(), parts.rend());
     };
-    fs::path at = fs::path(named).root_path();  // always free of links
+    end = fs::path(named).root_path();  // always free of links
     push(fs::path(named));
     for (int links = 0; !rest.empty();) {
         const fs::path part = rest.back();
         rest.pop_back();
         if (part.empty() || part == ".") continue;
         if (part == "..") {
-            at = at.parent_path();
+            end = end.parent_path();
             continue;
         }
         std::error_code ec;
-        const fs::path next = at / part;
+        const fs::path next = end / part;
         const fs::path target = fs::read_symlink(next, ec);
         if (ec) {  // not a link
-            at = next;
+            end = next;
             continue;
         }
-        const std::string dir = normalize_clean_path(at);
-        if (++links > 40 || std::any_of(roots.begin(), roots.end(), [&](const VerifiedRoot& r) {
-                return is_same_or_under(dir, r.canonical);
-            })) {
-            return true;
+        const std::string dir = normalize_clean_path(end);
+        if (++links > 40 ||
+            std::any_of(writes.begin(), writes.end(), [&](const std::string& w) { return is_same_or_under(dir, w); })) {
+            return false;
         }
-        if (target.is_absolute()) at = target.root_path();
+        if (target.is_absolute()) end = target.root_path();
         push(target);
     }
-    return false;
+    return true;
 }
 
 bool path_is_leaf_symlink(const fs::path& p) {
@@ -1234,6 +1233,13 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
         std::vector<VerifiedRoot> rw_and_ro_verified = rw_verified;
         std::vector<std::string> effective_ro;
         std::vector<std::string> read_roots = seat.ro_roots;
+        std::vector<std::string> writes;
+        if (!req.server_ro_roots.empty()) {
+            for (const VerifiedRoot& r : rw_verified) writes.push_back(r.canonical);
+            for (const std::string& w : seat.ai_writes) {
+                if (std::string c = canonical_or_weak(w); !c.empty()) writes.push_back(std::move(c));
+            }
+        }
         for (const std::string& named : req.server_ro_roots) {
             // One the seat already reaches adds nothing (and would nest a read grant in a write grant).
             if (named.empty() || has_nul(named) || !fs::path(named).is_absolute()) {
@@ -1243,9 +1249,17 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
             const bool written = std::any_of(rw_verified.begin(), rw_verified.end(), [&](const VerifiedRoot& r) {
                 return is_same_or_under(canon, r.canonical);
             });
-            if (!written && goes_through_link_in(named, rw_verified)) {
-                return Status{Code::invalid, 0,
-                              "wall refused: " + named + " goes through a link in a directory the AI writes, out of it"};
+            if (!written) {
+                fs::path end;
+                if (!resolve_past(named, writes, end)) {
+                    return Status{Code::invalid, 0,
+                                  "wall refused: " + named + " goes through a link in a directory the AI writes, out of it"};
+                }
+                // The walk's own end, not what the name gave a moment before.
+                std::error_code ec;
+                if (!fs::equivalent(end, fs::path(canon), ec) || ec) {
+                    return Status{Code::invalid, 0, "wall refused: " + named + " is not there or changed while it was read"};
+                }
             }
             const bool reached = written || std::any_of(seat.ro_roots.begin(), seat.ro_roots.end(), [&](const std::string& r) {
                 return is_same_or_under(canon, canonical_or_weak(r));

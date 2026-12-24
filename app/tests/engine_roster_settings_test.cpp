@@ -845,7 +845,7 @@ void committed_restart() {
     (void)r.settle(eng);
     snap = eng.drivers().session(id);
     CHECK(r.host.launches.size() == 2 && snap->driver_down);
-    CHECK(!snap->transcript.empty() && snap->transcript.back().text.rfind("The driver did not start: ", 0) == 0);
+    CHECK(!snap->transcript.empty() && snap->transcript.back().text.find("driver: the start failed: ") != std::string::npos);
     eng.close();
 }
 

@@ -58,6 +58,8 @@ struct Rig {
     bool seat_known = true;
     std::map<std::string, engine::AsyncConnectionTag> conns;
 
+    std::vector<std::string> other_tab;  // what the same AI's other session writes
+
     explicit Rig(const std::string& name, std::string git = "/usr/bin/git") {
         root = fs::current_path() / ("committed-" + name);
         std::error_code ec;
@@ -88,6 +90,7 @@ struct Rig {
             sc.session_id = "7";
             sc.is_admin = admin;
             sc.rw_roots = {home.string()};
+            sc.ai_writes = other_tab;
             return sc;
         };
         runner.emplace(coord, cfg);
@@ -375,6 +378,13 @@ void a_home_the_ai_moved() {
         CHECK(r.done.back().status.message().find("goes through a link in a directory the AI writes") != std::string::npos);
     }
     CHECK(r.backend->argvs.empty());
+    // A link the AI made from another of its tabs, in a directory this one does not write.
+    fs::create_directories(r.root / "tab2");
+    r.other_tab = {fs::canonical(r.root / "tab2").string()};
+    fs::create_directory_symlink(other / "deep", r.root / "tab2" / "home");
+    d.home_repo_dir = (r.root / "tab2" / "home").string();
+    (void)r.loader->load("7", d);
+    CHECK(r.done.size() == 3 && !r.done.back().status.is_ok() && r.backend->argvs.empty());
     fs::create_directory_symlink(other / "deep", r.root / "owners");
     d.home_repo_dir = (r.root / "owners").string();
     (void)r.loader->load("7", d);

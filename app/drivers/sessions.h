@@ -469,6 +469,7 @@ private:
         std::string standing_text;
         // Where the start's own definition stands (set_definition_required).
         DefinitionWait definition = DefinitionWait::None;
+        bool restart_waits = false;  // that start is a restart's, which has answered already
         enum class CodexBoot { Ready, Initialize, OpenThread };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
@@ -538,6 +539,7 @@ private:
         return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading;
     }
     Status refuse_start(Runtime& rt, std::string reason);
+    static void note_restart_failed(Runtime& rt, const std::string& why);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);

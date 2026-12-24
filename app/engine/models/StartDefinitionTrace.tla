@@ -17,6 +17,7 @@ Step(e) ==
       [] e.op = "start"   -> Start
       [] e.op = "restart" -> Restart
       [] e.op = "reopen"  -> Reopen
+      [] e.op = "handover" -> Handover
       [] OTHER            -> FALSE
 
 TraceInit == Init /\ cursor = 1
@@ -32,5 +33,5 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 Matches ==
     LET e == Trace[cursor] IN
     /\ wait = e.wait /\ alive = e.alive /\ down = e.down /\ stopped = e.stopped /\ turn = e.turn
-    /\ q = e.q /\ sent = e.sent /\ spawns = e.spawns
+    /\ q = e.q /\ sent = e.sent /\ spawns = e.spawns /\ told = e.told /\ untold = e.untold
 =============================================================================

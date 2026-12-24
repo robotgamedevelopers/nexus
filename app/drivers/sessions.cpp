@@ -1691,9 +1691,10 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
     rt.snap.last_turn_errored = true;
     rt.snap.last_error_code = "driver_start";
     rt.snap.last_error_message = scrub_text(reason);
-    // The /restart that asked for this start has answered already, so the reason goes in the conversation too.
-    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, 0,
-                                                                 "The driver did not start: " + rt.snap.last_error_message});
+    // The /restart that asked for this start has answered already, so the conversation is told as when its start fails
+    // at once (restart_step).
+    if (rt.restart_waits) note_restart_failed(rt, rt.snap.last_error_message);
+    rt.restart_waits = false;
     Status ps = persist_session(rt.snap);
     return ps.is_ok() ? Status::refused(std::move(reason)) : ps;
 }
@@ -1711,6 +1712,7 @@ Status DriverSessionManager::definition_landed(const std::string& session_id, co
     Status ss = start_driver(session_id);
     if (!ss.is_ok()) return refuse_start(rt, ss.message());
     rt.definition = DefinitionWait::None;
+    rt.restart_waits = false;
     return drain_queue_internal(rt, now_ms);
 }
 
@@ -2504,6 +2506,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     // The stop first: nothing below, and nothing after, opens a turn until the person prompts.
     rt.snap.stopped_by_person = true;
     rt.definition = DefinitionWait::None;  // a start still waiting for its definition is stopped too
+    rt.restart_waits = false;
     // What waits: another AI's prompt is kept (held); the person's queued prompts, wakes and the driver's own wake
     // are dropped (stop_rule.h keptByStop). Steers not yet written into the stopped turn: the person's are dropped,
     // another AI's are kept as its prompts, behind the queue.

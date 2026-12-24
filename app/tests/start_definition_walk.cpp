@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -38,15 +39,33 @@ int main(int argc, char** argv) {
     std::unique_ptr<st::Store> store;
     if (!st::Store::open(mem, "start-definition", st::OpenOptions{}, store).is_ok()) return 1;
     int sent = 0;
+    bool told = false;
+    bool untold = false;
+    std::uint64_t prompt_id = 0;
+    // Grok, whose instructions ride its conversation's first prompt.
     drv::MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
         drv::JsonValue doc;
-        if (drv::parse_json(line, doc).is_ok() && doc.get_str("type") == std::string("user")) ++sent;
+        if (!drv::parse_json(line, doc).is_ok()) return {};
+        const std::string method = doc.get_str("method").value_or("");
+        if (method == "session/new" || method == "session/load") {
+            return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(doc.get_u64("id").value_or(0)) +
+                    ",\"result\":{\"sessionId\":\"walk-conversation\"}}"};
+        }
+        if (method != "session/prompt") return {};
+        ++sent;
+        prompt_id = doc.get_u64("id").value_or(0);
+        if (!told && line.find("You are a made-up AI.") == std::string_view::npos) untold = true;
+        told = true;
         return {};
     });
     std::unique_ptr<drv::DriverSessionManager> mgr;
-    const auto open = [&] {
+    // The server's next process: over nothing, or handed the running driver by a swap.
+    const auto open = [&](const std::map<std::string, drv::HandoverProcessState>& live = {}) {
         mgr.reset();
-        if (!drv::DriverSessionManager::open(*store, host, "guid-walk", root.string(), mgr).is_ok()) return false;
+        const drv::Status opened =
+            live.empty() ? drv::DriverSessionManager::open(*store, host, "guid-walk", root.string(), mgr)
+                         : drv::DriverSessionManager::open_for_swap(*store, host, "guid-walk", root.string(), live, mgr);
+        if (!opened.is_ok()) return false;
         mgr->set_wall_wrapper([](const drv::SessionConfig&, const drv::HarnessLaunchOptions&, std::vector<std::string>& a,
                                  std::vector<int>&) {
             a.insert(a.begin(), {"/test/wall-exec", "--"});
@@ -62,16 +81,21 @@ int main(int argc, char** argv) {
     drv::SessionConfig cfg;
     cfg.session_id = "s1";
     cfg.ai_name = "example-ai";
-    cfg.harness = drv::Harness::Claude;
-    cfg.binary = "/bin/example-claude";
+    cfg.harness = drv::Harness::Grok;
+    cfg.binary = "/bin/example-grok";
+    cfg.account_home = (root / "account").string();
+    cfg.include_project_tools = false;
     cfg.project_dir = (root / "work").string();
     if (!mgr->create_or_update_session(cfg).is_ok()) return 1;
 
     std::vector<std::string> records;
     int extra = 0;
+    std::uint64_t now = 1000;
+    bool restarting = false;
     auto snap = [&]() -> const drv::SessionSnapshot& { return *mgr->session("s1"); };
     auto emit = [&](const char* op) {
         const Wait w = mgr->definition_wait("s1");
+        for (int i = 0; i < 4; ++i) (void)mgr->poll_session("s1", 0, now);  // the driver's own answers are read
         const auto& s = snap();
         records.push_back(std::string("[op |-> \"") + op + "\", wait |-> \"" +
                           (w == Wait::None ? "none" : w == Wait::Wanted ? "wanted" : w == Wait::Loading ? "loading" : "fresh") +
@@ -79,7 +103,8 @@ int main(int argc, char** argv) {
                           ", stopped |-> " + walk::boolean(s.stopped_by_person) + ", turn |-> " +
                           walk::boolean(s.open_turn != 0) + ", q |-> " + std::to_string(s.queue.size()) + ", sent |-> " +
                           std::to_string(sent) + ", spawns |-> " +
-                          std::to_string(static_cast<int>(host.spawned_specs().size()) + extra) + "]");
+                          std::to_string(static_cast<int>(host.spawned_specs().size()) + extra) + ", told |-> " +
+                          walk::boolean(told) + ", untold |-> " + walk::boolean(untold) + "]");
     };
     drv::CommittedInstructionsResult good;
     good.prompt_text = "You are a made-up AI.";
@@ -94,7 +119,6 @@ int main(int argc, char** argv) {
 
     walk::Random rnd(args.seed);
     bool fault_reached = false;
-    std::uint64_t now = 1000;
     int idle = 0;
     emit("init");
     while (static_cast<int>(records.size()) < args.steps + 1 && idle < 2000) {
@@ -106,7 +130,7 @@ int main(int argc, char** argv) {
             emit("take");
             continue;
         }
-        switch (rnd.below(15)) {
+        switch (rnd.below(17)) {
             case 0:
             case 1:
             case 2:
@@ -157,22 +181,34 @@ int main(int argc, char** argv) {
             case 9:
             case 10:
                 if (snap().open_turn == 0) break;
-                host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"ok"})");
+                host.enqueue_stdout_all("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(prompt_id) +
+                                        ",\"result\":{\"stopReason\":\"end_turn\"}}");
                 if (!mgr->poll_session("s1", 0, now).is_ok()) return 1;
+                restarting = false;
                 emit("turn");
                 break;
             case 11:
             case 12:
-                if (snap().open_turn != 0) break;
+                if (snap().open_turn != 0) restarting = true;
                 if (!mgr->restart_driver("s1", true, now).is_ok()) return 1;
                 jobs.on_ai_stopped(cfg.ai_name);  // after the start, as the engine's loop does it
                 emit("restart");
                 break;
             case 13:
                 if (!open() || !mgr->poll_session("s1", 0, now).is_ok()) return 1;
+                restarting = false;
                 emit("reopen");
                 break;
+            case 14:
+            case 15: {
+                if (!snap().driver_alive || snap().open_turn != 0) break;
+                std::map<std::string, drv::HandoverProcessState> live;
+                if (!mgr->detach_session_for_handover("s1", live["s1"]).is_ok() || !open(live)) return 1;
+                emit("handover");
+                break;
+            }
             default:
+                if (restarting) break;
                 if (snap().driver_alive) {
                     if (!mgr->handle_driver_crash("s1", "the walk ends it").is_ok()) return 1;
                     emit("ends");

@@ -701,7 +701,10 @@ void test_a_handover_before_the_first_prompt_keeps_the_definition() {
     rig.mgr->set_wall_wrapper(pass_through_wall);
     rig.mgr->set_definition_required(needed);
     CHECK(rig.mgr->session("s1")->driver_alive);
-    CHECK(rig.mgr->submit_prompt("s1", "one").is_ok());
+    // Another AI's message is what starts it again: taken into the queue, so the bus never gives it twice.
+    std::uint64_t turn = 9;
+    CHECK(rig.mgr->submit_bus_prompt("s1", "one", BusGive{1, 1}, &turn, true).is_ok());
+    CHECK(turn == 0 && rig.mgr->session("s1")->queue.size() == 1);
     CHECK(rig.mgr->submit_prompt("s1", "two").is_ok());
     CHECK(prompts.empty());
     land_definition(*rig.mgr, "SECOND-WORD", now);

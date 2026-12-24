@@ -1363,6 +1363,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY OneReadPerStart NODEADLOCK)
             engine_tlc(app_engine_tlc_committed_start_stopped StartDefinition witnesses/WStartDefinitionStopEndsRead.cfg
                        invariant PROPERTY StopEndsNoRead NODEADLOCK)
+            engine_tlc(app_engine_tlc_committed_start_handover StartDefinition
+                       witnesses/WStartDefinitionHandoverForgets.cfg invariant PROPERTY ToldFirst NODEADLOCK)
             engine_tlc(app_engine_tlc_committed_start_reopen StartDefinition witnesses/WStartDefinitionReopenForgets.cfg
                        invariant PROPERTY NoneStranded NODEADLOCK)
             foreach(start_seed 1 2 3)
