@@ -173,6 +173,7 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::pat
         draft.text = "and this?";
         const std::size_t lines_before = alpha_lines.size();
         const auto presses = [&] { return desktop.shell().pressed_for_session(alpha).outgoing(); };
+        require(desktop.pump_until([&] { return presses().empty(); }), "the first prompt is applied: its press is over");
         press_enter(desktop);
         require(presses() == std::vector<std::uint64_t>{window::PressedPrompts::kUnsent}, "a prompt on its way");
         run_placement(desktop, server);
