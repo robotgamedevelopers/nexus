@@ -208,7 +208,7 @@ void verbs(const std::string& root) {
 #if defined(__APPLE__)
 // The production clock is the one that stands still while the Mac sleeps. On a Mac that has slept since it started, the
 // one that goes on is far from it; on one that never slept, the two agree and this cannot tell them apart.
-void test_clock_without_sleep() {
+static void test_clock_without_sleep() {
     std::printf("-- the clock stands still while the Mac sleeps\n");
     const auto awake = [] { return static_cast<std::int64_t>(::clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000u); };
     const std::int64_t before = awake(), now = boot::system_clock().now_ms(), after = awake();
