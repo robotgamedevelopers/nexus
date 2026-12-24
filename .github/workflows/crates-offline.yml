@@ -34,6 +34,8 @@ on:
       - ".github/crates-archive.sh"
       - ".github/workflows/crates-offline.yml"
   pull_request:
+    # ready_for_review beside the three defaults: no job runs on a draft (docs/ci-tiers.md, "A draft pull request").
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "**/Cargo.lock"
       - "**/Cargo.toml"
@@ -59,6 +61,7 @@ concurrency:
 jobs:
   linux:
     name: crates-offline (linux)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
