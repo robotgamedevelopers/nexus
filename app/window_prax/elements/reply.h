@@ -158,6 +158,7 @@ public:
 
 private:
     struct Draw;     // one message being declared (reply.cpp, reply_table.cpp)
+    struct Piece;    // a stretch of a paragraph in one face
     // A long table's columns as each of its pieces sizes them: for each, the row of its widest cell, its longest word,
     // and whether it wraps at spaces alone.
     struct TableSizing {
