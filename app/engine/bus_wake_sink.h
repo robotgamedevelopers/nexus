@@ -1,6 +1,6 @@
-// The engine's coupling of the bus to the driver manager (bus::WakeSink): a taken batch given to the driver, and an
-// unconfirmed attempt probed after a driver exit. Moved unchanged out of engine.cpp's anonymous namespace so the row
-// 2.10 suite (tests/behaviour/v1-parity/exactly-once) drives the engine's own; not final, so a test can wrap deliver.
+// The engine's coupling of the bus to the driver manager (bus::WakeSink): a taken batch given to the driver, an
+// unconfirmed attempt probed after a driver exit, and an unknown-stage notice told. Moved out of engine.cpp's
+// anonymous namespace so the row 2.10 suite (tests/behaviour/v1-parity/exactly-once) drives the engine's own.
 #pragma once
 
 #include "app/bus/traits.h"
@@ -87,6 +87,25 @@ public:
         return out;
     }
 
+    // Row 2.10: tells the recipient a nexus notice (a message whose stage is unknown), never a message's content: into
+    // its open turn, or as a turn of its own when idle. False when it cannot be told now (no live driver, the person's
+    // stop, a turn waiting for the person); the bus tells it again later.
+    bool tell(std::uint64_t session_id, const std::string& recipient_ai, const std::string& notice) override {
+        const std::string sid = resolve_session_id(session_id, recipient_ai);
+        if (sid.empty()) return false;
+        const drivers::SessionSnapshot* snap = drivers_.session(sid);
+        if (snap == nullptr || !snap->driver_alive || snap->driver_down || snap->stopped_by_person ||
+            snap->await_person) {
+            return false;
+        }
+        if (snap->open_turn != 0) return drivers_.steer_open_turn(sid, notice, /*person=*/false).is_ok();
+        if (!snap->queue.empty() && !snap->queue.front().is_peer && !snap->queue.front().is_wake) return false;
+        if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback))
+            return false;
+        // Taken once it is in the driver's queue too (a driver still booting): told again, it would be there twice.
+        return drivers_.submit_prompt(sid, notice, nullptr, /*is_peer=*/true).is_ok();
+    }
+
     ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t, const std::string&) override {
         const std::string sid = std::to_string(session_id);
         const drivers::SessionSnapshot* snap = drivers_.session(sid);
@@ -96,7 +115,7 @@ public:
         return ReconcileProbe::StillPending;
     }
 
-private:
+protected:
     std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const {
         if (session_id != 0) {
             const std::string exact = std::to_string(session_id);

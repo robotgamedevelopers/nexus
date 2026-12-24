@@ -820,7 +820,8 @@ void turn_ends_untaken_case() {
 
 // bo's bus session does not confirm acceptance (open_session authoritative=false), and nexus dies after bo's driver
 // took ada's message and before the bus wrote it delivered: after the restart its stage is Unknown. The sender's
-// receipt says so at once; bo is told of it without a new message to bo having to arrive.
+// receipt says so at once; bo is told of it without a new message to bo having to arrive, as a notice: its content is
+// never given again (Rowan, 2026-12-22; app/bus/tests/bus_test.cpp:703-704 "neither message automatically replayed").
 void unknown_reported_case() {
     Rig r;
     r.bo_authoritative = false;
@@ -837,6 +838,7 @@ void unknown_reported_case() {
     r.settle_mock();
     // Anything written to bo since the restart that names the message (its id is in the notice), with no new message.
     CHECK_V1(r.host.count(id, std::size_t{1}) >= 1, "bo is told of it with no new message to bo");
+    CHECK_V1(r.host.count(body, std::size_t{1}) == 0, "and its content is not given again");
 }
 
 // ---- Clause 4: a turn's end is matched to its turn id, as v1 matches it -----------------------------------------------
