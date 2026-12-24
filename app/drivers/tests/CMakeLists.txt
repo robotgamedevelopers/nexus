@@ -31,12 +31,6 @@ target_link_libraries(app_drivers_usage_book_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_usage_book_walk PRIVATE ${app_drivers_test_warnings})
 
 if(APP_DRIVERS_TESTS)
-    add_executable(app_drivers_midturn_restart_test midturn_restart_test.cpp)
-    target_link_libraries(app_drivers_midturn_restart_test PRIVATE nexus_app_drivers_mock_on)
-    target_compile_options(app_drivers_midturn_restart_test PRIVATE ${app_drivers_test_warnings})
-    add_test(NAME app_drivers_midturn_restart COMMAND app_drivers_midturn_restart_test)
-    set_tests_properties(app_drivers_midturn_restart PROPERTIES LABELS unit TIMEOUT 60)
-
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
     target_compile_options(muse_terminal_test PRIVATE ${app_drivers_test_warnings})
@@ -71,6 +65,10 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_upgrade_drain_test COMMAND app_drivers_upgrade_drain_test)
     set_tests_properties(app_drivers_upgrade_drain_test PROPERTIES LABELS unit TIMEOUT 60
                          FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
+||||||| parent of 1276bf225 (Register the independent case through the existing mock-enabled driver test binary)
+    add_test(NAME app_drivers_midturn_restart COMMAND app_drivers_test --midturn-restart)
+    set_tests_properties(app_drivers_midturn_restart PROPERTIES LABELS unit TIMEOUT 60)
 
     add_test(NAME app_drivers_stop COMMAND app_drivers_test --stop)
     set_tests_properties(app_drivers_stop PROPERTIES LABELS unit TIMEOUT 60)
