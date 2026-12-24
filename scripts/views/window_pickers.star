@@ -282,6 +282,15 @@ def test_keys():
         if got != want:
             fail(what + ": " + str(got) + ", not " + str(want))
 
+def test_the_shipped_keys_over_a_draft():
+    # No layer at all, on a PC, with words in the prompt.
+    state = _state(kind = "model")
+    state.update({"window": {"width": 640, "height": 360, "platform": "linux"}, "prompt": {"empty": False}})
+    for chord in ["ArrowDown", "ArrowUp", "Command+M"]:
+        got = event(state, {"kind": "key", "chord": chord, "repeat": False}, {})
+        if got != [{"do": "picker_point", "value": "fast"}] + sound_event(_MOVED):
+            fail(chord + ": " + str(got) + str(key_action(picker_state(state), {"chord": chord, "repeated": False}, client_config({}))))
+
 def test_a_light_that_stays_is_silent():
     state = _state(kind = "load", archived = [{"id": "7", "label": "tidy up"}])   # the end of the list is not here yet
     if event(state, {"kind": "key", "chord": "ArrowDown", "repeat": False}, _LAYER) != [{"do": "picker_point", "value": "7"}]:
