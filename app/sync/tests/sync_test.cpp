@@ -3909,11 +3909,14 @@ void test_an_ask_waits_for_the_changes_before_its_page() {
 // which goes as a snapshot; then a window that comes back after missing more than the bound again.
 void test_three_hundred_megabytes() {
     constexpr std::size_t kRecord = 1u << 20;
-    store_ns::MemFs fs;
+    // The real file system, in the test's own directory: MemFs copies a whole file at every sync.
+    const auto dir = std::filesystem::current_path() / "sync-large-state";
+    std::filesystem::remove_all(dir);
+    const auto fs = store_ns::make_os_fs();
     std::unique_ptr<store_ns::Store> store;
     store_ns::OpenOptions oo;
-    oo.auto_compact_bytes = 0;  // MemFs keeps every snapshot file ever written, twice: 22 GB of them
-    CHECK(store_ns::Store::open(fs, "three-hundred", oo, store).is_ok());
+    oo.auto_compact_bytes = 0;  // the store is not what is measured
+    CHECK(store_ns::Store::open(*fs, dir.string(), oo, store).is_ok());
     const auto text = [](int i, char c) { return bytes_of(std::to_string(i) + std::string(kRecord, c)); };
     const auto fill = [&](char c) {
         for (int i = 0; i < 300; ++i) {
@@ -3966,6 +3969,8 @@ void test_three_hundred_megabytes() {
     settle();
     CHECK(holds('c'));
     srv.stop();
+    CHECK(store->close().is_ok());
+    std::filesystem::remove_all(dir);
     std::printf("sync large state: 300 MiB synced twice, links dropped 0\n");
 }
 
