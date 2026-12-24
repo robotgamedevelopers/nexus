@@ -24,8 +24,14 @@
 #include <poll.h>
 #include <string>
 #include <thread>
+#include <time.h>
 #include <utility>
 #include <vector>
+
+// Mach's absolute time: it stands still while the Mac sleeps. (std::chrono::steady_clock goes on.)
+nexus::app::engine::AwakeClock::time_point nexus::app::engine::AwakeClock::now() noexcept {
+    return time_point(duration(static_cast<rep>(::clock_gettime_nsec_np(CLOCK_UPTIME_RAW))));
+}
 
 namespace {
 
@@ -68,33 +74,10 @@ namespace ci = nexus::core::interface;
 namespace cp = nexus::core::platform;
 
 constexpr cw::OwnerId kWindowOwner = 1;
-using Clock = std::chrono::steady_clock;
+// Every wait and deadline of the desktop counts time awake alone (rescue_time.h).
+using Clock = nexus::app::engine::AwakeClock;
 using nexus::app::engine::RescueTime;
 constexpr auto kFrameBudget = RescueTime::budget;
-
-// NSWorkspace delivers on its own notification center. Keep every change
-// to the desktop timers on the same thread as the presenter.
-class WorkspacePower {
-public:
-    explicit WorkspacePower(std::shared_ptr<RescueTime> timers) {
-        auto* center = NSWorkspace.sharedWorkspace.notificationCenter;
-        sleep_ = [center addObserverForName:NSWorkspaceWillSleepNotification object:nil
-                                      queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
-            timers->suspend();
-        }];
-        wake_ = [center addObserverForName:NSWorkspaceDidWakeNotification object:nil
-                                     queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
-            timers->wake(Clock::now());
-        }];
-    }
-    ~WorkspacePower() {
-        auto* center = NSWorkspace.sharedWorkspace.notificationCenter;
-        [center removeObserver:sleep_];
-        [center removeObserver:wake_];
-    }
-private:
-    id sleep_, wake_;
-};
 
 cp::Status render_rescue(cr::DisplayRuntime& display, const std::string& message);
 
@@ -122,7 +105,8 @@ public:
         return cp::Process::spawn(options, process_);
     }
 
-    cp::Status accept_ready() {
+    // `stop`: the desktop is closing, so a new pair is no longer wanted.
+    cp::Status accept_ready(const std::atomic<bool>* stop) {
         // The server opens durable state before hello. Allow startup more time
         // than a message on an established connection.
         const auto deadline = Clock::now() + kFrameBudget;
@@ -130,10 +114,10 @@ public:
         for (;;) {
             const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
             if (remaining.count() <= 0) return {cp::Code::closed, 0, "startup handshake timed out"};
-            const int ready = ::poll(&descriptor, 1, static_cast<int>(remaining.count()));
+            if (stop && stop->load()) return {cp::Code::closed, 0, "startup stopped"};
+            const int ready = ::poll(&descriptor, 1, static_cast<int>(std::min<long long>(remaining.count(), 100)));
             if (ready > 0) break;
-            if (ready == 0) return {cp::Code::closed, 0, "startup handshake timed out"};
-            if (errno != EINTR) return {cp::Code::os, errno, "could not poll for startup handshake"};
+            if (ready < 0 && errno != EINTR) return {cp::Code::os, errno, "could not poll for startup handshake"};
         }
         ci::Hello hello;
         if (auto st = session_.accept_hello(connection_, hello); !st.ok()) return st;
@@ -187,13 +171,13 @@ class LocalApplicationPair {
 public:
     explicit LocalApplicationPair(RescueTime& timers) : timers_(timers) {}
 
-    cp::Status start(const EngineConfig& cfg, const std::string& dylib_path) {
+    cp::Status start(const EngineConfig& cfg, const std::string& dylib_path, const std::atomic<bool>* stop = nullptr) {
         std::string exe;
         if (auto st = cp::self_path(exe); !st.ok()) return st;
         if (auto st = server_.start(cfg, exe, dylib_path); !st.ok()) return child_status(ci::Side::server, st);
         if (auto st = window_.start(cfg, exe, dylib_path); !st.ok()) return child_status(ci::Side::window, st);
-        if (auto st = server_.accept_ready(); !st.ok()) return child_status(ci::Side::server, st);
-        return child_status(ci::Side::window, window_.accept_ready());
+        if (auto st = server_.accept_ready(stop); !st.ok()) return child_status(ci::Side::server, st);
+        return child_status(ci::Side::window, window_.accept_ready(stop));
     }
 
     ~LocalApplicationPair() {
@@ -266,7 +250,8 @@ public:
             return {};
         }
         // Nothing is drawn for a hidden overlay; the window's sync goes on. A show asks for a frame in the tick it begins.
-        if (!presenter.wants_frames()) return heartbeat_window(tick.frame_number);
+        // A new pair after a failure draws one frame all the same: it ends Rescue, so that a show finds the application.
+        if (!presenter.wants_frames() && !timers_.recovering()) return heartbeat_window(tick.frame_number);
         ci::Message frame;
         frame.kind = ci::MessageKind::frame_tick;
         frame.frame_tick = tick;
@@ -329,8 +314,8 @@ private:
             if (auto st = presenter.exit_rescue(kWindowOwner); !st.ok()) return st;
             display.rescue().app_recovered();
             if (auto st = display.rescue().try_return_to_app(); !st.ok()) return {st.code, st.os_error, st.what};
-            timers_.recovered();
         }
+        timers_.surfaced(Clock::now());
         pending_frame_ = 0;
         return {};
     }
@@ -383,21 +368,25 @@ private:
 
 // A replacement handshake may take seconds. Keep pumping Cocoa while
 // it runs. The worker never steps the pair or touches the presenter or
-// timers. Join on shutdown before the configuration or timers go away.
+// timers. Stopped and joined on shutdown, before the configuration or timers go away.
 class Restart {
 public:
     Restart(RescueTime& timers, const EngineConfig& cfg, const std::string& path)
         : pair(std::make_unique<LocalApplicationPair>(timers)), worker([this, &cfg, &path] {
-            status = pair->start(cfg, path);
+            status = pair->start(cfg, path, &stop);
             if (!status.ok()) pair.reset();
             done.store(true);
         }) {}
-    ~Restart() { worker.join(); }
+    ~Restart() {
+        stop.store(true);
+        worker.join();
+    }
 
     std::unique_ptr<LocalApplicationPair> pair;
     cp::Status status;
     std::atomic<bool> done{false};
 private:
+    std::atomic<bool> stop{false};
     std::thread worker;
 };
 
@@ -514,11 +503,9 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     }
     if (auto st = presenter.activate_initial(kWindowOwner); !st.ok()) return failure(st);
 
-    auto timers = std::make_shared<RescueTime>();
-    std::unique_ptr<WorkspacePower> power;
-    if (!headless) power = std::make_unique<WorkspacePower>(timers);
+    RescueTime timers;
     std::unique_ptr<Restart> restart;
-    auto pair = std::make_unique<LocalApplicationPair>(*timers);
+    auto pair = std::make_unique<LocalApplicationPair>(timers);
     auto status = pair->start(cfg, dylib_path);
     auto once_deadline = Clock::now() + kFrameBudget;
     bool faulted = false, saw_rescue = false;  // --fault-once: the window child was killed, and Rescue came up for it
@@ -528,7 +515,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
                 (void)failure(status);
                 if ((headless || once) && (!faulted || saw_rescue)) return 1;
                 pair.reset();
-                timers->failed(Clock::now());
+                timers.failed(Clock::now());
                 if (auto st = show_window_failure(display, status); !st.ok()) return failure(st);
                 saw_rescue = presenter.snapshot().rescue_active;
                 status = {};
@@ -557,22 +544,20 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
                     faulted = true;
                     once_deadline = Clock::now() + std::chrono::seconds(20);
                 } else if (saw_rescue && !presenter.snapshot().rescue_active && !display.rescue().active() &&
-                           !timers->recovering()) {
+                           !timers.recovering()) {
                     std::printf("Nexus.app restart ok: Rescue shown, a new pair synced and presented %ux%u\n", w, h);
                     return 0;
                 }
             }
-            if (!timers->asleep()) {
-                if (restart && restart->done.load()) {
-                    pair = std::move(restart->pair);
-                    status = std::move(restart->status);
-                    restart.reset();
-                }
-                if (pair) {
-                    status = pair->step(display, tick);
-                } else if (status.ok() && !restart && timers->retry_due(Clock::now())) {
-                    restart = std::make_unique<Restart>(*timers, cfg, dylib_path);
-                }
+            if (restart && restart->done.load()) {
+                pair = std::move(restart->pair);
+                status = std::move(restart->status);
+                restart.reset();
+            }
+            if (pair) {
+                status = pair->step(display, tick);
+            } else if (status.ok() && !restart && timers.retry_due(Clock::now())) {
+                restart = std::make_unique<Restart>(timers, cfg, dylib_path);
             }
         }
         wait_in_run_loop(0.016);

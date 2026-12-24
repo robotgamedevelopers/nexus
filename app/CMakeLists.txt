@@ -1218,10 +1218,14 @@ if(NEXUS_UNIFIED_ENGINE)
             endfunction()
 
             engine_tlc(app_rescue_time_model RescueTime RescueTime.cfg pass)
-            engine_tlc(app_rescue_time_wake RescueTime witnesses/WRescueTimeWake.cfg invariant PROPERTY Rearmed)
+            engine_tlc(app_rescue_time_shared RescueTime witnesses/WRescueTimeShared.cfg invariant PROPERTY Own)
+            engine_tlc(app_rescue_time_eager RescueTime witnesses/WRescueTimeEager.cfg action PROPERTY Patient)
+            engine_tlc(app_rescue_time_forever RescueTime witnesses/WRescueTimeForever.cfg action PROPERTY Patient)
             engine_tlc(app_rescue_time_retry RescueTime witnesses/WRescueTimeRetry.cfg invariant PROPERTY Delayed)
-            engine_tlc(app_rescue_time_trace RescueTimeTrace RescueTimeTrace.cfg pass
-                       WALK app_rescue_time_walk DATA RescueTimeTraceData SEED 3 STEPS 100)
+            foreach(seed 1 2 3)
+                engine_tlc(app_rescue_time_trace_${seed} RescueTimeTrace RescueTimeTrace.cfg pass
+                           WALK app_rescue_time_walk DATA RescueTimeTraceData SEED ${seed} STEPS 600)
+            endforeach()
             engine_tlc(app_rescue_time_bad_trace RescueTimeTrace RescueTimeTrace.cfg invariant PROPERTY Matches
                        WALK app_rescue_time_walk DATA RescueTimeTraceData SEED 3 STEPS 100 FAULTY frame)
 
