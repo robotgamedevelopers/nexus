@@ -39,9 +39,24 @@ endfunction()
 # filling once) with no store transactions, and
 # AppSyncStore.cfg the store half at the full store dimensions (two keys, three transactions, a
 # compaction, a swap) with no commands. The two halves share only the wires a reconnect clears.
-# AppSyncFull.cfg, both at once (two keys, three transactions, two seqs), and AppSyncLiveCmdFull.cfg
-# (liveness with three seqs, so a command held and one stalled) run in the nightly,
-# which has no time limit.
+# In the nightly: AppSyncFullStore.cfg, the store half at the old AppSyncFull's store dimensions with
+# the wire-1 window (two keys, three transactions, a compaction, a swap, dedup-only transactions), and
+# AppSyncLiveCmdFull.cfg (liveness with three seqs, so a command held and one stalled). The old
+# AppSyncFull's command half (two seqs, the outbox) is inside AppSync.cfg's (three seqs), per PR.
+# Both halves at once at those dimensions is their product (5.6 million store-half states times 118,000
+# command-half ones). It never finished (61 minutes, 13 GB, the queue growing 12 GB an hour,
+# 2026-12-22). Each half checked alone is the same check. The reasons are in AppSync.tla, which composes
+# AppSyncStoreHalf.tla and AppSyncCmdHalf.tla:
+# - Each half's module declares only its own variables, so SANY refuses a guard or an update that
+#   reaches the other half.
+# - Separable (every step changes one half, or clears the stream with a command step) is checked by
+#   AppSync.cfg, AppSyncStore.cfg, AppSyncFullStore.cfg and AppSyncFull.cfg. StoreAlone and CmdAlone (each
+#   half moves as it does alone, the composition's new-link steps included) are checked where their half
+#   moves: CmdAlone by AppSync.cfg, StoreAlone by AppSyncFullStore.cfg, both by AppSyncStore.cfg. Each
+#   costs a check per step (both on AppSyncFull.cfg: 446 s became 1,190 s at 2 workers), so not there.
+# AppSyncFull.cfg checks both halves at once at a size that finishes, with every action on. The reversed
+# witnesses are WAppSyncCoupledHalves.cfg (Separable), WAppSyncStoreNotAlone.cfg (StoreAlone) and
+# WAppSyncCmdNotAlone.cfg (CmdAlone).
 app_sync_tlc(app_sync_tlc_model AppSync AppSync.cfg pass)
 app_sync_tlc(app_sync_tlc_model_store AppSync AppSyncStore.cfg pass)
 # Liveness under fairness (FairSpec), per PR at small dimensions, with the invariants: every
@@ -52,9 +67,14 @@ app_sync_tlc(app_sync_tlc_live_store AppSync AppSyncLiveStore.cfg pass)
 # The outbox cap alone (bug no-state-gate: sync.state read while its frames wait) keeps it bounded.
 app_sync_tlc(app_sync_tlc_cap_only AppSync AppSyncCapOnly.cfg pass)
 app_sync_tlc(app_sync_tlc_model_full AppSync AppSyncFull.cfg pass)
+app_sync_tlc(app_sync_tlc_model_full_store AppSync AppSyncFullStore.cfg pass)
 app_sync_tlc(app_sync_tlc_live_cmd_full AppSync AppSyncLiveCmdFull.cfg pass)
-set_property(TEST app_sync_tlc_model_full app_sync_tlc_live_cmd_full APPEND PROPERTY LABELS nightly)
-set_tests_properties(app_sync_tlc_model_full app_sync_tlc_live_cmd_full PROPERTIES TIMEOUT 0)
+set(app_sync_nightly app_sync_tlc_model_full app_sync_tlc_model_full_store app_sync_tlc_live_cmd_full)
+set_property(TEST ${app_sync_nightly} APPEND PROPERTY LABELS nightly)
+set_tests_properties(${app_sync_nightly} PROPERTIES TIMEOUT 0)
+app_sync_tlc(app_sync_tlc_coupled_halves AppSync witnesses/WAppSyncCoupledHalves.cfg action PROPERTY Separable)
+app_sync_tlc(app_sync_tlc_store_not_alone AppSync witnesses/WAppSyncStoreNotAlone.cfg action PROPERTY StoreAlone)
+app_sync_tlc(app_sync_tlc_cmd_not_alone AppSync witnesses/WAppSyncCmdNotAlone.cfg action PROPERTY CmdAlone)
 app_sync_tlc(app_sync_tlc_outoforderseq AppSync witnesses/WAppSyncOutOfOrderSeq.cfg invariant PROPERTY OrderedSeq)
 app_sync_tlc(app_sync_tlc_stalecompacted AppSync witnesses/WAppSyncStaleCompacted.cfg invariant PROPERTY NoStaleCompactedResume)
 app_sync_tlc(app_sync_tlc_duplicatecmd AppSync witnesses/WAppSyncDuplicateCmd.cfg invariant PROPERTY CmdAtMostOnce)
