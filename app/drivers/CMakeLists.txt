@@ -67,6 +67,7 @@ add_library(nexus_app_drivers_base STATIC
     memory_loader.cpp
     startup_text.h
     startup_text.cpp
+    fresh_summary.cpp
     codex_images.h
     codex_images.cpp
     adapters.h

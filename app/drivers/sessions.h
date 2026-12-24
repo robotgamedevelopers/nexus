@@ -101,6 +101,11 @@ struct SessionSnapshot {
     // Kept with the vendor's session id: a driver that stops between opening the conversation and its first prompt
     // resumes one that never had them.
     bool instructions_owed = false;
+    // v1's rules for a harness's conversation (v1.0.80 src/server/supervisor.cpp:2183-2212): the directory it was held
+    // in (empty: not known), as the harness keeps it by directory and resumes it only there; and that the next prompt
+    // carries a summary of the conversation so far, its harness session having been dropped (fresh_summary.h).
+    std::string vendor_session_dir;
+    bool summary_owed = false;
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;
@@ -484,7 +489,9 @@ private:
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
-    std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown) const;
+    // Drops a harness session that cannot be resumed where the session works now (SessionSnapshot::vendor_session_dir).
+    void drop_session_of_other_dir(Runtime& rt);
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;

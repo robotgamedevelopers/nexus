@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <cstdio>
 #include "sessions.h"
+#include "fresh_summary.h"
 #include "startup_text.h"
 #if !defined(_WIN32)
 #include <signal.h>
@@ -106,6 +107,8 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["instructions_commit_sha"] = s.instructions_commit_sha;
     o["instructions_sha256"] = s.instructions_sha256;
     if (s.instructions_owed) o["instructions_owed"] = true;
+    if (!s.vendor_session_dir.empty()) o["vendor_session_dir"] = s.vendor_session_dir;
+    if (s.summary_owed) o["summary_owed"] = true;
     o["credits_out"] = s.credits.out();
     o["credits_reset_at"] = JsonValue(s.credits.reset_at());
     o["credits_account"] = s.credits.out_account();
@@ -241,6 +244,8 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.instructions_commit_sha = doc.get_str("instructions_commit_sha").value_or("");
     out.instructions_sha256 = doc.get_str("instructions_sha256").value_or("");
     out.instructions_owed = doc.get_bool("instructions_owed").value_or(false);
+    out.vendor_session_dir = doc.get_str("vendor_session_dir").value_or("");
+    out.summary_owed = doc.get_bool("summary_owed").value_or(false);
     out.credits.restore(doc.get_bool("credits_out").value_or(false),
                         doc.get_u64("credits_reset_at").value_or(0),
                         doc.get_str("credits_account").value_or(""),
@@ -1268,6 +1273,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
                                "never runs unwalled");
     }
 
+    drop_session_of_other_dir(rt);
     HarnessLaunchOptions lopts;
     lopts.harness = rt.snap.config.harness;
     lopts.binary = rt.snap.config.binary;
@@ -1512,6 +1518,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         return fail_codex_boot(rt, "Codex returned an invalid thread ID. Restart the driver to retry.");
     }
     auto previous_id = std::exchange(rt.snap.vendor_session_id, id);
+    rt.snap.vendor_session_dir = rt.snap.config.project_dir;
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
         rt.snap.vendor_session_id = std::move(previous_id);
@@ -1523,11 +1530,34 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     return Status::ok();
 }
 
-std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_view prompt) const {
+void DriverSessionManager::drop_session_of_other_dir(Runtime& rt) {
+    SessionSnapshot& s = rt.snap;
+    if (s.vendor_session_id.empty() || s.vendor_session_dir.empty() || s.vendor_session_dir == s.config.project_dir) {
+        return;
+    }
+    std::error_code a, b;
+    const auto was = std::filesystem::canonical(s.vendor_session_dir, a);
+    const auto now = std::filesystem::canonical(s.config.project_dir, b);
+    if (!a && !b && was == now) return;  // two spellings of one directory
+    log_line("nexus drivers[" + s.config.session_id + "]: " + s.config.ai_name + " now works in " +
+             s.config.project_dir + ", and its conversation was held in " + s.vendor_session_dir +
+             ", where it cannot be resumed from here: it starts afresh, given a summary with the next prompt");
+    s.vendor_session_id.clear();
+    s.vendor_session_dir.clear();
+    s.summary_owed = s.summary_owed || s.next_turn > 1;
+    rt.adapter = std::make_unique<HarnessAdapter>(s.config.harness);
+    configure_adapter_context(rt);
+}
+
+std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer,
+                                              bool shown) const {
     std::string full_prompt;
     if (rt.snap.return_owed > 0) {
         const std::string repeat = rt.snap.return_sent_count > 0 ? " (possibly repeated)" : "";
         full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
+    }
+    if (rt.snap.summary_owed) {
+        full_prompt += fresh_session_summary(rt.snap.config.ai_name, rt.snap.transcript, prompt, is_peer, shown);
     }
     full_prompt += prompt;
     return full_prompt;
@@ -1551,6 +1581,8 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
     // make the open's own line larger.
     std::string full_prompt;
     if (rt.snap.return_owed > 0) full_prompt += "[" + rt.snap.last_return_notice + " (possibly repeated)]\n\n";
+    // At its longest (fresh_summary.h): the summary itself is made when the prompt goes.
+    if (rt.snap.summary_owed) full_prompt.append(kFreshSummaryBytes + 1024, ' ');
     full_prompt += prompt;
     const std::string line = turn_line(rt, full_prompt, proto::kMaxTurn, proto::kMaxInteger, false, is_peer);
     return line.size() <= max_write_line_bytes(rt.snap.config.harness);
@@ -1584,7 +1616,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return ps;
     }
 
-    const std::string full_prompt = turn_prompt(rt, prompt);
+    const std::string full_prompt = turn_prompt(rt, prompt, is_peer, shown);
     const std::uint64_t turn = rt.snap.next_turn;
     const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
     // A driver handed over by a swap still owing its instructions was composed by the process before this one.
@@ -1598,6 +1630,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     // Narrow O(1) rollback snapshot (never copies transcript vector) + adapter turn-context snapshot.
     const bool prev_instructions_owed = rt.snap.instructions_owed;
+    const bool prev_summary_owed = rt.snap.summary_owed;
     const bool prev_return_carried = rt.snap.return_carried;
     const auto prev_return_sent_count = rt.snap.return_sent_count;
     const std::uint64_t prev_next_turn = rt.snap.next_turn;
@@ -1628,6 +1661,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     auto restore_in_memory = [&]() {
         rt.snap.instructions_owed = prev_instructions_owed;
+        rt.snap.summary_owed = prev_summary_owed;
         rt.snap.return_carried = prev_return_carried;
         rt.snap.return_sent_count = prev_return_sent_count;
         rt.snap.next_turn = prev_next_turn;
@@ -1659,6 +1693,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.return_carried = true;
         ++rt.snap.return_sent_count;
     }
+    rt.snap.summary_owed = false;
     rt.snap.instructions_owed = false;  // they ride this prompt, and its record says so
     ++rt.snap.next_turn;
     if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
@@ -2615,6 +2650,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     }
     if (const auto* ses = std::get_if<proto::Session>(&msg)) {
         rt.snap.vendor_session_id = ses->id;
+        rt.snap.vendor_session_dir = rt.snap.config.project_dir;
         return persist_session(rt.snap);
     }
     if (const auto* ca = std::get_if<proto::ChildAgents>(&msg)) {
