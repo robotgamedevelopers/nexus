@@ -193,6 +193,7 @@ void test_all_seats_and_live_observer() {
     CHECK(tail_b.find(live_secret) == std::string::npos);
     CHECK(disk_b.find(live_secret) == std::string::npos);
     CHECK(tail_b.find("done") != std::string::npos);
+    if (tail_b.find("done") == std::string::npos) std::fprintf(stderr, "the job's log reads: %s|\n", tail_b.c_str());
 
     // (c) Minted keys and rekeyed identity seeds after open() must feed shared_redactor_.
     CHECK(eng.vault().mint_identity_keys("emma", emma_id).ok());

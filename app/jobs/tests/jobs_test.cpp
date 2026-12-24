@@ -5,6 +5,7 @@
 // verification, and unified append-only audit log. Zero sleep calls.
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #if !defined(_WIN32)
 #include <signal.h>
 #endif
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <set>
 #include <string>
@@ -189,6 +191,16 @@ int run_jobs_helper(int argc, char** argv) {
         std::printf("-----BEGIN PRIVATE KEY-----\nMIIFAKEKEYBODYLINE1234567890\n-----END PRIVATE KEY-----\n");
         std::printf("clean-trailer-flushed");
         std::fflush(stdout);
+        return 0;
+    }
+    if (mode == "job-two-writes" && argc >= 4) {
+        // Each piece is written when a line arrives, the last one just before the exit.
+        for (int i = 2; i < 4; ++i) {
+            std::string line;
+            std::getline(std::cin, line);
+            std::fputs(argv[i], stdout);
+            std::fflush(stdout);
+        }
         return 0;
     }
     if (mode == "wall-wrap" && argc >= 3) {
@@ -1127,6 +1139,66 @@ void exit_redaction_before_log_ring_and_disk() {
     red.clear();
 }
 
+// A job's last words reach its log and ring whole, however its writes fall around its exit and whatever of them the
+// redactor holds back: a key that begins as the output ends ("e" and a line end, here on purpose) is held until the end.
+void last_words_survive_a_split_write_and_a_held_prefix() {
+    phase("last_words_survive_a_split_write_and_a_held_prefix");
+    ManualClock clock(1700092000);
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    PolicyCaps caps;
+    TagWallEnforcer wall;
+    const std::string secret = "mk_live_post_open_secret_443322";
+    nexus::app::vault::Redactor red;
+    red.add_secret_view("LIVE", secret);
+    red.add_secret_view("KEY", "e\n\x01held-key-tail");
+    const std::string text = "live " + secret + " done\n";
+    const std::string want = "live <LIVE> done\n";
+
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    // The cut: nothing first; inside the secret; after it; inside the last word.
+    for (const std::size_t cut : {std::size_t{0}, std::size_t{12}, text.size() - 6, text.size() - 3}) {
+        const std::string log_path = "work/last_words.log";
+        fs::remove(log_path);
+        MemoryJobStore job_store;
+        JobManager mgr(held, clock, audit, &job_store, &caps, &wall, nullptr, &red);
+        JobSpec sp;
+        sp.principal = "worker-ai";
+        sp.name = "last-words";
+        sp.argv = {self, "job-two-writes", text.substr(0, cut), text.substr(cut)};
+        sp.wall.profile_id = "ai-sandbox";
+        sp.log_file_path = log_path;
+        JobRecord rec;
+        CHECK_OK(mgr.submit(sp, rec));
+        const auto lent = mgr.lent_handles(rec.id);
+        CHECK(!lent.empty() && lent[0]->valid());
+        if (lent.empty() || !lent[0]->valid()) return;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        CHECK_OK(nexus::core::platform::write_all(*lent[0], "1\n", 2));
+        // The first piece is read while the job runs (its beginning, "live ", is never held back).
+        while (cut != 0 && mgr.tail_log(rec.id).empty() && std::chrono::steady_clock::now() < until) {
+            CHECK_OK(mgr.poll(rec.id, rec));
+        }
+        CHECK(rec.state == JobState::running);
+        CHECK_OK(nexus::core::platform::write_all(*lent[0], "2\n", 2));
+        while (rec.state == JobState::running && std::chrono::steady_clock::now() < until) {
+            CHECK_OK(mgr.poll(rec.id, rec));
+        }
+        CHECK(rec.state == JobState::exited && !rec.log_truncated);
+        std::string disk;
+        CHECK_OK(nexus::core::platform::read_file(log_path, 65536, disk));
+        if (mgr.tail_log(rec.id) != want) {
+            std::fprintf(stderr, "cut %zu: the log reads: %s\n", cut, mgr.tail_log(rec.id).c_str());
+        }
+        CHECK(mgr.tail_log(rec.id) == want);
+        CHECK(disk == want);
+    }
+    CHECK_OK(held.shutdown());
+}
+
 #if !defined(_WIN32)
 void wall_plan_channel_never_drained() {
     phase("wall_plan_channel_never_drained (a 4-handle walled job: the child reads its plan after the engine drains)");
@@ -1403,6 +1475,7 @@ int main(int argc, char** argv) {
     submit_writes_starting_row_before_spawn();
     exit_redaction_before_log_ring_and_disk();
     fast_exit_before_lend_records_exit_and_ends_session();
+    last_words_survive_a_split_write_and_a_held_prefix();
 #if !defined(_WIN32)
     starting_adoption_after_child_exit();
     wall_plan_channel_never_drained();
