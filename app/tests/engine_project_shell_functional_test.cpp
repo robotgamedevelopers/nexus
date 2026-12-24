@@ -269,10 +269,6 @@ struct Rig {
         fs::remove_all(root, ec);
     }
 
-    static std::uint64_t now() {
-        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                              std::chrono::steady_clock::now().time_since_epoch()).count());
-    }
     double slowest_turn_ms = 0;  // the longest the loop was away
     bool until(const std::function<bool()>& done, int seconds) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
@@ -282,7 +278,7 @@ struct Rig {
             (void)eng->check_async_deadlines();
             (void)eng->drain_async_completions();
             eng->pump_seat_endpoints();
-            (void)eng->drivers().poll_session(sid, 0, now());
+            (void)eng->drivers().poll_session(sid, 0, eng->engine_now_ms());
             slowest_turn_ms = std::max(slowest_turn_ms, std::chrono::duration<double, std::milli>(
                                                             std::chrono::steady_clock::now() - t0).count());
             if (done()) return true;
