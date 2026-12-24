@@ -625,7 +625,7 @@ std::string Transcript::text_of(std::size_t item) const {
 bool Transcript::entry_shown(std::size_t index) const {
     const Entry& e = (*entries_)[index];
     if (spec_.hide && spec_.rules.folds_peer_talk && e.peer) {
-        return window::peer_talk(*entries_, whole_, index, spec_.busy, growing_ != nullptr && growing_->peer) ==
+        return window::peer_talk(*entries_, whole_, index, now_.busy, growing_ != nullptr && growing_->peer) ==
                window::PeerTalk::Ask;
     }
     return !window::entry_hidden(e, spec_.rules, spec_.hide);
@@ -1021,10 +1021,10 @@ void Transcript::declare_notice(Frame& f, PrLayoutNode row, std::size_t i) {
     std::string_view plain = std::string_view(e.text).substr(0, start);
     while (!plain.empty() && (plain.back() == '\n' || plain.back() == ' ')) plain.remove_suffix(1);
     message(open ? std::string_view(e.text) : plain);
-    const auto toggle = prKitButton(f.kit, bubble,
-                                    PrKitButton{.key = prHashMixKeys(prHashMixKeys(key_of("details"), spec_.session), e.entry_seq),
-                                                .text = view_of(open ? spec_.hide_details : spec_.show_details)},
-                                    PrKitButtonStyle{});
+    PrKitButton button{};
+    button.key = prHashMixKeys(prHashMixKeys(key_of("details"), spec_.session), e.entry_seq);
+    button.text = view_of(open ? spec_.hide_details : spec_.show_details);
+    const auto toggle = prKitButton(f.kit, bubble, button, PrKitButtonStyle{});
     motion_->aside(toggle);
     if (prKitActivated(f.kit, toggle)) {
         if (open) open_details_.erase(id);
@@ -1059,11 +1059,14 @@ PrLayoutNode Transcript::declare_tools(Frame& f, PrLayoutNode column, std::size_
     s.outline(look.outline_width, look.outline_ink);
     const auto tools = s.declare(f, column, key);
     if (tool.chevron_size) {
-        const auto icon = prKitPathIcon(f.kit, tools,
-                                        PrKitPathIcon{.key = key_of("tool-chevron"),
-                                                      .path = prKitIconPath(f.kit, PrStudioIconKind_ChevronRight),
-                                                      .color = tool.chevron_ink, .stroked = true},
-                                        PrKitIconStyle{.size = *tool.chevron_size, .tone = PrKitTone_Auto, ._pad = {}});
+        PrKitPathIcon arrow{};
+        arrow.key = key_of("tool-chevron");
+        arrow.path = prKitIconPath(f.kit, PrStudioIconKind_ChevronRight);
+        arrow.color = tool.chevron_ink;
+        arrow.stroked = true;
+        PrKitIconStyle size{};
+        size.size = *tool.chevron_size;
+        const auto icon = prKitPathIcon(f.kit, tools, arrow, size);
         f.restyle_box(icon, [&](PrLayoutBoxStyle& box) {
             box.position = PrLayoutPosition_Absolute;
             box.inset[PrRectSide_Left] = prLayoutLengthPx(look.padding_x);
@@ -1109,7 +1112,7 @@ void Transcript::declare_tool_line(Frame& f, PrLayoutNode tools, std::string_vie
         if (ink) f.set_ink(node, *ink);
     } else {
         // Each link in the link's ink, opening its whole address, cut or not.
-        node = prKitText(f.kit, tools, PrKitBox{}, style);
+        node = prKitText(f.kit, tools, PrKitText{}, style);
         if (ink) f.set_ink(node, *ink);
         const std::string_view all = shown;
         std::size_t at = 0;
@@ -1117,7 +1120,7 @@ void Transcript::declare_tool_line(Frame& f, PrLayoutNode tools, std::string_vie
             if (link.start >= shown.size()) break;
             if (link.start > at) prLayoutTreeFrameText(f.tree, node, 0, view_of(all.substr(at, link.start - at)));
             const auto end = std::min(link.end, shown.size());
-            const auto span = prKitText(f.kit, node, PrKitBox{}, style);
+            const auto span = prKitText(f.kit, node, PrKitText{}, style);
             f.restyle(span, [&](PrLayoutStyle& record) {
                 record.groups[PrLayoutGroup_Box] = prLayoutStyleDefault().groups[PrLayoutGroup_Box];
             });

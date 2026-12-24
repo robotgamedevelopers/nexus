@@ -220,9 +220,16 @@ float BalancedWidths::measure(Frame& f, ReplyDrawer& drawer, const BubbleLook& l
         PrTextFeatureSet* features = prTextFeatureSetCreate(&plain);
         for (const auto& p : paragraphs) {
             shapings.emplace_back(prTextShapingCreate(), prTextShapingDestroy);
-            const PrTextPiece piece{.kind = PrTextPieceKind_Text, .end = static_cast<std::uint32_t>(p.text.size()),
-                                    .font = p.font, .features = features};
-            const PrTextShapingDesc desc{.text = view_of(p.text), .pieces = &piece, .pieceCount = 1, .shaper = f.shaper};
+            PrTextPiece piece{};
+            piece.kind = PrTextPieceKind_Text;
+            piece.end = static_cast<std::uint32_t>(p.text.size());
+            piece.font = p.font;
+            piece.features = features;
+            PrTextShapingDesc desc{};
+            desc.text = view_of(p.text);
+            desc.pieces = &piece;
+            desc.pieceCount = 1;
+            desc.shaper = f.shaper;
             prTextShapingSet(shapings.back().get(), &desc, scratch.get());
             ++shapings_;
         }
@@ -232,6 +239,12 @@ float BalancedWidths::measure(Frame& f, ReplyDrawer& drawer, const BubbleLook& l
     // line feed ends).
     struct Line { float width; bool last; };
     std::vector<Line> wrapped;
+    const auto span = [](std::uint32_t start, std::uint32_t end) {
+        PrTextShapingLine line{};
+        line.start = start;
+        line.end = end;
+        return line;
+    };
     const auto lines_at = [&](float width) {
         wrapped.clear();
         for (std::size_t n = 0; n < paragraphs.size(); ++n) {
@@ -240,13 +253,13 @@ float BalancedWidths::measure(Frame& f, ReplyDrawer& drawer, const BubbleLook& l
             const auto bytes = static_cast<std::uint32_t>(text.size());
             const float room = width - p.indent;
             for (std::uint32_t first = 0;;) {
-                const PrTextShapingLine line{.start = first, .end = bytes};
+                const PrTextShapingLine line = span(first, bytes);
                 const std::uint32_t end =
                     prTextShapingBreakLine(shapings[n].get(), view_of(text), &line,
                                            room > 0 ? room : std::numeric_limits<float>::infinity(), nullptr);
                 std::uint32_t content = end;
                 while (content > first && (text[content - 1] == '\n' || text[content - 1] == ' ')) --content;
-                const PrTextShapingLine drawn{.start = first, .end = content};
+                const PrTextShapingLine drawn = span(first, content);
                 const bool last = end >= bytes || end == first || text[end - 1] == '\n';
                 wrapped.push_back(Line{p.indent + prTextShapingLineWidth(shapings[n].get(), &drawn), last});
                 if (end >= bytes || end == first) break;

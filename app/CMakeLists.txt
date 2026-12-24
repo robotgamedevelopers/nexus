@@ -729,12 +729,15 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_desktop_composer_prax_test COMMAND app_engine_desktop_composer_prax_test
                      "${PROJECT_SOURCE_DIR}")
             set_tests_properties(app_engine_desktop_composer_prax_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
-            add_executable(app_engine_desktop_prax_window_test tests/engine_desktop_prax_window_test.cpp)
-            target_link_libraries(app_engine_desktop_prax_window_test PRIVATE nexus_app_engine nexus_app_window_prax)
-            target_compile_options(app_engine_desktop_prax_window_test PRIVATE ${app_warnings})
-            add_test(NAME app_engine_desktop_prax_window_test COMMAND app_engine_desktop_prax_window_test
-                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
-            set_tests_properties(app_engine_desktop_prax_window_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+            foreach(scenario prax_window prax_transcript)
+                set(target app_engine_desktop_${scenario}_test)
+                add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
+                target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
+                target_compile_options(${target} PRIVATE ${app_warnings})
+                add_test(NAME ${target} COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/..")
+                set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+            endforeach()
+            unset(target)
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state

@@ -633,7 +633,6 @@ void ReplyDrawer::Draw::run(PrLayoutNode parent) {
     }
     const ChatMarkdown& parsed = m.blocks != nullptr ? *m.blocks : d.parses_.get(m.source, look.keep_breaks);
     const auto as_text = look.headings_as_text ? chat_as_prompt(parsed) : std::nullopt;
-    // Copied where another parse (the quotes' below) could take the cache's place for it.
     const ChatMarkdown& paragraphs = as_text ? *as_text : parsed;
     if (paragraphs.size() == 1) {
         const auto& only = paragraphs.front();
