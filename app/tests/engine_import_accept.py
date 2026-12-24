@@ -9,6 +9,7 @@ src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the line
 It only reads. It never prints a name, a text or an address: counts and checksums only.
 """
 import hashlib
+import json
 import os
 import re
 import struct
