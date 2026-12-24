@@ -594,6 +594,15 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "unit;functional" TIMEOUT 30)
+        # The window's host: when the game is called, and what comes of its answer (app/engine/window_host.h).
+        add_executable(app_engine_window_host_test engine/window_host_test.cpp)
+        target_link_libraries(app_engine_window_host_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_host_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
+        add_test(NAME app_engine_window_host_test COMMAND app_engine_window_host_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
+        set_tests_properties(app_engine_window_host_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
         add_executable(app_engine_starlark_reload_test engine/engine_starlark_reload_test.cpp)
         target_link_libraries(app_engine_starlark_reload_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})

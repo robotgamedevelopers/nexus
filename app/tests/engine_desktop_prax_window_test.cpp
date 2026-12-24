@@ -1,6 +1,8 @@
-// The window child draws its header with the Prax window (roadmap row 4.3, part 2): a desktop window engine given the
-// Prax painter, over the real ServerSync and WindowSync, draws the AI tabs' strip with Prax's kit from the game's entry
-// (scripts/views/window.star), at scale 1 and 2; a click on a tab there selects it, and on the selected tab opens its
+// The window child draws the whole window with Prax (roadmap row 4.3): a desktop window engine given the Prax painter, over
+// the real ServerSync and WindowSync, draws the tree of the game's entry (scripts/views/window.star), the AI tabs' strip
+// with Prax's kit and the hand-drawn page under it, at scale 1 and 2; a still window calls no Starlark over 100 ticks; a
+// word, a colour and a layout edited in Starlark, and a setting, are drawn on the next frame, and a broken edit or
+// setting leaves the last good window; a click on a tab there selects it, and on the selected tab opens its
 // session menu; a drag that began below the header and ends in it stays the hand-drawn window's; a menu or popup keeps
 // the header Prax's but takes its input (read live); focus lost and Escape cancel a press or drag; clicks go through
 // the lock (activity, idle refusal); Left and Right step between tabs once a click gave the strip the keyboard; and
@@ -11,6 +13,7 @@
 // flash and draws it at 0.5, (67, 99, 128).
 #include "desktop_test_harness.h"
 
+#include "app/engine/ui_layer_store.h"
 #include "app/window_prax/prax_painter.h"
 
 #include <algorithm>
@@ -84,6 +87,25 @@ void test_prax_header(const char* repo_root) {
     const auto band = static_cast<std::uint32_t>(strip.divider_y + strip.divider_height);
     require(count_near(rgba, kW, band, 99, 145, 188, 8) > 50, "the header's selected pill is Prax's, as it flashes");
     require(count_near(rgba, kW, band, 67, 99, 128, 4) < 20, "the hand-drawn pill is not what is shown");
+
+    // Nothing changes: no call to the game, however many frames are drawn (roadmap row 4.3: "a still window makes zero
+    // Starlark calls").
+    {
+        const auto* host = desktop.window().window_host();
+        require(host != nullptr, "the window has its host");
+        const auto frames = host->frame_calls(), events = host->event_calls();
+        for (std::uint64_t tick = 0; tick < 100; ++tick) {
+            g_now += 1.0 / 60.0;
+            require(desktop.window()
+                        .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
+                                             2000 + tick, kW, kH, rgba, 1.0f, nullptr, true)
+                        .ok(),
+                    "render a still frame");
+        }
+        require(host->frame_calls() == frames && host->event_calls() == events,
+                "a still window calls no Starlark over 100 ticks");
+        g_now = 0.0;
+    }
 
     // A click in the strip: across its middle, left to right, until the window's selected tab is beta.
     namespace ci = nexus::core::interface;
