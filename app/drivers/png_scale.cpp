@@ -318,6 +318,7 @@ public:
     // The next `n` bytes, to `out` (null: passed over). False when the stream gives fewer; state() says why.
     bool read(u8* out, std::size_t n) {
         while (n > 0) {
+            if (state_ == State::Stopped) return false; // what was made before is not wanted
             if (read_ == pos_) {
                 if (state_ != State::Running) return false;
                 produce();
