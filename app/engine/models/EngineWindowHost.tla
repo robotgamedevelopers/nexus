@@ -5,7 +5,8 @@
 \* window is locked. A settings layer may be one nothing draws with ("bad"): the frame is then asked for once more, with
 \* the last that drew. The state's tab is one the view draws ("a"), one the view fails on, or whose tree the engine
 \* refuses ("bad"). A paint calls the game only when what it is called with changed; a failure leaves the last good
-\* window with a line that says so; and a locked window never falls back to it, for it names a tab.
+\* window with a line that says so; and a locked window never falls back to it, for it names a tab. The painter may fail
+\* to draw a tree it took: an open card is then the hand-drawn window's, so that none has input unseen.
 EXTENDS Naturals, Sequences
 
 CONSTANT Bug    \* "none", or the fault a witness plants
@@ -16,8 +17,9 @@ VARIABLES locked, tab, live, broken,    \* the window, and the scripts
           seen,                         \* what the game was last called with
           good,                         \* the last good window
           shown, drawable,              \* what the painter holds, and whether it is of the state as it is
+          cards,                        \* an open card is the painter's to show and to answer, not the hand-drawn window's
           op, calls, changed, drawn     \* the last step: its name, the calls it made, whether they were due, and its result
-vars == <<locked, tab, live, broken, setting, edited, seen, good, shown, drawable, op, calls, changed, drawn>>
+vars == <<locked, tab, live, broken, setting, edited, seen, good, shown, drawable, cards, op, calls, changed, drawn>>
 
 Nothing == [kind |-> "none", tab |-> "none", live |-> 0, line |-> FALSE]
 View(t, s, l) == [kind |-> "view", tab |-> t, live |-> s, line |-> l]
@@ -31,14 +33,14 @@ Never == <<FALSE, "none", 0, FALSE, "none">>
 TypeOK ==
     /\ locked \in BOOLEAN /\ tab \in Tabs /\ live \in 1..2 /\ broken \in BOOLEAN
     /\ shown.kind \in {"none", "view", "lock"} /\ good.kind \in {"none", "view"}
-    /\ edited \in BOOLEAN /\ drawable \in BOOLEAN /\ calls \in 0..2 /\ setting \in {"good", "bad"} /\ drawn \in BOOLEAN
+    /\ edited \in BOOLEAN /\ drawable \in BOOLEAN /\ calls \in 0..2 /\ setting \in {"good", "bad"} /\ drawn \in BOOLEAN /\ cards \in BOOLEAN
 
 Init ==
     /\ locked = FALSE /\ tab = "a" /\ live = 1 /\ broken = FALSE /\ edited = FALSE /\ setting = "good"
     /\ seen = Never /\ good = Nothing /\ shown = Nothing /\ drawable = FALSE
-    /\ op = "init" /\ calls = 0 /\ changed = FALSE /\ drawn = FALSE
+    /\ op = "init" /\ calls = 0 /\ changed = FALSE /\ drawn = FALSE /\ cards = FALSE
 
-Step(name) == op' = name /\ calls' = 0 /\ changed' = FALSE /\ drawn' = FALSE
+Step(name) == op' = name /\ calls' = 0 /\ changed' = FALSE /\ drawn' = FALSE /\ UNCHANGED cards
 Kept == UNCHANGED <<seen, good, shown, drawable>>
 
 SetLock(l) == locked' = l /\ Step(IF l THEN "lock" ELSE "unlock") /\ Kept /\ UNCHANGED <<tab, live, broken, setting, edited>>
@@ -66,12 +68,14 @@ Refresh ==
             THEN shown' = View(tab, live, broken) /\ good' = View(tab, live, FALSE) /\ drawable' = TRUE
             ELSE Fallback /\ good' = good
 
-Paint ==
+\* `ok`: the painter draws the tree it holds.
+Paint(ok) ==
     /\ Refresh
-    /\ op' = "paint"
+    /\ op' = (IF ok THEN "paint" ELSE "paint_fails")
     /\ changed' = Due
     /\ edited' = FALSE
-    /\ drawn' = drawable'
+    /\ drawn' = (drawable' /\ ok)
+    /\ cards' = (IF Bug = "unseen_card" THEN drawable' ELSE drawn')
     /\ UNCHANGED <<locked, tab, live, broken, setting>>
 
 Next ==
@@ -80,7 +84,7 @@ Next ==
     \/ \E s \in 1..2 : Edit(s)
     \/ BreakScript
     \/ \E s \in {"good", "bad"} : SetSetting(s)
-    \/ Paint
+    \/ \E ok \in BOOLEAN : Paint(ok)
 
 Spec == Init /\ [][Next]_vars
 
@@ -93,4 +97,6 @@ LockedNamesNothing == (op = "paint" /\ locked) => shown.kind = (IF drawn THEN "l
 \* What an unlocked window draws is the state as it is, or says that it is not.
 SaysWhenItIsOld ==
     (op = "paint" /\ ~locked /\ drawn) => (shown.line \/ (shown.tab = tab /\ shown.live = live /\ ~broken))
+\* A card is the painter's only where its last frame was drawn.
+NoUnseenCard == op \in {"paint", "paint_fails"} => cards = drawn
 =============================================================================

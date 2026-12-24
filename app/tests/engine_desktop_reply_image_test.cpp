@@ -103,6 +103,18 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::pat
         require(slot.state == window::ReplyImageState::Shown, "alpha's image is shown");
         require(slot.original_bytes == one_pixel_png(), "the bytes shown are the file's");
         require(slot.header.width_px == 1 && slot.header.height_px == 1, "its size is the PNG's");
+        // Neither end of the link keeps it. Written again, and let go by the window, it is read again when it is drawn
+        // again and shows what the file is now.
+        require(!server.server_sync()->holds_blob(id(alpha, plot)), "the server holds no reply image");
+        require(!desktop.window_sync()->get_blob(id(alpha, plot)), "nor does the window's sync");
+        auto rewritten = one_pixel_png();
+        rewritten[19] = 7;   // the width its header gives
+        write_bytes(plot, rewritten);
+        desktop.shell().image_cache() = window::ReplyImageCache{};
+        const auto again = ask(desktop, server, id(alpha, plot), plot.string(), true, frame++);
+        require(again.state == window::ReplyImageState::Shown && again.original_bytes == rewritten &&
+                    again.header.width_px == 7,
+                "a rewritten file shows its new picture");
     }
     // 2. Another session's file, named in alpha's id: outside alpha's project.
     require_refused(ask(desktop, server, id(alpha, bravo_work / "secret.png"), "", true, frame++), "outside-project",

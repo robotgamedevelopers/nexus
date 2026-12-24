@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/signin/private_link.h"
 #include "app/sync/sync.h"
 #include "core/link/link.h"
 
@@ -101,7 +102,10 @@ private:
         for (const core::link::ChannelId id : session_.channels()) {
             core::link::ChannelStatus st;
             if (!session_.channel_status(id, st)) continue;
-            if (st.name == sync::kChannelState || st.name == sync::kChannelCmd || st.name == sync::kChannelBlob) act(st);
+            if (st.name == sync::kChannelState || st.name == sync::kChannelCmd || st.name == sync::kChannelBlob ||
+                st.name == signin::kPrivateChannel) {
+                act(st);
+            }
         }
     }
 

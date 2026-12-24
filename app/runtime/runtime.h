@@ -75,6 +75,10 @@ public:
     virtual core::platform::Status on_input(const core::interface::Input& /*input*/) {
         return core::platform::Status{};
     }
+    // A paste or a drop (interface minor 1), with the file its image is in, if it has one.
+    virtual core::platform::Status on_clipboard(const core::interface::Input& input, core::platform::Handle /*image*/) {
+        return on_input(input);
+    }
     virtual core::platform::Status on_heartbeat(const core::interface::Heartbeat& /*beat*/) {
         return core::platform::Status{};
     }
@@ -124,6 +128,10 @@ public:
     core::platform::Status submit_surface(const core::platform::Handle& connection,
                                           const core::interface::Surface& surface,
                                           core::platform::Handle surface_handle);
+    // What core speaks (Session::agreed_minor), after the handshake.
+    std::uint32_t agreed_minor() const { return session_.agreed_minor(); }
+    // Answers a tick with "nothing changed": core keeps showing the last surface. Interface minor 1.
+    core::platform::Status submit_unchanged(const core::platform::Handle& connection, std::uint64_t frame_number);
 
     core::platform::Status begin_drain();
     core::platform::Status emit_handover(const core::platform::Handle& connection,

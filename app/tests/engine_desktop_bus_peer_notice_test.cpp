@@ -1,5 +1,6 @@
 #include "app/engine/engine.h"
 #include "claude_token_fixture.h"
+#include "desktop_send.h"
 #include "desktop_stream_wait.h"
 
 #include <atomic>
@@ -287,7 +288,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
         pump();
         require(shell.draft_for_session(t.session_id).text.empty(), "accepted command cleared draft");
     }

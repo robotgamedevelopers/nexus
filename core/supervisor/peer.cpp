@@ -185,7 +185,9 @@ void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why, 
 // Core's loop never waits for an application: what a side does not take is kept for it, and one that leaves kMostUnsent
 // unread has stopped reading.
 bool ProcessPeer::post(PairId pair, Side& side, int r, interface::Message m) {
-    if (Status s = side.session->post(side.conn, std::move(m)); !s.ok()) {
+    if (Status s = side.session->post(side.conn, std::move(m)); s.code == Code::too_long) {
+        return false;   // no frame holds it: nothing was sent, and the side is as it was
+    } else if (!s.ok()) {
         ended(pair, side, r, s.what);
         return false;
     }
@@ -265,11 +267,15 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                 side.drain_pending = false;
                 side.drain_result = {Code::busy, 0, std::string(name_of(r)) + " refused drain: " + m.channel.reason};
                 break;
+            } else if (m.kind == interface::MessageKind::surface && m.surface.unchanged) {
+                // Its last surface stays up; its heartbeat says it is alive.
             } else if (m.kind == interface::MessageKind::surface) {
-                const auto fmt = m.surface.format == 2 ? window::PixelFormat::bgra8 : window::PixelFormat::rgba8;
+                const auto fmt = window::pixel_format(m.surface.format);
                 const window::SurfaceDesc sd{m.surface.frame_number, m.surface.width_px, m.surface.height_px,
                                              m.surface.scale,        m.surface.kind,     m.surface.stride,
-                                             fmt};
+                                             fmt,
+                                             {m.surface.caret_x, m.surface.caret_y, m.surface.caret_width,
+                                              m.surface.caret_height}, m.surface.cursor};
                 if (presenter_.submit_surface(pair, sd, nullptr, std::move(m.handle)).ok()) {
                     AppEvent ev{};
                     ev.pair = pair;
@@ -278,6 +284,9 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                     ev.surface_handle = m.surface.frame_number;
                     ev.frame_number = m.surface.frame_number;
                     events_.push_back(std::move(ev));
+                    side.must_draw = false;
+                } else {
+                    side.must_draw = true;  // it takes the frame for shown: the next tick asks for one, not "unchanged"
                 }
             } else if (m.kind == interface::MessageKind::channel &&
                        m.channel.name.rfind("app.pair.sync.", 0) == 0 && side.ready &&
@@ -399,6 +408,7 @@ void ProcessPeer::send_frame_tick(PairId pair, std::uint64_t frame_seq) {
     tick.kind = interface::MessageKind::frame_tick;
     tick.frame_tick = {frame_seq, g.width_px, g.height_px, static_cast<float>(g.width_px), static_cast<float>(g.height_px),
                        g.scale};
+    tick.frame_tick.must_draw = side.must_draw;
     if (post(pair, side, 1, std::move(tick))) ++side.unanswered;
 }
 
@@ -433,7 +443,7 @@ bool ProcessPeer::pair_alive(PairId pair) const {
     return it != pairs_.end() && !it->second.sides[0].ended && !it->second.sides[1].ended;
 }
 
-void ProcessPeer::send_input(PairId pair, const interface::Message& message) {
+void ProcessPeer::send_input(PairId pair, interface::Message& message) {
     auto it = pairs_.find(pair);
     if (it == pairs_.end()) {
         return;
@@ -442,10 +452,9 @@ void ProcessPeer::send_input(PairId pair, const interface::Message& message) {
     if (side.ended || !side.ready || !side.session) {
         return;
     }
-    interface::Message input{};
-    input.kind = message.kind;
-    input.input = message.input;
-    (void)post(pair, side, 1, std::move(input));
+    if (!interface::input_for_minor(message, side.session->agreed_minor())) return;
+    // An input larger than a frame holds was not sent, and the window goes on without it.
+    (void)post(pair, side, 1, std::move(message));
 }
 
 Status ProcessPeer::send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice,

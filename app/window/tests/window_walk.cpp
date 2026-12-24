@@ -16,7 +16,7 @@ int run_lock_walk(std::uint64_t seed, int steps, const std::string& out_path, co
     std::mt19937_64 rng(seed);
     ClientLock lock(5.0, true);
     auto auth = make_platform_authenticator(PlatformAuthKind::AppleLocalAuthentication);
-    UiAudioEngine audio;
+    SoundEvents sounds;
     WidgetRenderer renderer(256u * 1024u);
     WidgetTree tree;
     WidgetNode n;
@@ -64,7 +64,7 @@ int run_lock_walk(std::uint64_t seed, int steps, const std::string& out_path, co
         if (faulty == "contentleak" && i == 0) {
             frame_drew = true;  // Faulty trace witness: leak content while locked!
         }
-        const bool audio_played = audio.play(CueSlot::Send, lock.draws_content(), now_sec);
+        const bool audio_played = sounds.raise(sound_event::kPromptSent, lock.draws_content());
         const bool input_ok = lock.input(now_sec);
 
         if (emitted > 0) out << ",\n";

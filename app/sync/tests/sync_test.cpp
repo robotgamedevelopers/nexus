@@ -257,6 +257,7 @@ void test_kind_filter_snapshot_delta_and_resume() {
     CHECK(store->transact([](store_ns::Transaction& tx) {
         if (auto st = tx.put("private", "server-only", bytes_of("private")); !st.is_ok()) return st;
         if (auto st = tx.put(sync_ns::kKindPromptOutbox, "internal", bytes_of("private")); !st.is_ok()) return st;
+        if (auto st = tx.put(sync_ns::kKindSessionPromptsApplied, "42", bytes_of("12345678")); !st.is_ok()) return st;
         return tx.put("session_transcript", "42", bytes_of("visible"));
     }).is_ok());
 
@@ -274,6 +275,21 @@ void test_kind_filter_snapshot_delta_and_resume() {
     pump(server, win);
     CHECK(win.ready());
     CHECK(win.get("session_transcript", "42").has_value());
+    // How far its prompts are applied goes with the transcript, though the filter does not name it; and never without.
+    CHECK(win.get(sync_ns::kKindSessionPromptsApplied, "42").has_value());
+    {
+        sync_ns::MemoryChannelPair other;
+        sync_ns::ServerOptions no_transcript;
+        no_transcript.expose_kind = [](std::string_view kind) { return kind == "private"; };
+        sync_ns::ServerSync narrow(*store, other.server_side(), no_transcript);
+        CHECK(narrow.start().is_ok());
+        sync_ns::WindowOptions narrow_options;
+        narrow_options.client_id = "narrow-window";
+        sync_ns::WindowSync narrow_win(other.window_side(), narrow_options);
+        pump(narrow, narrow_win);
+        CHECK(narrow_win.ready());
+        CHECK(!narrow_win.get(sync_ns::kKindSessionPromptsApplied, "42").has_value());
+    }
     CHECK(win.kinds().count("private") == 0);
     CHECK(win.kinds().count(sync_ns::kKindPromptOutbox) == 0);
 
@@ -502,6 +518,50 @@ void test_reconnect_supersedes_refused_resync() {
     CHECK(got && hdr.type == sync_ns::wire::MsgType::WindowHello && frames.empty());
 }
 
+// What a window hears with its mark even and unchanged is news; what a new link or a snapshot brings is not.
+void test_catch_up_mark() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-mark", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair link;
+    sync_ns::ServerSync srv(*store, link.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(link.window_side());
+    const auto put = [&](const char* key) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) { return tx.put("cards", key, bytes_of("v")); }).is_ok());
+    };
+    CHECK(win.catch_up_mark() % 2 == 1);     // it has heard nothing yet
+    put("before");
+    pump(srv, win);
+    const auto live = win.catch_up_mark();
+    CHECK(win.get("cards", "before").has_value() && live % 2 == 0);
+    put("news");
+    pump(srv, win);
+    CHECK(win.get("cards", "news").has_value() && win.catch_up_mark() == live);
+
+    link.drop_channel_queues(sync_ns::kChannelState);
+    put("away");
+    win.on_link_reconnected();
+    CHECK(win.catch_up_mark() % 2 == 1);
+    CHECK(win.tick().is_ok());
+    CHECK(win.catch_up_mark() % 2 == 1);     // the server has not answered
+    pump(srv, win);
+    const auto back = win.catch_up_mark();
+    CHECK(win.get("cards", "away").has_value() && back % 2 == 0 && back > live);
+    // A link that comes back with nothing missed is caught up at the hello.
+    win.on_link_reconnected();
+    pump(srv, win);
+    CHECK(win.catch_up_mark() % 2 == 0 && win.catch_up_mark() > back);
+    const auto same = win.catch_up_mark();
+    put("later");
+    pump(srv, win);
+    CHECK(win.get("cards", "later").has_value() && win.catch_up_mark() == same);
+    // A snapshot over a link that held brings what was there: no news.
+    CHECK(win.send_hello(/*force_resync=*/true).is_ok());
+    pump(srv, win);
+    CHECK(win.catch_up_mark() % 2 == 0 && win.catch_up_mark() > same);
+}
+
 void test_handover_zero_resync_and_idempotent_commands() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
@@ -719,15 +779,36 @@ void test_blob_resolver_answers_now_or_later() {
     CHECK(calls["later-ok"] == 1 && srv.blobs_awaited() == 2);
 
     // The later answers. A refusal for a blob no request awaits sends nothing.
-    CHECK(srv.put_blob("later-ok", bytes_of("PNG-bytes")).is_ok());
+    CHECK(srv.answer_blob("later-ok", bytes_of("PNG-bytes")).is_ok());
+    CHECK(srv.answer_blob("never-asked", bytes_of("PNG-bytes")).is_ok());
     CHECK(srv.refuse_blob("later-no", "too-large").is_ok());
     CHECK(srv.refuse_blob("never-asked", "not-image").is_ok());
     pump(srv, win);
     CHECK(win.get_blob("later-ok") && str_of(*win.get_blob("later-ok")) == "PNG-bytes");
     CHECK(win.blob_refusal("later-no") == std::optional<std::string>("too-large"));
-    CHECK(!win.blob_refusal("never-asked"));
+    CHECK(!win.blob_refusal("never-asked") && !win.get_blob("never-asked"));
     CHECK(srv.blobs_awaited() == 0);
     CHECK(srv.refuse_blob("later-no", "too-large").is_ok());  // answered once: nothing more is sent
+
+    // An answer is not held: let go and asked for again, the resolver reads it again, and the window has what the file
+    // is now.
+    CHECK(!srv.holds_blob("later-ok"));
+    CHECK(win.take_blob("later-ok") && !win.get_blob("later-ok") && !win.take_blob("later-ok"));
+    CHECK(win.request_blob("later-ok").is_ok());
+    pump(srv, win);
+    CHECK(calls["later-ok"] == 2);
+    CHECK(srv.answer_blob("later-ok", bytes_of("rewritten")).is_ok());
+    pump(srv, win);
+    CHECK(win.get_blob("later-ok") && str_of(*win.get_blob("later-ok")) == "rewritten");
+
+    // A link lost before the answer: said, so that whoever wants it asks again. What was answered stays.
+    CHECK(win.request_blob("later-no").is_ok());
+    pump(srv, win);
+    win.on_link_reconnected();
+    CHECK(win.blob_refusal("later-no") == std::optional<std::string>("link-lost"));
+    CHECK(win.get_blob("later-ok") && !win.blob_refusal("later-ok"));
+    CHECK(srv.refuse_blob("later-no", "too-large").is_ok());
+    pump(srv, win);
 
     // Asking again clears the old answer and asks the resolver again (the file may have changed).
     CHECK(win.request_blob("now").is_ok());
@@ -1145,7 +1226,7 @@ void test_session_cursor_pending_waits() {
         CHECK(look_of(s1) == CursorLook::Grey);
     }
 
-    // Exceptions: broken -> Red, credits_out -> None/CreditsCheck, link lost -> Outline
+    // Exceptions: broken -> Red, credits_out -> Grey, as any stop (v1.0.80 withCredits), link lost -> Outline
     {
         auto s = idle_inputs(1);
         s.goal = "pending goal";
@@ -1160,8 +1241,8 @@ void test_session_cursor_pending_waits() {
         s.model_limit_pending = false;
         s.credits_out = true;
         const CursorState passive_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
-        CHECK(passive_out_cs == CursorState::None);
-        CHECK(look_of(s) == CursorLook::None);
+        CHECK(passive_out_cs == CursorState::Idle);
+        CHECK(look_of(s) == CursorLook::Grey);
         CHECK(sync_ns::shows_out_of_credits(passive_out_cs, s.credits_out));
 
         s.open_turn = true;
@@ -1173,8 +1254,8 @@ void test_session_cursor_pending_waits() {
 
         s.goal.clear();
         const CursorState idle_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
-        CHECK(idle_out_cs == CursorState::None);
-        CHECK(look_of(s) == CursorLook::None);
+        CHECK(idle_out_cs == CursorState::Idle);
+        CHECK(look_of(s) == CursorLook::Grey);
         CHECK(sync_ns::shows_out_of_credits(idle_out_cs, s.credits_out));
 
         s.credits_out = false;
@@ -1605,7 +1686,7 @@ void test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear() {
     s20.account = "shared-acct";
     s20.credits_out = true;
     CHECK(cur.set_session_state(s20).is_ok());
-    CHECK(cur.cursor_for(20, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(cur.cursor_for(20, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Idle);
 
     // NeverOutWithCredits: clearing account clears BOTH sibling sessions 10 and 20!
     CHECK(cur.clear_account_credits_out("shared-acct").is_ok());
@@ -1674,7 +1755,7 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     CHECK(rec_out.has_value() && rec_out->activity == sync_ns::Activity::Idle && rec_out->active_agents == 0u &&
           rec_out->credits_out);
     const auto cs_out = sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0, &active_n);
-    CHECK(cs_out == sync_ns::CursorState::None && active_n == 0u);
+    CHECK(cs_out == sync_ns::CursorState::Idle && active_n == 0u);
     CHECK(sync_ns::shows_out_of_credits(cs_out, true));
     CHECK(engine->friend_raw_credits_out("alpha"));
 
@@ -1691,8 +1772,8 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     s1.credits_out = false;  // Even if /clear-like state update clears flag locally, CreditsBook preserves Out of credits!
     CHECK(engine->set_session_state(s1).is_ok());
     pump();
-    CHECK(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
-    CHECK(sync_ns::shows_out_of_credits(sync_ns::CursorState::None, true));
+    CHECK(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Idle);
+    CHECK(sync_ns::shows_out_of_credits(sync_ns::CursorState::Idle, true));
 
     // 4. Child agent model/effort replication up to kMaxChildLabels=1024 and overflow past 1024 (`child_count = 1050`).
     sync_ns::SessionAgentsRecord agents;
@@ -1724,7 +1805,7 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
     CHECK(engine->restore_handover(eng_ho).is_ok());
     CHECK(engine->account_credits_until("acct-1") == kReset);
-    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Idle);
     CHECK(engine->agents_for(1).has_value() && engine->agents_for(1)->child_count == 1050u);
     srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
     CHECK(srv->restore_handover(srv_ho).is_ok() && srv->start().is_ok());
@@ -1743,7 +1824,7 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
     CHECK(engine->open(true).is_ok());
     CHECK(engine->account_credits_until("acct-1") == kReset);
-    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Idle);
     CHECK(engine->agents_for(1).has_value() && engine->agents_for(1)->child_count == 0u);
 
     // 7. Clearing CreditsBook via clear_account_credits_out resumes Working (Pulse) for remaining passive waits!
@@ -3947,6 +4028,7 @@ int main(int argc, char** argv) {
         test_kind_filter_snapshot_delta_and_resume();
         test_outage_catchup_and_compaction_snapshot_fallback();
         test_reconnect_supersedes_refused_resync();
+        test_catch_up_mark();
         test_handover_zero_resync_and_idempotent_commands();
         test_lost_ack_command_only_handover();
         test_blobs_and_version_mismatch_refusals();

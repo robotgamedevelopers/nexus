@@ -137,7 +137,7 @@ inline const char * EnumName( SurfaceKind value )
     }
 }
 
-// enum InputKind — None = 0 implicit, variants dense from 1, wire range [0, 10] (SPEC §4.2)
+// enum InputKind — None = 0 implicit, variants dense from 1, wire range [0, 13] (SPEC §4.2)
 enum class InputKind : uint8_t
 {
     None = 0,
@@ -151,7 +151,10 @@ enum class InputKind : uint8_t
     Scroll = 8,
     Resize = 9,
     Focus = 10,
-    Max = 10, // the exported extent (SPEC §4.2)
+    Paste = 11,
+    Drop = 12,
+    PointerLeave = 13,
+    Max = 13, // the exported extent (SPEC §4.2)
 };
 
 // EnumName: debug/log name for any InputKind value, out-of-set included
@@ -170,6 +173,9 @@ inline const char * EnumName( InputKind value )
         case InputKind::Scroll: return "Scroll";
         case InputKind::Resize: return "Resize";
         case InputKind::Focus: return "Focus";
+        case InputKind::Paste: return "Paste";
+        case InputKind::Drop: return "Drop";
+        case InputKind::PointerLeave: return "PointerLeave";
         default: return "???";
     }
 }

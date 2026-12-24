@@ -16,6 +16,7 @@
 #include <memory>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace store_ns = nexus::app::store;
@@ -156,7 +157,7 @@ void test_session_menu_renders_and_selects_visible_rows() {
     CHECK(has_color_in_row(menu, work->rect, 0x86C5FFFFu));
     CHECK(has_color_in_row(menu, broke->rect, 0xEA3D38FFu));
     CHECK(has_color_in_row(menu, idle->rect, 0x777777FFu));
-    CHECK(has_color_in_row(menu, credits->rect, 0xEA3D38FFu));
+    CHECK(has_color_in_row(menu, credits->rect, 0x777777FFu));     // out of credits at rest is grey, as any stop (v1.0.80)
     const auto work_point = work->rect;
     const auto broken_point = broke->rect;
     shell.move_session_menu_pointer(broken_point.x + 2, broken_point.y + 3);
@@ -683,9 +684,9 @@ void test_reply_image_blob_names_session_and_refusal_reaches_slot() {
 
     ReplyImageCache cache;
     for (const auto& b : images) (void)cache.want(b.image_key, b.image_path, b.image_blob_id, b.image_alt, 1);
-    cache.sync_with_window(win, 1);
+    cache.sync_with_window(win);
     pump(srv, win);
-    cache.sync_with_window(win, 2);
+    cache.sync_with_window(win);
     CHECK(asked.size() == 2);
     const ReplyImageSlot* refused = cache.find(images[1].image_key);
     CHECK(refused != nullptr && refused->state == ReplyImageState::Refused);
@@ -694,12 +695,129 @@ void test_reply_image_blob_names_session_and_refusal_reaches_slot() {
     CHECK(waiting != nullptr && waiting->state == ReplyImageState::Fetching);
     // The resolver's later answer: the bytes reach the slot that waited.
     const auto png = make_valid_png(4, 3, 64);
-    CHECK(srv.put_blob(images[0].image_blob_id, store_ns::ByteSpan(png)).is_ok());
+    CHECK(srv.answer_blob(images[0].image_blob_id, store_ns::ByteSpan(png)).is_ok());
     pump(srv, win);
-    cache.sync_with_window(win, 3);
+    cache.sync_with_window(win);
     waiting = cache.find(images[0].image_key);
     CHECK(waiting != nullptr && waiting->state == ReplyImageState::Shown && waiting->original_bytes == png);
     CHECK(srv.blobs_awaited() == 0);
+    // The slot alone holds it: neither end of the link keeps a copy.
+    CHECK(!srv.holds_blob(images[0].image_blob_id) && !win.get_blob(images[0].image_blob_id));
+}
+
+// A picture's place is sized by its header: every WebP and JPEG shape has its own extent, and one that gives none is no
+// picture (v1.0.80 src/image_check.cpp).
+void test_image_header_extents() {
+    const auto extent = [](std::vector<std::uint8_t> bytes, std::size_t size) {
+        bytes.resize(std::max(size, bytes.size()));
+        const auto header = inspect_image_header(bytes);
+        return std::pair<std::uint32_t, std::uint32_t>(header.width_px, header.height_px);
+    };
+    const std::uint32_t lossless = (300u - 1u) | ((200u - 1u) << 14);
+    const auto byte = [&](int n) { return static_cast<std::uint8_t>(lossless >> (8 * n)); };
+    CHECK(extent({'R', 'I', 'F', 'F', 32, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'L', 16, 0, 0, 0, 0x2f, byte(0),
+                  byte(1), byte(2), byte(3)}, 40) == std::make_pair(300u, 200u));
+    CHECK(extent({'R', 'I', 'F', 'F', 32, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' ', 16, 0, 0, 0, 0, 0, 0, 0x9d,
+                  0x01, 0x2a, 0x2c, 0x01, 0xc8, 0x00}, 40) == std::make_pair(300u, 200u));
+    // A JPEG whose frame is not baseline or progressive (SOF1).
+    CHECK(extent({0xff, 0xd8, 0xff, 0xc1, 0x00, 0x11, 0x08, 0x00, 0xc8, 0x01, 0x2c}, 24) == std::make_pair(300u, 200u));
+    CHECK(extent({0xff, 0xd8, 0xff, 0xda, 0x00, 0x11}, 24) == std::make_pair(0u, 0u));
+    CHECK(extent({'R', 'I', 'F', 'F', 32, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}, 40) == std::make_pair(0u, 0u));
+}
+
+// The window checks what came as the server does, and says why with the server's codes (v1.0.80 checked it twice too).
+void test_reply_image_checked_again() {
+    ReplyImageCache cache;
+    const auto refused = [&](const std::string& key, std::vector<std::uint8_t> bytes) {
+        (void)cache.want(key, key, key, "", 1);
+        (void)cache.issue_fetches();
+        cache.deliver_blob(key, std::move(bytes));
+        const auto* slot = cache.find(key);
+        CHECK(slot != nullptr && slot->state == ReplyImageState::Refused && slot->original_bytes.empty());
+        return slot != nullptr ? slot->refusal_reason : std::string();
+    };
+    CHECK(refused("wide", make_valid_png(9000, 10)) == "image-too-big 9000x10");
+    CHECK(refused("many", make_valid_png(8000, 8000)) == "image-too-big 8000x8000");
+    CHECK(refused("long", make_valid_png(4, 4, 11u * 1024u * 1024u)).rfind("too-large ", 0) == 0);
+    CHECK(refused("text", {'h', 'e', 'l', 'l', 'o'}) == "not-image");
+    CHECK(refused("gif", {'G', 'I', 'F', '8', '9', 'a', 4, 0, 4, 0, 0, 0, 0, 0x55}) == "damaged-header gif");
+}
+
+// v1.0.80 let go of what is out of sight once 64 MiB is held, and read the file again when it was drawn again
+// (src/reply_images.cpp trim, src/server/reply_image.cpp).
+void test_reply_images_out_of_sight_are_let_go_and_read_again() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "let-go", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    std::vector<std::string> reads;   // what the resolver was asked for and has not answered
+    srv.set_blob_resolver([&](const std::string& id) {
+        reads.push_back(id);
+        sync_ns::ServerSync::BlobResolution r;
+        r.later = true;
+        return r;
+    });
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.send_hello().is_ok());
+    pump(srv, win);
+
+    ReplyImageCache cache;
+    const auto id = [](int n) { return sync_ns::reply_image_blob_id(41, "/tmp/" + std::to_string(n) + ".png"); };
+    const auto draw = [&](int n, std::uint64_t frame) { return cache.want(id(n), "", id(n), "", frame).state; };
+    // Every file is `width` wide now, and just over 9 MiB, so that eight pass the 64 MiB held.
+    const auto settle = [&](std::uint32_t width) {
+        for (int round = 0; round < 8; ++round) {
+            cache.sync_with_window(win);
+            CHECK(cache.in_flight_count() <= ReplyImageCache::kMaxInFlight);
+            pump(srv, win, 1);
+            const auto answer = std::exchange(reads, {});
+            const auto file = make_valid_png(width, 3, 9u * 1024u * 1024u);
+            for (const auto& asked : answer) {
+                CHECK(srv.answer_blob(asked, store_ns::ByteSpan(file)).is_ok());
+                CHECK(!srv.holds_blob(asked));
+            }
+            pump(srv, win);
+        }
+        cache.sync_with_window(win);
+    };
+    for (int n = 0; n < 7; ++n) (void)draw(n, 1);
+    settle(4);
+    CHECK(cache.held_bytes() < ReplyImageCache::kMaxHeldBytes);
+    for (int n = 0; n < 7; ++n) CHECK(cache.find(id(n))->state == ReplyImageState::Shown);
+    const std::uint64_t first_version = cache.find(id(0))->version;
+    // Within the bound an image out of sight stays, and drawn again is not asked for again.
+    (void)draw(6, 2);
+    settle(5);
+    CHECK(cache.find(id(0)) != nullptr && cache.find(id(0))->header.width_px == 4);
+    // Past it, the least recently drawn goes; what is in sight stays, however long nothing is drawn.
+    CHECK(draw(1, 3) == ReplyImageState::Shown);
+    (void)draw(7, 3);
+    settle(5);
+    CHECK(cache.find(id(0)) == nullptr);
+    CHECK(cache.find(id(1)) != nullptr && cache.find(id(7)) != nullptr && cache.find(id(7))->header.width_px == 5);
+    CHECK(cache.held_bytes() <= ReplyImageCache::kMaxHeldBytes);
+    CHECK(!win.get_blob(id(7)) && !srv.holds_blob(id(7)));
+    // Drawn again it is read again: the file rewritten since shows its new picture.
+    CHECK(draw(0, 4) == ReplyImageState::Wanted);
+    settle(6);
+    CHECK(cache.find(id(0))->state == ReplyImageState::Shown && cache.find(id(0))->header.width_px == 6);
+    CHECK(cache.find(id(0))->version != first_version);
+    CHECK(cache.held_bytes() <= ReplyImageCache::kMaxHeldBytes);
+
+    // A link lost under an ask is an ask that did not reach the server: asked again, up to three times, then said.
+    (void)draw(8, 5);
+    cache.sync_with_window(win);
+    for (unsigned lost = 1; lost < ReplyImageCache::kMaxTries; ++lost) {
+        CHECK(cache.find(id(8))->state == ReplyImageState::Fetching);
+        win.on_link_reconnected();
+        cache.sync_with_window(win);
+        CHECK(cache.find(id(8))->tries == lost && cache.find(id(8))->state == ReplyImageState::Fetching);
+    }
+    win.on_link_reconnected();
+    cache.sync_with_window(win);
+    CHECK(cache.find(id(8))->state == ReplyImageState::Refused && cache.find(id(8))->refusal_reason == "unreachable");
 }
 
 // The link ends with two images asked for and a third wanted while there is none: all three come on the next link, and no
@@ -737,7 +855,7 @@ void test_images_are_asked_for_again_on_a_new_link() {
     const auto state = [&](const std::string& name) { return cache.find(name)->state; };
     want("a.png");
     want("b.png");
-    cache.sync_with_window(win, 1);
+    cache.sync_with_window(win);
     pump(*srv, win);
     CHECK(state("a.png") == ReplyImageState::Fetching && state("b.png") == ReplyImageState::Fetching);
 
@@ -745,10 +863,9 @@ void test_images_are_asked_for_again_on_a_new_link() {
     srv.reset();
     for (const char* name : {sync_ns::kChannelState, sync_ns::kChannelCmd, sync_ns::kChannelBlob}) ch.drop_channel_queues(name);
     port.down = true;
-    cache.ask_again();
     want("c.png");
-    cache.sync_with_window(win, 2);     // no link takes a request
-    CHECK(state("a.png") == ReplyImageState::Wanted && state("c.png") == ReplyImageState::Wanted);
+    cache.sync_with_window(win);
+    CHECK(state("c.png") == ReplyImageState::Wanted);
 
     port.down = false;
     srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
@@ -756,8 +873,11 @@ void test_images_are_asked_for_again_on_a_new_link() {
     CHECK(srv->start().is_ok());
     win.on_link_reconnected();
     const auto png = make_valid_png(4, 3, 64);
-    for (std::uint64_t frame = 3; frame < 12; ++frame) {
-        cache.sync_with_window(win, frame);
+    for (int frame = 3; frame < 12; ++frame) {
+        want("a.png");
+        want("b.png");
+        want("c.png");
+        cache.sync_with_window(win);
         pump(*srv, win);
         for (const char* name : {"a.png", "b.png", "c.png"}) {
             if (state(name) == ReplyImageState::Fetching) {
@@ -803,9 +923,9 @@ void test_issue_1098_image_quote_rich_copy_and_math() {
 
     ReplyImageCache cache;
     (void)cache.want(blocks[2].image_key, blocks[2].image_path, blocks[2].image_blob_id, blocks[2].image_alt, 1);
-    cache.sync_with_window(win, 1);
+    cache.sync_with_window(win);
     pump(srv, win);
-    cache.sync_with_window(win, 2);
+    cache.sync_with_window(win);
     const ReplyImageSlot* slot = cache.find(blocks[2].image_key);
     CHECK(slot != nullptr && slot->state == ReplyImageState::Shown);
     CHECK(slot->header.format == ImageFormat::Png);
@@ -1018,7 +1138,7 @@ void test_r239_knight_rider_cursor_and_a10_sync() {
     CHECK(bar.on_nudge(true));
 }
 
-void test_terminal_kinetic_scroll_and_audio_cues() {
+void test_terminal_kinetic_scroll_and_sound_events() {
     TerminalTabView term(99, 40, 6);
     term.feed_output("\x1b]2;build-shell\x07line0\nline1\n\x1b[32mgreen line\x1b[0m\nline3\nline4\nline5\nline6\nline7\n");
     CHECK(term.title() == "build-shell");
@@ -1032,22 +1152,17 @@ void test_terminal_kinetic_scroll_and_audio_cues() {
     for (int i = 0; i < 60; ++i) term.scroll().tick(0.016, false);
     CHECK(term.scroll().offset() <= term.scroll().max_offset());
 
-    UiAudioEngine audio;
-    std::vector<CueSlot> heard;
-    audio.set_sink([&](CueSlot slot, const SynthesizedCue& pcm) {
-        heard.push_back(slot);
-        CHECK(!pcm.samples.empty());
-        CHECK(pcm.peak_abs > 0.0f && pcm.peak_abs <= 0.25f);
-    });
-    // Locked window NEVER plays audio!
-    CHECK(!audio.play(CueSlot::Send, false, 1.0));
+    SoundEvents sounds;
+    std::vector<std::string> heard;
+    sounds.set_sink([&](const char* event) { heard.emplace_back(event); });
+    // A locked window raises no sound, nor one that puts back a selection it kept.
+    CHECK(!sounds.raise(sound_event::kPromptSent, false));
+    sounds.set_held(true);
+    CHECK(!sounds.raise(sound_event::kTabSelected, true));
+    sounds.set_held(false);
     CHECK(heard.empty());
-    CHECK(audio.suppressed_count() == 1);
-    // Unlocked window plays synthesized cues!
-    CHECK(audio.play(CueSlot::Send, true, 1.1));
-    CHECK(heard.size() == 1);
-    // Zero-gain silent slot emits nothing!
-    CHECK(synthesize_cue(CueSpec{440, 440, 50, 0.0f, 1, false, 0}).samples.empty());
+    CHECK(sounds.raise(sound_event::kPromptSent, true));
+    CHECK(heard == std::vector<std::string>{"prompt_sent"});
 }
 
 void test_client_lock_platforms_blanking_and_starlark_refusal() {
@@ -2792,6 +2907,15 @@ void test_handover_preserves_terminal_bytes_and_session_transcript() {
     CHECK(v5.draft_for_session(101).quoted_text_blocks.empty());
     CHECK(std::abs(v5.transcript_for_session(101).scroll_y() - 245.5f) < 0.01f);
 
+    // Text held above the prompt goes over with it, and only then does the blob need v7.
+    draft.held_text = "one\n\ntwo";
+    const auto held_blob = a.save_handover();
+    CHECK(held_blob[4] == 7);
+    WindowShell v7(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(v7.restore_handover(held_blob).is_ok());
+    CHECK(v7.draft_for_session(101).held_text == "one\n\ntwo" && v7.draft_for_session(101).text == draft.text);
+    draft.held_text.clear();
+
     draft.quoted_text_blocks = {"quoted context"};
     const auto blob = a.save_handover();
     CHECK(blob[4] == 6);
@@ -2856,25 +2980,50 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
     const OutOfCreditsStatus out_status{true, 1796090400u, "person@example.test"};
     shell.set_session_credits_out(101, out_status);
     shell.set_session_credits_out(102, out_status);
-    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
-    shell.cursor_for_session(102).apply_sync_cursor(sync_ns::CursorState::None, 0);
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::Idle, 0);
+    shell.cursor_for_session(102).apply_sync_cursor(sync_ns::CursorState::Idle, 0);
 
-    // At rest while out of credits: no cursor, bubble shown on both siblings.
-    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::None);
+    // At rest while out of credits: grey, as any stop (v1.0.80 withCredits), and the bubble shown on both siblings.
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Grey);
     CHECK(shell.out_of_credits_for_session(101).has_value());
     CHECK(shell.out_of_credits_for_session(102).has_value());
 
-    // Frame 1 on optimistic prompt send: pulsing blue immediately, bubble hidden (while raw credits preserved).
-    shell.cursor_for_session(101).on_optimistic_prompt_send();
-    CHECK(shell.cursor_for_session(101).state().cursor_state == sync_ns::CursorState::Busy);
-    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
-    CHECK(!shell.out_of_credits_for_session(101).has_value());
-    CHECK(shell.raw_credits_for_session(101).has_value());
+    {
+        // The server's answer: a place to wait for, a refusal, or an answer with no place (another version's, or a
+        // command that was no prompt), which nothing would ever end.
+        sync_ns::SubmitPromptAck ack;
+        ack.request_id = "r";
+        ack.enqueue_seq = 5;
+        PressedPrompts p;
+        for (std::uint64_t id = 1; id <= 3; ++id) p.press(id);
+        p.answered({1, true, 0, sync_ns::encode_submit_prompt_ack(ack)});
+        p.answered({2, false, 0, {}});
+        p.answered({3, true, 0, {}});
+        CHECK(p.outgoing() == std::vector<std::uint64_t>{1});
+        p.hear(4);
+        CHECK(!p.empty());
+        p.hear(5);
+        CHECK(p.empty());
+        // Files on their way: no state ends it, only their arrival, as a command's, or their failure.
+        CHECK(!p.sent(6));
+        p.press(PressedPrompts::kUnsent);
+        p.hear(100);
+        CHECK(p.shown(sync_ns::CursorState::Idle) == sync_ns::CursorState::Busy);
+        CHECK(p.sent(6) && p.outgoing() == std::vector<std::uint64_t>{6});
+        p.drop(6);
+        CHECK(p.empty());
+    }
 
-    // Even if a pre-turn sync snapshot reports None before the server accepts the send, Frame 1 stays blue!
-    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
-    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
-    CHECK(!shell.out_of_credits_for_session(101).has_value());
+    // On the press of a prompt: at work at once, the bubble hidden (the raw credits kept), over any idle heard since.
+    auto& pressed = shell.pressed_for_session(101);
+    pressed.press(1);
+    for (int heard = 0; heard < 2; ++heard) {
+        shell.cursor_for_session(101).apply_sync_cursor(pressed.shown(sync_ns::CursorState::Idle), 0);
+        CHECK(shell.cursor_for_session(101).state().cursor_state == sync_ns::CursorState::Busy);
+        CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
+        CHECK(!shell.out_of_credits_for_session(101).has_value());
+        CHECK(shell.raw_credits_for_session(101).has_value());
+    }
 
     // While server runs (Busy or Working; CreditsCheck retired in v1.0.43), cursor pulses blue and bubble stays hidden.
     for (sync_ns::CursorState st : {sync_ns::CursorState::Busy, sync_ns::CursorState::Working}) {
@@ -2883,9 +3032,9 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
         CHECK(!shell.out_of_credits_for_session(101).has_value());
     }
 
-    // If the turn finishes still out of credits, cursor settles to None and Out-of-credits bubble returns immediately.
+    // If the turn finishes still out of credits, cursor settles to grey and Out-of-credits bubble returns immediately.
     shell.on_ai_turn_finished(101);
-    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Grey);
     CHECK(shell.out_of_credits_for_session(101).has_value());
 
     // Down / Lost while out of credits preserve Red / Outline and keep bubble visible.
@@ -2895,7 +3044,7 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
     shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::Lost, 0);
     CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Outline);
     CHECK(shell.out_of_credits_for_session(101).has_value());
-    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::Idle, 0);
 
     // Sibling recovery: clearing account credits clears BOTH sibling sessions 101 & 102 and settles them to Idle (Grey).
     shell.clear_account_credits("person@example.test");
@@ -3108,24 +3257,25 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
     CHECK(shell.tab_strip().find_tab(1)->working_agents == 1u);
     CHECK(!shell.out_of_credits_for_session(501).has_value());
 
-    // 2. Out of credits via CreditsBook yields passive waits to None + Out-of-credits bubble + tab working_agents=0.
+    // 2. Out of credits via CreditsBook yields passive waits to grey + Out-of-credits bubble + tab working_agents=0.
     CHECK(cur.set_account_credits_out("acct-alpha", 1796090400u).is_ok());
     shell.set_session_credits_out(501, OutOfCreditsStatus{true, 1796090400u, "user@example.test"});
     pump();
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
-    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Grey);
     CHECK(shell.tab_strip().find_tab(1)->working_agents == 0u);
     CHECK(shell.out_of_credits_for_session(501).has_value());
     CHECK(shell.out_of_credits_for_session(501)->account == "user@example.test");
 
-    // 3. Optimistic prompt + active turn (`open_turn = true`) pulses blue & hides bubble; turn end returns to bubble
+    // 3. A prompt sent + active turn (`open_turn = true`) pulses blue & hides bubble; turn end returns to bubble
     // even while passive waits (wake/own/ssh) remain!
-    shell.cursor_for_session(501).on_optimistic_prompt_send();
+    shell.press_prompt(501, 1);
     CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
     CHECK(!shell.out_of_credits_for_session(501).has_value());
     s1.open_turn = true;
     CHECK(cur.set_session_state(s1).is_ok());
     pump();
+    shell.pressed_for_session(501).drop(1);     // no server took it in this test: the turn is its own
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
     CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
     CHECK(!shell.out_of_credits_for_session(501).has_value());
@@ -3134,7 +3284,7 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
     CHECK(cur.set_session_state(s1).is_ok());
     pump();
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
-    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Grey);
     CHECK(shell.tab_strip().find_tab(1)->working_agents == 0u);
     CHECK(shell.out_of_credits_for_session(501).has_value());
 
@@ -3691,6 +3841,13 @@ void test_command_w_archives_sessions_without_closing_the_ai_tab() {
     CHECK(lockable.key_press(close, 2.0).action_id == "ask_archive_session");
     CHECK(lockable.key_press(enter, 12.0).kind == UiActionKind::BlockedWhileLocked);
     CHECK(sends == 3 && !lockable.archive_question_open());
+    // The painter's input finds it idle: the question does not wait behind the lock.
+    CHECK(lockable.client_lock().answer(lockable.client_lock().prompt(), LockAnswer::Granted, 20.0));
+    CHECK(lockable.key_press(close, 21.0).action_id == "ask_archive_session");
+    CHECK(!lockable.header_input(32.0, WindowShell::HeaderInput::Passing));
+    CHECK(lockable.client_lock().answer(lockable.client_lock().prompt(), LockAnswer::Granted, 33.0));
+    CHECK(!lockable.archive_question_open());
+    CHECK(lockable.key_press(enter, 34.0).kind == UiActionKind::None && sends == 3);
 }
 
 void test_new_session_shortcut() {
@@ -3736,6 +3893,9 @@ int main() {
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
     test_reply_image_blob_names_session_and_refusal_reaches_slot();
+    test_image_header_extents();
+    test_reply_image_checked_again();
+    test_reply_images_out_of_sight_are_let_go_and_read_again();
     test_workspace_relative_image_fallback();
     test_reply_image_poster_viewport_geometry();
     test_images_are_asked_for_again_on_a_new_link();
@@ -3746,7 +3906,7 @@ int main() {
     test_ordered_list_viewport();
     test_transcript_slot_rich_display_and_search_offsets();
     test_r239_knight_rider_cursor_and_a10_sync();
-    test_terminal_kinetic_scroll_and_audio_cues();
+    test_terminal_kinetic_scroll_and_sound_events();
     test_client_lock_platforms_blanking_and_starlark_refusal();
     test_all_32_widgets_virtual_scroll_modal_and_diagnostic_banner();
     test_window_handover_roundtrip_and_crc_corruption();

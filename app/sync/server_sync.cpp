@@ -1,6 +1,5 @@
 #include "transcript_log.h"
 #include "wire.h"
-#include "../common/peer_question.h"
 
 #include <atomic>
 #include <algorithm>
@@ -40,13 +39,8 @@ bool project_transcript(TranscriptView view, store::Bytes& value, bool text_only
     std::size_t kept = 0;
     for (std::size_t i = 0; i < entries.size(); ++i) {
         auto& e = entries[i];
-        if (e.peer) {
-            if (e.kind == SyncedTranscriptKind::Person) continue; // incoming bus prompt
-            if (view == TranscriptView::FoldPeers && e.kind == SyncedTranscriptKind::Ai) {
-                const bool last = i + 1 == entries.size() || entries[i + 1].turn_id != e.turn_id;
-                if (!last || !e.sealed || e.turn_id == open || !peer_question(e.text)) continue;
-            }
-        }
+        const auto* next = i + 1 < entries.size() ? &entries[i + 1] : nullptr;
+        if (!transcript_visible_in(view, e, e.sealed && fold_shows_peer_reply(e, next, open))) continue;
         if (kept != i) entries[kept] = std::move(e);
         ++kept;
     }
@@ -502,9 +496,13 @@ void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 
 bool ServerSync::visible_kind(std::string_view kind) const {
     if (!opts_.text_session.empty() && kind != kKindSessionTranscript) return false;
-    // A transcript's entry records go wherever its head goes (transcript_log.h).
-    if (kind == kKindSessionTranscriptEntry) kind = kKindSessionTranscript;
-    return !is_internal_sync_kind(kind) && (!opts_.expose_kind || opts_.expose_kind(kind));
+    if (is_internal_sync_kind(kind)) return false;
+    // How far a session's prompts are applied goes wherever its transcript does: it says what that holds. So do the
+    // transcript's entry records and growth pieces (transcript_log.h).
+    if (kind == kKindSessionPromptsApplied || kind == kKindSessionTranscriptEntry || kind == kKindSessionTranscriptGrowth) {
+        kind = kKindSessionTranscript;
+    }
+    return !opts_.expose_kind || opts_.expose_kind(kind);
 }
 
 bool ServerSync::project_head(const ClientSession& client, store::Bytes& value) const {
@@ -574,6 +572,19 @@ Status ServerSync::put_blob(const std::string& blob_id, store::ByteSpan data) {
     return Status::ok();
 }
 
+Status ServerSync::answer_blob(const std::string& blob_id, store::ByteSpan data) {
+    if (blob_id.empty()) return Status::make(Code::Refused, "empty blob_id");
+    const store::Bytes copy(data.begin(), data.end());
+    std::lock_guard<std::mutex> g(mu_);
+    if (blobs_awaited_.erase(blob_id) == 0) return Status::ok();   // no request waits: a new link's asks again
+    bool any_peer = false;
+    for (const auto& [id, cs] : clients_) {
+        (void)id;
+        any_peer = any_peer || cs.initialized;
+    }
+    return any_peer ? send_blob_payload(blob_id, copy) : Status::ok();
+}
+
 Status ServerSync::refuse_blob(const std::string& blob_id, const std::string& reason) {
     std::lock_guard<std::mutex> g(mu_);
     const auto awaited = blobs_awaited_.find(blob_id);
@@ -612,12 +623,94 @@ void ServerSync::emit_sync_error(Code code, const std::string& msg) {
     send_frame_unlocked(kChannelState, std::move(frame));
 }
 
+// Keeps each transcript's newest entries (v1 tailOf, src/sync/sessions.cpp:359) and says where they start.
+void ServerSync::leave_out_older_entries(std::map<store::RecordKey, store::Record>& assembled,
+                                         std::map<std::uint64_t, std::uint64_t>& first) {
+    std::uint64_t session = 0;
+    std::size_t count = 0, bytes = 0;
+    bool full = false;
+    // The entry records lie together, each session's in order of position: from the last back.
+    auto it = assembled.lower_bound(store::RecordKey{std::string(kKindSessionTranscriptEntry) + '\x01', {}});
+    while (it != assembled.begin()) {
+        --it;
+        if (it->first.kind != kKindSessionTranscriptEntry) break;
+        std::uint64_t sid = 0, seq = 0;
+        if (!parse_transcript_entry_key(it->first.key, sid, seq)) continue;
+        if (sid != session) {
+            session = sid;
+            count = bytes = 0;
+            full = false;
+        }
+        // The rule is of text: an entry record is 31 bytes and its text (transcript_log.cpp write_body).
+        const std::size_t size = it->second.value.size() - std::min<std::size_t>(it->second.value.size(), 31u);
+        if (!full && count != 0 && (count >= kHistoryTailEntries || bytes + size > kHistoryTailBytes)) {
+            full = true;
+            first[sid] = seq + 1;
+        }
+        if (full) {
+            it = assembled.erase(it);
+            continue;
+        }
+        ++count;
+        bytes += size;
+    }
+}
+
+// The entries just before the window's first, at most a page: v1 Hub::historyPage, from the near end.
+Status ServerSync::handle_history_request(store::ByteSpan body) {
+    store::Reader r(body);
+    const std::string client_id = r.str();
+    const std::uint64_t sid = r.u64();
+    const std::uint64_t before = r.u64();
+    if (!r.ok() || !r.done() || client_id.empty() || sid == 0 || before == 0)
+        return Status::make(Code::Refused, "malformed HistoryRequest");
+    Status bs = check_and_bind_connection_unlocked(client_id);
+    if (!bs.is_ok()) return bs;
+    auto it = clients_.find(client_id);
+    if (stream_client_ != client_id || it == clients_.end() || !it->second.tails || !opts_.text_session.empty() ||
+        !visible_kind(kKindSessionTranscriptEntry))
+        return Status::ok();    // no hello of this link asked for tails: there is nothing before what it was sent
+    ClientSession& client = it->second;
+    // The page is of the store as it is now, so the window is brought to now first: a page ahead of the changes
+    // still to come would be undone by them (AppTranscriptHistory.tla, witness pageahead).
+    if (client.scanned_seq < store_.seq()) {
+        Status ds = send_delta_range(client, client.scanned_seq);
+        if (!ds.is_ok()) return ds;
+    }
+    std::vector<store::Record> page;
+    std::size_t bytes = 0;
+    std::uint64_t first = before;
+    while (first > 1 && before - first < kHistoryPageEntries) {
+        auto rec = store_.get(kKindSessionTranscriptEntry, transcript_entry_key(sid, first - 1));
+        if (!rec) break;    // the transcript is shorter than the window thought: the head it was just sent says so
+        if (first != before && bytes + rec->value.size() > kHistoryPageBytes) break;
+        bytes += rec->value.size();
+        --first;
+        if (transcript_entry_visible(client.view, store::ByteSpan(rec->value.data(), rec->value.size())))
+            page.push_back(std::move(*rec));
+    }
+    store::Writer w;
+    w.u64(client.stream_seq);
+    w.u64(sid);
+    w.u64(before);
+    w.u64(first);
+    w.u32(static_cast<std::uint32_t>(page.size()));
+    for (const auto& rec : page) {
+        w.str(rec.key);
+        w.u64(rec.version);
+        write_schema(w, rec.schema);
+        w.bytes(rec.value);
+    }
+    return send_frame_unlocked(kChannelState, wire::encode_frame(opts_.version, wire::MsgType::HistoryPage, w.out()));
+}
+
 Status ServerSync::send_snapshot(ClientSession& client) {
     snapshot_this_tick_ = true;
     client.last_transcript.reset();
     std::uint64_t snap_seq = 0;
     std::map<std::string, store::SchemaVersion> snap_kinds;
     std::vector<store::Record> records;
+    std::map<std::uint64_t, std::uint64_t> history_first;
 
     for (int attempt = 0; attempt < 4; ++attempt) {
         snap_seq = store_.seq();
@@ -652,6 +745,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
                 assembled.erase(rk);
             }
         }
+        if (client.tails && opts_.text_session.empty()) leave_out_older_entries(assembled, history_first);
         records.reserve(assembled.size());
         for (auto& [rk, rec] : assembled) {
             (void)rk;
@@ -660,6 +754,9 @@ Status ServerSync::send_snapshot(ClientSession& client) {
                 return Status::make(Code::Failed, "invalid stored transcript");
             if (rec.kind == kKindSessionTranscriptEntry &&
                 !transcript_entry_visible(client.view, store::ByteSpan(rec.value.data(), rec.value.size())))
+                continue;
+            if (rec.kind == kKindSessionTranscriptGrowth &&
+                !transcript_growth_visible(client.view, store::ByteSpan(rec.value.data(), rec.value.size())))
                 continue;
             records.push_back(std::move(rec));
         }
@@ -712,6 +809,18 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         if (!s.is_ok()) return s;
     }
 
+    if (!history_first.empty()) {
+        store::Writer wf;
+        wf.u32(static_cast<std::uint32_t>(history_first.size()));
+        for (const auto& [sid, first] : history_first) {
+            wf.u64(sid);
+            wf.u64(first);
+        }
+        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::HistoryFloors, wf.out());
+        Status s = send_frame_unlocked(kChannelState, std::move(frame));
+        if (!s.is_ok()) return s;
+    }
+
     {
         store::Writer we;
         we.u64(snap_seq);
@@ -757,6 +866,13 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
             auto& ev = events[k];
             if (!visible_kind(ev.kind)) continue;
             if (!opts_.text_session.empty() && ev.key != opts_.text_session) {
+                ev.kind.clear();
+                continue;
+            }
+            if (ev.kind == kKindSessionTranscriptGrowth && ev.op == store::HistoryOp::Put &&
+                !transcript_growth_visible(client.view, store::ByteSpan(ev.value.data(), ev.value.size()))) {
+                // Not sent at all: the head this view gets counts no pieces, so one the window still holds from
+                // an older reply is never read, and its erase is sent as any other.
                 ev.kind.clear();
                 continue;
             }
@@ -841,7 +957,9 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     bool force_resync = r.u8() != 0;
     std::uint64_t client_epoch = 0;
     if (r.ok() && !r.done()) client_epoch = r.u64();
-    const auto view = r.ok() && !r.done() ? static_cast<TranscriptView>(r.u8()) : TranscriptView::Full;
+    const std::uint8_t view_byte = r.ok() && !r.done() ? r.u8() : std::uint8_t{0};
+    const bool tails = (view_byte & kHelloTailBit) != 0;
+    const auto view = static_cast<TranscriptView>(view_byte & static_cast<std::uint8_t>(~kHelloTailBit));
     if (view > TranscriptView::FoldPeers)
         return Status::make(Code::Refused, "unsupported transcript view");
     if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed WindowHello");
@@ -865,6 +983,7 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
         (applied_seq < head) && !store_.poll_watches(applied_seq, probe_events).is_ok();
     const bool changed_view = client.view != view;
     client.view = view;
+    client.tails = tails;
     client.last_transcript.reset();
     bool need_snap = changed_view || force_resync || applied_seq > head ||
                      (!already_known && applied_seq == 0 && head > 0) ||
@@ -1345,6 +1464,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
                 break;
             }
             case wire::MsgType::ResyncRequest: hs = handle_resync(body); break;
+            case wire::MsgType::HistoryRequest: hs = handle_history_request(body); break;
             case wire::MsgType::BlobRequest: hs = handle_blob_request(body, hdr.version); break;
             case wire::MsgType::UploadChunk: hs = handle_upload_chunk(body); break;
             case wire::MsgType::CommandWatermark: hs = handle_watermark(body); break;
@@ -1358,6 +1478,8 @@ Status ServerSync::pump_channel(const std::string& ch) {
             case wire::MsgType::SyncError:
             case wire::MsgType::BlobRefused:
             case wire::MsgType::UploadAnswer:
+            case wire::MsgType::HistoryFloors:
+            case wire::MsgType::HistoryPage:
                 hs = Status::make(Code::Refused, "unexpected client message type");
                 break;
         }
@@ -1463,7 +1585,8 @@ Status ServerSync::save_handover(store::Bytes& out) const {
     w.u32(static_cast<std::uint32_t>(clients_.size()));
     for (const auto& [id, cs] : clients_) {
         w.str(id);
-        w.u8(static_cast<std::uint8_t>((cs.hello_seen ? 1 : 0) | (static_cast<unsigned>(cs.view) << 1)));
+        w.u8(static_cast<std::uint8_t>((cs.hello_seen ? 1u : 0u) | (static_cast<unsigned>(cs.view) << 1) |
+                                       (cs.tails ? kHelloTailBit : 0u)));
         w.u32(static_cast<std::uint32_t>(cs.parked.size()));
         for (const auto& b : cs.parked) w.bytes(b);
     }
@@ -1556,7 +1679,8 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
             std::string id = r.str();
             const auto flags = r.u8();
             const bool seen = (flags & 1) != 0;
-            const auto view = static_cast<TranscriptView>(flags >> 1);
+            const bool tails = (flags & kHelloTailBit) != 0;
+            const auto view = static_cast<TranscriptView>((flags & static_cast<unsigned>(~kHelloTailBit & 0xFF)) >> 1);
             if (view > TranscriptView::FoldPeers) return Status::make(Code::Failed, "bad transcript view");
             std::uint32_t pc = r.u32();
             std::deque<store::Bytes> parked;
@@ -1569,6 +1693,7 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
             if (it != restored_clients.end()) {
                 it->second.hello_seen = seen;
                 it->second.view = view;
+                it->second.tails = tails;
                 it->second.parked = std::move(parked);
                 it->second.parked_bytes = parked_bytes;
             }

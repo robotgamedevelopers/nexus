@@ -197,7 +197,7 @@ Status pop_frame_at(const std::vector<std::uint8_t>& rx_buf, std::size_t& at, Fr
     if (!read_version(r, out_hdr.version)) return Status::make(Code::Failed, "truncated sync header");
     const std::uint8_t raw_type = r.u8();
     if (!r.ok() || raw_type < static_cast<std::uint8_t>(MsgType::WindowHello) ||
-        raw_type > static_cast<std::uint8_t>(MsgType::UploadAnswer)) {
+        raw_type > static_cast<std::uint8_t>(MsgType::HistoryPage)) {
         return Status::make(Code::Failed, "invalid sync message type");
     }
     out_hdr.type = static_cast<MsgType>(raw_type);
@@ -221,7 +221,8 @@ store::Bytes encode_window_handover(const SyncVersion& ver, const std::string& c
                                     const std::map<store::RecordKey, store::Record>& records,
                                     const std::vector<SyncCommand>& pending_cmds,
                                     const std::map<std::string, store::Bytes>& blobs,
-                                    std::uint64_t client_epoch) {
+                                    std::uint64_t client_epoch,
+                                    const std::map<std::uint64_t, std::uint64_t>& history_first) {
     store::Writer w;
     w.u32(kHandoverMagic);
     write_version(w, ver);
@@ -258,6 +259,13 @@ store::Bytes encode_window_handover(const SyncVersion& ver, const std::string& c
         w.bytes(bdata);
     }
     w.u64(client_epoch);
+    if (!history_first.empty()) {
+        w.u32(static_cast<std::uint32_t>(history_first.size()));
+        for (const auto& [sid, first] : history_first) {
+            w.u64(sid);
+            w.u64(first);
+        }
+    }
     std::uint32_t crc = store::crc32c(w.out());
     w.u32(crc);
     return w.take();
@@ -269,7 +277,8 @@ Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_
                               std::map<store::RecordKey, store::Record>& out_records,
                               std::vector<SyncCommand>& out_pending_cmds,
                               std::map<std::string, store::Bytes>& out_blobs,
-                              std::uint64_t* out_client_epoch) {
+                              std::uint64_t* out_client_epoch,
+                              std::map<std::uint64_t, std::uint64_t>* out_history_first) {
     if (data.size() < 8) return Status::make(Code::Refused, "handover too short");
     std::size_t body_len = data.size() - 4;
     if (store::crc32c(data.subspan(0, body_len)) != store::get_u32(data.data() + body_len)) {
@@ -328,6 +337,15 @@ Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_
     std::uint64_t ep = 0;
     if (r.ok() && !r.done()) ep = r.u64();
     if (out_client_epoch) *out_client_epoch = ep;
+    if (out_history_first) out_history_first->clear();
+    if (r.ok() && !r.done()) {
+        const std::uint32_t n = r.u32();
+        for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
+            const std::uint64_t sid = r.u64();
+            const std::uint64_t first = r.u64();
+            if (r.ok() && out_history_first) (*out_history_first)[sid] = first;
+        }
+    }
     if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt handover payload");
     return Status::ok();
 }
