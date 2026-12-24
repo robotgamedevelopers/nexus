@@ -74,12 +74,12 @@ struct CallerContext {
     bool is_admin = false;
     std::string session_id;
     bool is_child = false;
-    // The connection the request came over, when the transport has one: a client numbers its requests per connection,
-    // so an id is a replay only on its own.
-    std::string connection;
     HealthSnapshot health;
     VersionSnapshot versions;
     std::string account;
+    // The connection the request came over, when the transport has one: a client numbers its requests per connection,
+    // so an id is a replay only on its own.
+    std::string connection{};
 
     bool is_valid() const;
     const std::string& bound_account() const { return !account.empty() ? account : owner; }
