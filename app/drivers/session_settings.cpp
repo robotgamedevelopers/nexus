@@ -67,7 +67,11 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
     const auto& cfg = rt.snap.config;
     auto& used = rt.settings;
-    if (used.model == cfg.model && used.effort == cfg.effort) return Status::ok();
+    // With no model chosen Claude runs on the first it offers: a driver started before that was known, or on another, is
+    // told now, once (v1 catalog.ts modelAfterStart).
+    const std::string wanted = cfg.harness == Harness::Claude ? model_given(rt) : std::string();
+    const bool learned = used.model.empty() && cfg.model.empty() && !wanted.empty() && wanted != used.given;
+    if (used.model == cfg.model && used.effort == cfg.effort && !learned) return Status::ok();
     const bool never_given = cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity;
     const bool to_default = (!used.model.empty() && cfg.model.empty()) || (!used.effort.empty() && cfg.effort.empty());
     if (to_default && !never_given && rt.snap.child_count == 0) {
@@ -78,14 +82,17 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     const bool tell_model = used.model != cfg.model && !cfg.model.empty();
     const bool tell_effort = used.effort != cfg.effort && !cfg.effort.empty();
     if (cfg.harness == Harness::Claude) {
-        if (tell_model) {
+        if (tell_model || learned) {
             const std::string id = "model-" + std::to_string(rt.next_req_id++);
             JsonValue::Object request;
             request["subtype"] = "set_model";
-            request["model"] = cfg.model;
+            request["model"] = wanted;
             if (const Status ws = rt.proc->write_line(claude_control(id, std::move(request))); !ws.is_ok()) return ws;
-            used.asked[id] = Runtime::Settings::Asked{true, used.model, cfg.model};
-            used.turn_changed = Runtime::Settings::Asked{true, used.model, cfg.model};
+            used.given = wanted;
+            if (tell_model) {
+                used.asked[id] = Runtime::Settings::Asked{true, used.model, cfg.model};
+                used.turn_changed = Runtime::Settings::Asked{true, used.model, cfg.model};
+            }
         }
         if (tell_effort) {
             const std::string id = "effort-" + std::to_string(rt.next_req_id++);

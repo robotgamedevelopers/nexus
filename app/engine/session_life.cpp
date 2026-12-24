@@ -271,7 +271,7 @@ void UnifiedWindowEngine::wire_session_archive() {
             if (id == 0 || std::find(open->begin(), open->end(), id) == open->end()) return std::nullopt;
             // Work in it is what the person or another AI said; v1 sync::archivesWithoutAsking.
             const auto* said = shell_.find_transcript_for_session(id);
-            bool dirty = draft_submissions_.count(id) != 0;
+            bool dirty = !sending_bubbles(id).empty();
             if (said != nullptr) {
                 const auto& entries = said->committed_entries();
                 dirty = dirty || std::any_of(entries.begin(), entries.end(), [](const auto& e) {
