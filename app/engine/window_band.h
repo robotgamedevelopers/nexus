@@ -22,6 +22,9 @@ inline constexpr char kWindowViewModule[] = "scripts/views/window.star";
 // the selected tab's id. Synced facts the game reads itself (sync_facts).
 std::string window_band_state_json(const window::WindowShell& shell);
 
+// The settings of the layer this window's sync holds, as JSON; {} for none.
+std::string window_layer_json(const sync::WindowSync* win);
+
 // Paints the game's band over the frame `rgba` (RGBA8, width_px x height_px) through `painter`, when the shell showed
 // its header with no lock and no dialog covering it; otherwise the painter drops its band and takes no input.
 // `time_s` is the window's clock, in seconds.

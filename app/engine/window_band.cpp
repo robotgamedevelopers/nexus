@@ -3,6 +3,7 @@
 #include "app/broker/json.h"
 #include "app/broker/ui_tool.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_keys.h"
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -23,8 +24,9 @@ const char* kind_name(window::TabGroup group) {
     return "ai";
 }
 
-// The settings of the layer this window's sync holds, as JSON; {} for none.
-std::string layer_settings_json(const sync::WindowSync* win) {
+}  // namespace
+
+std::string window_layer_json(const sync::WindowSync* win) {
     if (win == nullptr) return "{}";
     const auto record = win->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
     if (!record) return "{}";
@@ -35,8 +37,6 @@ std::string layer_settings_json(const sync::WindowSync* win) {
     const auto* settings = layer.find("settings");
     return settings != nullptr && settings->is_object() ? broker::ui_json(*settings) : "{}";
 }
-
-}  // namespace
 
 std::string window_band_state_json(const window::WindowShell& shell) {
     namespace jl = nexus::starlark::detail;
@@ -77,7 +77,7 @@ bool paint_window_band(WindowPainter& painter, const window::WindowShell& shell,
     };
     paint.view_module = kWindowViewModule;
     paint.state_json = window_band_state_json(shell);
-    paint.layer_json = layer_settings_json(win);
+    paint.layer_json = window_layer_json(win);
     paint.script_error = script_error;
     paint.time_s = time_s;
     paint.width_px = width_px;
@@ -139,9 +139,7 @@ bool apply_move(window::WindowShell& shell, const WindowPointerResult& result) {
     return shell.tab_strip().move_tab(id, index).is_ok();
 }
 
-bool is_escape(const core::interface::Input& input) {
-    return input.key_sym == 0xFF1Bu || input.key_sym == 27u;
-}
+bool is_escape(const core::interface::Input& input) { return key_name(input) == "Escape"; }
 
 }  // namespace
 
@@ -205,24 +203,11 @@ bool route_window_band_key(WindowPainter& painter, window::WindowShell& shell, c
     if (!shell.tab_header_input_clear()) return false;
     WindowKey key;
     key.repeated = input.repeated;
-    // The keys a strip's tabs move with, unmodified (caps lock aside): X11 keysyms on Linux, AppKit's function-key
-    // characters on macOS, virtual keys on Windows (as engine.cpp's session_switch_key). Platform translation, not a
-    // choice: which key does what is the kit's (prKitTabStrip).
-    const std::uint32_t modifiers = input.modifiers & ~core::interface::mod::caps_lock;
-    if (input.kind == InputKind::key_down && modifiers == 0 && !input.composing) {
-        switch (input.key_sym) {
-#if defined(_WIN32)
-        case 0x25u:
-#endif
-        case 0xFF51u:
-        case 0xF702u: key.kind = WindowKey::Kind::Left; break;
-#if defined(_WIN32)
-        case 0x27u:
-#endif
-        case 0xFF53u:
-        case 0xF703u: key.kind = WindowKey::Kind::Right; break;
-        default: break;
-        }
+    // The keys a strip's tabs move with, unmodified; which key does what is the kit's (prKitTabStrip).
+    if (input.kind == InputKind::key_down && !input.composing) {
+        const std::string chord = key_chord(input);
+        if (chord == "ArrowLeft") key.kind = WindowKey::Kind::Left;
+        if (chord == "ArrowRight") key.kind = WindowKey::Kind::Right;
     }
     WindowPointerResult result;
     if (!painter.key(key, now_sec, result)) return false;
